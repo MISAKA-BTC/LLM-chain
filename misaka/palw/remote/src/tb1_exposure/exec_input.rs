@@ -65,13 +65,8 @@ pub struct ExecInputTerms<'a> {
 
 impl ExecInputTerms<'_> {
     fn threshold(&self) -> io::Result<kaspa_consensus_core::palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1> {
-        use kaspa_consensus_core::palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1 as Threshold;
-        let [high, low @ ..] = &self.target;
-        match *high {
-            0 => Ok(Threshold::BelowTwoPow256(*low)),
-            1 if low.iter().all(|&b| b == 0) => Ok(Threshold::MaxTwoPow256),
-            _ => Err(invalid("invalid private EXEC target")),
-        }
+        kaspa_consensus_core::palw_tb1::exec_registration::exec_target_threshold(&self.target)
+            .ok_or_else(|| invalid("invalid private EXEC target"))
     }
 
     /// Canonical owner-signed preimage committed by the EXEC registration key.

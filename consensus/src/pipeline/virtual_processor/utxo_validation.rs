@@ -2319,6 +2319,9 @@ impl VirtualStateProcessor {
                         .ok_or(LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                     reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
                     reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
+                    if parent.tb1_exec_close_receipt(reference.close).is_some() {
+                        self.check_private_moe2_award_ticket(parent, source)?;
+                    }
                     let (_, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
                     self.restore_private_moe2_price_state(parent, price)?;
                     // The resolved terms still require an independently certified winning right.
@@ -2608,6 +2611,26 @@ impl VirtualStateProcessor {
                 Qf1TerminalUpdate::Open(ruling)
             }
         }))
+    }
+
+    pub(super) fn check_private_moe2_award_ticket(
+        &self,
+        parent: &PalwChainStateV2,
+        source: Moe2AwardSource<'_>,
+    ) -> BlockProcessResult<()> {
+        use kaspa_consensus_core::{block::Block, palw_tb1::qf1_original_carrier::check_certified_original_target};
+        let reference = source.reference;
+        let (original, _) = parent.qf1_original_receipt(reference.claim).ok_or(PrivateMoe2AwardUnresolved)?;
+        let read_block = |hash| -> BlockProcessResult<Block> {
+            let missing = || LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+            let header = self.headers_store.get_header(hash).map_err(|_| missing())?;
+            let transactions = self.block_transactions_store.get(hash).map_err(|_| missing())?;
+            Ok(Block::from_arcs(header, transactions))
+        };
+        let close = read_block(reference.close)?;
+        let original = read_block(original)?;
+        check_certified_original_target(&self.palw_network_domain_v2().as_bytes(), parent, source, &close, &original)
+            .map_err(PrivateMoe2AwardMalformed)
     }
 
     /// The reservation row has already authenticated the exact close and slot.

@@ -1,8 +1,8 @@
 //! Model-free reader for the existing private EXEC registration preimage.
 //! Branch membership, tokenizer evaluation and mining admissibility are
 //! checked by the owning protocol after reading the signed fields.
-use crate::Hash64;
 use crate::palw_model_market_v1::moe2::settlement::{Moe2ExecSlot, Moe2PreDrawQuote};
+use crate::{Hash64, palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1};
 use libcrux_ml_dsa::{
     ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey},
     ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey},
@@ -71,6 +71,16 @@ fn take<'a, const N: usize>(bytes: &mut &'a [u8]) -> Result<&'a [u8; N], ExecReg
     Ok(field)
 }
 
+/// Decode the strict big-endian threshold carried in a signed EXEC context.
+pub fn exec_target_threshold(target: &[u8; 33]) -> Option<An1TargetThreshold257V1> {
+    let [high, low @ ..] = target;
+    match high {
+        0 => Some(An1TargetThreshold257V1::BelowTwoPow256(*low)),
+        1 if *low == [0; 32] => Some(An1TargetThreshold257V1::MaxTwoPow256),
+        _ => None,
+    }
+}
+
 impl<'a> ExecRegistration<'a> {
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
@@ -123,7 +133,7 @@ impl<'a> ExecRegistration<'a> {
             }
             Some(quote)
         };
-        if target[0] != 0 && (target[0] != 1 || target[1..].iter().any(|&part| part != 0))
+        if exec_target_threshold(&target).is_none()
             || vocab < 259
             || max_positions == 0
             || decode_tokens == 0

@@ -2,7 +2,7 @@
 //! the Original against its EXEC input and the source block's commitment.
 use super::{
     exec_close_carrier::ExecCloseCarrier,
-    exec_registration::{ExecRegistration, ExecRegistrationProfile, registration_key},
+    exec_registration::{ExecRegistration, ExecRegistrationProfile, exec_target_threshold, registration_key},
     releases::Tb1BeaconSeed,
 };
 use crate::{
@@ -69,11 +69,15 @@ impl<'a> Qf1OriginalCarrier<'a> {
         (counts, roots)
     }
 
+    fn ticket(&self) -> &[u8; 32] {
+        self.body.last_chunk().expect("fixed-size Original ticket")
+    }
+
     fn check_ticket(&self, attempt: [u8; 32]) -> Result<(), &'static str> {
         let (counts, roots) = self.counts_and_roots();
         let root = |i: usize, kind| TreeRoot::from_claimed_digest(attempt, kind, counts[i], roots[i].as_bytes());
         let roots = [root(0, TreeKind::Input)?, root(1, TreeKind::Answer)?, root(2, TreeKind::Readout)?, root(3, TreeKind::Trace)?];
-        if ticket(roots.each_ref())? != self.body[288..] {
+        if &ticket(roots.each_ref())? != self.ticket() {
             return Err("QF1 Original Ticket differs from the certified attempt and four roots");
         }
         Ok(())
@@ -153,6 +157,34 @@ impl Qf1OriginalAdmission {
             }),
         })
     }
+}
+
+/// Apply the frozen target only to an admitted Original on this branch.
+/// This identifies a winning Ticket. Successful Final and independent Gate C
+/// still govern the issuance of a winning right.
+pub fn check_certified_original_target(
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    source: Moe2AwardSource<'_>,
+    close: &Block,
+    block: &Block,
+) -> Result<(), &'static str> {
+    let reference = source.reference;
+    let (admitted, deadline) = parent.qf1_original_receipt(reference.claim).ok_or("missing QF1 Original receipt")?;
+    if admitted != block.hash()
+        || Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| error.reason())? != reference
+    {
+        return Err("QF1 winning Ticket differs from the admitted Original");
+    }
+    let (original, registration, _, _) = authenticate_certified_original(chain, parent, source, close, block)?;
+    if deadline != registration.deadline_exclusive_daa {
+        return Err("QF1 winning Ticket differs from the admitted deadline");
+    }
+    let target = exec_target_threshold(&registration.target).ok_or("invalid private EXEC target")?;
+    if !target.admits_ticket_be(original.ticket()) {
+        return Err("QF1 Original Ticket misses the frozen EXEC target");
+    }
+    Ok(())
 }
 
 pub(super) fn authenticate_certified_original<'a, 'b>(

@@ -1012,3 +1012,11 @@ RFC-0051のFinishで使う原本組み立て処理を、完了済み登録の読
 隔離用 `TB1QFC01` の関係番号7には、従来と同じ長さ付きlayoutとReadout metadataを運ぶ。trace leafのopeningは不要。合成TIRの通常登録を用いた短時間試験で、正規件数の反証不成立、1件多い署名済み件数の反証成立をそれぞれ記録した。異なるdescriptorと余分なpayloadを拒否し、裁定の逆差分で保留と元の状態rootが戻った。既存Decision裁定とMOE2登録の回帰試験も通過した。
 
 実装・検証済みは0/5。登録原文の再トークン化、成功Final、独立Gate Cは残る。長時間DAA再生は未実施。
+
+### TB1受賞候補の通常検証で元EXEC targetを照合
+
+受賞候補がrecorded EXEC closeを参照する場合は、選択親のOriginal受付記録から元ブロックを取得する。元のclose・slot・attempt・予約とOriginalの結合、EXEC証明書、所有者署名、四Rootから再計算したTicketを照合したうえで、事前に署名されたtargetとの厳密な不等式を確認する。targetの257-bit decodeは登録とremoteでも共有する。旧予約経路は従来の読取規則を使う。
+
+短時間の隔離チェーンで通常受理したOriginalを使い、事前固定targetが全Ticketを含む場合と、ゼロの場合の当落を通常受理側と同じresolverで確認した。別attemptを要求した参照を拒否した。両ケースで選出PANELの再実行と元期限のReplayVerifiedまで確認し、既存のMOE2登録も回帰試験した。
+
+実装・検証済みは0/5。これはTicketの当落を判定する接続。採掘適格性、成功Final、独立Gate C、当選権利の発行と消費は必要なままで、受賞候補の入金は行っていない。長時間DAA再生は未実施。

@@ -872,6 +872,10 @@ enum CourtExpiry {
     Case,
 }
 
+fn losing_ticket_fixture() -> bool {
+    native_court_expiry() == Some(CourtExpiry::Clear) && std::env::var_os("MISAKA_PRIVATE_TB1_LOSING_TICKET").is_some()
+}
+
 fn native_court_expiry() -> Option<CourtExpiry> {
     if !native_certificate_fixture() {
         return None;
@@ -1330,6 +1334,24 @@ async fn exercise_prepared_exec_certificate(
     }
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
+    if native_court_expiry() == Some(CourtExpiry::Clear) {
+        use kaspa_consensus_core::errors::block::RuleError::PrivateMoe2AwardMalformed;
+        let (_, parent) = node.chain.tip_state();
+        let block = node.api().get_block(original_block).unwrap();
+        let source = Moe2AwardSource::from_transactions(block.transactions.iter()).unwrap();
+        let check = node.vp().check_private_moe2_award_ticket(&parent, source);
+        if losing_ticket_fixture() {
+            assert!(matches!(check, Err(PrivateMoe2AwardMalformed("QF1 Original Ticket misses the frozen EXEC target"))));
+        } else {
+            check.unwrap();
+        }
+        let wrong_source = Moe2AwardSource::archived(Moe2AwardReference { attempt: wrong_attempt, ..source.reference });
+        assert!(matches!(
+            node.vp().check_private_moe2_award_ticket(&parent, wrong_source),
+            Err(PrivateMoe2AwardMalformed("QF1 winning Ticket differs from the admitted Original"))
+        ));
+        peer_log!("TB1 native checked frozen EXEC target losing={}", losing_ticket_fixture());
+    }
     if let Some(mut fixture) = fixture {
         use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling;
         let relation = fixture.relation;
@@ -2250,10 +2272,10 @@ async fn run(stable: bool, registered: bool) {
         max_positions: 8192,
         model_root: instance.as_ref().unwrap().identity().inventory,
         class_id: instance.as_ref().unwrap().identity().class,
-        // A fresh isolated D=1 profile fixes its difficulty before the EXEC close.
+        // An isolated fixture fixes the target before the EXEC close.
         target: if stable {
             let mut t = [0; 33];
-            t[0] = 1;
+            t[0] = u8::from(!losing_ticket_fixture());
             t
         } else {
             terms.target
