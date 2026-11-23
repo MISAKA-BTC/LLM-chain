@@ -6,7 +6,8 @@ use super::{
 };
 use kaspa_consensus_core::{
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
-    palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
+    palw_qf1::terminal::Qf1TerminalContext,
+    palw_tb1::qf1_terminal_carrier::{EARLY_EOS_CASE_DOMAIN, EARLY_EOS_VERDICT_DOMAIN, Qf1TerminalCarrier, Qf1TerminalRelation},
 };
 
 pub use kaspa_consensus_core::palw_qf1::terminal::TerminalOutcome;
@@ -105,25 +106,45 @@ impl BranchExecInput<'_> {
         if original != expected_original {
             return Err(invalid("QF1 terminal case belongs to a different Original"));
         }
-        let resolved = self.input.judge_terminal_carrier(original, &body, carrier)?;
+        let resolved = self.judge_terminal_carrier(original, &body, carrier)?;
         resolved.read_verdict_on_branch(native, self.parent, case, verdict)
     }
 }
 
-impl<'t> DerivedExecInput<'t> {
+impl<'t> BranchExecInput<'t> {
     fn judge_terminal_carrier(
         &self,
         original: Hash64,
         body: &LocalOriginalBody,
         carrier: Qf1TerminalCarrier<'_>,
     ) -> io::Result<LocalTerminalCase<'_, 't>> {
+        let input = &self.input;
         let receipt = carrier.original_block;
         match carrier.relation {
             Qf1TerminalRelation::Stop => {
                 let witness = StopWitness::decode(body, carrier.disclosure)?;
-                self.judge_stop_case(receipt, original, body, &witness)
+                input.judge_stop_case(receipt, original, body, &witness)
             }
-            Qf1TerminalRelation::End => self.judge_end_case(receipt, original, body, carrier.disclosure),
+            Qf1TerminalRelation::End => input.judge_end_case(receipt, original, body, carrier.disclosure),
+            Qf1TerminalRelation::EarlyEos if self.native_certificate => {
+                let terminal = Qf1TerminalContext {
+                    attempt: input.attempt,
+                    counts: body.counts,
+                    roots: &body.roots,
+                    decode_limit: input.terms.decode_tokens,
+                };
+                let outcome = terminal.judge_early_eos(carrier.disclosure)?;
+                let marker = Sha3_512::new()
+                    .chain_update(EARLY_EOS_CASE_DOMAIN)
+                    .chain_update(input.chain)
+                    .chain_update(receipt.as_bytes())
+                    .chain_update(original.as_bytes())
+                    .chain_update(carrier.disclosure)
+                    .finalize()
+                    .into();
+                Ok(LocalTerminalCase { input, receipt, marker, verdict_domain: EARLY_EOS_VERDICT_DOMAIN, outcome })
+            }
+            Qf1TerminalRelation::EarlyEos => Err(invalid("early EOS Court requires a certified EXEC Original")),
         }
     }
 }
@@ -136,7 +157,7 @@ pub struct PublishedTerminalCase {
     pub verdict: Option<(Hash64, TerminalOutcome)>,
 }
 
-/// Complete read of the two terminal relations in the original case window
+/// Complete read of the terminal relations in the original case window
 /// on a pinned parent. Other Court relations and Gate C are separate inputs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BranchTerminalCourt {
@@ -159,8 +180,7 @@ impl BranchTerminalCourt {
         &self.cases
     }
 
-    /// The terminal relations can prevent success. Clearing both is not
-    /// permission to skip other prosecutions or independent Gate C.
+    /// Success also requires other prosecution checks and independent Gate C.
     pub fn blocks_success(&self) -> bool {
         !self.window_elapsed
             || self.cases.iter().any(|case| !matches!(case.verdict, Some((_, TerminalOutcome::ChallengeNotEstablished))))
@@ -237,7 +257,7 @@ impl BranchExecInput<'_> {
             if !receipts.contains(&carrier.original_block) {
                 continue;
             }
-            let Ok(resolved) = self.input.judge_terminal_carrier(original, &body, carrier) else { continue };
+            let Ok(resolved) = self.judge_terminal_carrier(original, &body, carrier) else { continue };
             if resolved.marker != marker {
                 continue;
             }

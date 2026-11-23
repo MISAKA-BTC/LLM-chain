@@ -14,6 +14,8 @@ use crate::{
 };
 
 const TAG: &[u8; 8] = b"TB1QFC01";
+pub const EARLY_EOS_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/early-eos/v1";
+pub const EARLY_EOS_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/early-eos/verdict/v1";
 // The larger End disclosure has 377 record bytes and two paths of at most
 // 63 digests each. The particular Original fixes the exact lengths.
 const MAX_DISCLOSURE_BYTES: usize = END_BYTES + LAST_CHUNK_BYTES + 2 * 63 * 64;
@@ -22,6 +24,7 @@ const MAX_DISCLOSURE_BYTES: usize = END_BYTES + LAST_CHUNK_BYTES + 2 * 63 * 64;
 pub enum Qf1TerminalRelation {
     Stop,
     End,
+    EarlyEos,
 }
 
 impl Qf1TerminalRelation {
@@ -29,6 +32,7 @@ impl Qf1TerminalRelation {
         match self {
             Self::Stop => 0,
             Self::End => 1,
+            Self::EarlyEos => 2,
         }
     }
 
@@ -36,6 +40,7 @@ impl Qf1TerminalRelation {
         match code {
             0 => Some(Self::Stop),
             1 => Some(Self::End),
+            2 => Some(Self::EarlyEos),
             _ => None,
         }
     }
@@ -118,7 +123,7 @@ impl Qf1TerminalRuling {
         }
         source.reference.check_parent_reservation(parent, candidate.header.daa_score)?;
         let (original, registration) = authenticate_original(&chain, source, slot_close_daa, original_block)?;
-        Self::judge(chain, source.reference, original_block.hash(), original, &registration, candidate)
+        Self::judge(chain, source.reference, original_block.hash(), original, &registration, candidate, false)
     }
 
     /// The Original and close bodies come from the selected chain. Require
@@ -142,7 +147,7 @@ impl Qf1TerminalRuling {
         if deadline != registration.deadline_exclusive_daa {
             return Err("QF1 Court case differs from the admitted deadline");
         }
-        Self::judge(chain, reference, admitted_block, original, &registration, candidate)
+        Self::judge(chain, reference, admitted_block, original, &registration, candidate, true)
     }
 
     fn judge(
@@ -152,6 +157,7 @@ impl Qf1TerminalRuling {
         original: Qf1OriginalCarrier<'_>,
         registration: &ExecRegistration<'_>,
         candidate: &Block,
+        certified: bool,
     ) -> Result<Self, &'static str> {
         use crate::palw_qf1::terminal::{Qf1TerminalContext, TerminalOutcome};
         use sha3::{Digest, Sha3_512};
@@ -197,6 +203,12 @@ impl Qf1TerminalRuling {
                 hash(b"MISAKA/private/QF1/court/readout-end/v1".as_slice()).chain_update(carrier.disclosure).finalize().into(),
                 b"MISAKA/private/QF1/court/readout-end/verdict/v1",
             ),
+            Qf1TerminalRelation::EarlyEos if certified => (
+                terminal.judge_early_eos(carrier.disclosure),
+                hash(EARLY_EOS_CASE_DOMAIN).chain_update(carrier.disclosure).finalize().into(),
+                EARLY_EOS_VERDICT_DOMAIN,
+            ),
+            Qf1TerminalRelation::EarlyEos => return Err("early EOS Court requires a certified EXEC Original"),
         };
         let refuted = outcome.map_err(|_| "invalid native QF1 terminal disclosure")? == TerminalOutcome::ComputationRefuted;
         if qf1_marker(candidate) != Some(case_marker) {

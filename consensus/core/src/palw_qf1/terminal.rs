@@ -78,6 +78,30 @@ impl Qf1TerminalContext<'_> {
         Ok(if *stop == expected { TerminalOutcome::ChallengeNotEstablished } else { TerminalOutcome::ComputationRefuted })
     }
 
+    /// An EOS committed to any nonfinal Answer position contradicts a successful stop.
+    pub fn judge_early_eos(&self, wire: &[u8]) -> io::Result<TerminalOutcome> {
+        let (header, siblings) = wire.split_first_chunk::<8>().ok_or_else(|| invalid("short QF1 early EOS disclosure"))?;
+        let (index, token) = header.split_first_chunk::<4>().expect("fixed early EOS disclosure header");
+        let index = u64::from(u32::from_le_bytes(*index));
+        let token = u32::from_le_bytes(token.try_into().expect("fixed Answer token"));
+        let [l, t, _, _] = self.counts;
+        let l = u32::try_from(l).map_err(|_| invalid("early EOS input count"))?;
+        check_capacity(l, self.decode_limit).map_err(invalid)?;
+        if t > u64::from(self.decode_limit) || index + 1 >= t {
+            return Err(invalid("early EOS index outside nonfinal Answer positions"));
+        }
+        let y = TreeRoot::from_claimed_digest(self.attempt, TreeKind::Answer, t, self.roots[1].as_bytes()).map_err(invalid)?;
+        let depth = (u64::BITS - (t - 1).leading_zeros()) as usize;
+        if siblings.len() != depth * 64 {
+            return Err(invalid("noncanonical early EOS Answer path length"));
+        }
+        let path = siblings.chunks_exact(64).map(|hash| hash.try_into().unwrap()).collect::<Vec<_>>();
+        if !y.verify_opening(index, &token.to_le_bytes(), &path) {
+            return Err(invalid("unauthenticated early EOS Answer token"));
+        }
+        Ok(if is_eos(token) { TerminalOutcome::ComputationRefuted } else { TerminalOutcome::ChallengeNotEstablished })
+    }
+
     pub fn judge_end(&self, wire: &[u8]) -> io::Result<TerminalOutcome> {
         let [l, t, z_count, d] = self.counts;
         let l = u32::try_from(l).map_err(|_| invalid("End input length"))?;

@@ -65,10 +65,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         b'D' => PanelReplayDuty::scan_native_wire_v1(frame),
         b'A' | b'I' => Hash64::scan_native_wire_v1(frame),
         b'O' => CourtStatus::scan_native_wire_v1(frame),
-        b'X' => match frame.byte()? {
-            0..=1 => Ok(NativeWireShapeV1::default()),
-            _ => Err(malformed()),
-        },
+        b'X' => Qf1TerminalRelation::from_code(frame.byte()?).map(|_| NativeWireShapeV1::default()).ok_or_else(malformed),
         b'V' => Qf1TerminalRuling::scan_native_wire_v1(frame),
         _ => Err(malformed()),
     }
@@ -283,7 +280,7 @@ impl PalwChainStateV2 {
 
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
         self.qf1_panel_material_pending(original)
-            || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End]
+            || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
                 .into_iter()
                 .any(|relation| self.qf1_panel_mismatch_pending(original, relation))
             || self
@@ -478,7 +475,10 @@ pub(super) fn fold_terminal_court(
         builder.write_kernel_row(TABLE, verdict_key, None)?;
         if let Some(relation) = relation {
             builder.write_kernel_row(TABLE, key(b'X', &ruling.verdict), None)?;
-            if builder.state.qf1_panel_mismatch_pending(ruling.original, relation) {
+            // A non-EOS opening at one position cannot resolve a suspected earlier EOS elsewhere.
+            if (relation != Qf1TerminalRelation::EarlyEos || ruling.refuted)
+                && builder.state.qf1_panel_mismatch_pending(ruling.original, relation)
+            {
                 builder.write_kernel_row(TABLE, mismatch_key(ruling.original, relation), Some(vec![0]))?;
             }
         }

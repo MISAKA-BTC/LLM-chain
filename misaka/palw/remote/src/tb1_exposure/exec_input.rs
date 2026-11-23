@@ -368,7 +368,7 @@ impl<'a> ExecInputBatch<'a> {
             return Err(invalid("native EXEC certificate differs from signed input set or selected parent"));
         }
         let input = self.derive_from_seed(close, slot, certificate.certificate(), &certificate.beacon_seed())?;
-        Ok(BranchExecInput { input, parent })
+        Ok(BranchExecInput { input, parent, native_certificate: true })
     }
 
     pub fn observe(
@@ -411,6 +411,8 @@ pub struct DerivedExecInput<'a> {
 pub struct BranchExecInput<'a> {
     input: DerivedExecInput<'a>,
     parent: Hash64,
+    #[cfg(feature = "private-tb1-tir")]
+    native_certificate: bool,
 }
 
 impl<'a> BranchExecInput<'a> {
@@ -537,7 +539,12 @@ impl<'a> FrozenExecInputs<'a> {
         limits: PublicationLimits,
     ) -> io::Result<BranchExecInput<'a>> {
         let seed = self.gate.read_seed_at_parent(native, parent, settlement, publication, certificate, rows, q, limits)?;
-        Ok(BranchExecInput { input: self.batch.derive_from_seed(self.close, slot, certificate, &seed)?, parent })
+        Ok(BranchExecInput {
+            input: self.batch.derive_from_seed(self.close, slot, certificate, &seed)?,
+            parent,
+            #[cfg(feature = "private-tb1-tir")]
+            native_certificate: false,
+        })
     }
 
     /// Recover input using the shares carried by the published batch block.
@@ -554,7 +561,12 @@ impl<'a> FrozenExecInputs<'a> {
         limits: PublicationLimits,
     ) -> io::Result<BranchExecInput<'a>> {
         let seed = self.gate.read_published_seed_at_parent(native, parent, settlement, publication, certificate, q, limits)?;
-        Ok(BranchExecInput { input: self.batch.derive_from_seed(self.close, slot, certificate, &seed)?, parent })
+        Ok(BranchExecInput {
+            input: self.batch.derive_from_seed(self.close, slot, certificate, &seed)?,
+            parent,
+            #[cfg(feature = "private-tb1-tir")]
+            native_certificate: false,
+        })
     }
 }
 

@@ -1053,18 +1053,29 @@ async fn exercise_prepared_exec_certificate(
     let correct_attempt = palw_qf1::attempt(registration, &seed).unwrap();
     let mut wrong_attempt = correct_attempt;
     wrong_attempt[0] ^= 1;
-    // Commit to an EOS token with a contradictory Stop reason. The fixture
-    // supplies only the leaves needed to open this terminal dispute.
+    let early_eos = native_certificate_fixture() && replay.is_none() && std::env::var_os("MISAKA_PRIVATE_TB1_EARLY_EOS").is_some();
+    let relation = if early_eos { Qf1TerminalRelation::EarlyEos } else { Qf1TerminalRelation::Stop };
+    // The disputed Original either continues after EOS or lies about its Stop reason.
     let token = 151645u32.to_le_bytes();
+    let non_eos = 151646u32.to_le_bytes();
+    let answers = if early_eos { &[token, non_eos, token][..] } else { &[token] };
+    let t = answers.len() as u32;
+    let mut answer =
+        TreeBuilder::with_openings(correct_attempt, TreeKind::Answer, u64::from(t), u64::from(t), [Some(0), early_eos.then_some(1)])
+            .unwrap();
+    for bytes in answers {
+        answer.push(bytes).unwrap();
+    }
+    let (answer, [early_path, ordinary_path]) = answer.finish_with_openings().unwrap();
     let mut stop = [0; 18];
     stop[0] = 3;
     stop[1..5].copy_from_slice(&13u32.to_le_bytes());
-    stop[5..9].copy_from_slice(&1u32.to_le_bytes());
-    stop[9..13].copy_from_slice(&1u32.to_le_bytes());
+    stop[5..9].copy_from_slice(&t.to_le_bytes());
+    stop[9..13].copy_from_slice(&t.to_le_bytes());
     stop[13..17].copy_from_slice(&token);
-    stop[17] = 1;
-    let trace_count = u64::from(record_count(1).unwrap()) + 4;
-    let stop_index = 2;
+    stop[17] = u8::from(!early_eos);
+    let stop_index = u64::from(t) + 1;
+    let trace_count = u64::from(record_count(t).unwrap()) + stop_index + 2;
     let mut trace = TreeBuilder::new(correct_attempt, TreeKind::Trace, trace_count, trace_count, Some(stop_index)).unwrap();
     for index in 0..trace_count {
         trace.push(if index == stop_index { &stop } else { &[1] }).unwrap();
@@ -1074,7 +1085,7 @@ async fn exercise_prepared_exec_certificate(
     let readout = [0; 64];
     let roots = [
         TreeRoot::build(correct_attempt, TreeKind::Input, std::iter::once(input.as_slice()), 1).unwrap(),
-        TreeRoot::build(correct_attempt, TreeKind::Answer, std::iter::once(token.as_slice()), 1).unwrap(),
+        answer,
         TreeRoot::build(correct_attempt, TreeKind::Readout, std::iter::once(readout.as_slice()), 1).unwrap(),
         trace,
     ];
@@ -1427,7 +1438,6 @@ async fn exercise_prepared_exec_certificate(
 
         let (_, before_notice) = node.chain.tip_state();
         assert!(!before_notice.qf1_terminal_blocks_award(original));
-        let relation = Qf1TerminalRelation::Stop;
         let observation = Hash64::from_u64_word(89);
         let notice_template = |node: &mut Rig, key: &ml_dsa_65::MLDSA65KeyPair| {
             let marker = panel_mismatch_message(&draw, actor_id(&key.verification_key), relation, observation);
@@ -1452,31 +1462,80 @@ async fn exercise_prepared_exec_certificate(
         assert_eq!(reverted.state_root(), before_notice.state_root());
         assert!(!reverted.qf1_panel_mismatch_pending(original, relation));
     }
-    let record = [token.as_slice(), &stop].concat();
-    let mut marker = Sha3_512::new()
-        .chain_update(b"MISAKA/private/QF1/court/last-answer-stop/v1")
-        .chain_update(chain)
-        .chain_update(original_block.as_bytes())
-        .chain_update(original.as_bytes())
-        .chain_update(&record)
-        .chain_update([0, stop_path.len() as u8]);
-    let mut disclosure = record;
-    for sibling in stop_path {
-        marker.update(sibling);
-        disclosure.extend_from_slice(&sibling);
-    }
-    let marker: [u8; 64] = marker.finalize().into();
-    let mut miner = new_miner_data();
-    miner.extra_data = marker.to_vec();
-    let case_payload =
-        Qf1TerminalCarrier { relation: Qf1TerminalRelation::Stop, original_block, disclosure: &disclosure }.encode().unwrap();
+    let case_hash = |domain: &[u8]| {
+        Sha3_512::new()
+            .chain_update(domain)
+            .chain_update(chain)
+            .chain_update(original_block.as_bytes())
+            .chain_update(original.as_bytes())
+    };
+    let early_eos_disclosure =
+        |index: u32, token: &[u8; 4], path: &[[u8; 64]]| [&index.to_le_bytes()[..], token, path.as_flattened()].concat();
     let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
-    let txs = stable_panel::evidence_transactions(node, [case_payload, reference.encode().to_vec()]);
-    let template = stable_panel::heartbeat_with_transactions(node, miner, txs);
-    let case = node.take(template, "QF1 Stop case against the certified Original").await;
+    let case_template = |node: &mut Rig, disclosure: &[u8], marker: [u8; 64]| {
+        let payload = Qf1TerminalCarrier { relation, original_block, disclosure }.encode().unwrap();
+        let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
+        let mut miner = new_miner_data();
+        miner.extra_data = marker.to_vec();
+        stable_panel::heartbeat_with_transactions(node, miner, txs)
+    };
+    let (disclosure, marker, verdict_domain): (_, [u8; 64], &[u8]) = if early_eos {
+        let domain = b"MISAKA/private/QF1/court/early-eos/v1";
+        let verdict_domain = b"MISAKA/private/QF1/court/early-eos/verdict/v1";
+        let ordinary = early_eos_disclosure(1, &non_eos, &ordinary_path);
+        for disclosure in [early_eos_disclosure(t - 1, &token, &early_path), early_eos_disclosure(0, &token, &ordinary_path)] {
+            let marker = case_hash(domain).chain_update(&disclosure).finalize().into();
+            let rejected = case_template(node, &disclosure, marker).to_immutable();
+            let (_, state) = node.chain.tip_state();
+            let source = Moe2AwardSource::from_transactions(rejected.transactions.iter()).unwrap();
+            let origin = node.api().get_block(original_block).unwrap();
+            assert_eq!(
+                kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
+                    chain, &state, source, close, &origin, &rejected,
+                )
+                .err(),
+                Some("invalid native QF1 terminal disclosure")
+            );
+        }
+        let marker = case_hash(domain).chain_update(&ordinary).finalize().into();
+        let template = case_template(node, &ordinary, marker);
+        let failed_case = node.take(template, "QF1 early EOS case opening an ordinary token").await;
+        await_certificate_fixture_checkpoint(node, &failed_case.header).await;
+        let verdict: [u8; 64] = Sha3_512::new()
+            .chain_update(verdict_domain)
+            .chain_update(failed_case.hash().as_bytes())
+            .chain_update(marker)
+            .chain_update([0])
+            .finalize()
+            .into();
+        assert!(node.chain.tip_state().1.qf1_terminal_verdict_pending(&verdict, failed_case.header.daa_score));
+        let mut miner = new_miner_data();
+        miner.extra_data = verdict.to_vec();
+        let template = stable_panel::heartbeat(node, miner);
+        let failed_decision = node.take(template, "QF1 early EOS challenge not established").await;
+        await_certificate_fixture_checkpoint(node, &failed_decision.header).await;
+        let (_, state) = node.chain.tip_state();
+        assert!(!state.qf1_terminal_verdict_pending(&verdict, failed_decision.header.daa_score));
+        assert!(state.qf1_panel_mismatch_pending(original, relation));
+        let wire = early_eos_disclosure(0, &token, &early_path);
+        let marker = case_hash(domain).chain_update(&wire).finalize().into();
+        (wire, marker, verdict_domain)
+    } else {
+        let record = [token.as_slice(), &stop].concat();
+        let marker = case_hash(b"MISAKA/private/QF1/court/last-answer-stop/v1")
+            .chain_update(&record)
+            .chain_update([0, stop_path.len() as u8])
+            .chain_update(stop_path.as_flattened())
+            .finalize()
+            .into();
+        let disclosure = [record.as_slice(), stop_path.as_flattened()].concat();
+        (disclosure, marker, b"MISAKA/private/QF1/court/last-answer-stop/verdict/v1")
+    };
+    let template = case_template(node, &disclosure, marker);
+    let case = node.take(template, "QF1 case against the certified Original").await;
     await_certificate_fixture_checkpoint(node, &case.header).await;
     let verdict: [u8; 64] = Sha3_512::new()
-        .chain_update(b"MISAKA/private/QF1/court/last-answer-stop/verdict/v1")
+        .chain_update(verdict_domain)
         .chain_update(case.hash().as_bytes())
         .chain_update(marker)
         .chain_update([1])
@@ -1485,7 +1544,7 @@ async fn exercise_prepared_exec_certificate(
     let (_, pending) = node.chain.tip_state();
     assert!(pending.qf1_terminal_verdict_pending(&verdict, case.header.daa_score));
     if native_certificate_fixture() {
-        assert!(pending.qf1_panel_mismatch_pending(original, Qf1TerminalRelation::Stop));
+        assert!(pending.qf1_panel_mismatch_pending(original, relation));
         let rows = &pending.kernel_route_state_v1().unwrap().aux;
         for prefix in [b'V', b'X'] {
             let key = [&[prefix][..], &verdict].concat();
@@ -1496,17 +1555,17 @@ async fn exercise_prepared_exec_certificate(
     let mut miner = new_miner_data();
     miner.extra_data = verdict.to_vec();
     let template = stable_panel::heartbeat(node, miner);
-    let decision = node.take(template, "QF1 Stop verdict").await;
+    let decision = node.take(template, "QF1 terminal verdict").await;
     let (_, decided) = node.chain.tip_state();
     assert!(!decided.qf1_terminal_verdict_pending(&verdict, decision.header.daa_score));
     assert!(decided.qf1_terminal_blocks_award(original));
     assert!(decided.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
     if native_certificate_fixture() {
-        assert!(!decided.qf1_panel_mismatch_pending(original, Qf1TerminalRelation::Stop));
+        assert!(!decided.qf1_panel_mismatch_pending(original, relation));
         let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(decision.hash()).unwrap();
         let reverted = revert_delta_v2(&decided, &journal, &node.bundle.state).unwrap();
         assert_eq!(reverted.state_root(), pending.state_root());
-        assert!(reverted.qf1_panel_mismatch_pending(original, Qf1TerminalRelation::Stop));
+        assert!(reverted.qf1_panel_mismatch_pending(original, relation));
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let path = dir.path().join("native-exec-court");
         node.api().checkpoint_database(&path);
@@ -1538,7 +1597,12 @@ async fn exercise_prepared_exec_certificate(
         assert_eq!(restored.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
         assert!(!restored.qf1_panel_material_pending(original));
         assert_eq!(prefixes, [b'A', b'B', b'C', b'D', b'E', b'I', b'M', b'N', b'O', b'P', b'R', b'S'].into_iter().collect());
-        peer_log!("TB1 native EXEC and Court close={} certificate={} verdict={}", close.hash(), accepted.hash(), decision.hash());
+        peer_log!(
+            "TB1 native EXEC and Court relation={relation:?} close={} certificate={} verdict={}",
+            close.hash(),
+            accepted.hash(),
+            decision.hash()
+        );
     }
 }
 
