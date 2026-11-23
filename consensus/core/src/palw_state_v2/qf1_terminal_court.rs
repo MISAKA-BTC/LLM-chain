@@ -4,6 +4,7 @@ use crate::palw_tb1::{
     freeze::Tb1MiningClosure,
     moe2_exec_close::Moe2ExecCloseReceipt,
     panel_close::PanelCloseReceipt,
+    panel_material::{MaterialCaseAnswered, MaterialCaseOpened, PanelMaterialCase, material_reply_actor, verify_material_reply},
     panel_mismatch::PublishedPanelMismatch,
     panel_reply_carrier::{PanelReplayDuty, PublishedPanelApproval},
     publication::{ExecCertificateReceipt, PanelCertificateReceipt},
@@ -39,6 +40,7 @@ wire_struct!(PanelReplayDuty; [u8; 64], Hash64, Hash64, Hash64, u64, [u8; 64], V
 wire_struct!(Qf1TerminalRuling; Hash64, Hash64, [u8; 64], u64, bool);
 wire_struct!(PanelCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32]);
 wire_struct!(PanelCloseReceipt; Hash64, Hash64, Hash64, Hash64, Tb1MiningClosure);
+wire_struct!(PanelMaterialCase; Hash64, u64, [u8; 32], Hash64, u64, u64, bool);
 wire_struct!(Qf1PanelOriginal; Hash64, u64, Hash64, Hash64);
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
@@ -47,6 +49,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.len() == 66 && key[0] == b'N' && Qf1TerminalRelation::from_code(key[65]).is_some() {
         return bool::scan_native_wire_v1(frame);
+    }
+    if key.len() == 129 && key[0] == b'M' {
+        return PanelMaterialCase::scan_native_wire_v1(frame);
     }
     let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unallocated TB1 Court row key");
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
@@ -80,6 +85,8 @@ pub enum Qf1TerminalUpdate {
     PanelDraw(PanelReplayDuty),
     PanelApproval(PublishedPanelApproval),
     PanelMismatch(PublishedPanelMismatch),
+    MaterialOpened(MaterialCaseOpened),
+    MaterialAnswered(MaterialCaseAnswered),
     OpenCertified { ruling: Qf1TerminalRuling, relation: Qf1TerminalRelation },
     Open(Qf1TerminalRuling),
     Verdict { block: Hash64, marker: [u8; 64] },
@@ -96,6 +103,12 @@ fn key(kind: u8, digest: &[u8; 64]) -> Vec<u8> {
     let mut key = Vec::with_capacity(65);
     key.push(kind);
     key.extend_from_slice(digest);
+    key
+}
+
+fn material_key(original: Hash64, actor: Hash64) -> Vec<u8> {
+    let mut key = key(b'M', &original.as_bytes());
+    key.extend_from_slice(actor.as_byte_slice());
     key
 }
 
@@ -158,6 +171,9 @@ impl PalwChainStateV2 {
     pub(super) fn qf1_original_verification_at(&self, original: Hash64, daa: u64) -> Option<Qf1OriginalVerification> {
         let route = self.kernel_route.as_ref()?;
         let (_, deadline): (Hash64, u64) = route.aux_row(TABLE, &key(b'R', &original.as_bytes()))?;
+        if daa >= deadline && self.qf1_panel_material_pending(original) {
+            return Some(Qf1OriginalVerification::Unverified);
+        }
         if route.aux.contains_key(&(TABLE, key(b'A', &original.as_bytes()))) {
             return Some(Qf1OriginalVerification::ReplayApproved);
         }
@@ -216,6 +232,34 @@ impl PalwChainStateV2 {
             .is_some_and(|ruling| daa < ruling.deadline)
     }
 
+    pub fn qf1_material_request_exists(&self, original: Hash64, actor: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, material_key(original, actor))))
+    }
+
+    pub fn qf1_panel_material_pending(&self, original: Hash64) -> bool {
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        let prefix = key(b'M', &original.as_bytes());
+        route
+            .aux
+            .range((TABLE, prefix.clone())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix))
+            .any(|(_, bytes)| borsh::from_slice::<PanelMaterialCase>(bytes).map_or(true, |case| case.pending))
+    }
+
+    pub fn qf1_material_reply_for_candidate(
+        &self,
+        original: Hash64,
+        parent: Hash64,
+        candidate: &crate::block::Block,
+    ) -> Option<MaterialCaseAnswered> {
+        if self.last_point()?.block != parent {
+            return None;
+        }
+        let actor = material_reply_actor(candidate)?;
+        let case = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, actor))?;
+        verify_material_reply(original, actor, &case, parent, candidate)
+    }
+
     pub fn qf1_panel_mismatch_pending(&self, original: Hash64, relation: Qf1TerminalRelation) -> bool {
         self.kernel_route.as_ref().and_then(|route| route.aux_row::<bool>(TABLE, &mismatch_key(original, relation))) == Some(true)
     }
@@ -238,9 +282,10 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
-        [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End]
-            .into_iter()
-            .any(|relation| self.qf1_panel_mismatch_pending(original, relation))
+        self.qf1_panel_material_pending(original)
+            || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End]
+                .into_iter()
+                .any(|relation| self.qf1_panel_mismatch_pending(original, relation))
             || self
                 .kernel_route
                 .as_ref()
@@ -367,6 +412,28 @@ pub(super) fn fold_terminal_court(
             }
             let receipt = borsh::to_vec(&approval.accepting_block()).expect("fixed QF1 PANEL receipt");
             return builder.write_kernel_row(TABLE, key, Some(receipt));
+        }
+        Qf1TerminalUpdate::MaterialOpened(open)
+            if open.case.request == point.block && selected_parent == Some(open.parent) && point.daa_score < open.case.deadline =>
+        {
+            if builder.state.qf1_material_request_exists(open.original, open.actor) {
+                return Ok(());
+            }
+            let bytes = borsh::to_vec(&open.case).expect("fixed QF1 material case");
+            return builder.write_kernel_row(TABLE, material_key(open.original, open.actor), Some(bytes));
+        }
+        Qf1TerminalUpdate::MaterialAnswered(answer) if answer.block == point.block && selected_parent == Some(answer.parent) => {
+            let key = material_key(answer.original, answer.actor);
+            let mut case: PanelMaterialCase = builder
+                .state
+                .kernel_route
+                .as_ref()
+                .and_then(|route| route.aux_row(TABLE, &key))
+                .filter(|case: &PanelMaterialCase| case.pending && case.request == answer.request && point.daa_score < case.deadline)
+                .ok_or_else(|| mismatch("QF1 material reply has no matching timely request"))?;
+            case.pending = false;
+            let bytes = borsh::to_vec(&case).expect("fixed QF1 material case");
+            return builder.write_kernel_row(TABLE, key, Some(bytes));
         }
         Qf1TerminalUpdate::PanelMismatch(notice)
             if notice.block == point.block && selected_parent == Some(notice.parent) && point.daa_score < notice.deadline =>

@@ -2453,6 +2453,7 @@ impl VirtualStateProcessor {
             coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
             palw_state_v2::Qf1TerminalUpdate,
             palw_tb1::{
+                panel_material::VerifiedMaterialRequest,
                 qf1_original_carrier::Qf1OriginalAdmission,
                 qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRuling},
             },
@@ -2488,6 +2489,23 @@ impl VirtualStateProcessor {
             return Ok(None);
         };
         let chain = self.palw_network_domain_v2().as_bytes();
+        if self.private_tb1_panel_policy.is_some() {
+            let original = source.reference.claim;
+            if let Some(answer) = state.qf1_material_reply_for_candidate(original, selected_parent, &candidate) {
+                return Ok(Some(Qf1TerminalUpdate::MaterialAnswered(answer)));
+            }
+            if let Some(draw) = state.qf1_panel_draw(original)
+                && draw.chain == chain
+                && draw.original == original
+                && let Some(request) = VerifiedMaterialRequest::verify(&draw, selected_parent, &candidate)
+                && !state.qf1_material_request_exists(original, request.actor())
+            {
+                let header = self.headers_store.get_header(draw.original_block).map_err(missing)?;
+                let body = self.block_transactions_store.get(draw.original_block).map_err(missing)?;
+                let original = Block::from_arcs(header, body);
+                return Ok(request.bind_original(&original, source.reference).map(Qf1TerminalUpdate::MaterialOpened));
+            }
+        }
         if self.private_tb1_panel_policy.is_some()
             && let Some(notice) = state.qf1_panel_mismatch_for_candidate(chain, source.reference.claim, selected_parent, &candidate)
         {

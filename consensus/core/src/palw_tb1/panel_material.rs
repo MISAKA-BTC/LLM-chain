@@ -1,0 +1,210 @@
+//! A selected PANEL seat may request a committed trace record. A valid
+//! opening of that record resolves the material request without a verdict.
+use super::{
+    panel_reply_carrier::{PanelReplayDuty, actor_id},
+    qf1_original_carrier::{Qf1OriginalCarrier, qf1_marker},
+    signatures,
+};
+use crate::{
+    Hash64,
+    block::Block,
+    palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    palw_qf1::{TreeKind, TreeRoot},
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
+use sha3::{Digest, Sha3_512};
+
+const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
+const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
+const MAX_TRACE_RECORD_BYTES: usize = 4096;
+pub const MATERIAL_REQUEST_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/material-request/v1";
+
+fn payload<'a>(block: &'a Block, tag: &[u8; 8]) -> Option<&'a [u8]> {
+    let mut carriers = block.transactions.iter().filter_map(|tx| {
+        (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
+        tx.payload.strip_prefix(tag)
+    });
+    let bytes = carriers.next()?;
+    carriers.next().is_none().then_some(bytes)
+}
+
+pub fn material_request_message(duty: &PanelReplayDuty, actor: Hash64, index: u64) -> [u8; 64] {
+    Sha3_512::new()
+        .chain_update(MATERIAL_REQUEST_DOMAIN)
+        .chain_update(duty.chain)
+        .chain_update(duty.duty)
+        .chain_update(duty.original.as_bytes())
+        .chain_update(duty.deadline.to_be_bytes())
+        .chain_update(actor.as_bytes())
+        .chain_update(index.to_be_bytes())
+        .finalize()
+        .into()
+}
+
+pub fn encode_material_request(key: &MLDSA65VerificationKey, index: u64, signature: &MLDSA65Signature) -> Vec<u8> {
+    [REQUEST_TAG.as_slice(), &index.to_be_bytes(), key.as_slice(), signature.as_slice()].concat()
+}
+
+pub struct VerifiedMaterialRequest {
+    block: Hash64,
+    parent: Hash64,
+    original: Hash64,
+    original_block: Hash64,
+    actor: Hash64,
+    index: u64,
+    deadline: u64,
+}
+
+impl VerifiedMaterialRequest {
+    pub fn verify(duty: &PanelReplayDuty, parent: Hash64, candidate: &Block) -> Option<Self> {
+        if candidate.header.daa_score >= duty.deadline || !candidate.header.direct_parents().contains(&parent) {
+            return None;
+        }
+        let (index, fields) = payload(candidate, REQUEST_TAG)?.split_first_chunk::<8>()?;
+        let index = u64::from_be_bytes(*index);
+        let (key, signature) = fields.split_first_chunk::<1952>()?;
+        let key = MLDSA65VerificationKey::new(*key);
+        let actor = actor_id(&key);
+        if !duty.selected.contains(&actor) {
+            return None;
+        }
+        let message = material_request_message(duty, actor, index);
+        if qf1_marker(candidate) != Some(message) || !signatures::verify(&key, signature, &message, MATERIAL_REQUEST_DOMAIN) {
+            return None;
+        }
+        Some(Self {
+            block: candidate.hash(),
+            parent,
+            original: duty.original,
+            original_block: duty.original_block,
+            actor,
+            index,
+            deadline: duty.deadline,
+        })
+    }
+
+    pub fn actor(&self) -> Hash64 {
+        self.actor
+    }
+
+    pub fn bind_original(self, original: &Block, reference: Moe2AwardReference) -> Option<MaterialCaseOpened> {
+        if original.hash() != self.original_block
+            || reference.claim != self.original
+            || Moe2AwardReference::from_transactions(original.transactions.iter()).ok()? != reference
+        {
+            return None;
+        }
+        let body = Qf1OriginalCarrier::from_block(original).ok()?.body;
+        let count = u64::from_le_bytes(body[24..32].try_into().ok()?);
+        let root = Hash64::from_bytes(body[224..288].try_into().ok()?);
+        TreeRoot::from_claimed_digest(reference.attempt, TreeKind::Trace, count, root.as_bytes()).ok()?;
+        if self.index >= count {
+            return None;
+        }
+        Some(MaterialCaseOpened {
+            parent: self.parent,
+            original: self.original,
+            actor: self.actor,
+            case: PanelMaterialCase {
+                request: self.block,
+                deadline: self.deadline,
+                attempt: reference.attempt,
+                root,
+                count,
+                index: self.index,
+                pending: true,
+            },
+        })
+    }
+}
+
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub struct PanelMaterialCase {
+    pub(crate) request: Hash64,
+    pub(crate) deadline: u64,
+    pub(crate) attempt: [u8; 32],
+    pub(crate) root: Hash64,
+    pub(crate) count: u64,
+    pub(crate) index: u64,
+    pub(crate) pending: bool,
+}
+
+#[derive(Clone)]
+pub struct MaterialCaseOpened {
+    pub(crate) parent: Hash64,
+    pub(crate) original: Hash64,
+    pub(crate) actor: Hash64,
+    pub(crate) case: PanelMaterialCase,
+}
+
+#[derive(Clone)]
+pub struct MaterialCaseAnswered {
+    pub(crate) block: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) original: Hash64,
+    pub(crate) actor: Hash64,
+    pub(crate) request: Hash64,
+}
+
+pub fn encode_material_reply(actor: Hash64, record: &[u8], siblings: &[[u8; 64]]) -> Option<Vec<u8>> {
+    if record.is_empty() || record.len() > MAX_TRACE_RECORD_BYTES || siblings.len() > 63 {
+        return None;
+    }
+    let len = (record.len() as u16).to_be_bytes();
+    let mut bytes = [REPLY_TAG.as_slice(), actor.as_byte_slice(), &len, record].concat();
+    for sibling in siblings {
+        bytes.extend_from_slice(sibling);
+    }
+    Some(bytes)
+}
+
+pub fn material_reply_marker(original: Hash64, request: Hash64, payload: &[u8]) -> [u8; 64] {
+    Sha3_512::new()
+        .chain_update(b"MISAKA/private/TB1/QF1/material-reply/v1")
+        .chain_update(original.as_bytes())
+        .chain_update(request.as_bytes())
+        .chain_update(payload)
+        .finalize()
+        .into()
+}
+
+pub(crate) fn material_reply_actor(candidate: &Block) -> Option<Hash64> {
+    let (actor, _) = payload(candidate, REPLY_TAG)?.split_first_chunk::<64>()?;
+    Some(Hash64::from_bytes(*actor))
+}
+
+pub(crate) fn verify_material_reply(
+    original: Hash64,
+    actor: Hash64,
+    case: &PanelMaterialCase,
+    parent: Hash64,
+    candidate: &Block,
+) -> Option<MaterialCaseAnswered> {
+    if !case.pending || candidate.header.daa_score >= case.deadline || !candidate.header.direct_parents().contains(&parent) {
+        return None;
+    }
+    let bytes = payload(candidate, REPLY_TAG)?;
+    let (who, fields) = bytes.split_first_chunk::<64>()?;
+    if who != &actor.as_bytes() {
+        return None;
+    }
+    let (len, fields) = fields.split_first_chunk::<2>()?;
+    let len = usize::from(u16::from_be_bytes(*len));
+    if len == 0 || len > MAX_TRACE_RECORD_BYTES {
+        return None;
+    }
+    let (record, path) = fields.split_at_checked(len)?;
+    let root = TreeRoot::from_claimed_digest(case.attempt, TreeKind::Trace, case.count, case.root.as_bytes()).ok()?;
+    let depth = case.count.next_power_of_two().ilog2() as usize;
+    if path.len() != depth * 64 {
+        return None;
+    }
+    let siblings: Vec<[u8; 64]> = path.chunks_exact(64).map(|hash| hash.try_into().unwrap()).collect();
+    let marker = material_reply_marker(original, case.request, &[REPLY_TAG.as_slice(), bytes].concat());
+    if qf1_marker(candidate) != Some(marker) || !root.verify_opening(case.index, record, &siblings) {
+        return None;
+    }
+    Some(MaterialCaseAnswered { block: candidate.hash(), parent, original, actor, request: case.request })
+}

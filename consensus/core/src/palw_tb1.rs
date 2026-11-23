@@ -7,6 +7,7 @@ pub mod exec_registration;
 pub mod freeze;
 pub mod moe2_exec_close;
 pub mod panel_close;
+pub mod panel_material;
 pub mod panel_mismatch;
 pub mod panel_policy;
 pub mod panel_reply_carrier;
