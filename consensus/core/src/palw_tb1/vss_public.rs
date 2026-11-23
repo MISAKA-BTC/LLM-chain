@@ -90,9 +90,9 @@ fn decode_frame<'a>(payload: &'a [u8], round: &[u8; 64], dealer: usize, phase: u
 }
 
 #[derive(Default)]
-struct PublicTranscript {
-    complaints: BTreeMap<(usize, usize), (Tb1Field, Tb1Field)>,
-    reveals: BTreeMap<usize, Vec<Tb1Field>>,
+pub(super) struct PublicTranscript {
+    pub(super) complaints: BTreeMap<(usize, usize), (Tb1Field, Tb1Field)>,
+    pub(super) reveals: BTreeMap<usize, Vec<Tb1Field>>,
     consistent: BTreeSet<usize>,
 }
 
@@ -144,16 +144,34 @@ impl PublicTranscript {
         Some(())
     }
 
+    pub(super) fn has_complaints(&self) -> bool {
+        !self.complaints.is_empty()
+    }
+
+    pub(super) fn resolved_joint_complaints(&self) -> bool {
+        self.complaints.iter().all(|(&(i, j), &(row, column))| {
+            self.complaints.get(&(j, i)).is_none_or(|&(reverse_row, reverse_column)| {
+                (row, column) == (reverse_column, reverse_row) || self.reveals.contains_key(&i) || self.reveals.contains_key(&j)
+            })
+        })
+    }
+
     fn passed(&self, quorum: usize) -> bool {
-        self.complaints.is_empty()
-            || (self.consistent.len() >= quorum
-                && self.complaints.iter().all(|(&(i, j), &(row, column))| {
-                    self.complaints.get(&(j, i)).is_none_or(|&(reverse_row, reverse_column)| {
-                        (row, column) == (reverse_column, reverse_row)
-                            || self.reveals.contains_key(&i)
-                            || self.reveals.contains_key(&j)
-                    })
-                }))
+        !self.has_complaints() || (self.consistent.len() >= quorum && self.resolved_joint_complaints())
+    }
+
+    pub(super) fn dealer_end(
+        &self,
+        roster: Tb1Roster<'_>,
+        round: &[u8; 64],
+        dealer: usize,
+        cuts: &[Hash64; 4],
+        end_score: u64,
+    ) -> Option<Tb1DealerEnd> {
+        self.passed(roster.coordinates.len() - roster.f).then(|| Tb1DealerEnd {
+            position: end_score,
+            end: Tb1VssEnd { transcript_root: self.root(round, dealer, cuts), end_anchor: cuts[3].as_bytes() },
+        })
     }
 
     fn root(&self, round: &[u8; 64], dealer: usize, cuts: &[Hash64; 4]) -> [u8; 64] {
@@ -198,14 +216,31 @@ pub fn resolve_vss_end(
     window: VssPublicWindow,
     max_span: u64,
 ) -> io::Result<Option<Tb1DealerEnd>> {
+    let (transcript, cuts) = read_vss_public(native, parent, roster, round, dealer, window, max_span, true)?;
+    Ok(transcript.dealer_end(roster, round, dealer, &cuts, window.consistent_end))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_vss_public(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    roster: Tb1Roster<'_>,
+    round: &[u8; 64],
+    dealer: usize,
+    window: VssPublicWindow,
+    max_span: u64,
+    through_consistent: bool,
+) -> io::Result<(PublicTranscript, [Hash64; 4])> {
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     roster.root().map_err(|_| invalid("invalid VSS roster"))?;
     let start = native.get_header(window.exchange_end).map_err(io::Error::other)?.blue_score;
     let boundaries = [start, window.complaints_end, window.reveals_end, window.consistent_end];
     let mut header = native.get_header(parent).map_err(io::Error::other)?;
+    let last_cut = if through_consistent { 3 } else { 2 };
+    let last_score = boundaries[last_cut];
     if dealer >= roster.coordinates.len()
         || !boundaries.windows(2).all(|scores| scores[0] < scores[1])
-        || header.blue_score < window.consistent_end
+        || header.blue_score < last_score
         || header.blue_score - start > max_span
     {
         return Err(invalid("invalid VSS phase window"));
@@ -219,7 +254,7 @@ pub fn resolve_vss_end(
         if header.blue_score == start {
             break;
         }
-        if header.blue_score <= window.consistent_end {
+        if header.blue_score <= last_score {
             blocks.push((header.hash, header.blue_score));
         }
         let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
@@ -229,7 +264,7 @@ pub fn resolve_vss_end(
         }
         header = prior;
     }
-    if cuts[0] != window.exchange_end || cuts.contains(&Hash64::default()) {
+    if cuts[0] != window.exchange_end || cuts[..=last_cut].contains(&Hash64::default()) {
         return Err(invalid("VSS phase cuts absent from the selected branch"));
     }
     let mut transcript = PublicTranscript::default();
@@ -248,8 +283,5 @@ pub fn resolve_vss_end(
             }
         }
     }
-    Ok(transcript.passed(roster.coordinates.len() - roster.f).then(|| Tb1DealerEnd {
-        position: window.consistent_end,
-        end: Tb1VssEnd { transcript_root: transcript.root(round, dealer, &cuts), end_anchor: cuts[3].as_bytes() },
-    }))
+    Ok((transcript, cuts))
 }

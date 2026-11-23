@@ -1,0 +1,156 @@
+//! Holder-side BGW VSS cross-check and complaint resolution. The private
+//! channel owner authenticates the dealer and peers before delivering values.
+use super::{
+    Tb1Field,
+    qualification::{Tb1Ready, Tb1Roster},
+    vss_public::{PublicTranscript, VssBroadcast, VssPublicWindow, read_vss_public, vss_broadcast_message},
+};
+use crate::{Hash64, api::ConsensusApi};
+use std::io;
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+fn evaluate(poly: &[Tb1Field], coordinate: Tb1Field) -> Tb1Field {
+    poly.iter().rev().fold(Tb1Field::from_bytes(&[0; 66]).unwrap(), |value, &c| value.mul_add(coordinate, c))
+}
+
+/// A dealer's private row and column, and cross-checks from the other holders.
+/// Pair order follows the sender's row and column.
+pub struct VssHolder<'a> {
+    roster: Tb1Roster<'a>,
+    round: [u8; 64],
+    dealer: u32,
+    holder: u32,
+    row: &'a [Tb1Field],
+    column: &'a [Tb1Field],
+    received: Vec<Option<(Tb1Field, Tb1Field)>>,
+}
+
+impl<'a> VssHolder<'a> {
+    pub fn new(
+        roster: Tb1Roster<'a>,
+        round: [u8; 64],
+        dealer: u32,
+        holder: u32,
+        row: &'a [Tb1Field],
+        column: &'a [Tb1Field],
+    ) -> io::Result<Self> {
+        roster.root().map_err(|_| invalid("invalid private VSS roster"))?;
+        let n = roster.coordinates.len();
+        if dealer as usize >= n || holder as usize >= n || row.len() != roster.f + 1 || column.len() != roster.f + 1 {
+            return Err(invalid("VSS private share dimensions differ from the roster"));
+        }
+        Ok(Self { roster, round, dealer, holder, row, column, received: vec![None; n] })
+    }
+
+    pub fn cross_check_to(&self, peer: u32) -> Option<(Tb1Field, Tb1Field)> {
+        let &coordinate = self.roster.coordinates.get(peer as usize)?;
+        Some((evaluate(self.row, coordinate), evaluate(self.column, coordinate)))
+    }
+
+    pub fn receive_cross_check(&mut self, peer: u32, values: (Tb1Field, Tb1Field)) -> io::Result<()> {
+        let slot = self.received.get_mut(peer as usize).ok_or_else(|| invalid("VSS cross-check sender outside the roster"))?;
+        if peer == self.holder || slot.is_some_and(|previous| previous != values) {
+            return Err(invalid("invalid or conflicting VSS cross-check sender"));
+        }
+        *slot = Some(values);
+        Ok(())
+    }
+
+    fn require_complete_exchange(&self) -> io::Result<()> {
+        if self.received.iter().enumerate().any(|(peer, value)| peer != self.holder as usize && value.is_none()) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "missing private VSS cross-check"));
+        }
+        Ok(())
+    }
+
+    fn mismatches(&self) -> impl Iterator<Item = (usize, (Tb1Field, Tb1Field))> + '_ {
+        self.received.iter().enumerate().filter_map(|(peer, values)| {
+            let (row, column) = (*values)?;
+            let outgoing = self.cross_check_to(peer as u32).unwrap();
+            ((column, row) != outgoing).then_some((peer, outgoing))
+        })
+    }
+
+    fn complaints_are_recorded(&self, transcript: &PublicTranscript) -> bool {
+        self.mismatches().all(|(peer, outgoing)| transcript.complaints.get(&(self.holder as usize, peer)) == Some(&outgoing))
+    }
+
+    pub fn complaint_messages(&self, exchange_end: Hash64) -> io::Result<Vec<Vec<u8>>> {
+        self.require_complete_exchange()?;
+        Ok(self
+            .mismatches()
+            .map(|(peer, (row_at_peer, column_at_peer))| {
+                vss_broadcast_message(
+                    &self.round,
+                    self.dealer,
+                    self.holder,
+                    exchange_end,
+                    VssBroadcast::Complaint { peer: peer as u32, row_at_peer, column_at_peer },
+                )
+            })
+            .collect())
+    }
+
+    pub fn consistent_message(
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        window: VssPublicWindow,
+        max_span: u64,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.require_complete_exchange()?;
+        let (transcript, cuts) =
+            read_vss_public(native, parent, self.roster, &self.round, self.dealer as usize, window, max_span, false)?;
+        if !transcript.has_complaints()
+            || !transcript.resolved_joint_complaints()
+            || !self.complaints_are_recorded(&transcript)
+            || transcript.reveals.contains_key(&(self.holder as usize))
+        {
+            return Ok(None);
+        }
+        let own_coordinate = self.roster.coordinates[self.holder as usize];
+        for (&holder, fields) in &transcript.reveals {
+            let (row, column) = fields.split_at(self.roster.f + 1);
+            let outgoing = self.cross_check_to(holder as u32).unwrap();
+            if outgoing != (evaluate(column, own_coordinate), evaluate(row, own_coordinate)) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(vss_broadcast_message(&self.round, self.dealer, self.holder, cuts[2], VssBroadcast::Consistent)))
+    }
+
+    /// Obtain the local share and unsigned Ready only after the selected
+    /// public decision. A dealer's own reveal replaces the holder's row.
+    pub fn ready(
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        window: VssPublicWindow,
+        max_span: u64,
+    ) -> io::Result<Option<(Tb1Field, Tb1Ready<'_>)>> {
+        self.require_complete_exchange()?;
+        let dealer = self.dealer as usize;
+        let (transcript, cuts) = read_vss_public(native, parent, self.roster, &self.round, dealer, window, max_span, true)?;
+        let Some(end) = transcript.dealer_end(self.roster, &self.round, dealer, &cuts, window.consistent_end) else {
+            return Ok(None);
+        };
+        if !self.complaints_are_recorded(&transcript) {
+            return Ok(None);
+        }
+        let share = transcript.reveals.get(&(self.holder as usize)).map_or(self.row[0], |fields| fields[0]);
+        Ok(Some((
+            share,
+            Tb1Ready {
+                round_ref: &self.round,
+                dealer_slot: self.dealer as usize,
+                holder_slot: self.holder as usize,
+                signature: &[],
+                position: 0,
+                end: end.end,
+            },
+        )))
+    }
+}

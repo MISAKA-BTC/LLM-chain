@@ -154,6 +154,7 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     use kaspa_consensus_core::palw_tb1::{
         qualification::{PreparedExecPanelCandidate, Tb1PublishedReadyWindow},
         ready_carrier::encode_ready,
+        vss_holder::VssHolder,
         vss_public::{VSS_PUBLIC_CONTEXT, VssBroadcast, VssPublicWindow, resolve_vss_end, vss_broadcast_message},
     };
 
@@ -162,7 +163,7 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     stable_panel::arm(&mut node);
     let exchange_end = stable_panel::next(&mut node, 0).await;
     let phase_start = exchange_end.header.blue_score;
-    let after = phase_start + 4;
+    let after = phase_start + 5;
     let deadline = after + 7;
     let keys: Vec<_> = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect();
     let public: Vec<_> = keys.iter().map(|key| key.verification_key.clone()).collect();
@@ -192,8 +193,8 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     let panel_ref = panel.id();
     let window = VssPublicWindow {
         exchange_end: exchange_end.hash(),
-        complaints_end: phase_start + 1,
-        reveals_end: phase_start + 2,
+        complaints_end: phase_start + 2,
+        reveals_end: phase_start + 3,
         consistent_end: after,
     };
     let publish = |node: &mut Rig, payloads| {
@@ -206,33 +207,82 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         message.extend_from_slice(signature.as_slice());
         message
     };
-    let complaints = [2, 3]
-        .into_iter()
-        .flat_map(|dealer| {
-            [0, 1].map(|sender| {
-                signed(
-                    dealer,
-                    sender,
-                    exchange_end.hash(),
-                    VssBroadcast::Complaint { peer: 1 - sender, row_at_peer: field(6), column_at_peer: field(7) },
-                )
-            })
-        })
+    // S(x,y) = 7 + x + 2y; the dealer gives holder 0 an inconsistent
+    // pair before later revealing the correct pair to resolve its complaints.
+    let pairs = std::array::from_fn::<_, 4, _>(|holder| {
+        let x = holder + 1;
+        let offset = if holder == 0 { 3 } else { 0 };
+        ([field(7 + 2 * x + offset), field(1)], [field(7 + x + offset), field(2)])
+    });
+    let mut holders = pairs
+        .iter()
+        .enumerate()
+        .map(|(slot, (row, column))| VssHolder::new(roster, panel_ref, 2, slot as u32, row, column).unwrap())
         .collect::<Vec<_>>();
-    let template = publish(&mut node, complaints);
-    let complaint_cut = node.take(template, "conflicting joint VSS complaints").await;
+    assert!(holders[0].complaint_messages(exchange_end.hash()).is_err());
+    let messages: Vec<_> =
+        holders.iter().map(|holder| (0..4).map(|peer| holder.cross_check_to(peer).unwrap()).collect::<Vec<_>>()).collect();
+    for (recipient, holder) in holders.iter_mut().enumerate() {
+        for (sender, outgoing) in messages.iter().enumerate().filter(|(sender, _)| *sender != recipient) {
+            holder.receive_cross_check(sender as u32, outgoing[recipient]).unwrap();
+        }
+    }
+    let sign_message = |slot: usize, mut message: Vec<u8>| {
+        let signature = ml_dsa_65::sign(&keys[slot].signing_key, &message, VSS_PUBLIC_CONTEXT, [17; 32]).unwrap();
+        message.extend_from_slice(signature.as_slice());
+        message
+    };
+    let mut complaints: Vec<_> = holders
+        .iter()
+        .enumerate()
+        .flat_map(|(slot, holder)| {
+            holder.complaint_messages(exchange_end.hash()).unwrap().into_iter().map(move |message| sign_message(slot, message))
+        })
+        .collect();
+    for sender in [0, 1] {
+        complaints.push(signed(
+            3,
+            sender,
+            exchange_end.hash(),
+            VssBroadcast::Complaint { peer: 1 - sender, row_at_peer: field(6), column_at_peer: field(7) },
+        ));
+    }
+    assert_eq!(complaints.len(), 8);
+    for chunk in complaints.chunks(4) {
+        let template = publish(&mut node, chunk.to_vec());
+        node.take(template, "conflicting joint VSS complaints").await;
+    }
+    let complaint_cut = node.chain.sink();
     let row = [field(9), field(1)];
-    let column = [field(9), field(2)];
-    let reveal = signed(2, 2, complaint_cut.hash(), VssBroadcast::Reveal { holder: 0, row: &row, column: &column });
+    let column = [field(8), field(2)];
+    let reveal = signed(2, 2, complaint_cut, VssBroadcast::Reveal { holder: 0, row: &row, column: &column });
     let template = publish(&mut node, vec![reveal]);
     let reveal_cut = node.take(template, "VSS dealer resolves one joint complaint").await;
     assert!(resolve_vss_end(node.api().as_ref(), reveal_cut.hash(), roster, &panel_ref, 2, window, 16).is_err());
-    for dealer in [2, 3] {
-        let consistent = [1, 2, 3].map(|sender| signed(dealer, sender, reveal_cut.hash(), VssBroadcast::Consistent));
-        let template = publish(&mut node, consistent.into());
-        node.take(template, "signed VSS Consistent quorum").await;
-    }
+    let declarations = holders
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, holder)| {
+            holder
+                .consistent_message(node.api().as_ref(), reveal_cut.hash(), window, 16)
+                .unwrap()
+                .map(|message| sign_message(slot, message))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(declarations.len(), 3);
+    let template = publish(&mut node, declarations);
+    node.take(template, "holder-verified VSS Consistent quorum").await;
+    let unbacked = [1, 2, 3].map(|sender| signed(3, sender, reveal_cut.hash(), VssBroadcast::Consistent));
+    let template = publish(&mut node, unbacked.into());
+    node.take(template, "VSS votes with an unresolved joint complaint").await;
     let end_cut = node.chain.sink();
+    let replaced_row = [field(30), field(1)];
+    let replaced_column = [field(29), field(2)];
+    let mut omitted = VssHolder::new(roster, panel_ref, 2, 0, &replaced_row, &replaced_column).unwrap();
+    for (peer, outgoing) in messages.iter().enumerate().skip(1) {
+        omitted.receive_cross_check(peer as u32, outgoing[0]).unwrap();
+    }
+    assert!(omitted.ready(node.api().as_ref(), end_cut, window, 16).unwrap().is_none());
     let ends = |round_ref| {
         std::array::from_fn::<_, 4, _>(|dealer| {
             resolve_vss_end(node.api().as_ref(), end_cut, roster, round_ref, dealer, window, 16).unwrap()
@@ -243,11 +293,17 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     assert!(panel_ends[3].is_none());
     assert_eq!(panel_ends[2].unwrap().end.end_anchor, end_cut.as_bytes());
     assert_ne!(panel_ends[2].unwrap().end.transcript_root, exec_ends[2].unwrap().end.transcript_root);
-    let payloads = |round_ref, ends: &[Option<Tb1DealerEnd>], dealer_slot: usize, wrong_key| {
+    let payloads = |node: &Rig, round_ref, ends: &[Option<Tb1DealerEnd>], dealer_slot: usize, wrong_key| {
         (0..3)
             .map(|holder_slot| {
-                let row =
-                    Tb1Ready { round_ref, dealer_slot, holder_slot, signature: &[], position: 0, end: ends[dealer_slot].unwrap().end };
+                let row = if round_ref == &panel_ref && dealer_slot == 2 {
+                    let (share, row) = holders[holder_slot].ready(node.api().as_ref(), end_cut, window, 16).unwrap().unwrap();
+                    assert_eq!(share, field(7 + 2 * (holder_slot + 1)));
+                    assert_eq!(row.end, ends[dealer_slot].unwrap().end);
+                    row
+                } else {
+                    Tb1Ready { round_ref, dealer_slot, holder_slot, signature: &[], position: 0, end: ends[dealer_slot].unwrap().end }
+                };
                 let slot = if wrong_key && holder_slot == 2 { 3 } else { holder_slot };
                 let message = ready_message(&row, 204).unwrap();
                 let signature = ml_dsa_65::sign(&keys[slot].signing_key, &message, READY_CONTEXT, [9; 32]).unwrap();
@@ -258,12 +314,14 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     for dealer in dealers {
         for (round_ref, ends) in [(&exec_ref, &exec_ends), (&panel_ref, &panel_ends)] {
             let wrong_key = round_ref == &panel_ref && dealer == 2;
-            let template = publish(&mut node, payloads(round_ref, ends, dealer, wrong_key));
+            let rows = payloads(&node, round_ref, ends, dealer, wrong_key);
+            let template = publish(&mut node, rows);
             node.take(template, "signed TB1 Ready rows").await;
         }
     }
     let before_replacement = node.chain.sink();
-    let template = publish(&mut node, payloads(&panel_ref, &panel_ends, 2, false));
+    let rows = payloads(&node, &panel_ref, &panel_ends, 2, false);
+    let template = publish(&mut node, rows);
     let accepted = node.take(template, "valid PANEL Ready replacement").await;
     assert_eq!(accepted.header.blue_score, deadline);
     let qualify = |node: &Rig, parent, panel_round: bool, deadline_blue_score| {
