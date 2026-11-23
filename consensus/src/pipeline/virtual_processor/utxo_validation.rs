@@ -2488,6 +2488,11 @@ impl VirtualStateProcessor {
             return Ok(None);
         };
         let chain = self.palw_network_domain_v2().as_bytes();
+        if self.private_tb1_panel_policy.is_some()
+            && let Some(notice) = state.qf1_panel_mismatch_for_candidate(chain, source.reference.claim, selected_parent, &candidate)
+        {
+            return Ok(Some(Qf1TerminalUpdate::PanelMismatch(notice)));
+        }
         if let Some(approval) = state.qf1_panel_reply_for_candidate(chain, source.reference.claim, selected_parent, &candidate) {
             return Ok(Some(Qf1TerminalUpdate::PanelApproval(approval)));
         }
@@ -2557,7 +2562,13 @@ impl VirtualStateProcessor {
         } else {
             Qf1TerminalRuling::prepare(chain, state, source, close.daa_score, &original, &candidate)
         };
-        Ok(ruling.ok().map(Qf1TerminalUpdate::Open))
+        Ok(ruling.ok().map(|ruling| {
+            if recorded_close && self.private_tb1_panel_policy.is_some() {
+                Qf1TerminalUpdate::OpenCertified { ruling, relation: case.relation }
+            } else {
+                Qf1TerminalUpdate::Open(ruling)
+            }
+        }))
     }
 
     /// The reservation row has already authenticated the exact close and slot.

@@ -4,10 +4,11 @@ use crate::palw_tb1::{
     freeze::Tb1MiningClosure,
     moe2_exec_close::Moe2ExecCloseReceipt,
     panel_close::PanelCloseReceipt,
+    panel_mismatch::PublishedPanelMismatch,
     panel_reply_carrier::{PanelReplayDuty, PublishedPanelApproval},
     publication::{ExecCertificateReceipt, PanelCertificateReceipt},
     qf1_original_carrier::Qf1OriginalAdmission,
-    qf1_terminal_carrier::Qf1TerminalRuling,
+    qf1_terminal_carrier::{Qf1TerminalRelation, Qf1TerminalRuling},
     qualification::{PreparedExecPanelCandidate, PreparedTb1Round, RetainedExecPanelPreparation},
 };
 
@@ -44,6 +45,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.len() == 1 + 64 + 8 + 64 && key[0] == b'I' {
         return Qf1PanelOriginal::scan_native_wire_v1(frame);
     }
+    if key.len() == 66 && key[0] == b'N' && Qf1TerminalRelation::from_code(key[65]).is_some() {
+        return bool::scan_native_wire_v1(frame);
+    }
     let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unallocated TB1 Court row key");
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
@@ -56,6 +60,10 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         b'D' => PanelReplayDuty::scan_native_wire_v1(frame),
         b'A' | b'I' => Hash64::scan_native_wire_v1(frame),
         b'O' => CourtStatus::scan_native_wire_v1(frame),
+        b'X' => match frame.byte()? {
+            0..=1 => Ok(NativeWireShapeV1::default()),
+            _ => Err(malformed()),
+        },
         b'V' => Qf1TerminalRuling::scan_native_wire_v1(frame),
         _ => Err(malformed()),
     }
@@ -71,6 +79,8 @@ pub enum Qf1TerminalUpdate {
     PanelCertificate { receipt: PanelCertificateReceipt, draws: Vec<PanelReplayDuty> },
     PanelDraw(PanelReplayDuty),
     PanelApproval(PublishedPanelApproval),
+    PanelMismatch(PublishedPanelMismatch),
+    OpenCertified { ruling: Qf1TerminalRuling, relation: Qf1TerminalRelation },
     Open(Qf1TerminalRuling),
     Verdict { block: Hash64, marker: [u8; 64] },
 }
@@ -86,6 +96,12 @@ fn key(kind: u8, digest: &[u8; 64]) -> Vec<u8> {
     let mut key = Vec::with_capacity(65);
     key.push(kind);
     key.extend_from_slice(digest);
+    key
+}
+
+fn mismatch_key(original: Hash64, relation: Qf1TerminalRelation) -> Vec<u8> {
+    let mut key = key(b'N', &original.as_bytes());
+    key.push(relation.code());
     key
 }
 
@@ -200,11 +216,36 @@ impl PalwChainStateV2 {
             .is_some_and(|ruling| daa < ruling.deadline)
     }
 
+    pub fn qf1_panel_mismatch_pending(&self, original: Hash64, relation: Qf1TerminalRelation) -> bool {
+        self.kernel_route.as_ref().and_then(|route| route.aux_row::<bool>(TABLE, &mismatch_key(original, relation))) == Some(true)
+    }
+
+    pub fn qf1_panel_mismatch_for_candidate(
+        &self,
+        chain: [u8; 64],
+        original: Hash64,
+        parent: Hash64,
+        candidate: &crate::block::Block,
+    ) -> Option<PublishedPanelMismatch> {
+        if self.last_point()?.block != parent {
+            return None;
+        }
+        let draw = self.qf1_panel_draw(original)?;
+        if draw.original != original || draw.chain != chain {
+            return None;
+        }
+        PublishedPanelMismatch::verify(&draw, parent, candidate)
+    }
+
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
-        self.kernel_route
-            .as_ref()
-            .and_then(|route| route.aux_row::<CourtStatus>(TABLE, &key(b'O', &original.as_bytes())))
-            .is_some_and(|status| status.pending != 0 || status.refuted)
+        [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End]
+            .into_iter()
+            .any(|relation| self.qf1_panel_mismatch_pending(original, relation))
+            || self
+                .kernel_route
+                .as_ref()
+                .and_then(|route| route.aux_row::<CourtStatus>(TABLE, &key(b'O', &original.as_bytes())))
+                .is_some_and(|status| status.pending != 0 || status.refuted)
     }
 }
 
@@ -218,7 +259,7 @@ pub(super) fn fold_terminal_court(
     if !builder.extras.private_moe2_registration {
         return Err(mismatch("QF1 terminal Court outside the private profile"));
     }
-    let (ruling, resolves) = match update {
+    let (ruling, resolves, relation) = match update {
         Qf1TerminalUpdate::ExecCertificate(cert) if cert.certificate == point.block && selected_parent == Some(cert.parent) => {
             if builder.state.tb1_exec_close_receipt(cert.close).is_none_or(|close| close.freeze_id != cert.freeze_id) {
                 return Err(mismatch("TB1 EXEC certificate has no matching close"));
@@ -327,7 +368,20 @@ pub(super) fn fold_terminal_court(
             let receipt = borsh::to_vec(&approval.accepting_block()).expect("fixed QF1 PANEL receipt");
             return builder.write_kernel_row(TABLE, key, Some(receipt));
         }
-        Qf1TerminalUpdate::Open(ruling) if ruling.case == point.block && point.daa_score < ruling.deadline => (ruling, false),
+        Qf1TerminalUpdate::PanelMismatch(notice)
+            if notice.block == point.block && selected_parent == Some(notice.parent) && point.daa_score < notice.deadline =>
+        {
+            let key = mismatch_key(notice.original, notice.relation);
+            let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("QF1 mismatch notice has no PANEL draw"))?;
+            if route.aux.contains_key(&(TABLE, key.clone())) {
+                return Ok(());
+            }
+            return builder.write_kernel_row(TABLE, key, Some(vec![1]));
+        }
+        Qf1TerminalUpdate::OpenCertified { ruling, relation } if ruling.case == point.block && point.daa_score < ruling.deadline => {
+            (ruling, false, Some(relation))
+        }
+        Qf1TerminalUpdate::Open(ruling) if ruling.case == point.block && point.daa_score < ruling.deadline => (ruling, false, None),
         Qf1TerminalUpdate::Verdict { block, marker } if block == point.block => {
             let ruling: Qf1TerminalRuling = builder
                 .state
@@ -336,7 +390,13 @@ pub(super) fn fold_terminal_court(
                 .and_then(|route| route.aux_row(TABLE, &key(b'V', &marker)))
                 .filter(|ruling: &Qf1TerminalRuling| point.daa_score < ruling.deadline && ruling.case != point.block)
                 .ok_or_else(|| mismatch("QF1 verdict has no timely pending case"))?;
-            (ruling, true)
+            let relation = builder
+                .state
+                .kernel_route
+                .as_ref()
+                .and_then(|route| route.aux_row::<u8>(TABLE, &key(b'X', &marker)))
+                .and_then(Qf1TerminalRelation::from_code);
+            (ruling, true, relation)
         }
         _ => return Err(mismatch("QF1 terminal Court differs from its candidate point")),
     };
@@ -349,12 +409,21 @@ pub(super) fn fold_terminal_court(
         status.pending = status.pending.checked_sub(1).ok_or_else(|| mismatch("QF1 case count underflow"))?;
         status.refuted |= ruling.refuted;
         builder.write_kernel_row(TABLE, verdict_key, None)?;
+        if let Some(relation) = relation {
+            builder.write_kernel_row(TABLE, key(b'X', &ruling.verdict), None)?;
+            if builder.state.qf1_panel_mismatch_pending(ruling.original, relation) {
+                builder.write_kernel_row(TABLE, mismatch_key(ruling.original, relation), Some(vec![0]))?;
+            }
+        }
     } else {
         if route.aux.contains_key(&(TABLE, verdict_key.clone())) {
             return Err(mismatch("duplicate QF1 case"));
         }
         status.pending = status.pending.checked_add(1).ok_or_else(|| mismatch("QF1 case count overflow"))?;
         builder.write_kernel_row(TABLE, verdict_key, Some(borsh::to_vec(&ruling).expect("fixed Court row")))?;
+        if let Some(relation) = relation {
+            builder.write_kernel_row(TABLE, key(b'X', &ruling.verdict), Some(vec![relation.code()]))?;
+        }
     }
     let status = (status.pending != 0 || status.refuted).then(|| borsh::to_vec(&status).expect("fixed Court status"));
     builder.write_kernel_row(TABLE, status_key, status)

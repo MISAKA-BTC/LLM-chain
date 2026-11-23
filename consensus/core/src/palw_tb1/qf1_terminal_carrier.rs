@@ -24,6 +24,23 @@ pub enum Qf1TerminalRelation {
     End,
 }
 
+impl Qf1TerminalRelation {
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Stop => 0,
+            Self::End => 1,
+        }
+    }
+
+    pub(crate) fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Stop),
+            1 => Some(Self::End),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Qf1TerminalCarrierError {
     Missing,
@@ -45,10 +62,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
         }
         let mut payload = Vec::with_capacity(TAG.len() + 1 + 64 + self.disclosure.len());
         payload.extend_from_slice(TAG);
-        payload.push(match self.relation {
-            Qf1TerminalRelation::Stop => 0,
-            Qf1TerminalRelation::End => 1,
-        });
+        payload.push(self.relation.code());
         payload.extend_from_slice(self.original_block.as_byte_slice());
         payload.extend_from_slice(self.disclosure);
         Ok(payload)
@@ -57,11 +71,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
     pub fn decode(payload: &'a [u8]) -> Result<Self, Qf1TerminalCarrierError> {
         use Qf1TerminalCarrierError::Encoding;
         let (tag, fields) = payload.strip_prefix(TAG).and_then(|bytes| bytes.split_first()).ok_or(Encoding)?;
-        let relation = match tag {
-            0 => Qf1TerminalRelation::Stop,
-            1 => Qf1TerminalRelation::End,
-            _ => return Err(Encoding),
-        };
+        let relation = Qf1TerminalRelation::from_code(*tag).ok_or(Encoding)?;
         let (block, disclosure) = fields.split_first_chunk::<64>().ok_or(Encoding)?;
         if disclosure.is_empty() || disclosure.len() > MAX_DISCLOSURE_BYTES {
             return Err(Encoding);

@@ -878,6 +878,7 @@ async fn exercise_prepared_exec_certificate(
             apply_palw_transition_retained_v8, revert_delta_v2,
         },
         palw_tb1::{
+            panel_mismatch::{PANEL_MISMATCH_DOMAIN, encode_panel_mismatch, panel_mismatch_message},
             panel_policy::MATERIAL_DOMAIN,
             panel_reply_carrier::{
                 PanelReplayCut, REPLAY_SIGNATURE_DOMAIN, actor_id, encode_panel_replies, panel_reply_commitment, replay_message,
@@ -1322,6 +1323,33 @@ async fn exercise_prepared_exec_certificate(
         let approval = node.take(template, "signed fixture PANEL approval before Stop refutation").await;
         await_certificate_fixture_checkpoint(node, &approval.header).await;
         assert_eq!(node.chain.tip_state().1.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
+
+        let (_, before_notice) = node.chain.tip_state();
+        assert!(!before_notice.qf1_terminal_blocks_award(original));
+        let relation = Qf1TerminalRelation::Stop;
+        let observation = Hash64::from_u64_word(89);
+        let notice_template = |node: &mut Rig, key: &ml_dsa_65::MLDSA65KeyPair| {
+            let marker = panel_mismatch_message(&draw, actor_id(&key.verification_key), relation, observation);
+            let signature = ml_dsa_65::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, [99; 32]).unwrap();
+            let payload = encode_panel_mismatch(&key.verification_key, relation, observation, &signature);
+            let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
+            let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
+            let mut miner = new_miner_data();
+            miner.extra_data = marker.to_vec();
+            stable_panel::heartbeat_with_transactions(node, miner, txs)
+        };
+        let rejected = notice_template(node, outsider).to_immutable();
+        assert!(before_notice.qf1_panel_mismatch_for_candidate(chain, original, approval.hash(), &rejected).is_none());
+        let template = notice_template(node, selected[0]);
+        let notice = node.take(template, "selected PANEL mismatch notice").await;
+        await_certificate_fixture_checkpoint(node, &notice.header).await;
+        let (_, held) = node.chain.tip_state();
+        assert!(held.qf1_panel_mismatch_pending(original, relation));
+        assert!(held.qf1_terminal_blocks_award(original));
+        let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(notice.hash()).unwrap();
+        let reverted = revert_delta_v2(&held, &journal, &node.bundle.state).unwrap();
+        assert_eq!(reverted.state_root(), before_notice.state_root());
+        assert!(!reverted.qf1_panel_mismatch_pending(original, relation));
     }
     let record = [token.as_slice(), &stop].concat();
     let mut marker = Sha3_512::new()
@@ -1356,9 +1384,13 @@ async fn exercise_prepared_exec_certificate(
     let (_, pending) = node.chain.tip_state();
     assert!(pending.qf1_terminal_verdict_pending(&verdict, case.header.daa_score));
     if native_certificate_fixture() {
-        let key = [b"V".as_slice(), &verdict].concat();
+        assert!(pending.qf1_panel_mismatch_pending(original, Qf1TerminalRelation::Stop));
         let rows = &pending.kernel_route_state_v1().unwrap().aux;
-        kaspa_consensus_core::palw_native_resource_v1::preflight_kernel_served_row_v1(212, &key, &rows[&(212, key.clone())]).unwrap();
+        for prefix in [b'V', b'X'] {
+            let key = [&[prefix][..], &verdict].concat();
+            kaspa_consensus_core::palw_native_resource_v1::preflight_kernel_served_row_v1(212, &key, &rows[&(212, key.clone())])
+                .unwrap();
+        }
     }
     let mut miner = new_miner_data();
     miner.extra_data = verdict.to_vec();
@@ -1369,6 +1401,11 @@ async fn exercise_prepared_exec_certificate(
     assert!(decided.qf1_terminal_blocks_award(original));
     assert!(decided.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
     if native_certificate_fixture() {
+        assert!(!decided.qf1_panel_mismatch_pending(original, Qf1TerminalRelation::Stop));
+        let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(decision.hash()).unwrap();
+        let reverted = revert_delta_v2(&decided, &journal, &node.bundle.state).unwrap();
+        assert_eq!(reverted.state_root(), pending.state_root());
+        assert!(reverted.qf1_panel_mismatch_pending(original, Qf1TerminalRelation::Stop));
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let path = dir.path().join("native-exec-court");
         node.api().checkpoint_database(&path);
@@ -1398,7 +1435,7 @@ async fn exercise_prepared_exec_certificate(
         let restored_draw = restored.qf1_panel_draw(original).unwrap();
         assert_eq!(restored_draw.certificate, cert.certificate());
         assert_eq!(restored.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
-        assert_eq!(prefixes, [b'A', b'B', b'C', b'D', b'E', b'I', b'O', b'P', b'R', b'S'].into_iter().collect());
+        assert_eq!(prefixes, [b'A', b'B', b'C', b'D', b'E', b'I', b'N', b'O', b'P', b'R', b'S'].into_iter().collect());
         peer_log!("TB1 native EXEC and Court close={} certificate={} verdict={}", close.hash(), accepted.hash(), decision.hash());
     }
 }
