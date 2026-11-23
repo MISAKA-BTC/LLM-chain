@@ -448,6 +448,25 @@ pub fn palw_private_moe2_tb1_genesis(
     isolated_g14_genesis(base, plan, TB1_BOOTSTRAP_MARKER)
 }
 
+const TB1_PANEL_MARKER: &[u8] = b"TB1PNL1";
+
+pub fn palw_private_moe2_tb1_panel_genesis(
+    base: &crate::config::genesis::GenesisBlock,
+    plan: Hash64,
+    panel_policy: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    if panel_policy == Hash64::default() {
+        return Err("an isolated TB1 PANEL genesis needs a policy commitment");
+    }
+    isolated_g14_genesis(base, plan, &[TB1_PANEL_MARKER, panel_policy.as_byte_slice()].concat())
+}
+
+fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
+    let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
+    let digest = profile[marker..].strip_prefix(TB1_PANEL_MARKER)?;
+    Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
+}
+
 fn isolated_g14_genesis(
     base: &crate::config::genesis::GenesisBlock,
     isolation: Hash64,
@@ -490,7 +509,9 @@ impl Params {
         let payload = self.genesis.coinbase_payload;
         let profile_end = payload.len().checked_sub(PALW_G14_TEST_GENESIS_MARKER_V1.len() + 64)?;
         let profile = &payload[..profile_end];
-        if !(profile.ends_with(MOE2_REGISTRATION_MARKER) || profile.ends_with(TB1_BOOTSTRAP_MARKER))
+        if !(profile.ends_with(MOE2_REGISTRATION_MARKER)
+            || profile.ends_with(TB1_BOOTSTRAP_MARKER)
+            || tb1_panel_genesis_policy(profile).is_some())
             || !self.has_isolated_g14_genesis_v1()
         {
             return None;
@@ -503,8 +524,18 @@ impl Params {
         self.private_moe2_registration_from()?;
         let payload = self.genesis.coinbase_payload;
         let (head, plan) = payload.split_at(payload.len() - 64);
-        head.strip_suffix(PALW_G14_TEST_GENESIS_MARKER_V1)?.strip_suffix(TB1_BOOTSTRAP_MARKER)?;
+        let profile = head.strip_suffix(PALW_G14_TEST_GENESIS_MARKER_V1)?;
+        if !profile.ends_with(TB1_BOOTSTRAP_MARKER) && tb1_panel_genesis_policy(profile).is_none() {
+            return None;
+        }
         Some(Hash64::from_bytes(plan.try_into().ok()?))
+    }
+
+    pub fn private_tb1_panel_policy(&self) -> Option<Hash64> {
+        self.private_moe2_registration_from()?;
+        let payload = self.genesis.coinbase_payload;
+        let head = &payload[..payload.len() - 64];
+        tb1_panel_genesis_policy(head.strip_suffix(PALW_G14_TEST_GENESIS_MARKER_V1)?)
     }
 
     /// **Is this a testnet-12 drill genesis?** The coinbase is the drill marker, the merkle root

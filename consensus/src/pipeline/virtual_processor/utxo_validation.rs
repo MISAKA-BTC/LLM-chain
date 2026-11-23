@@ -2466,6 +2466,9 @@ impl VirtualStateProcessor {
         if let Some(preparation) = self.resolve_private_tb1_preparation(&candidate, selected_parent)? {
             return Ok(Some(preparation));
         }
+        if let Some(close) = self.resolve_private_tb1_panel_close(&candidate, selected_parent, state)? {
+            return Ok(Some(close));
+        }
         if let Some(certificate) = self.resolve_private_tb1_certificate(&candidate, selected_parent, state)? {
             return Ok(Some(certificate));
         }

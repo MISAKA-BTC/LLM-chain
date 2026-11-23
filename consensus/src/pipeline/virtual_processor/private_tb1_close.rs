@@ -81,6 +81,28 @@ impl VirtualStateProcessor {
         }
     }
 
+    pub(super) fn resolve_private_tb1_panel_close(
+        &self,
+        candidate: &Block,
+        parent: Hash64,
+        state: &PalwChainStateV2,
+    ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        let Some(policy) = self.private_tb1_panel_policy else { return Ok(None) };
+        let Some(rules) = self.private_moe2_exec_rules else { return Ok(None) };
+        match kaspa_consensus_core::palw_tb1::panel_policy::verify_pinned_panel_close(
+            &CloseHistory(self),
+            policy,
+            rules.chain,
+            parent,
+            state,
+            candidate,
+            rules.max_block_mass as usize,
+        ) {
+            Ok(receipt) => Ok(receipt.map(Qf1TerminalUpdate::PanelClose)),
+            Err(error) => private_tb1_evidence_result(Err(error)),
+        }
+    }
+
     pub(super) fn resolve_private_tb1_certificate(
         &self,
         candidate: &Block,

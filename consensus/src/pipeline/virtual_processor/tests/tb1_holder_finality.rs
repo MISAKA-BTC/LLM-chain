@@ -826,6 +826,25 @@ fn native_certificate_fixture() -> bool {
     std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE").is_some()
 }
 
+fn native_fixture_panel_policy() -> (kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy, ml_dsa_65::MLDSA65KeyPair) {
+    use kaspa_consensus_core::palw_tb1::{panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id};
+    let mut candidates = [[91; 32], [92; 32], [93; 32]].map(|seed| {
+        let key = ml_dsa_65::generate_key_pair(seed);
+        (actor_id(&key.verification_key), 1)
+    });
+    candidates.sort_unstable();
+    let provider = ml_dsa_65::generate_key_pair([96; 32]);
+    (
+        Tb1PanelPolicy {
+            candidates,
+            seats: 2,
+            material_provider: provider.verification_key.as_slice().try_into().unwrap(),
+            max_originals: 1,
+        },
+        provider,
+    )
+}
+
 async fn await_certificate_fixture_checkpoint(node: &Rig, tip: &Header) {
     if native_certificate_fixture() {
         tokio::time::timeout(Duration::from_secs(5), model_audit::await_pruning_capture(node, tip.pruning_point))
@@ -858,8 +877,8 @@ async fn exercise_prepared_exec_certificate(
             apply_palw_transition_retained_v8, revert_delta_v2,
         },
         palw_tb1::{
-            panel_close::{PanelCloseInputs, verify_indexed_panel_close},
-            panel_reply_carrier::{actor_id, replay_policy_id},
+            panel_policy::MATERIAL_DOMAIN,
+            panel_reply_carrier::replay_policy_id,
             publication::{
                 BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, verify_prepared_exec_certificate,
             },
@@ -1144,15 +1163,15 @@ async fn exercise_prepared_exec_certificate(
             Some("QF1 Original arrived at or after PANEL close"),
         );
 
-        let mut candidates = [[91; 32], [92; 32], [93; 32]].map(|seed| {
-            let key = ml_dsa_65::generate_key_pair(seed);
-            (actor_id(&key.verification_key), 1u64)
-        });
-        candidates.sort_unstable();
+        let (panel_policy, provider) = native_fixture_panel_policy();
+        let candidates = panel_policy.candidates;
         let material = Hash64::from_u64_word(83);
-        let policy = replay_policy_id(2);
-        // Compute the established holder preimage independently of the native
-        // index reader. The fixture supplies the pool and material reservation.
+        let policy = replay_policy_id(panel_policy.seats);
+        // Compute the historical consumer commitment independently. Sign the
+        // assignment to this admitted Original under the genesis-pinned key.
+        let (_, _, row) = state.qf1_panel_intake(close.hash(), panel_parent).unwrap().next().unwrap().unwrap();
+        let message = panel_policy.material_message(chain, close.hash(), original, &row, material);
+        let assignment = ml_dsa_65::sign(&provider.signing_key, &message, MATERIAL_DOMAIN, [97; 32]).unwrap();
         let mut consumers = Sha3_512::new()
             .chain_update(b"MISAKA/private/QF1/local-panel-inputs/v1")
             .chain_update(closure.consumer_set_root)
@@ -1180,76 +1199,21 @@ async fn exercise_prepared_exec_certificate(
         };
         let mut miner = new_miner_data();
         miner.extra_data = cohort.commitment(panel_parent).to_vec();
-        let template = stable_panel::heartbeat(node, miner);
-        let candidate = template.clone().to_immutable();
-        let materials = [(original, material)];
-        let verify = |materials| {
-            verify_indexed_panel_close(
-                panel_parent,
-                &state,
-                &candidate,
-                close.hash(),
-                closure,
-                PanelCloseInputs { materials, candidates: &candidates, draw_policy: policy },
-            )
-        };
-        let receipt = verify(&materials).unwrap();
-        assert_eq!(receipt.closure().consumer_set_root, cohort.consumer_set_root);
-        assert!(verify(&[]).is_err());
-        let panel_close = node.take(template, "PANEL close committing the indexed intake").await;
-        assert_eq!(panel_close.hash(), candidate.hash());
-        let point = *node.chain.tip_state().1.last_point().unwrap();
-        let (_, mut actual) = node.vp().palw_state_v2_store.read().delta_of(point.block).unwrap();
-        assert!(node.chain.tip_state().1.tb1_panel_close(point.block).is_none());
-        // The private fixture supplies the verified policy inputs. Store only
-        // the resulting PANEL close write alongside the ordinary block journal.
-        let params = &node.bundle.state;
-        let (_, delta, _, _) = apply_palw_transition_retained_v8(
-            &state,
-            params,
-            None,
-            &point,
-            &[],
-            PalwBlockWorkV3::None,
-            &[],
-            Hash64::default(),
-            false,
-            false,
-            false,
-            false,
-            &PalwTransitionExtrasV1 { private_moe2_registration: true, ..Default::default() },
-            PositiveCaseReplayInputV2 {
-                selected_parent: panel_parent,
-                live_case_cap: 0,
-                load: &mut |_, _| panic!("TB1 fixture has no Assignment cases"),
-            },
-            None,
-            Some(Qf1TerminalUpdate::PanelClose(receipt)),
-        )
-        .unwrap();
-        let key = [b"C".as_slice(), point.block.as_byte_slice()].concat();
-        actual.entries.push(
-            delta
-                .entries
-                .iter()
-                .find(|entry| matches!(entry, PalwDeltaEntryV2::KernelRouteRow { key: row_key, .. } if row_key == &key))
-                .unwrap()
-                .clone(),
-        );
-        let retained = apply_delta_v2(&state, &actual, params).unwrap();
-        let recorded = retained.tb1_panel_close(point.block).unwrap();
+        let invalid_payload = panel_policy.carrier(close.hash(), &[(Hash64::from_u64_word(84), &assignment)]);
+        let invalid = stable_panel::evidence_template(node, miner.clone(), invalid_payload).to_immutable();
+        assert!(node.vp().resolve_private_tb1_panel_close(&invalid, panel_parent, &state).unwrap().is_none());
+        let missing = stable_panel::evidence_template(node, miner.clone(), panel_policy.carrier(close.hash(), &[])).to_immutable();
+        assert!(node.vp().resolve_private_tb1_panel_close(&missing, panel_parent, &state).unwrap().is_none());
+        let template = stable_panel::evidence_template(node, miner, panel_policy.carrier(close.hash(), &[(material, &assignment)]));
+        let panel_close = node.take(template, "PANEL close committing the indexed intake and signed material").await;
+        let (_, retained) = node.chain.tip_state();
+        let recorded = retained.tb1_panel_close(panel_close.hash()).expect("ordinary acceptance recorded the PANEL close");
         assert_eq!(recorded.closure().commitment(panel_parent), cohort.commitment(panel_parent));
-        let reverted = revert_delta_v2(&retained, &actual, params).unwrap();
+        let (_, actual) = node.vp().palw_state_v2_store.read().delta_of(panel_close.hash()).unwrap();
+        let reverted = revert_delta_v2(&retained, &actual, &node.bundle.state).unwrap();
         assert_eq!(reverted.state_root(), state.state_root());
-        assert!(reverted.tb1_panel_close(point.block).is_none());
-        {
-            let vp = node.vp();
-            let mut store = vp.palw_state_v2_store.write();
-            let record = PalwStateDeltaRecordV2 { state_root: retained.state_root(), delta_borsh: borsh::to_vec(&actual).unwrap() };
-            store.set_delta_record_for_tests(point.block, record).unwrap();
-            store.set_tip_for_tests(point.block, &retained).unwrap();
-        }
-        panel_close_hash = Some((point.block, panel_parent, cohort.commitment(panel_parent)));
+        assert!(reverted.tb1_panel_close(panel_close.hash()).is_none());
+        panel_close_hash = Some((panel_close.hash(), panel_parent, cohort.commitment(panel_parent)));
         await_certificate_fixture_checkpoint(node, &panel_close.header).await;
         let panel_q = panel.qualification();
         let tip = loop {
@@ -1413,7 +1377,20 @@ async fn run(stable: bool, registered: bool) {
         _ => prediction::bind(a, *norm),
     });
     let parts = if registered {
-        let (mut config, _, premine, floats) = parts_custom(Some(FENCE), false, |p| arm_private_registration(p, true));
+        let (mut config, _, premine, floats) = parts_custom(Some(FENCE), false, |p| {
+            let base = p.genesis.clone();
+            arm_private_registration(p, true);
+            if native_certificate_fixture() {
+                // The registered QF1 fixture still supplies its verified preparation
+                // directly. Only this isolated genesis pins the PANEL policy.
+                p.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(
+                    &base,
+                    Hash64::from_u64_word(64),
+                    native_fixture_panel_policy().0.id(),
+                )
+                .unwrap();
+            }
+        });
         if native_certificate_fixture() {
             config.params.blockrate.finality_depth = 1;
             config.params.blockrate.pruning_depth = 12;

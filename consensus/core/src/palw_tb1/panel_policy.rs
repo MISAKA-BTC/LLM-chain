@@ -1,0 +1,182 @@
+//! Genesis-pinned independent PANEL policy for isolated QF1 execution.
+//! The service provider signs the material assignment for each admitted
+//! Original. These assignments carry no claim credit or monetary debit.
+use super::{
+    exec_close_carrier::ExecCloseCarrier,
+    panel_close::{PanelCloseInputs, PanelCloseReceipt, verify_indexed_panel_close},
+    panel_reply_carrier::{actor_id, replay_policy_id},
+    release_batch_carrier::SIGNATURE_BYTES,
+    signatures,
+};
+use crate::{
+    Hash64,
+    api::ConsensusApi,
+    block::Block,
+    palw_panel_v2::PALW_DRAW_WEIGHT_MAX_MSK_V1,
+    palw_state_v2::{PalwChainStateV2, Qf1PanelOriginal},
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
+use sha3::{Digest, Sha3_512};
+use std::io;
+
+const TAG: &[u8; 8] = b"TB1PNC01";
+const MAX_ORIGINALS: usize = 16;
+const ASSIGNMENT_BYTES: usize = 64 + SIGNATURE_BYTES;
+pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignment/v1";
+
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
+pub struct Tb1PanelPolicy {
+    pub candidates: [(Hash64, u64); 3],
+    pub seats: u32,
+    pub material_provider: [u8; 1952],
+    pub max_originals: u8,
+}
+
+impl Tb1PanelPolicy {
+    pub fn id(&self) -> Hash64 {
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/private/TB1/PANEL/isolated-policy/v1")
+                .chain_update(borsh::to_vec(self).expect("fixed PANEL policy encoding"))
+                .finalize()
+                .into(),
+        )
+    }
+
+    pub fn carrier(&self, close: Hash64, assignments: &[(Hash64, &MLDSA65Signature)]) -> Vec<u8> {
+        let policy = borsh::to_vec(self).expect("fixed PANEL policy encoding");
+        let mut bytes = [TAG.as_slice(), close.as_byte_slice(), &policy].concat();
+        for (material, signature) in assignments {
+            bytes.extend_from_slice(material.as_byte_slice());
+            bytes.extend_from_slice(signature.as_slice());
+        }
+        bytes
+    }
+
+    pub fn material_message(
+        &self,
+        chain: [u8; 64],
+        exec_close: Hash64,
+        original: Hash64,
+        row: &Qf1PanelOriginal,
+        material: Hash64,
+    ) -> [u8; 64] {
+        Sha3_512::new()
+            .chain_update(MATERIAL_DOMAIN)
+            .chain_update(chain)
+            .chain_update(self.id().as_bytes())
+            .chain_update(exec_close.as_bytes())
+            .chain_update(original.as_bytes())
+            .chain_update(row.original_block.as_bytes())
+            .chain_update(row.registration.as_bytes())
+            .chain_update(row.funding_ref.as_bytes())
+            .chain_update(row.deadline.to_be_bytes())
+            .chain_update(material.as_bytes())
+            .finalize()
+            .into()
+    }
+}
+
+fn invalid(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+pub fn verify_pinned_panel_close(
+    native: &dyn ConsensusApi,
+    policy_id: Hash64,
+    chain: [u8; 64],
+    parent: Hash64,
+    state: &PalwChainStateV2,
+    candidate: &Block,
+    max_bytes: usize,
+) -> io::Result<Option<PanelCloseReceipt>> {
+    let mut carriers = candidate.transactions.iter().filter_map(|tx| {
+        (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
+        tx.payload.strip_prefix(TAG)
+    });
+    let Some(payload) = carriers.next() else { return Ok(None) };
+    if carriers.next().is_some() {
+        return Err(invalid("multiple QF1 PANEL close carriers"));
+    }
+    let (close, mut payload) = payload.split_first_chunk::<64>().ok_or_else(|| invalid("short QF1 PANEL close carrier"))?;
+    let close = Hash64::from_bytes(*close);
+    let policy = Tb1PanelPolicy::deserialize(&mut payload).map_err(|_| invalid("invalid QF1 PANEL policy encoding"))?;
+    let cap = usize::from(policy.max_originals);
+    if policy.id() != policy_id
+        || cap == 0
+        || cap > MAX_ORIGINALS
+        || payload.len() % ASSIGNMENT_BYTES != 0
+        || payload.len() / ASSIGNMENT_BYTES > cap
+        || policy.seats == 0
+        || policy.seats as usize > policy.candidates.len()
+        || policy
+            .candidates
+            .iter()
+            .any(|(actor, weight)| *actor == Hash64::default() || *weight == 0 || *weight > PALW_DRAW_WEIGHT_MAX_MSK_V1)
+        || policy.candidates.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+    {
+        return Err(invalid("QF1 PANEL policy differs from its pinned capacity or population"));
+    }
+    let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing QF1 PANEL EXEC close"))?;
+    let (exec, panel) =
+        state.tb1_exec_panel_preparation(receipt.preparation, parent).ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
+    if panel.round().chain_id != chain
+        || panel.round().close_blue_score != candidate.header.blue_score
+        || candidate.header.daa_score >= panel.round().release_from_daa
+        || state.tb1_exec_certificate(close).is_none()
+    {
+        return Err(invalid("QF1 PANEL close outside the prepared round"));
+    }
+    let provider = MLDSA65VerificationKey::new(policy.material_provider);
+    let provider_id = actor_id(&provider);
+    let is_candidate = |id| policy.candidates.iter().any(|&(actor, _)| actor == id);
+    let exec_q = exec.qualification();
+    let panel_q = panel.qualification();
+    if is_candidate(provider_id)
+        || exec_q
+            .roster()
+            .holder_keys
+            .iter()
+            .chain(panel_q.roster().holder_keys)
+            .map(actor_id)
+            .any(|id| is_candidate(id) || id == provider_id)
+    {
+        return Err(invalid("QF1 PANEL policy reuses a holder or provider identity"));
+    }
+    let mut intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
+    let mut materials = Vec::new();
+    for bytes in payload.chunks_exact(ASSIGNMENT_BYTES) {
+        let (_, original, row) =
+            intake.next().ok_or_else(|| invalid("extra QF1 PANEL material assignment"))?.map_err(io::Error::other)?;
+        let (material, signature) = bytes.split_first_chunk::<64>().unwrap();
+        let material = Hash64::from_bytes(*material);
+        let message = policy.material_message(chain, close, original, &row, material);
+        if material == Hash64::default()
+            || row.deadline <= candidate.header.daa_score
+            || !signatures::verify(&provider, signature, &message, MATERIAL_DOMAIN)
+        {
+            return Err(invalid("invalid QF1 PANEL material assignment"));
+        }
+        materials.push((original, material));
+    }
+    if intake.next().is_some() {
+        return Err(invalid("missing QF1 PANEL material assignment"));
+    }
+
+    let origin = native.get_block(close).map_err(io::Error::other)?;
+    if origin.hash() != close {
+        return Err(invalid("QF1 PANEL EXEC body differs from its close"));
+    }
+    let closure = ExecCloseCarrier::closure_from_block(&origin, max_bytes).map_err(|_| invalid("invalid QF1 PANEL EXEC carrier"))?;
+    verify_indexed_panel_close(
+        parent,
+        state,
+        candidate,
+        close,
+        &closure,
+        PanelCloseInputs { materials: &materials, candidates: &policy.candidates, draw_policy: replay_policy_id(policy.seats) },
+    )
+    .map(Some)
+}
