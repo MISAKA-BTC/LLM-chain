@@ -833,7 +833,9 @@ fn native_replay_fixture() -> bool {
 }
 
 fn native_readout_fixture() -> bool {
-    native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_READOUT_COURT").is_some()
+    native_certificate_fixture()
+        && (std::env::var_os("MISAKA_PRIVATE_TB1_READOUT_COURT").is_some()
+            || std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some())
 }
 
 fn native_fixture_panel_actors() -> [ml_dsa_65::MLDSA65KeyPair; 3] {
@@ -875,7 +877,7 @@ async fn exercise_prepared_exec_certificate(
     slot: &kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     registration: &[u8],
     replay: Option<(&ExecInputBatch<'_>, &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>)>,
-    readout: Option<(&kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1, &kaspa_consensus_core::palw_qf1::ReadoutMetadata)>,
+    readout: Option<(&misaka_palw_tir_exec::node::TirArtifactV1, &kaspa_consensus_core::palw_qf1::ReadoutMetadata)>,
 ) {
     use crate::model::stores::palw_state_v2::PalwStateDeltaRecordV2;
     use kaspa_consensus_core::{
@@ -1126,8 +1128,9 @@ async fn exercise_prepared_exec_certificate(
         };
         borsh::BorshSerialize::serialize(&original, &mut body.as_mut_slice()).unwrap();
     }
-    let readout = readout.map(|(class, metadata)| {
-        let fixture = readout_court::committed_disclosures(class, metadata, correct_attempt, 3);
+    let readout = readout.map(|(artifact, metadata)| {
+        let tir_artifact = std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some().then_some(artifact);
+        let fixture = readout_court::committed_disclosures(&artifact.class().unwrap(), metadata, correct_attempt, 3, tir_artifact);
         borsh::BorshSerialize::serialize(&fixture.body, &mut body.as_mut_slice()).unwrap();
         fixture
     });
@@ -1177,19 +1180,20 @@ async fn exercise_prepared_exec_certificate(
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
     if let Some(readout) = readout {
-        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalRuling, READOUT_CASE_DOMAIN, READOUT_VERDICT_DOMAIN};
+        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling;
+        let relation = readout.relation;
+        let (case_domain, verdict_domain) = relation.certified_case_domains().unwrap();
         let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
         let case_template = |node: &mut Rig, disclosure: &[u8]| {
             let marker: [u8; 64] = Sha3_512::new()
-                .chain_update(READOUT_CASE_DOMAIN)
+                .chain_update(case_domain)
                 .chain_update(chain)
                 .chain_update(original_block.as_bytes())
                 .chain_update(original.as_bytes())
                 .chain_update(disclosure)
                 .finalize()
                 .into();
-            let payload =
-                Qf1TerminalCarrier { relation: Qf1TerminalRelation::ReadoutChunk, original_block, disclosure }.encode().unwrap();
+            let payload = Qf1TerminalCarrier { relation, original_block, disclosure }.encode().unwrap();
             let mut miner = new_miner_data();
             miner.extra_data = marker.to_vec();
             let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
@@ -1203,7 +1207,10 @@ async fn exercise_prepared_exec_certificate(
         for (wire, failure) in [
             (readout.wrong_path, "unauthenticated QF1 Readout record"),
             (wrong_metadata, "QF1 Readout metadata differs from the signed descriptor"),
-        ] {
+        ]
+        .into_iter()
+        .chain(readout.wrong_parameter.map(|wire| (wire, "unauthenticated QF1 TIR parameter evidence")))
+        {
             let (_, template) = case_template(node, &wire);
             let candidate = template.to_immutable();
             let source = Moe2AwardSource::from_transactions(candidate.transactions.iter()).unwrap();
@@ -1212,10 +1219,10 @@ async fn exercise_prepared_exec_certificate(
 
         for (disclosure, refuted) in [(readout.valid, false), (readout.refuted, true)] {
             let (marker, template) = case_template(node, &disclosure);
-            let case = node.take(template, "QF1 Readout compression case").await;
+            let case = node.take(template, "QF1 committed computation case").await;
             await_certificate_fixture_checkpoint(node, &case.header).await;
             let verdict: [u8; 64] = Sha3_512::new()
-                .chain_update(READOUT_VERDICT_DOMAIN)
+                .chain_update(verdict_domain)
                 .chain_update(case.hash().as_bytes())
                 .chain_update(marker)
                 .chain_update([u8::from(refuted)])
@@ -1226,7 +1233,7 @@ async fn exercise_prepared_exec_certificate(
             let mut miner = new_miner_data();
             miner.extra_data = verdict.to_vec();
             let template = stable_panel::heartbeat(node, miner);
-            let decision = node.take(template, "QF1 Readout compression verdict").await;
+            let decision = node.take(template, "QF1 committed computation verdict").await;
             await_certificate_fixture_checkpoint(node, &decision.header).await;
             let (_, state) = node.chain.tip_state();
             assert_eq!(state.qf1_terminal_blocks_award(original), refuted);
@@ -1234,7 +1241,7 @@ async fn exercise_prepared_exec_certificate(
             let restored = revert_delta_v2(&state, &journal, &node.bundle.state).unwrap();
             assert_eq!(restored.state_root(), pending.state_root());
             assert!(restored.qf1_terminal_verdict_pending(&verdict, decision.header.daa_score));
-            peer_log!("TB1 native Readout Court refuted={refuted} case={} verdict={}", case.hash(), decision.hash());
+            peer_log!("TB1 native Court relation={relation:?} refuted={refuted} case={} verdict={}", case.hash(), decision.hash());
         }
         return;
     }
@@ -2206,7 +2213,7 @@ async fn run(stable: bool, registered: bool) {
             let readout = native_readout_fixture().then(|| {
                 assert!(full.is_none() && !native_replay_fixture());
                 let (artifact, norm) = exercise.as_ref().unwrap();
-                (artifact.class().unwrap(), prediction::readout_metadata(*norm, b"unit scale"))
+                (artifact, prediction::readout_metadata(*norm, b"unit scale"))
             });
             exercise_prepared_exec_certificate(
                 &mut receiver,
@@ -2219,7 +2226,7 @@ async fn run(stable: bool, registered: bool) {
                 &slot,
                 context,
                 native_replay_fixture().then(|| (&inputs, instance.as_ref().unwrap())),
-                readout.as_ref().map(|(class, metadata)| (class, metadata)),
+                readout.as_ref().map(|(artifact, metadata)| (*artifact, metadata)),
             )
             .await;
             if native_certificate_fixture() {

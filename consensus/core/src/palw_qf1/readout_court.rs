@@ -27,22 +27,8 @@ pub(crate) fn judge_registered_readout(
     registration: &ExecRegistration<'_>,
     wire: &[u8],
 ) -> Result<TerminalOutcome, &'static str> {
-    let ExecRegistrationProfile::Qf1Local { descriptor, .. } = registration.profile else {
-        return Err("missing QF1 Readout descriptor");
-    };
-    let record = parent.tir_class_v1(&registration.class_id).ok_or("unregistered QF1 TIR class")?;
-    let artifact = parent.class(&registration.class_id).ok_or("missing QF1 model registration")?.artifact_root;
-    if artifact != registration.model_root {
-        return Err("QF1 Readout model differs from the native registration");
-    }
-    ReadoutRegistration {
-        class: registration.class_id,
-        artifact,
-        tokenizer: registration.tokenizer,
-        descriptor,
-        max_leaves: registration.max_leaves,
-    }
-    .judge(terminal, record, wire)
+    let (model, record) = ReadoutRegistration::from_native(parent, registration)?;
+    model.judge(terminal, record, wire)
 }
 
 /// The model and Readout identities already authenticated by the EXEC input reader.
@@ -55,12 +41,43 @@ pub struct ReadoutRegistration {
 }
 
 impl ReadoutRegistration {
+    pub(super) fn from_native<'a>(
+        parent: &'a PalwChainStateV2,
+        registration: &ExecRegistration<'_>,
+    ) -> Result<(Self, &'a PalwTirClassRecordV1), &'static str> {
+        let ExecRegistrationProfile::Qf1Local { descriptor, .. } = registration.profile else {
+            return Err("missing QF1 Readout descriptor");
+        };
+        let record = parent.tir_class_v1(&registration.class_id).ok_or("unregistered QF1 TIR class")?;
+        let artifact = parent.class(&registration.class_id).ok_or("missing QF1 model registration")?.artifact_root;
+        if artifact != registration.model_root {
+            return Err("QF1 Readout model differs from the native registration");
+        }
+        let model = Self {
+            class: registration.class_id,
+            artifact,
+            tokenizer: registration.tokenizer,
+            descriptor,
+            max_leaves: registration.max_leaves,
+        };
+        Ok((model, record))
+    }
+
     pub fn judge(
         &self,
         terminal: &Qf1TerminalContext<'_>,
         record: &PalwTirClassRecordV1,
         wire: &[u8],
     ) -> Result<TerminalOutcome, &'static str> {
+        let (space, binding, wire) = self.open_program(record, wire)?;
+        judge_readout(terminal, &space, &binding, self.max_leaves, wire)
+    }
+
+    pub(super) fn open_program<'a>(
+        &self,
+        record: &PalwTirClassRecordV1,
+        wire: &'a [u8],
+    ) -> Result<(PalwTirStepSpaceV1, ReadoutBinding, &'a [u8]), &'static str> {
         let (len, wire) = wire.split_first_chunk::<4>().ok_or("missing QF1 Readout layout length")?;
         let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| "QF1 Readout layout length")?;
         if len > u16::MAX as usize {
@@ -86,7 +103,7 @@ impl ReadoutRegistration {
         if binding.instance_descriptor(metadata.manifest, self.class, &metadata.scales) != self.descriptor {
             return Err("QF1 Readout metadata differs from the signed descriptor");
         }
-        judge_readout(terminal, &space, &binding, self.max_leaves, wire)
+        Ok((space, binding, wire))
     }
 }
 
@@ -97,18 +114,9 @@ fn judge_readout(
     max_leaves: u64,
     wire: &[u8],
 ) -> Result<TerminalOutcome, &'static str> {
-    let [l, t, _, count] = terminal.counts;
-    let l = u32::try_from(l).map_err(|_| "QF1 Readout input length")?;
-    let t = u32::try_from(t).map_err(|_| "QF1 Readout output length")?;
-    check_capacity(l, terminal.decode_limit)?;
-    let chunks = record_count(t)?;
-    let job = PalwTirJobShapeV1 { prefill: l, positions: l + t - 1 };
-    let expected_count = space.running_commit_tiles(&job, job.positions) + u128::from(t) + u128::from(chunks) + 3;
-    if t > terminal.decode_limit || count > max_leaves || u128::from(count) != expected_count {
-        return Err("QF1 Readout trace differs from program or registration geometry");
-    }
-    let trace = TreeRoot::from_claimed_digest(terminal.attempt, TreeKind::Trace, count, terminal.roots[3].as_bytes())?;
-    let path_depth = (u64::BITS - (count - 1).leading_zeros()) as usize;
+    let (job, t, chunks, trace) = trace_geometry(terminal, space, max_leaves)?;
+    let l = job.prefill;
+    let count = trace.count();
     let (index, mut witness) = wire.split_first_chunk::<4>().ok_or("missing QF1 Readout chunk index")?;
     let index = u32::from_le_bytes(*index);
     if index >= chunks {
@@ -116,11 +124,11 @@ fn judge_readout(
     }
     let first_chunk = count - 1 - u64::from(chunks);
     let previous = if index > 0 {
-        Some(read_chunk(read_opening(&trace, first_chunk + u64::from(index) - 1, LAST_CHUNK_BYTES, path_depth, &mut witness)?)?)
+        Some(read_chunk(read_opening(&trace, first_chunk + u64::from(index) - 1, LAST_CHUNK_BYTES, &mut witness)?)?)
     } else {
         None
     };
-    let current = read_chunk(read_opening(&trace, first_chunk + u64::from(index), LAST_CHUNK_BYTES, path_depth, &mut witness)?)?;
+    let current = read_chunk(read_opening(&trace, first_chunk + u64::from(index), LAST_CHUNK_BYTES, &mut witness)?)?;
     let offset = index as usize * CHUNK_BYTES;
     let len = (encoded_len(t)? as usize - offset).min(CHUNK_BYTES);
     let mut source = Vec::with_capacity(len);
@@ -155,10 +163,11 @@ fn judge_readout(
                 }
                 let position = l - 1 + step;
                 let (_, node) = binding.producers()[role];
-                let within = space.commit_offset_at(position, role + 1, node, tile).ok_or("missing QF1 Readout source coordinate")?;
+                let within =
+                    space.commit_geometry_at(position, role + 1, node, tile).ok_or("missing QF1 Readout source coordinate")?.0;
                 let ordinal = 1 + space.running_commit_tiles(&job, position) + u128::from(step) + u128::from(within);
                 let ordinal = u64::try_from(ordinal).map_err(|_| "QF1 Readout source ordinal overflow")?;
-                let record = read_opening(&trace, ordinal, TILE_RECORD_BYTES, path_depth, &mut witness)?;
+                let record = read_opening(&trace, ordinal, TILE_RECORD_BYTES, &mut witness)?;
                 (bytes, skip) = (read_tile(record, position, role, node, tile)?, tile_byte % TILE_BYTES);
             }
         }
@@ -176,13 +185,32 @@ fn judge_readout(
     })
 }
 
-fn read_opening<'a>(
+pub(super) fn trace_geometry(
+    terminal: &Qf1TerminalContext<'_>,
+    space: &PalwTirStepSpaceV1,
+    max_leaves: u64,
+) -> Result<(PalwTirJobShapeV1, u32, u32, TreeRoot), &'static str> {
+    let [l, t, _, count] = terminal.counts;
+    let l = u32::try_from(l).map_err(|_| "QF1 Readout input length")?;
+    let t = u32::try_from(t).map_err(|_| "QF1 Readout output length")?;
+    check_capacity(l, terminal.decode_limit)?;
+    let chunks = record_count(t)?;
+    let job = PalwTirJobShapeV1 { prefill: l, positions: l + t - 1 };
+    let expected_count = space.running_commit_tiles(&job, job.positions) + u128::from(t) + u128::from(chunks) + 3;
+    if t > terminal.decode_limit || count > max_leaves || u128::from(count) != expected_count {
+        return Err("QF1 Readout trace differs from program or registration geometry");
+    }
+    let trace = TreeRoot::from_claimed_digest(terminal.attempt, TreeKind::Trace, count, terminal.roots[3].as_bytes())?;
+    Ok((job, t, chunks, trace))
+}
+
+pub(super) fn read_opening<'a>(
     trace: &TreeRoot,
     ordinal: u64,
     record_len: usize,
-    path_depth: usize,
     wire: &mut &'a [u8],
 ) -> Result<&'a [u8], &'static str> {
+    let path_depth = (u64::BITS - (trace.count() - 1).leading_zeros()) as usize;
     let (record, rest) = wire.split_at_checked(record_len).ok_or("short QF1 Readout record")?;
     let (path, rest) = rest.split_at_checked(path_depth * 64).ok_or("short QF1 Readout opening")?;
     let path = path.chunks_exact(64).map(|word| word.try_into().unwrap()).collect::<Vec<_>>();

@@ -908,15 +908,21 @@ impl PalwTirStepSpaceV1 {
         None
     }
 
-    /// Offset within a position's committed node outputs, before state checkpoints.
-    pub(crate) fn commit_offset_at(&self, position: u32, occurrence: usize, node: u16, tile: u32) -> Option<u64> {
+    /// Offset, type and width of a committed tile before state checkpoints.
+    pub(crate) fn commit_geometry_at(&self, position: u32, occurrence: usize, node: u16, tile: u32) -> Option<(u64, DType, u32)> {
         let &(block, _) = self.occurrences.get(occurrence)?;
         let prefix = self.occurrences[..occurrence].iter().map(|&(block, _)| self.block_leaves_at(block, position)).sum::<u64>();
         let h = self.h_of(block, position);
         let mut offset = prefix;
+        let tile = u64::from(tile);
         for commit in &self.blocks[block as usize].commits {
             if commit.node == node {
-                return (u64::from(tile) < commit.tiles(h)).then_some(offset + u64::from(tile));
+                if tile >= commit.tiles(h) {
+                    return None;
+                }
+                let width = u64::from(commit.tile_len);
+                let lanes = (commit.elements(h) - tile * width).min(width) as u32;
+                return Some((offset + tile, commit.dtype, lanes));
             }
             offset += commit.tiles(h);
         }
@@ -934,7 +940,7 @@ impl PalwTirStepSpaceV1 {
             if occ == post_occ && !job.runs_post(a) {
                 return None;
             }
-            self.commit_offset_at(a, occ, node, coord.tile_index)?
+            self.commit_geometry_at(a, occ, node, coord.tile_index)?.0
         } else {
             for (i, (b, _)) in self.occurrences.iter().enumerate() {
                 if i == post_occ && !job.runs_post(a) {

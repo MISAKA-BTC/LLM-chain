@@ -59,7 +59,7 @@ impl PublishedPanelMismatch {
         });
         let (&relation, fields) = carriers.next()?.split_first()?;
         let relation = Qf1TerminalRelation::from_code(relation)?;
-        if relation == Qf1TerminalRelation::ReadoutChunk {
+        if !relation.allows_mismatch_notice() {
             return None;
         }
         let (observation, fields) = fields.split_first_chunk::<64>()?;

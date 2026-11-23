@@ -7,6 +7,7 @@ use misaka_palw_tir::{Block, DType, Dim, Prim, Ref, TensorType};
 pub mod readout_chunks;
 pub mod readout_court;
 pub mod terminal;
+pub mod tir_court;
 use readout_chunks::{ChunkStream, HashChunk};
 
 pub const VOCAB: u32 = 151936;

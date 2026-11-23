@@ -18,6 +18,8 @@ pub const EARLY_EOS_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/early-eos/v1
 pub const READOUT_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/readout-chunk/v1";
 pub const READOUT_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/readout-chunk/verdict/v1";
 pub const EARLY_EOS_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/early-eos/verdict/v1";
+pub const TIR_LANE_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/tir-lane/v1";
+pub const TIR_LANE_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/tir-lane/verdict/v1";
 // The larger End disclosure has 377 record bytes and two paths of at most
 // 63 digests each. The particular Original fixes the exact lengths.
 const MAX_DISCLOSURE_BYTES: usize = END_BYTES + LAST_CHUNK_BYTES + 2 * 63 * 64;
@@ -28,6 +30,7 @@ pub enum Qf1TerminalRelation {
     End,
     EarlyEos,
     ReadoutChunk,
+    TirLane,
 }
 
 impl Qf1TerminalRelation {
@@ -37,6 +40,7 @@ impl Qf1TerminalRelation {
             Self::End => 1,
             Self::EarlyEos => 2,
             Self::ReadoutChunk => 3,
+            Self::TirLane => 4,
         }
     }
 
@@ -46,13 +50,28 @@ impl Qf1TerminalRelation {
             1 => Some(Self::End),
             2 => Some(Self::EarlyEos),
             3 => Some(Self::ReadoutChunk),
+            4 => Some(Self::TirLane),
             _ => None,
+        }
+    }
+
+    pub(crate) fn allows_mismatch_notice(self) -> bool {
+        matches!(self, Self::Stop | Self::End | Self::EarlyEos)
+    }
+
+    pub fn certified_case_domains(self) -> Option<(&'static [u8], &'static [u8])> {
+        match self {
+            Self::Stop | Self::End => None,
+            Self::EarlyEos => Some((EARLY_EOS_CASE_DOMAIN, EARLY_EOS_VERDICT_DOMAIN)),
+            Self::ReadoutChunk => Some((READOUT_CASE_DOMAIN, READOUT_VERDICT_DOMAIN)),
+            Self::TirLane => Some((TIR_LANE_CASE_DOMAIN, TIR_LANE_VERDICT_DOMAIN)),
         }
     }
 
     fn max_disclosure_bytes(self) -> usize {
         match self {
             Self::ReadoutChunk => crate::palw_qf1::readout_court::MAX_DISCLOSURE_BYTES,
+            Self::TirLane => crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES,
             _ => MAX_DISCLOSURE_BYTES,
         }
     }
@@ -215,22 +234,27 @@ impl Qf1TerminalRuling {
                 hash(b"MISAKA/private/QF1/court/readout-end/v1".as_slice()).chain_update(carrier.disclosure).finalize().into(),
                 b"MISAKA/private/QF1/court/readout-end/verdict/v1",
             ),
-            Qf1TerminalRelation::EarlyEos if certified.is_some() => (
-                terminal.judge_early_eos(carrier.disclosure),
-                hash(EARLY_EOS_CASE_DOMAIN).chain_update(carrier.disclosure).finalize().into(),
-                EARLY_EOS_VERDICT_DOMAIN,
-            ),
-            Qf1TerminalRelation::ReadoutChunk => {
-                let parent = certified.ok_or("Readout Court requires a certified EXEC Original")?;
-                let marker = hash(READOUT_CASE_DOMAIN).chain_update(carrier.disclosure).finalize().into();
+            relation => {
+                let parent = certified.ok_or("QF1 case requires a certified EXEC Original")?;
+                let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
+                let marker = hash(case_domain).chain_update(carrier.disclosure).finalize().into();
                 if qf1_marker(candidate) != Some(marker) {
                     return Err("QF1 case differs from the candidate commitment");
                 }
-                let outcome =
-                    crate::palw_qf1::readout_court::judge_registered_readout(&terminal, parent, registration, carrier.disclosure)?;
-                (Ok(outcome), marker, READOUT_VERDICT_DOMAIN)
+                let outcome = match relation {
+                    Qf1TerminalRelation::EarlyEos => {
+                        terminal.judge_early_eos(carrier.disclosure).map_err(|_| "invalid native QF1 terminal disclosure")?
+                    }
+                    Qf1TerminalRelation::ReadoutChunk => {
+                        crate::palw_qf1::readout_court::judge_registered_readout(&terminal, parent, registration, carrier.disclosure)?
+                    }
+                    Qf1TerminalRelation::TirLane => {
+                        crate::palw_qf1::tir_court::judge_registered_tir(&terminal, parent, registration, carrier.disclosure)?
+                    }
+                    Qf1TerminalRelation::Stop | Qf1TerminalRelation::End => unreachable!("legacy relations handled above"),
+                };
+                (Ok(outcome), marker, verdict_domain)
             }
-            Qf1TerminalRelation::EarlyEos => return Err("early EOS Court requires a certified EXEC Original"),
         };
         let refuted = outcome.map_err(|_| "invalid native QF1 terminal disclosure")? == TerminalOutcome::ComputationRefuted;
         if qf1_marker(candidate) != Some(case_marker) {

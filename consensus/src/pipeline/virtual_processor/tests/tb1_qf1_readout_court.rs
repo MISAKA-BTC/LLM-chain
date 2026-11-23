@@ -1,17 +1,22 @@
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{ROLES, Readout, ReadoutBinding, ReadoutMetadata, TreeBuilder, TreeKind, TreeRoot, WIDTH, ticket},
+    palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation,
     palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
     palw_tir_class_v1::PalwTirClassV1,
+    palw_tir_court_v1::{PalwTirInventoryIndexV1, PalwTirParamOpeningV1},
     palw_tir_step_v1::{PalwTirJobShapeV1, PalwTirLeafKindV1, PalwTirStepSpaceV1},
 };
 use misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody;
+use misaka_palw_tir_exec::node::{TirArtifactV1, TirParamOpenerV1};
 
-pub(super) struct ReadoutFixture {
+pub(super) struct CourtFixture {
+    pub relation: Qf1TerminalRelation,
     pub body: LocalOriginalBody,
     pub valid: Vec<u8>,
     pub refuted: Vec<u8>,
     pub wrong_path: Vec<u8>,
+    pub wrong_parameter: Option<Vec<u8>>,
 }
 
 pub(super) fn committed_disclosures(
@@ -19,13 +24,17 @@ pub(super) fn committed_disclosures(
     metadata: &ReadoutMetadata,
     attempt: [u8; 32],
     limit: u32,
-) -> ReadoutFixture {
+    tir_artifact: Option<&TirArtifactV1>,
+) -> CourtFixture {
     // Give the first residual distinct values so the compression check depends
     // on reading the right byte in the right tile, including inside an i16.
     let residual: Vec<_> = (0..WIDTH).map(|i| (i as i16) * 3 - 4000).collect();
     let zero = [0; WIDTH];
+    let mut second = zero;
+    second[0] = residual[0] + 1;
     let mut vectors = [&zero[..]; ROLES];
     vectors[0] = &residual;
+    vectors[1] = &second;
     let answer = [151645u32];
     let mut readout = Readout::default();
     readout.step(&vectors).unwrap();
@@ -36,35 +45,44 @@ pub(super) fn committed_disclosures(
     let leaves = space.leaves_of_position(&ctx, 0);
     let total = space.running_commit_tiles(&PalwTirJobShapeV1 { prefill: 1, positions: 1 }, 1) as u64 + 4 + chunks.len() as u64;
     let first_chunk = total - 1 - chunks.len() as u64;
-    let mut openings = [None; 131];
+    let mut openings = [None; 132];
+    let pre_node = space.program.blocks[usize::from(space.program.schedule.pre)].carry_out[0];
     for leaf in leaves {
         if let PalwTirLeafKindV1::Commit { layer: Some(layer @ (0 | 1)), node, first_element, .. } = leaf.kind
             && node == binding.producers()[usize::from(layer)].1
         {
             openings[usize::from(layer) * 64 + (first_element / 64) as usize] = Some(leaf.index + 1);
         }
+        if let PalwTirLeafKindV1::Commit { occurrence: 0, node, first_element: 0, .. } = leaf.kind
+            && node == pre_node
+        {
+            openings[131] = Some(leaf.index + 1);
+        }
     }
     assert!(openings[..128].iter().all(Option::is_some));
-    for (index, opening) in openings[128..].iter_mut().enumerate() {
+    for (index, opening) in openings[128..131].iter_mut().enumerate() {
         *opening = Some(first_chunk + index as u64);
     }
 
-    let records: [Vec<u8>; 131] = std::array::from_fn(|i| {
+    let records: [Vec<u8>; 132] = std::array::from_fn(|i| {
         let mut bytes;
-        if i < 128 {
-            let layer = i / 64;
-            let tile = i % 64;
-            let (_, producer) = binding.producers()[layer];
+        if i < 128 || i == 131 {
+            let pre = i == 131;
+            let (layer, tile, producer) =
+                if pre { (u16::MAX, 0, pre_node) } else { ((i / 64) as u16, i % 64, binding.producers()[i / 64].1) };
             bytes = vec![1];
             bytes.extend_from_slice(&146u32.to_le_bytes());
             bytes.extend_from_slice(&0u32.to_le_bytes());
-            bytes.push(1);
-            bytes.extend_from_slice(&(layer as u16).to_le_bytes());
+            bytes.push(u8::from(!pre));
+            bytes.extend_from_slice(&layer.to_le_bytes());
             bytes.extend_from_slice(&u32::from(producer).to_le_bytes());
             bytes.extend_from_slice(&((tile * 64) as u32).to_le_bytes());
             bytes.extend_from_slice(&64u16.to_le_bytes());
             bytes.push(1);
-            for value in &vectors[layer][tile * 64..(tile + 1) * 64] {
+            let mut pre_values = [0i16; 64];
+            pre_values[1] = 10;
+            let values = if pre { &pre_values[..] } else { &vectors[usize::from(layer)][tile * 64..(tile + 1) * 64] };
+            for value in values {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
         } else {
@@ -104,10 +122,59 @@ pub(super) fn committed_disclosures(
     };
     let layout = borsh::to_vec(&class.layout).unwrap();
     let metadata = borsh::to_vec(metadata).unwrap();
+    let mut prefix = (layout.len() as u32).to_le_bytes().to_vec();
+    prefix.extend_from_slice(&layout);
+    prefix.extend_from_slice(&metadata);
+    if let Some(artifact) = tir_artifact {
+        let coordinate = |wire: &mut Vec<u8>, occurrence: u16, node: u16| {
+            wire.extend_from_slice(&0u32.to_le_bytes());
+            wire.extend_from_slice(&occurrence.to_le_bytes());
+            wire.extend_from_slice(&node.to_le_bytes());
+            wire.extend_from_slice(&0u32.to_le_bytes());
+        };
+        let mut valid = prefix.clone();
+        coordinate(&mut valid, 2, binding.producers()[1].1);
+        valid.extend_from_slice(&0u16.to_le_bytes()); // lane
+        valid.extend_from_slice(&records[64]);
+        valid.extend_from_slice(paths[64].as_flattened());
+        valid.extend_from_slice(&1u16.to_le_bytes()); // one committed operand
+        coordinate(&mut valid, 1, binding.producers()[0].1);
+        valid.extend_from_slice(&records[0]);
+        let mut wrong_path = valid.clone();
+        wrong_path.extend_from_slice(paths[1].as_flattened());
+        valid.extend_from_slice(paths[0].as_flattened());
+        for wire in [&mut valid, &mut wrong_path] {
+            wire.extend_from_slice(&0u16.to_le_bytes()); // no tokens read
+            wire.extend_from_slice(&borsh::to_vec(&PalwTirParamOpeningV1::None).unwrap());
+        }
+        let mut refuted = prefix;
+        coordinate(&mut refuted, 0, pre_node);
+        refuted.extend_from_slice(&1u16.to_le_bytes());
+        refuted.extend_from_slice(&records[131]);
+        refuted.extend_from_slice(paths[131].as_flattened());
+        refuted.extend_from_slice(&0u16.to_le_bytes()); // no committed operands
+        refuted.extend_from_slice(&1u16.to_le_bytes()); // one token opening
+        refuted.extend_from_slice(&0u32.to_le_bytes());
+        refuted.extend_from_slice(&input); // one-leaf tree has no siblings
+        let inventory = PalwTirInventoryIndexV1::new(&space.program).unwrap();
+        let leaf = inventory.leaf_of(0, None, 2).unwrap();
+        let mut wrong_parameter = refuted.clone();
+        let proof = artifact.param_carriage(&[leaf]).unwrap();
+        refuted.extend_from_slice(&borsh::to_vec(&proof).unwrap());
+        let PalwTirParamOpeningV1::Single(mut wrong) = proof else { unreachable!() };
+        wrong.opened[0].1.bytes[2] ^= 1;
+        wrong_parameter.extend_from_slice(&borsh::to_vec(&PalwTirParamOpeningV1::Single(wrong)).unwrap());
+        return CourtFixture {
+            body,
+            relation: Qf1TerminalRelation::TirLane,
+            valid,
+            refuted,
+            wrong_path,
+            wrong_parameter: Some(wrong_parameter),
+        };
+    }
     let wire = |chunk: u32, substitute: bool| {
-        let mut wire = (layout.len() as u32).to_le_bytes().to_vec();
-        wire.extend_from_slice(&layout);
-        wire.extend_from_slice(&metadata);
+        let mut wire = prefix.clone();
         wire.extend_from_slice(&chunk.to_le_bytes());
         let domain_and_header = b"misaka/palw/qf1/readout/v1\0".len() + 5;
         let first = (chunk as usize * 4096).saturating_sub(domain_and_header) / 128;
@@ -120,5 +187,12 @@ pub(super) fn committed_disclosures(
         }
         wire
     };
-    ReadoutFixture { body, valid: wire(0, false), refuted: wire(2, false), wrong_path: wire(2, true) }
+    CourtFixture {
+        body,
+        relation: Qf1TerminalRelation::ReadoutChunk,
+        valid: wire(0, false),
+        refuted: wire(2, false),
+        wrong_path: wire(2, true),
+        wrong_parameter: None,
+    }
 }

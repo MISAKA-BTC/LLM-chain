@@ -7,10 +7,7 @@ use super::{
 use kaspa_consensus_core::{
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     palw_qf1::{readout_court::ReadoutRegistration, terminal::Qf1TerminalContext},
-    palw_tb1::qf1_terminal_carrier::{
-        EARLY_EOS_CASE_DOMAIN, EARLY_EOS_VERDICT_DOMAIN, Qf1TerminalCarrier, Qf1TerminalRelation, READOUT_CASE_DOMAIN,
-        READOUT_VERDICT_DOMAIN,
-    },
+    palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
 };
 
 pub use kaspa_consensus_core::palw_qf1::terminal::TerminalOutcome;
@@ -130,15 +127,19 @@ impl<'t> BranchExecInput<'t> {
                 input.judge_stop_case(receipt, original, body, &witness)
             }
             Qf1TerminalRelation::End => input.judge_end_case(receipt, original, body, carrier.disclosure),
-            relation if self.native_certificate => {
+            relation => {
+                if !self.native_certificate {
+                    return Err(invalid("QF1 case requires a certified EXEC Original"));
+                }
+                let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
                 let terminal = Qf1TerminalContext {
                     attempt: input.attempt,
                     counts: body.counts,
                     roots: &body.roots,
                     decode_limit: input.terms.decode_tokens,
                 };
-                let (outcome, case_domain, verdict_domain) = if relation == Qf1TerminalRelation::EarlyEos {
-                    (terminal.judge_early_eos(carrier.disclosure)?, EARLY_EOS_CASE_DOMAIN, EARLY_EOS_VERDICT_DOMAIN)
+                let outcome = if relation == Qf1TerminalRelation::EarlyEos {
+                    terminal.judge_early_eos(carrier.disclosure)?
                 } else {
                     let terms = input.terms;
                     let frame = terms.qf1.ok_or_else(|| invalid("missing QF1 Readout descriptor"))?.admitted()?;
@@ -152,8 +153,11 @@ impl<'t> BranchExecInput<'t> {
                         descriptor: frame.instance_descriptor,
                         max_leaves: terms.max_leaves,
                     };
-                    let outcome = registration.judge(&terminal, &record, carrier.disclosure).map_err(invalid)?;
-                    (outcome, READOUT_CASE_DOMAIN, READOUT_VERDICT_DOMAIN)
+                    match relation {
+                        Qf1TerminalRelation::TirLane => registration.judge_tir(&terminal, &record, carrier.disclosure),
+                        _ => registration.judge(&terminal, &record, carrier.disclosure),
+                    }
+                    .map_err(invalid)?
                 };
                 let marker = Sha3_512::new()
                     .chain_update(case_domain)
@@ -164,9 +168,6 @@ impl<'t> BranchExecInput<'t> {
                     .finalize()
                     .into();
                 Ok(LocalTerminalCase { input, receipt, marker, verdict_domain, outcome })
-            }
-            Qf1TerminalRelation::EarlyEos | Qf1TerminalRelation::ReadoutChunk => {
-                Err(invalid("QF1 case requires a certified EXEC Original"))
             }
         }
     }

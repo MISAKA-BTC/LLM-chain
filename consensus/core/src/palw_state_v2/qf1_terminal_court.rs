@@ -47,7 +47,10 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.len() == 1 + 64 + 8 + 64 && key[0] == b'I' {
         return Qf1PanelOriginal::scan_native_wire_v1(frame);
     }
-    if key.len() == 66 && key[0] == b'N' && Qf1TerminalRelation::from_code(key[65]).is_some() {
+    if key.len() == 66
+        && key[0] == b'N'
+        && Qf1TerminalRelation::from_code(key[65]).is_some_and(Qf1TerminalRelation::allows_mismatch_notice)
+    {
         return bool::scan_native_wire_v1(frame);
     }
     if key.len() == 129 && key[0] == b'M' {

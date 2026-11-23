@@ -942,3 +942,13 @@ holderが手元のrow・columnから他席向けの交差値を計算し、受�
 決定論的な合成TIRを通常登録した隔離試験で、正しいchunkの反証不成立と、隣接する残差タイルをまたぐ改変chunkの反証成立を通常ブロックで確認した。別位置の開示と署名済みdescriptorに一致しないmetadataは候補検証で拒否した。各裁定の差分を逆適用し、裁定前の保留と状態rootを復元した。Preparation、成熟仕事、確定frontierは短時間のfixtureで与えた。
 
 実装・検証済みは0/5。元タイルを生成したTIR演算の反証、成功Final、独立Gate Cは未接続。長時間DAA再生は未実施。
+
+### 通常Courtで元traceのTIRレーンを再計算
+
+認証済みEXECのOriginalについて、登録済みTIR programとlayoutから対象タイルの位置・型・幅を導出する。対象と先行タイルを同じ元traceへの開示に、tokenを元InputまたはAnswerへの開示に、weightを元の登録inventoryと正規パラメータ座標に照合する。既存の需要駆動TIR評価器が一つの対象レーンを再計算する。固定状態は初期値からの再実行、履歴は元traceのwriter開示を使う。資料不足と仕事量上限の超過では裁定を生成できない。
+
+隔離用 `TB1QFC01` の関係番号4では、関係番号3と共通のlayout・Readout metadataに続けて、対象座標とレーン番号、対象タイルの開示、先行タイルとtokenの開示、既存形式のTIRパラメータ開示を渡す。座標はposition（LE32）、occurrenceとnode（各LE16）、tile（LE32）。レーン番号と先行タイル・tokenの各件数はLE16。先行タイルは規定のtrace順に、tokenは実行位置順に置く。この隔離経路の上限は256 KiB、評価要素数2^18、縮約項数2^20。
+
+合成TIRを通常登録した隔離試験で、先行タイルを使う正しい加算の反証不成立と、元Input tokenと登録weightを使う誤ったpreレーンの反証成立を通常ブロックで確認した。別タイルのMerkle path、改変weight、署名済みdescriptorと異なるmetadataは拒否された。裁定差分を逆適用すると保留と状態rootが戻った。Preparation、成熟仕事、確定frontierは短時間のfixture入力を用いた。
+
+実装・検証済みは0/5。全演算の反証が規定の予算に収まることは未検証。Decisionと出力tokenの結合、成功Finalと独立Gate Cは未接続。長時間DAA再生は未実施。

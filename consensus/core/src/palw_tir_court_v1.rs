@@ -1120,12 +1120,21 @@ fn authenticate_params(
     inventory: &PalwTirInventoryIndexV1,
     opening: &PalwTirParamOpeningV1,
 ) -> Result<BTreeMap<u32, (u32, Vec<u8>)>, PalwStepRefuteError> {
+    authenticate_tir_inventory_params(v.space().program(), binding.artifact_root, inventory, opening)
+}
+
+pub(crate) fn authenticate_tir_inventory_params(
+    program: &TirProgramV1,
+    artifact_root: Hash64,
+    inventory: &PalwTirInventoryIndexV1,
+    opening: &PalwTirParamOpeningV1,
+) -> Result<BTreeMap<u32, (u32, Vec<u8>)>, PalwStepRefuteError> {
     let mut out = BTreeMap::new();
     match opening {
         PalwTirParamOpeningV1::None => {}
         PalwTirParamOpeningV1::Single(proof) => {
-            check_opened_leaves(v, inventory, proof, 0, inventory.leaf_count())?;
-            verify_artifact_multiproof_v1(proof, binding.artifact_root)
+            check_opened_leaves(program, inventory, proof, 0, inventory.leaf_count())?;
+            verify_artifact_multiproof_v1(proof, artifact_root)
                 .map_err(|_| bad("the artifact multiproof does not reach the class's root"))?;
             for (index, operand) in &proof.opened {
                 out.insert(*index, (operand.row_start, operand.bytes.clone()));
@@ -1135,7 +1144,7 @@ fn authenticate_params(
         // indices, the adapter section's (params `p..`) under the adapter's root, rebased to it — the
         // reference hashing to the class's artifact root, so nothing is believed.
         PalwTirParamOpeningV1::Composite(c) => {
-            if c.artifact.artifact_root() != binding.artifact_root {
+            if c.artifact.artifact_root() != artifact_root {
                 return Err(bad("the composite opening is not of the class's artifact"));
             }
             if c.parent.is_none() && c.adapter.is_none() {
@@ -1148,7 +1157,7 @@ fn authenticate_params(
                 (&c.adapter, split, inventory.leaf_count() - split, c.artifact.adapter_root),
             ] {
                 let Some(proof) = proof else { continue };
-                check_opened_leaves(v, inventory, proof, base, count)?;
+                check_opened_leaves(program, inventory, proof, base, count)?;
                 verify_artifact_multiproof_v1(proof, root).map_err(|_| bad("a composite multiproof does not reach its sub-root"))?;
                 for (index, operand) in &proof.opened {
                     out.insert(base + *index, (operand.row_start, operand.bytes.clone()));
@@ -1163,7 +1172,7 @@ fn authenticate_params(
 /// inventory, or a composite section): its tree's size, its leaves ascending, and each opened
 /// operand the canonical piece of its leaf.
 fn check_opened_leaves(
-    v: &dyn ExactBindingGeometry,
+    program: &TirProgramV1,
     inventory: &PalwTirInventoryIndexV1,
     proof: &PalwArtifactMultiproofV1,
     base: u32,
@@ -1184,7 +1193,7 @@ fn check_opened_leaves(
         if *index >= count {
             return Err(bad("the artifact multiproof names no leaf"));
         }
-        check_inventory_operand_v1(v.space().program(), inventory, base + *index, operand)?;
+        check_inventory_operand_v1(program, inventory, base + *index, operand)?;
     }
     Ok(())
 }
