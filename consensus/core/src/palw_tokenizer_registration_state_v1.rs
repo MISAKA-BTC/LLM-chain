@@ -17,6 +17,7 @@ use crate::{
     },
 };
 use borsh::{BorshDeserialize, BorshSerialize};
+use kaspa_core::memory_budget::{MemoryBudgetError, MemoryClass, MemoryLease, global_memory_budget};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -207,6 +208,34 @@ impl TokenizerRegistrationSessionV1 {
         Ok(TokenizerRegistrationPartRowV1 { part, accepted: at, material_until_daa: self.open.body.material_until_daa })
     }
 
+    fn assemble_raw<'a>(
+        &self,
+        parts: impl IntoIterator<Item = Result<&'a TokenizerRegistrationPartRowV1, String>>,
+    ) -> Result<RetainedTokenizerRegistrationRawV1, PalwVerifiedTokenizerRegistrationErrorV1> {
+        use PalwVerifiedTokenizerRegistrationErrorV1::Evidence;
+        let bytes = self.open.body.statement.exact_raw_bytes;
+        let len = usize::try_from(bytes).map_err(|_| Evidence("tokenizer length exceeds this host".into()))?;
+        let lease = global_memory_budget().try_reserve(MemoryClass::Native, bytes)?;
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(len).map_err(|error| MemoryBudgetError {
+            class: MemoryClass::Native,
+            requested_bytes: bytes,
+            available_bytes: 0,
+            external_reason: Some(format!("tokenizer raw allocation failed: {error}")),
+        })?;
+        for part in parts {
+            let part = part.map_err(Evidence)?;
+            if part.part.bytes.len() > len - raw.len() {
+                return Err(Evidence("retained tokenizer Parts exceed registered EOF".into()));
+            }
+            raw.extend_from_slice(&part.part.bytes);
+        }
+        if raw.len() != len {
+            return Err(Evidence("retained tokenizer Parts differ from registered EOF".into()));
+        }
+        Ok(RetainedTokenizerRegistrationRawV1 { raw, _lease: lease })
+    }
+
     /// All operands come from the same accepted parent, not a candidate block's
     /// newly inserted parts. The returned record still needs the native writer.
     #[allow(clippy::too_many_arguments)]
@@ -263,28 +292,14 @@ impl TokenizerRegistrationSessionV1 {
             return Ok((slot, Err(E(why))));
         }
         let derive = || {
-            let bytes = self.open.body.statement.exact_raw_bytes;
-            let _raw_lease = kaspa_core::memory_budget::global_memory_budget()
-                .try_reserve(kaspa_core::memory_budget::MemoryClass::Native, bytes)?;
-            let mut raw = Vec::new();
-            raw.try_reserve_exact(bytes as usize).map_err(|error| {
-                PalwVerifiedTokenizerRegistrationErrorV1::Capacity(kaspa_core::memory_budget::MemoryBudgetError {
-                    class: kaspa_core::memory_budget::MemoryClass::Native,
-                    requested_bytes: bytes,
-                    available_bytes: 0,
-                    external_reason: Some(format!("tokenizer raw allocation failed: {error}")),
-                })
-            })?;
-            for part in parts {
-                raw.extend_from_slice(&part.part.bytes);
-            }
+            let raw = self.assemble_raw(parts.iter().copied().map(Ok))?;
             let p = self.policy;
             PalwRootedTokenizerRegistrationRowV1::derive_budgeted_v1(
                 parent,
                 extras,
                 at,
                 self.open.body.pins,
-                &raw,
+                raw.as_bytes(),
                 &finish.eog,
                 PalwTokenizerRenderingBudgetV2 {
                     raw_bytes: p.max_raw_bytes,
@@ -298,6 +313,72 @@ impl TokenizerRegistrationSessionV1 {
         let key = FinishDerivationKeyV1 { open: id, slot, eog: finish.body.eog_digest };
         let result = derive_tokenizer_finish_once_v1(parent, parent_root, at, &self.policy, key, derive);
         Ok((slot, result))
+    }
+}
+
+/// Original tokenizer bytes from a completed, retained RFC-0051 registration.
+pub struct RetainedTokenizerRegistrationRawV1 {
+    raw: Vec<u8>,
+    _lease: MemoryLease,
+}
+
+impl RetainedTokenizerRegistrationRawV1 {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.raw
+    }
+}
+
+impl PalwChainStateV2 {
+    /// Resolve an exact tokenizer on this branch and require its retention to
+    /// cover the caller's exclusive verification deadline.
+    pub fn retain_tokenizer_registration_raw_v1(
+        &self,
+        open_id: Hash64,
+        class: Hash64,
+        tokenizer: Hash64,
+        deadline: u64,
+    ) -> Result<Option<RetainedTokenizerRegistrationRawV1>, PalwVerifiedTokenizerRegistrationErrorV1> {
+        use PalwStagedCourtKeyV1 as Key;
+        use PalwStagedCourtRowV1 as Row;
+        use PalwVerifiedTokenizerRegistrationErrorV1::Evidence;
+        let Some(Row::TokenizerRegistrationSession(session)) = self.staged_court_row_v1(&Key::TokenizerRegistrationSession(open_id))
+        else {
+            return Ok(None);
+        };
+        let TokenizerRegistrationStatusV1::Complete { point, record } = session.status else { return Ok(None) };
+        let open = &session.open.body;
+        let parent = self.last_point().ok_or_else(|| Evidence("completed tokenizer has no selected parent".into()))?;
+        if open.pins.class_id != class
+            || open.statement.tokenizer_id != tokenizer
+            || self.class(&class).is_none_or(|row| row.artifact_root != open.artifact_root)
+            || self.class_semantics_v1(&class).is_none_or(|semantics| semantics.commitment() != open.pins.semantics_id)
+            || parent.daa_score >= open.material_until_daa
+            || deadline > open.material_until_daa
+        {
+            return Ok(None);
+        }
+        let key = Key::VerifiedTokenizerRegistration(class, open.pins.semantics_id);
+        if !matches!(self.staged_court_row_v1(&key), Some(Row::VerifiedTokenizerRegistration(row))
+            if row.record_id_v1() == record && row.registration_point_v1() == point && row.facts_v1().statement == open.statement)
+        {
+            return Err(Evidence("completed tokenizer lacks its matching rooted registration".into()));
+        }
+        let parts = (0..session.quote.geometry.part_count).map(|index| {
+            let key = Key::TokenizerRegistrationPart(open_id, index);
+            let Some(Row::TokenizerRegistrationPart(part)) = self.staged_court_row_v1(&key) else {
+                return Err("completed tokenizer lacks an accepted Part".into());
+            };
+            if !session.received.contains(&index) || !follows(part.accepted, point) {
+                return Err("tokenizer Part is outside its completed registration".into());
+            }
+            part.check(session, index)?;
+            Ok(part.as_ref())
+        });
+        let raw = session.assemble_raw(parts)?;
+        if crate::palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1(raw.as_bytes()) != tokenizer {
+            return Err(Evidence("retained tokenizer differs from its registered raw commitment".into()));
+        }
+        Ok(Some(raw))
     }
 }
 

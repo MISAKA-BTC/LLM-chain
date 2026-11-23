@@ -996,3 +996,11 @@ holderが手元のrow・columnから他席向けの交差値を計算し、受�
 短時間の通常ブロック試験では、四Rootを保ったままTicketだけをゼロに差し替えて元所有者が署名した候補をブロックに含めた。Original受付とPANEL選出の記録が作られず、同一slotの正規Originalをその後に受理し、元期限にReplayVerifiedとなった。Input rootとInitの改変に対する通常Courtおよび旧PANELの回帰経路も確認した。
 
 実装・検証済みは0/5。登録原文と署名済みtoken列の通常状態での照合、成功Final、独立Gate Cは残る。長時間DAA再生は未実施。
+
+### 選択親から登録済みtokenizer原本を復元
+
+RFC-0051のFinishで使う原本組み立て処理を、完了済み登録の読取にも共用する。選択親上のクラスとsemantics、Finishの確定行、連番のPart、正確なEOF、登録時のraw digestを照合する。登録時に確定した保持期限が裁定期限を覆う場合だけ原本を返し、返却後も原本のメモリ予約を維持する。
+
+隔離の通常ブロックで有料Open、Part、Finishを通し、Finish前に原本を取得できず、Finish後に元bytesが一致することを確認した。別digestと保持期間を超える期限を拒否した。DB再起動で同じ原本を復元し、Finishより前へ実reorgすると読取結果は未完に戻った。既存のQF1 Input rootとInitの裁定も回帰確認した。
+
+固定QF1 digestと一致する原本は11,422,654バイトで、RFC-0051の現行native上限8,388,608バイトを超える。短時間の登録試験は既存の小型tokenizer fixtureを使った。QF1原本の通常登録、原文再トークン化のCourt接続、成功Finalは残る。実装・検証済みは0/5。長時間DAA再生は未実施。

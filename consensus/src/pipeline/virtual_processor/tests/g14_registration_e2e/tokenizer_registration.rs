@@ -571,6 +571,10 @@ async fn run() {
     assert_utxo_accepted(&m.env, &part_fold, &part_tx);
     let part_status = m.env.chain.ctx.consensus.palw_tokenizer_registration_status_v1(open_id).unwrap().unwrap().value.unwrap();
     let part_state = m.env.chain.tip_state().1;
+    let retained_raw = |state: &PalwChainStateV2, deadline| {
+        state.retain_tokenizer_registration_raw_v1(open_id, body.pins.class_id, body.statement.tokenizer_id, deadline).unwrap()
+    };
+    assert!(retained_raw(&part_state, body.material_until_daa).is_none());
     let pruning_utxos = committed_pruning_utxos(&m.env.chain, &part_fold);
     let pruning_overlay = {
         let donor = m.env.chain.vp();
@@ -628,6 +632,14 @@ async fn run() {
     assert_eq!(*unchanged, *complete);
 
     let (sink, state) = m.env.chain.tip_state();
+    assert_eq!(retained_raw(&state, body.material_until_daa).unwrap().as_bytes(), raw);
+    assert!(retained_raw(&state, body.material_until_daa + 1).is_none());
+    assert!(
+        state
+            .retain_tokenizer_registration_raw_v1(open_id, body.pins.class_id, Hash64::default(), body.material_until_daa)
+            .unwrap()
+            .is_none()
+    );
     let root = state.state_root();
     let selected = chain_blocks(&m.env.chain, sink);
     let fold_roots =
@@ -743,6 +755,7 @@ async fn run() {
     let restarted = t12_reopened_chain(node, &resumed, &bundle, simulated_time, nonce);
     assert_eq!(restarted.sink(), sink);
     assert_eq!(restarted.tip_state().1.state_root(), root);
+    assert_eq!(retained_raw(&restarted.tip_state().1, body.material_until_daa).unwrap().as_bytes(), raw);
     let status =
         |chain: &T12Chain| chain.ctx.consensus.palw_tokenizer_registration_status_v1(open_id).unwrap().unwrap().value.unwrap();
     assert_eq!(*status(&restarted), *complete);
@@ -784,6 +797,7 @@ async fn run() {
     let reorged = status(&replay);
     assert_eq!(*reorged, *part_status);
     assert_eq!(reorged.status, TokenizerRegistrationStatusV1::Pending);
+    assert!(retained_raw(&replay.tip_state().1, body.material_until_daa).is_none());
     assert!(!reorged.finishes.iter().any(|finish| finish.attempted));
     assert_eq!(root_at(&replay, finish_fold.header.hash), fold_roots[2].1);
 }
