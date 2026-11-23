@@ -602,7 +602,8 @@ pub(super) async fn check_exec_settlement_rewind(
                 Qf1TerminalRelation::EarlyEos
                 | Qf1TerminalRelation::ReadoutChunk
                 | Qf1TerminalRelation::TirLane
-                | Qf1TerminalRelation::DecodeDecision => {
+                | Qf1TerminalRelation::DecodeDecision
+                | Qf1TerminalRelation::ExecInput => {
                     unreachable!("only legacy relations in this fixture")
                 }
             };

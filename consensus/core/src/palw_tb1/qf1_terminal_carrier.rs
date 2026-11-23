@@ -22,6 +22,8 @@ pub const TIR_LANE_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/tir-lane/v1";
 pub const TIR_LANE_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/tir-lane/verdict/v1";
 const DECISION_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/decode-decision/v1";
 const DECISION_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/decode-decision/verdict/v1";
+const INPUT_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/exec-input/v1";
+const INPUT_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/exec-input/verdict/v1";
 // The larger End disclosure has 377 record bytes and two paths of at most
 // 63 digests each. The particular Original fixes the exact lengths.
 const MAX_DISCLOSURE_BYTES: usize = END_BYTES + LAST_CHUNK_BYTES + 2 * 63 * 64;
@@ -34,6 +36,7 @@ pub enum Qf1TerminalRelation {
     ReadoutChunk,
     TirLane,
     DecodeDecision,
+    ExecInput,
 }
 
 impl Qf1TerminalRelation {
@@ -45,6 +48,7 @@ impl Qf1TerminalRelation {
             Self::ReadoutChunk => 3,
             Self::TirLane => 4,
             Self::DecodeDecision => 5,
+            Self::ExecInput => 6,
         }
     }
 
@@ -56,6 +60,7 @@ impl Qf1TerminalRelation {
             3 => Some(Self::ReadoutChunk),
             4 => Some(Self::TirLane),
             5 => Some(Self::DecodeDecision),
+            6 => Some(Self::ExecInput),
             _ => None,
         }
     }
@@ -71,6 +76,7 @@ impl Qf1TerminalRelation {
             Self::ReadoutChunk => Some((READOUT_CASE_DOMAIN, READOUT_VERDICT_DOMAIN)),
             Self::TirLane => Some((TIR_LANE_CASE_DOMAIN, TIR_LANE_VERDICT_DOMAIN)),
             Self::DecodeDecision => Some((DECISION_CASE_DOMAIN, DECISION_VERDICT_DOMAIN)),
+            Self::ExecInput => Some((INPUT_CASE_DOMAIN, INPUT_VERDICT_DOMAIN)),
         }
     }
 
@@ -79,6 +85,7 @@ impl Qf1TerminalRelation {
             Self::ReadoutChunk => crate::palw_qf1::readout_court::MAX_DISCLOSURE_BYTES,
             Self::TirLane => crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES,
             Self::DecodeDecision => crate::palw_qf1::decision_court::MAX_DISCLOSURE_BYTES,
+            Self::ExecInput => crate::palw_qf1::input_court::MAX_DISCLOSURE_BYTES,
             _ => MAX_DISCLOSURE_BYTES,
         }
     }
@@ -181,11 +188,11 @@ impl Qf1TerminalRuling {
         {
             return Err("QF1 Court case differs from the admitted Original");
         }
-        let (original, registration, _) = authenticate_certified_original(&chain, parent, source, close, original_block)?;
+        let (original, registration, _, context) = authenticate_certified_original(&chain, parent, source, close, original_block)?;
         if deadline != registration.deadline_exclusive_daa {
             return Err("QF1 Court case differs from the admitted deadline");
         }
-        Self::judge(chain, reference, admitted_block, original, &registration, candidate, Some(parent))
+        Self::judge(chain, reference, admitted_block, original, &registration, candidate, Some((parent, context)))
     }
 
     fn judge(
@@ -195,7 +202,7 @@ impl Qf1TerminalRuling {
         original: Qf1OriginalCarrier<'_>,
         registration: &ExecRegistration<'_>,
         candidate: &Block,
-        certified: Option<&PalwChainStateV2>,
+        certified: Option<(&PalwChainStateV2, &[u8])>,
     ) -> Result<Self, &'static str> {
         use crate::palw_qf1::terminal::{Qf1TerminalContext, TerminalOutcome};
         use sha3::{Digest, Sha3_512};
@@ -242,7 +249,7 @@ impl Qf1TerminalRuling {
                 b"MISAKA/private/QF1/court/readout-end/verdict/v1",
             ),
             relation => {
-                let parent = certified.ok_or("QF1 case requires a certified EXEC Original")?;
+                let (parent, context) = certified.ok_or("QF1 case requires a certified EXEC Original")?;
                 let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
                 let marker = hash(case_domain).chain_update(carrier.disclosure).finalize().into();
                 if qf1_marker(candidate) != Some(marker) {
@@ -262,6 +269,13 @@ impl Qf1TerminalRuling {
                         &terminal,
                         parent,
                         registration,
+                        carrier.disclosure,
+                    )?,
+                    Qf1TerminalRelation::ExecInput => crate::palw_qf1::input_court::judge_registered_input(
+                        &terminal,
+                        parent,
+                        registration,
+                        context,
                         carrier.disclosure,
                     )?,
                     Qf1TerminalRelation::Stop | Qf1TerminalRelation::End => unreachable!("legacy relations handled above"),

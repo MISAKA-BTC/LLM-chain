@@ -13,11 +13,8 @@ use misaka_palw_tir_exec::node::{TirArtifactV1, TirParamOpenerV1};
 pub(super) struct CourtFixture {
     pub relation: Qf1TerminalRelation,
     pub body: LocalOriginalBody,
-    pub valid: Vec<u8>,
-    pub refuted: Vec<u8>,
-    pub other_refutations: Vec<Vec<u8>>,
-    pub wrong_path: Vec<u8>,
-    pub wrong_parameter: Option<Vec<u8>>,
+    pub cases: Vec<(Vec<u8>, bool)>,
+    pub rejected: Vec<(Vec<u8>, &'static str)>,
 }
 
 pub(super) fn committed_disclosures(
@@ -168,11 +165,11 @@ pub(super) fn committed_disclosures(
         return CourtFixture {
             body,
             relation: Qf1TerminalRelation::TirLane,
-            valid,
-            refuted,
-            other_refutations: vec![],
-            wrong_path,
-            wrong_parameter: Some(wrong_parameter),
+            cases: vec![(valid, false), (refuted, true)],
+            rejected: vec![
+                (wrong_path, "unauthenticated QF1 Readout record"),
+                (wrong_parameter, "unauthenticated QF1 TIR parameter evidence"),
+            ],
         };
     }
     let wire = |chunk: u32, substitute: bool| {
@@ -192,10 +189,7 @@ pub(super) fn committed_disclosures(
     CourtFixture {
         body,
         relation: Qf1TerminalRelation::ReadoutChunk,
-        valid: wire(0, false),
-        refuted: wire(2, false),
-        other_refutations: vec![],
-        wrong_path: wire(2, true),
-        wrong_parameter: None,
+        cases: vec![(wire(0, false), false), (wire(2, false), true)],
+        rejected: vec![(wire(2, true), "unauthenticated QF1 Readout record")],
     }
 }

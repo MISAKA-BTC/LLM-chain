@@ -144,10 +144,12 @@ pub(super) fn disclosures(class: &PalwTirClassV1, metadata: &ReadoutMetadata, at
     CourtFixture {
         relation: Qf1TerminalRelation::DecodeDecision,
         body,
-        valid: wire(0, Some(66), false),
-        refuted: wire(1, Some(64), false),
-        other_refutations: vec![wire(1, Some(65), false), wire(2, None, false)],
-        wrong_path: wire(1, Some(64), true),
-        wrong_parameter: None,
+        cases: vec![
+            (wire(0, Some(66), false), false),
+            (wire(1, Some(64), false), true),
+            (wire(1, Some(65), false), true),
+            (wire(2, None, false), true),
+        ],
+        rejected: vec![(wire(1, Some(64), true), "unauthenticated QF1 Readout record")],
     }
 }

@@ -123,7 +123,7 @@ impl Qf1OriginalAdmission {
         if parent.qf1_panel_slot_admitted(reference.close, reference.slot) {
             return Err("QF1 PANEL slot already has an Original");
         }
-        let (_, registration, funding_ref) = authenticate_certified_original(chain, parent, source, close, block)?;
+        let (_, registration, funding_ref, _) = authenticate_certified_original(chain, parent, source, close, block)?;
         Ok(Self {
             original: source.reference.claim,
             block: block.hash(),
@@ -144,7 +144,7 @@ pub(super) fn authenticate_certified_original<'a, 'b>(
     source: Moe2AwardSource<'_>,
     close: &'a Block,
     block: &'b Block,
-) -> Result<(Qf1OriginalCarrier<'b>, ExecRegistration<'a>, [u8; 64]), &'static str> {
+) -> Result<(Qf1OriginalCarrier<'b>, ExecRegistration<'a>, [u8; 64], &'a [u8]), &'static str> {
     let reference = source.reference;
     let receipt = parent.tb1_exec_close_receipt(reference.close).ok_or("missing accepted QF1 EXEC close")?;
     let certificate = parent.tb1_exec_certificate(reference.close).ok_or("missing accepted QF1 EXEC certificate")?;
@@ -171,7 +171,7 @@ pub(super) fn authenticate_certified_original<'a, 'b>(
         return Err("QF1 Original reference differs from the certified EXEC registration");
     }
     let original = verify_original(chain, reference, close.header.daa_score, block, &registration)?;
-    Ok((original, registration, funding_ref))
+    Ok((original, registration, funding_ref, context))
 }
 
 pub(crate) fn authenticate_original<'a, 'b>(

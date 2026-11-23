@@ -366,6 +366,10 @@ impl DerivedExecInput<'_> {
         if ticket(roots.each_ref()).map_err(invalid)? != body.ticket {
             return Err(invalid("local Original ticket mismatch"));
         }
+        self.verify_original_signature(body, sig)
+    }
+
+    pub(super) fn verify_original_signature(&self, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<Hash64> {
         let original = body.signing_id(self);
         ml_dsa_65::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
             .map_err(|_| invalid("invalid local Original owner signature"))?;
@@ -411,6 +415,17 @@ impl DerivedExecInput<'_> {
         sig: &MLDSA65Signature,
     ) -> io::Result<Hash64> {
         let original = self.verify_original_body(body, sig)?;
+        self.verify_original_block(native, selected_parent, block, original)?;
+        Ok(original)
+    }
+
+    pub(super) fn verify_original_block(
+        &self,
+        native: &dyn ConsensusApi,
+        selected_parent: Hash64,
+        block: Hash64,
+        original: Hash64,
+    ) -> io::Result<()> {
         let header = native.get_header(block).map_err(io::Error::other)?;
         let parent = native.get_ghostdag_data(block).map_err(io::Error::other)?.selected_parent;
         if !(self.terms.open_daa..self.terms.deadline_exclusive_daa).contains(&header.daa_score)
@@ -420,6 +435,6 @@ impl DerivedExecInput<'_> {
         {
             return Err(invalid("local Original outside committed EXEC history"));
         }
-        Ok(original)
+        Ok(())
     }
 }

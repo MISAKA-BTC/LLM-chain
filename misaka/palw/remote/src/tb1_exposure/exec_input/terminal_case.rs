@@ -6,7 +6,7 @@ use super::{
 };
 use kaspa_consensus_core::{
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
-    palw_qf1::{readout_court::ReadoutRegistration, terminal::Qf1TerminalContext},
+    palw_qf1::{input_court::ExecInputBinding, readout_court::ReadoutRegistration, terminal::Qf1TerminalContext},
     palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
 };
 
@@ -102,7 +102,13 @@ impl BranchExecInput<'_> {
             .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 terminal case carrier: {why:?}")))?;
         let receipt = carrier.original_block;
         let (body, signature) = read_published_qf1_original(native, receipt)?;
-        let original = self.input.read_qf1_original_on_branch(native, self.parent, receipt, &body, &signature)?;
+        let original = if carrier.relation == Qf1TerminalRelation::ExecInput {
+            let original = self.input.verify_original_signature(&body, &signature)?;
+            self.input.verify_original_block(native, self.parent, receipt, original)?;
+            original
+        } else {
+            self.input.read_qf1_original_on_branch(native, self.parent, receipt, &body, &signature)?
+        };
         if original != expected_original {
             return Err(invalid("QF1 terminal case belongs to a different Original"));
         }
@@ -138,28 +144,43 @@ impl<'t> BranchExecInput<'t> {
                     roots: &body.roots,
                     decode_limit: input.terms.decode_tokens,
                 };
-                let outcome = if relation == Qf1TerminalRelation::EarlyEos {
-                    terminal.judge_early_eos(carrier.disclosure)?
-                } else {
-                    let terms = input.terms;
-                    let frame = terms.qf1.ok_or_else(|| invalid("missing QF1 Readout descriptor"))?.admitted()?;
-                    let record = native
-                        .palw_tir_class_record_v1(terms.class_id)
-                        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "missing QF1 Readout class"))?;
-                    let registration = ReadoutRegistration {
-                        class: terms.class_id,
-                        artifact: terms.model_root,
-                        tokenizer: terms.tokenizer,
-                        descriptor: frame.instance_descriptor,
-                        max_leaves: terms.max_leaves,
-                    };
-                    match relation {
-                        Qf1TerminalRelation::TirLane => registration.judge_tir(&terminal, &record, carrier.disclosure),
-                        Qf1TerminalRelation::DecodeDecision => registration.judge_decision(&terminal, &record, carrier.disclosure),
-                        Qf1TerminalRelation::ReadoutChunk => registration.judge(&terminal, &record, carrier.disclosure),
-                        _ => unreachable!("terminal-only relations handled above"),
+                let terms = input.terms;
+                let outcome = match relation {
+                    Qf1TerminalRelation::EarlyEos => terminal.judge_early_eos(carrier.disclosure)?,
+                    Qf1TerminalRelation::ExecInput => {
+                        let frame = terms.qf1.ok_or_else(|| invalid("missing QF1 input descriptor"))?.admitted()?;
+                        let job = prompt_token_ids_root_v1(terms.job_tokens).map_err(|_| invalid("invalid signed QF1 job"))?;
+                        ExecInputBinding {
+                            tokenizer: terms.tokenizer,
+                            descriptor: frame.instance_descriptor,
+                            context_digest: input.context_digest,
+                            job,
+                            job_tokens: terms.job_tokens.len().try_into().map_err(|_| invalid("QF1 job length overflow"))?,
+                            max_leaves: terms.max_leaves,
+                        }
+                        .judge(&terminal, carrier.disclosure)
+                        .map_err(invalid)?
                     }
-                    .map_err(invalid)?
+                    _ => {
+                        let frame = terms.qf1.ok_or_else(|| invalid("missing QF1 Readout descriptor"))?.admitted()?;
+                        let record = native
+                            .palw_tir_class_record_v1(terms.class_id)
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "missing QF1 Readout class"))?;
+                        let registration = ReadoutRegistration {
+                            class: terms.class_id,
+                            artifact: terms.model_root,
+                            tokenizer: terms.tokenizer,
+                            descriptor: frame.instance_descriptor,
+                            max_leaves: terms.max_leaves,
+                        };
+                        match relation {
+                            Qf1TerminalRelation::TirLane => registration.judge_tir(&terminal, &record, carrier.disclosure),
+                            Qf1TerminalRelation::DecodeDecision => registration.judge_decision(&terminal, &record, carrier.disclosure),
+                            Qf1TerminalRelation::ReadoutChunk => registration.judge(&terminal, &record, carrier.disclosure),
+                            _ => unreachable!("terminal-only relations handled above"),
+                        }
+                        .map_err(invalid)?
+                    }
                 };
                 let marker = Sha3_512::new()
                     .chain_update(case_domain)

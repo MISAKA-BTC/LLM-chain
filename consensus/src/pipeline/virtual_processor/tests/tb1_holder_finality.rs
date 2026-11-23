@@ -9,6 +9,8 @@ mod decision_court;
 mod embedding;
 #[path = "tb1_exec_input.rs"]
 mod exec_input;
+#[path = "tb1_qf1_input_court.rs"]
+mod input_court;
 #[path = "tb1_qf1_prediction_fixture.rs"]
 mod prediction;
 #[path = "tb1_qf1_readout_court.rs"]
@@ -818,7 +820,12 @@ fn private_qf1_work_key_matches_composite_and_portable_artifact() {
 #[tokio::test]
 #[ignore = "requires the registered QF1 tokenizer and an artifact or the native replay fixture"]
 async fn private_registered_tb1_pending_freeze() {
-    assert!(native_replay_fixture() || native_computation_court_fixture() || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some());
+    assert!(
+        native_replay_fixture()
+            || native_computation_court_fixture()
+            || native_input_fault().is_some()
+            || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some()
+    );
     run(true, true).await;
 }
 
@@ -839,6 +846,18 @@ fn native_computation_court_fixture() -> bool {
         && (std::env::var_os("MISAKA_PRIVATE_TB1_READOUT_COURT").is_some()
             || std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some()
             || std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some())
+}
+
+fn native_input_fault() -> Option<input_court::InputFault> {
+    if !native_certificate_fixture() {
+        return None;
+    }
+    match std::env::var("MISAKA_PRIVATE_TB1_INPUT_COURT") {
+        Ok(mode) if mode == "root" => Some(input_court::InputFault::Root),
+        Ok(mode) if mode == "init" => Some(input_court::InputFault::Init),
+        Err(std::env::VarError::NotPresent) => None,
+        _ => panic!("QF1 input Court fixture expects root or init"),
+    }
 }
 
 fn native_fixture_panel_actors() -> [ml_dsa_65::MLDSA65KeyPair; 3] {
@@ -1106,6 +1125,7 @@ async fn exercise_prepared_exec_certificate(
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.count()), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
+    let mut fixture = None;
     if let Some((inputs, instance)) = replay {
         let (_, state) = node.chain.tip_state();
         let branch = inputs
@@ -1113,35 +1133,42 @@ async fn exercise_prepared_exec_certificate(
             .unwrap();
         let input = branch.derived();
         assert_eq!((input.attempt(), input.registration_key()), (&correct_attempt, &slot.registration));
-        let trace = instance
-            .produce_trace(
-                input.tokens(),
-                input.terms().decode_tokens,
-                input.terms().max_leaves,
-                Hash64::from_bytes(slot.registration),
-                correct_attempt,
-                kaspa_hashes::blake2b_512_keyed(b"", registration),
-                None,
-            )
-            .unwrap();
-        let original = misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody {
-            counts: trace.roots.map(|root| root.count()),
-            roots: trace.roots.map(|root| Hash64::from_bytes(root.digest)),
-            ticket: trace.ticket,
-        };
-        borsh::BorshSerialize::serialize(&original, &mut body.as_mut_slice()).unwrap();
+        if let Some(fault) = native_input_fault() {
+            assert!(readout.is_none());
+            let case = input_court::disclosures(fault, input, instance.identity().descriptor, registration);
+            borsh::BorshSerialize::serialize(&case.body, &mut body.as_mut_slice()).unwrap();
+            fixture = Some(case);
+        } else {
+            let trace = instance
+                .produce_trace(
+                    input.tokens(),
+                    input.terms().decode_tokens,
+                    input.terms().max_leaves,
+                    Hash64::from_bytes(slot.registration),
+                    correct_attempt,
+                    kaspa_hashes::blake2b_512_keyed(b"", registration),
+                    None,
+                )
+                .unwrap();
+            let original = misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody {
+                counts: trace.roots.map(|root| root.count()),
+                roots: trace.roots.map(|root| Hash64::from_bytes(root.digest)),
+                ticket: trace.ticket,
+            };
+            borsh::BorshSerialize::serialize(&original, &mut body.as_mut_slice()).unwrap();
+        }
     }
-    let readout = readout.map(|(artifact, metadata)| {
+    if let Some((artifact, metadata)) = readout {
         let tir_artifact = std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some().then_some(artifact);
         let class = artifact.class().unwrap();
-        let fixture = if std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some() {
+        let case = if std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some() {
             decision_court::disclosures(&class, metadata, correct_attempt, 3)
         } else {
             readout_court::committed_disclosures(&class, metadata, correct_attempt, 3, tir_artifact)
         };
-        borsh::BorshSerialize::serialize(&fixture.body, &mut body.as_mut_slice()).unwrap();
-        fixture
-    });
+        borsh::BorshSerialize::serialize(&case.body, &mut body.as_mut_slice()).unwrap();
+        fixture = Some(case);
+    }
     let original_template = |node: &mut Rig, attempt, body: &[u8; QF1_ORIGINAL_BODY_BYTES]| {
         let claim = signing_id(&chain, &slot.registration, slot.slot, &attempt, body);
         let signature = ml_dsa_65::sign(
@@ -1187,9 +1214,9 @@ async fn exercise_prepared_exec_certificate(
     }
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
-    if let Some(readout) = readout {
+    if let Some(mut fixture) = fixture {
         use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling;
-        let relation = readout.relation;
+        let relation = fixture.relation;
         let (case_domain, verdict_domain) = relation.certified_case_domains().unwrap();
         let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
         let case_template = |node: &mut Rig, disclosure: &[u8]| {
@@ -1209,26 +1236,20 @@ async fn exercise_prepared_exec_certificate(
         };
         let (_, state) = node.chain.tip_state();
         let origin = node.api().get_block(original_block).unwrap();
-        let mut wrong_metadata = readout.valid.clone();
-        let metadata_offset = u32::from_le_bytes(wrong_metadata[..4].try_into().unwrap()) as usize + 4;
-        wrong_metadata[metadata_offset] ^= 1;
-        for (wire, failure) in [
-            (readout.wrong_path, "unauthenticated QF1 Readout record"),
-            (wrong_metadata, "QF1 Readout metadata differs from the signed descriptor"),
-        ]
-        .into_iter()
-        .chain(readout.wrong_parameter.map(|wire| (wire, "unauthenticated QF1 TIR parameter evidence")))
-        {
+        if relation != Qf1TerminalRelation::ExecInput {
+            let mut wrong_metadata = fixture.cases[0].0.clone();
+            let metadata_offset = u32::from_le_bytes(wrong_metadata[..4].try_into().unwrap()) as usize + 4;
+            wrong_metadata[metadata_offset] ^= 1;
+            fixture.rejected.push((wrong_metadata, "QF1 Readout metadata differs from the signed descriptor"));
+        }
+        for (wire, failure) in fixture.rejected {
             let (_, template) = case_template(node, &wire);
             let candidate = template.to_immutable();
             let source = Moe2AwardSource::from_transactions(candidate.transactions.iter()).unwrap();
             assert_eq!(Qf1TerminalRuling::prepare_certified(chain, &state, source, close, &origin, &candidate).err(), Some(failure));
         }
 
-        for (disclosure, refuted) in [(readout.valid, false), (readout.refuted, true)]
-            .into_iter()
-            .chain(readout.other_refutations.into_iter().map(|wire| (wire, true)))
-        {
+        for (disclosure, refuted) in fixture.cases {
             let (marker, template) = case_template(node, &disclosure);
             let case = node.take(template, "QF1 committed computation case").await;
             await_certificate_fixture_checkpoint(node, &case.header).await;
@@ -1253,6 +1274,16 @@ async fn exercise_prepared_exec_certificate(
             let restored = revert_delta_v2(&state, &journal, &node.bundle.state).unwrap();
             assert_eq!(restored.state_root(), pending.state_root());
             assert!(restored.qf1_terminal_verdict_pending(&verdict, decision.header.daa_score));
+            if relation == Qf1TerminalRelation::ExecInput {
+                use kaspa_consensus_core::palw_qf1::terminal::TerminalOutcome;
+                let (inputs, _) = replay.unwrap();
+                let api = node.api().as_ref();
+                let branch = inputs
+                    .derive_native_at_parent(api, &state, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+                    .unwrap();
+                let readback = branch.read_published_terminal_verdict(api, original, case.hash(), decision.hash()).unwrap();
+                assert_eq!(readback == TerminalOutcome::ComputationRefuted, refuted);
+            }
             peer_log!("TB1 native Court relation={relation:?} refuted={refuted} case={} verdict={}", case.hash(), decision.hash());
         }
         return;
@@ -2237,7 +2268,7 @@ async fn run(stable: bool, registered: bool) {
                 &owner.signing_key,
                 &slot,
                 context,
-                native_replay_fixture().then(|| (&inputs, instance.as_ref().unwrap())),
+                (native_replay_fixture() || native_input_fault().is_some()).then(|| (&inputs, instance.as_ref().unwrap())),
                 readout.as_ref().map(|(artifact, metadata)| (*artifact, metadata)),
             )
             .await;
