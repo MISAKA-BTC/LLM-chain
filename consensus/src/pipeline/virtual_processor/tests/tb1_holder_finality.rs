@@ -1282,6 +1282,19 @@ async fn exercise_prepared_exec_certificate(
         miner.extra_data = claim.as_byte_slice().to_vec();
         (claim, txids, stable_panel::heartbeat_with_transactions(node, miner, txs))
     };
+    if native_court_expiry() == Some(CourtExpiry::Clear) {
+        let mut forged_ticket = body;
+        forged_ticket[QF1_ORIGINAL_BODY_BYTES - 32..].fill(0);
+        let (claim, txids, template) = original_template(node, correct_attempt, &forged_ticket);
+        let block = node.take(template, "QF1 Original with a signed substituted Ticket").await;
+        await_certificate_fixture_checkpoint(node, &block.header).await;
+        assert!(txids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
+        let (tip, state) = node.chain.tip_state();
+        assert_eq!(tip, block.hash());
+        assert!(state.qf1_original_receipt(claim).is_none());
+        assert!(state.qf1_panel_intake(close.hash(), tip).unwrap().next().is_none());
+        peer_log!("TB1 native withheld Original and PANEL intake for a signed substituted Ticket");
+    }
     for (attempt, expected) in [(wrong_attempt, None), (correct_attempt, Some(Qf1OriginalVerification::AwaitingReplay))] {
         let (claim, txids, template) = original_template(node, attempt, &body);
         let block = node.take(template, "QF1 Original referencing the retained EXEC certificate").await;

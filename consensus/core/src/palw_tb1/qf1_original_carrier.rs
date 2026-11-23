@@ -13,6 +13,7 @@ use crate::{
         award_reference::{Moe2AwardReference, Moe2AwardSource},
         settlement::Moe2ExecSlot,
     },
+    palw_qf1::{TreeKind, TreeRoot, ticket},
     palw_state_v2::PalwChainStateV2,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
@@ -60,6 +61,22 @@ impl<'a> Qf1OriginalCarrier<'a> {
             return Err(Multiple);
         }
         Self::decode(&carrier.payload)
+    }
+
+    pub(super) fn counts_and_roots(&self) -> ([u64; 4], [Hash64; 4]) {
+        let counts = std::array::from_fn(|i| u64::from_le_bytes(self.body[8 * i..8 * (i + 1)].try_into().unwrap()));
+        let roots = std::array::from_fn(|i| Hash64::from_bytes(self.body[32 + 64 * i..32 + 64 * (i + 1)].try_into().unwrap()));
+        (counts, roots)
+    }
+
+    fn check_ticket(&self, attempt: [u8; 32]) -> Result<(), &'static str> {
+        let (counts, roots) = self.counts_and_roots();
+        let root = |i: usize, kind| TreeRoot::from_claimed_digest(attempt, kind, counts[i], roots[i].as_bytes());
+        let roots = [root(0, TreeKind::Input)?, root(1, TreeKind::Answer)?, root(2, TreeKind::Readout)?, root(3, TreeKind::Trace)?];
+        if ticket(roots.each_ref())? != self.body[288..] {
+            return Err("QF1 Original Ticket differs from the certified attempt and four roots");
+        }
+        Ok(())
     }
 }
 
@@ -171,6 +188,7 @@ pub(super) fn authenticate_certified_original<'a, 'b>(
         return Err("QF1 Original reference differs from the certified EXEC registration");
     }
     let original = verify_original(chain, reference, close.header.daa_score, block, &registration)?;
+    original.check_ticket(attempt)?;
     Ok((original, registration, funding_ref, context))
 }
 

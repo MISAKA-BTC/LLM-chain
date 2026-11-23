@@ -211,8 +211,7 @@ impl Qf1TerminalRuling {
         if carrier.original_block != original_block || !window.contains(&candidate.header.daa_score) {
             return Err("QF1 terminal case differs from its committed Original or window");
         }
-        let counts = std::array::from_fn(|i| u64::from_le_bytes(original.body[8 * i..8 * (i + 1)].try_into().unwrap()));
-        let roots = std::array::from_fn(|i| Hash64::from_bytes(original.body[32 + 64 * i..32 + 64 * (i + 1)].try_into().unwrap()));
+        let (counts, roots) = original.counts_and_roots();
         let terminal =
             Qf1TerminalContext { attempt: reference.attempt, counts, roots: &roots, decode_limit: registration.decode_tokens };
         let hash = |domain| {
