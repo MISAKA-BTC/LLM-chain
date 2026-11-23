@@ -2,6 +2,7 @@
 //! The native owner supplies the authenticated roster, VSS outcomes, original
 //! timing plan, branch positions and resource limits for the frozen purpose.
 pub mod bootstrap;
+pub mod candidate_carriage;
 pub mod exec_close_carrier;
 pub mod exec_registration;
 pub mod freeze;

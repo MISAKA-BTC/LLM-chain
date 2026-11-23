@@ -913,6 +913,15 @@ async fn await_certificate_fixture_checkpoint(node: &Rig, tip: &Header) {
     }
 }
 
+async fn assert_conflicting_tb1_candidate(node: &Rig, block: Block) {
+    let (parent, before) = node.chain.tip_state();
+    let hash = block.hash();
+    node.api().validate_and_insert_block(block).virtual_state_task.await.unwrap();
+    assert_eq!(node.api().block_status(hash), BlockStatus::StatusDisqualifiedFromChain);
+    let (tip, after) = node.chain.tip_state();
+    assert_eq!((tip, after.state_root()), (parent, before.state_root()));
+}
+
 async fn accept_court_deadline(node: &mut Rig, original: Hash64, expected: Qf1CourtOutcome, late_verdict: Option<[u8; 64]>) {
     use kaspa_consensus_core::palw_state_v2::{Qf1OriginalVerification, revert_delta_v2};
 
@@ -1587,6 +1596,22 @@ async fn exercise_prepared_exec_certificate(
         };
         let rejected = approval_template(node, &substituted).to_immutable();
         assert!(state.qf1_panel_reply_for_candidate(chain, original, panel_cert.hash(), &rejected).is_none());
+        if native_court_expiry() == Some(CourtExpiry::Clear) {
+            let request_key = &selected[0].verification_key;
+            let request_marker = material_request_message(&draw, actor_id(request_key), 0);
+            let signature = ml_dsa_65::sign(&selected[0].signing_key, &request_marker, MATERIAL_REQUEST_DOMAIN, [100; 32]).unwrap();
+            let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
+            let txs = stable_panel::evidence_transactions(
+                node,
+                [encode_panel_replies(&replies), encode_material_request(request_key, 0, &signature), reference.encode().to_vec()],
+            );
+            let mut miner = new_miner_data();
+            miner.extra_data = marker.to_vec();
+            let mixed = stable_panel::heartbeat_with_transactions(node, miner, txs).to_immutable();
+            assert!(state.qf1_panel_reply_for_candidate(chain, original, panel_cert.hash(), &mixed).is_some());
+            assert_conflicting_tb1_candidate(node, mixed).await;
+            peer_log!("TB1 native rejected PANEL approval mixed with material request");
+        }
         let template = approval_template(node, &replies);
         let approval = node.take(template, "PANEL replay approval").await;
         await_certificate_fixture_checkpoint(node, &approval.header).await;
@@ -1769,6 +1794,11 @@ async fn exercise_prepared_exec_certificate(
     if native_court_expiry() == Some(CourtExpiry::Case) {
         assert!(!pending.qf1_panel_mismatch_pending(original, relation));
         assert!(!pending.qf1_panel_material_pending(original));
+        let mixed = case_template(node, &disclosure, verdict).to_immutable();
+        assert!(pending.qf1_terminal_verdict_pending(&verdict, mixed.header.daa_score));
+        assert!(Qf1TerminalCarrier::from_block(&mixed).is_ok());
+        assert_conflicting_tb1_candidate(node, mixed).await;
+        peer_log!("TB1 native rejected pending verdict mixed with a Court case");
         accept_court_deadline(node, original, Qf1CourtOutcome::Unverified, Some(verdict)).await;
         return;
     }

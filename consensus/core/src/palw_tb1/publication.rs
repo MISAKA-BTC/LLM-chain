@@ -49,8 +49,8 @@ impl PublicationLimits {
     }
 }
 
-const EXEC_CERTIFICATE_TAG: &[u8; 8] = b"TB1CRT01";
-const PANEL_CERTIFICATE_TAG: &[u8; 8] = b"TB1PCF01";
+pub(super) const EXEC_CERTIFICATE_TAG: &[u8; 8] = b"TB1CRT01";
+pub(super) const PANEL_CERTIFICATE_TAG: &[u8; 8] = b"TB1PCF01";
 
 /// Lookup data in an EXEC certificate candidate. Its coinbase carries the
 /// existing certificate commitment. The release batch's selected parent is

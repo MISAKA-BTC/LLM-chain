@@ -23,7 +23,7 @@ use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
-const TAG: &[u8; 8] = b"TB1PNC01";
+pub(super) const TAG: &[u8; 8] = b"TB1PNC01";
 const MAX_ORIGINALS: usize = 16;
 const ASSIGNMENT_BYTES: usize = 64 + SIGNATURE_BYTES;
 pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignment/v1";

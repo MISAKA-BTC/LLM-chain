@@ -1,0 +1,39 @@
+//! Primary transition carriers of the isolated TB1 candidate. Release
+//! batches, public VSS/Ready and the separate MOE2 source reference are
+//! supporting data and do not select a transition in the current block.
+use super::{
+    bootstrap, exec_close_carrier, panel_material, panel_mismatch, panel_policy, panel_reply_carrier, publication,
+    qf1_original_carrier, qf1_terminal_carrier,
+};
+use crate::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
+
+const TRANSITION_TAGS: [&[u8; 8]; 11] = [
+    bootstrap::CARRIER,
+    exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
+    panel_policy::TAG,
+    publication::EXEC_CERTIFICATE_TAG,
+    publication::PANEL_CERTIFICATE_TAG,
+    qf1_original_carrier::TAG,
+    panel_reply_carrier::TAG,
+    panel_material::REQUEST_TAG,
+    panel_material::REPLY_TAG,
+    panel_mismatch::TAG,
+    qf1_terminal_carrier::TAG,
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConflictingTransitionCarriers;
+
+/// Identify whether a candidate carries a primary transition, with at most
+/// one carrier. Count reserved tags even when their payload is malformed.
+pub fn private_tb1_transition_carried(transactions: &[Transaction]) -> Result<bool, ConflictingTransitionCarriers> {
+    let mut carriers = transactions.iter().filter(|tx| {
+        tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && tx.payload.first_chunk::<8>().is_some_and(|tag| TRANSITION_TAGS.contains(&tag))
+    });
+    let carrying = carriers.next().is_some();
+    if carriers.next().is_some() {
+        return Err(ConflictingTransitionCarriers);
+    }
+    Ok(carrying)
+}

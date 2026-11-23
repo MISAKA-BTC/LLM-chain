@@ -19,7 +19,7 @@ use crate::{
 use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-const TAG: &[u8; 8] = b"TB1ORG01";
+pub(super) const TAG: &[u8; 8] = b"TB1ORG01";
 pub const QF1_ORIGINAL_BODY_BYTES: usize = 4 * (8 + 64) + 32;
 const SIGNATURE_BYTES: usize = 3309;
 

@@ -271,6 +271,9 @@ pub enum RuleError {
     #[error("bad coinbase payload: {0}")]
     BadCoinbasePayload(CoinbaseError),
 
+    #[error("candidate carries multiple private TB1 transitions")]
+    ConflictingPrivateTb1Transitions,
+
     #[error("invalid private MOE2 award in coinbase: {0}")]
     PrivateMoe2AwardMalformed(&'static str),
 

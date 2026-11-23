@@ -16,8 +16,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
-const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
+pub(super) const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
+pub(super) const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
 const MAX_TRACE_RECORD_BYTES: usize = 4096;
 pub const MATERIAL_REQUEST_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/material-request/v1";
 

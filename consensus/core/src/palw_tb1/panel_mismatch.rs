@@ -11,7 +11,7 @@ use crate::{Hash64, block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-const TAG: &[u8; 8] = b"TB1MIS01";
+pub(super) const TAG: &[u8; 8] = b"TB1MIS01";
 pub const PANEL_MISMATCH_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/panel-mismatch/v1";
 
 pub fn panel_mismatch_message(duty: &PanelReplayDuty, actor: Hash64, relation: Qf1TerminalRelation, observation: Hash64) -> [u8; 64] {

@@ -18,7 +18,7 @@ use super::{
     freeze::Tb1MiningClosure, publication::VerifiedTb1Publication, qf1_original_carrier::qf1_marker, releases::Tb1BeaconSeed,
 };
 
-const TAG: &[u8; 8] = b"TB1RPL01";
+pub(super) const TAG: &[u8; 8] = b"TB1RPL01";
 pub const PANEL_REPLY_KEY_BYTES: usize = 1952;
 pub const PANEL_REPLY_SIGNATURE_BYTES: usize = 3309;
 const REPLY_BYTES: usize = PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES;

@@ -13,7 +13,7 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
 
-const TAG: &[u8; 8] = b"TB1QFC01";
+pub(super) const TAG: &[u8; 8] = b"TB1QFC01";
 pub const EARLY_EOS_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/early-eos/v1";
 pub const READOUT_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/readout-chunk/v1";
 pub const READOUT_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/readout-chunk/verdict/v1";

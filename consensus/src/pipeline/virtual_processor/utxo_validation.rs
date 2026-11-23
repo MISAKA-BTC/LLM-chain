@@ -13,10 +13,10 @@ use crate::{
         BlockProcessResult,
         RuleError::{
             BadAcceptedIDMerkleRoot, BadCoinbasePayload, BadCoinbaseTransaction, BadOverlayCommitment, BadPalwCommitmentShape,
-            BadUTXOCommitment, ComputeOverlayRetired, IneligibleAttestationInBlock, InvalidTransactionsInUtxoContext,
-            LocalNativeCapacityUnavailable, LocalNativeStateContextUnavailable, PrivateMoe2AwardMalformed, PrivateMoe2AwardUnresolved,
-            UnauthorizedUnbondRequestInBlock, UnverifiablePrecommitEvidenceInBlock, UnverifiableSlashingEvidenceInBlock,
-            WrongHeaderPruningPoint,
+            BadUTXOCommitment, ComputeOverlayRetired, ConflictingPrivateTb1Transitions, IneligibleAttestationInBlock,
+            InvalidTransactionsInUtxoContext, LocalNativeCapacityUnavailable, LocalNativeStateContextUnavailable, PrivateMoe2AwardMalformed,
+            PrivateMoe2AwardUnresolved, UnauthorizedUnbondRequestInBlock, UnverifiablePrecommitEvidenceInBlock,
+            UnverifiableSlashingEvidenceInBlock, WrongHeaderPruningPoint,
         },
     },
     model::services::reachability::ReachabilityService,
@@ -2277,19 +2277,40 @@ impl VirtualStateProcessor {
 
         if self.private_moe2_registration_from.is_some_and(|from| header.daa_score >= from) {
             use kaspa_consensus_core::{
-                coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, private_moe2_award_marker},
+                coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, palw_coinbase_marker, private_moe2_award_marker},
                 palw_exec_v2_anchor::{PALW_EXEC_V2_ANCHOR_MAGIC, PALW_EXEC_V2_MAX_HEADS},
                 palw_native_resource_v1::reserve_native_requests_v1,
+                palw_tb1::candidate_carriage::private_tb1_transition_carried,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
-            if extra.starts_with(MOE2_EXEC_AWARD_MARKER_TAG) {
-                let _anchor_lease = if extra.len() != 64 && extra.ends_with(&PALW_EXEC_V2_ANCHOR_MAGIC) {
-                    reserve_native_requests_v1((PALW_EXEC_V2_MAX_HEADS * size_of::<BlockHash>()) as u64)
-                        .map_err(LocalNativeCapacityUnavailable)?
-                } else {
-                    None
-                };
+            let has_tb1_carrier = if self.private_tb1_panel_policy.is_some() {
+                private_tb1_transition_carried(&txs).map_err(|_| ConflictingPrivateTb1Transitions)?
+            } else {
+                false
+            };
+            let has_award_tag = extra.starts_with(MOE2_EXEC_AWARD_MARKER_TAG);
+            let _anchor_lease = if (has_tb1_carrier || has_award_tag)
+                && extra.len() != 64
+                && extra.ends_with(&PALW_EXEC_V2_ANCHOR_MAGIC)
+            {
+                reserve_native_requests_v1((PALW_EXEC_V2_MAX_HEADS * size_of::<BlockHash>()) as u64)
+                    .map_err(LocalNativeCapacityUnavailable)?
+            } else {
+                None
+            };
+            if has_tb1_carrier && let Some(marker) = palw_coinbase_marker(extra) {
+                let parent = parent_state
+                    .filter(|state| state.last_point().is_some_and(|point| point.block == ctx.selected_parent()))
+                    .ok_or(LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                if parent.qf1_terminal_verdict_pending(&marker, header.daa_score) {
+                    return Err(ConflictingPrivateTb1Transitions);
+                }
+            }
+            if has_award_tag {
                 if private_moe2_award_marker(extra).map_err(PrivateMoe2AwardMalformed)?.is_some() {
+                    if has_tb1_carrier {
+                        return Err(ConflictingPrivateTb1Transitions);
+                    }
                     let source =
                         Moe2AwardSource::from_transactions(txs.iter()).map_err(|error| PrivateMoe2AwardMalformed(error.reason()))?;
                     let reference = &source.reference;

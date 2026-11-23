@@ -11,7 +11,7 @@ use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
 use sha3::{Digest, Sha3_512};
 use std::io;
 
-const CARRIER: &[u8; 8] = b"TB1PRE01";
+pub(super) const CARRIER: &[u8; 8] = b"TB1PRE01";
 const MAX_SPAN: u64 = 32;
 const MAX_READY: usize = 32;
 
