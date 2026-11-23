@@ -288,6 +288,7 @@ pub(crate) fn scan_native_aux_row_v1<R: Read>(
                 prefix,
                 crate::palw_security_certification_v1::CERTIFICATION_CLAIM_PREFIX_V1
                     | crate::palw_security_certification_v1::CERTIFICATION_NATIVE_MINING_PREFIX_V39
+                    | crate::palw_security_certification_v1::CERTIFICATION_FOW1_PREFIX_V1
                     | crate::palw_security_certification_v1::CERTIFICATION_KERNEL_CLAIM_PREFIX_V1
             ) =>
         {

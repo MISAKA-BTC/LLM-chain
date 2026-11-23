@@ -1336,6 +1336,7 @@ async fn exercise_prepared_exec_certificate(
     }
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
+    let mut fow1_subject = None;
     if native_court_expiry() == Some(CourtExpiry::Clear) {
         use kaspa_consensus_core::errors::block::RuleError::PrivateMoe2AwardMalformed;
         let (_, parent) = node.chain.tip_state();
@@ -1391,6 +1392,14 @@ async fn exercise_prepared_exec_certificate(
             let mut bad_inventory = wire.to_vec();
             *bad_inventory.last_mut().unwrap() ^= 1;
             assert!(node.vp().resolve_private_moe2_award_work(&parent, source, &bad_inventory).is_err());
+            use kaspa_consensus_core::palw_security_certification_v1::{
+                palw_certification_id_v1, palw_kernel_claim_certification_id_v1, palw_native_certification_id_v39,
+            };
+            let subject = work.certification_subject();
+            assert_ne!(*subject.id(), palw_certification_id_v1(&original));
+            assert_ne!(*subject.id(), palw_kernel_claim_certification_id_v1(&original.as_bytes()));
+            assert_ne!(*subject.id(), palw_native_certification_id_v39(&original));
+            fow1_subject = Some(subject);
             peer_log!("TB1 native checked settlement binding for numerical work {key}");
         }
         let wrong_source = Moe2AwardSource::archived(Moe2AwardReference { attempt: wrong_attempt, ..source.reference });
@@ -1717,6 +1726,13 @@ async fn exercise_prepared_exec_certificate(
             assert!(admitted.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
             if native_court_expiry() == Some(CourtExpiry::Clear) {
                 accept_court_deadline(node, original, Qf1CourtOutcome::ReplayVerified, None).await;
+                if let Some(subject) = fow1_subject {
+                    let (_, state) = node.chain.tip_state();
+                    let now = state.last_point().unwrap().daa_score;
+                    assert!(node.bundle.state.rfc0018_v1().is_some_and(|mirror| mirror.gate_c_at(now)));
+                    assert!(!subject.is_security_certified(&state, &node.bundle.state, now));
+                    peer_log!("TB1 native ReplayVerified Original has no independent FOW1 certification");
+                }
             }
             peer_log!("TB1 native replay original={} approval={}", original, approval.hash());
             return;

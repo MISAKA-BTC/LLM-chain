@@ -241,7 +241,7 @@ pub(super) fn fold_exec_award_v1(
     let mismatch = PalwStateV2Error::DeltaMismatch;
     let recorded_close = parent.tb1_exec_close_receipt(award.slot.close).is_some();
     if recorded_close {
-        let work = certified_work.ok_or_else(|| mismatch("MOE2 award is missing verified QF1 work"))?;
+        let work = certified_work.as_ref().ok_or_else(|| mismatch("MOE2 award is missing verified QF1 work"))?;
         let reference = Moe2AwardReference::for_slot(award.claim, attempt, award.slot);
         let disclosure = work_disclosure(&block.transactions).map_err(mismatch)?;
         work.check_binding(price.parent, reference, disclosure, award.work).map_err(mismatch)?;
@@ -267,6 +267,11 @@ pub(super) fn fold_exec_award_v1(
         }
         None if recorded_close => return Err(mismatch("MOE2 award has no admitted QF1 Original")),
         None => {}
+    }
+    if let Some(work) = certified_work
+        && !work.certification_subject().is_security_certified(&builder.state, builder.params, point.daa_score)
+    {
+        return Err(mismatch("MOE2 award has no independent FOW1 certification"));
     }
     if builder.state.private_moe2_attempt_work(&attempt).is_some() {
         return Err(refuse(Moe2SettlementError::AttemptAlreadyConsumed));

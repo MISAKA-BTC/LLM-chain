@@ -70,6 +70,9 @@ pub const CERTIFICATION_FRONTIER_FLOOR_PREFIX_V1: u8 = 0x46;
 /// drawn-verifier mechanism, two subject kinds. Its `claim` is the native mining claim id, `class_id` the native model id, and
 /// `final_daa` the complete Master's escrow-Final DAA. Certification credits nothing here: the native fold issues the receipt.
 pub const CERTIFICATION_NATIVE_MINING_PREFIX_V39: u8 = 0x56;
+/// Private FOW1 subjects use their own namespace. The ordinary chain, kernel
+/// and native39 certification rows keep their existing identities.
+pub const CERTIFICATION_FOW1_PREFIX_V1: u8 = b'W';
 /// **`'K' ‖ kernel certification id`** → [`PalwClaimCertificationRowV1`] of a KERNEL-ROUTE ledger claim (`misaka_palw_kernel::ledger`;
 /// lane CERT 2026-10-26): the same commit-then-draw, global-pool, m-of-k rule, policy, seed anchor, inner-75 attestation and verdict
 /// as a chain claim's — a third subject kind of the one drawn-verifier mechanism. Its `claim` is the kernel claim digest, `class_id`
@@ -351,6 +354,77 @@ pub fn palw_native_mining_certification_row_v39(
 /// `crate::palw_rfc0018_v1::palw_native_independently_work_certified_v39`, never directly.
 pub fn palw_native_mining_security_certified_v39(state: &PalwChainStateV2, mining_claim: &Hash64) -> bool {
     palw_native_mining_certification_row_v39(state, mining_claim).and_then(|row| row.outcome).is_some_and(|(o, _)| o.certifies())
+}
+
+/// A certification subject derived only from a verified, branch-bound FOW1
+/// Original and its numerical work. Its identification is independent of the
+/// selected parent at award time or the encoding of the work disclosure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fow1CertificationSubjectV1 {
+    id: EligDigestV1,
+    original: Hash64,
+    class: Hash64,
+    original_deadline: u64,
+}
+
+impl Fow1CertificationSubjectV1 {
+    pub(crate) fn from_qf1(
+        chain: &[u8; 64],
+        original_block: Hash64,
+        source: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        registration: &[u8; 64],
+        class: Hash64,
+        work: Hash64,
+        original_deadline: u64,
+    ) -> Self {
+        let id = hash64(
+            b"misaka-palw/security-certification/fow1/v1",
+            &[
+                chain,
+                original_block.as_byte_slice(),
+                source.claim.as_byte_slice(),
+                source.close.as_byte_slice(),
+                &source.slot.to_le_bytes(),
+                &source.attempt,
+                source.reservation.as_byte_slice(),
+                registration,
+                class.as_byte_slice(),
+                work.as_byte_slice(),
+                &original_deadline.to_le_bytes(),
+            ],
+        );
+        Self { id, original: source.claim, class, original_deadline }
+    }
+
+    pub fn id(&self) -> &EligDigestV1 {
+        &self.id
+    }
+
+    /// Read only the dedicated, decided native Gate C row for this subject.
+    /// The Gate C writer must independently commit, draw and decide that row.
+    pub fn is_security_certified(&self, state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, now: u64) -> bool {
+        let Some(mirror) = params.rfc0018_v1().filter(|mirror| mirror.gate_c_at(now)) else {
+            return false;
+        };
+        let key = prefixed(CERTIFICATION_FOW1_PREFIX_V1, &self.id);
+        let Some(row) = state
+            .kernel_route_state_v1()
+            .and_then(|route| route.aux_row::<PalwClaimCertificationRowV1>(PALW_SECURITY_CERTIFICATION_TABLE_V1, &key))
+        else {
+            return false;
+        };
+        let policy = &mirror.certification;
+        row.claim == self.original.as_bytes()
+            && row.class_id == self.class.as_bytes()
+            && row.final_daa >= self.original_deadline
+            && row.committed_daa >= row.final_daa
+            && mirror.gate_c_governs(row.committed_daa)
+            && row.anchor.is_some()
+            && row.draws.len() == usize::from(policy.m)
+            && row.positive_positions() >= u32::from(policy.k)
+            && (policy.veto == 0 || row.negative_positions() < u32::from(policy.veto))
+            && row.outcome.is_some_and(|(outcome, decided)| outcome.certifies() && row.committed_daa <= decided && decided <= now)
+    }
 }
 
 /// **A failed kernel certification's held reward: `(burn, refund)`, burn + refund = amount** (PROVISIONAL, coordinator value

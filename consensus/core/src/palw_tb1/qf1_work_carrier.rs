@@ -11,6 +11,7 @@ use crate::{
         input_court::{ExecInputBinding, frame_root},
         readout_court::{MAX_PROGRAM_DISCLOSURE_BYTES, ReadoutRegistration},
     },
+    palw_security_certification_v1::Fow1CertificationSubjectV1,
     palw_state_v2::PalwChainStateV2,
     palw_tir_court_v1::TirInventoryOpeningVerifierV1,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -41,11 +42,16 @@ pub struct CertifiedQf1Work<'a> {
     source: Moe2AwardReference,
     disclosure: &'a [u8],
     key: Hash64,
+    certification_subject: Fow1CertificationSubjectV1,
 }
 
 impl CertifiedQf1Work<'_> {
     pub fn key(&self) -> Hash64 {
         self.key
+    }
+
+    pub fn certification_subject(&self) -> Fow1CertificationSubjectV1 {
+        self.certification_subject
     }
 
     pub fn check_binding(
@@ -76,6 +82,7 @@ pub fn resolve_certified_work<'a>(
     if disclosure.is_empty() || disclosure.len() > MAX_DISCLOSURE_BYTES {
         return Err(Decode("invalid QF1 work disclosure carriage"));
     }
+    let original_block = original.hash();
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
@@ -105,10 +112,21 @@ pub fn resolve_certified_work<'a>(
         .ok_or(Decode("invalid QF1 ordinary inventory geometry"))?;
     inventory.check(&opening).map_err(|_| Decode("QF1 work opening differs from the registered inventory"))?;
     let work = WorkInput::new(&tokens, registration.decode_tokens).map_err(|_| Decode("invalid QF1 work input"))?;
+    let key = binding.work_model(record.graph_ir_root, registration.model_root).work_key(work);
+    let certification_subject = Fow1CertificationSubjectV1::from_qf1(
+        chain,
+        original_block,
+        source.reference,
+        &registration.key,
+        registration.class_id,
+        key,
+        registration.deadline_exclusive_daa,
+    );
     Ok(CertifiedQf1Work {
         parent: parent.last_point().ok_or(Decode("missing QF1 work parent"))?.block,
         source: source.reference,
         disclosure,
-        key: binding.work_model(record.graph_ir_root, registration.model_root).work_key(work),
+        key,
+        certification_subject,
     })
 }
