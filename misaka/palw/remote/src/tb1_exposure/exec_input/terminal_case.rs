@@ -177,6 +177,9 @@ impl<'t> BranchExecInput<'t> {
                             Qf1TerminalRelation::TirLane => registration.judge_tir(&terminal, &record, carrier.disclosure),
                             Qf1TerminalRelation::DecodeDecision => registration.judge_decision(&terminal, &record, carrier.disclosure),
                             Qf1TerminalRelation::ReadoutChunk => registration.judge(&terminal, &record, carrier.disclosure),
+                            Qf1TerminalRelation::TraceGeometry => {
+                                registration.judge_trace_geometry(&terminal, &record, carrier.disclosure)
+                            }
                             _ => unreachable!("terminal-only relations handled above"),
                         }
                         .map_err(invalid)?

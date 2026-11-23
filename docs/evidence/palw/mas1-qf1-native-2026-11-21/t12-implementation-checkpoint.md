@@ -1004,3 +1004,11 @@ RFC-0051のFinishで使う原本組み立て処理を、完了済み登録の読
 隔離の通常ブロックで有料Open、Part、Finishを通し、Finish前に原本を取得できず、Finish後に元bytesが一致することを確認した。別digestと保持期間を超える期限を拒否した。DB再起動で同じ原本を復元し、Finishより前へ実reorgすると読取結果は未完に戻った。既存のQF1 Input rootとInitの裁定も回帰確認した。
 
 固定QF1 digestと一致する原本は11,422,654バイトで、RFC-0051の現行native上限8,388,608バイトを超える。短時間の登録試験は既存の小型tokenizer fixtureを使った。QF1原本の通常登録、原文再トークン化のCourt接続、成功Finalは残る。実装・検証済みは0/5。長時間DAA再生は未実施。
+
+### 通常Courtで登録済みTIRのtrace件数を裁定
+
+認証済みEXECのOriginalに対し、提示されたlayoutとReadout metadataを登録program・class・署名済みdescriptorに照合する。署名済み入力・回答件数から実行位置数を定め、登録programが要求するTIR出力タイルと、Decision・Readout圧縮・Init・Stop・Endの件数を合計する。署名済みtrace件数がこの合計と異なれば反証成立となる。既存のReadout・TIR・Decision裁定と同じ件数計算を使う。
+
+隔離用 `TB1QFC01` の関係番号7には、従来と同じ長さ付きlayoutとReadout metadataを運ぶ。trace leafのopeningは不要。合成TIRの通常登録を用いた短時間試験で、正規件数の反証不成立、1件多い署名済み件数の反証成立をそれぞれ記録した。異なるdescriptorと余分なpayloadを拒否し、裁定の逆差分で保留と元の状態rootが戻った。既存Decision裁定とMOE2登録の回帰試験も通過した。
+
+実装・検証済みは0/5。登録原文の再トークン化、成功Final、独立Gate Cは残る。長時間DAA再生は未実施。

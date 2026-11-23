@@ -848,7 +848,8 @@ fn native_computation_court_fixture() -> bool {
     native_certificate_fixture()
         && (std::env::var_os("MISAKA_PRIVATE_TB1_READOUT_COURT").is_some()
             || std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some()
-            || std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some())
+            || std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some()
+            || std::env::var_os("MISAKA_PRIVATE_TB1_TRACE_GEOMETRY").is_some())
 }
 
 fn native_input_fault() -> Option<input_court::InputFault> {
@@ -1256,7 +1257,14 @@ async fn exercise_prepared_exec_certificate(
     if let Some((artifact, metadata)) = readout {
         let tir_artifact = std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some().then_some(artifact);
         let class = artifact.class().unwrap();
-        let case = if std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some() {
+        let case = if let Ok(mode) = std::env::var("MISAKA_PRIVATE_TB1_TRACE_GEOMETRY") {
+            let extra_record = match mode.as_str() {
+                "correct" => false,
+                "extra" => true,
+                _ => panic!("QF1 trace geometry fixture expects correct or extra"),
+            };
+            decision_court::geometry(&class, metadata, correct_attempt, extra_record)
+        } else if std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some() {
             decision_court::disclosures(&class, metadata, correct_attempt, 3)
         } else {
             readout_court::committed_disclosures(&class, metadata, correct_attempt, 3, tir_artifact)

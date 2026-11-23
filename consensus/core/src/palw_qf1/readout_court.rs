@@ -18,8 +18,9 @@ const TILE_BYTES: usize = TILE_LANES * 2;
 const TILE_RECORD_BYTES: usize = 23 + TILE_BYTES;
 const MAX_SOURCE_TILES: usize = 34;
 
+pub(crate) const MAX_PROGRAM_DISCLOSURE_BYTES: usize = 4 + u16::MAX as usize + 66 + 64 * ROLES;
 pub(crate) const MAX_DISCLOSURE_BYTES: usize =
-    4 + u16::MAX as usize + 66 + 64 * ROLES + 4 + 2 * (LAST_CHUNK_BYTES + 63 * 64) + MAX_SOURCE_TILES * (TILE_RECORD_BYTES + 63 * 64);
+    MAX_PROGRAM_DISCLOSURE_BYTES + 4 + 2 * (LAST_CHUNK_BYTES + 63 * 64) + MAX_SOURCE_TILES * (TILE_RECORD_BYTES + 63 * 64);
 
 pub(crate) fn judge_registered_readout(
     terminal: &Qf1TerminalContext<'_>,
@@ -41,7 +42,7 @@ pub struct ReadoutRegistration {
 }
 
 impl ReadoutRegistration {
-    pub(super) fn from_native<'a>(
+    pub(crate) fn from_native<'a>(
         parent: &'a PalwChainStateV2,
         registration: &ExecRegistration<'_>,
     ) -> Result<(Self, &'a PalwTirClassRecordV1), &'static str> {
@@ -71,6 +72,25 @@ impl ReadoutRegistration {
     ) -> Result<TerminalOutcome, &'static str> {
         let (space, binding, wire) = self.open_program(record, wire)?;
         judge_readout(terminal, &space, &binding, self.max_leaves, wire)
+    }
+
+    /// Shape is determined by the registered program and the signed counts.
+    /// No openings are needed to dispute the number of committed records.
+    pub fn judge_trace_geometry(
+        &self,
+        terminal: &Qf1TerminalContext<'_>,
+        record: &PalwTirClassRecordV1,
+        wire: &[u8],
+    ) -> Result<TerminalOutcome, &'static str> {
+        let (space, _, tail) = self.open_program(record, wire)?;
+        if !tail.is_empty() {
+            return Err("trailing bytes in QF1 trace geometry disclosure");
+        }
+        Ok(if trace_shape(terminal, &space, self.max_leaves).is_ok() {
+            TerminalOutcome::ChallengeNotEstablished
+        } else {
+            TerminalOutcome::ComputationRefuted
+        })
     }
 
     pub(super) fn open_program<'a>(
@@ -190,6 +210,16 @@ pub(super) fn trace_geometry(
     space: &PalwTirStepSpaceV1,
     max_leaves: u64,
 ) -> Result<(PalwTirJobShapeV1, u32, u32, TreeRoot), &'static str> {
+    let (job, t, chunks) = trace_shape(terminal, space, max_leaves)?;
+    let trace = TreeRoot::from_claimed_digest(terminal.attempt, TreeKind::Trace, terminal.counts[3], terminal.roots[3].as_bytes())?;
+    Ok((job, t, chunks, trace))
+}
+
+fn trace_shape(
+    terminal: &Qf1TerminalContext<'_>,
+    space: &PalwTirStepSpaceV1,
+    max_leaves: u64,
+) -> Result<(PalwTirJobShapeV1, u32, u32), &'static str> {
     let [l, t, _, count] = terminal.counts;
     let l = u32::try_from(l).map_err(|_| "QF1 Readout input length")?;
     let t = u32::try_from(t).map_err(|_| "QF1 Readout output length")?;
@@ -200,8 +230,7 @@ pub(super) fn trace_geometry(
     if t > terminal.decode_limit || count > max_leaves || u128::from(count) != expected_count {
         return Err("QF1 Readout trace differs from program or registration geometry");
     }
-    let trace = TreeRoot::from_claimed_digest(terminal.attempt, TreeKind::Trace, count, terminal.roots[3].as_bytes())?;
-    Ok((job, t, chunks, trace))
+    Ok((job, t, chunks))
 }
 
 pub(super) fn read_opening<'a>(

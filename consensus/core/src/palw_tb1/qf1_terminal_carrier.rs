@@ -8,7 +8,10 @@ use crate::{
     Hash64,
     block::Block,
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
-    palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES},
+    palw_qf1::{
+        readout_court::ReadoutRegistration,
+        terminal::{END_BYTES, LAST_CHUNK_BYTES},
+    },
     palw_state_v2::PalwChainStateV2,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
@@ -24,6 +27,8 @@ const DECISION_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/decode-decision/v
 const DECISION_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/decode-decision/verdict/v1";
 const INPUT_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/exec-input/v1";
 const INPUT_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/exec-input/verdict/v1";
+const GEOMETRY_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/trace-geometry/v1";
+const GEOMETRY_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/trace-geometry/verdict/v1";
 // The larger End disclosure has 377 record bytes and two paths of at most
 // 63 digests each. The particular Original fixes the exact lengths.
 const MAX_DISCLOSURE_BYTES: usize = END_BYTES + LAST_CHUNK_BYTES + 2 * 63 * 64;
@@ -37,6 +42,7 @@ pub enum Qf1TerminalRelation {
     TirLane,
     DecodeDecision,
     ExecInput,
+    TraceGeometry,
 }
 
 impl Qf1TerminalRelation {
@@ -49,6 +55,7 @@ impl Qf1TerminalRelation {
             Self::TirLane => 4,
             Self::DecodeDecision => 5,
             Self::ExecInput => 6,
+            Self::TraceGeometry => 7,
         }
     }
 
@@ -61,6 +68,7 @@ impl Qf1TerminalRelation {
             4 => Some(Self::TirLane),
             5 => Some(Self::DecodeDecision),
             6 => Some(Self::ExecInput),
+            7 => Some(Self::TraceGeometry),
             _ => None,
         }
     }
@@ -77,6 +85,7 @@ impl Qf1TerminalRelation {
             Self::TirLane => Some((TIR_LANE_CASE_DOMAIN, TIR_LANE_VERDICT_DOMAIN)),
             Self::DecodeDecision => Some((DECISION_CASE_DOMAIN, DECISION_VERDICT_DOMAIN)),
             Self::ExecInput => Some((INPUT_CASE_DOMAIN, INPUT_VERDICT_DOMAIN)),
+            Self::TraceGeometry => Some((GEOMETRY_CASE_DOMAIN, GEOMETRY_VERDICT_DOMAIN)),
         }
     }
 
@@ -86,6 +95,7 @@ impl Qf1TerminalRelation {
             Self::TirLane => crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES,
             Self::DecodeDecision => crate::palw_qf1::decision_court::MAX_DISCLOSURE_BYTES,
             Self::ExecInput => crate::palw_qf1::input_court::MAX_DISCLOSURE_BYTES,
+            Self::TraceGeometry => crate::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
             _ => MAX_DISCLOSURE_BYTES,
         }
     }
@@ -277,6 +287,10 @@ impl Qf1TerminalRuling {
                         context,
                         carrier.disclosure,
                     )?,
+                    Qf1TerminalRelation::TraceGeometry => {
+                        let (model, record) = ReadoutRegistration::from_native(parent, registration)?;
+                        model.judge_trace_geometry(&terminal, record, carrier.disclosure)?
+                    }
                     Qf1TerminalRelation::Stop | Qf1TerminalRelation::End => unreachable!("legacy relations handled above"),
                 };
                 (Ok(outcome), marker, verdict_domain)

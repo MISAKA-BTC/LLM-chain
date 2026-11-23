@@ -153,3 +153,38 @@ pub(super) fn disclosures(class: &PalwTirClassV1, metadata: &ReadoutMetadata, at
         rejected: vec![(wire(1, Some(64), true), "unauthenticated QF1 Readout record")],
     }
 }
+
+pub(super) fn geometry(class: &PalwTirClassV1, metadata: &ReadoutMetadata, attempt: [u8; 32], extra_record: bool) -> CourtFixture {
+    let space = PalwTirStepSpaceV1::new(class).unwrap();
+    let job = palw_tir_job_context_v1(&PalwTirJobFactsV1::of(class, &space.program, Hash64::default()), (1, 1));
+    let tiles =
+        space.leaves_of_position(&job, 0).into_iter().filter(|leaf| matches!(leaf.kind, PalwTirLeafKindV1::Commit { .. })).count();
+    let chunks = kaspa_consensus_core::palw_qf1::readout_chunks::record_count(1).unwrap();
+    let count = tiles as u64 + u64::from(chunks) + 4 + u64::from(extra_record);
+    // The case disputes the signed length. No trace record is opened.
+    let trace = TreeRoot::from_claimed_digest(attempt, TreeKind::Trace, count, [19; 64]).unwrap();
+    let roots = [
+        TreeRoot::build(attempt, TreeKind::Input, std::iter::once(1u32.to_le_bytes().as_slice()), 1).unwrap(),
+        TreeRoot::build(attempt, TreeKind::Answer, std::iter::once(151645u32.to_le_bytes().as_slice()), 1).unwrap(),
+        TreeRoot::build(attempt, TreeKind::Readout, std::iter::once([0; 64].as_slice()), 1).unwrap(),
+        trace,
+    ];
+    let body = LocalOriginalBody {
+        counts: roots.map(|root| root.count()),
+        roots: roots.map(|root| Hash64::from_bytes(root.digest)),
+        ticket: ticket(roots.each_ref()).unwrap(),
+    };
+
+    let layout = borsh::to_vec(&class.layout).unwrap();
+    let mut wire = (layout.len() as u32).to_le_bytes().to_vec();
+    wire.extend_from_slice(&layout);
+    wire.extend_from_slice(&borsh::to_vec(metadata).unwrap());
+    let mut trailing = wire.clone();
+    trailing.push(0);
+    CourtFixture {
+        relation: Qf1TerminalRelation::TraceGeometry,
+        body,
+        cases: vec![(wire, extra_record)],
+        rejected: vec![(trailing, "trailing bytes in QF1 trace geometry disclosure")],
+    }
+}
