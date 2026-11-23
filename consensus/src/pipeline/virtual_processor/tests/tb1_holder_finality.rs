@@ -507,7 +507,9 @@ async fn exercise_prepared_exec_certificate(
         palw_tb1::{
             panel_close::{PanelCloseInputs, verify_indexed_panel_close},
             panel_reply_carrier::{actor_id, replay_policy_id},
-            publication::{BranchPublicationGate, ExecCertificateReference, verify_prepared_exec_certificate},
+            publication::{
+                BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, verify_prepared_exec_certificate,
+            },
             qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalCarrier, signing_id},
             qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
         },
@@ -738,6 +740,7 @@ async fn exercise_prepared_exec_certificate(
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
     let mut panel_close_hash = None;
+    let mut panel_certificate = None;
     if native_certificate_fixture() {
         let (at, state) = node.chain.tip_state();
         let receipt = state.tb1_exec_close_receipt(close.hash()).unwrap();
@@ -859,6 +862,57 @@ async fn exercise_prepared_exec_certificate(
         }
         panel_close_hash = Some((point.block, panel_parent, cohort.commitment(panel_parent)));
         await_certificate_fixture_checkpoint(node, &panel_close.header).await;
+        let panel_q = panel.qualification();
+        let tip = loop {
+            let tip = node.api().get_block(node.chain.sink()).unwrap();
+            if tip.header.daa_score >= round.release_from_daa
+                && node.api().is_chain_ancestor_of(panel_close.hash(), tip.header.pruning_point).unwrap()
+            {
+                break tip;
+            }
+            assert!(tip.header.daa_score + 2 < round.deadline_exclusive_daa, "PANEL close did not reach pruning in its window");
+            let heartbeat = stable_panel::next(node, 0).await;
+            await_certificate_fixture_checkpoint(node, &heartbeat.header).await;
+        };
+        plant_frontier_with_floor(node, tip.header.blue_score, tip.hash(), true);
+        place_maturing_fact(node, &tip, 10, 0);
+        let observation = settlement_at_tip(node, "pre-publication PANEL");
+        let panel_round = round.id();
+        let context =
+            Tb1ReleaseContext { round_ref: &panel_round, qual_root: panel_q.root(), freeze_id: cohort.commitment(panel_parent) };
+        let signed: Vec<_> = keys
+            .iter()
+            .take(keys.len() - panel_q.roster().f)
+            .enumerate()
+            .map(|(slot, key)| {
+                let shares: Vec<_> = dealers.iter().map(|&dealer| (dealer, field(50 + dealer + slot + 1))).collect();
+                let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
+                let message = panel_q.holder_release_message(&row, &key.verification_key, LIMITS.message_bytes).unwrap();
+                let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [95; 32]).unwrap();
+                DecodedRecord { holder: slot, shares, signature }
+            })
+            .collect();
+        let rows = views(&signed, context);
+        let mut miner = new_miner_data();
+        miner.extra_data = batch_commitment(&rows, LIMITS).unwrap().to_vec();
+        let block = stable_panel::evidence_template(node, miner, release_batch_payload(&rows, LIMITS).unwrap());
+        let panel_batch = node.take(block, "prepared PANEL release batch").await;
+        await_certificate_fixture_checkpoint(node, &panel_batch.header).await;
+        let parent = panel_batch.hash();
+        let api = node.api().as_ref();
+        let gate = BranchPublicationGate::observe(api, panel_close.hash(), &cohort, &panel_q, &observation).unwrap();
+        let (marker, panel_seed) = gate.assemble_on_branch(api, parent, parent, parent, &rows, &panel_q, LIMITS).unwrap();
+        assert_ne!(panel_seed, seed);
+        let mut miner = new_miner_data();
+        miner.extra_data = marker.to_vec();
+        let reference = PanelCertificateReference { close: panel_close.hash(), batch: parent };
+        let template = stable_panel::evidence_template(node, miner, reference.encode());
+        let panel_cert = node.take(template, "PANEL certificate marker").await;
+        await_certificate_fixture_checkpoint(node, &panel_cert.header).await;
+        let (_, state) = node.chain.tip_state();
+        let cert = state.tb1_panel_certificate(panel_close.hash()).expect("ordinary block acceptance recorded PANEL certificate");
+        assert_eq!((cert.certificate(), cert.seed), (panel_cert.hash(), *panel_seed.as_bytes()));
+        panel_certificate = Some((panel_cert.hash(), *panel_seed.as_bytes()));
     }
     let record = [token.as_slice(), &stop].concat();
     let mut marker = Sha3_512::new()
@@ -930,7 +984,9 @@ async fn exercise_prepared_exec_certificate(
         }
         let (panel_close, panel_parent, freeze) = panel_close_hash.unwrap();
         assert_eq!(restored.tb1_panel_close(panel_close).unwrap().closure().commitment(panel_parent), freeze);
-        assert_eq!(prefixes, [b'C', b'E', b'I', b'O', b'P', b'R', b'S'].into_iter().collect());
+        let cert = restored.tb1_panel_certificate(panel_close).unwrap();
+        assert_eq!((cert.certificate(), cert.seed), panel_certificate.unwrap());
+        assert_eq!(prefixes, [b'B', b'C', b'E', b'I', b'O', b'P', b'R', b'S'].into_iter().collect());
         peer_log!("TB1 native EXEC and Court close={} certificate={} verdict={}", close.hash(), accepted.hash(), decision.hash());
     }
 }

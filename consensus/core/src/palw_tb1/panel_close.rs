@@ -86,6 +86,10 @@ pub struct PanelCloseReceipt {
 }
 
 impl PanelCloseReceipt {
+    pub fn exec_close(&self) -> Hash64 {
+        self.exec_close
+    }
+
     pub fn closure(&self) -> &Tb1MiningClosure {
         &self.closure
     }

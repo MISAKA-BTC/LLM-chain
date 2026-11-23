@@ -15,12 +15,16 @@ use kaspa_consensus_core::{
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     errors::consensus::{ConsensusError, ConsensusResult},
     header::Header,
+    palw_native_settlement_v1::NativeSettlementSnapshotV1,
     palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
-    palw_state_v2::{PalwBlockContextV2, PalwChainStateV2},
+    palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, Qf1TerminalUpdate},
     palw_tb1::{
         exec_close_carrier::ExecCloseCarrier,
         moe2_exec_close::{VerifiedMoe2ExecClose, verify_exec_close_with_rules},
-        publication::{ExecCertificateReceipt, ExecCertificateReference, PublicationLimits, verify_prepared_exec_certificate},
+        publication::{
+            ExecCertificateReference, PanelCertificateReference, PublicationLimits, verify_prepared_exec_certificate,
+            verify_prepared_panel_certificate,
+        },
         qualification::QualifiedExecPanel,
     },
     trusted::ExternalGhostdagData,
@@ -59,29 +63,90 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
-    pub(super) fn resolve_private_exec_certificate(
+    pub(super) fn resolve_private_tb1_certificate(
         &self,
         candidate: &Block,
         parent: Hash64,
         state: &PalwChainStateV2,
-    ) -> Result<Option<ExecCertificateReceipt>, PalwLocalTransitionFaultV1> {
+    ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
         let Some(rules) = self.private_moe2_exec_rules.filter(|rules| candidate.header.daa_score >= rules.private_from) else {
             return Ok(None);
         };
-        let Ok(Some(reference)) = ExecCertificateReference::from_block(candidate) else {
-            return Ok(None);
-        };
-        let Some(close) = state.tb1_exec_close_receipt(reference.close) else { return Ok(None) };
-        if state.tb1_exec_certificate(reference.close).is_some() {
+        let close_limit = rules.max_block_mass as usize;
+        if let Ok(Some(reference)) = ExecCertificateReference::from_block(candidate) {
+            let Some(close) = state.tb1_exec_close_receipt(reference.close) else { return Ok(None) };
+            if state.tb1_exec_certificate(reference.close).is_some() {
+                return Ok(None);
+            }
+            let Some((exec, _)) = state.tb1_exec_panel_preparation(close.preparation, parent) else { return Ok(None) };
+            let round = exec.round();
+            if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&candidate.header.daa_score) {
+                return Ok(None);
+            }
+            let Ok(limits) = PublicationLimits::for_native_batch(close_limit, &exec.qualification()) else { return Ok(None) };
+            let Some((observation, settlement)) =
+                self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, round.release_from_daa)?
+            else {
+                return Ok(None);
+            };
+            return private_tb1_certificate_result(
+                verify_prepared_exec_certificate(
+                    &CloseHistory(self),
+                    parent,
+                    state,
+                    reference.close,
+                    close_limit,
+                    &observation,
+                    &settlement,
+                    reference.batch,
+                    candidate,
+                    limits,
+                )
+                .map(Qf1TerminalUpdate::ExecCertificate),
+            );
+        }
+        let Ok(Some(reference)) = PanelCertificateReference::from_block(candidate) else { return Ok(None) };
+        let Some(close) = state.tb1_panel_close(reference.close) else { return Ok(None) };
+        if state.tb1_panel_certificate(reference.close).is_some() {
             return Ok(None);
         }
-        let Some((exec, _)) = state.tb1_exec_panel_preparation(close.preparation, parent) else { return Ok(None) };
-        let round = exec.round();
+        let Some(exec) = state.tb1_exec_close_receipt(close.exec_close()) else { return Ok(None) };
+        let Some((_, panel)) = state.tb1_exec_panel_preparation(exec.preparation, parent) else { return Ok(None) };
+        let round = panel.round();
         if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&candidate.header.daa_score) {
             return Ok(None);
         }
-        let close_limit = rules.max_block_mass as usize;
-        let Ok(limits) = PublicationLimits::for_native_batch(close_limit, &exec.qualification()) else { return Ok(None) };
+        let q = panel.qualification();
+        let Ok(limits) = PublicationLimits::for_native_batch(close_limit, &q) else { return Ok(None) };
+        let Some((observation, settlement)) =
+            self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, round.release_from_daa)?
+        else {
+            return Ok(None);
+        };
+        private_tb1_certificate_result(
+            verify_prepared_panel_certificate(
+                &CloseHistory(self),
+                parent,
+                &close,
+                &q,
+                &observation,
+                &settlement,
+                reference.batch,
+                candidate,
+                limits,
+            )
+            .map(Qf1TerminalUpdate::PanelCertificate),
+        )
+    }
+
+    fn private_tb1_certificate_settlement(
+        &self,
+        state: &PalwChainStateV2,
+        parent: Hash64,
+        close: Hash64,
+        release_batch: Hash64,
+        release_from_daa: u64,
+    ) -> Result<Option<(NativeSettlementSnapshotV1, NativeSettlementSnapshotV1)>, PalwLocalTransitionFaultV1> {
         let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
         // Resolve the batch from the selected history. An arbitrary lookup
         // hash supplied by a candidate cannot make that history unavailable.
@@ -89,18 +154,18 @@ impl VirtualStateProcessor {
         let observation_point = loop {
             self.check_shutdown_boundary()?;
             let header = self.headers_store.get_header(batch).map_err(|_| missing())?;
-            if header.daa_score < round.release_from_daa || batch == reference.close {
+            if header.daa_score < release_from_daa || batch == close {
                 return Ok(None);
             }
             let predecessor = self.ghostdag_store.get_selected_parent(batch).map_err(|_| missing())?;
-            if batch == reference.batch {
+            if batch == release_batch {
                 break predecessor;
             }
             batch = predecessor;
         };
         for point in [observation_point, parent] {
             let pruning = self.headers_store.get_header(point).map_err(|_| missing())?.pruning_point;
-            if !self.reachability_service.try_is_chain_ancestor_of(reference.close, pruning).map_err(|_| missing())? {
+            if !self.reachability_service.try_is_chain_ancestor_of(close, pruning).map_err(|_| missing())? {
                 return Ok(None);
             }
         }
@@ -111,22 +176,7 @@ impl VirtualStateProcessor {
         let Some(settlement) = self.native_selected_branch_settlement(branch_state(parent)?)? else {
             return Ok(None);
         };
-        match verify_prepared_exec_certificate(
-            &CloseHistory(self),
-            parent,
-            state,
-            reference.close,
-            close_limit,
-            &observation,
-            &settlement,
-            batch,
-            candidate,
-            limits,
-        ) {
-            Ok(receipt) => Ok(Some(receipt)),
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => Ok(None),
-            Err(_) => Err(missing()),
-        }
+        Ok(Some((observation, settlement)))
     }
 
     pub(super) fn resolve_private_exec_close(
@@ -176,6 +226,16 @@ impl VirtualStateProcessor {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(None),
             Err(_) => Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
         }
+    }
+}
+
+fn private_tb1_certificate_result(
+    result: std::io::Result<Qf1TerminalUpdate>,
+) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+    match result {
+        Ok(receipt) => Ok(Some(receipt)),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => Ok(None),
+        Err(_) => Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
     }
 }
 

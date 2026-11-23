@@ -5,7 +5,7 @@ use crate::palw_tb1::{
     moe2_exec_close::Moe2ExecCloseReceipt,
     panel_close::PanelCloseReceipt,
     panel_reply_carrier::{PanelReplayDuty, PublishedPanelApproval},
-    publication::ExecCertificateReceipt,
+    publication::{ExecCertificateReceipt, PanelCertificateReceipt},
     qf1_original_carrier::Qf1OriginalAdmission,
     qf1_terminal_carrier::Qf1TerminalRuling,
     qualification::{PreparedExecPanelCandidate, PreparedTb1Round, RetainedExecPanelPreparation},
@@ -36,6 +36,7 @@ wire_struct!(Moe2ExecCloseReceipt; Hash64, Hash64, Hash64, [u8; 64]);
 wire_struct!(ExecCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32]);
 wire_struct!(PanelReplayDuty; [u8; 64], Hash64, Hash64, Hash64, u64, [u8; 64], Vec<Hash64>);
 wire_struct!(Qf1TerminalRuling; Hash64, Hash64, [u8; 64], u64, bool);
+wire_struct!(PanelCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32]);
 wire_struct!(PanelCloseReceipt; Hash64, Hash64, Hash64, Hash64, Tb1MiningClosure);
 wire_struct!(Qf1PanelOriginal; Hash64, u64, Hash64, Hash64);
 
@@ -48,6 +49,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     match kind {
         b'P' => RetainedExecPanelPreparation::scan_native_wire_v1(frame),
         b'E' => Moe2ExecCloseReceipt::scan_native_wire_v1(frame),
+        b'B' => PanelCertificateReceipt::scan_native_wire_v1(frame),
         b'C' => PanelCloseReceipt::scan_native_wire_v1(frame),
         b'S' => ExecCertificateReceipt::scan_native_wire_v1(frame),
         b'R' => <(Hash64, u64)>::scan_native_wire_v1(frame),
@@ -66,6 +68,7 @@ pub enum Qf1TerminalUpdate {
     ExecCertificate(ExecCertificateReceipt),
     Original(Qf1OriginalAdmission),
     PanelClose(PanelCloseReceipt),
+    PanelCertificate(PanelCertificateReceipt),
     PanelDraw(PanelReplayDuty),
     PanelApproval(PublishedPanelApproval),
     Open(Qf1TerminalRuling),
@@ -93,6 +96,10 @@ impl PalwChainStateV2 {
 
     pub fn tb1_exec_close_receipt(&self, block: Hash64) -> Option<Moe2ExecCloseReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'E', &block.as_bytes()))
+    }
+
+    pub fn tb1_panel_certificate(&self, close: Hash64) -> Option<PanelCertificateReceipt> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'B', &close.as_bytes()))
     }
 
     pub fn tb1_panel_close(&self, block: Hash64) -> Option<PanelCloseReceipt> {
@@ -265,6 +272,16 @@ pub(super) fn fold_terminal_court(
             }
             let receipt = borsh::to_vec(&close).expect("fixed TB1 PANEL close receipt");
             return builder.write_kernel_row(TABLE, key(b'C', &point.block.as_bytes()), Some(receipt));
+        }
+        Qf1TerminalUpdate::PanelCertificate(cert) if cert.certificate == point.block && selected_parent == Some(cert.parent) => {
+            if builder.state.tb1_panel_close(cert.close).is_none_or(|close| close.closure.commitment(close.parent) != cert.freeze_id) {
+                return Err(mismatch("TB1 PANEL certificate has no matching close"));
+            }
+            if builder.state.tb1_panel_certificate(cert.close).is_some() {
+                return Err(mismatch("TB1 PANEL close already has a certificate"));
+            }
+            let receipt = borsh::to_vec(&cert).expect("fixed TB1 PANEL certificate receipt");
+            return builder.write_kernel_row(TABLE, key(b'B', &cert.close.as_bytes()), Some(receipt));
         }
         Qf1TerminalUpdate::PanelDraw(draw) if draw.certificate == point.block => {
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("QF1 PANEL draw has no Original"))?;

@@ -11,6 +11,7 @@ use crate::{
     palw_tb1::{
         exec_close_carrier::ExecCloseCarrier,
         freeze::{Tb1MiningClosure, Tb1MiningPurpose},
+        panel_close::PanelCloseReceipt,
         qualification::Tb1Qualification,
         release_batch_carrier::{SIGNATURE_BYTES, encode_release_batch, release_batch_from_block},
         releases::{Tb1BeaconCertificate, Tb1BeaconSeed, Tb1ReleaseContext, Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
@@ -49,6 +50,7 @@ impl PublicationLimits {
 }
 
 const EXEC_CERTIFICATE_TAG: &[u8; 8] = b"TB1CRT01";
+const PANEL_CERTIFICATE_TAG: &[u8; 8] = b"TB1PCF01";
 
 /// Lookup data in an EXEC certificate candidate. Its coinbase carries the
 /// existing certificate commitment. The release batch's selected parent is
@@ -65,19 +67,38 @@ impl ExecCertificateReference {
     }
 
     pub fn from_block(block: &Block) -> io::Result<Option<Self>> {
-        let mut candidates = block
-            .transactions
-            .iter()
-            .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(EXEC_CERTIFICATE_TAG));
-        let Some(tx) = candidates.next() else { return Ok(None) };
-        let bytes = &tx.payload[EXEC_CERTIFICATE_TAG.len()..];
-        let (close, batch) = bytes.split_first_chunk::<64>().ok_or_else(|| invalid("short TB1 EXEC certificate reference"))?;
-        if candidates.next().is_some() {
-            return Err(invalid("multiple TB1 EXEC certificate references"));
-        }
-        let batch = batch.try_into().map_err(|_| invalid("incorrect TB1 EXEC certificate reference length"))?;
-        Ok(Some(Self { close: Hash64::from_bytes(*close), batch: Hash64::from_bytes(batch) }))
+        read_certificate_reference(block, EXEC_CERTIFICATE_TAG).map(|row| row.map(|(close, batch)| Self { close, batch }))
     }
+}
+
+/// Lookup data for a certificate of a recorded PANEL close.
+#[derive(Clone, Copy)]
+pub struct PanelCertificateReference {
+    pub close: Hash64,
+    pub batch: Hash64,
+}
+
+impl PanelCertificateReference {
+    pub fn encode(self) -> Vec<u8> {
+        [PANEL_CERTIFICATE_TAG.as_slice(), self.close.as_byte_slice(), self.batch.as_byte_slice()].concat()
+    }
+
+    pub fn from_block(block: &Block) -> io::Result<Option<Self>> {
+        read_certificate_reference(block, PANEL_CERTIFICATE_TAG).map(|row| row.map(|(close, batch)| Self { close, batch }))
+    }
+}
+
+fn read_certificate_reference(block: &Block, tag: &[u8; 8]) -> io::Result<Option<(Hash64, Hash64)>> {
+    let mut candidates =
+        block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(tag));
+    let Some(tx) = candidates.next() else { return Ok(None) };
+    let bytes = &tx.payload[tag.len()..];
+    let (close, batch) = bytes.split_first_chunk::<64>().ok_or_else(|| invalid("short TB1 certificate reference"))?;
+    if candidates.next().is_some() {
+        return Err(invalid("multiple TB1 certificate references"));
+    }
+    let batch = batch.try_into().map_err(|_| invalid("incorrect TB1 certificate reference length"))?;
+    Ok(Some((Hash64::from_bytes(*close), Hash64::from_bytes(batch))))
 }
 
 fn count(n: usize) -> io::Result<[u8; 4]> {
@@ -229,6 +250,53 @@ pub fn verify_prepared_exec_certificate(
         parent,
         close,
         freeze_id: receipt.freeze_id,
+        seed: *publication.seed.as_bytes(),
+    })
+}
+
+/// Independent publication of the seed for one recorded PANEL freeze.
+#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct PanelCertificateReceipt {
+    pub(crate) certificate: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) close: Hash64,
+    pub(crate) freeze_id: [u8; 64],
+    pub seed: [u8; 32],
+}
+
+impl PanelCertificateReceipt {
+    pub fn certificate(&self) -> Hash64 {
+        self.certificate
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_prepared_panel_certificate(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    close: &PanelCloseReceipt,
+    q: &Tb1Qualification<'_>,
+    observation: &NativeSettlementSnapshotV1,
+    settlement: &NativeSettlementSnapshotV1,
+    batch: Hash64,
+    candidate: &Block,
+    limits: PublicationLimits,
+) -> io::Result<PanelCertificateReceipt> {
+    let closure = close.closure();
+    if closure.round.purpose != Tb1MiningPurpose::Panel {
+        return Err(invalid("native PANEL receipt names another round purpose"));
+    }
+    let gate = BranchPublicationGate::observe(native, close.block, closure, q, observation)?;
+    let freeze_id = closure.commitment(close.parent);
+    if gate.freeze_id != freeze_id {
+        return Err(invalid("TB1 certificate differs from the recorded PANEL freeze"));
+    }
+    let publication = gate.verify_published_candidate(native, parent, settlement, batch, candidate, q, limits)?;
+    Ok(PanelCertificateReceipt {
+        certificate: publication.certificate,
+        parent,
+        close: close.block,
+        freeze_id,
         seed: *publication.seed.as_bytes(),
     })
 }
