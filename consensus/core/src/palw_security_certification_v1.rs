@@ -356,6 +356,10 @@ pub fn palw_native_mining_security_certified_v39(state: &PalwChainStateV2, minin
     palw_native_mining_certification_row_v39(state, mining_claim).and_then(|row| row.outcome).is_some_and(|(o, _)| o.certifies())
 }
 
+pub(crate) fn certification_fow1_key_v1(id: &EligDigestV1) -> Vec<u8> {
+    prefixed(CERTIFICATION_FOW1_PREFIX_V1, id)
+}
+
 /// A certification subject derived only from a verified, branch-bound FOW1
 /// Original and its numerical work. Its identification is independent of the
 /// selected parent at award time or the encoding of the work disclosure.
@@ -406,7 +410,7 @@ impl Fow1CertificationSubjectV1 {
         let Some(mirror) = params.rfc0018_v1().filter(|mirror| mirror.gate_c_at(now)) else {
             return false;
         };
-        let key = prefixed(CERTIFICATION_FOW1_PREFIX_V1, &self.id);
+        let key = certification_fow1_key_v1(&self.id);
         let Some(row) = state
             .kernel_route_state_v1()
             .and_then(|route| route.aux_row::<PalwClaimCertificationRowV1>(PALW_SECURITY_CERTIFICATION_TABLE_V1, &key))
@@ -414,7 +418,8 @@ impl Fow1CertificationSubjectV1 {
             return false;
         };
         let policy = &mirror.certification;
-        row.claim == self.original.as_bytes()
+        fow1_certification_final_stands_v1(state, &row, now)
+            && row.claim == self.original.as_bytes()
             && row.class_id == self.class.as_bytes()
             && row.final_daa >= self.original_deadline
             && row.committed_daa >= row.final_daa
@@ -425,6 +430,16 @@ impl Fow1CertificationSubjectV1 {
             && (policy.veto == 0 || row.negative_positions() < u32::from(policy.veto))
             && row.outcome.is_some_and(|(outcome, decided)| outcome.certifies() && row.committed_daa <= decided && decided <= now)
     }
+}
+
+/// Only an existing, Final-owned FOW1 commit can enter this predicate.
+/// Later Court facts can disqualify that commit.
+pub(crate) fn fow1_certification_final_stands_v1(state: &PalwChainStateV2, row: &PalwClaimCertificationRowV1, now: u64) -> bool {
+    use crate::palw_state_v2::Qf1CourtOutcome;
+    row.final_daa <= row.committed_daa
+        && row.committed_daa <= now
+        && state.qf1_original_receipt(Hash64::from_bytes(row.claim)).is_some_and(|(_, deadline)| deadline <= row.final_daa)
+        && state.qf1_court_outcome_at(Hash64::from_bytes(row.claim), now) == Some(Qf1CourtOutcome::ReplayVerified)
 }
 
 /// **A failed kernel certification's held reward: `(burn, refund)`, burn + refund = amount** (PROVISIONAL, coordinator value

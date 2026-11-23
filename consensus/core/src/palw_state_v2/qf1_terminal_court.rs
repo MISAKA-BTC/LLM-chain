@@ -195,7 +195,7 @@ impl PalwChainStateV2 {
         self.qf1_court_outcome_at(original, self.last_point()?.daa_score)
     }
 
-    pub(super) fn qf1_court_outcome_at(&self, original: Hash64, daa: u64) -> Option<Qf1CourtOutcome> {
+    pub(crate) fn qf1_court_outcome_at(&self, original: Hash64, daa: u64) -> Option<Qf1CourtOutcome> {
         let (_, deadline) = self.qf1_original_receipt(original)?;
         let status = self.qf1_court_status(original);
         if status.refuted {

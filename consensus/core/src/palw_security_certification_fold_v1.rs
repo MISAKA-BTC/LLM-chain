@@ -296,15 +296,20 @@ pub(super) fn try_attest_claim_certification_v1(
     if !mirror.gate_c_at(ctx.daa_score) {
         return None;
     }
-    // A chain claim's row, else an owning39 mining claim's (`'V'`): one attestation object, one rule.
-    // lane CERT: or a kernel-route ledger claim's (`'K'`).
-    let key = [certification_claim_key_v1(&attestation.exam), certification_kernel_claim_key_v1(&attestation.exam)]
-        .into_iter()
-        .find(|k| row_of::<PalwClaimCertificationRowV1>(&builder.state, k).is_some())
-        .unwrap_or_else(|| certification_native_key_v39(&attestation.exam));
-    let mut row: PalwClaimCertificationRowV1 = row_of(&builder.state, &key)?;
+    let (key, mut row) = [
+        certification_claim_key_v1(&attestation.exam),
+        certification_kernel_claim_key_v1(&attestation.exam),
+        certification_native_key_v39(&attestation.exam),
+        certification_fow1_key_v1(&attestation.exam),
+    ]
+    .into_iter()
+    .find_map(|key| row_of::<PalwClaimCertificationRowV1>(&builder.state, &key).map(|row| (key, row)))?;
     Some((|| {
         let now = ctx.daa_score;
+        let fow1 = key.first().copied() == Some(CERTIFICATION_FOW1_PREFIX_V1);
+        if fow1 && (!builder.extras.private_moe2_registration || !fow1_certification_final_stands_v1(&builder.state, &row, now)) {
+            return Err(refuse("FOW1 certification requires a standing successful Final"));
+        }
         attestation.validate().map_err(refuse)?;
         if attestation.verifier != palw_kernel_bond_id_v1(signer) {
             return Err(refuse("the attestation's verifier is not its signer"));
@@ -338,6 +343,12 @@ pub(super) fn try_attest_claim_certification_v1(
         // conviction charges it. An attestor that cannot back it is not counted.
         if positive && key.first().copied() == Some(CERTIFICATION_NATIVE_MINING_PREFIX_V39) {
             native_attestor_lock_v39(builder, ctx, signer, &Hash64::from_bytes(row.claim))?;
+        }
+        if positive && fow1 {
+            if row.held_reward == 0 {
+                return Err(refuse("FOW1 certification has no attestor liability exposure"));
+            }
+            attestor_lock_v1(builder, ctx, signer, &row.claim, row.held_reward)?;
         }
         // lane GC-DUTY (`palw_gate_c_attestor_liability_v1`): a positive attestor of a chain (`'S'`) or kernel (`'K'`) claim answers
         // for it the same way — a lock over the claim's gain; a court conviction of the claim charges it. Negative or withheld
@@ -857,7 +868,8 @@ pub(super) fn sweep_security_certification_v1(
     for (key, bytes) in rows {
         let native = key.first().copied() == Some(CERTIFICATION_NATIVE_MINING_PREFIX_V39);
         let kernel = key.first().copied() == Some(CERTIFICATION_KERNEL_CLAIM_PREFIX_V1);
-        if !(key.first().copied() == Some(CERTIFICATION_CLAIM_PREFIX_V1) || native || kernel) || key.len() != 65 {
+        let fow1 = key.first().copied() == Some(CERTIFICATION_FOW1_PREFIX_V1) && builder.extras.private_moe2_registration;
+        if !(key.first().copied() == Some(CERTIFICATION_CLAIM_PREFIX_V1) || native || kernel || fow1) || key.len() != 65 {
             continue;
         }
         let mut row: PalwClaimCertificationRowV1 = borsh::from_slice(&bytes).map_err(|e| refuse(e.to_string()))?;
@@ -876,7 +888,21 @@ pub(super) fn sweep_security_certification_v1(
             continue;
         }
         let claim_id = Hash64::from_bytes(row.claim);
-        let claim = if native { None } else { builder.state.claims.get(&claim_id).cloned() };
+        let claim = if native || fow1 { None } else { builder.state.claims.get(&claim_id).cloned() };
+        if fow1 && !fow1_certification_final_stands_v1(&builder.state, &row, now) {
+            match builder.state.qf1_court_outcome_at(claim_id, now) {
+                Some(Qf1CourtOutcome::Refuted) => {
+                    charge_attestor_locks_of_row_v1(builder, &key)?;
+                }
+                None => release_attestor_locks_of_row_v1(builder, &key)?,
+                _ => {}
+            }
+            if !matches!(row.outcome, Some((PalwCertificationOutcomeV1::Withdrawn, _))) {
+                row.outcome = Some((PalwCertificationOutcomeV1::Withdrawn, now));
+                write_row(builder, key, Some(&row))?;
+            }
+            continue;
+        }
         // An owning39 mining claim stands while its native claim row and its complete Master escrow Final stand.
         let native_live = native && super::palw_native_mining_fold_v39::native_mining_claim_live_v39(&builder.state, &claim_id);
         if builder.params.claim_local_settlement_active_at(now)
@@ -909,7 +935,7 @@ pub(super) fn sweep_security_certification_v1(
         }
         if row.outcome.is_some() {
             // A decided native row is retired by the native fold's own collection (its receipt reads it), never here.
-            if claim.is_none() && !native {
+            if claim.is_none() && !native && !fow1 {
                 // lane GC-DUTY: the claim is gone unconvicted (a conviction charged the locks already): release them.
                 release_attestor_locks_of_row_v1(builder, &key)?;
                 write_row::<PalwClaimCertificationRowV1>(builder, key, None)?;
@@ -917,21 +943,29 @@ pub(super) fn sweep_security_certification_v1(
             continue;
         }
         let mut changed = false;
+        let draw_charge = if fow1 { u32::from(policy.m) } else { 1 };
         // (Round 5, user decision 2026-10-15: U-2's Probation bar has no subject — model review is abolished — and is removed; every
         // tier's claim is drawn and certified alike.)
         if row.anchor.is_none()
+            && (!fow1 || now <= row.committed_daa.saturating_add(policy.certify_by_daa))
             && !palw_certification_public_check_v1(&row.class_id)
-            && network.draws < legacy_draw_limit
+            && network.draws.checked_add(draw_charge).is_some_and(|next| next <= legacy_draw_limit)
             && let Some(a) = anchor.as_ref()
             && a.span >= row.committed_span.saturating_add(policy.anchor_delay_spans.max(1))
         {
-            let id = if native { palw_native_certification_id_v39(&claim_id) } else { palw_certification_id_v1(&claim_id) };
+            let id = if fow1 {
+                key[1..].try_into().expect("fixed FOW1 certification key")
+            } else if native {
+                palw_native_certification_id_v39(&claim_id)
+            } else {
+                palw_certification_id_v1(&claim_id)
+            };
             let execution_key = a.execution_key.as_bytes();
             let seed = palw_certification_seed_v1(&id, a.span, &execution_key);
             row.anchor = Some((a.span, execution_key));
             row.drawn_daa = now;
             row.deadline_daa = now.saturating_add(policy.attest_window_daa);
-            network.draws = network.draws.saturating_add(1);
+            network.draws += draw_charge;
             match palw_certification_draw_v1(&seed, &id, &pool_v1(&builder.state, &policy, &row), policy.m) {
                 Some(draws) => row.draws = draws,
                 None => row.outcome = Some((PalwCertificationOutcomeV1::NoPopulation, now)),
@@ -939,7 +973,9 @@ pub(super) fn sweep_security_certification_v1(
             changed = true;
         }
         if row.outcome.is_none() {
-            let facts = if native {
+            let facts = if fow1 {
+                PalwCertificationClaimFactsV1 { still_final: true, accusation_pending: false }
+            } else if native {
                 // Native courts settle inside the component jobs before their escrow Final; the Master Final row's presence is
                 // the standing fact, and no chain accusation can name a native mining claim.
                 // G14 lane closure G-N2: an open post-Final accusation of the mining claim is pending; a convicted claim is not live.
@@ -1420,5 +1456,119 @@ mod gc_duty_tests {
         assert!(palw_certification_duties_v1(&s, &armed, &bond(3), 20).is_empty(), "already attested");
         assert!(palw_certification_duties_v1(&s, &armed, &bond(1), 20).is_empty(), "not drawn");
         assert!(palw_certification_duties_v1(&s, &armed, &bond(4), 30).is_empty(), "the deadline passed");
+    }
+
+    #[test]
+    fn fow1_committed_final_uses_independent_draw_votes_and_existing_prosecution_clock() {
+        use crate::{palw_execution_lane_v1::PalwExecSeedAnchorV1, palw_rfc0018_v1::PalwRfc0018MirrorV1};
+
+        let policy = PalwSecurityCertificationPolicyV1 {
+            m: 3,
+            k: 2,
+            anchor_delay_spans: 1,
+            attest_window_daa: 4,
+            prosecution_window_daa: 9,
+            certify_by_daa: 8,
+            verifier_maturity_daa: 1,
+            verifier_min_collateral_sompi: 1,
+            draws_per_epoch: 20,
+            epoch_daa: 100,
+            ..Default::default()
+        };
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
+            .unwrap()
+            .with_rfc0018_v1(Some(PalwRfc0018MirrorV1 { gate_c_from_daa: Some(1), certification: policy, ..Default::default() }));
+        let state = state();
+        let extras = PalwTransitionExtrasV1 { private_moe2_registration: true, ..extras() };
+        let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let at = |daa| PalwBlockContextV2 { block: Hash64::from_u64_word(400 + daa), daa_score: daa, blue_score: daa, subsidy: 0 };
+        super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &at(1)).unwrap();
+
+        let claim = h(80);
+        let subject_id = h(81).as_bytes();
+        let key = certification_fow1_key_v1(&subject_id);
+        let court_table = super::super::qf1_terminal_court::TABLE;
+        let court_key = |tag| [vec![tag], claim.as_bytes().to_vec()].concat();
+        let final_daa = 12u64;
+        tb.write_kernel_row(court_table, court_key(b'R'), Some(borsh::to_vec(&(h(82), final_daa)).unwrap())).unwrap();
+        tb.write_kernel_row(court_table, court_key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
+        // Supply the pre-existing commit as fixture state. The live path
+        // cannot create it from the Court receipt or PANEL approval.
+        let row = PalwClaimCertificationRowV1 {
+            claim: claim.as_bytes(),
+            class_id: h(8).as_bytes(),
+            producer_bond: palw_kernel_bond_id_v1(&bond(1)),
+            producer_principal: h(1).as_bytes(),
+            attempt: false,
+            final_daa,
+            committed_daa: final_daa,
+            committed_span: 2,
+            anchor: None,
+            draws: Vec::new(),
+            drawn_daa: 0,
+            deadline_daa: 0,
+            attestations: Vec::new(),
+            held_reward: 1200,
+            payout_payload: [0; 64],
+            outcome: None,
+        };
+        write_row(&mut tb, key.clone(), Some(&row)).unwrap();
+
+        tb.state.round_seed_anchor = Some(PalwExecSeedAnchorV1 { span: 2, block: h(84), execution_key: h(85) });
+        sweep_security_certification_v1(&mut tb, &at(13)).unwrap();
+        assert_eq!(row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap(), row);
+        tb.state.round_seed_anchor = Some(PalwExecSeedAnchorV1 { span: 3, block: h(86), execution_key: h(87) });
+        sweep_security_certification_v1(&mut tb, &at(14)).unwrap();
+        let drawn: PalwClaimCertificationRowV1 = row_of(&tb.state, &key).unwrap();
+        assert_eq!(drawn.anchor, Some((3, h(87).as_bytes())));
+        assert_eq!(drawn.draws.len(), usize::from(policy.m));
+        assert!(!drawn.draws.contains(&row.producer_bond));
+
+        let vote = |n| PalwEligibilityAttestationV1 {
+            version: 1,
+            network: h(1).as_bytes(),
+            exam: subject_id,
+            verifier: palw_kernel_bond_id_v1(&bond(n)),
+            verdict: PalwEligibilityVerdictV1::Reproduced,
+            transcript: h(88).as_bytes(),
+            claim_mismatches: Vec::new(),
+        };
+        let mut wrong_subject = vote(2);
+        wrong_subject.exam = palw_certification_id_v1(&claim);
+        assert!(try_attest_claim_certification_v1(&mut tb, &at(15), &bond(2), &wrong_subject).is_none());
+        assert!(try_attest_claim_certification_v1(&mut tb, &at(15), &bond(1), &vote(1)).unwrap().is_err());
+        for n in 2..=4 {
+            let signed = vote(n);
+            if drawn.draws.contains(&signed.verifier) {
+                try_attest_claim_certification_v1(&mut tb, &at(15), &bond(n), &signed).unwrap().unwrap();
+                assert!(try_attest_claim_certification_v1(&mut tb, &at(15), &bond(n), &signed).unwrap().is_err());
+                assert!(tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n)) > 0);
+            }
+        }
+        sweep_security_certification_v1(&mut tb, &at(18)).unwrap();
+        assert!(row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome.is_none());
+        sweep_security_certification_v1(&mut tb, &at(21)).unwrap();
+        assert_eq!(
+            row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome,
+            Some((PalwCertificationOutcomeV1::Certified, 21))
+        );
+        tb.write_kernel_row(court_table, court_key(b'A'), None).unwrap();
+        sweep_security_certification_v1(&mut tb, &at(22)).unwrap();
+        assert_eq!(
+            row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome,
+            Some((PalwCertificationOutcomeV1::Withdrawn, 22))
+        );
+        let locked = |tb: &TransitionBuilder<'_>| {
+            (2..=4).map(|n| tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n))).sum::<u64>()
+        };
+        assert!(locked(&tb) > 0, "withdrawal alone does not release liability");
+        tb.write_kernel_row(court_table, court_key(b'O'), Some(borsh::to_vec(&(0u32, true)).unwrap())).unwrap();
+        sweep_security_certification_v1(&mut tb, &at(23)).unwrap();
+        assert_eq!(locked(&tb), 0);
+        let collateral = [2, 3, 4].map(|n| tb.state.bonds[&bond(n)].collateral);
+        assert!(collateral.iter().any(|&amount| amount < 10_000));
+        sweep_security_certification_v1(&mut tb, &at(24)).unwrap();
+        assert_eq!([2, 3, 4].map(|n| tb.state.bonds[&bond(n)].collateral), collateral);
+        assert_eq!(tb.state.safe_weight, state.safe_weight);
     }
 }
