@@ -9,6 +9,8 @@ mod embedding;
 mod exec_input;
 #[path = "tb1_qf1_prediction_fixture.rs"]
 mod prediction;
+#[path = "tb1_qf1_readout_court.rs"]
+mod readout_court;
 use kaspa_rpc_core::RpcRawBlock;
 use misaka_palw_remote::tb1_exposure::exec_input::{ExecInputBatch, QualifiedExecPanel, REGISTRATION_DOMAIN, SignedExecInput};
 use misaka_palw_remote::tb1_exposure::publication::{PublicationLimits, PublishedRelease, batch_commitment, release_batch_payload};
@@ -814,7 +816,7 @@ fn private_qf1_work_key_matches_composite_and_portable_artifact() {
 #[tokio::test]
 #[ignore = "requires the registered QF1 tokenizer and an artifact or the native replay fixture"]
 async fn private_registered_tb1_pending_freeze() {
-    assert!(native_replay_fixture() || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some());
+    assert!(native_replay_fixture() || native_readout_fixture() || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some());
     run(true, true).await;
 }
 
@@ -828,6 +830,10 @@ fn native_certificate_fixture() -> bool {
 
 fn native_replay_fixture() -> bool {
     native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_REPLAY").is_some()
+}
+
+fn native_readout_fixture() -> bool {
+    native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_READOUT_COURT").is_some()
 }
 
 fn native_fixture_panel_actors() -> [ml_dsa_65::MLDSA65KeyPair; 3] {
@@ -869,6 +875,7 @@ async fn exercise_prepared_exec_certificate(
     slot: &kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     registration: &[u8],
     replay: Option<(&ExecInputBatch<'_>, &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>)>,
+    readout: Option<(&kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1, &kaspa_consensus_core::palw_qf1::ReadoutMetadata)>,
 ) {
     use crate::model::stores::palw_state_v2::PalwStateDeltaRecordV2;
     use kaspa_consensus_core::{
@@ -1082,11 +1089,11 @@ async fn exercise_prepared_exec_certificate(
     }
     let (trace, stop_path) = trace.finish().unwrap();
     let input = 1u32.to_le_bytes();
-    let readout = [0; 64];
+    let synthetic_z = [0; 64];
     let roots = [
         TreeRoot::build(correct_attempt, TreeKind::Input, std::iter::once(input.as_slice()), 1).unwrap(),
         answer,
-        TreeRoot::build(correct_attempt, TreeKind::Readout, std::iter::once(readout.as_slice()), 1).unwrap(),
+        TreeRoot::build(correct_attempt, TreeKind::Readout, std::iter::once(synthetic_z.as_slice()), 1).unwrap(),
         trace,
     ];
     let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
@@ -1119,6 +1126,11 @@ async fn exercise_prepared_exec_certificate(
         };
         borsh::BorshSerialize::serialize(&original, &mut body.as_mut_slice()).unwrap();
     }
+    let readout = readout.map(|(class, metadata)| {
+        let fixture = readout_court::committed_disclosures(class, metadata, correct_attempt, 3);
+        borsh::BorshSerialize::serialize(&fixture.body, &mut body.as_mut_slice()).unwrap();
+        fixture
+    });
     let original_template = |node: &mut Rig, attempt, body: &[u8; QF1_ORIGINAL_BODY_BYTES]| {
         let claim = signing_id(&chain, &slot.registration, slot.slot, &attempt, body);
         let signature = ml_dsa_65::sign(
@@ -1164,6 +1176,68 @@ async fn exercise_prepared_exec_certificate(
     }
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
+    if let Some(readout) = readout {
+        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalRuling, READOUT_CASE_DOMAIN, READOUT_VERDICT_DOMAIN};
+        let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
+        let case_template = |node: &mut Rig, disclosure: &[u8]| {
+            let marker: [u8; 64] = Sha3_512::new()
+                .chain_update(READOUT_CASE_DOMAIN)
+                .chain_update(chain)
+                .chain_update(original_block.as_bytes())
+                .chain_update(original.as_bytes())
+                .chain_update(disclosure)
+                .finalize()
+                .into();
+            let payload =
+                Qf1TerminalCarrier { relation: Qf1TerminalRelation::ReadoutChunk, original_block, disclosure }.encode().unwrap();
+            let mut miner = new_miner_data();
+            miner.extra_data = marker.to_vec();
+            let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
+            (marker, stable_panel::heartbeat_with_transactions(node, miner, txs))
+        };
+        let (_, state) = node.chain.tip_state();
+        let origin = node.api().get_block(original_block).unwrap();
+        let mut wrong_metadata = readout.valid.clone();
+        let metadata_offset = u32::from_le_bytes(wrong_metadata[..4].try_into().unwrap()) as usize + 4;
+        wrong_metadata[metadata_offset] ^= 1;
+        for (wire, failure) in [
+            (readout.wrong_path, "unauthenticated QF1 Readout record"),
+            (wrong_metadata, "QF1 Readout metadata differs from the signed descriptor"),
+        ] {
+            let (_, template) = case_template(node, &wire);
+            let candidate = template.to_immutable();
+            let source = Moe2AwardSource::from_transactions(candidate.transactions.iter()).unwrap();
+            assert_eq!(Qf1TerminalRuling::prepare_certified(chain, &state, source, close, &origin, &candidate).err(), Some(failure));
+        }
+
+        for (disclosure, refuted) in [(readout.valid, false), (readout.refuted, true)] {
+            let (marker, template) = case_template(node, &disclosure);
+            let case = node.take(template, "QF1 Readout compression case").await;
+            await_certificate_fixture_checkpoint(node, &case.header).await;
+            let verdict: [u8; 64] = Sha3_512::new()
+                .chain_update(READOUT_VERDICT_DOMAIN)
+                .chain_update(case.hash().as_bytes())
+                .chain_update(marker)
+                .chain_update([u8::from(refuted)])
+                .finalize()
+                .into();
+            let (_, pending) = node.chain.tip_state();
+            assert!(pending.qf1_terminal_verdict_pending(&verdict, case.header.daa_score));
+            let mut miner = new_miner_data();
+            miner.extra_data = verdict.to_vec();
+            let template = stable_panel::heartbeat(node, miner);
+            let decision = node.take(template, "QF1 Readout compression verdict").await;
+            await_certificate_fixture_checkpoint(node, &decision.header).await;
+            let (_, state) = node.chain.tip_state();
+            assert_eq!(state.qf1_terminal_blocks_award(original), refuted);
+            let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(decision.hash()).unwrap();
+            let restored = revert_delta_v2(&state, &journal, &node.bundle.state).unwrap();
+            assert_eq!(restored.state_root(), pending.state_root());
+            assert!(restored.qf1_terminal_verdict_pending(&verdict, decision.header.daa_score));
+            peer_log!("TB1 native Readout Court refuted={refuted} case={} verdict={}", case.hash(), decision.hash());
+        }
+        return;
+    }
     let mut panel_close_hash = None;
     let mut panel_certificate = None;
     if native_certificate_fixture() {
@@ -2129,6 +2203,11 @@ async fn run(stable: bool, registered: bool) {
                 }
             }
             let (slot, context) = original_input.unwrap();
+            let readout = native_readout_fixture().then(|| {
+                assert!(full.is_none() && !native_replay_fixture());
+                let (artifact, norm) = exercise.as_ref().unwrap();
+                (artifact.class().unwrap(), prediction::readout_metadata(*norm, b"unit scale"))
+            });
             exercise_prepared_exec_certificate(
                 &mut receiver,
                 &native,
@@ -2140,6 +2219,7 @@ async fn run(stable: bool, registered: bool) {
                 &slot,
                 context,
                 native_replay_fixture().then(|| (&inputs, instance.as_ref().unwrap())),
+                readout.as_ref().map(|(class, metadata)| (class, metadata)),
             )
             .await;
             if native_certificate_fixture() {

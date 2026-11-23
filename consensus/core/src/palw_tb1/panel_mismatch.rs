@@ -59,6 +59,9 @@ impl PublishedPanelMismatch {
         });
         let (&relation, fields) = carriers.next()?.split_first()?;
         let relation = Qf1TerminalRelation::from_code(relation)?;
+        if relation == Qf1TerminalRelation::ReadoutChunk {
+            return None;
+        }
         let (observation, fields) = fields.split_first_chunk::<64>()?;
         let observation = Hash64::from_bytes(*observation);
         let (key, signature) = fields.split_first_chunk::<1952>()?;

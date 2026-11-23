@@ -908,6 +908,21 @@ impl PalwTirStepSpaceV1 {
         None
     }
 
+    /// Offset within a position's committed node outputs, before state checkpoints.
+    pub(crate) fn commit_offset_at(&self, position: u32, occurrence: usize, node: u16, tile: u32) -> Option<u64> {
+        let &(block, _) = self.occurrences.get(occurrence)?;
+        let prefix = self.occurrences[..occurrence].iter().map(|&(block, _)| self.block_leaves_at(block, position)).sum::<u64>();
+        let h = self.h_of(block, position);
+        let mut offset = prefix;
+        for commit in &self.blocks[block as usize].commits {
+            if commit.node == node {
+                return (u64::from(tile) < commit.tiles(h)).then_some(offset + u64::from(tile));
+            }
+            offset += commit.tiles(h);
+        }
+        None
+    }
+
     /// **The index of the leaf at `coord`**, or `None` if the coordinate names no leaf of the job.
     pub fn leaf_index(&self, ctx: &PalwJobContextV2, coord: &PalwStepCoordinateV1) -> Option<u64> {
         let job = self.job_shape(ctx).ok()?;
@@ -919,23 +934,7 @@ impl PalwTirStepSpaceV1 {
             if occ == post_occ && !job.runs_post(a) {
                 return None;
             }
-            for (i, (b, _)) in self.occurrences.iter().enumerate().take(occ) {
-                if i == post_occ && !job.runs_post(a) {
-                    continue;
-                }
-                offset += self.block_leaves_at(*b, a);
-            }
-            let (b, _) = self.occurrences[occ];
-            let h = self.h_of(b, a);
-            let mut hit = None;
-            for c in &self.blocks[b as usize].commits {
-                if c.node == node {
-                    hit = (tile < c.tiles(h)).then_some(offset + tile);
-                    break;
-                }
-                offset += c.tiles(h);
-            }
-            hit?
+            self.commit_offset_at(a, occ, node, coord.tile_index)?
         } else {
             for (i, (b, _)) in self.occurrences.iter().enumerate() {
                 if i == post_occ && !job.runs_post(a) {

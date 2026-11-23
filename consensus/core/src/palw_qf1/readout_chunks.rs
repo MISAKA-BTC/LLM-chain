@@ -5,6 +5,8 @@ use crate::palw_rendering_stream_v1::{IV, compress};
 
 pub const CHUNK_BYTES: usize = 4096;
 pub(super) const DOMAIN: &[u8] = b"misaka/palw/qf1/readout/v1\0";
+pub(super) const STEP_BYTES: usize = 5 + 2 * ROLES * WIDTH;
+pub(super) const END_TAG: u8 = 255;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct HashChunk {
@@ -20,7 +22,7 @@ pub fn encoded_len(steps: u32) -> Result<u32, &'static str> {
     if !(1..=MAX_NEW).contains(&steps) {
         return Err("QF1 readout step count");
     }
-    Ok(DOMAIN.len() as u32 + steps * (5 + 2 * (ROLES * WIDTH) as u32) + 5)
+    Ok(DOMAIN.len() as u32 + steps * STEP_BYTES as u32 + 5)
 }
 
 /// Number of authenticatable compression records at a successful QF1 stop.

@@ -599,7 +599,9 @@ pub(super) async fn check_exec_settlement_rewind(
                     let marker = case_hash(b"MISAKA/private/QF1/court/readout-end/v1").chain_update(&witness).finalize().into();
                     (witness, marker, b"MISAKA/private/QF1/court/readout-end/verdict/v1", false)
                 }
-                Qf1TerminalRelation::EarlyEos => unreachable!("only legacy relations in this fixture"),
+                Qf1TerminalRelation::EarlyEos | Qf1TerminalRelation::ReadoutChunk => {
+                    unreachable!("only legacy relations in this fixture")
+                }
             };
             let witness_tx = funded_carrier(
                 Qf1TerminalCarrier { relation, original_block: original_block.hash(), disclosure: &witness }.encode().unwrap(),

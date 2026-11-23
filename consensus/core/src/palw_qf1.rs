@@ -5,6 +5,7 @@ use blake2b_simd::{Params, State};
 use misaka_palw_tir::{Block, DType, Dim, Prim, Ref, TensorType};
 
 pub mod readout_chunks;
+pub mod readout_court;
 pub mod terminal;
 use readout_chunks::{ChunkStream, HashChunk};
 
@@ -100,7 +101,7 @@ impl ReadoutBinding {
 }
 
 /// The public Readout preimage named by an owner-signed QF1 descriptor.
-#[derive(Clone)]
+#[derive(Clone, borsh::BorshDeserialize, borsh::BorshSerialize)]
 pub struct ReadoutMetadata {
     pub manifest: Hash64,
     pub final_norm: u16,
@@ -250,7 +251,7 @@ impl Readout {
         if answer.len() != self.steps as usize {
             return Err("QF1 answer/readout count mismatch");
         }
-        self.chunks.push(&[255]);
+        self.chunks.push(&[readout_chunks::END_TAG]);
         self.chunks.push(&self.steps.to_le_bytes());
         Ok(self.chunks.finish())
     }

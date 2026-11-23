@@ -932,3 +932,13 @@ holderが手元のrow・columnから他席向けの交差値を計算し、受�
 短時間の登録済みQwen隔離fixtureで、通常トークンを開示した反証不成立と、元Answerの早期EOSを開示した反証成立をそれぞれ通常ブロックで記録した。裁定差分の逆適用で保留状態を復元し、DBを開き直して反証による受賞阻止を確認した。従来のStop裁定、登録済みEXEC経路、別プロセスを使った旧PANEL経路も回帰試験に含めた。
 
 実装・検証済みは0/5。Readout chunkの元tensorとの照合、TIR演算の反証、成功Finalと独立Gate Cは未接続。長時間DAA再生は未実施。
+
+### 通常CourtでReadoutの圧縮入力を元TIRタイルから再構成
+
+認証済みEXECのOriginalについて、選択親が保持するTIR programとモデル登録を読み、提示されたlayoutとReadout metadataを署名済みclass・descriptorに照合する。chunk番号から、固定のヘッダと終端、予測step、残差または最終正規化のTIRタイル、タイル内のbyte位置を導出する。元trace rootと規定位置に対する開示から圧縮入力を再構成し、直前のchunkまたは規定の初期値から圧縮を再計算する。
+
+隔離用 `TB1QFC01` の関係番号3は、layoutの長さ（LE32、最大65535 bytes）とBorshのlayout、manifest・final norm・37個のscale digestから成るBorshのReadout metadata、chunk番号（LE32）を受ける。後続には、直前のchunkがあるときはその開示、現在のchunkの開示、必要なTIRタイルの開示を圧縮入力の順に置く。各開示は規定幅のレコードと元traceの深さで決まるMerkle pathを持つ。旧Stop・Endの番号と開示形式を継続する。
+
+決定論的な合成TIRを通常登録した隔離試験で、正しいchunkの反証不成立と、隣接する残差タイルをまたぐ改変chunkの反証成立を通常ブロックで確認した。別位置の開示と署名済みdescriptorに一致しないmetadataは候補検証で拒否した。各裁定の差分を逆適用し、裁定前の保留と状態rootを復元した。Preparation、成熟仕事、確定frontierは短時間のfixtureで与えた。
+
+実装・検証済みは0/5。元タイルを生成したTIR演算の反証、成功Final、独立Gate Cは未接続。長時間DAA再生は未実施。
