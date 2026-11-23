@@ -147,47 +147,43 @@ async fn private_moe2_marked_coinbase_requires_a_winning_right_on_normal_accepta
 #[tokio::test]
 async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration;
-    use kaspa_consensus_core::palw_state_v2::{
-        PalwBlockWorkV3, PalwTransitionExtrasV1, PositiveCaseReplayInputV2, Qf1TerminalUpdate, apply_palw_transition_retained_v8,
-        revert_delta_v2,
-    };
     use kaspa_consensus_core::palw_tb1::{
-        qualification::{PreparedExecPanelCandidate, Tb1PublishedReadyWindow},
+        bootstrap::{Tb1BootstrapPlan, verify_bootstrap_preparation},
+        qualification::Tb1PublishedReadyWindow,
         ready_carrier::encode_ready,
         vss_holder::VssHolder,
         vss_public::{VSS_PUBLIC_CONTEXT, VssBroadcast, VssPublicWindow, resolve_vss_end, vss_broadcast_message},
     };
+    use kaspa_consensus_core::{palw_g14_gates_v1::palw_private_moe2_tb1_genesis, palw_state_v2::revert_delta_v2};
 
-    let parts = parts_custom(Some(FENCE), false, |p| arm_private_registration(p, false));
+    let keys = [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]));
+    let public = keys.each_ref().map(|key| key.verification_key.clone());
+    let plan = Tb1BootstrapPlan {
+        isolation: Hash64::from_u64_word(64),
+        holder_keys: public.each_ref().map(|key| key.as_slice().try_into().unwrap()),
+        exchange_blue: 1,
+        complaint_blue: 3,
+        reveal_blue: 4,
+        consistent_blue: 6,
+        ready_blue: 13,
+        rounds: [[17, 25, 35], [25, 35, 45]],
+    };
+    let parts = parts_custom(Some(FENCE), false, |p| {
+        let base = p.genesis.clone();
+        arm_private_registration(p, false);
+        p.genesis = palw_private_moe2_tb1_genesis(&base, plan.id()).unwrap();
+    });
     let mut node = Rig::new(&parts, 0x12_c501_0000);
+    assert_eq!(node.config.params.private_tb1_bootstrap_plan(), Some(plan.id()));
     stable_panel::arm(&mut node);
     let exchange_end = stable_panel::next(&mut node, 0).await;
     let phase_start = exchange_end.header.blue_score;
-    let after = phase_start + 5;
-    let deadline = after + 7;
-    let keys: Vec<_> = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect();
-    let public: Vec<_> = keys.iter().map(|key| key.verification_key.clone()).collect();
-    let coordinates = [field(1), field(2), field(3), field(4)];
+    assert_eq!(phase_start, plan.exchange_blue);
+    let after = plan.consistent_blue;
+    let deadline = plan.ready_blue;
+    let coordinates = Tb1BootstrapPlan::coordinates();
     let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &public, f: 1 };
-    let exec = Tb1MiningRound {
-        chain_id: node.domain.as_bytes(),
-        roster_root: roster.root().unwrap(),
-        role_epoch: 1,
-        logical_round: 2,
-        purpose: Tb1MiningPurpose::Exec,
-        schedule_id: [9; 64],
-        close_blue_score: deadline + 4,
-        release_from_daa: exchange_end.header.daa_score + 25,
-        deadline_exclusive_daa: exchange_end.header.daa_score + 35,
-    };
-    let panel = Tb1MiningRound {
-        purpose: Tb1MiningPurpose::Panel,
-        logical_round: 3,
-        close_blue_score: exec.close_blue_score + 8,
-        release_from_daa: exec.release_from_daa + 10,
-        deadline_exclusive_daa: exec.deadline_exclusive_daa + 10,
-        ..exec
-    };
+    let [exec, panel] = plan.rounds(node.domain.as_bytes()).unwrap();
     let dealers = [0, 1, 2];
     let exec_ref = exec.id();
     let panel_ref = panel.id();
@@ -331,7 +327,7 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             parent,
             roster,
             round_ref,
-            [22; 64],
+            plan.id().as_bytes(),
             &dealers,
             Tb1PublishedReadyWindow { after_blue_score: after, deadline_blue_score, dealer_ends },
             16,
@@ -344,44 +340,30 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     let panel_q = qualify(&node, accepted.hash(), true, deadline).unwrap();
     let mut miner = new_miner_data();
     miner.extra_data = QualifiedExecPanel::new(exec, &exec_q, panel, &panel_q).unwrap().commitment().to_vec();
-    let template = stable_panel::heartbeat(&mut node, miner);
+    let incomplete = stable_panel::evidence_template(&mut node, miner.clone(), plan.carrier([7, 11])).to_immutable();
+    assert!(node.vp().resolve_private_tb1_preparation(&incomplete, accepted.hash()).unwrap().is_none());
+    let template = stable_panel::evidence_template(&mut node, miner, plan.carrier([7, 7]));
     let candidate = template.clone().to_immutable();
-    let prepared =
-        PreparedExecPanelCandidate::verify(node.domain.as_bytes(), accepted.hash(), &candidate, exec, &exec_q, panel, &panel_q)
-            .unwrap();
+    let chain = node.domain.as_bytes();
+    assert!(verify_bootstrap_preparation(node.api().as_ref(), Hash64::from_u64_word(41), chain, accepted.hash(), &candidate).is_err());
     let (_, before) = node.chain.tip_state();
-    let block = node.take(template, "preparation marker from accepted Ready rows").await;
-    let point = *node.chain.tip_state().1.last_point().unwrap();
-    assert_eq!(point.block, candidate.hash());
-    let extras = node.vp().palw_test_resolved_transition_extras_v1(&point);
-    let params = &node.bundle.state;
-    let (after, delta, _, _) = apply_palw_transition_retained_v8(
-        &before,
-        params,
-        None,
-        &point,
-        &[],
-        PalwBlockWorkV3::None,
-        &[],
-        Hash64::default(),
-        false,
-        false,
-        false,
-        false,
-        &PalwTransitionExtrasV1 { private_moe2_registration: true, kernel_route: extras.kernel_route, ..Default::default() },
-        PositiveCaseReplayInputV2 {
-            selected_parent: accepted.hash(),
-            live_case_cap: 0,
-            load: &mut |_, _| panic!("TB1 fixture has no Assignment cases"),
-        },
-        None,
-        Some(Qf1TerminalUpdate::Preparation(prepared)),
-    )
-    .unwrap();
+    let block = node.take(template, "native preparation from selected VSS and Ready rows").await;
+    let (_, after) = node.chain.tip_state();
     let (stored_exec, stored_panel) = after.tb1_exec_panel_preparation(block.hash(), block.hash()).unwrap();
     assert_eq!(stored_exec.qualification().root(), exec_q.root());
     assert_eq!(stored_panel.qualification().root(), panel_q.root());
-    assert_eq!(revert_delta_v2(&after, &delta, params).unwrap().state_root(), before.state_root());
+    let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(block.hash()).unwrap();
+    assert_eq!(revert_delta_v2(&after, &delta, &node.bundle.state).unwrap().state_root(), before.state_root());
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let path = dir.path().join("native-tb1-bootstrap");
+    node.api().checkpoint_database(&path);
+    let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+    let (tip, restored) =
+        cold.virtual_processor().palw_state_v2_store.read().load_tip_retained_v1(&node.bundle.state).unwrap().unwrap();
+    assert_eq!((tip, restored.state_root()), (block.hash(), after.state_root()));
+    let (restored_exec, restored_panel) = restored.tb1_exec_panel_preparation(tip, tip).unwrap();
+    assert_eq!(restored_exec.qualification().root(), exec_q.root());
+    assert_eq!(restored_panel.qualification().root(), panel_q.root());
 }
 
 const QF1_TEST_TOKENIZER: &str =

@@ -439,6 +439,15 @@ pub fn palw_private_moe2_genesis(
     isolated_g14_genesis(base, isolation, MOE2_REGISTRATION_MARKER)
 }
 
+const TB1_BOOTSTRAP_MARKER: &[u8] = b"TB1BOOT1";
+
+pub fn palw_private_moe2_tb1_genesis(
+    base: &crate::config::genesis::GenesisBlock,
+    plan: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    isolated_g14_genesis(base, plan, TB1_BOOTSTRAP_MARKER)
+}
+
 fn isolated_g14_genesis(
     base: &crate::config::genesis::GenesisBlock,
     isolation: Hash64,
@@ -480,11 +489,22 @@ impl Params {
     pub fn private_moe2_registration_from(&self) -> Option<u64> {
         let payload = self.genesis.coinbase_payload;
         let profile_end = payload.len().checked_sub(PALW_G14_TEST_GENESIS_MARKER_V1.len() + 64)?;
-        if !payload[..profile_end].ends_with(MOE2_REGISTRATION_MARKER) || !self.has_isolated_g14_genesis_v1() {
+        let profile = &payload[..profile_end];
+        if !(profile.ends_with(MOE2_REGISTRATION_MARKER) || profile.ends_with(TB1_BOOTSTRAP_MARKER))
+            || !self.has_isolated_g14_genesis_v1()
+        {
             return None;
         }
         let market = self.palw_model_market_fence().filter(|f| *f != ForkActivation::never())?;
         Some(market.daa_score().max(self.palw_model_tier_v1_from_daa()?))
+    }
+
+    pub fn private_tb1_bootstrap_plan(&self) -> Option<Hash64> {
+        self.private_moe2_registration_from()?;
+        let payload = self.genesis.coinbase_payload;
+        let (head, plan) = payload.split_at(payload.len() - 64);
+        head.strip_suffix(PALW_G14_TEST_GENESIS_MARKER_V1)?.strip_suffix(TB1_BOOTSTRAP_MARKER)?;
+        Some(Hash64::from_bytes(plan.try_into().ok()?))
     }
 
     /// **Is this a testnet-12 drill genesis?** The coinbase is the drill marker, the merkle root

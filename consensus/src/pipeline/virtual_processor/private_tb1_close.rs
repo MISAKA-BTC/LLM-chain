@@ -1,4 +1,4 @@
-//! Branch-owned EXEC close admission. Private publications without a native
+//! Branch-owned TB1 preparation, close and certificate admission. Private publications without a native
 //! preparation remain readable by the legacy off-chain observer.
 use super::{VirtualStateProcessor, processor::PalwLocalTransitionFaultV1};
 use crate::{
@@ -63,6 +63,24 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    pub(super) fn resolve_private_tb1_preparation(
+        &self,
+        candidate: &Block,
+        parent: Hash64,
+    ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        let Some(plan) = self.private_tb1_bootstrap_plan else { return Ok(None) };
+        match kaspa_consensus_core::palw_tb1::bootstrap::verify_bootstrap_preparation(
+            &CloseHistory(self),
+            plan,
+            self.palw_network_domain_v2().as_bytes(),
+            parent,
+            candidate,
+        ) {
+            Ok(receipt) => Ok(receipt.map(Qf1TerminalUpdate::Preparation)),
+            Err(error) => private_tb1_evidence_result(Err(error)),
+        }
+    }
+
     pub(super) fn resolve_private_tb1_certificate(
         &self,
         candidate: &Block,
@@ -89,7 +107,7 @@ impl VirtualStateProcessor {
             else {
                 return Ok(None);
             };
-            return private_tb1_certificate_result(
+            return private_tb1_evidence_result(
                 verify_prepared_exec_certificate(
                     &CloseHistory(self),
                     parent,
@@ -123,7 +141,7 @@ impl VirtualStateProcessor {
         else {
             return Ok(None);
         };
-        private_tb1_certificate_result(
+        private_tb1_evidence_result(
             verify_prepared_panel_certificate(
                 &CloseHistory(self),
                 parent,
@@ -229,7 +247,7 @@ impl VirtualStateProcessor {
     }
 }
 
-fn private_tb1_certificate_result(
+fn private_tb1_evidence_result(
     result: std::io::Result<Qf1TerminalUpdate>,
 ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
     match result {
