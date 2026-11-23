@@ -198,7 +198,7 @@ fn fold_retained_award(
             live_case_cap: 0,
             load: &mut |_, _| panic!("MOE2 fixture has no positive Assignment cases"),
         },
-        Some(Moe2ExecAwardInputV1 { config, quote_anchor: anchor, price, block, attempt, award }),
+        Some(Moe2ExecAwardInputV1 { config, quote_anchor: anchor, price, block, attempt, award, certified_work: None }),
         None,
     )
     .map(|(state, delta, _, _)| (state, delta))

@@ -8,7 +8,7 @@ use crate::palw_bond_budget_v1::{PALW_BUDGET_TABLE_CLAIMS_V1, PalwBudgetClaimRow
 use crate::palw_mode_v2::PalwConsensusMode;
 use crate::palw_model_market_v1::moe2::{
     Moe2ModelAllocation, Moe2QuantityLimits, Moe2RegisteredModel, Moe2RewardSplit,
-    award_reference::Moe2AwardSource,
+    award_reference::{Moe2AwardReference, Moe2AwardSource},
     quote_additional_reward,
     settlement::{
         Moe2ExecSlot, Moe2NativeExecSettlement, Moe2Position, Moe2PreDrawQuote, Moe2SettledReward, Moe2SettlementBook,
@@ -16,6 +16,7 @@ use crate::palw_model_market_v1::moe2::{
     },
 };
 use crate::palw_settlement_liability_v1::PalwSettlementTermsSourcedV1;
+use crate::palw_tb1::qf1_work_carrier::{CertifiedQf1Work, work_disclosure};
 use crate::tx::TransactionOutput;
 
 /// Block-owned input. The owner verifies the closure, signed set and effective
@@ -141,6 +142,8 @@ pub struct Moe2ExecAwardInputV1<'a> {
     /// Canonical attempt from the independently authenticated winning Original.
     pub attempt: [u8; 32],
     pub award: Moe2ExecAwardV1<'a>,
+    /// Mandatory for a recorded TB1 close. Carries the work identity only.
+    pub certified_work: Option<CertifiedQf1Work<'a>>,
 }
 
 /// Price-state commitment resolved on the award candidate's own branch.
@@ -221,7 +224,7 @@ pub(super) fn fold_exec_award_v1(
     input: Moe2ExecAwardInputV1<'_>,
 ) -> Result<(), PalwStateV2Error> {
     use super::{native_writers::NativeWriteQuoteV1, palw_bond_budget_fold_v1::PalwBudgetGrowthV1};
-    let Moe2ExecAwardInputV1 { config, quote_anchor, price, block, attempt, award } = input;
+    let Moe2ExecAwardInputV1 { config, quote_anchor, price, block, attempt, award, certified_work } = input;
     let PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
         return Err(PalwStateV2Error::DeltaMismatch("MOE2 EXEC award has no consensus configuration"));
     };
@@ -234,6 +237,16 @@ pub(super) fn fold_exec_award_v1(
         || builder.native_reservation.state_root_v2(quote_anchor).map_err(PalwStateV2Error::NativeResource)? != price.root
     {
         return Err(PalwStateV2Error::DeltaMismatch("MOE2 EXEC award differs from the committed price anchor"));
+    }
+    let mismatch = PalwStateV2Error::DeltaMismatch;
+    let recorded_close = parent.tb1_exec_close_receipt(award.slot.close).is_some();
+    if recorded_close {
+        let work = certified_work.ok_or_else(|| mismatch("MOE2 award is missing verified QF1 work"))?;
+        let reference = Moe2AwardReference::for_slot(award.claim, attempt, award.slot);
+        let disclosure = work_disclosure(&block.transactions).map_err(mismatch)?;
+        work.check_binding(price.parent, reference, disclosure, award.work).map_err(mismatch)?;
+    } else if certified_work.is_some() {
+        return Err(mismatch("MOE2 award has QF1 work without a recorded EXEC close"));
     }
     let refuse = |why| PalwStateV2Error::BondBudgetRefused(format!("MOE2 EXEC award: {why:?}"));
     if builder.state.qf1_terminal_blocks_award(award.claim) {
@@ -252,6 +265,7 @@ pub(super) fn fold_exec_award_v1(
         Some(_) => {
             return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"));
         }
+        None if recorded_close => return Err(mismatch("MOE2 award has no admitted QF1 Original")),
         None => {}
     }
     if builder.state.private_moe2_attempt_work(&attempt).is_some() {

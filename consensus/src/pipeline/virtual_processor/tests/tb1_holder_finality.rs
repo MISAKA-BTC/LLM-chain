@@ -1373,9 +1373,17 @@ async fn exercise_prepared_exec_certificate(
             let transactions = stable_panel::evidence_transactions(node, [payload]);
             let wire = work_disclosure(&transactions).unwrap();
             let work = node.vp().resolve_private_moe2_award_work(&parent, source, wire).unwrap();
-            assert_eq!(work, instance.computational_work_key(input.tokens(), input.terms().decode_tokens).unwrap());
+            let key = instance.computational_work_key(input.tokens(), input.terms().decode_tokens).unwrap();
+            assert_eq!(work.key(), key);
+            let parent_block = parent.last_point().unwrap().block;
+            work.check_binding(parent_block, source.reference, wire, key).unwrap();
+            assert!(work.check_binding(close.hash(), source.reference, wire, key).is_err());
+            let replaced_source = Moe2AwardReference { attempt: wrong_attempt, ..source.reference };
+            assert!(work.check_binding(parent_block, replaced_source, wire, key).is_err());
+            assert!(work.check_binding(parent_block, source.reference, wire, Hash64::default()).is_err());
             let mut bad_job = wire.to_vec();
             bad_job[job_offset] ^= 1;
+            assert!(work.check_binding(parent_block, source.reference, &bad_job, key).is_err());
             assert!(matches!(
                 node.vp().resolve_private_moe2_award_work(&parent, source, &bad_job),
                 Err(PrivateMoe2AwardMalformed("QF1 job tokens differ from the signed EXEC commitment"))
@@ -1383,7 +1391,7 @@ async fn exercise_prepared_exec_certificate(
             let mut bad_inventory = wire.to_vec();
             *bad_inventory.last_mut().unwrap() ^= 1;
             assert!(node.vp().resolve_private_moe2_award_work(&parent, source, &bad_inventory).is_err());
-            peer_log!("TB1 native derived certified numerical work {work}");
+            peer_log!("TB1 native checked settlement binding for numerical work {key}");
         }
         let wrong_source = Moe2AwardSource::archived(Moe2AwardReference { attempt: wrong_attempt, ..source.reference });
         assert!(matches!(

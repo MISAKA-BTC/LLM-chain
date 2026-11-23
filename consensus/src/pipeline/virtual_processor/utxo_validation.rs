@@ -2323,7 +2323,7 @@ impl VirtualStateProcessor {
                         let wire = kaspa_consensus_core::palw_tb1::qf1_work_carrier::work_disclosure(&txs)
                             .map_err(PrivateMoe2AwardMalformed)?;
                         let work = self.resolve_private_moe2_award_work(parent, source, wire)?;
-                        if parent.private_moe2_work_claim(&work).is_some() {
+                        if parent.private_moe2_work_claim(&work.key()).is_some() {
                             return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
                         }
                     }
@@ -2635,12 +2635,12 @@ impl VirtualStateProcessor {
         Ok((read_block(reference.close)?, read_block(original)?))
     }
 
-    pub(super) fn resolve_private_moe2_award_work(
+    pub(super) fn resolve_private_moe2_award_work<'a>(
         &self,
         parent: &PalwChainStateV2,
         source: Moe2AwardSource<'_>,
-        wire: &[u8],
-    ) -> BlockProcessResult<kaspa_consensus_core::Hash64> {
+        wire: &'a [u8],
+    ) -> BlockProcessResult<kaspa_consensus_core::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'a>> {
         use kaspa_consensus_core::{
             palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource},
             palw_tb1::qf1_work_carrier::resolve_certified_work,

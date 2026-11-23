@@ -4,7 +4,7 @@ use crate::{
     Hash64,
     block::Block,
     palw_artifact::PalwArtifactOpeningV1,
-    palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+    palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
     palw_native_resource_v1::{NativeDecodeErrorV1, preflight_native_value_v1, reserve_native_requests_v1},
     palw_qf1::{
         CONTEXT, WorkInput,
@@ -34,24 +34,52 @@ pub fn work_disclosure(transactions: &[Transaction]) -> Result<&[u8], &'static s
     Ok(wire)
 }
 
+/// Identity resolved from one selected parent, source and candidate disclosure.
+/// The settlement fold checks the binding before it can use the supplied key.
+pub struct CertifiedQf1Work<'a> {
+    parent: Hash64,
+    source: Moe2AwardReference,
+    disclosure: &'a [u8],
+    key: Hash64,
+}
+
+impl CertifiedQf1Work<'_> {
+    pub fn key(&self) -> Hash64 {
+        self.key
+    }
+
+    pub fn check_binding(
+        &self,
+        parent: Hash64,
+        source: Moe2AwardReference,
+        disclosure: &[u8],
+        key: Hash64,
+    ) -> Result<(), &'static str> {
+        if (self.parent, self.source, self.disclosure, self.key) != (parent, source, disclosure, key) {
+            return Err("MOE2 award differs from its certified QF1 work binding");
+        }
+        Ok(())
+    }
+}
+
 /// Reconstruct the numerical key from the exact winning Original and public
 /// inputs. This authenticates an identity and leaves Final and Gate C to their owners.
-pub fn resolve_certified_work(
+pub fn resolve_certified_work<'a>(
     chain: &[u8; 64],
     parent: &PalwChainStateV2,
     source: Moe2AwardSource<'_>,
     close: &Block,
     original: &Block,
-    wire: &[u8],
-) -> Result<Hash64, NativeDecodeErrorV1<&'static str>> {
+    disclosure: &'a [u8],
+) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<&'static str>> {
     use NativeDecodeErrorV1::{Decode, Resource};
-    if wire.len() > MAX_DISCLOSURE_BYTES {
+    if disclosure.is_empty() || disclosure.len() > MAX_DISCLOSURE_BYTES {
         return Err(Decode("invalid QF1 work disclosure carriage"));
     }
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
-    let (space, binding, wire) = model.open_program(record, wire).map_err(Decode)?;
+    let (space, binding, wire) = model.open_program(record, disclosure).map_err(Decode)?;
     let attempt = source.reference.attempt;
     let input = ExecInputBinding {
         tokenizer: registration.tokenizer,
@@ -77,5 +105,10 @@ pub fn resolve_certified_work(
         .ok_or(Decode("invalid QF1 ordinary inventory geometry"))?;
     inventory.check(&opening).map_err(|_| Decode("QF1 work opening differs from the registered inventory"))?;
     let work = WorkInput::new(&tokens, registration.decode_tokens).map_err(|_| Decode("invalid QF1 work input"))?;
-    Ok(binding.work_model(record.graph_ir_root, registration.model_root).work_key(work))
+    Ok(CertifiedQf1Work {
+        parent: parent.last_point().ok_or(Decode("missing QF1 work parent"))?.block,
+        source: source.reference,
+        disclosure,
+        key: binding.work_model(record.graph_ir_root, registration.model_root).work_key(work),
+    })
 }
