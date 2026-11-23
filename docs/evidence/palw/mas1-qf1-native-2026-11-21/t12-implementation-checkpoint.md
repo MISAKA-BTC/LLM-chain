@@ -952,3 +952,13 @@ holderが手元のrow・columnから他席向けの交差値を計算し、受�
 合成TIRを通常登録した隔離試験で、先行タイルを使う正しい加算の反証不成立と、元Input tokenと登録weightを使う誤ったpreレーンの反証成立を通常ブロックで確認した。別タイルのMerkle path、改変weight、署名済みdescriptorと異なるmetadataは拒否された。裁定差分を逆適用すると保留と状態rootが戻った。Preparation、成熟仕事、確定frontierは短時間のfixture入力を用いた。
 
 実装・検証済みは0/5。全演算の反証が規定の予算に収まることは未検証。Decisionと出力tokenの結合、成功Finalと独立Gate Cは未接続。長時間DAA再生は未実施。
+
+### 通常CourtでDecodeDecisionとAnswer・logitsの整合を裁定
+
+認証済みEXECのOriginalについて、登録済みTIR programとlayoutから予測stepごとのDecision、TopK、logitsタイルの位置を求める。Decisionのtokenを同じstepのAnswerに照合し、登録programのTopKと選択したlogitを元traceから開示する。より大きいlogit、または同じlogitでより小さいtoken IDが開示されれば、選択を反証する。固定フィールドやAnswerに矛盾がある場合は、その開示だけで裁定できる。
+
+隔離用 `TB1QFC01` の関係番号5では、共通のlayout・Readout metadata、step（LE32）、DecisionとAnswerの開示を渡す。その二つが整合するときは、TopKの開示、比較するtoken（LE32）、選択したlogitのタイル開示を続け、比較対象が別タイルの場合だけその開示を追加する。
+
+通常登録した合成TIRの隔離試験で、正しい比較の反証不成立と、同点で小さいIDを選ばなかった例、より大きいlogitを見落とした例、DecisionとAnswerが食い違う例の反証成立を通常ブロックで確認した。別のlogitsタイルのpathと異なる登録metadataは拒否した。各裁定差分の逆適用で、裁定前の保留と状態rootが戻った。Preparation、成熟仕事、確定frontierは短時間のfixture入力を用いた。
+
+実装・検証済みは0/5。認証済みEXECからOriginalの実入力を照合する通常Courtの接続、成功Final、独立Gate Cが残る。長時間DAA再生は未実施。

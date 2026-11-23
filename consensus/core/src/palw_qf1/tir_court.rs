@@ -33,10 +33,10 @@ pub(crate) fn judge_registered_tir(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Coordinate {
-    context: DemandContext,
-    node: u16,
-    tile: u32,
+pub(super) struct Coordinate {
+    pub(super) context: DemandContext,
+    pub(super) node: u16,
+    pub(super) tile: u32,
 }
 
 fn take<'a, const N: usize>(wire: &mut &'a [u8]) -> Result<&'a [u8; N], &'static str> {
@@ -54,7 +54,7 @@ impl Coordinate {
         Ok(Self { context: DemandContext { pos, occurrence }, node, tile })
     }
 
-    fn locate(self, space: &PalwTirStepSpaceV1, job: PalwTirJobShapeV1) -> Option<Tile> {
+    pub(super) fn locate(self, space: &PalwTirStepSpaceV1, job: PalwTirJobShapeV1) -> Option<Tile> {
         let DemandContext { pos, occurrence } = self.context;
         let occurrence = usize::from(occurrence);
         let &(_, layer) = space.occurrences().get(occurrence)?;
@@ -71,17 +71,17 @@ impl Coordinate {
     }
 }
 
-struct Tile {
+pub(super) struct Tile {
     index: u64,
-    dtype: DType,
-    lanes: u32,
+    pub(super) dtype: DType,
+    pub(super) lanes: u32,
     start: u32,
     stage: u8,
     layer: u16,
 }
 
 impl Tile {
-    fn open<'a>(&self, coordinate: Coordinate, trace: &TreeRoot, wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
+    pub(super) fn open<'a>(&self, coordinate: Coordinate, trace: &TreeRoot, wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
         let len = self.dtype.width() * self.lanes as usize;
         let record = read_opening(trace, self.index, 23 + len, wire)?;
         let mut header = [0; 23];
@@ -181,7 +181,7 @@ fn open_tokens(
     Ok(tokens)
 }
 
-fn decode_lane(dtype: DType, bytes: &[u8], index: usize) -> Option<i128> {
+pub(super) fn decode_lane(dtype: DType, bytes: &[u8], index: usize) -> Option<i128> {
     let at = index.checked_mul(dtype.width())?;
     Some(dtype.decode_le(bytes.get(at..at.checked_add(dtype.width())?)?))
 }

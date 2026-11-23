@@ -20,6 +20,8 @@ pub const READOUT_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/readout-chu
 pub const EARLY_EOS_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/early-eos/verdict/v1";
 pub const TIR_LANE_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/tir-lane/v1";
 pub const TIR_LANE_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/tir-lane/verdict/v1";
+const DECISION_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/decode-decision/v1";
+const DECISION_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/decode-decision/verdict/v1";
 // The larger End disclosure has 377 record bytes and two paths of at most
 // 63 digests each. The particular Original fixes the exact lengths.
 const MAX_DISCLOSURE_BYTES: usize = END_BYTES + LAST_CHUNK_BYTES + 2 * 63 * 64;
@@ -31,6 +33,7 @@ pub enum Qf1TerminalRelation {
     EarlyEos,
     ReadoutChunk,
     TirLane,
+    DecodeDecision,
 }
 
 impl Qf1TerminalRelation {
@@ -41,6 +44,7 @@ impl Qf1TerminalRelation {
             Self::EarlyEos => 2,
             Self::ReadoutChunk => 3,
             Self::TirLane => 4,
+            Self::DecodeDecision => 5,
         }
     }
 
@@ -51,6 +55,7 @@ impl Qf1TerminalRelation {
             2 => Some(Self::EarlyEos),
             3 => Some(Self::ReadoutChunk),
             4 => Some(Self::TirLane),
+            5 => Some(Self::DecodeDecision),
             _ => None,
         }
     }
@@ -65,6 +70,7 @@ impl Qf1TerminalRelation {
             Self::EarlyEos => Some((EARLY_EOS_CASE_DOMAIN, EARLY_EOS_VERDICT_DOMAIN)),
             Self::ReadoutChunk => Some((READOUT_CASE_DOMAIN, READOUT_VERDICT_DOMAIN)),
             Self::TirLane => Some((TIR_LANE_CASE_DOMAIN, TIR_LANE_VERDICT_DOMAIN)),
+            Self::DecodeDecision => Some((DECISION_CASE_DOMAIN, DECISION_VERDICT_DOMAIN)),
         }
     }
 
@@ -72,6 +78,7 @@ impl Qf1TerminalRelation {
         match self {
             Self::ReadoutChunk => crate::palw_qf1::readout_court::MAX_DISCLOSURE_BYTES,
             Self::TirLane => crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES,
+            Self::DecodeDecision => crate::palw_qf1::decision_court::MAX_DISCLOSURE_BYTES,
             _ => MAX_DISCLOSURE_BYTES,
         }
     }
@@ -251,6 +258,12 @@ impl Qf1TerminalRuling {
                     Qf1TerminalRelation::TirLane => {
                         crate::palw_qf1::tir_court::judge_registered_tir(&terminal, parent, registration, carrier.disclosure)?
                     }
+                    Qf1TerminalRelation::DecodeDecision => crate::palw_qf1::decision_court::judge_registered_decision(
+                        &terminal,
+                        parent,
+                        registration,
+                        carrier.disclosure,
+                    )?,
                     Qf1TerminalRelation::Stop | Qf1TerminalRelation::End => unreachable!("legacy relations handled above"),
                 };
                 (Ok(outcome), marker, verdict_domain)

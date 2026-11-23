@@ -4,6 +4,7 @@ use crate::{Hash64, palw_tb1::releases::Tb1BeaconSeed, palw_tir_step_v1::PalwTir
 use blake2b_simd::{Params, State};
 use misaka_palw_tir::{Block, DType, Dim, Prim, Ref, TensorType};
 
+pub(crate) mod decision_court;
 pub mod readout_chunks;
 pub mod readout_court;
 pub mod terminal;

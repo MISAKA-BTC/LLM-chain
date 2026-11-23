@@ -15,6 +15,7 @@ pub(super) struct CourtFixture {
     pub body: LocalOriginalBody,
     pub valid: Vec<u8>,
     pub refuted: Vec<u8>,
+    pub other_refutations: Vec<Vec<u8>>,
     pub wrong_path: Vec<u8>,
     pub wrong_parameter: Option<Vec<u8>>,
 }
@@ -169,6 +170,7 @@ pub(super) fn committed_disclosures(
             relation: Qf1TerminalRelation::TirLane,
             valid,
             refuted,
+            other_refutations: vec![],
             wrong_path,
             wrong_parameter: Some(wrong_parameter),
         };
@@ -192,6 +194,7 @@ pub(super) fn committed_disclosures(
         relation: Qf1TerminalRelation::ReadoutChunk,
         valid: wire(0, false),
         refuted: wire(2, false),
+        other_refutations: vec![],
         wrong_path: wire(2, true),
         wrong_parameter: None,
     }

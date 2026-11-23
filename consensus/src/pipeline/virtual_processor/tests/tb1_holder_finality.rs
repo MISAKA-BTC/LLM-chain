@@ -3,6 +3,8 @@
 //! VSS outcomes, allocated resources and the schedule are fixture inputs.
 //! Each native database resolves the closure from the same accepted close block.
 use super::*;
+#[path = "tb1_qf1_decision_court.rs"]
+mod decision_court;
 #[path = "tb1_qf1_embedding_fixture.rs"]
 mod embedding;
 #[path = "tb1_exec_input.rs"]
@@ -816,7 +818,7 @@ fn private_qf1_work_key_matches_composite_and_portable_artifact() {
 #[tokio::test]
 #[ignore = "requires the registered QF1 tokenizer and an artifact or the native replay fixture"]
 async fn private_registered_tb1_pending_freeze() {
-    assert!(native_replay_fixture() || native_readout_fixture() || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some());
+    assert!(native_replay_fixture() || native_computation_court_fixture() || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some());
     run(true, true).await;
 }
 
@@ -832,10 +834,11 @@ fn native_replay_fixture() -> bool {
     native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_REPLAY").is_some()
 }
 
-fn native_readout_fixture() -> bool {
+fn native_computation_court_fixture() -> bool {
     native_certificate_fixture()
         && (std::env::var_os("MISAKA_PRIVATE_TB1_READOUT_COURT").is_some()
-            || std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some())
+            || std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some()
+            || std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some())
 }
 
 fn native_fixture_panel_actors() -> [ml_dsa_65::MLDSA65KeyPair; 3] {
@@ -1130,7 +1133,12 @@ async fn exercise_prepared_exec_certificate(
     }
     let readout = readout.map(|(artifact, metadata)| {
         let tir_artifact = std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some().then_some(artifact);
-        let fixture = readout_court::committed_disclosures(&artifact.class().unwrap(), metadata, correct_attempt, 3, tir_artifact);
+        let class = artifact.class().unwrap();
+        let fixture = if std::env::var_os("MISAKA_PRIVATE_TB1_DECISION_COURT").is_some() {
+            decision_court::disclosures(&class, metadata, correct_attempt, 3)
+        } else {
+            readout_court::committed_disclosures(&class, metadata, correct_attempt, 3, tir_artifact)
+        };
         borsh::BorshSerialize::serialize(&fixture.body, &mut body.as_mut_slice()).unwrap();
         fixture
     });
@@ -1217,7 +1225,10 @@ async fn exercise_prepared_exec_certificate(
             assert_eq!(Qf1TerminalRuling::prepare_certified(chain, &state, source, close, &origin, &candidate).err(), Some(failure));
         }
 
-        for (disclosure, refuted) in [(readout.valid, false), (readout.refuted, true)] {
+        for (disclosure, refuted) in [(readout.valid, false), (readout.refuted, true)]
+            .into_iter()
+            .chain(readout.other_refutations.into_iter().map(|wire| (wire, true)))
+        {
             let (marker, template) = case_template(node, &disclosure);
             let case = node.take(template, "QF1 committed computation case").await;
             await_certificate_fixture_checkpoint(node, &case.header).await;
@@ -1237,6 +1248,7 @@ async fn exercise_prepared_exec_certificate(
             await_certificate_fixture_checkpoint(node, &decision.header).await;
             let (_, state) = node.chain.tip_state();
             assert_eq!(state.qf1_terminal_blocks_award(original), refuted);
+            assert!(!state.qf1_terminal_verdict_pending(&verdict, decision.header.daa_score));
             let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(decision.hash()).unwrap();
             let restored = revert_delta_v2(&state, &journal, &node.bundle.state).unwrap();
             assert_eq!(restored.state_root(), pending.state_root());
@@ -2210,7 +2222,7 @@ async fn run(stable: bool, registered: bool) {
                 }
             }
             let (slot, context) = original_input.unwrap();
-            let readout = native_readout_fixture().then(|| {
+            let readout = native_computation_court_fixture().then(|| {
                 assert!(full.is_none() && !native_replay_fixture());
                 let (artifact, norm) = exercise.as_ref().unwrap();
                 (artifact, prediction::readout_metadata(*norm, b"unit scale"))
