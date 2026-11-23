@@ -15,6 +15,7 @@ mod input_court;
 mod prediction;
 #[path = "tb1_qf1_readout_court.rs"]
 mod readout_court;
+use kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome;
 use kaspa_rpc_core::RpcRawBlock;
 use misaka_palw_remote::tb1_exposure::exec_input::{ExecInputBatch, QualifiedExecPanel, REGISTRATION_DOMAIN, SignedExecInput};
 use misaka_palw_remote::tb1_exposure::publication::{PublicationLimits, PublishedRelease, batch_commitment, release_batch_payload};
@@ -824,6 +825,7 @@ async fn private_registered_tb1_pending_freeze() {
         native_replay_fixture()
             || native_computation_court_fixture()
             || native_input_fault().is_some()
+            || native_court_expiry().is_some()
             || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some()
     );
     run(true, true).await;
@@ -838,7 +840,8 @@ fn native_certificate_fixture() -> bool {
 }
 
 fn native_replay_fixture() -> bool {
-    native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_REPLAY").is_some()
+    native_certificate_fixture()
+        && (std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_REPLAY").is_some() || native_court_expiry() == Some(CourtExpiry::Clear))
 }
 
 fn native_computation_court_fixture() -> bool {
@@ -857,6 +860,28 @@ fn native_input_fault() -> Option<input_court::InputFault> {
         Ok(mode) if mode == "init" => Some(input_court::InputFault::Init),
         Err(std::env::VarError::NotPresent) => None,
         _ => panic!("QF1 input Court fixture expects root or init"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CourtExpiry {
+    Clear,
+    Material,
+    Notice,
+    Case,
+}
+
+fn native_court_expiry() -> Option<CourtExpiry> {
+    if !native_certificate_fixture() {
+        return None;
+    }
+    match std::env::var("MISAKA_PRIVATE_TB1_COURT_EXPIRY").as_deref() {
+        Ok("clear") => Some(CourtExpiry::Clear),
+        Ok("material") => Some(CourtExpiry::Material),
+        Ok("notice") => Some(CourtExpiry::Notice),
+        Ok("case") => Some(CourtExpiry::Case),
+        Err(std::env::VarError::NotPresent) => None,
+        _ => panic!("QF1 Court expiry fixture expects clear, material, notice or case"),
     }
 }
 
@@ -886,6 +911,67 @@ async fn await_certificate_fixture_checkpoint(node: &Rig, tip: &Header) {
             .await
             .expect("the isolated node captured the advertised pruning point");
     }
+}
+
+async fn accept_court_deadline(node: &mut Rig, original: Hash64, expected: Qf1CourtOutcome, late_verdict: Option<[u8; 64]>) {
+    use kaspa_consensus_core::palw_state_v2::{Qf1OriginalVerification, revert_delta_v2};
+
+    let (_, state) = node.chain.tip_state();
+    let (_, deadline) = state.qf1_original_receipt(original).unwrap();
+    let remaining = deadline.checked_sub(state.last_point().unwrap().daa_score).unwrap();
+    assert!((1..=64).contains(&remaining));
+    // A heartbeat advances the clock when its successor merges it against
+    // an eligible cursor. Pace simulated wall time and check the template's DAA.
+    for _ in 0..2 * remaining + 2 {
+        let (_, parent) = node.chain.tip_state();
+        let point = parent.last_point().unwrap();
+        assert_eq!(parent.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
+        node.chain.ctx.simulated_time += kaspa_consensus_core::palw_heartbeat_v1::HEARTBEAT_RECOVERY_INTERVAL_MS;
+        stable_panel::arm(node);
+        let mut template = stable_panel::heartbeat(node, new_miner_data());
+        if template.header.daa_score == deadline
+            && let Some(marker) = late_verdict
+        {
+            let mut miner = new_miner_data();
+            miner.extra_data = marker.to_vec();
+            template = stable_panel::heartbeat(node, miner);
+            assert_eq!(template.header.daa_score, deadline);
+        }
+        let block = node.take(template, "QF1 Court deadline block").await;
+        await_certificate_fixture_checkpoint(node, &block.header).await;
+        if block.header.daa_score < deadline {
+            continue;
+        }
+        assert_eq!(block.header.daa_score, deadline);
+        let (_, state) = node.chain.tip_state();
+        assert_eq!(state.qf1_court_outcome(original), Some(expected));
+        let expected_replay = if expected == Qf1CourtOutcome::ReplayVerified {
+            Qf1OriginalVerification::ReplayApproved
+        } else {
+            Qf1OriginalVerification::Unverified
+        };
+        assert_eq!(state.qf1_original_verification(original), Some(expected_replay));
+        if let Some(marker) = late_verdict {
+            assert!(parent.qf1_terminal_verdict_pending(&marker, point.daa_score));
+            assert!(!state.qf1_terminal_verdict_pending(&marker, block.header.daa_score));
+            assert!(state.qf1_terminal_blocks_award(original));
+        }
+        let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(block.hash()).unwrap();
+        let reverted = revert_delta_v2(&state, &delta, &node.bundle.state).unwrap();
+        assert_eq!(reverted.state_root(), parent.state_root());
+        assert_eq!(reverted.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let path = dir.path().join("native-qf1-court-deadline");
+        node.api().checkpoint_database(&path);
+        let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+        let (at, restored) =
+            cold.virtual_processor().palw_state_v2_store.read().load_tip_retained_v1(&node.bundle.state).unwrap().unwrap();
+        assert_eq!((at, restored.state_root()), (block.hash(), state.state_root()));
+        assert_eq!(restored.qf1_court_outcome(original), Some(expected));
+        peer_log!("TB1 native Court expiry fixture={:?} outcome={expected:?} deadline={deadline} block={}", native_court_expiry(), at);
+        return;
+    }
+    panic!("QF1 Court did not reach deadline {deadline}, current DAA {}", node.chain.tip_state().1.last_point().unwrap().daa_score);
 }
 
 async fn exercise_prepared_exec_certificate(
@@ -1513,6 +1599,9 @@ async fn exercise_prepared_exec_certificate(
             assert_eq!(reverted.state_root(), state.state_root());
             assert_eq!(reverted.qf1_original_verification(original), Some(Qf1OriginalVerification::AwaitingReplay));
             assert!(admitted.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
+            if native_court_expiry() == Some(CourtExpiry::Clear) {
+                accept_court_deadline(node, original, Qf1CourtOutcome::ReplayVerified, None).await;
+            }
             peer_log!("TB1 native replay original={} approval={}", original, approval.hash());
             return;
         }
@@ -1536,6 +1625,10 @@ async fn exercise_prepared_exec_certificate(
         let (_, missing) = node.chain.tip_state();
         assert!(missing.qf1_panel_material_pending(original));
         assert!(missing.qf1_terminal_blocks_award(original));
+        if native_court_expiry() == Some(CourtExpiry::Material) {
+            accept_court_deadline(node, original, Qf1CourtOutcome::Unverified, None).await;
+            return;
+        }
         let mut expired = kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2::from_state(&missing);
         expired.last_point.as_mut().unwrap().daa_score = draw.deadline;
         let expired = expired.into_state(&node.bundle.state, None).unwrap();
@@ -1560,31 +1653,37 @@ async fn exercise_prepared_exec_certificate(
         assert_eq!(reverted.state_root(), missing.state_root());
         assert!(reverted.qf1_panel_material_pending(original));
 
-        let (_, before_notice) = node.chain.tip_state();
-        assert!(!before_notice.qf1_terminal_blocks_award(original));
-        let observation = Hash64::from_u64_word(89);
-        let notice_template = |node: &mut Rig, key: &ml_dsa_65::MLDSA65KeyPair| {
-            let marker = panel_mismatch_message(&draw, actor_id(&key.verification_key), relation, observation);
-            let signature = ml_dsa_65::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, [99; 32]).unwrap();
-            let payload = encode_panel_mismatch(&key.verification_key, relation, observation, &signature);
-            let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
-            let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
-            let mut miner = new_miner_data();
-            miner.extra_data = marker.to_vec();
-            stable_panel::heartbeat_with_transactions(node, miner, txs)
-        };
-        let rejected = notice_template(node, outsider).to_immutable();
-        assert!(before_notice.qf1_panel_mismatch_for_candidate(chain, original, answered.hash(), &rejected).is_none());
-        let template = notice_template(node, selected[0]);
-        let notice = node.take(template, "selected PANEL mismatch notice").await;
-        await_certificate_fixture_checkpoint(node, &notice.header).await;
-        let (_, held) = node.chain.tip_state();
-        assert!(held.qf1_panel_mismatch_pending(original, relation));
-        assert!(held.qf1_terminal_blocks_award(original));
-        let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(notice.hash()).unwrap();
-        let reverted = revert_delta_v2(&held, &journal, &node.bundle.state).unwrap();
-        assert_eq!(reverted.state_root(), before_notice.state_root());
-        assert!(!reverted.qf1_panel_mismatch_pending(original, relation));
+        if native_court_expiry() != Some(CourtExpiry::Case) {
+            let (_, before_notice) = node.chain.tip_state();
+            assert!(!before_notice.qf1_terminal_blocks_award(original));
+            let observation = Hash64::from_u64_word(89);
+            let notice_template = |node: &mut Rig, key: &ml_dsa_65::MLDSA65KeyPair| {
+                let marker = panel_mismatch_message(&draw, actor_id(&key.verification_key), relation, observation);
+                let signature = ml_dsa_65::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, [99; 32]).unwrap();
+                let payload = encode_panel_mismatch(&key.verification_key, relation, observation, &signature);
+                let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
+                let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
+                let mut miner = new_miner_data();
+                miner.extra_data = marker.to_vec();
+                stable_panel::heartbeat_with_transactions(node, miner, txs)
+            };
+            let rejected = notice_template(node, outsider).to_immutable();
+            assert!(before_notice.qf1_panel_mismatch_for_candidate(chain, original, answered.hash(), &rejected).is_none());
+            let template = notice_template(node, selected[0]);
+            let notice = node.take(template, "selected PANEL mismatch notice").await;
+            await_certificate_fixture_checkpoint(node, &notice.header).await;
+            let (_, held) = node.chain.tip_state();
+            assert!(held.qf1_panel_mismatch_pending(original, relation));
+            assert!(held.qf1_terminal_blocks_award(original));
+            let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(notice.hash()).unwrap();
+            let reverted = revert_delta_v2(&held, &journal, &node.bundle.state).unwrap();
+            assert_eq!(reverted.state_root(), before_notice.state_root());
+            assert!(!reverted.qf1_panel_mismatch_pending(original, relation));
+            if native_court_expiry() == Some(CourtExpiry::Notice) {
+                accept_court_deadline(node, original, Qf1CourtOutcome::Unverified, None).await;
+                return;
+            }
+        }
     }
     let case_hash = |domain: &[u8]| {
         Sha3_512::new()
@@ -1667,6 +1766,12 @@ async fn exercise_prepared_exec_certificate(
         .into();
     let (_, pending) = node.chain.tip_state();
     assert!(pending.qf1_terminal_verdict_pending(&verdict, case.header.daa_score));
+    if native_court_expiry() == Some(CourtExpiry::Case) {
+        assert!(!pending.qf1_panel_mismatch_pending(original, relation));
+        assert!(!pending.qf1_panel_material_pending(original));
+        accept_court_deadline(node, original, Qf1CourtOutcome::Unverified, Some(verdict)).await;
+        return;
+    }
     if native_certificate_fixture() {
         assert!(pending.qf1_panel_mismatch_pending(original, relation));
         let rows = &pending.kernel_route_state_v1().unwrap().aux;
@@ -1683,6 +1788,7 @@ async fn exercise_prepared_exec_certificate(
     let (_, decided) = node.chain.tip_state();
     assert!(!decided.qf1_terminal_verdict_pending(&verdict, decision.header.daa_score));
     assert!(decided.qf1_terminal_blocks_award(original));
+    assert_eq!(decided.qf1_court_outcome(original), Some(Qf1CourtOutcome::Refuted));
     assert!(decided.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
     if native_certificate_fixture() {
         assert!(!decided.qf1_panel_mismatch_pending(original, relation));
@@ -2249,7 +2355,9 @@ async fn run(stable: bool, registered: bool) {
                         quote,
                     };
                     assert!(state.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
-                    original_input = Some((slot, context));
+                    if native_court_expiry().is_none() || entry.slot == 9 {
+                        original_input = Some((slot, context));
+                    }
                 }
             }
             let (slot, context) = original_input.unwrap();

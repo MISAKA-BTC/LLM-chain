@@ -239,11 +239,17 @@ pub(super) fn fold_exec_award_v1(
     if builder.state.qf1_terminal_blocks_award(award.claim) {
         return Err(PalwStateV2Error::DeltaMismatch("native QF1 terminal Court blocks this MOE2 award"));
     }
-    match builder.state.qf1_original_verification_at(award.claim, point.daa_score) {
-        Some(Qf1OriginalVerification::ReplayApproved) => {
+    match builder.state.qf1_court_outcome_at(award.claim, point.daa_score) {
+        Some(Qf1CourtOutcome::ReplayVerified) => {
             return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no successful Final"));
         }
-        Some(Qf1OriginalVerification::AwaitingReplay | Qf1OriginalVerification::Unverified) => {
+        Some(Qf1CourtOutcome::Pending)
+            if builder.state.qf1_original_verification_at(award.claim, point.daa_score)
+                == Some(Qf1OriginalVerification::ReplayApproved) =>
+        {
+            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no successful Final"));
+        }
+        Some(_) => {
             return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"));
         }
         None => {}

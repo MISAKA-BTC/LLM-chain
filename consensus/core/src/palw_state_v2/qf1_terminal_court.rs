@@ -99,6 +99,15 @@ pub enum Qf1OriginalVerification {
     Unverified,
 }
 
+/// Terminal facts on one selected branch, before mining eligibility and independent Gate C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Qf1CourtOutcome {
+    Pending,
+    Unverified,
+    Refuted,
+    ReplayVerified,
+}
+
 fn key(kind: u8, digest: &[u8; 64]) -> Vec<u8> {
     let mut key = Vec::with_capacity(65);
     key.push(kind);
@@ -171,13 +180,35 @@ impl PalwChainStateV2 {
     pub(super) fn qf1_original_verification_at(&self, original: Hash64, daa: u64) -> Option<Qf1OriginalVerification> {
         let route = self.kernel_route.as_ref()?;
         let (_, deadline): (Hash64, u64) = route.aux_row(TABLE, &key(b'R', &original.as_bytes()))?;
-        if daa >= deadline && self.qf1_panel_material_pending(original) {
+        if daa >= deadline && self.qf1_court_holds_open(original, &self.qf1_court_status(original)) {
             return Some(Qf1OriginalVerification::Unverified);
         }
         if route.aux.contains_key(&(TABLE, key(b'A', &original.as_bytes()))) {
             return Some(Qf1OriginalVerification::ReplayApproved);
         }
         Some(if daa < deadline { Qf1OriginalVerification::AwaitingReplay } else { Qf1OriginalVerification::Unverified })
+    }
+
+    /// Evaluate closure against the current state's DAA score. The receipt,
+    /// signed replay, and Court rows already commit the data for this read.
+    pub fn qf1_court_outcome(&self, original: Hash64) -> Option<Qf1CourtOutcome> {
+        self.qf1_court_outcome_at(original, self.last_point()?.daa_score)
+    }
+
+    pub(super) fn qf1_court_outcome_at(&self, original: Hash64, daa: u64) -> Option<Qf1CourtOutcome> {
+        let (_, deadline) = self.qf1_original_receipt(original)?;
+        let status = self.qf1_court_status(original);
+        if status.refuted {
+            return Some(Qf1CourtOutcome::Refuted);
+        }
+        if daa < deadline {
+            return Some(Qf1CourtOutcome::Pending);
+        }
+        let route = self.kernel_route.as_ref()?;
+        if self.qf1_court_holds_open(original, &status) || !route.aux.contains_key(&(TABLE, key(b'A', &original.as_bytes()))) {
+            return Some(Qf1CourtOutcome::Unverified);
+        }
+        Some(Qf1CourtOutcome::ReplayVerified)
     }
 
     pub fn qf1_original_receipt(&self, original: Hash64) -> Option<(Hash64, u64)> {
@@ -281,16 +312,21 @@ impl PalwChainStateV2 {
         PublishedPanelMismatch::verify(&draw, parent, candidate)
     }
 
-    pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
-        self.qf1_panel_material_pending(original)
+    fn qf1_court_status(&self, original: Hash64) -> CourtStatus {
+        self.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'O', &original.as_bytes()))).unwrap_or_default()
+    }
+
+    fn qf1_court_holds_open(&self, original: Hash64, status: &CourtStatus) -> bool {
+        status.pending != 0
+            || self.qf1_panel_material_pending(original)
             || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
                 .into_iter()
                 .any(|relation| self.qf1_panel_mismatch_pending(original, relation))
-            || self
-                .kernel_route
-                .as_ref()
-                .and_then(|route| route.aux_row::<CourtStatus>(TABLE, &key(b'O', &original.as_bytes())))
-                .is_some_and(|status| status.pending != 0 || status.refuted)
+    }
+
+    pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
+        let status = self.qf1_court_status(original);
+        status.refuted || self.qf1_court_holds_open(original, &status)
     }
 }
 

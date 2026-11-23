@@ -972,3 +972,11 @@ holderが手元のrow・columnから他席向けの交差値を計算し、受�
 固定tokenizerと合成TIRを使う隔離試験で、認証済みEXECから通常のproducer経路で導出した入力rootに対する反証不成立、challenge tokenを差し替えたrootの反証成立、Initの文脈digestの改変に対する反証成立を通常ブロックで確認した。署名済みtoken列と異なる開示は拒否した。裁定差分を逆適用して保留と状態rootを復元し、改変Originalを含む裁定を選択鎖から読み戻した。Preparation、成熟仕事、確定frontierは短時間のfixtureで与えた。
 
 実装・検証済みは0/5。生文のtoken化照合、元期限での終結と成功Final、独立Gate Cは未接続。長時間DAA再生は未実施。
+
+### 通常ブロックで元期限を確定しCourtの終結を判定
+
+元Originalの受付、PANEL承認、Courtの記録から、選択鎖のDAAに応じて `Pending`、`Unverified`、`Refuted`、`ReplayVerified` を判定する。反証成立は元期限の前後で優先する。元期限で、資料が未回答、不一致通知が未解決、裁定が未提出、または承認がない場合は未検証で終結する。期限内の承認があり保留がなければ `ReplayVerified` になる。MOE2の受賞経路はこの状態を読み、成功Finalを引き続き要求する。
+
+隔離の通常ブロック試験で、元期限の直前は保留、元期限ちょうどで終結となることを確認した。正しい合成TIR実行は選出席が完全再実行して承認し、元期限に `ReplayVerified` となった。承認後に資料要求、不一致通知または裁定待ちが残る各履歴は `Unverified` となった。元期限のブロックに裁定markerを含めても遅着として効力がなかった。期限ブロックの差分を逆適用すると期限前の保留と状態rootが戻り、DB再起動後も終結判定が一致した。短時間fixtureはPreparation、成熟仕事、確定frontierを与え、既存のheartbeat規則に沿って試験時計を進めた。
+
+実装・検証済みは0/5。採掘適格性を含む成功Finalと独立Gate C、当選権利の消費、同一ブロック決済は未接続。長時間DAA再生は未実施。
