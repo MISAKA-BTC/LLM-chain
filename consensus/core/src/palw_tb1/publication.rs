@@ -213,6 +213,10 @@ impl ExecCertificateReceipt {
     pub fn certificate(&self) -> Hash64 {
         self.certificate
     }
+
+    pub fn beacon_seed(&self) -> Tb1BeaconSeed {
+        Tb1BeaconSeed::from_retained(self.seed)
+    }
 }
 
 /// Verify the candidate against the selected parent's recorded EXEC close and

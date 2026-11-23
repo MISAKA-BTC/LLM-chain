@@ -196,7 +196,7 @@ impl FrozenExecInputs<'_> {
             {
                 return Err(invalid("local PANEL Original outside frozen EXEC allocation or receipt cutoff"));
             }
-            let r = self.derive_from_seed(row.slot, certificate, &exec_seed)?;
+            let r = self.batch.derive_from_seed(self.close, row.slot, certificate, &exec_seed)?;
             let published;
             let (body, signature) = match supplied {
                 Some(evidence) => evidence,

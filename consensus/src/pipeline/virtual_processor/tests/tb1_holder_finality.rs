@@ -812,9 +812,9 @@ fn private_qf1_work_key_matches_composite_and_portable_artifact() {
 }
 
 #[tokio::test]
-#[ignore = "requires the full registered QF1 artifact and tokenizer"]
+#[ignore = "requires the registered QF1 tokenizer and an artifact or the native replay fixture"]
 async fn private_registered_tb1_pending_freeze() {
-    assert!(std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some());
+    assert!(native_replay_fixture() || std::env::var_os("MISAKA_PRIVATE_QF1_FULL").is_some());
     run(true, true).await;
 }
 
@@ -824,6 +824,10 @@ fn inconsistent_readout_fixture() -> bool {
 
 fn native_certificate_fixture() -> bool {
     std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE").is_some()
+}
+
+fn native_replay_fixture() -> bool {
+    native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_REPLAY").is_some()
 }
 
 fn native_fixture_panel_actors() -> [ml_dsa_65::MLDSA65KeyPair; 3] {
@@ -864,6 +868,7 @@ async fn exercise_prepared_exec_certificate(
     owner: &ml_dsa_65::MLDSA65SigningKey,
     slot: &kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     registration: &[u8],
+    replay: Option<(&ExecInputBatch<'_>, &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>)>,
 ) {
     use crate::model::stores::palw_state_v2::PalwStateDeltaRecordV2;
     use kaspa_consensus_core::{
@@ -1078,6 +1083,31 @@ async fn exercise_prepared_exec_certificate(
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.count()), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
+    if let Some((inputs, instance)) = replay {
+        let (_, state) = node.chain.tip_state();
+        let branch = inputs
+            .derive_native_at_parent(node.api().as_ref(), &state, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+            .unwrap();
+        let input = branch.derived();
+        assert_eq!((input.attempt(), input.registration_key()), (&correct_attempt, &slot.registration));
+        let trace = instance
+            .produce_trace(
+                input.tokens(),
+                input.terms().decode_tokens,
+                input.terms().max_leaves,
+                Hash64::from_bytes(slot.registration),
+                correct_attempt,
+                kaspa_hashes::blake2b_512_keyed(b"", registration),
+                None,
+            )
+            .unwrap();
+        let original = misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody {
+            counts: trace.roots.map(|root| root.count()),
+            roots: trace.roots.map(|root| Hash64::from_bytes(root.digest)),
+            ticket: trace.ticket,
+        };
+        borsh::BorshSerialize::serialize(&original, &mut body.as_mut_slice()).unwrap();
+    }
     let original_template = |node: &mut Rig, attempt, body: &[u8; QF1_ORIGINAL_BODY_BYTES]| {
         let claim = signing_id(&chain, &slot.registration, slot.slot, &attempt, body);
         let signature = ml_dsa_65::sign(
@@ -1304,10 +1334,25 @@ async fn exercise_prepared_exec_certificate(
             let message = replay_message(&draw.duty, actor_id(&key.verification_key));
             ml_dsa_65::sign(&key.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [98; 32]).unwrap()
         };
-        let signatures: Vec<_> = selected.iter().map(|key| sign_reply(key)).collect();
+        let outsider = actors.iter().find(|key| !draw.selected.contains(&actor_id(&key.verification_key))).unwrap();
+        let signatures: Vec<_> = if let Some((inputs, instance)) = replay {
+            let api = node.api().as_ref();
+            let limit = node.config.params.max_block_mass as usize;
+            let branch = inputs.derive_native_at_parent(api, &state, close.hash(), slot.slot, limit).unwrap();
+            assert!(branch.replay_native_panel_message(api, &state, original, instance, &outsider.verification_key).is_err());
+            assert!(branch.replay_native_panel_message(api, &reverted, original, instance, &selected[0].verification_key).is_err());
+            selected
+                .iter()
+                .map(|key| {
+                    let message = branch.replay_native_panel_message(api, &state, original, instance, &key.verification_key).unwrap();
+                    ml_dsa_65::sign(&key.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [98; 32]).unwrap()
+                })
+                .collect()
+        } else {
+            selected.iter().map(|key| sign_reply(key)).collect()
+        };
         let replies: Vec<_> = selected.iter().zip(&signatures).map(|(key, signature)| (&key.verification_key, signature)).collect();
         let marker = panel_reply_commitment(&draw.duty, &draw.selected, &replies).unwrap();
-        let outsider = actors.iter().find(|key| !draw.selected.contains(&actor_id(&key.verification_key))).unwrap();
         let outsider_signature = sign_reply(outsider);
         let mut substituted = replies.clone();
         substituted[0] = (&outsider.verification_key, &outsider_signature);
@@ -1321,13 +1366,23 @@ async fn exercise_prepared_exec_certificate(
         };
         let rejected = approval_template(node, &substituted).to_immutable();
         assert!(state.qf1_panel_reply_for_candidate(chain, original, panel_cert.hash(), &rejected).is_none());
-        // The fixture deliberately signs the contradictory Original. The
-        // subsequent Stop case still has to block it.
         let template = approval_template(node, &replies);
-        let approval = node.take(template, "signed fixture PANEL approval before Stop refutation").await;
+        let approval = node.take(template, "PANEL replay approval").await;
         await_certificate_fixture_checkpoint(node, &approval.header).await;
         assert_eq!(node.chain.tip_state().1.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
 
+        if replay.is_some() {
+            let (_, admitted) = node.chain.tip_state();
+            let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(approval.hash()).unwrap();
+            let reverted = revert_delta_v2(&admitted, &journal, &node.bundle.state).unwrap();
+            assert_eq!(reverted.state_root(), state.state_root());
+            assert_eq!(reverted.qf1_original_verification(original), Some(Qf1OriginalVerification::AwaitingReplay));
+            assert!(admitted.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
+            peer_log!("TB1 native replay original={} approval={}", original, approval.hash());
+            return;
+        }
+        // The contradictory Original in the dispute fixture was signed
+        // without replay. The Stop case below still has to block it.
         let request_key = &selected[0].verification_key;
         let actor = actor_id(request_key);
         let marker = material_request_message(&draw, actor, stop_index);
@@ -2020,6 +2075,7 @@ async fn run(stable: bool, registered: bool) {
                 &owner.signing_key,
                 &slot,
                 context,
+                native_replay_fixture().then(|| (&inputs, instance.as_ref().unwrap())),
             )
             .await;
             if native_certificate_fixture() {

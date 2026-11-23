@@ -16,6 +16,52 @@ use misaka_palw_tir_exec::node::qf1::LocalInstance;
 
 pub use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id};
 
+impl BranchExecInput<'_> {
+    /// Re-execute the accepted Original for a selected native PANEL actor
+    /// before returning the message that actor may sign.
+    pub fn replay_native_panel_message(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        instance: &LocalInstance<'_>,
+        key: &MLDSA65VerificationKey,
+    ) -> io::Result<[u8; 64]> {
+        let point = state.last_point().ok_or_else(|| invalid("missing native PANEL parent"))?;
+        let check_tip = || {
+            if point.block != self.parent || native.get_sink() != self.parent {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "native PANEL view moved"));
+            }
+            Ok(())
+        };
+        check_tip()?;
+        let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing native PANEL draw"))?;
+        let actor = actor_id(key);
+        if draw.original != original
+            || draw.chain != self.input.chain
+            || !draw.selected.contains(&actor)
+            || state.qf1_original_receipt(original) != Some((draw.original_block, draw.deadline))
+            || !native.is_chain_ancestor_of(draw.certificate, self.parent).map_err(io::Error::other)?
+        {
+            return Err(invalid("native PANEL draw differs from selected Original or actor"));
+        }
+        if point.daa_score >= draw.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let (body, owner) = read_published_qf1_original(native, draw.original_block)?;
+        if self.input.read_qf1_original_on_branch(native, self.parent, draw.original_block, &body, &owner)? != original {
+            return Err(invalid("different native PANEL Original"));
+        }
+        let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
+        let replay = self.input.replay_original_trace(instance, len, None).map_err(io::Error::other)?;
+        if replay.body() != body {
+            return Err(invalid("different replayed local QF1 Original"));
+        }
+        check_tip()?;
+        Ok(replay_message(&draw.duty, actor))
+    }
+}
+
 /// Uses the existing integer stake-ticket race with the frozen weights. This
 /// private policy commits the seat count and all seats' complete replay duty.
 #[derive(Clone, Copy)]

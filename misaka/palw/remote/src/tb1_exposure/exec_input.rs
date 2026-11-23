@@ -339,6 +339,38 @@ impl<'a> ExecInputBatch<'a> {
         Ok((header, parent))
     }
 
+    /// Recover the exact input committed by a close and certificate already
+    /// accepted by the selected-parent fold.
+    #[cfg(feature = "private-tb1-tir")]
+    pub fn derive_native_at_parent(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        close: Hash64,
+        slot: u64,
+        max_close_bytes: usize,
+    ) -> io::Result<BranchExecInput<'a>> {
+        use kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier;
+
+        let parent = state.last_point().ok_or_else(|| invalid("missing native EXEC parent"))?.block;
+        let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing native EXEC close"))?;
+        let certificate = state.tb1_exec_certificate(close).ok_or_else(|| invalid("missing native EXEC certificate"))?;
+        let origin = native.get_block(close).map_err(io::Error::other)?;
+        let closure = ExecCloseCarrier::closure_from_block(&origin, max_close_bytes)
+            .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("invalid native EXEC close carrier: {why:?}")))?;
+        let (header, close_parent) = self.check_close(native, close, &closure)?;
+        if origin.hash() != close
+            || receipt.preparation != self.preparation
+            || receipt.freeze_id != closure.commitment(close_parent)
+            || header.hash != close
+            || !native.is_chain_ancestor_of(certificate.certificate(), parent).map_err(io::Error::other)?
+        {
+            return Err(invalid("native EXEC certificate differs from signed input set or selected parent"));
+        }
+        let input = self.derive_from_seed(close, slot, certificate.certificate(), &certificate.beacon_seed())?;
+        Ok(BranchExecInput { input, parent })
+    }
+
     pub fn observe(
         self,
         native: &dyn ConsensusApi,
@@ -445,7 +477,7 @@ impl<'a> FrozenExecInputs<'a> {
     ) -> io::Result<DerivedExecInput<'a>> {
         let tip = native.get_sink();
         let seed = self.gate.read_seed(native, publication, certificate, rows, q, limits)?;
-        let input = self.derive_from_seed(slot, certificate, &seed)?;
+        let input = self.batch.derive_from_seed(self.close, slot, certificate, &seed)?;
         input.check_live(native)?;
         self.gate.require_tip(native, tip)?;
         Ok(input)
@@ -463,7 +495,7 @@ impl<'a> FrozenExecInputs<'a> {
     ) -> io::Result<DerivedExecInput<'a>> {
         let tip = native.get_sink();
         let seed = self.gate.read_published_seed(native, publication, certificate, q, limits)?;
-        let input = self.derive_from_seed(slot, certificate, &seed)?;
+        let input = self.batch.derive_from_seed(self.close, slot, certificate, &seed)?;
         input.check_live(native)?;
         self.gate.require_tip(native, tip)?;
         Ok(input)
@@ -483,7 +515,7 @@ impl<'a> FrozenExecInputs<'a> {
     ) -> io::Result<DerivedExecInput<'a>> {
         let tip = native.get_sink();
         let seed = self.gate.read_seed(native, publication, certificate, rows, q, limits)?;
-        let input = self.derive_from_seed(slot, certificate, &seed)?;
+        let input = self.batch.derive_from_seed(self.close, slot, certificate, &seed)?;
         self.gate.require_tip(native, tip)?;
         Ok(input)
     }
@@ -505,7 +537,7 @@ impl<'a> FrozenExecInputs<'a> {
         limits: PublicationLimits,
     ) -> io::Result<BranchExecInput<'a>> {
         let seed = self.gate.read_seed_at_parent(native, parent, settlement, publication, certificate, rows, q, limits)?;
-        Ok(BranchExecInput { input: self.derive_from_seed(slot, certificate, &seed)?, parent })
+        Ok(BranchExecInput { input: self.batch.derive_from_seed(self.close, slot, certificate, &seed)?, parent })
     }
 
     /// Recover input using the shares carried by the published batch block.
@@ -522,16 +554,19 @@ impl<'a> FrozenExecInputs<'a> {
         limits: PublicationLimits,
     ) -> io::Result<BranchExecInput<'a>> {
         let seed = self.gate.read_published_seed_at_parent(native, parent, settlement, publication, certificate, q, limits)?;
-        Ok(BranchExecInput { input: self.derive_from_seed(slot, certificate, &seed)?, parent })
+        Ok(BranchExecInput { input: self.batch.derive_from_seed(self.close, slot, certificate, &seed)?, parent })
     }
+}
 
+impl<'a> ExecInputBatch<'a> {
     fn derive_from_seed(
         &self,
+        close: Hash64,
         slot: u64,
         certificate: Hash64,
         seed: &kaspa_consensus_core::palw_tb1::releases::Tb1BeaconSeed,
     ) -> io::Result<DerivedExecInput<'a>> {
-        let entry = self.batch.entries.get(&slot).ok_or_else(|| invalid("unknown closed EXEC slot"))?;
+        let entry = self.entries.get(&slot).ok_or_else(|| invalid("unknown closed EXEC slot"))?;
         let (c, terms) = (&entry.context, entry.terms);
         let (attempt, tokens) = if let Some(mode) = terms.qf1 {
             let frame = mode.admitted()?;
@@ -552,7 +587,7 @@ impl<'a> FrozenExecInputs<'a> {
             (attempt, tokens)
         };
         Ok(DerivedExecInput {
-            close: self.close,
+            close,
             certificate,
             attempt,
             registration_key: reg_key(c),
@@ -565,7 +600,7 @@ impl<'a> FrozenExecInputs<'a> {
             tokens,
             terms,
             #[cfg(feature = "private-tb1-tir")]
-            chain: self.batch.rounds.exec().chain_id,
+            chain: self.rounds.exec().chain_id,
         })
     }
 }
@@ -709,7 +744,19 @@ impl DerivedExecInput<'_> {
         answer_len: u32,
         open: Option<u64>,
     ) -> Result<LocalOriginal<'_, '_>, String> {
-        self.check_qf1_instance(native, instance)?;
+        self.check_live(native).map_err(|e| e.to_string())?;
+        let replay = self.replay_original_trace(instance, answer_len, open)?;
+        self.check_live(native).map_err(|e| e.to_string())?;
+        Ok(replay)
+    }
+
+    fn replay_original_trace(
+        &self,
+        instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        answer_len: u32,
+        open: Option<u64>,
+    ) -> Result<LocalOriginal<'_, '_>, String> {
+        self.check_qf1_instance_binding(instance)?;
         let trace = instance.replay_trace(
             &self.tokens,
             self.terms.decode_tokens,
@@ -718,7 +765,6 @@ impl DerivedExecInput<'_> {
             self.attempt,
             misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: self.context_digest, answer_len, open },
         )?;
-        self.check_live(native).map_err(|e| e.to_string())?;
         Ok(LocalOriginal { input: self, trace })
     }
 }
