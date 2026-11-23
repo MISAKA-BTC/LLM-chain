@@ -75,6 +75,22 @@ pub struct PanelCloseInputs<'a> {
     pub draw_policy: Hash64,
 }
 
+/// A PANEL close verified against a prepared round and the selected intake.
+#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct PanelCloseReceipt {
+    pub(crate) block: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) exec_close: Hash64,
+    pub(crate) exec_certificate: Hash64,
+    pub(crate) closure: Tb1MiningClosure,
+}
+
+impl PanelCloseReceipt {
+    pub fn closure(&self) -> &Tb1MiningClosure {
+        &self.closure
+    }
+}
+
 /// Check a proposed close against the complete indexed intake, the accepted
 /// EXEC freeze, and the owner-resolved PANEL policy. The caller supplies the
 /// candidate's actual selected parent.
@@ -85,7 +101,7 @@ pub fn verify_indexed_panel_close(
     exec_close: Hash64,
     exec_closure: &Tb1MiningClosure,
     inputs: PanelCloseInputs<'_>,
-) -> io::Result<Tb1MiningClosure> {
+) -> io::Result<PanelCloseReceipt> {
     let accepted = state.tb1_exec_close_receipt(exec_close).ok_or_else(|| invalid("missing PANEL cut's EXEC close"))?;
     let certificate = state.tb1_exec_certificate(exec_close).ok_or_else(|| invalid("missing PANEL cut's EXEC certificate"))?;
     let (exec, panel) =
@@ -133,5 +149,5 @@ pub fn verify_indexed_panel_close(
     if qf1_marker(candidate) != Some(closure.commitment(parent)) {
         return Err(invalid("PANEL close differs from the branch intake and policy"));
     }
-    Ok(closure)
+    Ok(PanelCloseReceipt { block: candidate.hash(), parent, exec_close, exec_certificate: certificate.certificate(), closure })
 }

@@ -737,6 +737,7 @@ async fn exercise_prepared_exec_certificate(
     }
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
+    let mut panel_close_hash = None;
     if native_certificate_fixture() {
         let (at, state) = node.chain.tip_state();
         let receipt = state.tb1_exec_close_receipt(close.hash()).unwrap();
@@ -800,9 +801,63 @@ async fn exercise_prepared_exec_certificate(
                 PanelCloseInputs { materials, candidates: &candidates, draw_policy: policy },
             )
         };
-        assert_eq!(verify(&materials).unwrap().consumer_set_root, cohort.consumer_set_root);
+        let receipt = verify(&materials).unwrap();
+        assert_eq!(receipt.closure().consumer_set_root, cohort.consumer_set_root);
         assert!(verify(&[]).is_err());
         let panel_close = node.take(template, "PANEL close committing the indexed intake").await;
+        assert_eq!(panel_close.hash(), candidate.hash());
+        let point = *node.chain.tip_state().1.last_point().unwrap();
+        let (_, mut actual) = node.vp().palw_state_v2_store.read().delta_of(point.block).unwrap();
+        assert!(node.chain.tip_state().1.tb1_panel_close(point.block).is_none());
+        // The private fixture supplies the verified policy inputs. Store only
+        // the resulting PANEL close write alongside the ordinary block journal.
+        let params = &node.bundle.state;
+        let (_, delta, _, _) = apply_palw_transition_retained_v8(
+            &state,
+            params,
+            None,
+            &point,
+            &[],
+            PalwBlockWorkV3::None,
+            &[],
+            Hash64::default(),
+            false,
+            false,
+            false,
+            false,
+            &PalwTransitionExtrasV1 { private_moe2_registration: true, ..Default::default() },
+            PositiveCaseReplayInputV2 {
+                selected_parent: panel_parent,
+                live_case_cap: 0,
+                load: &mut |_, _| panic!("TB1 fixture has no Assignment cases"),
+            },
+            None,
+            Some(Qf1TerminalUpdate::PanelClose(receipt)),
+        )
+        .unwrap();
+        let key = [b"C".as_slice(), point.block.as_byte_slice()].concat();
+        actual.entries.push(
+            delta
+                .entries
+                .iter()
+                .find(|entry| matches!(entry, PalwDeltaEntryV2::KernelRouteRow { key: row_key, .. } if row_key == &key))
+                .unwrap()
+                .clone(),
+        );
+        let retained = apply_delta_v2(&state, &actual, params).unwrap();
+        let recorded = retained.tb1_panel_close(point.block).unwrap();
+        assert_eq!(recorded.closure().commitment(panel_parent), cohort.commitment(panel_parent));
+        let reverted = revert_delta_v2(&retained, &actual, params).unwrap();
+        assert_eq!(reverted.state_root(), state.state_root());
+        assert!(reverted.tb1_panel_close(point.block).is_none());
+        {
+            let vp = node.vp();
+            let mut store = vp.palw_state_v2_store.write();
+            let record = PalwStateDeltaRecordV2 { state_root: retained.state_root(), delta_borsh: borsh::to_vec(&actual).unwrap() };
+            store.set_delta_record_for_tests(point.block, record).unwrap();
+            store.set_tip_for_tests(point.block, &retained).unwrap();
+        }
+        panel_close_hash = Some((point.block, panel_parent, cohort.commitment(panel_parent)));
         await_certificate_fixture_checkpoint(node, &panel_close.header).await;
     }
     let record = [token.as_slice(), &stop].concat();
@@ -873,7 +928,9 @@ async fn exercise_prepared_exec_certificate(
                 prefixes.insert(key[0]);
             }
         }
-        assert_eq!(prefixes, [b'E', b'I', b'O', b'P', b'R', b'S'].into_iter().collect());
+        let (panel_close, panel_parent, freeze) = panel_close_hash.unwrap();
+        assert_eq!(restored.tb1_panel_close(panel_close).unwrap().closure().commitment(panel_parent), freeze);
+        assert_eq!(prefixes, [b'C', b'E', b'I', b'O', b'P', b'R', b'S'].into_iter().collect());
         peer_log!("TB1 native EXEC and Court close={} certificate={} verdict={}", close.hash(), accepted.hash(), decision.hash());
     }
 }

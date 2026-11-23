@@ -68,6 +68,8 @@ pub struct Tb1MiningClosure {
     pub policy_root: [u8; 64],
 }
 
+wire_struct!(Tb1MiningClosure; Tb1MiningRound, [u8; 64], [u8; 64], [u8; 64]);
+
 impl Tb1MiningClosure {
     /// Published in the isolated close block's miner data. Use its already
     /// known selected parent so the block never commits to its own hash.
