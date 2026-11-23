@@ -5,10 +5,12 @@
 use super::{Tb1Field, Tb1PolynomialError, check_qualified, check_roster};
 use super::{
     freeze::{Tb1MiningPurpose, Tb1MiningRound},
+    ready_carrier::{READY_MESSAGE_BYTES, ready_from_block},
     signatures,
 };
 use crate::{
     Hash64,
+    api::ConsensusApi,
     block::Block,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
 };
@@ -50,6 +52,15 @@ pub struct Tb1PreparationCut<'a> {
     pub observed_through: u64,
     pub dealer_ends: &'a [Option<Tb1DealerEnd>],
     pub ready: &'a [Tb1Ready<'a>],
+}
+
+/// The VSS owner supplies the authenticated terminal rows and the fixed
+/// Ready window. Both bounds and dealer positions use selected-chain blue
+/// scores. The first Ready block must follow the relevant VSS terminal block.
+pub struct Tb1PublishedReadyWindow<'a> {
+    pub after_blue_score: u64,
+    pub deadline_blue_score: u64,
+    pub dealer_ends: &'a [Option<Tb1DealerEnd>],
 }
 
 /// Coordinates and registered ML-DSA-65 keys in the frozen native roster's slot order.
@@ -168,6 +179,77 @@ impl<'a> Tb1Qualification<'a> {
         }
         let qual_root = digest.finalize().into();
         Ok(Self { round_ref, qual_root, roster, preparation_deadline: cut.deadline_position, dealers })
+    }
+
+    /// Resolve Ready events held by the candidate's selected parent. Fetch
+    /// only blocks in the pinned Ready window and use the block score as
+    /// acceptance position. The caller owns the VSS end and resource inputs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_published(
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        roster: Tb1Roster<'a>,
+        round_ref: &'a [u8; 64],
+        resources_ref: [u8; 64],
+        dealers: &'a [usize],
+        window: Tb1PublishedReadyWindow<'_>,
+        max_ready_records: usize,
+        max_window_span: u64,
+    ) -> io::Result<Self> {
+        let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
+        let span = window.deadline_blue_score.checked_sub(window.after_blue_score).filter(|&span| span != 0);
+        if span.is_none_or(|span| span > max_window_span)
+            || window.dealer_ends.iter().flatten().any(|end| end.position > window.after_blue_score)
+        {
+            return Err(invalid("invalid TB1 published Ready window"));
+        }
+
+        let mut header = native.get_header(parent).map_err(io::Error::other)?;
+        let observed_through = header.blue_score;
+        if observed_through < window.deadline_blue_score || observed_through - window.after_blue_score > max_window_span {
+            return Err(invalid("TB1 selected parent does not cover the bounded Ready window"));
+        }
+        let mut published = Vec::new();
+        while header.blue_score > window.after_blue_score {
+            if header.blue_score <= window.deadline_blue_score {
+                let block = native.get_block(header.hash).map_err(io::Error::other)?;
+                if block.hash() != header.hash {
+                    return Err(invalid("TB1 Ready body differs from the selected header"));
+                }
+                for row in ready_from_block(&block).filter(|row| row.round_ref == round_ref) {
+                    if published.len() == max_ready_records {
+                        return Err(invalid("published TB1 Ready records exceed the preparation budget"));
+                    }
+                    published.push((row.dealer_slot, row.holder_slot, row.end, row.position, row.signature.to_vec()));
+                }
+            }
+            let predecessor = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
+            let prior = native.get_header(predecessor).map_err(io::Error::other)?;
+            if prior.blue_score >= header.blue_score {
+                return Err(invalid("TB1 Ready history has a nondecreasing predecessor"));
+            }
+            header = prior;
+        }
+        let ready: Vec<_> = published
+            .iter()
+            .map(|(dealer_slot, holder_slot, end, position, signature)| Tb1Ready {
+                round_ref,
+                dealer_slot: *dealer_slot,
+                holder_slot: *holder_slot,
+                end: *end,
+                position: *position,
+                signature,
+            })
+            .collect();
+        let cut = Tb1PreparationCut {
+            round_ref,
+            deadline_position: window.deadline_blue_score,
+            observed_through,
+            dealer_ends: window.dealer_ends,
+            ready: &ready,
+        };
+        Self::resolve(roster, round_ref, resources_ref, dealers, &cut, max_ready_records, READY_MESSAGE_BYTES)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("TB1 published qualification: {error:?}")))
     }
 
     pub fn roster(&self) -> Tb1Roster<'_> {

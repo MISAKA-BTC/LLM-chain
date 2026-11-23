@@ -144,6 +144,147 @@ async fn private_moe2_marked_coinbase_requires_a_winning_right_on_normal_accepta
     original.take(block, "ordinary miner data on the original profile").await;
 }
 
+#[tokio::test]
+async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
+    use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration;
+    use kaspa_consensus_core::palw_state_v2::{
+        PalwBlockWorkV3, PalwTransitionExtrasV1, PositiveCaseReplayInputV2, Qf1TerminalUpdate, apply_palw_transition_retained_v8,
+        revert_delta_v2,
+    };
+    use kaspa_consensus_core::palw_tb1::{
+        qualification::{PreparedExecPanelCandidate, Tb1PublishedReadyWindow},
+        ready_carrier::encode_ready,
+    };
+
+    let parts = parts_custom(Some(FENCE), false, |p| arm_private_registration(p, false));
+    let mut node = Rig::new(&parts, 0x12_c501_0000);
+    stable_panel::arm(&mut node);
+    let end = stable_panel::next(&mut node, 0).await;
+    let after = end.header.blue_score;
+    let deadline = after + 7;
+    let keys: Vec<_> = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect();
+    let public: Vec<_> = keys.iter().map(|key| key.verification_key.clone()).collect();
+    let coordinates = [field(1), field(2), field(3), field(4)];
+    let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &public, f: 1 };
+    let exec = Tb1MiningRound {
+        chain_id: node.domain.as_bytes(),
+        roster_root: roster.root().unwrap(),
+        role_epoch: 1,
+        logical_round: 2,
+        purpose: Tb1MiningPurpose::Exec,
+        schedule_id: [9; 64],
+        close_blue_score: deadline + 4,
+        release_from_daa: end.header.daa_score + 25,
+        deadline_exclusive_daa: end.header.daa_score + 35,
+    };
+    let panel = Tb1MiningRound {
+        purpose: Tb1MiningPurpose::Panel,
+        logical_round: 3,
+        close_blue_score: exec.close_blue_score + 8,
+        release_from_daa: exec.release_from_daa + 10,
+        deadline_exclusive_daa: exec.deadline_exclusive_daa + 10,
+        ..exec
+    };
+    let dealers = [0, 1, 2];
+    let ends = |tag: u8| {
+        std::array::from_fn::<_, 4, _>(|slot| {
+            Some(Tb1DealerEnd {
+                position: after,
+                end: Tb1VssEnd { transcript_root: [tag + slot as u8; 64], end_anchor: end.hash().as_bytes() },
+            })
+        })
+    };
+    let exec_ends = ends(15);
+    let panel_ends = ends(35);
+    let exec_ref = exec.id();
+    let panel_ref = panel.id();
+    let payloads = |round_ref, ends: &[Option<Tb1DealerEnd>], dealer_slot: usize, wrong_key| {
+        (0..3)
+            .map(|holder_slot| {
+                let row =
+                    Tb1Ready { round_ref, dealer_slot, holder_slot, signature: &[], position: 0, end: ends[dealer_slot].unwrap().end };
+                let slot = if wrong_key && holder_slot == 2 { 3 } else { holder_slot };
+                let message = ready_message(&row, 204).unwrap();
+                let signature = ml_dsa_65::sign(&keys[slot].signing_key, &message, READY_CONTEXT, [9; 32]).unwrap();
+                encode_ready(&Tb1Ready { signature: signature.as_slice(), ..row }).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let publish = |node: &mut Rig, payloads| {
+        let txs = stable_panel::evidence_transactions(node, payloads);
+        stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
+    };
+    for dealer in dealers {
+        for (round_ref, ends) in [(&exec_ref, &exec_ends), (&panel_ref, &panel_ends)] {
+            let wrong_key = round_ref == &panel_ref && dealer == 2;
+            let template = publish(&mut node, payloads(round_ref, ends, dealer, wrong_key));
+            node.take(template, "signed TB1 Ready rows").await;
+        }
+    }
+    let before_replacement = node.chain.sink();
+    let template = publish(&mut node, payloads(&panel_ref, &panel_ends, 2, false));
+    let accepted = node.take(template, "valid PANEL Ready replacement").await;
+    assert_eq!(accepted.header.blue_score, deadline);
+    let qualify = |node: &Rig, parent, panel_round: bool, deadline_blue_score| {
+        let (round_ref, dealer_ends) = if panel_round { (&panel_ref, &panel_ends) } else { (&exec_ref, &exec_ends) };
+        Tb1Qualification::resolve_published(
+            node.api().as_ref(),
+            parent,
+            roster,
+            round_ref,
+            [22; 64],
+            &dealers,
+            Tb1PublishedReadyWindow { after_blue_score: after, deadline_blue_score, dealer_ends },
+            16,
+            12,
+        )
+    };
+    assert!(qualify(&node, before_replacement, true, deadline - 1).is_err());
+    assert!(qualify(&node, accepted.hash(), true, deadline - 1).is_err());
+    let exec_q = qualify(&node, accepted.hash(), false, deadline).unwrap();
+    let panel_q = qualify(&node, accepted.hash(), true, deadline).unwrap();
+    let mut miner = new_miner_data();
+    miner.extra_data = QualifiedExecPanel::new(exec, &exec_q, panel, &panel_q).unwrap().commitment().to_vec();
+    let template = stable_panel::heartbeat(&mut node, miner);
+    let candidate = template.clone().to_immutable();
+    let prepared =
+        PreparedExecPanelCandidate::verify(node.domain.as_bytes(), accepted.hash(), &candidate, exec, &exec_q, panel, &panel_q)
+            .unwrap();
+    let (_, before) = node.chain.tip_state();
+    let block = node.take(template, "preparation marker from accepted Ready rows").await;
+    let point = *node.chain.tip_state().1.last_point().unwrap();
+    assert_eq!(point.block, candidate.hash());
+    let extras = node.vp().palw_test_resolved_transition_extras_v1(&point);
+    let params = &node.bundle.state;
+    let (after, delta, _, _) = apply_palw_transition_retained_v8(
+        &before,
+        params,
+        None,
+        &point,
+        &[],
+        PalwBlockWorkV3::None,
+        &[],
+        Hash64::default(),
+        false,
+        false,
+        false,
+        false,
+        &PalwTransitionExtrasV1 { private_moe2_registration: true, kernel_route: extras.kernel_route, ..Default::default() },
+        PositiveCaseReplayInputV2 {
+            selected_parent: accepted.hash(),
+            live_case_cap: 0,
+            load: &mut |_, _| panic!("TB1 fixture has no Assignment cases"),
+        },
+        None,
+        Some(Qf1TerminalUpdate::Preparation(prepared)),
+    )
+    .unwrap();
+    let (stored_exec, stored_panel) = after.tb1_exec_panel_preparation(block.hash(), block.hash()).unwrap();
+    assert_eq!(stored_exec.qualification().root(), exec_q.root());
+    assert_eq!(stored_panel.qualification().root(), panel_q.root());
+    assert_eq!(revert_delta_v2(&after, &delta, params).unwrap().state_root(), before.state_root());
+}
+
 const QF1_TEST_TOKENIZER: &str =
     "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5";
 const READER_DIR: &str = "MISAKA_PRIVATE_TB1_FREEZE_READER";
