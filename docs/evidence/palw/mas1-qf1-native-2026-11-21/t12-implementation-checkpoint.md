@@ -866,3 +866,11 @@ holderが手元のrow・columnから他席向けの交差値を計算し、受�
 短時間fixtureでは、当初のgenesisにハッシュを追記する形式が既存のcoinbase payload上限を超えたため、既存欄に収まる形式に修正した。修正後、genesisと異なる計画、適格dealerを省き未適格dealerを含む候補を拒否した。正しい候補では、準備差分を直接注入せず、通常ブロック受理で両roundを記録した。その差分の逆適用とDB再起動後のroot・資格集合の一致も確認した。
 
 実装・検証済みは0/5。私信はfixtureで配送した。この初回計画でPreparationからEXEC close・PANEL選出までを同じ通常チェーンで通す確認、認証付きの実通信、通常の役務予約とroster更新が残る。長時間DAA再生は未実施。
+
+### 同一の隔離選択鎖でPreparationからEXEC証明書まで通常受理
+
+隔離genesisの計画に基づくPreparationを通常受理した後、同じ選択鎖からroundを読み戻し、署名済みの見積なしEXEC入力を含む固定位置のcloseを通常受理した。closeと元Preparation、選択親、freezeの対応を記録し、closeの差分を逆適用して親の状態rootを復元した。
+
+短時間の履歴保持fixtureで、成熟仕事と確定frontierを試験入力として与えた。固定期間の署名済みreleaseバッチと証明書を後続ブロックで通常受理し、復元したseedが一致すること、DB再起動後もPreparation・close・証明書と状態rootを読み戻せることを確認した。
+
+実装・検証済みは0/5。この試験の入力は報酬見積を持たず、PANEL closeから選出に進む処理、MOE2予約・決済、実holderの認証付き私信は対象外。長時間DAA再生は未実施。

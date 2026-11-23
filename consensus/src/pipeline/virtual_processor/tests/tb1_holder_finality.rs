@@ -149,6 +149,9 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration;
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::{Tb1BootstrapPlan, verify_bootstrap_preparation},
+        exec_close_carrier::ExecCloseCarrier,
+        exec_registration::SignedExecRegistration,
+        publication::{BranchPublicationGate, ExecCertificateReference},
         qualification::Tb1PublishedReadyWindow,
         ready_carrier::encode_ready,
         vss_holder::VssHolder,
@@ -166,17 +169,26 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         reveal_blue: 4,
         consistent_blue: 6,
         ready_blue: 13,
-        rounds: [[17, 25, 35], [25, 35, 45]],
+        rounds: [[17, 25, 48], [38, 50, 65]],
     };
-    let parts = parts_custom(Some(FENCE), false, |p| {
+    let mut parts = parts_custom(Some(FENCE), false, |p| {
         let base = p.genesis.clone();
         arm_private_registration(p, false);
         p.genesis = palw_private_moe2_tb1_genesis(&base, plan.id()).unwrap();
     });
+    parts.0.params.blockrate.finality_depth = 1;
+    parts.0.params.blockrate.pruning_depth = 12;
+    parts.0.is_archival = true;
     let mut node = Rig::new(&parts, 0x12_c501_0000);
     assert_eq!(node.config.params.private_tb1_bootstrap_plan(), Some(plan.id()));
     stable_panel::arm(&mut node);
+    async fn capture(node: &Rig, point: Hash64) {
+        tokio::time::timeout(Duration::from_secs(5), model_audit::await_pruning_capture(node, point))
+            .await
+            .expect("archival bootstrap fixture captured the advertised pruning point");
+    }
     let exchange_end = stable_panel::next(&mut node, 0).await;
+    capture(&node, exchange_end.header.pruning_point).await;
     let phase_start = exchange_end.header.blue_score;
     assert_eq!(phase_start, plan.exchange_blue);
     let after = plan.consistent_blue;
@@ -246,7 +258,8 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     assert_eq!(complaints.len(), 8);
     for chunk in complaints.chunks(4) {
         let template = publish(&mut node, chunk.to_vec());
-        node.take(template, "conflicting joint VSS complaints").await;
+        let accepted = node.take(template, "conflicting joint VSS complaints").await;
+        capture(&node, accepted.header.pruning_point).await;
     }
     let complaint_cut = node.chain.sink();
     let row = [field(9), field(1)];
@@ -254,6 +267,7 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     let reveal = signed(2, 2, complaint_cut, VssBroadcast::Reveal { holder: 0, row: &row, column: &column });
     let template = publish(&mut node, vec![reveal]);
     let reveal_cut = node.take(template, "VSS dealer resolves one joint complaint").await;
+    capture(&node, reveal_cut.header.pruning_point).await;
     assert!(resolve_vss_end(node.api().as_ref(), reveal_cut.hash(), roster, &panel_ref, 2, window, 16).is_err());
     let declarations = holders
         .iter()
@@ -267,10 +281,12 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         .collect::<Vec<_>>();
     assert_eq!(declarations.len(), 3);
     let template = publish(&mut node, declarations);
-    node.take(template, "holder-verified VSS Consistent quorum").await;
+    let accepted = node.take(template, "holder-verified VSS Consistent quorum").await;
+    capture(&node, accepted.header.pruning_point).await;
     let unbacked = [1, 2, 3].map(|sender| signed(3, sender, reveal_cut.hash(), VssBroadcast::Consistent));
     let template = publish(&mut node, unbacked.into());
-    node.take(template, "VSS votes with an unresolved joint complaint").await;
+    let accepted = node.take(template, "VSS votes with an unresolved joint complaint").await;
+    capture(&node, accepted.header.pruning_point).await;
     let end_cut = node.chain.sink();
     let replaced_row = [field(30), field(1)];
     let replaced_column = [field(29), field(2)];
@@ -312,13 +328,15 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             let wrong_key = round_ref == &panel_ref && dealer == 2;
             let rows = payloads(&node, round_ref, ends, dealer, wrong_key);
             let template = publish(&mut node, rows);
-            node.take(template, "signed TB1 Ready rows").await;
+            let accepted = node.take(template, "signed TB1 Ready rows").await;
+            capture(&node, accepted.header.pruning_point).await;
         }
     }
     let before_replacement = node.chain.sink();
     let rows = payloads(&node, &panel_ref, &panel_ends, 2, false);
     let template = publish(&mut node, rows);
     let accepted = node.take(template, "valid PANEL Ready replacement").await;
+    capture(&node, accepted.header.pruning_point).await;
     assert_eq!(accepted.header.blue_score, deadline);
     let qualify = |node: &Rig, parent, panel_round: bool, deadline_blue_score| {
         let (round_ref, dealer_ends) = if panel_round { (&panel_ref, &panel_ends) } else { (&exec_ref, &exec_ends) };
@@ -348,22 +366,132 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     assert!(verify_bootstrap_preparation(node.api().as_ref(), Hash64::from_u64_word(41), chain, accepted.hash(), &candidate).is_err());
     let (_, before) = node.chain.tip_state();
     let block = node.take(template, "native preparation from selected VSS and Ready rows").await;
+    capture(&node, block.header.pruning_point).await;
     let (_, after) = node.chain.tip_state();
     let (stored_exec, stored_panel) = after.tb1_exec_panel_preparation(block.hash(), block.hash()).unwrap();
     assert_eq!(stored_exec.qualification().root(), exec_q.root());
     assert_eq!(stored_panel.qualification().root(), panel_q.root());
     let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(block.hash()).unwrap();
     assert_eq!(revert_delta_v2(&after, &delta, &node.bundle.state).unwrap().state_root(), before.state_root());
+    let preparation = block.hash();
+    while node.api().get_header(node.chain.sink()).unwrap().blue_score + 1 < exec.close_blue_score {
+        let accepted = stable_panel::next(&mut node, 0).await;
+        capture(&node, accepted.header.pruning_point).await;
+    }
+    let (close_parent, before_close) = node.chain.tip_state();
+    let mut terms = exec_input::terms(preparation);
+    terms.deadline_exclusive_daa = 70;
+    let rounds = QualifiedExecPanel::new(
+        stored_exec.round(),
+        &stored_exec.qualification(),
+        stored_panel.round(),
+        &stored_panel.qualification(),
+    )
+    .unwrap();
+    let owner = ml_dsa_65::generate_key_pair([82; 32]);
+    let reg_key = terms.registration_key(preparation, &rounds, &owner.verification_key, 16).unwrap();
+    let signature = ml_dsa_65::sign(&owner.signing_key, &reg_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
+    let entry = SignedExecInput {
+        terms: &terms,
+        owner: &owner.verification_key,
+        signature: &signature,
+        slot: 7,
+        funding_ref: [23; 64],
+        quote_consent: None,
+    };
+    let inputs = ExecInputBatch::from_signed(node.api().as_ref(), preparation, &rounds, &[entry], 1, 16).unwrap();
+    let closure =
+        Tb1MiningClosure { round: exec, qual_root: exec_q.root(), consumer_set_root: inputs.root(), policy_root: terms.policy };
+    let preimage = terms.registration_preimage(preparation, &rounds, &owner.verification_key, 16).unwrap();
+    let row = SignedExecRegistration {
+        context: &preimage,
+        owner_signature: &signature,
+        slot: 7,
+        funding_ref: [23; 64],
+        quote_consent: None,
+    };
+    let payload = ExecCloseCarrier::encode(
+        &closure,
+        preparation,
+        Hash64::from_bytes(rounds.commitment()),
+        &[row],
+        1,
+        node.config.params.max_block_mass as usize,
+    )
+    .unwrap();
+    let freeze = closure.commitment(close_parent);
+    let mut miner = new_miner_data();
+    miner.extra_data = freeze.to_vec();
+    let template = stable_panel::evidence_template(&mut node, miner, payload);
+    let close = node.take(template, "signed EXEC close from native preparation").await;
+    capture(&node, close.header.pruning_point).await;
+    let (_, closed) = node.chain.tip_state();
+    let receipt = closed.tb1_exec_close_receipt(close.hash()).expect("ordinary acceptance retained the EXEC close");
+    assert_eq!((receipt.preparation, receipt.freeze_id), (preparation, freeze));
+    let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(close.hash()).unwrap();
+    assert_eq!(revert_delta_v2(&closed, &delta, &node.bundle.state).unwrap().state_root(), before_close.state_root());
+
+    let observation_tip = loop {
+        let tip = node.api().get_block(node.chain.sink()).unwrap();
+        if tip.header.daa_score >= exec.release_from_daa
+            && node.api().is_chain_ancestor_of(close.hash(), tip.header.pruning_point).unwrap()
+        {
+            break tip;
+        }
+        assert!(tip.header.daa_score + 2 < exec.deadline_exclusive_daa);
+        let accepted = stable_panel::next(&mut node, 0).await;
+        capture(&node, accepted.header.pruning_point).await;
+    };
+    plant_frontier_with_floor(&node, observation_tip.header.blue_score, observation_tip.hash(), true);
+    place_maturing_fact(&node, &observation_tip, 10, 0);
+    let vp = node.vp();
+    let state = vp.palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
+    let observation = vp.native_selected_branch_settlement(state).unwrap().unwrap();
+    let context = Tb1ReleaseContext { round_ref: &exec_ref, qual_root: exec_q.root(), freeze_id: freeze };
+    let signed: Vec<_> = keys[..3]
+        .iter()
+        .enumerate()
+        .map(|(slot, key)| {
+            let shares: Vec<_> = dealers.iter().map(|&dealer| (dealer, field(10 + dealer + slot + 1))).collect();
+            let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
+            let message = exec_q.holder_release_message(&row, &key.verification_key, LIMITS.message_bytes).unwrap();
+            let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [94; 32]).unwrap();
+            DecodedRecord { holder: slot, shares, signature }
+        })
+        .collect();
+    let rows = views(&signed, context);
+    let mut miner = new_miner_data();
+    miner.extra_data = batch_commitment(&rows, LIMITS).unwrap().to_vec();
+    let template = stable_panel::evidence_template(&mut node, miner, release_batch_payload(&rows, LIMITS).unwrap());
+    let batch = node.take(template, "signed releases for native EXEC close").await;
+    capture(&node, batch.header.pruning_point).await;
+    let gate = BranchPublicationGate::observe(node.api().as_ref(), close.hash(), &closure, &exec_q, &observation).unwrap();
+    let (marker, seed) =
+        gate.assemble_on_branch(node.api().as_ref(), batch.hash(), batch.hash(), batch.hash(), &rows, &exec_q, LIMITS).unwrap();
+    let mut miner = new_miner_data();
+    miner.extra_data = marker.to_vec();
+    let reference = ExecCertificateReference { close: close.hash(), batch: batch.hash() };
+    let template = stable_panel::evidence_template(&mut node, miner, reference.encode());
+    let certificate = node.take(template, "native EXEC certificate").await;
+    capture(&node, certificate.header.pruning_point).await;
+    let (_, certified) = node.chain.tip_state();
+    let receipt = certified.tb1_exec_certificate(close.hash()).expect("ordinary acceptance recorded the EXEC seed");
+    assert_eq!((receipt.certificate(), receipt.seed), (certificate.hash(), *seed.as_bytes()));
+
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let path = dir.path().join("native-tb1-bootstrap");
     node.api().checkpoint_database(&path);
     let cold = stable_panel::reopen_checkpoint(&node.config, &path);
     let (tip, restored) =
         cold.virtual_processor().palw_state_v2_store.read().load_tip_retained_v1(&node.bundle.state).unwrap().unwrap();
-    assert_eq!((tip, restored.state_root()), (block.hash(), after.state_root()));
-    let (restored_exec, restored_panel) = restored.tb1_exec_panel_preparation(tip, tip).unwrap();
+    assert_eq!((tip, restored.state_root()), (certificate.hash(), certified.state_root()));
+    let (restored_exec, restored_panel) = restored.tb1_exec_panel_preparation(preparation, tip).unwrap();
     assert_eq!(restored_exec.qualification().root(), exec_q.root());
     assert_eq!(restored_panel.qualification().root(), panel_q.root());
+    let restored_close = restored.tb1_exec_close_receipt(close.hash()).unwrap();
+    assert_eq!((restored_close.preparation, restored_close.freeze_id), (preparation, freeze));
+    let restored_seed = restored.tb1_exec_certificate(close.hash()).unwrap();
+    assert_eq!((restored_seed.certificate(), restored_seed.seed), (certificate.hash(), *seed.as_bytes()));
 }
 
 const QF1_TEST_TOKENIZER: &str =
