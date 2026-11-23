@@ -826,12 +826,13 @@ fn native_certificate_fixture() -> bool {
     std::env::var_os("MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE").is_some()
 }
 
+fn native_fixture_panel_actors() -> [ml_dsa_65::MLDSA65KeyPair; 3] {
+    [[91; 32], [92; 32], [93; 32]].map(ml_dsa_65::generate_key_pair)
+}
+
 fn native_fixture_panel_policy() -> (kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy, ml_dsa_65::MLDSA65KeyPair) {
     use kaspa_consensus_core::palw_tb1::{panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id};
-    let mut candidates = [[91; 32], [92; 32], [93; 32]].map(|seed| {
-        let key = ml_dsa_65::generate_key_pair(seed);
-        (actor_id(&key.verification_key), 1)
-    });
+    let mut candidates = native_fixture_panel_actors().map(|key| (actor_id(&key.verification_key), 1));
     candidates.sort_unstable();
     let provider = ml_dsa_65::generate_key_pair([96; 32]);
     (
@@ -878,7 +879,10 @@ async fn exercise_prepared_exec_certificate(
         },
         palw_tb1::{
             panel_policy::MATERIAL_DOMAIN,
-            panel_reply_carrier::replay_policy_id,
+            panel_reply_carrier::{
+                PanelReplayCut, REPLAY_SIGNATURE_DOMAIN, actor_id, encode_panel_replies, panel_reply_commitment, replay_message,
+                replay_policy_id,
+            },
             publication::{
                 BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, verify_prepared_exec_certificate,
             },
@@ -1260,12 +1264,64 @@ async fn exercise_prepared_exec_certificate(
         miner.extra_data = marker.to_vec();
         let reference = PanelCertificateReference { close: panel_close.hash(), batch: parent };
         let template = stable_panel::evidence_template(node, miner, reference.encode());
-        let panel_cert = node.take(template, "PANEL certificate marker").await;
+        let (_, before_certificate) = node.chain.tip_state();
+        let panel_cert = node.take(template, "PANEL certificate and draw").await;
         await_certificate_fixture_checkpoint(node, &panel_cert.header).await;
         let (_, state) = node.chain.tip_state();
         let cert = state.tb1_panel_certificate(panel_close.hash()).expect("ordinary block acceptance recorded PANEL certificate");
         assert_eq!((cert.certificate(), cert.seed), (panel_cert.hash(), *panel_seed.as_bytes()));
         panel_certificate = Some((panel_cert.hash(), *panel_seed.as_bytes()));
+
+        let draw = state.qf1_panel_draw(original).expect("ordinary PANEL certificate acceptance recorded the draw");
+        let expected = PanelReplayCut {
+            closure: &cohort,
+            close: panel_close.hash(),
+            freeze_id: cohort.commitment(panel_parent),
+            original,
+            original_block,
+            deadline: row.deadline,
+            candidates: &candidates,
+            seats: panel_policy.seats,
+        }
+        .draw(panel_cert.hash(), panel_seed)
+        .unwrap();
+        assert_eq!((&draw.selected, draw.duty), (&expected.selected, expected.duty));
+        let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(panel_cert.hash()).unwrap();
+        let reverted = revert_delta_v2(&state, &journal, &node.bundle.state).unwrap();
+        assert_eq!(reverted.state_root(), before_certificate.state_root());
+        assert!(reverted.qf1_panel_draw(original).is_none());
+        assert!(reverted.tb1_panel_certificate(panel_close.hash()).is_none());
+
+        let actors = native_fixture_panel_actors();
+        let selected: Vec<_> =
+            draw.selected.iter().map(|&id| actors.iter().find(|key| actor_id(&key.verification_key) == id).unwrap()).collect();
+        let sign_reply = |key: &ml_dsa_65::MLDSA65KeyPair| {
+            let message = replay_message(&draw.duty, actor_id(&key.verification_key));
+            ml_dsa_65::sign(&key.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [98; 32]).unwrap()
+        };
+        let signatures: Vec<_> = selected.iter().map(|key| sign_reply(key)).collect();
+        let replies: Vec<_> = selected.iter().zip(&signatures).map(|(key, signature)| (&key.verification_key, signature)).collect();
+        let marker = panel_reply_commitment(&draw.duty, &draw.selected, &replies).unwrap();
+        let outsider = actors.iter().find(|key| !draw.selected.contains(&actor_id(&key.verification_key))).unwrap();
+        let outsider_signature = sign_reply(outsider);
+        let mut substituted = replies.clone();
+        substituted[0] = (&outsider.verification_key, &outsider_signature);
+
+        let approval_template = |node: &mut Rig, replies| {
+            let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
+            let txs = stable_panel::evidence_transactions(node, [encode_panel_replies(replies), reference.encode().to_vec()]);
+            let mut miner = new_miner_data();
+            miner.extra_data = marker.to_vec();
+            stable_panel::heartbeat_with_transactions(node, miner, txs)
+        };
+        let rejected = approval_template(node, &substituted).to_immutable();
+        assert!(state.qf1_panel_reply_for_candidate(chain, original, panel_cert.hash(), &rejected).is_none());
+        // The fixture deliberately signs the contradictory Original. The
+        // subsequent Stop case still has to block it.
+        let template = approval_template(node, &replies);
+        let approval = node.take(template, "signed fixture PANEL approval before Stop refutation").await;
+        await_certificate_fixture_checkpoint(node, &approval.header).await;
+        assert_eq!(node.chain.tip_state().1.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
     }
     let record = [token.as_slice(), &stop].concat();
     let mut marker = Sha3_512::new()
@@ -1339,7 +1395,10 @@ async fn exercise_prepared_exec_certificate(
         assert_eq!(restored.tb1_panel_close(panel_close).unwrap().closure().commitment(panel_parent), freeze);
         let cert = restored.tb1_panel_certificate(panel_close).unwrap();
         assert_eq!((cert.certificate(), cert.seed), panel_certificate.unwrap());
-        assert_eq!(prefixes, [b'B', b'C', b'E', b'I', b'O', b'P', b'R', b'S'].into_iter().collect());
+        let restored_draw = restored.qf1_panel_draw(original).unwrap();
+        assert_eq!(restored_draw.certificate, cert.certificate());
+        assert_eq!(restored.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
+        assert_eq!(prefixes, [b'A', b'B', b'C', b'D', b'E', b'I', b'O', b'P', b'R', b'S'].into_iter().collect());
         peer_log!("TB1 native EXEC and Court close={} certificate={} verdict={}", close.hash(), accepted.hash(), decision.hash());
     }
 }

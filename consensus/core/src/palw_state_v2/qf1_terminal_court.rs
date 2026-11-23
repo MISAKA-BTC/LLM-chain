@@ -68,7 +68,7 @@ pub enum Qf1TerminalUpdate {
     ExecCertificate(ExecCertificateReceipt),
     Original(Qf1OriginalAdmission),
     PanelClose(PanelCloseReceipt),
-    PanelCertificate(PanelCertificateReceipt),
+    PanelCertificate { receipt: PanelCertificateReceipt, draws: Vec<PanelReplayDuty> },
     PanelDraw(PanelReplayDuty),
     PanelApproval(PublishedPanelApproval),
     Open(Qf1TerminalRuling),
@@ -114,6 +114,10 @@ impl PalwChainStateV2 {
         rounds.restore()
     }
 
+    pub fn qf1_panel_draw(&self, original: Hash64) -> Option<PanelReplayDuty> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'D', &original.as_bytes()))
+    }
+
     pub fn qf1_panel_reply_for_candidate(
         &self,
         chain: [u8; 64],
@@ -124,8 +128,7 @@ impl PalwChainStateV2 {
         if self.last_point()?.block != selected_parent {
             return None;
         }
-        let route = self.kernel_route.as_ref()?;
-        let duty: PanelReplayDuty = route.aux_row(TABLE, &key(b'D', &original.as_bytes()))?;
+        let duty = self.qf1_panel_draw(original)?;
         if duty.original != original || duty.chain != chain {
             return None;
         }
@@ -283,29 +286,23 @@ pub(super) fn fold_terminal_court(
             let receipt = borsh::to_vec(&close).expect("fixed TB1 PANEL close receipt");
             return builder.write_kernel_row(TABLE, key(b'C', &point.block.as_bytes()), Some(receipt));
         }
-        Qf1TerminalUpdate::PanelCertificate(cert) if cert.certificate == point.block && selected_parent == Some(cert.parent) => {
+        Qf1TerminalUpdate::PanelCertificate { receipt: cert, draws }
+            if cert.certificate == point.block && selected_parent == Some(cert.parent) =>
+        {
             if builder.state.tb1_panel_close(cert.close).is_none_or(|close| close.closure.commitment(close.parent) != cert.freeze_id) {
                 return Err(mismatch("TB1 PANEL certificate has no matching close"));
             }
             if builder.state.tb1_panel_certificate(cert.close).is_some() {
                 return Err(mismatch("TB1 PANEL close already has a certificate"));
             }
+            for draw in draws {
+                fold_panel_draw(builder, point, draw)?;
+            }
             let receipt = borsh::to_vec(&cert).expect("fixed TB1 PANEL certificate receipt");
             return builder.write_kernel_row(TABLE, key(b'B', &cert.close.as_bytes()), Some(receipt));
         }
         Qf1TerminalUpdate::PanelDraw(draw) if draw.certificate == point.block => {
-            let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("QF1 PANEL draw has no Original"))?;
-            let original = draw.original.as_bytes();
-            let (receipt, deadline): (Hash64, u64) =
-                route.aux_row(TABLE, &key(b'R', &original)).ok_or_else(|| mismatch("QF1 PANEL draw has no Original"))?;
-            if receipt != draw.original_block || deadline != draw.deadline || point.daa_score >= deadline || draw.selected.is_empty() {
-                return Err(mismatch("QF1 PANEL draw differs from the Original receipt or deadline"));
-            }
-            let key = key(b'D', &original);
-            if route.aux.contains_key(&(TABLE, key.clone())) {
-                return Err(mismatch("QF1 Original already has a PANEL draw"));
-            }
-            return builder.write_kernel_row(TABLE, key, Some(borsh::to_vec(&draw).expect("fixed PANEL draw encoding")));
+            return fold_panel_draw(builder, point, draw);
         }
         Qf1TerminalUpdate::PanelApproval(approval) if approval.accepting_block() == point.block => {
             if selected_parent != Some(approval.selected_parent()) {
@@ -361,4 +358,27 @@ pub(super) fn fold_terminal_court(
     }
     let status = (status.pending != 0 || status.refuted).then(|| borsh::to_vec(&status).expect("fixed Court status"));
     builder.write_kernel_row(TABLE, status_key, status)
+}
+
+fn fold_panel_draw(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    draw: PanelReplayDuty,
+) -> Result<(), PalwStateV2Error> {
+    let mismatch = PalwStateV2Error::DeltaMismatch;
+    if draw.certificate != point.block {
+        return Err(mismatch("QF1 PANEL draw belongs to another certificate"));
+    }
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("QF1 PANEL draw has no Original"))?;
+    let original = draw.original.as_bytes();
+    let (receipt, deadline): (Hash64, u64) =
+        route.aux_row(TABLE, &key(b'R', &original)).ok_or_else(|| mismatch("QF1 PANEL draw has no Original"))?;
+    if receipt != draw.original_block || deadline != draw.deadline || point.daa_score >= deadline || draw.selected.is_empty() {
+        return Err(mismatch("QF1 PANEL draw differs from the Original receipt or deadline"));
+    }
+    let key = key(b'D', &original);
+    if route.aux.contains_key(&(TABLE, key.clone())) {
+        return Err(mismatch("QF1 Original already has a PANEL draw"));
+    }
+    builder.write_kernel_row(TABLE, key, Some(borsh::to_vec(&draw).expect("fixed PANEL draw encoding")))
 }

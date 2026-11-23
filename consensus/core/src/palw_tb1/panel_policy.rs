@@ -4,8 +4,10 @@
 use super::{
     exec_close_carrier::ExecCloseCarrier,
     panel_close::{PanelCloseInputs, PanelCloseReceipt, verify_indexed_panel_close},
-    panel_reply_carrier::{actor_id, replay_policy_id},
+    panel_reply_carrier::{PanelReplayCut, PanelReplayDuty, actor_id, replay_policy_id},
+    publication::PanelCertificateReceipt,
     release_batch_carrier::SIGNATURE_BYTES,
+    releases::Tb1BeaconSeed,
     signatures,
 };
 use crate::{
@@ -83,16 +85,8 @@ fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
-pub fn verify_pinned_panel_close(
-    native: &dyn ConsensusApi,
-    policy_id: Hash64,
-    chain: [u8; 64],
-    parent: Hash64,
-    state: &PalwChainStateV2,
-    candidate: &Block,
-    max_bytes: usize,
-) -> io::Result<Option<PanelCloseReceipt>> {
-    let mut carriers = candidate.transactions.iter().filter_map(|tx| {
+fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(Hash64, Tb1PanelPolicy, &[u8])>> {
+    let mut carriers = block.transactions.iter().filter_map(|tx| {
         (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
         tx.payload.strip_prefix(TAG)
     });
@@ -119,6 +113,19 @@ pub fn verify_pinned_panel_close(
     {
         return Err(invalid("QF1 PANEL policy differs from its pinned capacity or population"));
     }
+    Ok(Some((close, policy, payload)))
+}
+
+pub fn verify_pinned_panel_close(
+    native: &dyn ConsensusApi,
+    policy_id: Hash64,
+    chain: [u8; 64],
+    parent: Hash64,
+    state: &PalwChainStateV2,
+    candidate: &Block,
+    max_bytes: usize,
+) -> io::Result<Option<PanelCloseReceipt>> {
+    let Some((close, policy, payload)) = pinned_panel_carrier(candidate, policy_id)? else { return Ok(None) };
     let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing QF1 PANEL EXEC close"))?;
     let (exec, panel) =
         state.tb1_exec_panel_preparation(receipt.preparation, parent).ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
@@ -179,4 +186,54 @@ pub fn verify_pinned_panel_close(
         PanelCloseInputs { materials: &materials, candidates: &policy.candidates, draw_policy: replay_policy_id(policy.seats) },
     )
     .map(Some)
+}
+
+/// Recover duties from the accepted close policy and the verified PANEL seed.
+/// The indexed intake is frozen at the earlier close score.
+pub fn draw_pinned_panel(
+    native: &dyn ConsensusApi,
+    policy_id: Hash64,
+    state: &PalwChainStateV2,
+    cert: &PanelCertificateReceipt,
+    candidate_daa: u64,
+) -> io::Result<Vec<PanelReplayDuty>> {
+    let close = state.tb1_panel_close(cert.close).ok_or_else(|| invalid("missing accepted QF1 PANEL close"))?;
+    let block = native.get_block(cert.close).map_err(io::Error::other)?;
+    let (exec_close, policy, assignments) =
+        pinned_panel_carrier(&block, policy_id)?.ok_or_else(|| invalid("accepted QF1 PANEL close has no pinned policy"))?;
+    if block.hash() != cert.close
+        || close.exec_close != exec_close
+        || close.closure.commitment(close.parent) != cert.freeze_id
+        || close.closure.policy_root != replay_policy_id(policy.seats).as_bytes()
+    {
+        return Err(invalid("QF1 PANEL draw differs from the accepted close"));
+    }
+
+    let mut intake = state.qf1_panel_intake(exec_close, cert.parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
+    let seed = Tb1BeaconSeed::from_retained(cert.seed);
+    let mut draws = Vec::new();
+    for _ in assignments.chunks_exact(ASSIGNMENT_BYTES) {
+        let (_, original, row) =
+            intake.next().ok_or_else(|| invalid("QF1 PANEL draw intake is incomplete"))?.map_err(io::Error::other)?;
+        if candidate_daa >= row.deadline {
+            continue;
+        }
+        draws.push(
+            PanelReplayCut {
+                closure: &close.closure,
+                close: cert.close,
+                freeze_id: cert.freeze_id,
+                original,
+                original_block: row.original_block,
+                deadline: row.deadline,
+                candidates: &policy.candidates,
+                seats: policy.seats,
+            }
+            .draw(cert.certificate, seed)?,
+        );
+    }
+    if intake.next().is_some() {
+        return Err(invalid("QF1 PANEL draw intake differs from the recorded close"));
+    }
+    Ok(draws)
 }

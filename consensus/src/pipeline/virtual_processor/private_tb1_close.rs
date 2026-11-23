@@ -175,7 +175,19 @@ impl VirtualStateProcessor {
                 candidate,
                 limits,
             )
-            .map(Qf1TerminalUpdate::PanelCertificate),
+            .and_then(|receipt| {
+                let draws = match self.private_tb1_panel_policy {
+                    Some(policy) => kaspa_consensus_core::palw_tb1::panel_policy::draw_pinned_panel(
+                        &CloseHistory(self),
+                        policy,
+                        state,
+                        &receipt,
+                        candidate.header.daa_score,
+                    )?,
+                    None => Vec::new(),
+                };
+                Ok(Qf1TerminalUpdate::PanelCertificate { receipt, draws })
+            }),
         )
     }
 
