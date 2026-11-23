@@ -874,3 +874,11 @@ holderが手元のrow・columnから他席向けの交差値を計算し、受�
 短時間の履歴保持fixtureで、成熟仕事と確定frontierを試験入力として与えた。固定期間の署名済みreleaseバッチと証明書を後続ブロックで通常受理し、復元したseedが一致すること、DB再起動後もPreparation・close・証明書と状態rootを読み戻せることを確認した。
 
 実装・検証済みは0/5。この試験の入力は報酬見積を持たず、PANEL closeから選出に進む処理、MOE2予約・決済、実holderの認証付き私信は対象外。長時間DAA再生は未実施。
+
+### 認証済みEXECのOriginal受付をPANEL closeで締め切る
+
+通常ブロック処理で認証済みEXECのOriginalを読むとき、準備済みPANEL roundの固定close位置を適用する。closeと同じblue score以降は受付を締め切る。closeとslotの受付索引を使い、同一slotの別Originalを重ねて記録せず、差分を適用するときもslotの一意性を確認する。
+
+登録済みQF1の短時間fixtureで、同一slot・同一attemptに対し、ownerが別の回答rootを署名した候補を通常受理へ渡した。元Originalだけが受付に残った。固定close位置での受付拒否と、元Originalの差分を逆適用すると受付索引と受付記録の両方が消えることも確認した。後続のPANEL証明書とCourt裁定の既存試験を通過した。
+
+実装・検証済みは0/5。PANEL closeそのものの候補者集合と資料予約はfixtureから与えている。それらのnative認証と通常選出への接続が残る。長時間DAA再生は未実施。

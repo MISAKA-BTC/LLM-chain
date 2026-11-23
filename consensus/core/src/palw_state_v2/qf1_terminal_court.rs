@@ -156,6 +156,13 @@ impl PalwChainStateV2 {
         (indexed == cert.certificate()).then_some(prefix)
     }
 
+    pub(crate) fn qf1_panel_slot_admitted(&self, close: Hash64, slot: u64) -> bool {
+        let Some(mut key) = self.qf1_panel_intake_prefix(close) else { return false };
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        key.extend_from_slice(&slot.to_be_bytes());
+        route.aux.range((TABLE, key.clone())..).next().is_some_and(|((table, row), _)| *table == TABLE && row.starts_with(&key))
+    }
+
     /// Stream admitted submissions for one certified close in slot/claim
     /// order, from the exact parent of the proposed PANEL cut. A second
     /// distinct claim on a slot cannot overwrite the earlier submission.
@@ -244,6 +251,9 @@ pub(super) fn fold_terminal_court(
             if let Some(input) = original.panel_intake
                 && let Some(mut intake_key) = builder.state.qf1_panel_intake_prefix(input.close)
             {
+                if builder.state.qf1_panel_slot_admitted(input.close, input.slot) {
+                    return Err(mismatch("QF1 PANEL slot already has an Original"));
+                }
                 intake_key.extend_from_slice(&input.slot.to_be_bytes());
                 intake_key.extend_from_slice(original.original.as_byte_slice());
                 let intake = Qf1PanelOriginal {

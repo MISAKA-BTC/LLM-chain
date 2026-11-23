@@ -111,6 +111,18 @@ impl Qf1OriginalAdmission {
         close: &Block,
         block: &Block,
     ) -> Result<Self, &'static str> {
+        let reference = source.reference;
+        let close_receipt = parent.tb1_exec_close_receipt(reference.close).ok_or("missing accepted QF1 EXEC close")?;
+        let selected_parent = parent.last_point().ok_or("missing QF1 Original parent state")?.block;
+        let (_, panel) = parent
+            .tb1_exec_panel_preparation(close_receipt.preparation, selected_parent)
+            .ok_or("missing QF1 Original PANEL preparation")?;
+        if block.header.blue_score >= panel.round().close_blue_score {
+            return Err("QF1 Original arrived at or after PANEL close");
+        }
+        if parent.qf1_panel_slot_admitted(reference.close, reference.slot) {
+            return Err("QF1 PANEL slot already has an Original");
+        }
         let (_, registration, funding_ref) = authenticate_certified_original(chain, parent, source, close, block)?;
         Ok(Self {
             original: source.reference.claim,

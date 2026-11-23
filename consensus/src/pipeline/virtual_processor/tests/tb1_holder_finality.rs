@@ -847,7 +847,10 @@ async fn exercise_prepared_exec_certificate(
 ) {
     use crate::model::stores::palw_state_v2::PalwStateDeltaRecordV2;
     use kaspa_consensus_core::{
-        palw_model_market_v1::moe2::{award_reference::Moe2AwardReference, settlement::Moe2ExecSlot},
+        palw_model_market_v1::moe2::{
+            award_reference::{Moe2AwardReference, Moe2AwardSource},
+            settlement::Moe2ExecSlot,
+        },
         palw_qf1::{self, TreeBuilder, TreeKind, TreeRoot, readout_chunks::record_count, ticket},
         palw_state_v2::{
             PalwBlockContextV2, PalwBlockWorkV3, PalwChainStateV2, PalwDeltaEntryV2, PalwTransitionExtrasV1,
@@ -860,7 +863,7 @@ async fn exercise_prepared_exec_certificate(
             publication::{
                 BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, verify_prepared_exec_certificate,
             },
-            qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalCarrier, signing_id},
+            qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalAdmission, Qf1OriginalCarrier, signing_id},
             qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
         },
     };
@@ -1047,8 +1050,8 @@ async fn exercise_prepared_exec_certificate(
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.count()), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
-    for (attempt, expected) in [(wrong_attempt, None), (correct_attempt, Some(Qf1OriginalVerification::AwaitingReplay))] {
-        let claim = signing_id(&chain, &slot.registration, slot.slot, &attempt, &body);
+    let original_template = |node: &mut Rig, attempt, body: &[u8; QF1_ORIGINAL_BODY_BYTES]| {
+        let claim = signing_id(&chain, &slot.registration, slot.slot, &attempt, body);
         let signature = ml_dsa_65::sign(
             owner,
             claim.as_byte_slice(),
@@ -1057,13 +1060,16 @@ async fn exercise_prepared_exec_certificate(
         )
         .unwrap();
         let reference = Moe2AwardReference::for_slot(claim, attempt, slot);
-        let original = Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().unwrap() };
+        let original = Qf1OriginalCarrier { body, signature: signature.as_slice().try_into().unwrap() };
         let payloads = [original.encode(), reference.encode_with_registration(registration).unwrap()];
         let txs = stable_panel::evidence_transactions(node, payloads);
         let txids: Vec<_> = txs.iter().map(|tx| tx.id()).collect();
         let mut miner = new_miner_data();
         miner.extra_data = claim.as_byte_slice().to_vec();
-        let template = stable_panel::heartbeat_with_transactions(node, miner, txs);
+        (claim, txids, stable_panel::heartbeat_with_transactions(node, miner, txs))
+    };
+    for (attempt, expected) in [(wrong_attempt, None), (correct_attempt, Some(Qf1OriginalVerification::AwaitingReplay))] {
+        let (claim, txids, template) = original_template(node, attempt, &body);
         let block = node.take(template, "QF1 Original referencing the retained EXEC certificate").await;
         await_certificate_fixture_checkpoint(node, &block.header).await;
         assert!(txids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
@@ -1096,6 +1102,30 @@ async fn exercise_prepared_exec_certificate(
         let receipt = state.tb1_exec_close_receipt(close.hash()).unwrap();
         let (_, panel) = state.tb1_exec_panel_preparation(receipt.preparation, at).unwrap();
         let round = panel.round();
+        let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(original_block).unwrap();
+        let reverted = revert_delta_v2(&state, &delta, &node.bundle.state).unwrap();
+        let parent = reverted.last_point().unwrap().block;
+        assert!(reverted.qf1_panel_intake(close.hash(), parent).unwrap().next().is_none());
+        assert!(reverted.qf1_original_receipt(original).is_none());
+
+        let mut alternative_roots = roots;
+        let answer = 151646u32.to_le_bytes();
+        alternative_roots[1] = TreeRoot::build(correct_attempt, TreeKind::Answer, std::iter::once(answer.as_slice()), 1).unwrap();
+        let mut alternative = [0; QF1_ORIGINAL_BODY_BYTES];
+        let mut writer = alternative.as_mut_slice();
+        borsh::BorshSerialize::serialize(&alternative_roots.each_ref().map(|root| root.count()), &mut writer).unwrap();
+        borsh::BorshSerialize::serialize(&alternative_roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
+        borsh::BorshSerialize::serialize(&ticket(alternative_roots.each_ref()).unwrap(), &mut writer).unwrap();
+
+        let (duplicate, _, template) = original_template(node, correct_attempt, &alternative);
+        assert_ne!(duplicate, original);
+        assert!(template.header.blue_score < round.close_blue_score);
+        let competing = node.take(template, "second signed Original for the same EXEC slot").await;
+        await_certificate_fixture_checkpoint(node, &competing.header).await;
+        let (_, state) = node.chain.tip_state();
+        assert!(state.qf1_original_receipt(duplicate).is_none());
+        assert_eq!(state.qf1_original_receipt(original).unwrap().0, original_block);
+
         for _ in 0..16 {
             let parent_header = node.api().get_header(node.chain.sink()).unwrap();
             if parent_header.blue_score + 1 == round.close_blue_score {
@@ -1105,6 +1135,15 @@ async fn exercise_prepared_exec_certificate(
             await_certificate_fixture_checkpoint(node, &heartbeat.header).await;
         }
         let (panel_parent, state) = node.chain.tip_state();
+        let (_, _, late) = original_template(node, correct_attempt, &alternative);
+        let late = late.to_immutable();
+        assert_eq!(late.header.blue_score, round.close_blue_score);
+        let source = Moe2AwardSource::from_transactions(late.transactions.iter()).unwrap();
+        assert_eq!(
+            Qf1OriginalAdmission::prepare_certified(&chain, &state, source, close, &late).err(),
+            Some("QF1 Original arrived at or after PANEL close"),
+        );
+
         let mut candidates = [[91; 32], [92; 32], [93; 32]].map(|seed| {
             let key = ml_dsa_65::generate_key_pair(seed);
             (actor_id(&key.verification_key), 1u64)
