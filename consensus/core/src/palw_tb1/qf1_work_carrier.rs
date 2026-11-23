@@ -1,0 +1,81 @@
+//! Bounded work preimages for a certified QF1 award candidate.
+use super::qf1_original_carrier::{authenticate_admitted_original, check_original_target};
+use crate::{
+    Hash64,
+    block::Block,
+    palw_artifact::PalwArtifactOpeningV1,
+    palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+    palw_native_resource_v1::{NativeDecodeErrorV1, preflight_native_value_v1, reserve_native_requests_v1},
+    palw_qf1::{
+        CONTEXT, WorkInput,
+        input_court::{ExecInputBinding, frame_root},
+        readout_court::{MAX_PROGRAM_DISCLOSURE_BYTES, ReadoutRegistration},
+    },
+    palw_state_v2::PalwChainStateV2,
+    palw_tir_court_v1::TirInventoryOpeningVerifierV1,
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::Transaction,
+};
+
+pub const TAG: &[u8; 8] = b"TB1QFW01";
+const MAX_DISCLOSURE_BYTES: usize =
+    MAX_PROGRAM_DISCLOSURE_BYTES + 4 * CONTEXT as usize + crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES;
+
+/// Read only metadata carried by this award candidate.
+pub fn work_disclosure(transactions: &[Transaction]) -> Result<&[u8], &'static str> {
+    let mut carriers = transactions
+        .iter()
+        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx| tx.payload.strip_prefix(TAG));
+    let wire = carriers.next().ok_or("missing QF1 work disclosure")?;
+    if carriers.next().is_some() || wire.is_empty() || wire.len() > MAX_DISCLOSURE_BYTES {
+        return Err("invalid QF1 work disclosure carriage");
+    }
+    Ok(wire)
+}
+
+/// Reconstruct the numerical key from the exact winning Original and public
+/// inputs. This authenticates an identity and leaves Final and Gate C to their owners.
+pub fn resolve_certified_work(
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    source: Moe2AwardSource<'_>,
+    close: &Block,
+    original: &Block,
+    wire: &[u8],
+) -> Result<Hash64, NativeDecodeErrorV1<&'static str>> {
+    use NativeDecodeErrorV1::{Decode, Resource};
+    if wire.len() > MAX_DISCLOSURE_BYTES {
+        return Err(Decode("invalid QF1 work disclosure carriage"));
+    }
+    let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
+    check_original_target(&original, &registration).map_err(Decode)?;
+    let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
+    let (space, binding, wire) = model.open_program(record, wire).map_err(Decode)?;
+    let attempt = source.reference.attempt;
+    let input = ExecInputBinding {
+        tokenizer: registration.tokenizer,
+        descriptor: model.descriptor,
+        context_digest: Hash64::from_bytes(*blake2b_simd::blake2b(context).as_array()),
+        job: registration.job,
+        job_tokens: registration.job_tokens,
+        max_leaves: registration.max_leaves,
+    };
+    let (tokens, wire) = input.open_frame(attempt, registration.decode_tokens, wire).map_err(Decode)?;
+    let (counts, roots) = original.counts_and_roots();
+    let x = frame_root(attempt, &tokens).map_err(Decode)?;
+    if counts[0] != x.count() || roots[0].as_bytes() != x.digest {
+        return Err(Decode("QF1 work input differs from the admitted Original"));
+    }
+    let shape = preflight_native_value_v1::<PalwArtifactOpeningV1>(wire, wire.len() as u64)
+        .map_err(|_| Decode("invalid QF1 work inventory opening"))?;
+    let _lease = reserve_native_requests_v1(shape.logical_requests_v1()).map_err(Resource)?;
+    let opening = borsh::from_slice(wire).map_err(|_| Decode("invalid QF1 work inventory opening"))?;
+    let index_requests = TirInventoryOpeningVerifierV1::index_requests(&space.program).map_err(Resource)?;
+    let _index_lease = reserve_native_requests_v1(index_requests).map_err(Resource)?;
+    let inventory = TirInventoryOpeningVerifierV1::new(&space.program, registration.model_root)
+        .ok_or(Decode("invalid QF1 ordinary inventory geometry"))?;
+    inventory.check(&opening).map_err(|_| Decode("QF1 work opening differs from the registered inventory"))?;
+    let work = WorkInput::new(&tokens, registration.decode_tokens).map_err(|_| Decode("invalid QF1 work input"))?;
+    Ok(binding.work_model(record.graph_ir_root, registration.model_root).work_key(work))
+}

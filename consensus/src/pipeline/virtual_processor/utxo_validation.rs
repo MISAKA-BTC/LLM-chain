@@ -2320,7 +2320,12 @@ impl VirtualStateProcessor {
                     reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
                     reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
                     if parent.tb1_exec_close_receipt(reference.close).is_some() {
-                        self.check_private_moe2_award_ticket(parent, source)?;
+                        let wire = kaspa_consensus_core::palw_tb1::qf1_work_carrier::work_disclosure(&txs)
+                            .map_err(PrivateMoe2AwardMalformed)?;
+                        let work = self.resolve_private_moe2_award_work(parent, source, wire)?;
+                        if parent.private_moe2_work_claim(&work).is_some() {
+                            return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
+                        }
                     }
                     let (_, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
                     self.restore_private_moe2_price_state(parent, price)?;
@@ -2613,12 +2618,12 @@ impl VirtualStateProcessor {
         }))
     }
 
-    pub(super) fn check_private_moe2_award_ticket(
+    fn private_qf1_award_sources(
         &self,
         parent: &PalwChainStateV2,
         source: Moe2AwardSource<'_>,
-    ) -> BlockProcessResult<()> {
-        use kaspa_consensus_core::{block::Block, palw_tb1::qf1_original_carrier::check_certified_original_target};
+    ) -> BlockProcessResult<(kaspa_consensus_core::block::Block, kaspa_consensus_core::block::Block)> {
+        use kaspa_consensus_core::block::Block;
         let reference = source.reference;
         let (original, _) = parent.qf1_original_receipt(reference.claim).ok_or(PrivateMoe2AwardUnresolved)?;
         let read_block = |hash| -> BlockProcessResult<Block> {
@@ -2627,8 +2632,36 @@ impl VirtualStateProcessor {
             let transactions = self.block_transactions_store.get(hash).map_err(|_| missing())?;
             Ok(Block::from_arcs(header, transactions))
         };
-        let close = read_block(reference.close)?;
-        let original = read_block(original)?;
+        Ok((read_block(reference.close)?, read_block(original)?))
+    }
+
+    pub(super) fn resolve_private_moe2_award_work(
+        &self,
+        parent: &PalwChainStateV2,
+        source: Moe2AwardSource<'_>,
+        wire: &[u8],
+    ) -> BlockProcessResult<kaspa_consensus_core::Hash64> {
+        use kaspa_consensus_core::{
+            palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource},
+            palw_tb1::qf1_work_carrier::resolve_certified_work,
+        };
+        let (close, original) = self.private_qf1_award_sources(parent, source)?;
+        resolve_certified_work(&self.palw_network_domain_v2().as_bytes(), parent, source, &close, &original, wire).map_err(
+            |error| match error {
+                Resource(error) => LocalNativeCapacityUnavailable(error),
+                Decode(why) => PrivateMoe2AwardMalformed(why),
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_private_moe2_award_ticket(
+        &self,
+        parent: &PalwChainStateV2,
+        source: Moe2AwardSource<'_>,
+    ) -> BlockProcessResult<()> {
+        use kaspa_consensus_core::palw_tb1::qf1_original_carrier::check_certified_original_target;
+        let (close, original) = self.private_qf1_award_sources(parent, source)?;
         check_certified_original_target(&self.palw_network_domain_v2().as_bytes(), parent, source, &close, &original)
             .map_err(PrivateMoe2AwardMalformed)
     }

@@ -169,6 +169,17 @@ pub fn check_certified_original_target(
     close: &Block,
     block: &Block,
 ) -> Result<(), &'static str> {
+    let (original, registration, _) = authenticate_admitted_original(chain, parent, source, close, block)?;
+    check_original_target(&original, &registration)
+}
+
+pub(super) fn authenticate_admitted_original<'a, 'b>(
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    source: Moe2AwardSource<'_>,
+    close: &'a Block,
+    block: &'b Block,
+) -> Result<(Qf1OriginalCarrier<'b>, ExecRegistration<'a>, &'a [u8]), &'static str> {
     let reference = source.reference;
     let (admitted, deadline) = parent.qf1_original_receipt(reference.claim).ok_or("missing QF1 Original receipt")?;
     if admitted != block.hash()
@@ -176,10 +187,17 @@ pub fn check_certified_original_target(
     {
         return Err("QF1 winning Ticket differs from the admitted Original");
     }
-    let (original, registration, _, _) = authenticate_certified_original(chain, parent, source, close, block)?;
+    let (original, registration, _, context) = authenticate_certified_original(chain, parent, source, close, block)?;
     if deadline != registration.deadline_exclusive_daa {
         return Err("QF1 winning Ticket differs from the admitted deadline");
     }
+    Ok((original, registration, context))
+}
+
+pub(super) fn check_original_target(
+    original: &Qf1OriginalCarrier<'_>,
+    registration: &ExecRegistration<'_>,
+) -> Result<(), &'static str> {
     let target = exec_target_threshold(&registration.target).ok_or("invalid private EXEC target")?;
     if !target.admits_ticket_be(original.ticket()) {
         return Err("QF1 Original Ticket misses the frozen EXEC target");

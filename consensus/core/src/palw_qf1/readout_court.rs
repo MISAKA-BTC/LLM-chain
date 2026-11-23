@@ -93,7 +93,7 @@ impl ReadoutRegistration {
         })
     }
 
-    pub(super) fn open_program<'a>(
+    pub(crate) fn open_program<'a>(
         &self,
         record: &PalwTirClassRecordV1,
         wire: &'a [u8],

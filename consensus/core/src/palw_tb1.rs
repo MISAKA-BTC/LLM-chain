@@ -15,6 +15,7 @@ pub mod panel_reply_carrier;
 pub mod publication;
 pub mod qf1_original_carrier;
 pub mod qf1_terminal_carrier;
+pub mod qf1_work_carrier;
 pub mod qualification;
 pub mod ready_carrier;
 pub mod reconstruction;

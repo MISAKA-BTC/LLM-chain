@@ -1020,3 +1020,11 @@ RFC-0051のFinishで使う原本組み立て処理を、完了済み登録の読
 短時間の隔離チェーンで通常受理したOriginalを使い、事前固定targetが全Ticketを含む場合と、ゼロの場合の当落を通常受理側と同じresolverで確認した。別attemptを要求した参照を拒否した。両ケースで選出PANELの再実行と元期限のReplayVerifiedまで確認し、既存のMOE2登録も回帰試験した。
 
 実装・検証済みは0/5。これはTicketの当落を判定する接続。採掘適格性、成功Final、独立Gate C、当選権利の発行と消費は必要なままで、受賞候補の入金は行っていない。長時間DAA再生は未実施。
+
+### TB1受賞候補の通常検証で数値仕事キーを復元
+
+証明書付きEXECの受賞候補から、補助carrier `TB1QFW01` を1件読む。本文は既存の長さ付きTIR layoutとReadout metadata、元登録に署名された件数分のLE32 job token、通常inventoryのBorsh openingを順に運ぶ。選択親で受理済みのOriginal・EXEC証明書・targetと照合し、元attemptから組み立てた入力rootをOriginalに照合する。登録program、通常inventory、Readout参照、入力token列、生成上限から数値キーを導出し、既存MOE2台帳で消費済みのキーを拒否する。inventory openingとindexのローカル容量不足を証拠不成立から区別する。
+
+短時間の隔離チェーンで通常受理したOriginalに対し、通常候補と同じresolverがweight保有側と同じ仕事キーを導出した。job tokenとinventory開示の改変を拒否し、既存Input/Init裁定と旧MOE2登録の回帰試験を通過した。検証したモデルは通常inventory形式の合成TIR。
+
+実装・検証済みは0/5。成功Final、独立Gate C、旧profileとのalias、当選権利と仕事キーの原子的消費および同一ブロック決済は未接続。長時間DAA再生は未実施。

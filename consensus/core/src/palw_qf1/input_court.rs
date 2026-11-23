@@ -65,30 +65,40 @@ pub struct ExecInputBinding {
 }
 
 impl ExecInputBinding {
-    pub fn judge(&self, terminal: &Qf1TerminalContext<'_>, wire: &[u8]) -> Result<TerminalOutcome, &'static str> {
+    pub(crate) fn open_frame<'a>(
+        &self,
+        attempt: [u8; 32],
+        decode_limit: u32,
+        wire: &'a [u8],
+    ) -> Result<(Vec<u32>, &'a [u8]), &'static str> {
         if self.tokenizer != TOKENIZER {
             return Err("QF1 input case requires the pinned Qwen tokenizer");
         }
-        if wire.len() > MAX_DISCLOSURE_BYTES {
-            return Err("QF1 input disclosure exceeds carrier limit");
-        }
-        let (&mode, wire) = wire.split_first().ok_or("missing QF1 input disclosure mode")?;
         let fixed_len = (PREFIX.len() + 64 + MIDDLE.len() + SUFFIX.len()) as u32;
         let len = fixed_len.checked_add(self.job_tokens).ok_or("QF1 input frame length overflow")?;
-        check_capacity(len, terminal.decode_limit)?;
-        let (job, mut tail) = wire.split_at_checked(4 * self.job_tokens as usize).ok_or("short QF1 signed job input")?;
+        check_capacity(len, decode_limit)?;
+        let (job, tail) = wire.split_at_checked(4 * self.job_tokens as usize).ok_or("short QF1 signed job input")?;
         let job: Vec<_> = job.chunks_exact(4).map(|id| u32::from_le_bytes(id.try_into().unwrap())).collect();
         if job.iter().any(|&id| id >= PINNED_ORDINARY_VOCAB)
             || prompt_token_ids_root_v1(&job).map_err(|_| "invalid QF1 job token commitment")? != self.job
         {
             return Err("QF1 job tokens differ from the signed EXEC commitment");
         }
-        let mut x = TreeBuilder::new(terminal.attempt, TreeKind::Input, u64::from(len), u64::from(len), None)?;
-        let hex = terminal.attempt.into_iter().flat_map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
-        for token in PREFIX.iter().copied().chain(hex).chain(MIDDLE.iter().copied()).chain(job).chain(SUFFIX.iter().copied()) {
-            x.push(&token.to_le_bytes())?;
+        let hex = attempt.into_iter().flat_map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
+        let tokens = PREFIX.iter().copied().chain(hex).chain(MIDDLE.iter().copied()).chain(job).chain(SUFFIX.iter().copied());
+        let mut frame = Vec::with_capacity(len as usize);
+        frame.extend(tokens);
+        Ok((frame, tail))
+    }
+
+    pub fn judge(&self, terminal: &Qf1TerminalContext<'_>, wire: &[u8]) -> Result<TerminalOutcome, &'static str> {
+        if wire.len() > MAX_DISCLOSURE_BYTES {
+            return Err("QF1 input disclosure exceeds carrier limit");
         }
-        let (x, _) = x.finish()?;
+        let (&mode, wire) = wire.split_first().ok_or("missing QF1 input disclosure mode")?;
+        let (tokens, mut tail) = self.open_frame(terminal.attempt, terminal.decode_limit, wire)?;
+        let x = frame_root(terminal.attempt, &tokens)?;
+        let len = tokens.len() as u32;
         let matches = match mode {
             0 => terminal.counts[0] == u64::from(len) && terminal.roots[0].as_bytes() == x.digest,
             1 => {
@@ -116,4 +126,13 @@ impl ExecInputBinding {
         }
         Ok(if matches { TerminalOutcome::ChallengeNotEstablished } else { TerminalOutcome::ComputationRefuted })
     }
+}
+
+pub(crate) fn frame_root(attempt: [u8; 32], tokens: &[u32]) -> Result<TreeRoot, &'static str> {
+    let len = tokens.len() as u64;
+    let mut tree = TreeBuilder::new(attempt, TreeKind::Input, len, len, None)?;
+    for token in tokens {
+        tree.push(&token.to_le_bytes())?;
+    }
+    Ok(tree.finish()?.0)
 }

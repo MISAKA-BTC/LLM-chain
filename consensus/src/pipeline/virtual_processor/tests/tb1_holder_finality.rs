@@ -1234,7 +1234,7 @@ async fn exercise_prepared_exec_certificate(
         let input = branch.derived();
         assert_eq!((input.attempt(), input.registration_key()), (&correct_attempt, &slot.registration));
         if let Some(fault) = native_input_fault() {
-            assert!(readout.is_none());
+            assert!(!native_computation_court_fixture());
             let case = input_court::disclosures(fault, input, instance.identity().descriptor, registration);
             borsh::BorshSerialize::serialize(&case.body, &mut body.as_mut_slice()).unwrap();
             fixture = Some(case);
@@ -1258,7 +1258,9 @@ async fn exercise_prepared_exec_certificate(
             borsh::BorshSerialize::serialize(&original, &mut body.as_mut_slice()).unwrap();
         }
     }
-    if let Some((artifact, metadata)) = readout {
+    if let Some((artifact, metadata)) = readout
+        && native_computation_court_fixture()
+    {
         let tir_artifact = std::env::var_os("MISAKA_PRIVATE_TB1_TIR_COURT").is_some().then_some(artifact);
         let class = artifact.class().unwrap();
         let case = if let Ok(mode) = std::env::var("MISAKA_PRIVATE_TB1_TRACE_GEOMETRY") {
@@ -1344,6 +1346,44 @@ async fn exercise_prepared_exec_certificate(
             assert!(matches!(check, Err(PrivateMoe2AwardMalformed("QF1 Original Ticket misses the frozen EXEC target"))));
         } else {
             check.unwrap();
+            use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, work_disclosure};
+            use misaka_palw_tir_exec::node::TirParamOpenerV1;
+            let (artifact, metadata) = readout.expect("registered work metadata");
+            let (inputs, instance) = replay.expect("certified EXEC inputs");
+            let branch = inputs
+                .derive_native_at_parent(
+                    node.api().as_ref(),
+                    &parent,
+                    close.hash(),
+                    slot.slot,
+                    node.config.params.max_block_mass as usize,
+                )
+                .unwrap();
+            let input = branch.derived();
+            let layout = borsh::to_vec(&artifact.class().unwrap().layout).unwrap();
+            let mut payload = TAG.to_vec();
+            payload.extend_from_slice(&(layout.len() as u32).to_le_bytes());
+            payload.extend_from_slice(&layout);
+            payload.extend_from_slice(&borsh::to_vec(metadata).unwrap());
+            let job_offset = payload.len() - TAG.len();
+            for token in input.terms().job_tokens {
+                payload.extend_from_slice(&token.to_le_bytes());
+            }
+            payload.extend_from_slice(&borsh::to_vec(&artifact.param_opening(0).unwrap()).unwrap());
+            let transactions = stable_panel::evidence_transactions(node, [payload]);
+            let wire = work_disclosure(&transactions).unwrap();
+            let work = node.vp().resolve_private_moe2_award_work(&parent, source, wire).unwrap();
+            assert_eq!(work, instance.computational_work_key(input.tokens(), input.terms().decode_tokens).unwrap());
+            let mut bad_job = wire.to_vec();
+            bad_job[job_offset] ^= 1;
+            assert!(matches!(
+                node.vp().resolve_private_moe2_award_work(&parent, source, &bad_job),
+                Err(PrivateMoe2AwardMalformed("QF1 job tokens differ from the signed EXEC commitment"))
+            ));
+            let mut bad_inventory = wire.to_vec();
+            *bad_inventory.last_mut().unwrap() ^= 1;
+            assert!(node.vp().resolve_private_moe2_award_work(&parent, source, &bad_inventory).is_err());
+            peer_log!("TB1 native derived certified numerical work {work}");
         }
         let wrong_source = Moe2AwardSource::archived(Moe2AwardReference { attempt: wrong_attempt, ..source.reference });
         assert!(matches!(
@@ -2434,8 +2474,8 @@ async fn run(stable: bool, registered: bool) {
                 }
             }
             let (slot, context) = original_input.unwrap();
-            let readout = native_computation_court_fixture().then(|| {
-                assert!(full.is_none() && !native_replay_fixture());
+            let readout = (native_computation_court_fixture() || native_court_expiry() == Some(CourtExpiry::Clear)).then(|| {
+                assert!(full.is_none());
                 let (artifact, norm) = exercise.as_ref().unwrap();
                 (artifact, prediction::readout_metadata(*norm, b"unit scale"))
             });
