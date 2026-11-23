@@ -1,0 +1,255 @@
+//! Selected-chain projection of the public phases of BGW VSS (RFC-0061 §5).
+//! The round owner pins the roster and phase cuts. Holders run the private
+//! protocol before signing Consistent or Ready.
+use super::{
+    Tb1Field,
+    qualification::{Tb1DealerEnd, Tb1Roster, Tb1VssEnd},
+    release_batch_carrier::SIGNATURE_BYTES,
+    signatures,
+};
+use crate::{Hash64, api::ConsensusApi, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+use sha3::{Digest, Sha3_512};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+const TAG: &[u8; 8] = b"TB1VSP01";
+pub const VSS_PUBLIC_CONTEXT: &[u8] = b"MISAKA/private/TB1/VSS/public-phase/v1";
+const FIELD_BYTES: usize = 66;
+const FIXED_BYTES: usize = 8 + 64 + 64 + 4 + 4 + 1;
+
+#[derive(Clone, Copy)]
+pub struct VssPublicWindow {
+    pub exchange_end: Hash64,
+    pub complaints_end: u64,
+    pub reveals_end: u64,
+    pub consistent_end: u64,
+}
+
+pub enum VssBroadcast<'a> {
+    Complaint { peer: u32, row_at_peer: Tb1Field, column_at_peer: Tb1Field },
+    Reveal { holder: u32, row: &'a [Tb1Field], column: &'a [Tb1Field] },
+    Consistent,
+}
+
+/// The roster signs this exact envelope, including the preceding phase cut.
+/// The sender signs at most once per dealer and message destination.
+pub fn vss_broadcast_message(
+    round: &[u8; 64],
+    dealer: u32,
+    sender: u32,
+    preceding_cut: Hash64,
+    broadcast: VssBroadcast<'_>,
+) -> Vec<u8> {
+    let mut message = Vec::from(TAG.as_slice());
+    message.extend_from_slice(round);
+    message.extend_from_slice(preceding_cut.as_byte_slice());
+    message.extend_from_slice(&dealer.to_be_bytes());
+    message.extend_from_slice(&sender.to_be_bytes());
+    match broadcast {
+        VssBroadcast::Complaint { peer, row_at_peer, column_at_peer } => {
+            message.push(0);
+            message.extend_from_slice(&peer.to_be_bytes());
+            message.extend_from_slice(&row_at_peer.to_bytes());
+            message.extend_from_slice(&column_at_peer.to_bytes());
+        }
+        VssBroadcast::Reveal { holder, row, column } => {
+            message.push(1);
+            message.extend_from_slice(&holder.to_be_bytes());
+            for field in row.iter().chain(column) {
+                message.extend_from_slice(&field.to_bytes());
+            }
+        }
+        VssBroadcast::Consistent => message.push(2),
+    }
+    message
+}
+
+struct PublicFrame<'a> {
+    sender: usize,
+    body: &'a [u8],
+    message: &'a [u8],
+    signature: &'a [u8],
+}
+
+fn decode_frame<'a>(payload: &'a [u8], round: &[u8; 64], dealer: usize, phase: u8, cut: Hash64) -> Option<PublicFrame<'a>> {
+    let message_len = payload.len().checked_sub(SIGNATURE_BYTES)?;
+    let (message, signature) = payload.split_at(message_len);
+    if message.len() < FIXED_BYTES
+        || !message.starts_with(TAG)
+        || &message[8..72] != round
+        || &message[72..136] != cut.as_byte_slice()
+        || u32::from_be_bytes(message[136..140].try_into().ok()?) as usize != dealer
+        || message[144] != phase
+    {
+        return None;
+    }
+    let sender = u32::from_be_bytes(message[140..144].try_into().ok()?) as usize;
+    Some(PublicFrame { sender, body: &message[FIXED_BYTES..], message, signature })
+}
+
+#[derive(Default)]
+struct PublicTranscript {
+    complaints: BTreeMap<(usize, usize), (Tb1Field, Tb1Field)>,
+    reveals: BTreeMap<usize, Vec<Tb1Field>>,
+    consistent: BTreeSet<usize>,
+}
+
+impl PublicTranscript {
+    fn apply(&mut self, phase: u8, dealer: usize, roster: Tb1Roster<'_>, frame: PublicFrame<'_>) -> Option<()> {
+        let key = roster.holder_keys.get(frame.sender)?;
+        if phase == 2 {
+            if frame.body.is_empty()
+                && !self.reveals.contains_key(&frame.sender)
+                && !self.consistent.contains(&frame.sender)
+                && signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT)
+            {
+                self.consistent.insert(frame.sender);
+            }
+            return Some(());
+        }
+        let (slot, fields) = frame.body.split_first_chunk::<4>()?;
+        let slot = u32::from_be_bytes(*slot) as usize;
+        if slot >= roster.coordinates.len() {
+            return None;
+        }
+        match phase {
+            0 if frame.sender != slot && !self.complaints.contains_key(&(frame.sender, slot)) => {
+                let (row, remainder) = fields.split_first_chunk::<FIELD_BYTES>()?;
+                let row = Tb1Field::from_bytes(row)?;
+                let column = Tb1Field::from_bytes(remainder.try_into().ok()?)?;
+                if signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT) {
+                    self.complaints.insert((frame.sender, slot), (row, column));
+                }
+            }
+            1 if frame.sender == dealer
+                && !self.reveals.contains_key(&slot)
+                && self.complaints.range((slot, 0)..=(slot, usize::MAX)).next().is_some() =>
+            {
+                let width = 2 * (roster.f + 1);
+                if fields.len() != width * FIELD_BYTES {
+                    return None;
+                }
+                if signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT) {
+                    let fields = fields
+                        .chunks_exact(FIELD_BYTES)
+                        .map(|bytes| Tb1Field::from_bytes(bytes.try_into().ok()?))
+                        .collect::<Option<Vec<_>>>()?;
+                    self.reveals.insert(slot, fields);
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn passed(&self, quorum: usize) -> bool {
+        self.complaints.is_empty()
+            || (self.consistent.len() >= quorum
+                && self.complaints.iter().all(|(&(i, j), &(row, column))| {
+                    self.complaints.get(&(j, i)).is_none_or(|&(reverse_row, reverse_column)| {
+                        (row, column) == (reverse_column, reverse_row)
+                            || self.reveals.contains_key(&i)
+                            || self.reveals.contains_key(&j)
+                    })
+                }))
+    }
+
+    fn root(&self, round: &[u8; 64], dealer: usize, cuts: &[Hash64; 4]) -> [u8; 64] {
+        let mut hash = Sha3_512::new()
+            .chain_update(b"MISAKA/private/TB1/VSS/public-transcript/v1")
+            .chain_update(round)
+            .chain_update((dealer as u64).to_be_bytes());
+        for cut in cuts {
+            hash.update(cut.as_bytes());
+        }
+        hash.update((self.complaints.len() as u64).to_be_bytes());
+        for (&(sender, peer), &(row, column)) in &self.complaints {
+            hash.update((sender as u64).to_be_bytes());
+            hash.update((peer as u64).to_be_bytes());
+            hash.update(row.to_bytes());
+            hash.update(column.to_bytes());
+        }
+        hash.update((self.reveals.len() as u64).to_be_bytes());
+        for (&holder, fields) in &self.reveals {
+            hash.update((holder as u64).to_be_bytes());
+            hash.update((fields.len() as u64).to_be_bytes());
+            for field in fields {
+                hash.update(field.to_bytes());
+            }
+        }
+        hash.update((self.consistent.len() as u64).to_be_bytes());
+        for &holder in &self.consistent {
+            hash.update((holder as u64).to_be_bytes());
+        }
+        hash.finalize().into()
+    }
+}
+
+/// Resolve a dealer's public outcome at the fixed phase boundaries. A holder
+/// still needs its own valid private output before signing Ready for this end.
+pub fn resolve_vss_end(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    roster: Tb1Roster<'_>,
+    round: &[u8; 64],
+    dealer: usize,
+    window: VssPublicWindow,
+    max_span: u64,
+) -> io::Result<Option<Tb1DealerEnd>> {
+    let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+    roster.root().map_err(|_| invalid("invalid VSS roster"))?;
+    let start = native.get_header(window.exchange_end).map_err(io::Error::other)?.blue_score;
+    let boundaries = [start, window.complaints_end, window.reveals_end, window.consistent_end];
+    let mut header = native.get_header(parent).map_err(io::Error::other)?;
+    if dealer >= roster.coordinates.len()
+        || !boundaries.windows(2).all(|scores| scores[0] < scores[1])
+        || header.blue_score < window.consistent_end
+        || header.blue_score - start > max_span
+    {
+        return Err(invalid("invalid VSS phase window"));
+    }
+    let mut cuts = [Hash64::default(); 4];
+    let mut blocks = Vec::new();
+    while header.blue_score >= start {
+        if let Ok(index) = boundaries.binary_search(&header.blue_score) {
+            cuts[index] = header.hash;
+        }
+        if header.blue_score == start {
+            break;
+        }
+        if header.blue_score <= window.consistent_end {
+            blocks.push((header.hash, header.blue_score));
+        }
+        let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
+        let prior = native.get_header(selected).map_err(io::Error::other)?;
+        if prior.blue_score >= header.blue_score {
+            return Err(invalid("nondecreasing VSS history predecessor"));
+        }
+        header = prior;
+    }
+    if cuts[0] != window.exchange_end || cuts.contains(&Hash64::default()) {
+        return Err(invalid("VSS phase cuts absent from the selected branch"));
+    }
+    let mut transcript = PublicTranscript::default();
+    for (hash, blue) in blocks.into_iter().rev() {
+        let phase = boundaries[1..].partition_point(|&end| end < blue);
+        if phase != 0 && transcript.complaints.is_empty() {
+            break;
+        }
+        let block = native.get_block(hash).map_err(io::Error::other)?;
+        if block.hash() != hash {
+            return Err(invalid("VSS body differs from the selected header"));
+        }
+        for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+            if let Some(frame) = decode_frame(&tx.payload, round, dealer, phase as u8, cuts[phase]) {
+                let _ = transcript.apply(phase as u8, dealer, roster, frame);
+            }
+        }
+    }
+    Ok(transcript.passed(roster.coordinates.len() - roster.f).then(|| Tb1DealerEnd {
+        position: window.consistent_end,
+        end: Tb1VssEnd { transcript_root: transcript.root(round, dealer, &cuts), end_anchor: cuts[3].as_bytes() },
+    }))
+}

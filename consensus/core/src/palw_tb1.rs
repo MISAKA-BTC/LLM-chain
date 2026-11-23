@@ -16,6 +16,7 @@ pub mod reconstruction;
 pub mod release_batch_carrier;
 pub mod releases;
 pub mod signatures;
+pub mod vss_public;
 
 use kaspa_math::{Uint576, Uint3072};
 use std::collections::{BTreeMap, BTreeSet};

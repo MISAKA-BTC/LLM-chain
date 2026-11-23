@@ -154,13 +154,15 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     use kaspa_consensus_core::palw_tb1::{
         qualification::{PreparedExecPanelCandidate, Tb1PublishedReadyWindow},
         ready_carrier::encode_ready,
+        vss_public::{VSS_PUBLIC_CONTEXT, VssBroadcast, VssPublicWindow, resolve_vss_end, vss_broadcast_message},
     };
 
     let parts = parts_custom(Some(FENCE), false, |p| arm_private_registration(p, false));
     let mut node = Rig::new(&parts, 0x12_c501_0000);
     stable_panel::arm(&mut node);
-    let end = stable_panel::next(&mut node, 0).await;
-    let after = end.header.blue_score;
+    let exchange_end = stable_panel::next(&mut node, 0).await;
+    let phase_start = exchange_end.header.blue_score;
+    let after = phase_start + 4;
     let deadline = after + 7;
     let keys: Vec<_> = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect();
     let public: Vec<_> = keys.iter().map(|key| key.verification_key.clone()).collect();
@@ -174,8 +176,8 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         purpose: Tb1MiningPurpose::Exec,
         schedule_id: [9; 64],
         close_blue_score: deadline + 4,
-        release_from_daa: end.header.daa_score + 25,
-        deadline_exclusive_daa: end.header.daa_score + 35,
+        release_from_daa: exchange_end.header.daa_score + 25,
+        deadline_exclusive_daa: exchange_end.header.daa_score + 35,
     };
     let panel = Tb1MiningRound {
         purpose: Tb1MiningPurpose::Panel,
@@ -186,18 +188,61 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         ..exec
     };
     let dealers = [0, 1, 2];
-    let ends = |tag: u8| {
-        std::array::from_fn::<_, 4, _>(|slot| {
-            Some(Tb1DealerEnd {
-                position: after,
-                end: Tb1VssEnd { transcript_root: [tag + slot as u8; 64], end_anchor: end.hash().as_bytes() },
-            })
-        })
-    };
-    let exec_ends = ends(15);
-    let panel_ends = ends(35);
     let exec_ref = exec.id();
     let panel_ref = panel.id();
+    let window = VssPublicWindow {
+        exchange_end: exchange_end.hash(),
+        complaints_end: phase_start + 1,
+        reveals_end: phase_start + 2,
+        consistent_end: after,
+    };
+    let publish = |node: &mut Rig, payloads| {
+        let txs = stable_panel::evidence_transactions(node, payloads);
+        stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
+    };
+    let signed = |dealer, sender, cut, broadcast| {
+        let mut message = vss_broadcast_message(&panel_ref, dealer, sender, cut, broadcast);
+        let signature = ml_dsa_65::sign(&keys[sender as usize].signing_key, &message, VSS_PUBLIC_CONTEXT, [17; 32]).unwrap();
+        message.extend_from_slice(signature.as_slice());
+        message
+    };
+    let complaints = [2, 3]
+        .into_iter()
+        .flat_map(|dealer| {
+            [0, 1].map(|sender| {
+                signed(
+                    dealer,
+                    sender,
+                    exchange_end.hash(),
+                    VssBroadcast::Complaint { peer: 1 - sender, row_at_peer: field(6), column_at_peer: field(7) },
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let template = publish(&mut node, complaints);
+    let complaint_cut = node.take(template, "conflicting joint VSS complaints").await;
+    let row = [field(9), field(1)];
+    let column = [field(9), field(2)];
+    let reveal = signed(2, 2, complaint_cut.hash(), VssBroadcast::Reveal { holder: 0, row: &row, column: &column });
+    let template = publish(&mut node, vec![reveal]);
+    let reveal_cut = node.take(template, "VSS dealer resolves one joint complaint").await;
+    assert!(resolve_vss_end(node.api().as_ref(), reveal_cut.hash(), roster, &panel_ref, 2, window, 16).is_err());
+    for dealer in [2, 3] {
+        let consistent = [1, 2, 3].map(|sender| signed(dealer, sender, reveal_cut.hash(), VssBroadcast::Consistent));
+        let template = publish(&mut node, consistent.into());
+        node.take(template, "signed VSS Consistent quorum").await;
+    }
+    let end_cut = node.chain.sink();
+    let ends = |round_ref| {
+        std::array::from_fn::<_, 4, _>(|dealer| {
+            resolve_vss_end(node.api().as_ref(), end_cut, roster, round_ref, dealer, window, 16).unwrap()
+        })
+    };
+    let exec_ends = ends(&exec_ref);
+    let panel_ends = ends(&panel_ref);
+    assert!(panel_ends[3].is_none());
+    assert_eq!(panel_ends[2].unwrap().end.end_anchor, end_cut.as_bytes());
+    assert_ne!(panel_ends[2].unwrap().end.transcript_root, exec_ends[2].unwrap().end.transcript_root);
     let payloads = |round_ref, ends: &[Option<Tb1DealerEnd>], dealer_slot: usize, wrong_key| {
         (0..3)
             .map(|holder_slot| {
@@ -209,10 +254,6 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
                 encode_ready(&Tb1Ready { signature: signature.as_slice(), ..row }).unwrap()
             })
             .collect::<Vec<_>>()
-    };
-    let publish = |node: &mut Rig, payloads| {
-        let txs = stable_panel::evidence_transactions(node, payloads);
-        stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
     };
     for dealer in dealers {
         for (round_ref, ends) in [(&exec_ref, &exec_ends), (&panel_ref, &panel_ends)] {
