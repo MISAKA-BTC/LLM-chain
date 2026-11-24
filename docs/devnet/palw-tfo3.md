@@ -14,6 +14,9 @@ inputs, measured replay budget and P200 policy are in
 
 Put the executables printed by `doctor` on PATH or in `--bin-dir`. Build
 `misaka-rfc12-private-node` with the `private-integration-clock` feature.
+Build the first-assignment signer with
+`cargo build --release -p misaka-palw-gateway --example protected_capital_assignment`.
+The doctor also looks for it under `--bin-dir/examples`.
 Full mode also uses a compatible Studio daemon and the native receipt observer
 from `scripts/drills/protected_receipt_observe.rs`. Keep test keys, bootstrap
 logs, DBs and inference material inside the private working directory.
@@ -43,7 +46,11 @@ In a second terminal:
 ./scripts/palw-devnet down
 ```
 
-Full award requests require completed registration. The owner checks admission
+On a new network, the owner signs the first executor assignment to the registered
+model using independent carrier funds. It retains the signed transaction,
+submits it to the heartbeat builder, and advances normal blocks until three peers
+report an effective assignment at the same tip. An existing allocation to another
+model requires operator review. Full award requests require completed registration. The owner checks admission
 prerequisites before invoking the Studio workflow and stores the readback in
 `before-inference.json`. Online doctor reads the native fence schedule,
 model allocation, executor assignment, bond status and fee outputs at one tip.

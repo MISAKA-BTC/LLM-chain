@@ -10,6 +10,7 @@ import time
 
 from protected_private_registration_run import run, studio_lifecycle, write_new
 from palw_devnet_live import observe
+from palw_devnet_assignment import ensure_assignment
 from rfc12_acceptance_observe import sha256_file
 
 
@@ -94,6 +95,8 @@ def serve(home, cfg):
                     return
 
         def registered(registration, clients, step, logs, executor):
+            if 'capitalAssignmentSigner' in cfg['studio']:
+                ensure_assignment(cfg, out, clients, step)
             write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash']))
             while not (out / 'award.request').exists():
                 for c in clients:

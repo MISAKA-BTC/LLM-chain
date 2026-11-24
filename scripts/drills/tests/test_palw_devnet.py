@@ -12,6 +12,20 @@ from rfc12_acceptance_observe import sha256_file
 
 
 class DevnetTests(unittest.TestCase):
+    def test_first_assignment_uses_the_native_pending_and_effective_rows(self):
+        from palw_devnet_assignment import assignment_phase
+        view = dict(fence=dict(status='active'), assigned=False, sequence=None)
+        self.assertEqual(assignment_phase(view, 'model'), 'unassigned')
+        allocation = [dict(model='model', amountSompi=1)]
+        pending = dict(view, assigned=True, sequence=1, pending=allocation)
+        self.assertEqual(assignment_phase(pending, 'model'), 'pending')
+        self.assertEqual(assignment_phase(dict(pending, pending=None, effective=allocation), 'model'), 'effective')
+        with self.assertRaisesRegex(ValueError, 'existing allocation preserved'):
+            assignment_phase(pending, 'other')
+        with self.assertRaisesRegex(ValueError, 'fence is inactive'):
+            assignment_phase(dict(view, fence=dict(status='dormant')), 'model')
+
+
     def test_profile_material_and_seat_ownership(self):
         for name, digest in read(PROFILE / 'model-sha256.json').items():
             if name not in ('model.palwtir', 'tokenizer.json'):

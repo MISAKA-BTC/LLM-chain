@@ -17,7 +17,7 @@ ROOT = HERE.parent.parent
 PROFILE = HERE / 'profiles/tfo3'
 TOOLS = ('misaka-rfc12-private-node', 'misaka', 'palw-class', 'palw-evidence',
          'misaka-studiod', 'protected-receipt-observe', 'misaka-palw-gateway',
-         'misaka-palw-fp-rail', 'palw-tir-fp-worker', 'palw-protected-material')
+         'misaka-palw-fp-rail', 'palw-tir-fp-worker', 'palw-protected-material', 'protected_capital_assignment')
 SEATS = ((2, 3, 4), (0, 5, 6), (1, 7))
 
 
@@ -48,6 +48,8 @@ def preflight(args):
             artifacts[name] = str(path)
     for name in TOOLS:
         candidate = args.bin_dir / name
+        if name == 'protected_capital_assignment' and not candidate.is_file():
+            candidate = args.bin_dir / 'examples' / name
         resolved = str(candidate.resolve()) if candidate.is_file() else shutil.which(name)
         if not resolved or not os.access(resolved, os.X_OK):
             errors.append(f'missing executable: {name} (bin-dir or PATH)')
@@ -122,6 +124,7 @@ def initialize(args, report):
                provider=dict(executable=tools['palw-evidence'], port=base+40, maxStoreGiB=1),
                studio=dict(port=base+41, executable=tools['misaka-studiod'], settings=str(home / 'studio.json'),
                            models=str(models), receiptValidator=tools['protected-receipt-observe'], producerPeer=1,
+                           capitalAssignmentSigner=tools['protected_capital_assignment'],
                            timeoutSeconds=432000, prompt='Continue the sequence: one, two,', maxTokens=1),
                startupTimeoutSeconds=900, stepSettleSeconds=240, stepTimeoutSeconds=300, maximumClockSteps=60000,
                initialTimestampMs=boot['genesisTimestampMs'])
