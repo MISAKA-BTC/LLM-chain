@@ -57,13 +57,14 @@ Fresh S3 homes use 16,000,000 times the original base slash price per normalized
 
 S3 requires a 12-bit native heartbeat PoW and fixes the receipt target at genesis to the ordinary compute-priced target multiplied by 16,384, capped at one quarter of the maximum ticket value. The native draw still uses the claim, beacon and quantum index. Use `--genesis-model` in place of `--short-award` and a separate fresh home for the P200 receipt difficulty. Both profiles commit the SmolLM2 class and tokenizer declaration at DAA 0. They publish its layout and container binding, register the tokenizer inventory and query the native Studio workload price. When all three peers can already price the genesis job, Studio can proceed immediately. If allocation is needed, the executor signs its capital assignment on chain. Each profile has its own genesis salt prefix.
 
-In a second terminal:
+For the S3 run above, use the same home in the second terminal.
 
 ```sh
-./scripts/palw-devnet doctor --online
-./scripts/palw-devnet test award --mode full
-./scripts/palw-devnet diagnose --claim "$CLAIM"
-./scripts/palw-devnet down
+devnet_home=.palw-devnet/studio-short
+./scripts/palw-devnet doctor --online --home "$devnet_home"
+./scripts/palw-devnet test award --mode full --home "$devnet_home" --prompt 'Continue the sequence: two, three,'
+./scripts/palw-devnet diagnose --home "$devnet_home" --claim "$CLAIM"
+./scripts/palw-devnet down --home "$devnet_home"
 ```
 
 The private heartbeat builder checks each template against its permitted parent and DAA.
@@ -155,7 +156,7 @@ compaction files and snapshots.
 ### Original 24-bit heartbeat on Apple silicon
 
 The private node accepts optional nonce candidates over a local directory.
-For a G1 run, start the bounded Metal worker in another terminal with the same
+For a G1 or G2 run, start the bounded Metal worker in another terminal with the same
 directory. The node checks each candidate with its normal header verifier.
 
 ```sh
