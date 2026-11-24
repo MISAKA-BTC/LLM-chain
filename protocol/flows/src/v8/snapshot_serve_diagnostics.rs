@@ -62,7 +62,9 @@ impl ServeFailure {
     }
 
     pub fn encoding(error: &io::Error) -> Self {
-        let reason = if error.kind() == io::ErrorKind::InvalidData {
+        let reason = if error.get_ref().is_some_and(|cause| cause.is::<kaspa_utils::storage_budget::StorageRefusal>()) {
+            "storage_budget"
+        } else if error.kind() == io::ErrorKind::InvalidData {
             match error.to_string().as_str() {
                 "snapshot exceeds existing total byte cap" => "byte_cap",
                 "snapshot serialization lease expired" => "lease_expired",

@@ -110,19 +110,22 @@ async fn real_peer_transfer(wrong_preimage: bool) {
     let source = Source { state };
     let point = Hash64::from_u64_word(900);
     let nonce = [31; 32];
-    // Both sessions run in the same test process. Give the receiving peer its
-    // own capped disk budget, below the wire maximum but above this fixture.
+    // Both peers run in the same process, with separate spill budgets below the wire maximum.
     use kaspa_utils::storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
     let category = StorageCategory::IbdSpill;
     let mut config = StorageBudgetConfig::for_cap(std::env::temp_dir(), 1 << 30);
     config.budgets[category.index()] = 64 << 20;
+    let serving_disk = StorageBudget::with_probe(config.clone(), Arc::new(|_| Some(1 << 40)));
     let disk = StorageBudget::with_probe(config, Arc::new(|_| Some(1 << 40)));
-    let mut spill = SnapshotSpill::for_receive().unwrap();
+    let mut spill = SnapshotSpill::new().unwrap();
     spill.storage = Some(disk.reserve(category, 0).unwrap());
     let mut receiving_spill = Some(spill);
-    let sender = SnapshotSender::encode_row_snapshot(SnapshotSpill::new().unwrap(), point, &carriage, &[], nonce, &source).unwrap();
+    let mut serving_spill = SnapshotSpill::new().unwrap();
+    serving_spill.storage = Some(serving_disk.reserve(category, 0).unwrap());
+    let sender = SnapshotSender::encode_row_snapshot(serving_spill, point, &carriage, &[], nonce, &source).unwrap();
     assert!(sender.count >= 2, "fixture must cross real4MiB packet boundaries");
     let wire_bytes = sender.total;
+    assert_eq!(serving_disk.snapshot().reserved[category.index()], wire_bytes);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
