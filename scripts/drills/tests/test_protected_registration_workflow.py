@@ -175,6 +175,35 @@ class RegistrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'never began registration'):
                 warmup_checkpoint(config, root, dict(profile=profile))
 
+    def test_next_inference_requires_a_completed_loss_on_every_peer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            profile = dict(genesis=h(1))
+            cfg = dict(peers=[{}, {}, {}], initialTimestampMs=10)
+            original = dict(expected=dict(claim=h(2)), origin=dict(block=h(3)))
+            draw = dict(allLoseThroughDeadline=True, winningIndices=[])
+            loss = dict(status='ticket-lost', peers=[dict(sink=h(4), draw=draw) for _ in cfg['peers']],
+                        expected=original['expected'], original=original['origin'])
+            files = {'registration-result.json': {}, 'run.json': cfg, 'exit.json': dict(status='ticket-lost', exitCode=3),
+                     'studio/original.json': original, 'studio/studio-run.json': {}, 'studio/studio-evidence.json': {},
+                     'clock/clock.json': dict(version=1, genesis=h(1), timestampMs=20)}
+            for index in range(3):
+                files[f'peer-{index}/rfc12-private-probe-v1.json'] = profile
+            def save(name, value):
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps(value))
+            for name, value in files.items():
+                save(name, value)
+            def check():
+                save('studio/ticket-loss.json', loss)
+                save('result.json', loss)
+                return warmup_checkpoint(cfg, root, dict(profile=profile), admitted=True, after_ticket_loss=True)
+            self.assertEqual(check()[1], 20)
+            loss['peers'][-1]['draw'] = dict(allLoseThroughDeadline=False, winningIndices=[])
+            with self.assertRaisesRegex(ValueError, 'same terminal losing draw'):
+                check()
+
     def test_seat_uses_registered_tokenizer_with_separately_configured_artifact(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

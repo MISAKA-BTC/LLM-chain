@@ -24,3 +24,10 @@ python3 scripts/drills/palw_receipt_archive_suffix.py \
 ```
 
 最小プールの独立試験は `cargo run --locked -p kaspa-consensus-core --example tfo3_gate_c_minimum_pool` で実行する。S3と同じ区分のgenesis設定で通常の適格性判定と復元抽選を呼び、producerのみのプールが空になることと、成熟した別operatorが1人なら75位置すべてがそのbondに割り当てられることを確認する。必要な賛成は41位置。このfixtureは割り当てまでを検証し、認証署名の生成やFinalの成立は扱わない。実走の8席の構成は保存済みS3台帳に従う。
+
+3ピアが同じbeaconについて使用期限までの落選を返し、前回の終了コードが3だった場合は、停止済みの同じS3台帳で次の実推論を実行できる。前回の `ticket-loss.json` と選択チェーンの所属を確認し、証拠ストアと登録済みモデルを引き継ぐ。以下の2行は別ターミナルで実行する。試行回数、所要時間、保存領域の上限は実走ごとに決める。
+
+```sh
+scripts/palw-devnet up --home "$HOME_DIR" --after-ticket-loss --resume-gateway "$GATEWAY"
+scripts/palw-devnet test award --home "$HOME_DIR" --mode full --prompt 'Continue the sequence: seven, eight,'
+```

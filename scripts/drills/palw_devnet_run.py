@@ -82,11 +82,15 @@ def wait_command(home, out, command):
     return result['exitCode']
 
 
-def resume_options(previous, cfg):
+def resume_options(previous, cfg, *, after_ticket_loss=False):
+    if after_ticket_loss and previous is None:
+        raise ValueError('next inference requires an existing terminal losing claim')
     if previous is None:
         return {}
     bootstrap = json.loads(Path(cfg['registration']['bootstrap']).read_bytes())
-    if (previous / 'studio/receipt-checkpoint.json').is_file():
+    if after_ticket_loss:
+        stage = 'claim'
+    elif (previous / 'studio/receipt-checkpoint.json').is_file():
         receipt_checkpoint(previous)
         stage = 'settlement'
     elif (previous / 'studio/original.json').is_file():
@@ -103,19 +107,19 @@ def resume_options(previous, cfg):
         raise ValueError(f'registration interrupted; inspect signed submission checkpoint: {previous}')
     # Validate before publishing a successor. A rejected checkpoint stays current.
     warmup_checkpoint(cfg, previous, bootstrap, studio=stage == 'studio', admitted=stage in ('claim','settlement'),
-                      settlement=stage == 'settlement', tokenizer=stage == 'active_tokenizer')
+                      settlement=stage == 'settlement', tokenizer=stage == 'active_tokenizer', after_ticket_loss=after_ticket_loss)
     return {'resume_' + stage: previous}
 
 
-def serve(home, cfg, resume_node=None, resume_gateway=None):
+def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss=False):
     with (home / 'owner.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
-        resume = resume_options(previous, cfg)
+        resume = resume_options(previous, cfg, after_ticket_loss=after_ticket_loss)
         gateway_build = None
         if resume_gateway is not None:
-            if 'resume_studio' not in resume:
+            if 'resume_studio' not in resume and not after_ticket_loss:
                 raise ValueError('--resume-gateway requires a registered checkpoint before inference')
             binary = resume_gateway.resolve(strict=True)
             gateway_build = dict(path=str(binary), sha256=sha256_file(binary))
@@ -144,7 +148,13 @@ def serve(home, cfg, resume_node=None, resume_gateway=None):
                     return
 
         def registered(registration, clients, step, logs, executor):
-            if 'resume_settlement' in resume or 'resume_claim' in resume:
+            if after_ticket_loss:
+                from protected_claim_observation import block_read
+                loss = json.loads((previous / 'studio/ticket-loss.json').read_bytes())
+                for rpc in clients:
+                    if not block_read(rpc, loss['peers'][0]['sink'])['verboseData']['isChainBlock']:
+                        raise ValueError('terminal losing draw left the selected chain')
+            elif 'resume_settlement' in resume or 'resume_claim' in resume:
                 write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash'], resumed=True))
                 if 'resume_settlement' in resume:
                     return resume_receipt_settlement(cfg, out, previous, registration, clients, step)
@@ -166,6 +176,8 @@ def serve(home, cfg, resume_node=None, resume_gateway=None):
             await_quote(cfg, out, registration['chain'], clients, executor, step)
             payload = (out / 'award.request').read_text()
             prompt = json.loads(payload)['prompt'] if payload else cfg['studio']['prompt']
+            if after_ticket_loss and prompt == json.loads((previous / 'studio/studio-run.json').read_bytes())['prompt']:
+                raise ValueError('next Studio inference requires a new prompt')
             return run_queue(cfg, out, registration, clients, step, logs, executor, prompt, gateway_build=gateway_build)
 
         watcher = threading.Thread(target=stop_requested, daemon=True)
@@ -173,7 +185,7 @@ def serve(home, cfg, resume_node=None, resume_gateway=None):
         try:
             # The private clock binds each heartbeat template to the current parent.
             # Tokenizer controls also bind the signed transaction to its reserved DAA.
-            result = run(cfg, out, registered, isolated_node=node, node_build=node_build, **resume)
+            result = run(cfg, out, registered, isolated_node=node, node_build=node_build, after_ticket_loss=after_ticket_loss, **resume)
             status = result.get('status')
             if status not in ('receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
                 raise ValueError(f'unexpected terminal receipt outcome: {status}')

@@ -415,7 +415,7 @@ def isolated_replay_holding(output, artifact, raw):
     return holding / artifact.name
 
 
-def warmup_checkpoint(config, previous, bootstrap, *, inventory=False, tokenizer=False, studio=False, admitted=False, settlement=False):
+def warmup_checkpoint(config, previous, bootstrap, *, inventory=False, tokenizer=False, studio=False, admitted=False, settlement=False, after_ticket_loss=False):
     """Resume only native warmup from the original owned databases."""
     require(previous.is_absolute() and previous.is_dir(), 'warmup run must be an absolute existing directory')
     require(json.loads((previous / 'run.json').read_text()) == config,
@@ -424,7 +424,19 @@ def warmup_checkpoint(config, previous, bootstrap, *, inventory=False, tokenizer
         studio_dir = previous / 'studio'
         completed = previous / 'result.json'
         require((previous / 'registration-result.json').is_file(), 'Studio registration is missing')
-        if settlement:
+        if after_ticket_loss:
+            require(admitted and not settlement, 'next inference requires an admitted terminal loss')
+            loss = json.loads((studio_dir / 'ticket-loss.json').read_bytes())
+            exit_status = json.loads((previous / 'exit.json').read_bytes())
+            original = json.loads((studio_dir / 'original.json').read_bytes())
+            require(exit_status == dict(status='ticket-lost', exitCode=3) and json.loads(completed.read_bytes()) == loss
+                    and loss['status'] == 'ticket-lost' and loss['expected'] == original['expected']
+                    and loss['original'] == original['origin'] and len(loss['peers']) == len(config['peers'])
+                    and len({peer['sink'] for peer in loss['peers']}) == 1
+                    and all(peer['draw']['allLoseThroughDeadline'] and not peer['draw']['winningIndices']
+                            and peer['draw'] == loss['peers'][0]['draw'] for peer in loss['peers']),
+                    'next inference requires the same terminal losing draw on every peer')
+        elif settlement:
             receipt_checkpoint(previous)
         else:
             require(not completed.exists(), 'Studio lifecycle already has a terminal result')
@@ -502,7 +514,7 @@ def continue_active_tokenizer(checkpoint, workflow, clients, expected, relay_con
 
 
 def run(config, output, after_registration=None, resume_warmup=None, *, resume_inventory=None,
-        resume_tokenizer=None, tokenizer_clock_checkpoint=None, resume_active_tokenizer=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False, node_build=None):
+        resume_tokenizer=None, tokenizer_clock_checkpoint=None, resume_active_tokenizer=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False, node_build=None, after_ticket_loss=False):
     require(sum(path is not None for path in (resume_warmup, resume_inventory, resume_tokenizer, resume_active_tokenizer, resume_studio, resume_claim, resume_settlement)) <= 1, 'choose one checkpoint')
     require(tokenizer_clock_checkpoint is None or resume_tokenizer is not None,
             'a separate clock checkpoint requires a tokenizer resume')
@@ -557,7 +569,7 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
         appdirs = [output / f'peer-{index}' for index in range(len(peers))]
         initial_timestamp = config['initialTimestampMs']
     else:
-        appdirs, initial_timestamp = warmup_checkpoint(config, checkpoint, bootstrap, inventory=resume_inventory is not None, tokenizer=resume_tokenizer is not None or resume_active_tokenizer is not None, studio=resume_studio is not None, admitted=resume_claim is not None, settlement=resume_settlement is not None)
+        appdirs, initial_timestamp = warmup_checkpoint(config, checkpoint, bootstrap, inventory=resume_inventory is not None, tokenizer=resume_tokenizer is not None or resume_active_tokenizer is not None, studio=resume_studio is not None, admitted=resume_claim is not None, settlement=resume_settlement is not None, after_ticket_loss=after_ticket_loss)
     if tokenizer_clock_checkpoint is not None:
         clock_resume = json.loads((tokenizer_clock_checkpoint / 'warmup-resume.json').read_text())
         require(clock_resume['source'] == str(resume_tokenizer),
