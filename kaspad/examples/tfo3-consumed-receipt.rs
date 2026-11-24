@@ -14,8 +14,8 @@ use kaspa_consensus_core::{
         PALW_SECURITY_CERTIFICATION_TABLE_V1, PalwClaimCertificationRowV1, certification_claim_key_v1, palw_certification_id_v1,
     },
     palw_state_v2::{
-        PalwBlockContextV2, PalwClaimPhaseV2, PalwClaimSourceV2, PalwFpPricingV1, PalwStateCarriageV2,
-        palw_fp_quantum_receipt_target_v1,
+        PalwBlockContextV2, PalwChainStateV2, PalwClaimPhaseV2, PalwClaimSourceV2, PalwFpPricingV1, PalwStateCarriageV2,
+        PalwStateParamsV2, palw_fp_quantum_receipt_target_v1,
     },
 };
 use kaspa_rpc_core::RpcHeader;
@@ -61,6 +61,24 @@ fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn Error>> {
         return Err("private audit input exceeds its bound".into());
     }
     Ok(bytes)
+}
+
+/// Identify the retained attempt behind the state's actual settlement frontier.
+fn frontier_attempt(state: &PalwChainStateV2, params: &PalwStateParamsV2) -> Option<serde_json::Value> {
+    let (blue_score, block) = state.safe_frontier();
+    state.claims_iter().find_map(|(id, claim)| {
+        let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { return None };
+        if claim.accepted_block != block
+            || claim.accepted_blue_score != blue_score
+            || !matches!(claim.source, PalwClaimSourceV2::Attempt)
+            || !kaspa_consensus_core::palw_rfc0018_v1::palw_gate_c_advances_frontier_v1(params, state, id, claim)
+        {
+            return None;
+        }
+        let certified_daa = kaspa_consensus_core::palw_security_certification_v1::palw_claim_certified_daa_v1(state, id);
+        Some(json!({"block":block,"claim":id,"blueScore":blue_score,"acceptedDaa":claim.accepted_daa,
+                    "finalDaa":final_daa,"certifiedDaa":certified_daa}))
+    })
 }
 
 /// Exercise the native reorg journal on a cold snapshot, using the payment child's
@@ -118,8 +136,11 @@ fn replay_cold_journal(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>
     if reapplied != applied || reapplied.state_root() != root {
         return Err("reapplying the stored delta changed the original award state".into());
     }
-    println!("{}", json!({"block":point.block,"powAlgoId":header.pow_algo_id,"daa":point.daa_score,"appliedRoot":root,
-                         "parent":parent,"revertedRoot":parent_root,"journalEntries":delta.entries.len(),"fullStateRestored":true}));
+    println!(
+        "{}",
+        json!({"block":point.block,"powAlgoId":header.pow_algo_id,"daa":point.daa_score,"appliedRoot":root,
+                         "parent":parent,"revertedRoot":parent_root,"frontierAttempt":frontier_attempt(&applied, &bundle.state),"journalEntries":delta.entries.len(),"fullStateRestored":true})
+    );
     Ok(())
 }
 
@@ -338,7 +359,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "{}",
         json!({"stateRoot":capture.root,"statePoint":point.block,"receipt":header.hash,"claim":capture.claim,
-        "quantumIndex":spend.quantum_index,"spendId":spend_id,"ticket":ticket.to_string(),"target":target.to_string(),
+        "frontierAttempt":frontier_attempt(&state, &bundle.state),"quantumIndex":spend.quantum_index,"spendId":spend_id,"ticket":ticket.to_string(),"target":target.to_string(),
         "payoutMaturity":{"acceptedDaa":capture.payout_accepted_daa,"ageDaa":payout_age,"classicFloorDaa":params.coinbase_maturity(),
         "maturityWithoutAnchorDaa":params.coinbase_spend_maturity(),"classicFloorReached":payout_age>=params.coinbase_maturity(),
         "spendableWithoutAnchor":payout_age>=params.coinbase_spend_maturity()},"awardParentRoot":capture.award_parent_root,"awardParent":pre_point.block,"awardAccounting":accounting,"nativeAdmissionError":"QuantumAlreadySpent","beacon":beacon.beacon_block,

@@ -43,3 +43,5 @@ cargo test --locked -p kaspa-database --test private_palw_journal -- --ignored -
 ```
 
 決済後の3ピアreorg試験は、共通受賞ブロック以降の分岐を通常の合意で切り替える。各ピアの停止済み試験コピーでは、同じ実受賞ブロックの保存済みdeltaを支払子が認証したcarriageからメモリ内で巻き戻し、再適用する。`awardJournalReplay` に受賞直前・直後のroot、完全な状態の再現、各終了コードを記録する。
+
+Gate C適用中の旧決済方式では、決済後のreorg検証が選択状態のsafe frontierに一致するattemptのブロックhash、claim ID、受付DAA、Final DAA、認証DAAを取り出す。その受付DAAがworker UTXOの受付DAA以降であることを照合する。S3の保存済みDAA 4614で行った事前試験では、3ピアが同じattempt（受付4000、Final 4442、認証4512）を保持していた。この数値は受賞前のfrontierに対応する。

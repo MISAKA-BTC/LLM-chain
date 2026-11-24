@@ -1,0 +1,72 @@
+{
+  "snapshot": "a836285ca70141d2aa35d7505f3cbcef",
+  "mode": "pre-award retained settlement frontier attempt",
+  "peers": [
+    {
+      "peer": 0,
+      "block": "2e6b9bb760ce2393c3c125fb540526d60deab9ab0cad6dec12384f5282138b3b09cd76a4278fe80821b18cab331aae59ed8a7a47af15dce74d57cfb056d9acee",
+      "root": "8ae89b29c31ab734ecc32d34caff16af6d8b080722f9914e6292167046c50b83715a2cd2fb92e03374e8e73e4c91f59c1dd1a43a26fcc2ee36fa3f6230766451",
+      "daa": 4614,
+      "attempt": {
+        "acceptedDaa": 4000,
+        "block": "ca36e4625bbf92df38981fed3b23dff66f1463bc8a4c47eec93578e5a2e22627519ff214e2214c47d834fe15c08ee32206d2737c1b4ee4e3f1fbbffd1e3b9a2f",
+        "blueScore": 8011,
+        "certifiedDaa": 4512,
+        "claim": "7f2e1c87bd2890d51e23a6afc599ced5d23ee4cc4e1efe2e30826ee9288ebf9f3bcb58c819ac6ee5d4456a988464f501dacc693f5a0e49586809b44153e8de28",
+        "finalDaa": 4442
+      },
+      "exitCode": 0,
+      "liveReadback": {
+        "phase": "final",
+        "finalDaa": 4442,
+        "certification": "certified",
+        "selectedBlock": "ca36e4625bbf92df38981fed3b23dff66f1463bc8a4c47eec93578e5a2e22627519ff214e2214c47d834fe15c08ee32206d2737c1b4ee4e3f1fbbffd1e3b9a2f",
+        "algo": 6
+      }
+    },
+    {
+      "peer": 1,
+      "block": "0e0358179d2a93ea65c002ad25d746d9fb76eae903bba24da5a437b9d0b2e7ab2a2a355fcd0d9e05451b4f5b6a426d62a3d96a3200d2422bb61e00f1c08ae0e8",
+      "root": "749bf7499b6dfbb7dde1c51d865961b6f917a013ec0a71f75cf457661ab493e1f715be2372156007bbe564cca78b471bc4d81bd2ae4570e3311399e5d3974a00",
+      "daa": 4614,
+      "attempt": {
+        "acceptedDaa": 4000,
+        "block": "ca36e4625bbf92df38981fed3b23dff66f1463bc8a4c47eec93578e5a2e22627519ff214e2214c47d834fe15c08ee32206d2737c1b4ee4e3f1fbbffd1e3b9a2f",
+        "blueScore": 8011,
+        "certifiedDaa": 4512,
+        "claim": "7f2e1c87bd2890d51e23a6afc599ced5d23ee4cc4e1efe2e30826ee9288ebf9f3bcb58c819ac6ee5d4456a988464f501dacc693f5a0e49586809b44153e8de28",
+        "finalDaa": 4442
+      },
+      "exitCode": 0,
+      "liveReadback": {
+        "phase": "final",
+        "finalDaa": 4442,
+        "certification": "certified",
+        "selectedBlock": "ca36e4625bbf92df38981fed3b23dff66f1463bc8a4c47eec93578e5a2e22627519ff214e2214c47d834fe15c08ee32206d2737c1b4ee4e3f1fbbffd1e3b9a2f",
+        "algo": 6
+      }
+    },
+    {
+      "peer": 2,
+      "block": "0e0358179d2a93ea65c002ad25d746d9fb76eae903bba24da5a437b9d0b2e7ab2a2a355fcd0d9e05451b4f5b6a426d62a3d96a3200d2422bb61e00f1c08ae0e8",
+      "root": "749bf7499b6dfbb7dde1c51d865961b6f917a013ec0a71f75cf457661ab493e1f715be2372156007bbe564cca78b471bc4d81bd2ae4570e3311399e5d3974a00",
+      "daa": 4614,
+      "attempt": {
+        "acceptedDaa": 4000,
+        "block": "ca36e4625bbf92df38981fed3b23dff66f1463bc8a4c47eec93578e5a2e22627519ff214e2214c47d834fe15c08ee32206d2737c1b4ee4e3f1fbbffd1e3b9a2f",
+        "blueScore": 8011,
+        "certifiedDaa": 4512,
+        "claim": "7f2e1c87bd2890d51e23a6afc599ced5d23ee4cc4e1efe2e30826ee9288ebf9f3bcb58c819ac6ee5d4456a988464f501dacc693f5a0e49586809b44153e8de28",
+        "finalDaa": 4442
+      },
+      "exitCode": 0,
+      "liveReadback": {
+        "phase": "final",
+        "finalDaa": 4442,
+        "certification": "certified",
+        "selectedBlock": "ca36e4625bbf92df38981fed3b23dff66f1463bc8a4c47eec93578e5a2e22627519ff214e2214c47d834fe15c08ee32206d2737c1b4ee4e3f1fbbffd1e3b9a2f",
+        "algo": 6
+      }
+    }
+  ]
+}

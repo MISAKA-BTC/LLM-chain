@@ -178,6 +178,13 @@ def run(home, snapshot, output, base, registered, validator):
                 outcome['after'] = accounting(clients, expected, claim, receipt, payouts, quantum)
                 if claim:
                     outcome['repeatedSpend'] = check_consumed(clients, cfg, policy, expected, claim, receipt, payouts[0], work, validator)
+                    settled = outcome['after']['settlement'][0]['settlement']
+                    if settled.get('dnsRetiredAt') is None and settled.get('securityCertificationPremise'):
+                        anchor = outcome['repeatedSpend']['audit']['frontierAttempt']
+                        require(anchor and anchor['claim'] != claim and anchor['certifiedDaa'] is not None
+                                and anchor['acceptedDaa'] >= payouts[0]['output']['blockDaaScore']
+                                and anchor['acceptedDaa'] <= anchor['finalDaa'] <= anchor['certifiedDaa'],
+                                'paid UTXO lacks a covering certified attempt in the audited selected state')
                 require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
             else:
                 outcome[branch]['clockMs'] = clock.current
