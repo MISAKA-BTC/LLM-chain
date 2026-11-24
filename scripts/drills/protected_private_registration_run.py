@@ -598,6 +598,42 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
             client.sock.settimeout(step_timeout)
             clients.append(client)
             chain_identity(client, expected)
+        def capture_failure(kind, error, traceback):
+            if error is None or not isinstance(error, Exception) or isolated_node is None:
+                return
+            # These sockets are owned by this run and close immediately after the audit.
+            # A failed peer must not prevent evidence collection from its two neighbours.
+            claim = None
+            peers_at_failure = []
+            try:
+                original = output / 'studio/original.json'
+                if original.exists():
+                    claim = json.loads(original.read_bytes())['expected']['claim']
+                for i, rpc in enumerate(clients):
+                    row = dict(peer=i)
+                    try:
+                        rpc.sock.settimeout(3)
+                        before, stamp = chain_identity(rpc, expected)
+                        row.update(selectedParent=before['sink'], daa=before['virtualDaaScore'])
+                        vesting = rpc.call('getPalwRewardVesting', dict(
+                            bond='', payoutAddress='', claimId=claim or '', limit=1, after='', execAfter=''))
+                        if claim:
+                            kernel = rpc.call('getPalwKernelClaim', dict(claimId=claim))
+                            if kernel.get('diagnosticJson'):
+                                row['diagnostic'] = json.loads(kernel['diagnosticJson'])
+                        if (vesting['available'] and vesting['native']['tipDaa'] == before['virtualDaaScore']
+                                and chain_identity(rpc, expected)[1] == stamp):
+                            row['stateRoot'] = hash64(vesting['stateRoot'])
+                    except Exception as diagnostic_error:
+                        row['readError'] = str(diagnostic_error)
+                    peers_at_failure.append(row)
+                write_new(output / 'failure-context.json', dict(
+                    exception=kind.__name__, cause=str(error), claim=claim, peers=peers_at_failure,
+                    retry='reconcile the last signed carrier and selected state before restarting'))
+            except (ValueError, KeyError, OSError) as capture_error:
+                print(f'failure context unavailable: {capture_error}', flush=True)
+
+        stack.push(capture_failure)
         for client in clients[1:]:
             client.call('addPeer', {'peerAddress': {'ip': '127.0.0.1', 'port': peers[0]['p2p']}, 'isPermanent': True})
 
