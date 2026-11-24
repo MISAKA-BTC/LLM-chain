@@ -1260,21 +1260,6 @@ def until_claim_observation(stage, read, *, step, timeout, deadline, check_alive
     raise TimeoutError(stage)
 
 
-def resubmit_selected_receipt(clients, producer, receipt, path):
-    block = block_read(clients[producer], receipt, transactions=True)
-    require(block['verboseData']['isChainBlock'] and block['transactions'], 'receipt body unavailable or off-chain')
-    reports = []
-    try:
-        for index, client in enumerate(clients):
-            report = client.call('submitBlock', dict(block=block, allowNonDAABlocks=False))['report']
-            reports.append(dict(peer=index, report=report))
-    finally:
-        write_new(path, dict(blockHash=receipt, operation='resubmit-selected-body', responses=reports))
-    require(all(row['report']['type'] == 'success' for row in reports),
-            f'receipt submitBlock refused; inspect {path.name}')
-    return path.name
-
-
 def receipt_delivery(log_dirs, producer, receipt, peer_count):
     """Read the first native acceptance for this hash on each peer, oldest run first."""
     prefix = f'Accepted block {hash64(receipt)} via '
@@ -1308,7 +1293,6 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
     # The receipt header commits to its parent. Read the applied state at the
     # common selected tip as well, while the observation stamps still match.
     first_delivery = receipt_delivery(log_dirs, producer, receipt, len(clients))
-    submit_record = resubmit_selected_receipt(clients, producer, receipt, record.with_suffix('.submit.json'))
     roots = []
     for client in clients:
         vesting = client.call('getPalwRewardVesting', dict(bond='', payoutAddress='', claimId=expected['claim'],
@@ -1326,7 +1310,7 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
     write_new(peer_record, peers)
     return observed, dict(receiptAudit=audit, receiptObservation=record.name,
                           receiptStateSink=observed['context'][0], receiptPeerStateRoots={str(i): root for i, root in enumerate(roots)},
-                          receiptPeerObservations=peer_record.name, receiptResubmissions=submit_record, receiptFirstAcceptance=first_delivery,
+                          receiptPeerObservations=peer_record.name, receiptFirstAcceptance=first_delivery,
                           receiptReadbackPeers=[producer, *(int(index) for index in peers)],
                           phase=observed['detail']['claim']['phase'],
                           securityCertification=observed['detail']['claim']['securityCertification'],
@@ -1733,6 +1717,8 @@ def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on
             snapshot = settlement.get('nativeSettlement')
             require(isinstance(snapshot, dict) and snapshot.get('safe'), 'settled response lacks a native safe block')
             return (unsigned(retired), hash64(snapshot['safe']), depth)
+        require(isinstance(settlement.get('securityCertificationPremise'), str) and settlement['securityCertificationPremise'].strip(),
+                'protected settlement lacks the Gate C certification premise')
         frontier = unsigned(settlement['safeFrontierDaa'])
         require(frontier >= accepted, 'settled frontier precedes the worker UTXO')
         return (None, frontier, unsigned(settlement['safeFrontierBlueScore']), depth)

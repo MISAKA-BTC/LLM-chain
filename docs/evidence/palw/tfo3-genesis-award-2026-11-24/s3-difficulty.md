@@ -36,3 +36,17 @@ python3 docs/evidence/palw/tfo3-genesis-award-2026-11-24/read-s3-difficulty.py \
   target/protected-core-tests/debug/examples/tfo3-consumed-receipt \
   "$HOME/.local/share/misaka-tfo3-award/network-s3"
 ```
+
+## S2の署名付き受賞直前fixture
+
+停止したS2の選択親を読み、実行者の隔離鍵で21個のPFS3 envelopeを作る。署名位置はfixtureの入力で、ブロック提出は行わない。選択親からGHOSTDAGを遡ってbeaconを導出し、現行の署名・Gate C・期限・Ticketの合意判定を通す。候補DAAの補助金と担保予算を別に照合する。DAA 3741で index 5、8、11、19 がTicket判定を通過し、4枚とも期限翌日の判定で OutsideUseWindow になった。実際の受賞に必要な320,084,650,080 sompiをこのclaimは支払えない。[署名付き照合結果](s2-signed-admission.json)
+
+S2を停止した状態で、上のコマンドでビルドしたreaderを使用する。
+
+```sh
+s2="$HOME/.local/share/misaka-tfo3-award/network-s2"
+db="$s2/run-1795500358368189000/peer-0/misaka-testnet-12/datadir/consensus/consensus-001"
+claim=$(jq -r .claim docs/evidence/palw/tfo3-genesis-award-2026-11-24/s2-native-spend-preflight.json)
+target/protected-core-tests/debug/examples/tfo3-consumed-receipt --cold-signed-draw "$db" \
+  "$s2/bootstrap/protected-policy.json" "$(jq -r .registration.salt "$s2/run.json")" "$claim" "$s2/bootstrap/bond-0.seed"
+```

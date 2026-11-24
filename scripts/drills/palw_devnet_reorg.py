@@ -178,6 +178,8 @@ def run(home, snapshot, output, base, registered, validator):
                     if settled.get('dnsRetiredAt') is None and settled.get('securityCertificationPremise'):
                         anchor = outcome['repeatedSpend']['audit']['frontierAttempt']
                         require(anchor and anchor['claim'] != claim and anchor['certifiedDaa'] is not None
+                                and anchor['acceptedDaa'] == settled['safeFrontierDaa']
+                                and anchor['blueScore'] == settled['safeFrontierBlueScore']
                                 and anchor['acceptedDaa'] >= payouts[0]['output']['blockDaaScore']
                                 and anchor['acceptedDaa'] <= anchor['finalDaa'] <= anchor['certifiedDaa'],
                                 'paid UTXO lacks a covering certified attempt in the audited selected state')

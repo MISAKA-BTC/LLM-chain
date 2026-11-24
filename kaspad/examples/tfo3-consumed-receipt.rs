@@ -190,9 +190,17 @@ fn difficulty_history(
     Err("selected journal exceeds private diagnostic block limit".into())
 }
 
+enum ColdRead {
+    Journal,
+    Pricing,
+    History,
+    SignedDraw,
+}
+
 /// Exercise the native reorg journal on a cold snapshot, using the payment child's
 /// applied carriage for a historical award or the database tip for a short preflight.
-fn replay_cold_journal(args: &[std::ffi::OsString], difficulty: bool, history: bool) -> Result<(), Box<dyn Error>> {
+fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<(), Box<dyn Error>> {
+    let history = matches!(mode, ColdRead::History);
     use kaspa_consensus::model::stores::{
         headers::{DbHeadersStore, HeaderStoreReader},
         palw_state_v2::DbPalwStateV2Store,
@@ -223,6 +231,12 @@ fn replay_cold_journal(args: &[std::ffi::OsString], difficulty: bool, history: b
     let headers = DbHeadersStore::new(db.clone(), Empty, Empty);
     headers.get_header(params.genesis.hash)?;
     let store = DbPalwStateV2Store::new(db.clone(), Empty);
+    let (signing, image) = if matches!(mode, ColdRead::SignedDraw) {
+        let [claim, seed] = image else { return Err("expected cold draw CLAIM PRIVATE-DEVNET-SEED".into()) };
+        (Some((claim, seed)), &image[..0])
+    } else {
+        (None, image)
+    };
     let bytes = match image {
         [] => store.tip_record()?.ok_or("missing cold tip")?.carriage_borsh,
         [path] => bounded(path.as_ref(), 64 << 20)?,
@@ -238,7 +252,122 @@ fn replay_cold_journal(args: &[std::ffi::OsString], difficulty: bool, history: b
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
-    if difficulty {
+    if let Some((id, seed)) = signing {
+        use kaspa_consensus::model::stores::ghostdag::{DbGhostdagStore, GhostdagStoreReader};
+        use kaspa_consensus_core::palw_fp_admission_v3::check_palw_receipt_spend_admission_full_v4;
+        use kaspa_pq_validator_core::{ValidatorKey, load_validator_seed};
+        let id: Hash64 = id.to_str().ok_or("invalid claim id")?.parse()?;
+        let claim = applied.claim(&id).ok_or("claim missing from snapshot")?;
+        let PalwClaimSourceV2::FreePrompt { quanta, .. } = claim.source else { return Err("not a free-prompt claim".into()) };
+        let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { return Err("claim not Final".into()) };
+        if !kaspa_consensus_core::palw_rfc0018_v1::palw_gate_c_governs_v1(&bundle.state, claim) {
+            return Err("snapshot claim predates Gate C".into());
+        }
+        let clock = palw_fp_receipt_clock_v2(&bundle.state, &applied, &id, claim, final_daa)?;
+        let maturity = bundle.freeprompt.receipt_maturity_daa();
+        let window = bundle.freeprompt.receipt_use_window_daa();
+        let slot = fp_draw_slot_v3(clock, maturity).ok_or("invalid draw slot")?;
+        let k = params.palw_beacon_fold.filter(|f| f.activation.is_active(slot)).map_or(1, |f| f.k);
+        let dag = DbGhostdagStore::new(db, 0, Empty, Empty);
+        let mut cursor = header.clone();
+        let mut facts = Vec::new();
+        loop {
+            facts.push(PalwChainBlockFactV3 { block: cursor.hash, daa_score: cursor.daa_score, pow_algo_id: cursor.pow_algo_id });
+            if cursor.hash == params.genesis.hash
+                || (cursor.daa_score < slot && kaspa_consensus_core::pow_layer0::is_palw_attempt_algo_id(cursor.pow_algo_id))
+            {
+                break;
+            }
+            if facts.len() >= 20_000 {
+                return Err("selected ancestry exceeds fixture bound".into());
+            }
+            cursor = headers.get_header(dag.get_selected_parent(cursor.hash)?)?;
+        }
+        let beacon = if cursor.hash == params.genesis.hash {
+            derive_beacon_fact_to_genesis_v3(slot, bundle.algorithm_id, k, facts)?
+        } else {
+            derive_beacon_fact_v3(slot, bundle.algorithm_id, k, facts)?
+        };
+        let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            params.net.to_string().as_bytes(),
+            Some(params.genesis.hash),
+        );
+        let mut pricing = PalwFpPricingV1::of(&bundle.state, params.palw_canonical_work_daa());
+        pricing.private_short_award = params.has_tfo3_short_award_genesis();
+        let key = ValidatorKey::from_seed(load_validator_seed(seed.to_str().ok_or("invalid seed path")?)?);
+        if key.public_key() != applied.bond(&claim.bond).ok_or("executor bond unavailable")?.pubkey.as_slice() {
+            return Err("fixture signer differs from accepted executor".into());
+        }
+        // Detached signing position. No block is submitted or entered in the saved ledger.
+        let next_daa = point.daa_score.checked_add(1).ok_or("candidate DAA overflow")?;
+        let coinbase = kaspa_consensus::processes::coinbase::CoinbaseManager::new(
+            params.coinbase_payload_script_public_key_max_len,
+            params.max_coinbase_payload_len,
+            params.deflationary_phase_daa_score,
+            params.pre_deflationary_phase_base_subsidy,
+            params.target_time_per_block_history(),
+        );
+        let ctx = PalwBlockContextV2 {
+            block: point.block,
+            blue_score: point.blue_score.checked_add(1).ok_or("candidate blue score overflow")?,
+            daa_score: next_daa,
+            subsidy: coinbase.calc_block_subsidy(next_daa),
+        };
+        let pph = pre_pow_hash_64(&header);
+        let mut wins = Vec::new();
+        let mut losses = Vec::new();
+        for q in 0..quanta {
+            let env = key.build_fp_receipt_spend_envelope(
+                domain,
+                pph,
+                header.timestamp,
+                header.nonce,
+                id,
+                q,
+                claim.bond.0,
+                beacon.beacon_block,
+            );
+            let check = |position: &PalwBlockContextV2| {
+                check_palw_receipt_spend_admission_full_v4(
+                    &applied,
+                    position,
+                    domain,
+                    pph,
+                    header.timestamp,
+                    header.nonce,
+                    maturity,
+                    window,
+                    &beacon,
+                    &env,
+                    palw_staged_verify_mldsa87_v1,
+                    Some(&pricing),
+                    Some(&bundle.state),
+                )
+            };
+            match check(&ctx) {
+                Ok(_) => {
+                    let mut expired = ctx;
+                    expired.daa_score =
+                        beacon.beacon_daa.checked_add(window).and_then(|x| x.checked_add(1)).ok_or("expiry overflow")?;
+                    if !matches!(check(&expired), Err(PalwFpAdmissionV3Error::OutsideUseWindow { .. })) {
+                        return Err("expired spend admitted".into());
+                    }
+                    wins.push(q);
+                }
+                Err(PalwFpAdmissionV3Error::TicketRejected { .. }) => losses.push(q),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let carve = worker_carve(&params, &bundle.state, ctx.daa_score, ctx.subsidy)?;
+        println!(
+            "{}",
+            json!({"mode":"detached signed admission fixture","claim":id,"stateRoot":root,"parent":point.block,"candidateDaa":ctx.daa_score,
+            "beacon":beacon.beacon_block,"receiptClock":clock,"wins":wins,"losses":losses,"workerCarve":carve,
+            "budgetFits":applied.bond_budget_spend_fits_v1(&bundle.state,&id,ctx.daa_score,||carve)})
+        );
+        return Ok(());
+    }
+    if matches!(mode, ColdRead::Pricing | ColdRead::History) {
         use kaspa_consensus_core::palw_freeprompt_v3::{fp_pooled_receipt_key_v1, fp_pooled_target_ceiling_v1};
         let mut pricing = PalwFpPricingV1::of(&bundle.state, params.palw_canonical_work_daa());
         pricing.private_short_award = params.has_tfo3_short_award_genesis();
@@ -301,11 +430,17 @@ fn replay_cold_journal(args: &[std::ffi::OsString], difficulty: bool, history: b
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-signed-draw") {
+        return replay_cold_journal(&args[1..], ColdRead::SignedDraw);
+    }
     if args.first().is_some_and(|arg| arg == "--cold-journal") {
-        return replay_cold_journal(&args[1..], false, false);
+        return replay_cold_journal(&args[1..], ColdRead::Journal);
     }
     if args.first().is_some_and(|arg| arg == "--cold-difficulty" || arg == "--cold-difficulty-history") {
-        return replay_cold_journal(&args[1..], true, args[0] == "--cold-difficulty-history");
+        return replay_cold_journal(
+            &args[1..],
+            if args[0] == "--cold-difficulty-history" { ColdRead::History } else { ColdRead::Pricing },
+        );
     }
     let [report, bytes, before, extra @ ..] = args.as_slice() else {
         return Err("expected CAPTURE.json POST-STATE.borsh AWARD-PARENT.borsh".into());

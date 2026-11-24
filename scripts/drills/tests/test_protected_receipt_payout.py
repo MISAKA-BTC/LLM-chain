@@ -121,7 +121,7 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.dag = dict(sink=self.sink, virtualDaaScore=200)
         self.payout = dict(child=self.child, childDaa=190, output=dict(blockDaaScore=191))
         self.settled = dict(sinkDaa=199, daaScore=191, available=True, settled=True, depth=1,
-                            safeFrontierDaa=191, safeFrontierBlueScore=210)
+                            safeFrontierDaa=191, safeFrontierBlueScore=210, securityCertificationPremise='honest verifier stake')
         self.clients = [Mock() for _ in range(3)]
         for rpc in self.clients:
             rpc.call.side_effect = lambda method, args, rpc=rpc: (
@@ -139,10 +139,6 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.validator = mock('validate_receipt_observation', return_value=dict(claim=self.claim, block=self.receipt,
                                                                                quantumIndex=4, nativeReceiptEnvelopeValidated=True))
         mock('receipt_peer_view', return_value=observed)
-        def submitted(clients, producer, receipt, path):
-            path.write_text(json.dumps(dict(blockHash=receipt)))
-            return path.name
-        mock('resubmit_selected_receipt', side_effect=submitted)
         self.payment = mock('receipt_payout', return_value=self.payout)
         self.block_read = mock('block_read', return_value=dict(header=dict(daaScore=199), verboseData=dict(isChainBlock=True)))
         self.expectation = mock('expectation_from_studio', return_value=self.expected)
@@ -167,6 +163,7 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         result = self.run_lifecycle()
         self.assertEqual(result['expected'], self.expected)
         self.assertEqual(result['receiptAudit']['quantumIndex'], 4)
+        self.assertFalse(any(call.args[0] == 'submitBlock' for rpc in self.clients for call in rpc.call.call_args_list))
         self.assertEqual(result['peers'], 3)
         self.assertEqual(result['receiptPeerStateRoots'], {str(i): self.sink for i in range(3)})
         self.assertEqual(result['receiptStateSink'], self.sink)
@@ -237,8 +234,7 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         result = resume_receipt_settlement(self.config, out, self.root, self.registration,
                                            self.clients, lambda: self.fail('snapshot is already settled'))
         self.assertEqual(result['receiptAudit']['block'], self.receipt)
-        submissions = out / 'studio' / result['receiptResubmissions']
-        self.assertEqual(json.loads(submissions.read_bytes())['blockHash'], self.receipt)
+        self.assertEqual([row['route'] for row in result['receiptFirstAcceptance']], ['submit block', 'relay', 'relay'])
         self.assertEqual(result['peers'], 3)
         self.assertEqual(json.loads((out / 'studio/receipt-payout.json').read_text()), [self.payout] * 3)
         self.assertEqual(self.payment.call_args.kwargs['previously_seen'], self.payout)
@@ -370,6 +366,10 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
                     receipt_settlement_view(self.clients, self.expected, self.receipt)
         self.clients[-1].call.return_value = dict(self.settled, safeFrontierDaa=190)
         with self.assertRaisesRegex(ValueError, 'precedes the worker UTXO'):
+            receipt_settlement_view(self.clients, self.expected, self.receipt)
+
+        self.clients[-1].call.return_value = dict(self.settled, securityCertificationPremise=None)
+        with self.assertRaisesRegex(ValueError, 'Gate C certification premise'):
             receipt_settlement_view(self.clients, self.expected, self.receipt)
 
         native = dict(self.settled, dnsRetiredAt=0, safeFrontierDaa=0, nativeSettlement=dict(safe=self.child))
