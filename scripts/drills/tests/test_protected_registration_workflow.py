@@ -66,6 +66,25 @@ class RegistrationTests(unittest.TestCase):
                 self.assertEqual(acknowledge_requested_slot(clock, before), None if fields else 2000)
             self.assertIsNone(acknowledge_requested_slot(clock, before))
 
+    def test_private_slot_request_exists_on_first_clock_wake_and_is_cleared_on_failure(self):
+        from unittest.mock import Mock
+        from palw_devnet_reorg import heartbeat
+
+        before = dict(sink=h(10), virtualDaaScore=42)
+        with tempfile.TemporaryDirectory() as directory:
+            clock = Mock(directory=Path(directory), current=1000)
+            request = clock.directory / f"heartbeat-slot-{before['sink']}-42.request"
+
+            def first_wake(target):
+                self.assertTrue(request.is_file())
+                self.assertEqual(json.loads((clock.directory / 'heartbeat-permit.json').read_text())['sink'], before['sink'])
+                raise RuntimeError('clock peer exited')
+
+            clock.advance_to.side_effect = first_wake
+            with self.assertRaisesRegex(RuntimeError, 'clock peer exited'):
+                heartbeat(clock, [], {}, before)
+            self.assertFalse(request.exists())
+
     def test_moving_snapshot_does_not_advance_past_current_control_slot(self):
         workflow = object.__new__(RegistrationWorkflow)
         workflow.deadline = time.monotonic() + 5

@@ -16,7 +16,7 @@ from palw_devnet_spent import check_consumed
 from palw_devnet_snapshot import copy_stopped_tree, inventory
 from protected_claim_observation import block_read, hash64, read_claim_detail, require
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
-from protected_private_registration_run import acknowledge_requested_slot, receipt_settlement_view, wait_until
+from protected_private_registration_run import acknowledge_requested_slot, receipt_settlement_view, requested_heartbeat_slot, wait_until
 from protected_registration_workflow import chain_identity, write_new
 from rfc12_acceptance_observe import sha256_file
 
@@ -42,9 +42,6 @@ def heartbeat(clock, clients, expected, before):
     with tempfile.NamedTemporaryFile(mode='w', dir=clock.directory, delete=False) as stream:
         json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=None), stream)
     os.replace(stream.name, permit)
-    clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
-    request = clock.directory / f"heartbeat-slot-{before['sink']}-{before['virtualDaaScore']}.request"
-    request.touch()
 
     def changed():
         clock._alive()
@@ -54,10 +51,9 @@ def heartbeat(clock, clients, expected, before):
         acknowledge_requested_slot(clock, before)
         return None
 
-    try:
+    with requested_heartbeat_slot(clock, before):
+        clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
         return wait_until(time.monotonic() + 60, changed)
-    finally:
-        request.unlink(missing_ok=True)
 
 
 def accounting(clients, expected, claim, receipt, payouts, quantum):

@@ -1,6 +1,6 @@
 """Start owned loopback peers and run protected registration on their chain."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from functools import partial
 import hashlib
 import json
@@ -31,6 +31,19 @@ PROTECTED_HARD_WINDOW_DAA = 10_000
 # This audit counts selected blocks, including heartbeats that spend no DAA.
 # A claim can remain valid after the observer's ordinary 12,000-block bound.
 PROTECTED_LIFECYCLE_SCAN_BLOCKS = 50_000
+
+
+@contextmanager
+def requested_heartbeat_slot(clock, before, enabled=True):
+    # Publish the parent's request before the clock wakes the miner.
+    path = clock.directory / f"heartbeat-slot-{before['sink']}-{before['virtualDaaScore']}.request" if enabled else None
+    if path is not None:
+        path.touch()
+    try:
+        yield
+    finally:
+        if path is not None:
+            path.unlink(missing_ok=True)
 
 
 def acknowledge_requested_slot(clock, before):
@@ -750,28 +763,23 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
                     temporary = Path(stream.name)
                     json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=txid), stream)
                 os.replace(temporary, permit_path)
-            acknowledgement = clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
-            request = None
-            # Request any remaining slot wait after peers acknowledge the initial advance.
-            if permit_path is not None and pending_control is None:
-                request = clock.directory / f"heartbeat-slot-{before['sink']}-{before['virtualDaaScore']}.request"
-                request.touch()
-            steps += 1
-            after = before
-            deadline = time.monotonic() + settle_seconds
-            while time.monotonic() < deadline:
-                candidate = agreement()
-                if candidate is not None:
-                    after = candidate
-                    if after['sink'] != before['sink']:
-                        break
-                    if request is not None and 'slotAcknowledgement' not in acknowledgement:
-                        slot = acknowledge_requested_slot(clock, before)
-                        if slot is not None:
-                            acknowledgement['slotAcknowledgement'] = slot
-                time.sleep(0.1)
-            if request is not None:
-                request.unlink(missing_ok=True)
+            request_slot = permit_path is not None and pending_control is None
+            with requested_heartbeat_slot(clock, before, request_slot):
+                acknowledgement = clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
+                steps += 1
+                after = before
+                deadline = time.monotonic() + settle_seconds
+                while time.monotonic() < deadline:
+                    candidate = agreement()
+                    if candidate is not None:
+                        after = candidate
+                        if after['sink'] != before['sink']:
+                            break
+                        if request_slot and 'slotAcknowledgement' not in acknowledgement:
+                            slot = acknowledge_requested_slot(clock, before)
+                            if slot is not None:
+                                acknowledgement['slotAcknowledgement'] = slot
+                    time.sleep(0.1)
             write_new(output / f'clock-{steps:06}.json', dict(acknowledgement, before=before, after=after))
             if permit_path is not None and pending_control is not None and before['sink'] != after['sink']:
                 txid, slot = pending_control
