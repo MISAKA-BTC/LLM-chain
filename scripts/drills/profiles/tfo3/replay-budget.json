@@ -1,0 +1,13 @@
+{
+  "arithmetic_work": 0,
+  "hash_bytes": 50770711306,
+  "io_bytes": 47500533486,
+  "maximum_disk_bytes": 536870912,
+  "maximum_resident_bytes": 6442450944,
+  "maximum_slices": 86293,
+  "replay_id_words": 2,
+  "replay_leaves": 0,
+  "replay_positions": 0,
+  "traffic_bytes": 0,
+  "tree_hashes": 19047024
+}

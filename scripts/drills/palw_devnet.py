@@ -1,0 +1,203 @@
+"""Materialize the P200 native factory and invoke the owned registration workflow."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+
+from protected_private_registration_run import RegistrationWorkflow, registration_peer, studio_peer_plan, write_new
+from rfc12_acceptance_observe import sha256_file
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+PROFILE = HERE / 'profiles/tfo3'
+TOOLS = ('misaka-rfc12-private-node', 'misaka', 'palw-class', 'palw-evidence',
+         'misaka-studiod', 'protected-receipt-observe', 'misaka-palw-gateway',
+         'misaka-palw-fp-rail', 'palw-tir-fp-worker', 'palw-protected-material')
+SEATS = ((2, 3, 4), (0, 5, 6), (1, 7))
+
+
+def read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+def peers(base):
+    if not 1024 <= base <= 65535 - 42:
+        raise ValueError('port-base must leave space for all loopback listeners')
+    result = []
+    for index, (primary, *extras) in enumerate(SEATS):
+        ports = {name: base + 10 * index + n for n, name in enumerate(('p2p', 'grpc', 'borsh', 'json'))}
+        result.append(dict(ports, seat=primary, extraSeats=extras))
+    return result
+
+
+def preflight(args):
+    errors, artifacts, binaries = [], {}, {}
+    for name, expected in read(PROFILE / 'model-sha256.json').items():
+        parent = args.models if name in ('model.palwtir', 'tokenizer.json') else PROFILE
+        path = (parent / name).resolve()
+        if not path.is_file():
+            errors.append(f'missing model input: {path}')
+        elif sha256_file(path) != expected:
+            errors.append(f'model input checksum mismatch: {path}')
+        else:
+            artifacts[name] = str(path)
+    for name in TOOLS:
+        candidate = args.bin_dir / name
+        resolved = str(candidate.resolve()) if candidate.is_file() else shutil.which(name)
+        if not resolved or not os.access(resolved, os.X_OK):
+            errors.append(f'missing executable: {name} (bin-dir or PATH)')
+        else:
+            binaries[name] = str(Path(resolved).resolve())
+    listeners = [p[k] for p in peers(args.port_base) for k in ('p2p','grpc','borsh','json')]
+    for port in listeners + [args.port_base + n for n in (40, 41, 42)]:
+        try:
+            with socket.socket() as probe:
+                probe.bind(('127.0.0.1', port))
+        except OSError as error:
+            errors.append(f'loopback port {port}: {error}')
+    parent = args.home.resolve()
+    while not parent.exists():
+        parent = parent.parent
+    free = shutil.disk_usage(parent).free
+    if free < args.min_free_bytes:
+        errors.append(f'available bytes {free} below requested {args.min_free_bytes}')
+    return dict(stage='offline', errors=errors, freeBytes=free, minFreeBytes=args.min_free_bytes,
+                artifacts=artifacts, binaries=binaries)
+
+
+def initialize(args, report):
+    home = args.home.resolve()
+    home.mkdir(parents=True, mode=0o700, exist_ok=False)
+    tools, files = report['binaries'], report['artifacts']
+    base = args.port_base
+    node = tools['misaka-rfc12-private-node']
+    salt = (b'MISAKA/P200/V1/' + secrets.token_bytes(17)).hex()
+    policy = read(PROFILE / 'policy.json')
+    policy['tokenizer_policy_path'] = str(PROFILE / 'tokenizer-policy.borsh')
+    write_new(home / 'policy.json', policy)
+    write_new(home / 'planning.json', policy['planning']['declaration'])
+    with (home / 'bootstrap.log').open('xb') as log:
+        subprocess.run([node, '--private-probe-profile=protected-v3', '--private-probe-salt=' + salt,
+                        '--private-probe-protected-policy=' + str(home / 'policy.json'), '--testnet', '--netsuffix=12',
+                        '--private-probe-export-bootstrap=' + str(home / 'bootstrap')],
+                       stdout=log, stderr=subprocess.STDOUT, timeout=300, check=True)
+    manifest = home / 'bootstrap/manifest.json'
+    boot = read(manifest)
+    if boot['profile']['protectedClaimPrivatePolicyV3']['activationDaa'] != 200 or len(boot['seats']) != 8:
+        raise ValueError('native export differs from P200 activation or seat count')
+    producer, registrant = (boot['seats'][i]['bond'] for i in (0, 7))
+    topology = peers(base)
+    reg = dict(read(PROFILE / 'registration.json'), bootstrap=str(manifest), salt=salt,
+               cli=tools['misaka'], palwClass=tools['palw-class'], artifact=files['model.palwtir'],
+               container=files['smollm2-135m-t12.palwart'], semantics=files['class-semantics.borsh'],
+               rawTokenizer=files['tokenizer.json'], eogOpening=files['eog-opening.borsh'],
+               policy=policy['tokenizer_policy_path'], keyFile=str(manifest.parent / registrant['seedFile']),
+               bond=registrant['bondOutpoint'], nonce=secrets.token_hex(64))
+    owner = registration_peer(dict(registration=reg, peers=topology), boot)
+    reg.update(jsonPort=topology[owner]['json'], borshPort=topology[owner]['borsh'])
+    write_new(home / 'publisher.json', dict(publisher=tools['palw-protected-material'], tokenizer=reg['rawTokenizer'],
+              hf_descriptor=files['artifact-reference.hfa1'], artifact=reg['artifact'],
+              replay_budget=str(PROFILE / 'replay-budget.json'), protected_planning=str(home / 'planning.json'),
+              output_root=str(home / 'publication')))
+    settings = read(PROFILE / 'studio.json')
+    models = home / 'studio-models'
+    models.mkdir()
+    settings['models_dir'] = str(models)
+    settings['server']['port'] = base + 41
+    settings['node'].update(misaka_rpc=f'ws://127.0.0.1:{base+12}', misaka_cli_path=tools['misaka'],
+                            producer_key_path=str(manifest.parent / producer['seedFile']))
+    settings['node']['free_prompt'].update(
+        gateway_path=tools['misaka-palw-gateway'], rail_path=tools['misaka-palw-fp-rail'],
+        worker_path=tools['palw-tir-fp-worker'], listen=f'127.0.0.1:{base+42}', artifact=reg['artifact'],
+        tokenizer=reg['rawTokenizer'], tir_semantics=reg['semantics'], rpc_json=f'ws://127.0.0.1:{base+13}',
+        bond=producer['bondOutpoint'], evidence_provider=f'http://127.0.0.1:{base+40}',
+        private_protected=dict(genesis_salt=salt, publisher_config=str(home / 'publisher.json')))
+    write_new(home / 'studio.json', settings)
+    cfg = dict(node=node, peers=topology, registration=reg, fundCarriersFromPrivateGenesis=True,
+               provider=dict(executable=tools['palw-evidence'], port=base+40, maxStoreGiB=1),
+               studio=dict(port=base+41, executable=tools['misaka-studiod'], settings=str(home / 'studio.json'),
+                           models=str(models), receiptValidator=tools['protected-receipt-observe'], producerPeer=1,
+                           timeoutSeconds=432000, prompt='Continue the sequence: one, two,', maxTokens=1),
+               startupTimeoutSeconds=900, stepSettleSeconds=240, stepTimeoutSeconds=300, maximumClockSteps=60000,
+               initialTimestampMs=boot['genesisTimestampMs'])
+    # Use the same constructors that validate the inputs at actual registration.
+    RegistrationWorkflow(reg, home / 'validation', None)
+    studio_peer_plan(cfg, boot)
+    write_new(home / 'run.json', cfg)
+    provenance = dict(profile='tfo3', mode='full', genesis=boot['profile']['genesis'],
+                      consensusParamsId=boot['profile']['consensusParamsId'], networkDomain=boot['networkDomain'],
+                      commit=subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'], text=True).strip(),
+                      binarySha256={k:sha256_file(v) for k,v in tools.items()},
+                      executables=tools, modelSha256=read(PROFILE / 'model-sha256.json'), seats=SEATS,
+                      inputSha256={str(path):sha256_file(path) for path in (
+                          *files.values(), manifest, home / 'policy.json', home / 'planning.json',
+                          home / 'publisher.json', home / 'studio.json', home / 'run.json',
+                          Path(boot['policyFile']), manifest.parent / 'tokenizer-policy.borsh',
+                          PROFILE / 'tokenizer-policy.borsh', PROFILE / 'replay-budget.json')})
+    write_new(home / 'environment.json', provenance)
+    return provenance
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=('doctor','init','diagnose','up','down','test'))
+    parser.add_argument('scenario', nargs='?', choices=('award','double-spend','reorg'))
+    parser.add_argument('--profile', choices=('tfo3',), default='tfo3')
+    parser.add_argument('--mode', choices=('fast','full'), default='full')
+    parser.add_argument('--home', type=Path, default=Path('.palw-devnet/tfo3'))
+    parser.add_argument('--fast-binary', type=Path, help='built kaspa-consensus-core libtest executable')
+    parser.add_argument('--models', type=Path, default=Path('models'))
+    parser.add_argument('--bin-dir', type=Path, default=ROOT / 'target/release')
+    parser.add_argument('--port-base', type=int, default=54700)
+    parser.add_argument('--min-free-bytes', type=int, default=536870912, help='minimum free bytes before initialization (larger Full runs need additional space)')
+    parser.add_argument('--online', action='store_true', help='inspect the selected state on all three configured peers')
+    parser.add_argument('--config', type=Path, help='existing P200 run.json for online observation')
+    parser.add_argument('--databases', type=Path, help='owned directory containing peer-0..2 for persisted fee outputs')
+    parser.add_argument('--claim', help='native claim id for diagnose')
+    args = parser.parse_args()
+    try:
+        if args.min_free_bytes < 0:
+            parser.error('min-free-bytes must be nonnegative')
+        home = args.home.resolve()
+        if (args.command == 'test') != bool(args.scenario):
+            parser.error('test requires a scenario')
+        if args.mode == 'fast':
+            if args.command != 'test':
+                parser.error('fast mode runs native test fixtures')
+            from palw_devnet_fast import run_fast
+            return run_fast(ROOT, home, args.scenario, args.fast_binary)
+        if args.command == 'test' and args.scenario != 'award':
+            parser.error('this scenario is currently available in fast mode')
+        if args.command in ('up', 'down', 'test'):
+            from palw_devnet_run import serve, control, wait_command
+            if args.command == 'up':
+                if not home.exists():
+                    report = preflight(args)
+                    if report['errors']:
+                        print(json.dumps(report, indent=2))
+                        return 2
+                    initialize(args, report)
+                return serve(home, read(home / 'run.json'))
+            out = control(home, args.scenario or args.command)
+            return wait_command(home, out, args.scenario or args.command)
+        if args.online or args.command == 'diagnose':
+            if args.command == 'init' or (args.command == 'diagnose' and not args.claim):
+                parser.error('use doctor --online or diagnose --claim ID')
+            from palw_devnet_live import observe
+            result = observe(read(args.config or args.home / 'run.json'), args.databases,
+                             args.claim if args.command == 'diagnose' else None)
+            print(json.dumps(result, indent=2))
+            return 2 if result['native'].get('issues') else 0
+        result = preflight(args)
+        if not result['errors'] and args.command == 'init':
+            result = initialize(args, result)
+        print(json.dumps(result, indent=2))
+        return 2 if result.get('errors') else 0
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        print(json.dumps(dict(stage=args.command, error=str(error))), file=sys.stderr)
+        return 1

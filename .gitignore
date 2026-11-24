@@ -67,3 +67,6 @@ rothschild-generated-key.hex
 # Python bytecode caches are never source (a .pyc was tracked by accident at 4c97f930)
 __pycache__/
 *.pyc
+
+# Owned P200 peers, test keys, private run evidence and snapshots.
+/.palw-devnet/

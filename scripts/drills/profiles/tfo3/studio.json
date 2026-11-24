@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "load_on_start": null,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 0,
+    "api_key": null,
+    "cors_origins": []
+  },
+  "backend": {
+    "kind": "auto",
+    "llama_server_path": null,
+    "mlx_server_path": null,
+    "strata": {
+      "config_path": null,
+      "python_path": null,
+      "arena_gb": null,
+      "io_threads": 4,
+      "prefetch_experts": 4
+    },
+    "misaka_serve_path": null,
+    "misaka_tokenizer_path": null,
+    "gpu_layers": {
+      "mode": "auto"
+    },
+    "threads": null,
+    "flash_attention": "auto",
+    "use_mmap": true,
+    "use_mlock": false,
+    "extra_args": [],
+    "startup_timeout_secs": 600
+  },
+  "image_backend": {
+    "kind": "none",
+    "python_path": null,
+    "diffusion_server_path": null,
+    "device": null,
+    "startup_timeout_secs": 120
+  },
+  "node": {
+    "network": "testnet12",
+    "install_default_class_artifact": false,
+    "palw_gateway_url": "http://127.0.0.1:53144",
+    "mining_mode": "inline",
+    "remote": {
+      "remote_miner_path": null,
+      "attempt_exec_path": null,
+      "rpc": [],
+      "bond": null,
+      "class": null,
+      "artifact": null,
+      "pay_address": null,
+      "key_path": null,
+      "checkpoint": null,
+      "state_dir": null,
+      "evidence_provider": null,
+      "verify_headers": true,
+      "accept_unverified": null,
+      "poll_secs": null
+    },
+    "free_prompt": {
+      "tir_class_id": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "claim_budget_permille": 100,
+      "builder_fee_bps": null,
+      "accept_unverified": true
+    }
+  },
+  "generation": {
+    "system_prompt": "",
+    "context_size": null,
+    "temperature": 0.7,
+    "top_p": 0.95,
+    "top_k": 40,
+    "min_p": 0.05,
+    "repeat_penalty": 1.1,
+    "max_tokens": 2048,
+    "seed": null
+  },
+  "context": {
+    "summarizer_model": null,
+    "tokenizer_path": null,
+    "fetch_class_tokenizer": true
+  },
+  "huggingface": {
+    "endpoint": "https://huggingface.co",
+    "token": null,
+    "max_concurrent_downloads": 2
+  },
+  "ui": {
+    "theme": "system",
+    "show_provenance": true,
+    "show_performance": true
+  },
+  "provenance": {
+    "record_inferences": true,
+    "keep_transcripts": false,
+    "max_records": 10000
+  },
+  "web": {
+    "mode": "off",
+    "tor_proxy": "127.0.0.1:9150",
+    "tor_browser_path": null
+  }
+}

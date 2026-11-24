@@ -304,6 +304,25 @@ def fund_private_carriers(output, registration, bootstrap, expected, peers, clie
             step()
 
 
+def apply_fee_outpoints(bootstrap, overrides):
+    """Use the same starting fee outputs in node arguments and signer funding checks."""
+    if not overrides:
+        return
+    seats = bootstrap['seats']
+    require(set(overrides) <= {str(i) for i in range(len(seats))}, 'unknown fee-output seat')
+    used = set()
+    for index, seat in enumerate(seats):
+        bond = seat['bond']
+        outpoint = overrides.get(str(index), bond['feeFloatOutpoint'])
+        tx, separator, ordinal = outpoint.partition(':')
+        hash64(tx)
+        require(separator and ordinal.isascii() and ordinal.isdecimal()
+                and str(int(ordinal)) == ordinal and int(ordinal) < 2**32, 'invalid fee output index')
+        require(outpoint not in used, 'duplicate seat fee output')
+        used.add(outpoint)
+        bond['feeFloatOutpoint'] = outpoint
+
+
 def studio_peer_plan(config, bootstrap):
     """Resolve the executor and replay inputs before starting the chain."""
     studio = config['studio']
@@ -392,6 +411,7 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
             'funding preparation requires a fresh run')
     registration = config['registration']
     bootstrap = json.loads(Path(registration['bootstrap']).read_text())
+    apply_fee_outpoints(bootstrap, config.get('gateCFeeOutpoints', {}))
     profile = bootstrap['profile']
     require(bootstrap['kind'] == 'protected-private-bootstrap-keys'
             and bootstrap['releaseApproval'] is False and profile['releaseApproval'] is False

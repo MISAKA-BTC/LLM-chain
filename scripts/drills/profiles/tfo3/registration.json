@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "maximumCarrierBatchFeeSompi": 1000000000,
+  "maximumInventoryPrepaidSompi": 1000000000,
+  "maximumTkrFeeSompi": 600000000,
+  "maximumRegistrationChargeSompi": 494686228,
+  "inventoryAcceptSpanDaa": 100,
+  "tkrAcceptSpanDaa": 10,
+  "tkrFinishSpanDaa": 37,
+  "workflowTimeoutSeconds": 21600,
+  "commandTimeoutSeconds": 300,
+  "maximumChainBlocks": 12000
+}

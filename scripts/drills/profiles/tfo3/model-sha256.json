@@ -1,0 +1,8 @@
+{
+  "model.palwtir": "48c72278b0d9b45c7ab92b6e70f5fbcef47fa86cc8644cd4307798354639fe90",
+  "smollm2-135m-t12.palwart": "cffd1790cff20c99054bab7dc10a7550e4a53a6138ca29ecc1de13183ecee395",
+  "tokenizer.json": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+  "class-semantics.borsh": "97d051af02a5859cceecd6ac003f8e3f83ad0403c42b62cdf7e523641832956b",
+  "eog-opening.borsh": "367fe728565511ed45bba510815ee42c7017a92214d5bd51a5fb0d20c35a7552",
+  "artifact-reference.hfa1": "7818ec4c9ad80cd41acadd392f5e5decb05fc13abdfa2ed974b5607f1e1a3f08"
+}

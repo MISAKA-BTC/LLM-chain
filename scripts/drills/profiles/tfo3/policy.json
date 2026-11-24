@@ -1,0 +1,133 @@
+{
+  "manifest": {
+    "activation": 200,
+    "archive_work_sompi": 1,
+    "byte_sompi": 1,
+    "control_sompi": 1,
+    "io_sompi": 1,
+    "maximum_archive_heap": 536870912,
+    "maximum_archive_work": 3221225472,
+    "maximum_request_bytes": 390000000,
+    "maximum_requests": 4875780,
+    "maximum_source_blocks": 780,
+    "maximum_transactions": 4875780,
+    "replay_passes": 8,
+    "replay_visits": 39006240,
+    "retained_byte_sompi": 1,
+    "work_sompi": 1
+  },
+  "planning": {
+    "activation": 200,
+    "declaration": {
+      "batch": {
+        "begin_carrier": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 13
+        },
+        "finish_carrier": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 13
+        },
+        "finish_io_per_byte": 0,
+        "finish_work_per_byte": 0,
+        "maximum_packets": 20000,
+        "numerical_replay": {
+          "base_work": 1,
+          "io": 1,
+          "max_elements": 7379,
+          "max_fault_bytes": 71399,
+          "max_source_reads": 4451,
+          "max_target_requests": 64,
+          "max_terms": 2210,
+          "workspace_bytes": 134217728
+        },
+        "open_carrier": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 13
+        },
+        "open_work_per_range": 0,
+        "part_carrier": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 13
+        },
+        "recovery_daa": 42,
+        "stop_filing": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 13
+        },
+        "stop_verification": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 13
+        },
+        "terminal": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 28209
+        },
+        "timing": {
+          "begin_daa": 42,
+          "finish_daa": 42,
+          "open_daa": 4,
+          "parts_daa": 833,
+          "provider_wait_daa": 42,
+          "stop_daa": 42,
+          "terminal_daa": 42,
+          "verification_daa": 42
+        }
+      },
+      "cover": {
+        "max_original_leaves": 85938,
+        "max_root_memberships": 18360,
+        "max_total_coordinates": 59904090,
+        "max_total_edges": 298717200,
+        "maximum_ranges": 64,
+        "per_root_coordinates": 23131,
+        "per_root_edges": 116752,
+        "per_root_memberships": 4,
+        "workspace_bytes": 134217728
+      },
+      "funding": {
+        "capital_floor_sompi": 81600000,
+        "maximum_dependencies": 1024,
+        "maximum_material_visits": 65536,
+        "original_fee_sompi": 81600000
+      },
+      "material": {
+        "draft_ttl_daa": 720,
+        "sompi_per_byte": 50
+      },
+      "packet_carriage_sompi": 1700000,
+      "rounds": 12,
+      "service_book": {
+        "budget": {
+          "bytes": 918000,
+          "work": 918000,
+          "io": 918000,
+          "controls": 27
+        },
+        "packet_cost": {
+          "bytes": 34000,
+          "controls": 1,
+          "io": 1,
+          "work": 13
+        },
+        "service_span_daa": 833
+      },
+      "version": 3
+    }
+  },
+  "version": 3
+}
