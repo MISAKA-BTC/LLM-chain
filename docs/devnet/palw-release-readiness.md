@@ -172,3 +172,11 @@ journal関連8件が3.79秒で成功した。別の3プロセスのnative fixtur
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p misaka-palw-remote --lib tb1_exposure::tests -- --test-threads=1
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib native_withdrawal_halts_an_exposed_holder_while_its_block_is_still_selected -- --test-threads=1 --nocapture
 ```
+
+## 追いつき同期時のpruning point更新
+
+T12の短縮深度fixtureで、既知のpruning pointを検証してから履歴・virtual・UTXO importの状態を更新する経路を検査した。欠落したsinkヘッダー、現行pointより前への更新、検証と書き込みの間に現行pointが進んだ場合を拒否した。最後のケースでは更新ロック内でpointを再照合し、既存のimportセッションのトークンが保持された。正当な更新後、genesis側の合意検証とstagingへの履歴取り込みは成功した（0.62秒）。このfixtureはヘッダー同期とpruning履歴の検査用で、通常ノードのP2P同期完了は別途検証する。
+
+```sh
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib t12_a_moved_pruning_point_s_proof_builds_validates_and_applies_at_225 -- --test-threads=1
+```

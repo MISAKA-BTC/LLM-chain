@@ -1968,7 +1968,7 @@ impl IbdFlow {
         // and is the head of a pruning points "chain" leading all the way down to genesis
         // TODO (relaxed): once the catchup functionality has sufficiently matured, consider only doing this test if sanity checks are enabled
         info!("validating pruning points consistency");
-        consensus.async_validate_pruning_points(syncer_sink).await.unwrap();
+        consensus.async_validate_pruning_points(syncer_sink).await?;
         info!("pruning points consistency validated");
         Ok(())
     }

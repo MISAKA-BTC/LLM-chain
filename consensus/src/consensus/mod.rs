@@ -919,6 +919,21 @@ impl Consensus {
         syncer_sink: BlockHash,
         pruning_points_to_add: VecDeque<BlockHash>,
     ) -> ConsensusResult<()> {
+        let previous = self
+            .pruning_point_store
+            .read()
+            .pruning_point()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("reading current pruning point: {e}")))?;
+        self.commit_intrusive_pruning_point(previous, new_pruning_point, syncer_sink, pruning_points_to_add)
+    }
+
+    pub(crate) fn commit_intrusive_pruning_point(
+        &self,
+        expected_previous: BlockHash,
+        new_pruning_point: BlockHash,
+        syncer_sink: BlockHash,
+        pruning_points_to_add: VecDeque<BlockHash>,
+    ) -> ConsensusResult<()> {
         // Resetting virtual, including at the SAME point, invalidates a prior
         // stream's completion. Serialize it with begin and every import mutation.
         let _import_mutation = self.virtual_processor.pruning_import_session_lock.lock();
@@ -938,10 +953,18 @@ impl Consensus {
         import.utxos_imported = false;
         let mut batch = WriteBatch::default();
         let mut pruning_point_write = self.pruning_point_store.write();
-        let old_pp_index = pruning_point_write.pruning_point_index().unwrap();
-        let retention_period_root = pruning_point_write.retention_period_root().unwrap();
-
-        let new_pp_index = old_pp_index + pruning_points_to_add.len() as u64;
+        let (previous, old_pp_index) = pruning_point_write
+            .pruning_point_and_index()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("reading current pruning point and index: {e}")))?;
+        if previous != expected_previous {
+            return Err(ConsensusError::UnexpectedPruningPoint);
+        }
+        let retention_period_root = pruning_point_write
+            .retention_period_root()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("reading retention period root: {e}")))?;
+        let new_pp_index = old_pp_index
+            .checked_add(pruning_points_to_add.len() as u64)
+            .ok_or(ConsensusError::General("past pruning point index exhausted"))?;
         pruning_point_write.set_batch(&mut batch, new_pruning_point, new_pp_index).unwrap();
         for (i, &past_pp) in pruning_points_to_add.iter().rev().enumerate() {
             self.past_pruning_points_store.insert_batch(&mut batch, old_pp_index + i as u64 + 1, past_pp).unwrap();
@@ -987,7 +1010,7 @@ impl Consensus {
         &self,
         new_pruning_point: BlockHash,
         syncer_sink: BlockHash,
-    ) -> ConsensusResult<VecDeque<BlockHash>> {
+    ) -> ConsensusResult<(BlockHash, VecDeque<BlockHash>)> {
         // Let B.sp denote the selected parent of a block B, let f be the finality depth, and let p be the pruning depth.
         // The new pruning point P can be "finalized" into consensus if:
         // 1) P satisfies P.blue_score>Nf and selected_parent(P).blue_score<=NF
@@ -1014,19 +1037,31 @@ impl Consensus {
 
         // 2) There are sufficient headers built on top of it, specifically,
         // a header is validated whose blue_score is greater than P.B+p:
-        let syncer_pp_bscore = self.get_header(new_pruning_point).unwrap().blue_score;
-        let syncer_virtual_bscore = self.get_header(syncer_sink).unwrap().blue_score;
-        if syncer_virtual_bscore < syncer_pp_bscore + self.config.pruning_depth() {
+        let syncer_pp_bscore = self.get_header(new_pruning_point)?.blue_score;
+        let syncer_virtual_bscore = self.get_header(syncer_sink)?.blue_score;
+        if syncer_virtual_bscore.checked_sub(syncer_pp_bscore).is_none_or(|depth| depth < self.config.pruning_depth()) {
             return Err(ConsensusError::General("declared pruning point is not of sufficient depth"));
         }
         // 3) The syncer pruning point is on the selected chain from that header.
-        if !self.services.reachability_service.is_chain_ancestor_of(new_pruning_point, syncer_sink) {
+        if !self
+            .services
+            .reachability_service
+            .try_is_chain_ancestor_of(new_pruning_point, syncer_sink)
+            .map_err(|e| ConsensusError::GeneralOwned(format!("catchup reachability {new_pruning_point} to {syncer_sink}: {e}")))?
+        {
             return Err(ConsensusError::General("new pruning point is not in the past of syncer sink"));
         }
         info!("Setting {new_pruning_point} as the pruning point");
         // 4) The pruning points declared on headers on that path must be consistent with those already known by the node:
         let pruning_point_read = self.pruning_point_store.read();
-        let old_pruning_point = pruning_point_read.pruning_point().unwrap();
+        let old_pruning_point = pruning_point_read
+            .pruning_point()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("read current pruning point for catchup: {e}")))?;
+        if !self.services.reachability_service.try_is_chain_ancestor_of(old_pruning_point, new_pruning_point).map_err(|e| {
+            ConsensusError::GeneralOwned(format!("catchup reachability {old_pruning_point} to {new_pruning_point}: {e}"))
+        })? {
+            return Err(ConsensusError::General("new pruning point does not extend the current pruning point"));
+        }
 
         // Note that the function below also updates the pruning samples,
         // and implicitly confirms any pruning point pointed at en route to virtual is a pruning sample.
@@ -1060,7 +1095,7 @@ impl Consensus {
         if pruning_points_to_add.is_empty() {
             return Err(ConsensusError::General("new pruning point is inconsistent with synced headers"));
         }
-        Ok(pruning_points_to_add)
+        Ok((old_pruning_point, pruning_points_to_add))
     }
 
     /// kaspa-pq Phase 11 (ADR-0010): the active validator set at `pov_daa_score`,
@@ -6334,10 +6369,10 @@ impl ConsensusApi for Consensus {
     /// During pruning catchup, we need to manually update the pruning point and
     /// make sure that consensus looks "as if" it has just moved to a new pruning point.
     fn intrusive_pruning_point_update(&self, new_pruning_point: BlockHash, syncer_sink: BlockHash) -> ConsensusResult<()> {
-        let pruning_points_to_add = self.get_and_verify_path_to_new_pruning_point(new_pruning_point, syncer_sink)?;
+        let (previous, pruning_points_to_add) = self.get_and_verify_path_to_new_pruning_point(new_pruning_point, syncer_sink)?;
 
         // If all has gone well, we can finally update pruning point and other stores.
-        self.intrusive_pruning_point_store_writes(new_pruning_point, syncer_sink, pruning_points_to_add)
+        self.commit_intrusive_pruning_point(previous, new_pruning_point, syncer_sink, pruning_points_to_add)
     }
 
     fn complete_pruning_point_import(&self, point: BlockHash) -> PruningImportResult<()> {

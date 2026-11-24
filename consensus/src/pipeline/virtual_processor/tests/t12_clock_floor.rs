@@ -1002,6 +1002,26 @@ async fn t12_a_moved_pruning_point_s_proof_builds_validates_and_applies_at_225()
         .intrusive_pruning_point_update(pp, sink)
         .unwrap_or_else(|e| panic!("the declared pruning point {pp} is not a pruning point: {e}"));
     assert_eq!(ctx.consensus.pruning_point(), pp);
+    let missing_sink = kaspa_consensus_core::BlockHash::from_bytes([0x9c; 64]);
+    assert!(matches!(
+        ctx.consensus.intrusive_pruning_point_update(pp, missing_sink),
+        Err(kaspa_consensus_core::errors::consensus::ConsensusError::HeaderNotFound(hash)) if hash == missing_sink
+    ));
+    let previous = ctx.consensus.get_n_last_pruning_points(2)[1];
+    assert_ne!(previous, genesis);
+    let import_before = ctx.consensus.begin_pruning_point_import(pp).unwrap();
+    assert!(matches!(
+        ctx.consensus.commit_intrusive_pruning_point(previous, pp, sink, [pp].into()),
+        Err(kaspa_consensus_core::errors::consensus::ConsensusError::UnexpectedPruningPoint)
+    ));
+    assert_eq!(ctx.consensus.pruning_import_session().unwrap().active, Some(import_before));
+    assert!(matches!(
+        ctx.consensus.intrusive_pruning_point_update(previous, sink),
+        Err(kaspa_consensus_core::errors::consensus::ConsensusError::General(
+            "new pruning point does not extend the current pruning point"
+        ))
+    ));
+    assert_eq!(ctx.consensus.pruning_point(), pp);
     let pp_header = headers.get_header_with_block_level(pp).unwrap();
     assert_eq!(pp_header.block_level, 0, "the pruning point is a heartbeat and buys no level");
 
