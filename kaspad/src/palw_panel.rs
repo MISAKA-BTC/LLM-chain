@@ -2225,14 +2225,9 @@ fn prune_foreign_retention_v1(
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let cutoff = now - std::time::Duration::from_secs(72 * 3600);
-    let claim_of = |path: &std::path::Path| -> Option<Hash64> {
-        let name = path.file_name()?.to_str()?;
-        name.get(..name.find('.')?)?.parse::<Hash64>().ok()
-    };
-    // Cached duties assist the chain read. A missing/changed snapshot cannot
-    // discharge an obligation, and a later healthy read can still release it.
-    let reclaimable =
-        |claim: Option<Hash64>| claim.is_none_or(|claim| !pinned.contains(&claim) && matches!(chain_owed(&claim), Ok(false)));
+    // Only the panel's complete, claim-addressed records participate in its
+    // age and count policy. The janitor owns abandoned publication files.
+    let reclaimable = |claim: &Hash64| !pinned.contains(claim) && matches!(chain_owed(claim), Ok(false));
     let mut kept = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -2240,14 +2235,17 @@ fn prune_foreign_retention_v1(
         if !meta.is_file() {
             continue;
         }
-        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        let claim = claim_of(&path);
-        if !reclaimable(claim) {
+        let Ok(modified) = meta.modified() else { continue };
+        if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("material" | "replay" | "answer")) {
+            continue;
+        }
+        let Some(claim) = path.file_stem().and_then(|id| id.to_str()).and_then(|id| id.parse::<Hash64>().ok()) else { continue };
+        if !reclaimable(&claim) {
             continue;
         }
         let file = crate::palw_retention::RetainedFileV1::new(path, &meta);
         if modified < cutoff {
-            file.unlink_if_current(claim);
+            file.unlink_if_current(Some(claim));
             continue;
         }
         kept.push((modified, claim, file));
@@ -2258,7 +2256,7 @@ fn prune_foreign_retention_v1(
         // Recheck the chain and the inventoried file before each unlink.
         let mut removed = 0;
         for (_, claim, file) in kept {
-            if reclaimable(claim) && file.unlink_if_current(claim) {
+            if reclaimable(&claim) && file.unlink_if_current(Some(claim)) {
                 removed += 1;
                 if removed == excess {
                     break;

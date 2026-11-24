@@ -938,6 +938,43 @@ pub fn palw_da_material_owed_v1(claim: &crate::palw_state_v2::PalwClaimStateV2, 
     !matches!(claim.phase, crate::palw_state_v2::PalwClaimPhaseV2::Voided { .. }) && now_daa <= claim.trace_retention_daa
 }
 
+/// Local retention for producer and panel captures at a single selected state.
+/// A settled certification decision can release the Gate C hold independently
+/// of a remaining court, disclosure window or monetary obligation.
+pub fn palw_capture_owed_v1(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    params: &crate::config::params::Params,
+    claim_id: Hash64,
+    now: u64,
+) -> bool {
+    use crate::palw_mode_v2::PalwConsensusMode;
+    use crate::palw_security_certification_v1::{
+        PALW_SECURITY_CERTIFICATION_TABLE_V1, PalwClaimCertificationRowV1, certification_claim_key_v1, palw_certification_id_v1,
+    };
+    use crate::palw_state_v2::PalwClaimPhaseV2;
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return false };
+    if state.open_courts_of(&claim_id) != 0 || state.da_sessions_of(&claim_id).next().is_some() {
+        return true;
+    }
+    if let Some(row) = state.claim(&claim_id) {
+        if !row.phase.is_terminal() || (params.palw_rcore_plus_active_at(now) && palw_da_material_owed_v1(row, now)) {
+            return true;
+        }
+        if matches!(row.phase, PalwClaimPhaseV2::Final { .. }) && crate::palw_rfc0018_v1::palw_gate_c_governs_v1(&bundle.state, row) {
+            let key = certification_claim_key_v1(&palw_certification_id_v1(&claim_id));
+            let outcome = state
+                .kernel_route_state_v1()
+                .and_then(|route| route.aux_row::<PalwClaimCertificationRowV1>(PALW_SECURITY_CERTIFICATION_TABLE_V1, &key))
+                .and_then(|cert| cert.outcome);
+            if outcome.is_none() {
+                return true;
+            }
+        }
+    }
+    params.palw_material_income_active_at(now)
+        && state.material_income_hold_until_v1(&bundle.state, claim_id).is_some_and(|until| until == u64::MAX || now < until)
+}
+
 /// **C-9 (P2-6): the unit an automatic accusation names** — the event its seat's `Unavailable`
 /// receipt names (`chunk_index: 0`): the run's first row, tile 0. A seat that was served nothing
 /// holds no binding, so it cannot name a held unit or a divergent leaf (those are P2-8d's, named from

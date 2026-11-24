@@ -1673,14 +1673,15 @@ fn the_foreign_retention_keeps_a_live_claims_material_past_the_age_bound() {
     // 93 hours on: the 2M claim is still in its window.
     prune_foreign_retention_v1(&dir, &pinned, std::time::SystemTime::now() + hours(93), 4_096, |_| Ok(false));
     assert!(dir.join(format!("{live}.material")).exists() && dir.join(format!("{live}.answer")).exists(), "a live claim's files stay");
-    assert!(!dir.join(format!("{gone}.material")).exists() && !dir.join("junk").exists(), "the rest go by age, as before");
+    assert!(!dir.join(format!("{gone}.material")).exists());
+    assert!(dir.join("junk").exists(), "unidentified files have no claim discharge");
     // By count: the live claim's files do not count, and are never the ones evicted.
     for n in 0..3u64 {
         std::fs::write(dir.join(format!("{}.material", h(0x100 + n))), b"bytes").unwrap();
     }
     prune_foreign_retention_v1(&dir, &pinned, std::time::SystemTime::now(), 1, |_| Ok(false));
     let left = std::fs::read_dir(&dir).unwrap().count();
-    assert_eq!(left, 3, "the two live files, and one of the three others");
+    assert_eq!(left, 4, "two live captures, one unowed capture and the unidentified file");
     assert!(dir.join(format!("{live}.material")).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

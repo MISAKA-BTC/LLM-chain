@@ -208,7 +208,7 @@ pub(crate) struct RetainedClaimV1 {
     pub claim: Hash64,
     pub files: Vec<RetainedFileV1>,
     pub bytes: u64,
-    /// The newest of its files' ages (`None` = unreadable, treated as old).
+    /// The age of the youngest file, or None if any file has unknown age.
     pub age: Option<Duration>,
     pub kind: RetainedKindV1,
 }
@@ -356,6 +356,8 @@ fn attempt_pressure_grace_v1(row: &RetainedClaimV1, now: std::time::SystemTime, 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetainedKindV1 {
+    /// The capture header could not be read. Keep all files of this claim.
+    Unknown,
     /// This node's own attempt capture: re-made by replaying the block's job when a court asks.
     Attempt,
     /// This node's own free-prompt capture (`FPC1`): the one copy anywhere.
@@ -409,7 +411,7 @@ fn retention_prune_plan_with_material_v1(
     let mut pressure_candidates = Vec::new();
     let mut freed = 0u64;
     for (i, c) in claims.iter().enumerate() {
-        if !matches!(material_owed(c), Ok(false)) {
+        if c.age.is_none() || !matches!(material_owed(c), Ok(false)) {
             continue;
         }
         let view = chain(c);
@@ -417,6 +419,7 @@ fn retention_prune_plan_with_material_v1(
             continue;
         }
         let due = match c.kind {
+            RetainedKindV1::Unknown => continue,
             // The attempt lane's bytes say what the claim is, whatever the chain knows yet.
             RetainedKindV1::Attempt => crate::palw_producer::retained_capture_prune_due_v1(
                 c.age,
@@ -507,27 +510,36 @@ fn prune_retained_claims_v1(
     (removed, bytes)
 }
 
+type RetentionScan = (Vec<RetainedClaimV1>, Vec<(Option<Hash64>, RetainedFileV1)>);
+
 /// Read `dir` (and `dir/foreign`) into retained claims; `.partial` files older than an hour are
 /// returned separately, to be removed.
-fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> (Vec<RetainedClaimV1>, Vec<(Option<Hash64>, RetainedFileV1)>) {
+fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> std::io::Result<RetentionScan> {
     let mut own: std::collections::BTreeMap<Hash64, RetainedClaimV1> = std::collections::BTreeMap::new();
     let mut claims = Vec::new();
     let mut abandoned = Vec::new();
     let age_of = |meta: &std::fs::Metadata| meta.modified().ok().map(|t| now.duration_since(t).unwrap_or_default());
     for (sub, foreign) in [(dir.to_path_buf(), false), (dir.join("foreign"), true)] {
-        let Ok(entries) = std::fs::read_dir(&sub) else { continue };
-        for entry in entries.flatten() {
+        let entries = match std::fs::read_dir(&sub) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
             let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
+            let meta = entry.metadata()?;
             if !meta.is_file() {
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
             let age = age_of(&meta);
             if name.ends_with(".partial") {
-                if age.is_none_or(|a| a >= PALW_RETENTION_PARTIAL_HORIZON) {
+                if age.is_some_and(|a| a >= PALW_RETENTION_PARTIAL_HORIZON) {
                     let claim = name.split_once('.').and_then(|(stem, _)| stem.parse().ok());
-                    abandoned.push((claim, RetainedFileV1::new(path, &meta)));
+                    if let Some(id) = claim {
+                        abandoned.push((Some(id), RetainedFileV1::new(path, &meta)));
+                    }
                 }
                 continue;
             }
@@ -561,7 +573,6 @@ fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> (Vec<RetainedCla
                 });
                 continue;
             }
-            let kind = if material && starts_with_fp_magic(&path) { RetainedKindV1::FreePrompt } else { RetainedKindV1::Attempt };
             let row = own.entry(claim).or_insert(RetainedClaimV1 {
                 claim,
                 files: Vec::new(),
@@ -569,31 +580,33 @@ fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> (Vec<RetainedCla
                 age: None,
                 kind: RetainedKindV1::Attempt,
             });
-            // The claim is as young as its youngest file; an unreadable age reads as old.
+            // The claim is as young as its youngest file; every file must have a known age.
             row.age = match (row.files.is_empty(), row.age, age) {
                 (true, _, age) => age,
                 (false, Some(a), Some(b)) => Some(a.min(b)),
-                (false, Some(a), None) => Some(a),
-                (false, None, b) => b,
+                _ => None,
             };
+            if material {
+                row.kind = capture_kind(&path);
+            }
             row.files.push(RetainedFileV1::new(path, &meta));
             row.bytes = row.bytes.saturating_add(meta.len());
-            if material {
-                row.kind = kind;
-            }
         }
     }
     // An `.answer` alone is classified by the chain view later only if it matters; its bytes are
     // small, and it goes with the attempt rule by default — as it always went with its material.
     claims.extend(own.into_values());
-    (claims, abandoned)
+    Ok((claims, abandoned))
 }
 
-fn starts_with_fp_magic(path: &Path) -> bool {
+fn capture_kind(path: &Path) -> RetainedKindV1 {
     use std::io::Read;
-    let Ok(mut file) = std::fs::File::open(path) else { return false };
     let mut head = [0u8; 4];
-    file.read_exact(&mut head).is_ok() && &head == FP_CAPTURE_MAGIC
+    match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)) {
+        Err(_) => RetainedKindV1::Unknown,
+        Ok(()) if &head == FP_CAPTURE_MAGIC => RetainedKindV1::FreePrompt,
+        Ok(()) => RetainedKindV1::Attempt,
+    }
 }
 
 /// The free and total bytes of the volume holding `path` — the deepest mount point that contains it.
@@ -683,10 +696,16 @@ impl PalwRetentionJanitor {
 
     fn pass_with(&self, free: u64, reserve: u64) -> (usize, u64, u64) {
         let now = std::time::SystemTime::now();
-        let (claims, abandoned) = scan_retention_v1(&self.dir, now);
+        let (claims, abandoned) = match scan_retention_v1(&self.dir, now) {
+            Ok(scan) => scan,
+            Err(error) => {
+                warn!("[{PALW_RETENTION}] retaining files after incomplete directory scan: {error}");
+                return (0, 0, reserve.saturating_sub(free));
+            }
+        };
         let removed_abandoned = abandoned.iter().filter(|(claim, file)| file.unlink_if_current(*claim)).count();
         if claims.is_empty() {
-            return (removed_abandoned, 0, 0);
+            return (removed_abandoned, 0, reserve.saturating_sub(free));
         }
         let session = self.consensus_manager.consensus().unguarded_session();
         let now_daa = session.get_virtual_daa_score();
@@ -891,7 +910,7 @@ mod tests {
                 reserve,
             )
         };
-        let (before, _) = scan_retention_v1(dir.path(), early);
+        let (before, _) = scan_retention_v1(dir.path(), early).unwrap();
         let (doomed, _) = plan(&before, early, 0, 1);
         assert_eq!(doomed, vec![0], "legacy or unmarked captures keep their old pressure behavior");
 
@@ -907,17 +926,17 @@ mod tests {
             (0, 0),
             "a pressure plan predating the marker cannot delete its capture"
         );
-        let (reopened, _) = scan_retention_v1(dir.path(), early);
+        let (reopened, _) = scan_retention_v1(dir.path(), early).unwrap();
         assert_eq!(plan(&reopened, early, 0, 1), (vec![], 1));
 
         let expired = written + horizon;
-        let (aged, _) = scan_retention_v1(dir.path(), expired);
+        let (aged, _) = scan_retention_v1(dir.path(), expired).unwrap();
         assert_eq!(plan(&aged, expired, 0, 0), (vec![0], 0), "the normal time rule is unchanged");
         assert!(!attempt_pressure_grace_v1(&aged[0], expired, horizon));
         let answer = material.with_extension("answer");
         std::fs::write(&answer, b"fresh answer cache").unwrap();
         std::fs::File::open(&answer).unwrap().set_times(std::fs::FileTimes::new().set_modified(early)).unwrap();
-        let (with_answer, _) = scan_retention_v1(dir.path(), expired);
+        let (with_answer, _) = scan_retention_v1(dir.path(), expired).unwrap();
         assert_eq!(plan(&with_answer, expired, 0, 0), (vec![], 0), "the normal youngest-file age is unchanged");
         let (doomed, _) = plan(&with_answer, expired, 0, 1);
         assert_eq!(doomed, vec![0], "rewriting an answer does not restart the capture's pressure grace");
@@ -936,7 +955,7 @@ mod tests {
         let pin = pin_attempt_publication(id);
         std::fs::create_dir(&marker).unwrap();
         let now = std::time::SystemTime::now();
-        let (rows, _) = scan_retention_v1(dir.path(), now);
+        let (rows, _) = scan_retention_v1(dir.path(), now).unwrap();
         assert!(!attempt_pressure_grace_v1(&rows[0], now, MIN));
         assert!(stage_attempt_pressure_grace_v1(&material, &pin, carrier, 3).is_err());
         std::fs::remove_dir(&marker).unwrap();
@@ -945,10 +964,10 @@ mod tests {
         stage_attempt_pressure_grace_v1(&material, &pin, carrier, 3).unwrap();
         publish_retained_file(&material, b"new", RetainedPublication::DurableReplace).unwrap();
         let later = std::time::SystemTime::now();
-        let (replaced, _) = scan_retention_v1(dir.path(), later);
+        let (replaced, _) = scan_retention_v1(dir.path(), later).unwrap();
         assert!(!attempt_pressure_grace_v1(&replaced[0], later, MIN), "a replacement does not inherit the old marker");
         std::fs::remove_file(&material).unwrap();
-        let (rows, orphans) = scan_retention_v1(dir.path(), later);
+        let (rows, orphans) = scan_retention_v1(dir.path(), later).unwrap();
         assert!(rows.is_empty());
         assert_eq!(orphans.len(), 1);
         assert!(!orphans[0].1.unlink_if_current(orphans[0].0), "an active publication owns its marker");
@@ -1036,7 +1055,7 @@ mod tests {
         assert!(publish_retained_file(&replay, b"verified replay job", RetainedPublication::DurableReplace).unwrap());
         assert_eq!(std::fs::read(&material).unwrap(), b"legacy truncated capture");
         assert_eq!(std::fs::read(&replay).unwrap(), b"verified replay job");
-        let (claims, _) = scan_retention_v1(dir.path(), std::time::SystemTime::now());
+        let (claims, _) = scan_retention_v1(dir.path(), std::time::SystemTime::now()).unwrap();
         assert_eq!(claims.len(), 2);
         assert!(claims.iter().all(|row| row.claim == claim && row.kind == RetainedKindV1::Foreign));
         let needed = |row: &RetainedClaimV1| Ok(row.claim == claim);
@@ -1081,7 +1100,7 @@ mod tests {
         let path = dir.path().join(format!("{claim}.material.partial"));
         std::fs::write(&path, b"old").unwrap();
         let later = std::time::SystemTime::now() + PALW_RETENTION_PARTIAL_HORIZON;
-        let (_, abandoned) = scan_retention_v1(dir.path(), later);
+        let (_, abandoned) = scan_retention_v1(dir.path(), later).unwrap();
         let (id, file) = &abandoned[0];
         assert_eq!(*id, Some(claim));
 
@@ -1095,7 +1114,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
 
         let later = std::time::SystemTime::now() + PALW_RETENTION_PARTIAL_HORIZON;
-        let (_, abandoned) = scan_retention_v1(dir.path(), later);
+        let (_, abandoned) = scan_retention_v1(dir.path(), later).unwrap();
         assert!(abandoned[0].1.unlink_if_current(abandoned[0].0));
         assert!(!path.exists());
     }
@@ -1106,9 +1125,34 @@ mod tests {
         let before_write = std::time::UNIX_EPOCH;
         let material = dir.path().join(format!("{}.material", Hash64::from_u64_word(112)));
         std::fs::write(material, b"new").unwrap();
-        let (claims, _) = scan_retention_v1(dir.path(), before_write);
+        let (claims, _) = scan_retention_v1(dir.path(), before_write).unwrap();
         assert_eq!(claims[0].age, Some(Duration::ZERO));
         assert_eq!(retention_prune_plan_v1(&claims, |_| None, 60 * MIN, 100, 0), (vec![], 0));
+    }
+
+    #[test]
+    fn incomplete_directory_scan_cannot_authorize_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.material", Hash64::from_u64_word(312)));
+        std::fs::write(&path, b"capture").unwrap();
+        std::fs::write(dir.path().join("foreign"), b"unexpected regular file").unwrap();
+        assert!(scan_retention_v1(dir.path(), std::time::SystemTime::now()).is_err());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn unreadable_header_or_age_pins_the_capture_group_under_pressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.material", Hash64::from_u64_word(311)));
+        std::fs::write(&path, b"FPC").unwrap();
+        std::fs::write(path.with_extension("answer"), b"answer").unwrap();
+        let now = std::time::SystemTime::now() + 5000 * MIN;
+        let (mut rows, _) = scan_retention_v1(dir.path(), now).unwrap();
+        assert_eq!((rows.len(), rows[0].files.len(), rows[0].kind), (1, 2, RetainedKindV1::Unknown));
+        assert_eq!(retention_prune_plan_v1(&rows, |_| None, MIN, 0, 1), (vec![], 1));
+        rows[0].kind = RetainedKindV1::Attempt;
+        rows[0].age = None;
+        assert_eq!(retention_prune_plan_v1(&rows, |_| None, MIN, 0, 1), (vec![], 1));
     }
 
     #[test]
@@ -1117,9 +1161,9 @@ mod tests {
         let claim = Hash64::from_u64_word(111);
         let material = dir.path().join(format!("{claim}.material"));
         let answer = dir.path().join(format!("{claim}.answer"));
-        std::fs::write(&material, b"old").unwrap();
+        std::fs::write(&material, b"old capture").unwrap();
         std::fs::write(&answer, b"answer").unwrap();
-        let (claims, _) = scan_retention_v1(dir.path(), std::time::SystemTime::now());
+        let (claims, _) = scan_retention_v1(dir.path(), std::time::SystemTime::now()).unwrap();
         let (doomed, _) = retention_prune_plan_v1(&claims, |_| None, 60 * MIN, 0, 9);
         assert_eq!(doomed, vec![0]);
 
@@ -1262,7 +1306,7 @@ mod tests {
         let partial = dir.join(format!("{a}.material.partial"));
         std::fs::write(&partial, [0u8; 2]).unwrap();
         let later = std::time::SystemTime::now() + Duration::from_secs(2 * 3600);
-        let (claims, abandoned) = scan_retention_v1(&dir, later);
+        let (claims, abandoned) = scan_retention_v1(&dir, later).unwrap();
         assert_eq!(abandoned.len(), 1);
         assert_eq!(abandoned[0].0, Some(a));
         assert_eq!(abandoned[0].1.path, partial);
