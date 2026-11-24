@@ -1622,6 +1622,26 @@ impl PalwConsensusParamsV2 {
         // fenced table unless the matching fence (`palw_token_lift`, `palw_kimi_k3`) is armed from
         // genesis. One question each, asked where its answer lives.
         for entry in catalog.entries() {
+            // A genesis TIR registration commits to its actual program. Its primitive IDs
+            // belong to the native TIR court's namespace, independently of legacy kernels.
+            if let Some(class) =
+                self.genesis_objects.iter().find_map(|object| match object {
+                    crate::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 {
+                        class_id, artifact_root, admission, ..
+                    } if *class_id == entry.class_id && *artifact_root == entry.artifact_root => Some(&admission.class),
+                    _ => None,
+                })
+            {
+                if !self.state.tir_active_at(0) || class.class_id(&entry.artifact_root) != entry.class_id {
+                    return Err(PalwModeV2Error::Invalid("genesis TIR class differs from its catalog or its execution fence"));
+                }
+                let program = class.decode_program().map_err(|_| PalwModeV2Error::Invalid("invalid genesis TIR program"))?;
+                let reachable = crate::palw_tir_admission_v1::palw_tir_reachable_prims_v1(&program);
+                if reachable.is_empty() || reachable != entry.reachable_kernels {
+                    return Err(PalwModeV2Error::Invalid("genesis TIR primitive set differs from its catalog"));
+                }
+                continue;
+            }
             // One predicate with the SDK's conformance battery: `catalog_covered_kernels_v1`.
             let kernel_ids = crate::palw_catalog_coverage::catalog_covered_kernels_v1(&entry.reachable_kernels);
             let reachable = crate::palw_catalog_coverage::PalwReachableKernelSetV1 { execution_class_id: entry.class_id, kernel_ids };

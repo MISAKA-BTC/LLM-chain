@@ -1691,9 +1691,9 @@ impl Params {
                  not armed from genesis: that kernel is adjudicated only where its fence is (ADR-0102)",
             ));
         }
-        // **RFC-0002 Phase F: no IR class at genesis before Phase H.** A genesis row is checked
-        // against the committed catalog, not by admission v10, and the catalog has no IR entry form.
-        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) {
+        // The isolated Studio genesis constructs its TIR catalog entry through admission v10.
+        // All existing networks retain the Phase F genesis rule.
+        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() {
             return Err(PalwModeV2Error::Invalid(
                 "this ruleset's genesis set registers an IR class: IR genesis rows arrive with RFC-0002 Phase H",
             ));

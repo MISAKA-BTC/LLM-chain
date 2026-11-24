@@ -1077,6 +1077,8 @@ pub fn palw_licence_names_its_outsider_v1(
 /// admission that draws its tickets are handed the same three facts and run the same expressions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PalwFpPricingV1 {
+    /// The isolated S1 genesis fixes an easier receipt difficulty before any claim exists.
+    pub private_short_award: bool,
     /// `Params::palw_canonical_work_daa()`: a free-prompt claim accepted at or past it is priced in
     /// compute. The bundle arms it at the same height as `palw_fp_derived_work`.
     pub canonical_work_daa: Option<u64>,
@@ -1090,6 +1092,7 @@ pub struct PalwFpPricingV1 {
 impl PalwFpPricingV1 {
     pub fn of(params: &PalwStateParamsV2, canonical_work_daa: Option<u64>) -> Self {
         Self {
+            private_short_award: false,
             canonical_work_daa,
             base_class_id: params.base_class_id(),
             quanta_per_canonical_job: params.fp_quanta_per_canonical_job(),
@@ -1149,7 +1152,8 @@ pub fn palw_fp_quantum_receipt_target_v1(
         return None;
     }
     let per_quantum = claim.pwu as u128 / quanta as u128;
-    Some(crate::palw_freeprompt_v3::fp_quantum_target_of_compute_v1(pooled, per_quantum, quantum))
+    let target = crate::palw_freeprompt_v3::fp_quantum_target_of_compute_v1(pooled, per_quantum, quantum);
+    Some(if pricing.private_short_award { target.saturating_mul(1 << 14).min(u128::MAX / 4) } else { target })
 }
 
 /// **ADR-0148: the network's slash price per unit of exposure** — the liveness floor's
@@ -21833,6 +21837,8 @@ pub struct PalwTransitionExtrasV1 {
     pub model_immutable_active: bool,
     /// The independent registered-semantic rule at the accepting block.
     pub class_semantics_active: bool,
+    /// Only the private genesis loader supplies this identity while folding its committed objects.
+    pub tfo3_semantics_genesis_block: Option<Hash64>,
     /// Accepted NEW classes earlier in this block, supplied only for a one-object rehearsal.
     /// The full block fold proves creation from its own Class delta. DAA alone is insufficient:
     /// different blocks may have equal DAA scores.

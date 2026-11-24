@@ -46,6 +46,15 @@ are recorded in `environment.json`. On subsequent starts the owner checks the
 inputs and reopens the existing databases. An interrupted signed registration
 may require the specific checkpoint options in `protected_private_registration_run.py`.
 
+To mine the pinned Studio model from genesis, create a fresh home with an explicit profile selection.
+
+```sh
+./scripts/palw-devnet init --short-award --home .palw-devnet/studio-short --models ./models --bin-dir ./target/release
+./scripts/palw-devnet up --home .palw-devnet/studio-short
+```
+
+S1 fixes the receipt target at genesis to the ordinary compute-priced target multiplied by 16,384, capped at one quarter of the maximum ticket value. The native draw still uses the claim, beacon and quantum index. Use `--genesis-model` in place of `--short-award` and a separate fresh home for the P200 receipt difficulty. Both profiles commit the SmolLM2 class and tokenizer declaration at DAA 0. They publish its layout and container binding, register the tokenizer inventory and run the executor's capital assignment on chain. Each profile has its own genesis salt prefix.
+
 In a second terminal:
 
 ```sh

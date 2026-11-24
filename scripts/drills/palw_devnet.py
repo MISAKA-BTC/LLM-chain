@@ -80,7 +80,10 @@ def initialize(args, report):
     tools, files = report['binaries'], report['artifacts']
     base = args.port_base
     node = tools['misaka-rfc12-private-node']
-    salt = (b'MISAKA/P200/V1/' + secrets.token_bytes(17)).hex()
+    salt_prefix = b'MISAKA/TFO3/G1/' if args.genesis_model else b'MISAKA/P200/V1/'
+    if args.short_award:
+        salt_prefix = b'MISAKA/TFO3/S1/'
+    salt = (salt_prefix + secrets.token_bytes(17)).hex()
     policy = read(PROFILE / 'policy.json')
     policy['tokenizer_policy_path'] = str(PROFILE / 'tokenizer-policy.borsh')
     write_new(home / 'policy.json', policy)
@@ -102,6 +105,8 @@ def initialize(args, report):
                rawTokenizer=files['tokenizer.json'], eogOpening=files['eog-opening.borsh'],
                policy=policy['tokenizer_policy_path'], keyFile=str(manifest.parent / registrant['seedFile']),
                bond=registrant['bondOutpoint'], nonce=secrets.token_hex(64))
+    if args.genesis_model or args.short_award:
+        reg['genesisClassId'] = read(PROFILE / 'studio.json')['node']['free_prompt']['tir_class_id']
     owner = registration_peer(dict(registration=reg, peers=topology), boot)
     reg.update(jsonPort=topology[owner]['json'], borshPort=topology[owner]['borsh'])
     write_new(home / 'publisher.json', dict(publisher=tools['palw-protected-material'], tokenizer=reg['rawTokenizer'],
@@ -160,6 +165,9 @@ def main():
     parser.add_argument('--bin-dir', type=Path, default=ROOT / 'target/release')
     parser.add_argument('--port-base', type=int, default=54700)
     parser.add_argument('--min-free-bytes', type=int, default=536870912, help='minimum free bytes before initialization (larger Full runs need additional space)')
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument('--short-award', action='store_true', help='initialize with the Studio genesis model and S1 receipt difficulty')
+    profiles.add_argument('--genesis-model', action='store_true', help='initialize with the Studio TIR model at genesis')
     parser.add_argument('--registered', action='store_true', help='require a reusable, pre-inference registration snapshot')
     parser.add_argument('--online', action='store_true', help='inspect the selected state on all three configured peers')
     parser.add_argument('--config', type=Path, help='existing P200 run.json for online observation')
@@ -167,6 +175,8 @@ def main():
     parser.add_argument('--claim', help='native claim id for diagnose')
     args = parser.parse_args()
     try:
+        if (args.short_award or args.genesis_model) and args.command not in ('init', 'up'):
+            parser.error('select a genesis profile with init or up')
         if args.registered and args.command != 'snapshot':
             parser.error('--registered is only valid with snapshot')
         if args.min_free_bytes < 0:
@@ -200,7 +210,12 @@ def main():
                             print(json.dumps(report, indent=2))
                             return 2
                         initialize(args, report)
-                    return serve(home, read(home / 'run.json'))
+                    cfg = read(home / 'run.json')
+                    if args.short_award or args.genesis_model:
+                        expected = b'MISAKA/TFO3/S1/' if args.short_award else b'MISAKA/TFO3/G1/'
+                        if not bytes.fromhex(cfg['registration']['salt']).startswith(expected):
+                            raise ValueError('the existing home belongs to a different genesis profile')
+                    return serve(home, cfg)
             out = control(home, args.scenario or args.command)
             return wait_command(home, out, args.scenario or args.command)
         if args.online or args.command == 'diagnose':

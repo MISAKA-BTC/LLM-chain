@@ -141,7 +141,7 @@ def serve(home, cfg):
             # Tokenizer controls also bind the signed transaction to its reserved DAA.
             result = run(cfg, out, registered, isolated_node=cfg['node'], **resume)
             status = result.get('status')
-            if status not in ('receipt-settled', 'receipt-deadline-passed-unspent'):
+            if status not in ('receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
                 raise ValueError(f'unexpected terminal receipt outcome: {status}')
             code = 0 if status == 'receipt-settled' else 3
             write_new(out / 'exit.json', dict(status=status, exitCode=code))

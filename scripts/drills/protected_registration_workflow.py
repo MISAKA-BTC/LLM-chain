@@ -273,7 +273,8 @@ class RegistrationWorkflow:
             return checked
 
         require(json.loads((previous / 'input.json').read_text()) == self.config, 'registration checkpoint configuration changed')
-        for label in ('class-submit', 'setup-submit', 'inventory-open-submit'):
+        registration = () if self.config.get('genesisClassId') else ('class-submit',)
+        for label in (*registration, 'setup-submit', 'inventory-open-submit'):
             rows = self.wait(lambda: accepted(label))
             write_new(self.output / f'{label}-acceptance.json', rows)
         prefix = next(previous.glob('*-inventory-parts-submit.stderr'))
@@ -364,16 +365,26 @@ class RegistrationWorkflow:
             if inventory_checkpoint is None:
                 # Model registration is unreviewed. This existing CLI switch omits the
                 # local runtime-pack gate; all native claim and signature checks remain.
-                registration = out / 'class-registration.object'
-                self.run('class-build', self.prefix + ['palw', 'tir-registration', *self.key,
-                         '--artifact', c['artifact'], '--bond', c['bond'], '--skip-pack-verify', '--out', str(registration)])
-                self.submit_objects('class-submit', [registration])
+                if c.get('genesisClassId'):
+                    class_id = hash64(c['genesisClassId'])
+                    classes = self.rpc.call('getPalwClasses', {})['classes']
+                    matches = [row for row in classes if row['classId'] == class_id]
+                    require(len(matches) == 1 and matches[0]['registeredDaa'] == 0, 'expected model missing at genesis')
+                    write_new(out / 'genesis-class.json', matches[0])
+                    setup_auth = ['--genesis-model']
+                    names = ('class-layout.object', 'container-binding.object')
+                else:
+                    registration = out / 'class-registration.object'
+                    self.run('class-build', self.prefix + ['palw', 'tir-registration', *self.key,
+                             '--artifact', c['artifact'], '--bond', c['bond'], '--skip-pack-verify', '--out', str(registration)])
+                    self.submit_objects('class-submit', [registration])
+                    setup_auth = self.key
+                    names = ('class-layout.object', 'class-semantics.object', 'container-binding.object')
                 setup = out / 'class-setup'
                 self.run('class-setup', [c['palwClass'], 'tir-fp-setup', '--network', 'testnet-12', '--drill-salt', c['salt'],
                          '--artifact', c['artifact'], '--container', c['container'], '--semantics', c['semantics'],
-                         *self.key, '--out', str(setup)], json_result=False)
-                setup_rows = self.submit_objects('setup-submit', [setup / name for name in
-                                  ('class-layout.object', 'class-semantics.object', 'container-binding.object')])
+                         *setup_auth, '--out', str(setup)], json_result=False)
+                setup_rows = self.submit_objects('setup-submit', [setup / name for name in names])
                 dag, _ = self.wait(lambda: chain_identity(self.rpc, self.expected))
                 inventory = out / 'inventory-open'
                 self.run('inventory-open-build', self.tokenizer + ['inventory-open', *self.key, '--bond', c['bond'],
@@ -401,7 +412,7 @@ class RegistrationWorkflow:
             self.submit_objects('inventory-finish-submit', [continuation / 'finish.object.borsh'])
         pins = self.run('parent-pins', [c['palwClass'], 'tir-fp-pins', '--network', 'testnet-12', '--drill-salt', c['salt'],
                        '--artifact', c['artifact'], '--container', c['container'], '--semantics', c['semantics'],
-                       '--semantics-bound-daa', str(setup_rows[1]['acceptedDaa']),
+                       '--semantics-bound-daa', str(0 if c.get('genesisClassId') else setup_rows[1]['acceptedDaa']),
                        '--eof-offer', str(inventory / 'offer.borsh'), '--policy', c['policy'], '--out', str(out / 'pins.json')])
         require(pins['parentsAuthenticated'] is False, 'candidate pins unexpectedly claim native acceptance')
         dag, _ = self.wait(lambda: chain_identity(self.rpc, self.expected))

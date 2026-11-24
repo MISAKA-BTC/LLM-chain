@@ -96,7 +96,7 @@ USAGE:
                          [--parent <the parent's declared .palwtir>] <lowered.palwtir>
     palw-class tir-fp-setup --network <id> [--drill-salt <hex>] --artifact <class.palwtir>
                          --container <index.palwart> --semantics <declaration.borsh>
-                         --key-file <registrant seed> --out <fresh-dir>
+                         (--key-file <registrant seed> | --genesis-model) --out <fresh-dir>
     palw-class tir-fp-pins --network <id> [--drill-salt <hex>] --artifact <class.palwtir>
                         --container <index.palwart> --semantics <declaration.borsh> --semantics-bound-daa <DAA>
                         --eof-offer <offer.borsh> --policy <tokenizer-policy.borsh> --out <fresh-json>
@@ -2471,11 +2471,15 @@ fn tir_fp_setup(args: &mut Vec<String>, network: Option<&str>) -> Result<(), Str
     let salt = take_flag(args, "--drill-salt").map(|s| PalwDrillSaltV1::from_hex(&s).map_err(|why| why.to_string())).transpose()?;
     let params = palw_chain_params_v1(network, salt.as_ref())?;
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    let genesis_model = args.iter().position(|arg| arg == "--genesis-model").map(|index| args.remove(index)).is_some();
+    let key_file = take_flag(args, "--key-file");
+    if genesis_model == key_file.is_some() {
+        return Err("select either --key-file or --genesis-model".into());
+    }
     let mut require = |flag: &str| take_flag(args, flag).ok_or_else(|| format!("{flag} is required"));
     let artifact = require("--artifact")?;
     let container = require("--container")?;
     let semantics = require("--semantics")?;
-    let key_file = require("--key-file")?;
     let out = PathBuf::from(require("--out")?);
     if !args.is_empty() || out.exists() {
         return Err("tir-fp-setup requires a fresh output directory and recognized options".into());
@@ -2498,33 +2502,46 @@ fn tir_fp_setup(args: &mut Vec<String>, network: Option<&str>) -> Result<(), Str
     }
     let binding = checked_tir_container_binding(Path::new(&container), class_id, entry.artifact_root, &record)?;
 
-    let key = ValidatorKey::from_seed(load_validator_seed(&key_file)?);
-    let semantics_signature = key.sign_message(
-        palw_class_semantics_message_v1(domain, &declaration).as_byte_slice(),
-        PALW_CLASS_SEMANTICS_SIGNATURE_CONTEXT_V1,
-    )?;
-    let container_signature = key.sign_message(
-        palw_tir_container_binding_message_v1(domain, &binding).as_byte_slice(),
-        PALW_TIR_CONTAINER_BINDING_SIGNATURE_CONTEXT_V1,
-    )?;
-    let files = [
-        (
-            "class-layout.object",
-            PalwConsensusObjectV2::TirClassLayoutPublishedV1 { class_id, layout: Box::new(entry.class.layout.clone()) },
-        ),
-        (
+    let mut files = vec![(
+        "class-layout.object",
+        PalwConsensusObjectV2::TirClassLayoutPublishedV1 { class_id, layout: Box::new(entry.class.layout.clone()) },
+    )];
+    let container_signature = if let Some(path) = key_file {
+        let key = ValidatorKey::from_seed(load_validator_seed(&path)?);
+        let signature = key.sign_message(
+            palw_class_semantics_message_v1(domain, &declaration).as_byte_slice(),
+            PALW_CLASS_SEMANTICS_SIGNATURE_CONTEXT_V1,
+        )?;
+        files.push((
             "class-semantics.object",
-            PalwConsensusObjectV2::ClassSemanticsDeclaredV1 { declaration: Box::new(declaration), signature: semantics_signature },
-        ),
-        ("container-binding.object", tir_container_binding_object_v1(binding, container_signature)),
-    ];
+            PalwConsensusObjectV2::ClassSemanticsDeclaredV1 { declaration: Box::new(declaration), signature },
+        ));
+        key.sign_message(
+            palw_tir_container_binding_message_v1(domain, &binding).as_byte_slice(),
+            PALW_TIR_CONTAINER_BINDING_SIGNATURE_CONTEXT_V1,
+        )?
+    } else {
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("the network lacks a genesis model catalog".into());
+        };
+        if !params.has_tfo3_model_genesis()
+            || !bundle.genesis_objects.iter().any(|obj| {
+                matches!(obj,
+            PalwConsensusObjectV2::ClassSemanticsDeclaredV1 { declaration: persisted, .. } if persisted.as_ref() == &declaration)
+            })
+        {
+            return Err("the selected genesis does not bind the supplied artifact and tokenizer semantics".into());
+        }
+        Vec::new()
+    };
+    files.push(("container-binding.object", tir_container_binding_object_v1(binding, container_signature)));
     std::fs::create_dir(&out).map_err(|why| why.to_string())?;
     for (name, object) in files {
         let bytes = borsh::to_vec(&object).map_err(|why| why.to_string())?;
         let path = out.join(name);
         std::fs::write(&path, bytes).map_err(|why| format!("{}: {why}", path.display()))?;
     }
-    println!("Prepared class layout and signed setup objects for {class_id} on {network} in {}", out.display());
+    println!("Prepared class layout and setup objects for {class_id} on {network} in {}", out.display());
     Ok(())
 }
 

@@ -2528,6 +2528,59 @@ impl VirtualStateProcessor {
         Ok(Some((next_daa, view(&state, params, &clock, anchor_delay))))
     }
 
+    /// Read one bounded private Studio draw at the same parent as the claim detail.
+    pub(crate) fn tfo3_draw_view(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+        id: kaspa_hashes::Hash64,
+    ) -> Option<serde_json::Value> {
+        use kaspa_consensus_core::palw_freeprompt_v3::{fp_draw_slot_v3, fp_quantum_ticket_v3};
+        use kaspa_consensus_core::palw_pwu::palw_ticket_admits_v1;
+        use kaspa_consensus_core::palw_state_v2::{PalwClaimPhaseV2, PalwClaimSourceV2, palw_fp_quantum_receipt_target_v1};
+        if !self.tfo3_model_genesis {
+            return None;
+        }
+        let claim = state.claim(&id)?;
+        let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { return None };
+        let PalwClaimSourceV2::FreePrompt { quanta, .. } = &claim.source else { return None };
+        if !(1..=64).contains(quanta) {
+            return None;
+        }
+        let clock = kaspa_consensus_core::palw_rfc0018_v1::palw_fp_receipt_clock_v2(params, state, &id, claim, final_daa).ok()?;
+        let fp = self.palw_freeprompt_params_v3.as_ref()?;
+        let point = state.last_point()?;
+        let slot = fp_draw_slot_v3(clock, fp.receipt_maturity_daa())?;
+        let beacon = self.palw_beacon_fact_of_candidate(point.block, slot).ok()?;
+        let mut end = beacon.beacon_daa.checked_add(fp.receipt_use_window_daa())?;
+        if let Some(hard) = kaspa_consensus_core::palw_state_v2::palw_protected_receipt_spend_deadline_v1(state, &id, claim.accepted_daa).ok()? {
+            end = end.min(hard);
+        }
+        let pricing = self.palw_fp_pricing()?;
+        if !pricing.prices_in_compute(claim) {
+            return None;
+        }
+        let target = palw_fp_quantum_receipt_target_v1(state, claim, *quanta, &pricing)?;
+        let domain = self.palw_network_domain_v2();
+        let tickets: Vec<_> = (0..*quanta).map(|i| fp_quantum_ticket_v3(domain, beacon.beacon_block, id, i)).collect();
+        let winners: Vec<_> = (0..*quanta).filter(|&i| palw_ticket_admits_v1(tickets[i as usize], target)).collect();
+        // With no epoch boundary left, the current target is final. Otherwise S1's fixed cap is an
+        // upper bound for every remaining retarget. An inconclusive bound leaves the claim live.
+        let maximum = if point.daa_score / params.epoch_length() == end / params.epoch_length() {
+            target
+        } else if pricing.private_short_award {
+            u128::MAX / 4
+        } else {
+            u128::MAX
+        };
+        Some(serde_json::json!({
+            "selectedParent": point.block, "beaconBlock": beacon.beacon_block, "beaconDaa": beacon.beacon_daa,
+            "lastEligibleDaa": end, "target": target.to_string(), "maximumRemainingTarget": maximum.to_string(),
+            "tickets": tickets.iter().map(u128::to_string).collect::<Vec<_>>(), "winningIndices": winners,
+            "allLoseThroughDeadline": tickets.iter().all(|&ticket| !palw_ticket_admits_v1(ticket, maximum))
+        }))
+    }
+
     pub fn palw_batch_stop_quote_v1_impl(&self, claim: kaspa_consensus_core::Hash64) -> Result<Option<(u64, Option<String>)>, String> {
         self.palw_user_view_v1_impl(|state, params, clock, _| {
             let doc = kaspa_consensus_core::palw_user_views_v1::palw_batch_stop_quote_json_v1(
@@ -10624,7 +10677,11 @@ impl VirtualStateProcessor {
     ) -> Option<kaspa_consensus_core::palw_state_v2::PalwFpPricingV1> {
         self.palw_state_params_v2
             .as_ref()
-            .map(|state| kaspa_consensus_core::palw_state_v2::PalwFpPricingV1::of(state, self.palw_canonical_work_daa))
+            .map(|state| {
+                let mut pricing = kaspa_consensus_core::palw_state_v2::PalwFpPricingV1::of(state, self.palw_canonical_work_daa);
+                pricing.private_short_award = self.tfo3_short_award;
+                pricing
+            })
     }
 
     /// ADR-0137: `W₀` for a block of `daa_score` paying `subsidy`, where the work target is in
@@ -10686,8 +10743,19 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
         let mut cache = self.palw_model_work_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         for object in &self.palw_genesis_objects_v2 {
-            let PalwConsensusObjectV2::ClassRegistered { class_id, .. } = object else {
-                continue;
+            let class_id = match object {
+                PalwConsensusObjectV2::ClassRegistered { class_id, .. } => class_id,
+                PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, admission, .. } => {
+                    cache.entry(*class_id).or_insert_with(|| {
+                        let program = admission.class.decode_program().ok()?;
+                        let min_select_arms = self.palw_state_params_v2.as_ref()?.tir_fence2_active_at(0);
+                        kaspa_consensus_core::palw_tir_work_v1::palw_tir_model_work_v2(
+                            &program, &admission.canonical, min_select_arms,
+                        ).ok()
+                    });
+                    continue;
+                }
+                _ => continue,
             };
             if cache.contains_key(class_id) {
                 continue;

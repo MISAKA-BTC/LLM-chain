@@ -115,7 +115,7 @@ impl PrivateProtectedClaimProfileV3 {
         // TKR1 validates its rendering declaration against the registered class
         // semantics. The public preset leaves that intake dormant, so the
         // explicitly selected private profile must activate it with TKR1.
-        params.palw_class_semantics_v1 = Some(at);
+        params.palw_class_semantics_v1 = Some(if params.has_tfo3_model_genesis() { ForkActivation::always() } else { at });
         params.palw_batch_court_v1 = Some(at);
         params.palw_tokenizer_registration_v1 =
             Some(TokenizerRegistrationFenceV1 { activation: at, open_cutoff: None, policy: self.tokenizer });
@@ -151,7 +151,9 @@ fn arm_protected_lifecycle_prerequisites(params: &mut Params) -> Result<(), Stri
     drill::palw_drill_post_launch_fences_at_v1(params, 6)?;
     drill::palw_drill_post_launch_fences_v2_at_v1(params, 10)?;
     drill::palw_drill_post_launch_fences_v3_at_v1(params, 14)?;
-    drill::palw_drill_tir_fence_at_v1(params, 20)?;
+    if !params.has_tfo3_model_genesis() {
+        drill::palw_drill_tir_fence_at_v1(params, 20)?;
+    }
     drill::palw_drill_tir_fence2_at_v1(params, 24)?;
     drill::palw_drill_int11_at_v1(params, 28)?;
     drill::palw_drill_int13_at_v1(params, 60)?;

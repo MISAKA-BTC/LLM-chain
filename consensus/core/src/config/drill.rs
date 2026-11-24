@@ -67,6 +67,8 @@ use kaspa_muhash::MuHash;
 /// The salt's width: 32 bytes, 64 hex characters (`openssl rand -hex 32`). One width, so a salt is
 /// one string an operator copies between hosts and never a prefix of another drill's.
 pub const PALW_DRILL_SALT_LEN_V1: usize = 32;
+const TFO3_SHORT_AWARD_GENESIS_TAG: &[u8; 15] = b"MISAKA/TFO3/S1/";
+const TFO3_MODEL_GENESIS_TAG: &[u8; 15] = b"MISAKA/TFO3/G1/";
 const PROTECTED_LIFECYCLE_DRILL_TAG_V1: &[u8; 15] = b"MISAKA/P200/V1/";
 
 /// **A drill's genesis salt.** Not a secret — the keys derived from it are value-less by
@@ -99,7 +101,7 @@ const PALW_DRILL_SALT_ID_DOMAIN_V1: &[u8] = b"misaka-palw-drill-salt-id/v1";
 impl PalwDrillSaltV1 {
     /// Explicit namespace for protected lifecycle drills and their signing tools.
     pub fn is_protected_lifecycle_v1(&self) -> bool {
-        self.0.starts_with(PROTECTED_LIFECYCLE_DRILL_TAG_V1)
+        self.0.starts_with(PROTECTED_LIFECYCLE_DRILL_TAG_V1) || self.0.starts_with(TFO3_MODEL_GENESIS_TAG) || self.0.starts_with(TFO3_SHORT_AWARD_GENESIS_TAG)
     }
 
     pub fn from_bytes(bytes: [u8; PALW_DRILL_SALT_LEN_V1]) -> Result<Self, PalwDrillSaltErrorV1> {
@@ -443,7 +445,7 @@ pub fn palw_t12_drill_genesis_block_v1(salt: &PalwDrillSaltV1) -> GenesisBlock {
     genesis.hash = Header::from(&genesis).hash;
     if salt.is_protected_lifecycle_v1() {
         let mut isolation = kaspa_hashes::blake2b_512_keyed(b"misaka-palw/protected-lifecycle-genesis/v1", salt.as_bytes()).as_bytes();
-        isolation[..PROTECTED_LIFECYCLE_DRILL_TAG_V1.len()].copy_from_slice(PROTECTED_LIFECYCLE_DRILL_TAG_V1);
+        isolation[..15].copy_from_slice(&salt.as_bytes()[..15]);
         return crate::palw_g14_gates_v1::palw_isolated_g14_genesis_v1(&genesis, Hash64::from_bytes(isolation))
             .expect("protected lifecycle salt yields a nonzero isolation digest");
     }
@@ -453,10 +455,22 @@ pub fn palw_t12_drill_genesis_block_v1(salt: &PalwDrillSaltV1) -> GenesisBlock {
 impl crate::config::params::Params {
     /// Early protected lifecycle genesis, used by isolated rules and signing tools.
     pub fn has_protected_lifecycle_drill_genesis_v1(&self) -> bool {
+        self.has_protected_drill_tag(PROTECTED_LIFECYCLE_DRILL_TAG_V1) || self.has_tfo3_model_genesis()
+    }
+
+    pub fn has_tfo3_model_genesis(&self) -> bool {
+        self.has_protected_drill_tag(TFO3_MODEL_GENESIS_TAG) || self.has_tfo3_short_award_genesis()
+    }
+
+    pub fn has_tfo3_short_award_genesis(&self) -> bool {
+        self.has_protected_drill_tag(TFO3_SHORT_AWARD_GENESIS_TAG)
+    }
+
+    fn has_protected_drill_tag(&self, tag: &[u8]) -> bool {
         self.net == palw_drill_network_v1()
             && self.has_isolated_g14_genesis_v1()
             && self.genesis.coinbase_payload.starts_with(PALW_T12_DRILL_GENESIS_COINBASE_PAYLOAD)
-            && self.genesis.coinbase_payload[self.genesis.coinbase_payload.len() - 64..].starts_with(PROTECTED_LIFECYCLE_DRILL_TAG_V1)
+            && self.genesis.coinbase_payload[self.genesis.coinbase_payload.len() - 64..].starts_with(tag)
     }
 
     /// Keep the receipt lane's reorg and maturity parameters consistent on the
@@ -2294,5 +2308,71 @@ mod tests {
         let mut once = drill.clone();
         palw_drill_post_launch_fences_at_v1(&mut once, 40).unwrap();
         assert!(refusal(once, 40).contains("move nothing"));
+    }
+}
+
+#[cfg(test)]
+mod tfo3_genesis_model_tests {
+    use super::*;
+    use crate::{
+        palw_mode_v2::PalwConsensusMode,
+        palw_state_v2::{
+            PalwBlockContextV2, PalwChainStateV2, PalwConsensusObjectV2, PalwTransitionExtrasV1,
+            apply_palw_transition_retained_v2_with_extras,
+        },
+    };
+
+    #[test]
+    fn studio_tir_model_and_seat_capabilities_fold_at_private_genesis() {
+        let mut bytes = [1; 32];
+        bytes[..15].copy_from_slice(TFO3_MODEL_GENESIS_TAG);
+        let salt = PalwDrillSaltV1::from_bytes(bytes).unwrap();
+        let params = palw_chain_params_v1(palw_drill_network_v1(), Some(&salt)).unwrap();
+        assert!(params.has_tfo3_model_genesis());
+        params.validate_palw_v2().unwrap();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("no genesis bundle") };
+        let point = PalwBlockContextV2 { block: params.genesis.hash, daa_score: 0, blue_score: 0, subsidy: 0 };
+        let (state, _) = apply_palw_transition_retained_v2_with_extras(
+            &PalwChainStateV2::genesis(),
+            &bundle.state,
+            &point,
+            &bundle.genesis_objects,
+            None,
+            false,
+            false,
+            false,
+            false,
+            &PalwTransitionExtrasV1 {
+                class_semantics_active: true,
+                tfo3_semantics_genesis_block: Some(point.block),
+                ..Default::default()
+            },
+        )
+        .expect("the genesis model must register in the normal genesis fold");
+        let (class_id, artifact) = bundle
+            .genesis_objects
+            .iter()
+            .find_map(|object| match object {
+                PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, artifact_root, .. } => Some((class_id, artifact_root)),
+                _ => None,
+            })
+            .unwrap();
+        let row = state.class(class_id).unwrap();
+        assert_eq!(row.registered_daa, 0);
+        assert_eq!(state.class_semantics_v1(class_id).unwrap().bound_from_daa, 0);
+        assert!(crate::palw_model_tier_v1::palw_model_tier_at_v1(&state, &bundle.state, class_id, 0).is_approved());
+        assert_eq!(row.artifact_root, *artifact);
+        assert!(row.registrant_bond.is_none());
+        assert!(state.tir_class_v1(class_id).is_some());
+        let seats: Vec<_> = bundle
+            .genesis_objects
+            .iter()
+            .filter_map(|object| match object {
+                PalwConsensusObjectV2::BondRegistered { capable_classes, .. } => Some(capable_classes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seats.len(), 8);
+        assert!(seats.iter().all(|classes| classes.contains(class_id)));
     }
 }

@@ -1291,6 +1291,20 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         nonlocal receipt_reads
         current = progress_view()
         if current['receiptQuanta']['spentCount'] == 0:
+            draw = current.get('receiptDraw')
+            if draw and draw['allLoseThroughDeadline']:
+                views = []
+                for client in clients:
+                    detail = observe_claim_progress(client, expected, original)
+                    if detail['tipBlock'] != draw['selectedParent'] or detail.get('receiptDraw') != draw:
+                        raise ContextMoved('ticket loss readback moved across peers')
+                    require(detail['receiptQuanta']['spentCount'] == 0 and require_gate_c_status(detail),
+                            'ticket loss readback is not certified and unspent')
+                    views.append(dict(sink=detail['tipBlock'], draw=draw))
+                result = dict(status='ticket-lost', expected=expected, original=original['origin'],
+                              phase='final', registration=registration, peers=views)
+                write_new(data / 'ticket-loss.json', result)
+                return result
             if receipt_window_elapsed(original, current):
                 rows = expired_unspent_receipt(clients, expected, original)
                 if rows is None:
@@ -1317,7 +1331,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         return dict(version=1, registration=registration, expected=expected, original=observed['origin'], **fields)
 
     result = until('same-claim receipt block and validated spent quantum', receipt_read, admitted=True)
-    if result.get('status') == 'receipt-deadline-passed-unspent':
+    if result.get('status') in ('ticket-lost', 'receipt-deadline-passed-unspent'):
         return result
     write_receipt_checkpoint(data / 'receipt-checkpoint.json', result)
     return follow_receipt_settlement(result, data, clients, until,
@@ -1676,7 +1690,7 @@ def main():
                  isolated_node=args.isolated_node, resume_studio=args.resume_studio,
                  resume_claim=args.resume_claim, resume_settlement=args.resume_settlement, prepare_funding=args.prepare_funding)
     print(json.dumps(result))
-    return 3 if result.get('status') == 'receipt-deadline-passed-unspent' else 0
+    return 3 if result.get('status') in ('ticket-lost', 'receipt-deadline-passed-unspent') else 0
 
 
 if __name__ == '__main__':

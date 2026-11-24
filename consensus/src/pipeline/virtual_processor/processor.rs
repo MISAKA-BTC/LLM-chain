@@ -641,6 +641,8 @@ pub struct VirtualStateProcessor {
     pub(super) palw_court_params_v2: Option<kaspa_consensus_core::palw_mode_v2::PalwCourtParamsV2>,
     /// The bundle's genesis registration list — what the genesis block applies (Decision 11: the
     /// ruleset id covers it, so two networks sharing an id register the same classes).
+    tfo3_model_genesis: bool,
+    tfo3_short_award: bool,
     pub(super) palw_genesis_objects_v2: Vec<kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2>,
     /// The network's own name bytes — the ONE source `palw_network_domain_v2` is derived from, so
     /// the domain a payload must bind and the domain the Layer-0 digest binds are one fact.
@@ -1602,6 +1604,8 @@ impl VirtualStateProcessor {
                 kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) => Some(bundle.court),
                 _ => None,
             },
+            tfo3_model_genesis: params.has_tfo3_model_genesis(),
+            tfo3_short_award: params.has_tfo3_short_award_genesis(),
             palw_genesis_objects_v2: match &params.palw_consensus_mode {
                 kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) => bundle.genesis_objects.clone(),
                 _ => Vec::new(),
@@ -6204,6 +6208,11 @@ impl VirtualStateProcessor {
                     // registers — it creates no claim, so there is nothing for a carve to attach to.
                     subsidy: 0,
                 };
+                let mut extras = self.palw_transition_extras_for(&point).into_legacy_extras();
+                if self.tfo3_model_genesis {
+                    extras.tfo3_semantics_genesis_block = Some(point.block);
+                    extras.class_court_windows = self.palw_class_court_windows_for_objects(objects, point.daa_score);
+                }
                 let (genesis_state, delta) = kaspa_consensus_core::palw_state_v2::apply_palw_transition_retained_v2_with_extras(
                     &kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis(),
                     state_params,
@@ -6217,7 +6226,7 @@ impl VirtualStateProcessor {
                     // The genesis block opens no court session, so this cannot change what it folds —
                     // and "cannot change anything" is exactly how a fence resolved differently in one
                     // face survives until the block where it matters.
-                    &self.palw_transition_extras_for(&point),
+                    &extras,
                 )
                 .map_err(|why| match why {
                     kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(capacity) => capacity,

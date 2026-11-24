@@ -10,6 +10,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 # ML-DSA-87 SIGNING. A normal dependency rather than a dev one because `TestConsensus` compiles
 # into the lib and its V2 attempt carriage must sign what the chain verifies — a harness that
 # fabricates the one credential admission checks cannot measure admission. The verification side
@@ -82,7 +83,6 @@ kaspa-utils-tower.workspace = true
 # Typed provider handoff fixture signs with the actual native registry key.
 kaspa-pq-validator-core.workspace = true
 criterion.workspace = true
-serde_json.workspace = true
 flate2.workspace = true
 rand_distr.workspace = true
 kaspa-txscript-errors.workspace = true

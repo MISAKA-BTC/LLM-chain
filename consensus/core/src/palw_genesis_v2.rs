@@ -205,8 +205,18 @@ pub fn verify_palw_genesis_v2_with_clock_v1(
             bonds.push((*bond, *collateral, crate::palw_state_v2::palw_operator_id_v2(operator_pubkey)));
             continue;
         }
-        let PalwConsensusObjectV2::ClassRegistered { class_id, artifact_root, pwu_rule, admission, .. } = object else {
-            continue;
+        let (class_id, artifact_root, pwu_rule, legacy_carriage) = match object {
+            PalwConsensusObjectV2::ClassRegistered { class_id, artifact_root, pwu_rule, admission, .. } => {
+                (class_id, artifact_root, pwu_rule, admission.as_ref())
+            }
+            PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, artifact_root, pwu_rule, admission, .. } => {
+                let derived = admission.class.class_id(artifact_root);
+                if derived != *class_id {
+                    return Err(PalwGenesisV2Error::GenesisCarriageIsNotTheClass { class_id: *class_id, derived });
+                }
+                (class_id, artifact_root, pwu_rule, None)
+            }
+            _ => continue,
         };
         if registered.contains(class_id) {
             return Err(PalwGenesisV2Error::DuplicateRegistration(*class_id));
@@ -254,7 +264,7 @@ pub fn verify_palw_genesis_v2_with_clock_v1(
         // discovered as a court that convicts the wrong party.
         let catalogued_fused =
             entry.reachable_kernels.contains(&crate::palw_step::kernel_semantics_id_v1(crate::palw_step_refute::KDESC_A16_ATTN_FUSED));
-        match admission.as_ref() {
+        match legacy_carriage {
             None => {
                 if catalogued_fused {
                     return Err(PalwGenesisV2Error::GenesisFusedRowCarriesNoProfile { class_id: *class_id });
@@ -318,7 +328,9 @@ pub fn verify_palw_genesis_v2_with_clock_v1(
     let mut dearest = bundle.base_class_id;
     let mut saw_base = false;
     for object in registrations {
-        let PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, pwu_rule, .. } = object else {
+        let (PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, pwu_rule, .. }
+        | PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, slash_value_per_pwu, pwu_rule, .. }) = object
+        else {
             continue;
         };
         saw_base |= *class_id == bundle.base_class_id;

@@ -2125,7 +2125,10 @@ fn apply_object_batch_04_v1(
                 .state
                 .class(&declaration.class_id)
                 .ok_or(PalwStateV2Error::ImmutableModelUpdate("semantic declaration class is unregistered"))?;
-            if class.artifact_root != declaration.artifact_root || class.registrant_bond.is_none() {
+            let genesis_declaration = builder.extras.tfo3_semantics_genesis_block == Some(ctx.block)
+                && ctx.blue_score == 0 && ctx.daa_score == 0 && builder.state.last_point().is_none()
+                && builder.state.tir_class_v1(&declaration.class_id).is_some();
+            if class.artifact_root != declaration.artifact_root || (class.registrant_bond.is_none() && !genesis_declaration) {
                 return Err(PalwStateV2Error::ImmutableModelUpdate(
                     "semantic declaration must name the originally registered artifact and registrant",
                 ));

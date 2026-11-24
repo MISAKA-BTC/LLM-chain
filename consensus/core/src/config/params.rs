@@ -9013,6 +9013,13 @@ pub fn palw_v2_params_with_class_rows_v1(
     // than chosen here, because a class priced under a form its ruleset does not run is the
     // "figure measured under one configuration" defect ADR-0082 §1 opens with.
     let prompt_ids_form = params.palw_prompt_ids_form_at(0);
+    let tir_rules = if params.has_tfo3_model_genesis() {
+        params.palw_class_semantics_v1 = Some(ForkActivation::always());
+        (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(&mut params, Some(ForkActivation::always()));
+        Some(crate::palw_tir_admission_v1::PalwTirAdmissionRulesV1::at(&params, 0).ok_or(invalid("missing genesis TIR rules"))?)
+    } else {
+        None
+    };
     let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &mut params.palw_consensus_mode else {
         unreachable!("palw_rc_params_from_artifacts installs a ConsensusV2 bundle or returns Err");
     };
@@ -9342,6 +9349,36 @@ pub fn palw_v2_params_with_class_rows_v1(
     debug_assert_eq!(base_profile.shape_profile_id(), bundle.base_class_id, "the floor the base assembly registered");
     let mut entries = vec![base_entry];
     entries.extend(tiers.iter().map(|tier| tier.entry.clone()));
+    if let Some(rules) = tir_rules {
+        use crate::palw_state_v2::{PalwConsensusObjectV2, palw_genesis_registrant_bond_v1};
+        let (artifact, class, canonical): (crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1, crate::palw_v2::PalwJobContextV2) =
+            borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?;
+        let class_id = class.class_id(&artifact);
+        let registration = crate::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
+            class,
+            canonical,
+            artifact,
+            0,
+            target,
+            slash,
+            0,
+            palw_genesis_registrant_bond_v1(),
+            vec![],
+            bundle.court.max_step_leaf_count(),
+        )
+        .map_err(|_| invalid("invalid TFO3 genesis canonical job"))?;
+        let (entry, _) =
+            crate::palw_tir_admission_v1::verify_class_admission_v10(bundle, &rules, &registration, &[], &[]).map_err(|e| {
+                crate::palw_mode_v2::PalwModeV2Error::InvalidOwned(format!("TFO3 genesis class {class_id}: {}: {e}", e.code()))
+            })?;
+        entries.push(entry);
+        for object in &mut bundle.genesis_objects {
+            if let PalwConsensusObjectV2::BondRegistered { capable_classes, .. } = object {
+                capable_classes.insert(class_id);
+            }
+        }
+        bundle.genesis_objects.push(registration);
+    }
     entries.sort_by(|a, b| a.class_id.cmp(&b.class_id));
     let catalog =
         crate::palw_mode_v2::PalwClassCatalogV2::new(entries).map_err(|_| invalid("the registered catalog is not well-formed"))?;
@@ -9363,6 +9400,14 @@ pub fn palw_v2_params_with_class_rows_v1(
     // nothing and `converge_idle_target_v1` moves an idle class only toward a price it is already
     // paying. A shared seed is therefore not a slow start; it is a permanent one.
     palw_seed_attempt_targets_v1(bundle)?;
+    if tir_rules.is_some() {
+        let declaration = borsh::from_slice(include_bytes!("../../../../scripts/drills/profiles/tfo3/class-semantics.borsh"))
+            .map_err(|_| invalid("invalid TFO3 genesis tokenizer declaration"))?;
+        bundle.genesis_objects.push(crate::palw_state_v2::PalwConsensusObjectV2::ClassSemanticsDeclaredV1 {
+            declaration: Box::new(declaration),
+            signature: vec![],
+        });
+    }
 
     // **A genesis that registers a FUSED row arms the court that can try it** (ADR-0082
     // Decision 3; 5f genesis card §1, "ARM, `ForkActivation::always()`").
@@ -12325,7 +12370,9 @@ fn palw_t12_params_with_registry_v1(
     palw_t12_arm_post_launch_fences_v3(&mut params);
     // **The IR flag day** (RFC-0002 PALW-TIR v1, 2026-09-28): `palw_tir_v1` at `PALW_T12_TIR_FLAG_DAY_DAA`,
     // after the third list, on the same assembled ruleset (its prerequisites are genesis rules here).
-    palw_t12_arm_tir_flag_day_v1(&mut params);
+    if !params.has_tfo3_model_genesis() {
+        palw_t12_arm_tir_flag_day_v1(&mut params);
+    }
     // **The DAA-3,600 flag day** (`rcore/int-10`, 2026-10-01): `palw_tir_fence2` (RFC-0002 Phase F's second IR
     // fence) ALONE at `PALW_T12_TIR_FENCE2_DAA`, after the IR flag day whose `palw_tir_v1` it needs below it.
     palw_t12_arm_tir_fence2_v1(&mut params);

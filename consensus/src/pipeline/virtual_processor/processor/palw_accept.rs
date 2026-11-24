@@ -4250,6 +4250,7 @@ impl VirtualStateProcessor {
             audit_1004_draw_seed_source: None,
             model_lines_active: self.palw_model_lines_active_at(daa_score),
             model_immutable_active: self.palw_model_immutable_v1_at(daa_score),
+            tfo3_semantics_genesis_block: None,
             class_semantics_active: self.palw_class_semantics_v1.is_some_and(|f| f.is_active(daa_score)),
             staged_public_court: self
                 .palw_staged_public_court_v1
