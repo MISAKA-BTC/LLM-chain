@@ -1,0 +1,88 @@
+[
+  {
+    "mode": "fast",
+    "source": "native unit fixtures",
+    "scenario": "award",
+    "command": [
+      "/Users/wata/.codex/worktrees/t12-main-recovery/MISAKA-testnet/target/protected-core-tests/debug/deps/kaspa_consensus_core-5ae27c8ae3798c84",
+      "palw_fp_admission_v3::tests::",
+      "--test-threads=1"
+    ],
+    "passed": [
+      "24"
+    ],
+    "processExitCode": 0,
+    "exitCode": 0,
+    "log": "/Users/wata/.local/share/misaka-tfo3-award/s2-native-fixtures/fast/award-1795503579071455000/tests.log",
+    "binarySha256": "6c66deb65859a43b53a3ff43626dac124b30470e25923e44a8995a9b8d9b3ef2"
+  },
+  {
+    "mode": "fast",
+    "source": "native unit fixtures",
+    "scenario": "reject",
+    "command": [
+      "/Users/wata/.codex/worktrees/t12-main-recovery/MISAKA-testnet/target/protected-core-tests/debug/deps/kaspa_consensus_core-5ae27c8ae3798c84",
+      "rfc18_a_receipts_wait_for_security_certification_and_count_from_it",
+      "--test-threads=1"
+    ],
+    "passed": [
+      "1"
+    ],
+    "processExitCode": 0,
+    "exitCode": 0,
+    "log": "/Users/wata/.local/share/misaka-tfo3-award/s2-native-fixtures/fast/reject-1795503579288325000/tests.log",
+    "binarySha256": "6c66deb65859a43b53a3ff43626dac124b30470e25923e44a8995a9b8d9b3ef2"
+  },
+  {
+    "mode": "fast",
+    "source": "native unit fixtures",
+    "scenario": "double-spend",
+    "command": [
+      "/Users/wata/.codex/worktrees/t12-main-recovery/MISAKA-testnet/target/protected-core-tests/debug/deps/kaspa_consensus_core-5ae27c8ae3798c84",
+      "item_2_quantum_range_and_double_spend",
+      "--test-threads=1"
+    ],
+    "passed": [
+      "1"
+    ],
+    "processExitCode": 0,
+    "exitCode": 0,
+    "log": "/Users/wata/.local/share/misaka-tfo3-award/s2-native-fixtures/fast/double-spend-1795503579562458000/tests.log",
+    "binarySha256": "6c66deb65859a43b53a3ff43626dac124b30470e25923e44a8995a9b8d9b3ef2"
+  },
+  {
+    "mode": "fast",
+    "source": "native unit fixtures",
+    "scenario": "restart",
+    "command": [
+      "/Users/wata/.codex/worktrees/t12-main-recovery/MISAKA-testnet/target/protected-core-tests/debug/deps/kaspa_consensus_core-5ae27c8ae3798c84",
+      "receipt_spend_survives_carriage_reload_and_reverts_on_reorg",
+      "--test-threads=1"
+    ],
+    "passed": [
+      "1"
+    ],
+    "processExitCode": 0,
+    "exitCode": 0,
+    "log": "/Users/wata/.local/share/misaka-tfo3-award/s2-native-fixtures/fast/restart-1795503579813575000/tests.log",
+    "binarySha256": "6c66deb65859a43b53a3ff43626dac124b30470e25923e44a8995a9b8d9b3ef2"
+  },
+  {
+    "mode": "fast",
+    "source": "native unit fixtures",
+    "scenario": "reorg",
+    "command": [
+      "/Users/wata/.codex/worktrees/t12-main-recovery/MISAKA-testnet/target/protected-core-tests/debug/deps/kaspa_consensus_core-5ae27c8ae3798c84",
+      "receipt_spend_survives_carriage_reload_and_reverts_on_reorg",
+      "r6_receipt_pause_row_follows_a_reorg",
+      "--test-threads=1"
+    ],
+    "passed": [
+      "2"
+    ],
+    "processExitCode": 0,
+    "exitCode": 0,
+    "log": "/Users/wata/.local/share/misaka-tfo3-award/s2-native-fixtures/fast/reorg-1795503580025585000/tests.log",
+    "binarySha256": "6c66deb65859a43b53a3ff43626dac124b30470e25923e44a8995a9b8d9b3ef2"
+  }
+]
