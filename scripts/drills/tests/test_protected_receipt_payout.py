@@ -189,6 +189,27 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
             self.assertIsNone(receipt_settlement_view(self.clients, self.expected, self.receipt, offer_anchor=offer))
         offer.assert_called_once_with(self.clients[0], self.sink, 199)
 
+    def test_pre_beacon_parent_is_offered_only_when_next_block_can_reach_slot(self):
+        self.detail.update(tipBlock=self.sink, receiptDrawSlotDaa=202)
+        self.detail['receiptQuanta']['spentCount'] = 0
+        self.original['origin']['acceptedDaa'] = 150
+        offer = Mock()
+
+        def until(stage, read, *, admitted):
+            if stage != 'same-claim receipt block and validated spent quantum':
+                return read()
+            self.assertIsNone(read())
+            offer.assert_not_called()
+            self.detail['tipDaa'] = 201
+            self.assertIsNone(read())
+            offer.assert_called_once_with(self.clients[0], self.sink, 201)
+            raise TimeoutError('reached draw slot')
+
+        with patch('protected_private_registration_run.native_attempt_opportunities', return_value=offer):
+            with self.assertRaisesRegex(TimeoutError, 'reached draw slot'):
+                observe_admitted_studio(self.config, self.registration, self.clients, until,
+                                        [self.root], self.data, self.original, '06' * 64)
+
     def test_native_producer_parent_opportunities_are_bounded_and_private(self):
         self.assertIsNone(native_attempt_opportunities({}, self.data, 'test-anchor'))
         config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)

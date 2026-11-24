@@ -1479,7 +1479,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         current = progress_view()
         if current['receiptQuanta']['spentCount'] == 0:
             draw = current.get('receiptDraw')
-            if draw is None and beacon_opportunity:
+            if draw is None and beacon_opportunity and current['tipDaa'] + 1 >= current.get('receiptDrawSlotDaa', 0):
                 beacon_opportunity(rpc, current['tipBlock'], current['tipDaa'])
             if draw and draw['winningIndices'] and draw.get('spendBudgetFits') is False:
                 blocked = data / 'winning-draw-budget-refusal.json'

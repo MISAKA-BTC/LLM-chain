@@ -2528,17 +2528,14 @@ impl VirtualStateProcessor {
         Ok(Some((next_daa, view(&state, params, &clock, anchor_delay))))
     }
 
-    /// Read one bounded private Studio draw at the same parent as the claim detail.
-    pub(crate) fn tfo3_draw_view(
+    /// Earliest selected attempt DAA eligible to supply this claim’s receipt beacon.
+    pub(crate) fn tfo3_draw_slot(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
         id: kaspa_hashes::Hash64,
-        candidate_daa: u64,
-    ) -> Option<serde_json::Value> {
-        use kaspa_consensus_core::palw_freeprompt_v3::{fp_draw_slot_v3, fp_quantum_ticket_v3};
-        use kaspa_consensus_core::palw_pwu::palw_ticket_admits_v1;
-        use kaspa_consensus_core::palw_state_v2::{PalwClaimPhaseV2, PalwClaimSourceV2, palw_fp_quantum_receipt_target_v1};
+    ) -> Option<u64> {
+        use kaspa_consensus_core::palw_state_v2::{PalwClaimPhaseV2, PalwClaimSourceV2};
         if !self.tfo3_model_genesis {
             return None;
         }
@@ -2550,8 +2547,29 @@ impl VirtualStateProcessor {
         }
         let clock = kaspa_consensus_core::palw_rfc0018_v1::palw_fp_receipt_clock_v2(params, state, &id, claim, final_daa).ok()?;
         let fp = self.palw_freeprompt_params_v3.as_ref()?;
+        kaspa_consensus_core::palw_freeprompt_v3::fp_draw_slot_v3(clock, fp.receipt_maturity_daa())
+    }
+
+    /// Read one bounded private Studio draw at the same parent as the claim detail.
+    pub(crate) fn tfo3_draw_view(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+        id: kaspa_hashes::Hash64,
+        slot: u64,
+        candidate_daa: u64,
+    ) -> Option<serde_json::Value> {
+        use kaspa_consensus_core::palw_freeprompt_v3::fp_quantum_ticket_v3;
+        use kaspa_consensus_core::palw_pwu::palw_ticket_admits_v1;
+        use kaspa_consensus_core::palw_state_v2::{PalwClaimPhaseV2, PalwClaimSourceV2, palw_fp_quantum_receipt_target_v1};
         let point = state.last_point()?;
-        let slot = fp_draw_slot_v3(clock, fp.receipt_maturity_daa())?;
+        if point.daa_score < slot {
+            return None;
+        }
+        let claim = state.claim(&id)?;
+        let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { return None };
+        let PalwClaimSourceV2::FreePrompt { quanta, .. } = &claim.source else { return None };
+        let fp = self.palw_freeprompt_params_v3.as_ref()?;
         let beacon = self.palw_beacon_fact_of_candidate(point.block, slot).ok()?;
         let mut end = beacon.beacon_daa.checked_add(fp.receipt_use_window_daa())?;
         if let Some(hard) = kaspa_consensus_core::palw_state_v2::palw_protected_receipt_spend_deadline_v1(state, &id, claim.accepted_daa).ok()? {
