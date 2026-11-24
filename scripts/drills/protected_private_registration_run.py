@@ -855,13 +855,7 @@ def receipt_peer_view(rpc, expected, producer, receipt, quantum):
     return observed
 
 
-def read_studio_main_job(port, main_job, deadline):
-    """Join the queue row chosen in Studio and the rail's on-disk submission for that row."""
-    require(len(main_job) in (2, 3), 'expected QUEUE_ID OUTBOX [SCAN_FROM_BLOCK]')
-    queue_id, directory = main_job[:2]
-    scan_from = hash64(main_job[2]) if len(main_job) == 3 else None
-    outbox = Path(directory)
-    require(outbox.is_absolute() and outbox.is_dir(), 'Studio gateway outbox is unavailable')
+def read_committed_queue_row(port, queue_id, deadline):
     require(unsigned(port, 16) > 0, 'Studio needs an explicit loopback port')
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     url = f'http://127.0.0.1:{port}/api/v1/network/mining-queue'
@@ -883,7 +877,17 @@ def read_studio_main_job(port, main_job, deadline):
         require(row['status'] == 'committed', f"Studio job {queue_id} ended with {row['status']}: {row.get('error')}")
         return row
 
-    queue = wait_until(deadline, selected_row)
+    return wait_until(deadline, selected_row)
+
+
+def read_studio_main_job(port, main_job, deadline):
+    """Join the queue row chosen in Studio and the rail's on-disk submission for that row."""
+    require(len(main_job) in (2, 3), 'expected QUEUE_ID OUTBOX [SCAN_FROM_BLOCK]')
+    queue_id, directory = main_job[:2]
+    scan_from = hash64(main_job[2]) if len(main_job) == 3 else None
+    outbox = Path(directory)
+    require(outbox.is_absolute() and outbox.is_dir(), 'Studio gateway outbox is unavailable')
+    queue = read_committed_queue_row(port, queue_id, deadline)
     stem = outbox / ('fp-job-' + hash64(queue['fp_job_id'])[:16])
     summary = stem.with_suffix('.rail.json')
 

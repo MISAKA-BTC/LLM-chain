@@ -10,10 +10,11 @@ import time
 
 from protected_private_registration_run import (
     receipt_checkpoint, resume_admitted_studio, resume_receipt_settlement,
-    run, studio_lifecycle, warmup_checkpoint, write_new,
+    run, warmup_checkpoint, write_new,
 )
 from palw_devnet_live import observe
 from palw_devnet_assignment import ensure_assignment
+from palw_devnet_studio import run_queue
 from rfc12_acceptance_observe import sha256_file
 
 
@@ -76,6 +77,8 @@ def resume_options(previous, cfg):
         stage = 'settlement'
     elif (previous / 'studio/original.json').is_file():
         stage = 'claim'
+    elif (previous / 'studio-queue/request.json').exists():
+        raise ValueError(f'Studio queue request already issued; inspect signed submission and resume the same job: {previous}')
     elif (previous / 'registration-result.json').is_file():
         stage = 'studio'
     elif not (previous / 'registration').exists():
@@ -127,7 +130,7 @@ def serve(home, cfg):
             write_new(out / 'before-inference.json', observed)
             if observed['native']['issues']:
                 raise ValueError('admission prerequisites: ' + ', '.join(observed['native']['issues']))
-            return studio_lifecycle(cfg, out, registration, clients, step, logs, executor)
+            return run_queue(cfg, out, registration, clients, step, logs, executor)
 
         watcher = threading.Thread(target=stop_requested, daemon=True)
         watcher.start()
