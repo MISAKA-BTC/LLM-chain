@@ -942,6 +942,42 @@
           "panelApproval": true
         }
       ]
+    },
+    "gateCFeeLineageAfterOwnerStart": {
+      "headerDaa": 7811,
+      "sink": "92709b3753f6244bc852df0f154b010b65604e37391dbe7f2a8aaf580bc74c215db566602ac58e5893445d17551387c002eefefdb672bdf7e87529fa31c0d65e",
+      "configuredStillUnspent": [],
+      "peerCount": 3,
+      "fundedBySeat": {
+        "0": {
+          "d18db6c91b7a6f39e294a808f59f23fe3bacd2f09b60f71d5a81ad6cfb6f85c5777ddb000d336b17d1d2e0f3505100e3c65cf7caf8afb3b36130ea3e9bafda90:0": 9712929482,
+          "1793b9076ef4a6f12abb6eaafe48b11421bf35626186c3077d0516843fffe48f8c1dbe2f176329c53a826a345ff5c9db4d13f48196146511db364b8f176baf08:0": 320081892306
+        },
+        "4": {
+          "2105a09ea08d0f13dd9bdd716d7e806d777248f943ee1923551b24ab24c82448b95c681d526119d0b76ca925b2a4d2963209b9147b73402f33623b54d62d51c5:0": 9672699466
+        },
+        "2": {
+          "d396a6329168e246fc69b6997d2e0657cd44153bbfb7968aadb8cc25d2cc6872197dba3d3a4c74a3778ad5c108c16302bc493a03511e9e6caa63bdfafc8d3f20:0": 9675862525
+        },
+        "1": {
+          "d44b85d4eff6ab639c63426ba2d1fa6b01250bd283b489929ac2f5970507ddd1153eebf4cd599c50bc425ce5020cac6d5af3aee7d441038569859ed94e2a7473:0": 9675693950
+        },
+        "6": {
+          "66370110f637acbb471e47a85e51fa8e4e05c221f727ae744a82e3f74ed4ae3a4272446fc4d04183c41c16b6ec88e8826c7a211dce7e66e331f25b3c4e4248da:0": 9668919894
+        },
+        "7": {
+          "a95d3fdd7570434430312c012e933899d4a4c228d7f93a934f683d27c0991054cce2853b533450b0927ea951af24527fc56fdb09233aee1b3ad2116387850755:0": 9682367607
+        },
+        "5": {
+          "126839dd58375228f8f765aaa45f7031a1675edc6ff3b64aa076c31407df10c5ea6dc7359589fffae80eea1152e768d9d94e1ce4ac6291082350119da3fdfdb9:0": 9670365811
+        },
+        "3": {
+          "d8c4987b371efcd52b350f9579708538f2094e717b82c55443c3d34d8bedec404256f762af9f83c030042dd14134d2b23d43eaf39ad0e5875f84909c611fb170:0": 9674470667
+        }
+      },
+      "missingSeats": [],
+      "readExitCode": 0,
+      "source": "Per-seat persisted fee outpoint lineage from active worker directories matched against unspent non-coinbase outputs at the registered addresses on three peers."
     }
   }
 }
