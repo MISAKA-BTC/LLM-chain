@@ -38,9 +38,27 @@ def funding_candidates(config, boot, databases):
     return rows
 
 
+def fence_readiness(schedule):
+    by_name = {row['name']: row for row in schedule['fences']}
+    result = {}
+    for name in FENCES:
+        row = by_name.get(name, {})
+        deadline = row.get('activationDaa')
+        if row.get('armed') is True:
+            status = 'active'
+        elif row.get('scheduled') is True and type(deadline) is int and deadline > schedule['nowDaa']:
+            status = 'waiting-for-activation'
+        elif row.get('scheduled') is True:
+            status = 'scheduled-but-inactive'
+        else:
+            status = 'unscheduled' if row else 'unavailable'
+        result[name] = dict(status=status, activationDaa=deadline, observedDaa=schedule['nowDaa'])
+    return result
+
+
 def admission_view(client, model, executor, seats):
-    schedule = {f['name']: f for f in native_view(client, 'fence-schedule')['fences']}
-    issues = [f'inactive fence: {key}' for key in FENCES if not schedule.get(key, {}).get('armed')]
+    fences = fence_readiness(native_view(client, 'fence-schedule'))
+    issues = [f'inactive fence: {name}' for name, row in fences.items() if row['status'] != 'active']
     allocation = native_view(client, 'model-allocation', model)
     models = [m for m in allocation['models'] if m['model'] == model]
     if not (allocation['engine'] and len(models) == 1 and models[0]['availableSompi'] > 0):
@@ -73,7 +91,7 @@ def admission_view(client, model, executor, seats):
             issues.append(f'seat {seat} fee UTXO unavailable')
     if len(set(operators.values())) != len(seats):
         issues.append('eight distinct active seat operators required')
-    return dict(issues=issues, seatOperators=operators, modelAllocation=models, assignment=assignment, feeOutputs=floats)
+    return dict(issues=issues, fences=fences, seatOperators=operators, modelAllocation=models, assignment=assignment, feeOutputs=floats)
 
 
 def claim_observation(client, expected, tip, claim):

@@ -12,6 +12,19 @@ from rfc12_acceptance_observe import sha256_file
 
 
 class DevnetTests(unittest.TestCase):
+    def test_fence_wait_requires_a_future_native_activation(self):
+        from palw_devnet_live import FENCES, fence_readiness
+        rows = [dict(name=name, activationDaa=200, scheduled=True, armed=False) for name in FENCES[:3]]
+        rows[1]['armed'] = True
+        rows[2]['scheduled'] = False
+        schedule = dict(fences=rows, nowDaa=199)
+        read = fence_readiness(schedule)
+        self.assertEqual([row['status'] for row in read.values()],
+                         ['waiting-for-activation', 'active', 'unscheduled', 'unavailable'])
+        self.assertEqual(read[FENCES[0]]['activationDaa'], 200)
+        schedule['nowDaa'] = 201
+        self.assertEqual(fence_readiness(schedule)[FENCES[0]]['status'], 'scheduled-but-inactive')
+
     def test_first_assignment_uses_the_native_pending_and_effective_rows(self):
         from palw_devnet_assignment import assignment_phase
         view = dict(fence=dict(status='active'), assigned=False, sequence=None)
