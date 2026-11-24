@@ -158,7 +158,7 @@ def initialize(args, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('doctor','init','diagnose','up','down','test','snapshot','restore'))
+    parser.add_argument('command', choices=('doctor','init','diagnose','up','down','test','snapshot','restore','storage'))
     parser.add_argument('scenario', nargs='?', metavar='SCENARIO_OR_SNAPSHOT')
     parser.add_argument('--profile', choices=('tfo3',), default='tfo3')
     parser.add_argument('--mode', choices=('fast','full'), default='full')
@@ -204,6 +204,10 @@ def main():
         home = args.home.resolve()
         if (args.command in ('test','restore')) != bool(args.scenario):
             parser.error('test requires a scenario and restore requires a snapshot ID')
+        if args.command == 'storage':
+            from palw_devnet_storage import storage_report
+            print(json.dumps(storage_report(home), indent=2))
+            return 0
         if args.command in ('snapshot','restore'):
             from palw_devnet_snapshot import lifecycle_lock, snapshot, restore
             with lifecycle_lock(home):

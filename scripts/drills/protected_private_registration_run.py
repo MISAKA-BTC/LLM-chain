@@ -414,14 +414,22 @@ def studio_peer_plan(config, bootstrap):
     return producer, bond['bondOutpoint'], artifact
 
 
-def isolated_replay_holding(output, artifact, raw):
+def isolated_replay_holding(output, artifact, raw, ledger_run=None):
     """Prepare the adjacent tokenizer that the native Panel opens during replay."""
     sibling = artifact.with_name('tokenizer.json')
     if sibling.is_file() and (sibling.samefile(raw) or sha256_file(sibling) == sha256_file(raw)):
         return artifact
+    require(artifact.name != 'tokenizer.json', 'invalid class artifact name')
+    if ledger_run is not None:
+        # Every resume already depends on this run for the peer databases.
+        # The native replay reader only opens the model and its tokenizer for reading.
+        held = ledger_run / 'seat-model' / artifact.name
+        tokenizer = held.with_name('tokenizer.json')
+        if (held.is_file() and tokenizer.is_file() and sha256_file(held) == sha256_file(artifact)
+                and sha256_file(tokenizer) == sha256_file(raw)):
+            return held
     holding = output / 'seat-model'
     holding.mkdir(mode=0o700)
-    require(artifact.name != 'tokenizer.json', 'invalid class artifact name')
     for source, name in ((artifact, artifact.name), (raw, 'tokenizer.json')):
         destination = holding / name
         shutil.copyfile(source, destination)
@@ -609,7 +617,7 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
     output.mkdir(mode=0o700)
     write_new(output / 'run.json', config)
     if artifact is not None and isolated_node is not None:
-        artifact = isolated_replay_holding(output, artifact, Path(registration['rawTokenizer']))
+        artifact = isolated_replay_holding(output, artifact, Path(registration['rawTokenizer']), appdirs[0].parent if checkpoint else None)
     if node_build is not None:
         write_new(output / 'node-build.json', node_build)
     if checkpoint is not None:

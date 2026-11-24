@@ -165,6 +165,33 @@ class DevnetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'clean stop'):
                 stopped(home, verify=False, replacing=True)
 
+    def test_storage_diagnostic_counts_wal_material_and_cold_generations(self):
+        import os
+        from unittest.mock import patch
+        from palw_devnet_storage import storage_report
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'home'
+            db = home / 'peer-0/datadir/consensus/consensus-001'
+            db.mkdir(parents=True)
+            (db / '000001.log').write_bytes(b'wal')
+            table = db / '000002.sst'
+            table.write_bytes(b'table')
+            os.link(table, db / '000003.sst')
+            retained = home / 'peer-0/palw-retention'
+            retained.mkdir()
+            (retained / 'claim.material').write_bytes(b'material')
+            (retained / 'alias').symlink_to(table)
+            snapshot = Path(tmp) / '.home.snapshots/checkpoint'
+            snapshot.mkdir(parents=True)
+            (snapshot / 'manifest.json').write_bytes(b'image')
+            with patch('palw_devnet_storage.private_extent_reader', return_value=lambda _: None):
+                report = storage_report(home)
+            self.assertEqual(report['current']['consensusSst']['logicalBytes'], 5)
+            self.assertEqual(report['current']['wal']['logicalBytes'], 3)
+            self.assertEqual(report['current']['retainedMaterial']['logicalBytes'], 8)
+            self.assertEqual(report['snapshots']['checkpoint']['other']['logicalBytes'], 5)
+            self.assertIsNone(report['current']['consensusSst']['filePrivateBytes'])
+
     def test_rolling_snapshots_preserve_milestones_and_last_two_generations(self):
         from palw_devnet_snapshot import snapshot, restore
         from unittest.mock import patch

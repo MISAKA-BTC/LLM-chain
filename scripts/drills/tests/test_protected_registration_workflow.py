@@ -240,6 +240,14 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(held.read_bytes(), artifact.read_bytes())
             self.assertEqual(held.with_name('tokenizer.json').read_bytes(), raw.read_bytes())
             self.assertEqual(sibling.read_bytes(), b'another class')
+            resume = root / 'resume'
+            resume.mkdir()
+            self.assertEqual(isolated_replay_holding(resume, artifact, raw, output), held)
+            self.assertFalse((resume / 'seat-model').exists())
+            raw.write_bytes(b'updated tokenizer')
+            replacement = isolated_replay_holding(resume, artifact, raw, output)
+            self.assertEqual(replacement.parent, resume / 'seat-model')
+            self.assertNotEqual(replacement.with_name('tokenizer.json').read_bytes(), held.with_name('tokenizer.json').read_bytes())
             sibling.write_bytes(raw.read_bytes())
             self.assertEqual(isolated_replay_holding(output, artifact, raw), artifact)
 
