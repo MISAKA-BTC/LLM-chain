@@ -384,6 +384,7 @@ pub fn config(outbox: &Path) -> Config {
         worker_processes: 1,
         worker_args: Vec::new(),
         answer_fast_path: false,
+        protected_original: false,
         max_connections_per_source: 8,
         max_jobs_per_source: 4,
         sidecar: Some(passthrough_template()),
