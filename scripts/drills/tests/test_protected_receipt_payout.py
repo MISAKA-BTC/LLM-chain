@@ -317,6 +317,30 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.assertEqual(json.loads(checkpoint.read_text()), [new] * 3)
         self.assertEqual(receipt_checkpoint(self.root), previous)
 
+    def test_pending_frontier_skips_repeated_payout_scans_and_rechecks_all_peers_on_settlement(self):
+        paid = dict(self.payout, acceptingBlock='08' * 64)
+        self.payment.return_value = paid
+        result = self.run_lifecycle()
+        self.payment.reset_mock()
+        def until(stage, read, *, admitted):
+            if stage != 'native settlement through worker payout':
+                return read()
+            self.clients[0].call.return_value = dict(self.settled, settled=False)
+            self.assertIsNone(read())
+            self.assertEqual(self.payment.call_count, 3)
+            self.assertIsNone(read())
+            self.assertEqual(self.payment.call_count, 3)
+            self.clients[0].call.return_value = self.settled
+            answer = read()
+            self.assertEqual(self.payment.call_count, 6)
+            return answer
+        resumed = self.root / 'settlement-read'
+        resumed.mkdir()
+        observation = result['receiptObservation']
+        (resumed / observation).write_bytes((self.data / observation).read_bytes())
+        check = follow_receipt_settlement(result, resumed, self.clients, until, seen_payouts=[paid] * 3)
+        self.assertEqual(check['status'], 'receipt-settled')
+
     def test_unconfirmed_spend_cannot_replace_the_payout_checkpoint(self):
         confirm = Mock(return_value=None)
         checkpoint = Mock()

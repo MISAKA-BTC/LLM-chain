@@ -1714,6 +1714,24 @@ def receipt_payout(rpc, receipt, *, dag=None, previously_seen=None):
                 receiptSubsidy=int.from_bytes(payload[8:16], 'little'))
 
 
+def settlement_at_acceptance(rpc, accepted):
+    try:
+        row = rpc.call('getPalwSettlement', dict(daaScore=accepted))
+    except RuntimeError as error:
+        if 'changed during the read' in str(error) or 'unavailable during pruning import' in str(error):
+            raise ContextMoved('settlement generation changed') from error
+        raise
+    require(unsigned(row['daaScore']) == accepted, 'settlement read names another accepting DAA')
+    return row
+
+
+def offer_unsettled_parent(rpc, sink, row, accepted, executor_bond, offer_anchor):
+    if (offer_anchor and row['available'] and not row['settled'] and row.get('dnsRetiredAt') is None
+            and row['safeFrontierDaa'] < accepted and row['depth'] == 0
+            and settlement_attempt_due(rpc, sink, row, accepted, executor_bond)):
+        offer_anchor(rpc, sink, row['sinkDaa'])
+
+
 def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on_paid=None, confirm_spend=None, offer_anchor=None, executor_bond=None):
     """Read the worker UTXO and its own accepting DAA under one stable generation per peer."""
     payouts, rows, stamps = [], [], []
@@ -1747,24 +1765,15 @@ def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on
     accepted = unsigned(payouts[0]['output']['blockDaaScore'])
     for rpc, stamp, payout in zip(clients, stamps, payouts):
         sink = stamp[0]
-        try:
-            row = rpc.call('getPalwSettlement', dict(daaScore=accepted))
-        except RuntimeError as error:
-            if 'changed during the read' in str(error) or 'unavailable during pruning import' in str(error):
-                raise ContextMoved('settlement generation changed') from error
-            raise
+        row = settlement_at_acceptance(rpc, accepted)
         sink_daa = block_read(rpc, sink)['header']['daaScore']
         if chain_identity(rpc, expected)[1] != stamp or row['sinkDaa'] != sink_daa:
             raise ContextMoved('settlement generation changed')
-        require(unsigned(row['daaScore']) == accepted, 'settlement read names another accepting DAA')
         if row['available'] is not True or row['settled'] is not True:
             # Past DNS retirement the native safe block governs. On the earlier profile a
             # later certified attempt must cover the paid UTXO. Rapidly changing every
             # template parent can prevent the ordinary producer from making that attempt.
-            if (offer_anchor and row['available'] and row.get('dnsRetiredAt') is None
-                    and row['safeFrontierDaa'] < accepted and row['depth'] == 0
-                    and settlement_attempt_due(rpc, sink, row, accepted, executor_bond)):
-                offer_anchor(rpc, sink, row['sinkDaa'])
+            offer_unsettled_parent(rpc, sink, row, accepted, executor_bond, offer_anchor)
             return None
         rows.append(dict(sink=sink, payout=payout, settlement=row))
     for rpc, stamp in zip(clients, stamps):
@@ -1857,12 +1866,33 @@ def follow_receipt_settlement(previous, data, clients, until, *, restarted=False
     if restarted:
         write_new(data / 'restarted-claim.json', details)
 
+    checked_acceptance = None
+
     def keep_payouts(payouts):
+        nonlocal checked_acceptance
+        checked_acceptance = payouts[0]
         if seen != payouts or not (data / 'receipt-payout.json').exists():
             write_receipt_checkpoint(data / 'receipt-payout.json', payouts, replace=True)
         seen[:] = payouts
 
     def settlement_read():
+        nonlocal checked_acceptance
+        if checked_acceptance and checked_acceptance.get('acceptingBlock'):
+            # This process already verified this acceptance and spend on all peers. A
+            # pending frontier only schedules the next read. Check the whole receipt
+            # again on detachment, missing data or potential settlement.
+            rpc = clients[0]
+            accepted = unsigned(checked_acceptance['output']['blockDaaScore'])
+            dag, stamp = chain_identity(rpc, expected)
+            accepting = block_read(rpc, checked_acceptance['acceptingBlock'])
+            if accepting['verboseData']['isChainBlock']:
+                row = settlement_at_acceptance(rpc, accepted)
+                if chain_identity(rpc, expected)[1] != stamp:
+                    raise ContextMoved('paid acceptance moved during frontier check')
+                if row['available'] and not row['settled']:
+                    offer_unsettled_parent(rpc, dag['sink'], row, accepted, executor_bond, offer_anchor)
+                    return None
+            checked_acceptance = None
         if selected_spend() is None:
             return None
         return receipt_settlement_view(clients, expected, receipt, seen_payouts=seen,
