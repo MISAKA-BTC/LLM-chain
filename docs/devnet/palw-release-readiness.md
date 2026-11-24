@@ -46,3 +46,5 @@ MISAKA_S3_COLD_CONSENSUS="$DB" cargo +1.93.0 test --locked --offline -p kaspa-da
 従来のprivate-palw圧縮は新規書き込みに適用される。旧HDD presetの生存blob参照はGCが無効なままだとcompaction後も外部ファイルを必要とした。private-palwでblob GCを有効にし、通常compactionの対象となったSST内の生存値を圧縮SSTへ移す。pruning pointやdeltaの適用・取り消し形式は共通。
 
 peer 0から抽出した8 MiB超の16行を一時DBに書いた。旧形式71,764,554バイト、新形式22,609,967バイト（SST＋blob、68.5%減）。旧形式DBを新設定で開き、対象prefixのcompaction後に旧blob 71,761,656バイトのファイルがすべて消え、再オープンした16行の全バイトが元の保存行に一致した。保存世代自体は書き換えていない。世代共有を含むボリューム全体の実回収量、DAAあたりの長期増加量は未測定。
+
+同じDAA 8602の3ピアに `--cold-journal` を実行し、先端ブロック `76f6765de188b75eb889cf02d9daf913a8686f5b0e8d2d9ee6da42fce76f28f64eafe31f5012ccd7a4437e4f850ef0feb39c3eefd00244aea9ba5ac27bbad44f` の4件のjournal entryを巻き戻して再適用した。3件の応答は全項目で一致し、各ピアが `fullStateRestored=true` を返した。この検証は保存先端の局所的な再適用であり、決済後の分岐試験は未達。
