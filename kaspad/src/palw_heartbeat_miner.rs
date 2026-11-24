@@ -615,6 +615,14 @@ impl PalwHeartbeatMinerService {
             self.flow_context.config.params.palw_clock_cursor.is_some_and(|fence| fence.is_active(template.block.header.daa_score));
         let now = kaspa_core::time::unix_now();
         if earliest > now {
+            #[cfg(feature = "private-integration-clock")]
+            if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit)
+                && permit.transaction_id.is_none()
+                && session.async_get_sink().await == permit.sink
+                && session.get_virtual_daa_score() == permit.daa
+            {
+                private_heartbeat::report_slot_request(path, &permit, earliest);
+            }
             let wait = (earliest - now).clamp(MIN_WAIT_MS, MAX_WAIT_MS);
             if cursor_governs {
                 // Past the cursor this is the slot a beat waiting in the virtual was granted, a few
