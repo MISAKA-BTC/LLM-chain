@@ -97,7 +97,7 @@ class ObservationTests(unittest.TestCase):
         from unittest.mock import Mock
         from protected_private_registration_run import retry_retained_sink
         clients = [Mock() for _ in range(3)]
-        block = dict(header=dict(hash=h(8)), verboseData=dict(hash=h(8), isChainBlock=True, isHeaderOnly=False))
+        block = dict(header=dict(powAlgoId=8, hash=h(8)), verboseData=dict(hash=h(8), isChainBlock=True, isHeaderOnly=False))
         clients[0].call.return_value = dict(block=block)
         clients[1].call.return_value = dict(report=dict(type='success'))
         views = [dict(sink=h(8), virtualDaaScore=8, tipHashes=[h(8)]),
@@ -112,7 +112,7 @@ class ObservationTests(unittest.TestCase):
         from unittest.mock import Mock
         from protected_private_registration_run import retry_retained_sink
         source, lagging = Mock(), Mock()
-        child = dict(header=dict(hash=h(8)), verboseData=dict(hash=h(8), selectedParentHash=h(7),
+        child = dict(header=dict(powAlgoId=8, hash=h(8)), verboseData=dict(hash=h(8), selectedParentHash=h(7),
                                                               isChainBlock=True, isHeaderOnly=False))
         source.call.return_value = dict(block=child)
         lagging.call.return_value = dict(report=dict(type='success'))
@@ -125,12 +125,27 @@ class ObservationTests(unittest.TestCase):
         retry_retained_sink([source, lagging], views, relay_missing=True)
         lagging.call.assert_not_called()
 
+    def test_clock_recovery_leaves_receipt_delivery_to_p2p(self):
+        from unittest.mock import Mock
+        from protected_private_registration_run import retry_retained_sink, retry_shared_child
+        source, lagging = Mock(), Mock()
+        child = dict(header=dict(hash=h(8), powAlgoId=7),
+                     verboseData=dict(hash=h(8), selectedParentHash=h(7), isChainBlock=True, isHeaderOnly=False))
+        source.call.return_value = dict(block=child)
+        parent = dict(sink=h(7), virtualDaaScore=8, tipHashes=[h(7)])
+        retry_retained_sink([source, lagging], [dict(sink=h(8), virtualDaaScore=9, tipHashes=[h(8)]), parent],
+                            relay_missing=True)
+        child['verboseData']['isChainBlock'] = False
+        retry_shared_child([source, lagging], [dict(parent, tipHashes=[h(8)]), parent])
+        lagging.call.assert_not_called()
+        self.assertEqual([args[0] for args, _ in source.call.call_args_list], ['getBlock', 'getBlock'])
+
     def test_retry_a_peer_at_the_same_daa_only_for_its_retained_direct_child(self):
         from unittest.mock import Mock
         from protected_private_registration_run import retry_retained_sink
         clients = [Mock() for _ in range(3)]
         views = [dict(sink=h(i), virtualDaaScore=8, tipHashes=[h(8)]) for i in (7, 8, 6)]
-        child = dict(header=dict(hash=h(8)), verboseData=dict(hash=h(8), isChainBlock=True,
+        child = dict(header=dict(powAlgoId=8, hash=h(8)), verboseData=dict(hash=h(8), isChainBlock=True,
                                                              isHeaderOnly=False, selectedParentHash=h(7)))
         clients[1].call.return_value = dict(block=child)
         clients[0].call.return_value = dict(report=dict(type='success'))
@@ -144,7 +159,7 @@ class ObservationTests(unittest.TestCase):
         tips = [h(8), h(9)]
         views = [dict(sink=tips[i], tipHashes=tips[::-1], virtualDaaScore=20) for i in (1, 0, 0)]
         clients = [Mock() for _ in views]
-        bodies = [dict(header=dict(hash=tip), verboseData=dict(hash=tip, isHeaderOnly=False,
+        bodies = [dict(header=dict(powAlgoId=8, hash=tip), verboseData=dict(hash=tip, isHeaderOnly=False,
                       isChainBlock=tip == views[0]['sink'], selectedParentHash=h(7))) for tip in tips]
         accepted = dict(report=dict(type='success'))
         clients[0].call.side_effect = [*(dict(block=b) for b in bodies), accepted, accepted]
@@ -160,7 +175,7 @@ class ObservationTests(unittest.TestCase):
         from protected_private_registration_run import retry_shared_child
         clients = [Mock() for _ in range(3)]
         view = dict(sink=h(7), virtualDaaScore=7, tipHashes=[h(8)])
-        child = dict(header=dict(hash=h(8)), verboseData=dict(hash=h(8), selectedParentHash=h(7),
+        child = dict(header=dict(powAlgoId=8, hash=h(8)), verboseData=dict(hash=h(8), selectedParentHash=h(7),
                                                              isChainBlock=False, isHeaderOnly=False))
         accepted = dict(report=dict(type='success'))
         for client in clients:
@@ -177,7 +192,7 @@ class ObservationTests(unittest.TestCase):
         from protected_private_registration_run import retry_shared_child
         clients = [Mock() for _ in range(3)]
         parent = dict(sink=h(7), virtualDaaScore=7, tipHashes=[h(7)])
-        child = dict(header=dict(hash=h(8)), verboseData=dict(hash=h(8), selectedParentHash=h(7),
+        child = dict(header=dict(powAlgoId=8, hash=h(8)), verboseData=dict(hash=h(8), selectedParentHash=h(7),
                                                              isChainBlock=False, isHeaderOnly=False))
         accepted = dict(report=dict(type='success'))
         for client in clients:

@@ -65,6 +65,10 @@ def submit_retained_block(client, block):
     # A connected peer can already report the retained tip while its initial
     # block download is still resolving. The surrounding agreement check
     # keeps the clock on the same parent until every peer actually selects it.
+    # Receipt propagation is under test. Let the producer and its P2P peers
+    # deliver and select it before the separate post-selection audit.
+    if block['header']['powAlgoId'] == 7:
+        return
     reply = client.call('submitBlock', dict(block=block, allowNonDAABlocks=False))
     report = reply['report']
     waiting_for_ibd = report['type'] == 'reject' and report.get('reason') == 'isInIBD'
