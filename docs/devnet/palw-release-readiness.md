@@ -140,3 +140,13 @@ DAA 8603で生成したブロックのworkとdeltaは保存されていた。3�
 ```
 
 `cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib allocation_view_reports_only_models_and_their_remaining_block_units` が成功。同一epochで残りがちょうど1ブロックの時、使用直後、次のDAAで回復した時、epoch切替前後の判定を確認した。private nodeと読取exampleのビルドも成功した。
+
+## Pruned IBDのPALW snapshot転送容量
+
+分割転送の受信側はセッション開始時に容量予算の受付を確認し、最初のチャンクのpoint・順序・長さ・hashを照合してから、最初の書き込み前に転送全体のwire長を予約する。予約は中断からの再開を含めてspillと同じ期間保持する。旧形式はメモリ内で処理するため、送受信とも共通のセッション枠だけを使用する。分割送信側は生成前の容量予約に384 MiBの上限を使用する。
+
+64 MiBの受信側spill予算で、35,000件の支払待ち行を複数の4 MiBチャンクに分けて実TCPルーターで転送し、復元した状態とrootを照合した。別のrootを期待する場合は最初のチャンクで中止し、予約が解放された。1,024バイトの予算では1,024バイトの転送が成功し、1,025バイトは書き込み前にローカル容量不足になった。正常・失敗・中断再開を含むsnapshot関連36件が成功。このfixtureはルーターとPALW復元を対象とし、空DBの通常ノードがpruning pointから先端まで同期する総合確認は残る。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib palw_snapshot_chunks -- --test-threads=1
+```

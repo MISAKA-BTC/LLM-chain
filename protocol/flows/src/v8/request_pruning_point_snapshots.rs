@@ -299,7 +299,7 @@ impl RequestPruningPointPalwStateFlow {
             // Legacy peers share the same node-wide materialization/session backstop.
             // The session/native lease follows the response through the final HTTP
             // Bytes owner, including a stalled peer after dequeue and compression.
-            let mut snapshot_lease = match crate::palw_snapshot_chunks::SnapshotSpill::new() {
+            let mut snapshot_lease = match crate::palw_snapshot_chunks::SnapshotSession::new() {
                 Ok(lease) => lease,
                 Err(error) => {
                     report_palw_refusal(pp, "legacy", ServeFailure::spill(&error));
@@ -493,7 +493,7 @@ impl RequestPruningPointPalwStateFlow {
             let sender = session
                 .spawn_blocking(move |c| {
                     match c.palw_reserve_native_snapshot_v1(pp) {
-                        Ok(lease) => spill.hold_native_resource_lease(lease),
+                        Ok(lease) => spill.session.hold_native_resource_lease(lease),
                         Err(_) => return Err(ServeFailure::new("admission", "native_capacity")),
                     }
                     let carriage = c

@@ -104,7 +104,7 @@ impl IbdFlow {
         // work; cancellation and malformed replies immediately release this local lease.
         let mut spill = if receiver.is_none() {
             Some(
-                SnapshotSpill::new()
+                SnapshotSpill::for_receive()
                     .map_err(|why| ProtocolError::LocalNativeResourceUnavailable(format!("PALW snapshot spill/session: {why}")))?,
             )
         } else {
@@ -120,7 +120,7 @@ impl IbdFlow {
             drop(receiver.take());
             drop(spill.take());
             spill = Some(
-                SnapshotSpill::new()
+                SnapshotSpill::for_receive()
                     .map_err(|why| ProtocolError::LocalNativeResourceUnavailable(format!("PALW fallback spill/session: {why}")))?,
             );
             let fresh = fallback_nonce_v1(&nonce);
@@ -140,7 +140,7 @@ impl IbdFlow {
         {
             drop(spill.take());
             spill = Some(
-                SnapshotSpill::new()
+                SnapshotSpill::for_receive()
                     .map_err(|why| ProtocolError::LocalNativeResourceUnavailable(format!("PALW fallback spill/session: {why}")))?,
             );
             result = self.receive_pruning_point_palw_chunks(consensus, point, &mut receiver, &mut spill, &[], 0, None).await;

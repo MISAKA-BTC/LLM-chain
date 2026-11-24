@@ -2927,8 +2927,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         if self.router.properties().protocol_version >= crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_CHUNKS {
             return self.request_pruning_point_palw_chunks(consensus, pruning_point).await;
         }
-        let _snapshot_lease = crate::palw_snapshot_chunks::SnapshotSpill::new()
-            .map_err(|why| ProtocolError::LocalNativeResourceUnavailable(format!("PALW snapshot spill/session: {why}")))?;
+        let _snapshot_lease = crate::palw_snapshot_chunks::SnapshotSession::new()
+            .map_err(|why| ProtocolError::LocalNativeResourceUnavailable(format!("PALW snapshot session: {why}")))?;
         self.router
             .enqueue(make_message!(
                 Payload::RequestPruningPointPalwState,

@@ -110,12 +110,19 @@ async fn real_peer_transfer(wrong_preimage: bool) {
     let source = Source { state };
     let point = Hash64::from_u64_word(900);
     let nonce = [31; 32];
-    // Match the production requester: reserve receive storage before asking
-    // the source to encode. Export must fit in the other single global slot,
-    // rather than relying on a third suffix spill or a serialized fixture.
-    let mut receiving_spill = Some(SnapshotSpill::new().unwrap());
+    // Both sessions run in the same test process. Give the receiving peer its
+    // own capped disk budget, below the wire maximum but above this fixture.
+    use kaspa_utils::storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
+    let category = StorageCategory::IbdSpill;
+    let mut config = StorageBudgetConfig::for_cap(std::env::temp_dir(), 1 << 30);
+    config.budgets[category.index()] = 64 << 20;
+    let disk = StorageBudget::with_probe(config, Arc::new(|_| Some(1 << 40)));
+    let mut spill = SnapshotSpill::for_receive().unwrap();
+    spill.storage = Some(disk.reserve(category, 0).unwrap());
+    let mut receiving_spill = Some(spill);
     let sender = SnapshotSender::encode_row_snapshot(SnapshotSpill::new().unwrap(), point, &carriage, &[], nonce, &source).unwrap();
     assert!(sender.count >= 2, "fixture must cross real4MiB packet boundaries");
+    let wire_bytes = sender.total;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
@@ -184,11 +191,13 @@ async fn real_peer_transfer(wrong_preimage: bool) {
             assert_eq!(r.next_index(), 1, "no continuation is requested after failed authentication");
             assert!(!r.complete());
             drop(receiver);
+            assert_eq!(disk.snapshot().reserved[category.index()], 0);
             client.close().await;
             server.close().await;
             return;
         }
         accepted.unwrap();
+        assert_eq!(disk.snapshot().reserved[category.index()], wire_bytes);
         if r.complete() {
             break;
         }
@@ -196,6 +205,7 @@ async fn real_peer_transfer(wrong_preimage: bool) {
     let receiver = receiver.unwrap();
     assert!(receiver.complete());
     let ((restored, declarations), _lease, inventory) = receiver.decode_row_generation_with_native_lease(expected_root).unwrap();
+    assert_eq!(disk.snapshot().reserved[category.index()], 0);
     assert!(inventory.matches_state(&source.state).unwrap());
     assert!(declarations.is_empty());
     assert_eq!(restored.into_state(&params, Some(expected_root)).unwrap(), source.state);

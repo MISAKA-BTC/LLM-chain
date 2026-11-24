@@ -163,37 +163,56 @@ fn chunk_count(total: u64) -> u32 {
     total.div_ceil(CHUNK_BYTES as u64) as u32
 }
 
-/// RAII lease owns a private spill and the global session permit. Every error, cancel,
-/// connection close and completed decode removes only this session's file.
-pub(crate) struct SnapshotSpill {
-    file: File,
-    path: PathBuf,
+/// Both wire formats consume a session slot. Only chunked transfers write a spill file.
+pub(crate) struct SnapshotSession {
     _permit: OwnedSemaphorePermit,
-    created: Instant,
     native_resource_lease: Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
-    /// G14 capacity lane: the spill's disk reservation (the policy maximum, 384 MiB) under
-    /// `--storage-cap-bytes`; released with the session. `None` on an uncapped node.
-    _storage: Option<kaspa_utils::storage_budget::StorageReservation>,
 }
-impl SnapshotSpill {
+
+impl SnapshotSession {
     pub(crate) fn new() -> io::Result<Self> {
         Self::with_budget(session_budget())
     }
+
+    fn with_budget(budget: Arc<Semaphore>) -> io::Result<Self> {
+        let permit = budget
+            .try_acquire_owned()
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "PALW snapshot session budget is busy"))?;
+        Ok(Self { _permit: permit, native_resource_lease: None })
+    }
+
     pub(crate) fn hold_native_resource_lease(
         &mut self,
         lease: Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
     ) {
         self.native_resource_lease = lease;
     }
-    fn with_budget(budget: Arc<Semaphore>) -> io::Result<Self> {
-        let permit = budget
-            .try_acquire_owned()
-            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "PALW snapshot session budget is busy"))?;
+}
+
+/// RAII lease owns a private spill and the global session permit. Every error, cancel,
+/// connection close and completed decode removes only this session's file.
+pub(crate) struct SnapshotSpill {
+    file: File,
+    path: PathBuf,
+    pub(crate) session: SnapshotSession,
+    created: Instant,
+    /// Senders materialize under the maximum. Receivers reserve the validated wire length before writing.
+    storage: Option<kaspa_utils::storage_budget::StorageReservation>,
+}
+impl SnapshotSpill {
+    pub(crate) fn new() -> io::Result<Self> {
+        Self::with_budget(session_budget(), crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES as u64)
+    }
+    pub(crate) fn for_receive() -> io::Result<Self> {
+        Self::with_budget(session_budget(), 0)
+    }
+    fn with_budget(budget: Arc<Semaphore>, reservation_bytes: u64) -> io::Result<Self> {
+        let session = SnapshotSession::with_budget(budget)?;
         // Reserve the disk before the file exists (after reclaiming obsolete temp/log data), so two
         // sessions never count the same free bytes. A refusal is local capacity, not a peer fault.
         let storage = kaspa_utils::storage_budget::reserve_global_after_reclaim(
             kaspa_utils::storage_budget::StorageCategory::IbdSpill,
-            crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES as u64,
+            reservation_bytes,
         )
         .map_err(|refusal| io::Error::new(io::ErrorKind::WouldBlock, refusal.to_string()))?;
         // Under a storage budget the spill lives in the managed root's temp dir (counted, reclaimed);
@@ -216,7 +235,7 @@ impl SnapshotSpill {
         let file = options.open(&path)?;
         #[cfg(unix)]
         std::fs::remove_file(&path)?; // Keep only the FD: process death cannot orphan a 384 MiB spill.
-        Ok(Self { file, path, _permit: permit, created: Instant::now(), native_resource_lease: None, _storage: storage })
+        Ok(Self { file, path, session, created: Instant::now(), storage })
     }
     pub(crate) fn expired(&self) -> bool {
         self.created.elapsed() >= SESSION_TTL
@@ -843,6 +862,11 @@ impl SnapshotReceiver {
         {
             return Err(invalid("invalid snapshot chunk identity/order/size/hash").into());
         }
+        if self.next == 0 && let Some(storage) = self.spill.storage.as_mut() {
+            storage.ensure(total).map_err(|refusal| {
+                NativeSnapshotDecodeErrorV1::LocalStorage(io::Error::new(io::ErrorKind::WouldBlock, refusal))
+            })?;
+        }
         self.spill.file.seek(SeekFrom::Start(self.received)).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
         self.spill.file.write_all(bytes).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
         self.hash.write(bytes);
@@ -1200,8 +1224,56 @@ mod tests {
     fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
     }
+    #[test]
+    fn legacy_and_chunked_snapshots_share_the_session_limit() {
+        let budget = Arc::new(Semaphore::new(1));
+        let legacy = SnapshotSession::with_budget(budget.clone()).unwrap();
+        assert!(matches!(SnapshotSpill::with_budget(budget.clone(), 0), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        drop(legacy);
+        let chunked = SnapshotSpill::with_budget(budget.clone(), 0).unwrap();
+        assert!(matches!(SnapshotSession::with_budget(budget.clone()), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        drop(chunked);
+        assert_eq!(budget.available_permits(), 1);
+    }
+
+    #[test]
+    fn receive_spill_reserves_wire_length_before_writing_and_releases_on_drop() {
+        use kaspa_utils::storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
+        let category = StorageCategory::IbdSpill;
+        let mut config = StorageBudgetConfig::for_cap(std::env::temp_dir(), 1 << 30);
+        config.budgets[category.index()] = 1024;
+        let budget = StorageBudget::with_probe(config, Arc::new(|_| Some(1 << 40)));
+        let sessions = Arc::new(Semaphore::new(1));
+        let point = h(1);
+        let root = h(2);
+        for size in [1025usize, 1024] {
+            let mut spill = SnapshotSpill::with_budget(sessions.clone(), 0).unwrap();
+            spill.storage = Some(budget.reserve(category, 0).unwrap());
+            let total = size as u64;
+            let mut receiver = SnapshotReceiver::new(spill, point, root, total, 1).unwrap();
+            let bytes = vec![1; size];
+            assert!(matches!(
+                receiver.accept(point, root, total, 1, 0, h(3), &bytes),
+                Err(NativeSnapshotDecodeErrorV1::Encoding(_))
+            ));
+            assert_eq!(budget.snapshot().reserved[category.index()], 0);
+            let result = receiver.accept(point, root, total, 1, 0, chunk_hash(point, root, total, 1, 0, &bytes), &bytes);
+            if size > 1024 {
+                assert!(matches!(result, Err(NativeSnapshotDecodeErrorV1::LocalStorage(_))));
+                assert_eq!(receiver.spill.file.metadata().unwrap().len(), 0);
+                assert_eq!(receiver.next_index(), 0);
+            } else {
+                result.unwrap();
+                assert_eq!(receiver.spill.file.metadata().unwrap().len(), total);
+                assert_eq!(budget.snapshot().reserved[category.index()], total);
+            }
+            drop(receiver);
+            assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        }
+    }
+
     fn lease(budget: &Arc<Semaphore>) -> SnapshotSpill {
-        SnapshotSpill::with_budget(Arc::clone(budget)).unwrap()
+        SnapshotSpill::with_budget(Arc::clone(budget), crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES as u64).unwrap()
     }
     fn zlib(raw: &[u8]) -> Vec<u8> {
         let mut writer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -1841,7 +1913,7 @@ mod tests {
     #[test]
     fn chunk_spill_failure_and_expiry_do_not_implicate_the_peer() {
         let budget = Arc::new(Semaphore::new(1));
-        let spill = SnapshotSpill::with_budget(budget.clone()).unwrap();
+        let spill = SnapshotSpill::with_budget(budget.clone(), 0).unwrap();
         let mut sender = SnapshotSender::encode(spill, h(1), &vec![1u8; 10]).unwrap();
         assert!(matches!(sender.chunk(h(2), None, 0), Err(NativeSnapshotDecodeErrorV1::Encoding(_))));
         // This is a local storage failure after an otherwise valid request.
@@ -2104,7 +2176,7 @@ mod tests {
         let budget = Arc::new(Semaphore::new(1));
         let spill = lease(&budget);
         let path = spill.path.clone();
-        assert!(SnapshotSpill::with_budget(Arc::clone(&budget)).is_err());
+        assert!(SnapshotSpill::with_budget(Arc::clone(&budget), 0).is_err());
         drop(spill);
         assert!(!path.exists());
         let mut spill = lease(&budget);
