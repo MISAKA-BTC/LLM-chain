@@ -74,7 +74,10 @@ def accounting(clients, expected, claim, receipt, payouts, quantum):
             spends.append(indices)
     require(len(set(roots)) == 1 and (not spends or spends[1:] == spends[:-1]), 'peer accounting differs')
     settlement = receipt_settlement_view(clients, expected, receipt, seen_payouts=payouts) if claim else None
-    require(not claim or settlement is not None, 'worker outpoint or native settlement unavailable')
+    if claim:
+        require(settlement is not None, 'worker outpoint or native settlement unavailable')
+        require(all(row['payout']['utxoObservation'] == 'unspent-at-read' for row in settlement),
+                'controlled reorg lost the previously unspent worker output')
     return dict(roots=roots, spentIndices=spends, settlement=settlement)
 
 

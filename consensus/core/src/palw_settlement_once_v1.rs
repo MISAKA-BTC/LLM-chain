@@ -204,6 +204,11 @@ impl PalwSettlementObligationV1 {
         Self { leg, subject, party, ordinal }
     }
 
+    /// One free-prompt receipt quantum. Builder identity and block hash do not split the obligation.
+    pub fn receipt_spend(claim: crate::Hash64, quantum: u32) -> Self {
+        Self::with_party(PalwSettlementLegV1::ReceiptSpend, claim.as_bytes(), [0; 64], u64::from(quantum))
+    }
+
     /// The marker's key: a domain-keyed BLAKE2b-512 over the leg tag, subject, party and ordinal (data identity only).
     pub fn id_v1(&self) -> [u8; 64] {
         let mut state = blake2b_simd::Params::new().hash_length(64).key(PALW_SETTLEMENT_OBLIGATION_DOMAIN_V1).to_state();

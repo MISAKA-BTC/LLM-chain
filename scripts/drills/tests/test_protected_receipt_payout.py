@@ -54,6 +54,7 @@ class ReceiptPayoutTest(unittest.TestCase):
         self.block['verboseData']['isChainBlock'] = False
         self.assertIsNone(self.read(previous))
         self.block['verboseData']['isChainBlock'] = True
+        self.assertEqual(previous['utxoObservation'], 'unspent-at-read')
         self.assertEqual(self.read(previous), previous)
 
     def test_wait_for_accepted_utxo(self):
@@ -63,7 +64,8 @@ class ReceiptPayoutTest(unittest.TestCase):
     def test_spent_output_reuses_observation_only_under_same_acceptance(self):
         previous = self.read()
         self.entry = None
-        self.assertEqual(self.read(previous), previous)
+        self.assertEqual(previous['utxoObservation'], 'unspent-at-read')
+        self.assertEqual(self.read(previous), dict(previous, utxoObservation='previously-observed-at-same-acceptance'))
         self.assertIsNone(self.read(dict(previous, acceptingBlock='06' * 64)))
         self.assertIsNone(self.read(dict(previous, outpoint=self.txid + ':1')))
 

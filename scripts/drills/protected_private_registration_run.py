@@ -1623,6 +1623,7 @@ def receipt_payout(rpc, receipt, *, dag=None, previously_seen=None):
     if dag and (utxos['virtualSelectedParent'], utxos['virtualDaaScore']) != (dag['sink'], dag['virtualDaaScore']):
         raise ContextMoved('worker UTXO came from another generation')
     entry = utxos['pointStates'][outpoint]
+    observed_unspent = entry is not None
     if entry is None:
         if not previously_seen or (previously_seen['block'], previously_seen['child'], previously_seen['outpoint'],
                                    previously_seen.get('acceptingBlock')) != (receipt, child_hash, outpoint, accepting_hash):
@@ -1634,6 +1635,7 @@ def receipt_payout(rpc, receipt, *, dag=None, previously_seen=None):
             'worker UTXO differs from the accepted coinbase')
     return dict(block=receipt, receiptDaa=block['header']['daaScore'], child=child['header']['hash'],
                 childDaa=child['header']['daaScore'], acceptingBlock=accepting_hash, outpoint=outpoint, output=entry,
+                utxoObservation='unspent-at-read' if observed_unspent else 'previously-observed-at-same-acceptance',
                 receiptSubsidy=int.from_bytes(payload[8:16], 'little'))
 
 

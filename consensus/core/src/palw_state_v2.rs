@@ -21500,15 +21500,10 @@ fn apply_receipt_spend(
     // spend is invalid, exactly as an already-spent quantum). `Dormant` below the fence: nothing is read or written.
     {
         use crate::palw_settlement_once_v1::{
-            PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementLegV1, PalwSettlementObligationV1,
+            PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementObligationV1,
         };
         let carve = builder.params.worker_carve_at(ctx.subsidy, builder.extras.escrow_carve);
-        let obligation = PalwSettlementObligationV1::with_party(
-            PalwSettlementLegV1::ReceiptSpend,
-            claim_id.as_bytes(),
-            [0; 64],
-            u64::from(spend.quantum_index),
-        );
+        let obligation = PalwSettlementObligationV1::receipt_spend(claim_id, spend.quantum_index);
         // RFC08-2: the spend draws one carve of the commitment's R and exports it at once (the coinbase), within the PESG cap
         // over what the commitment already exported (its consumed R).
         let final_daa = match claim.phase {

@@ -155,3 +155,7 @@ misaka-palw-tir-lower = { path = "../misaka/palw/tir/lower" }
 [[example]]
 name = "tfo3-consumed-receipt"
 required-features = ["private-integration-clock"]
+
+[[example]]
+name = "tfo3-archive-suffix"
+required-features = ["private-integration-clock"]

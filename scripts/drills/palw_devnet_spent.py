@@ -41,6 +41,13 @@ def check_consumed(clients, cfg, policy, expected, claim, receipt, payout, direc
         parent = pinned_carriage(node, receipt, stream)
     award = block_read(node, receipt, transactions=True)
     require(parent['parent'] == award['verboseData']['selectedParentHash'], 'receipt carriage names another parent')
+    child = block_read(node, payout['child'])
+    require(child['verboseData']['isChainBlock'] and child['verboseData']['selectedParentHash'] == receipt,
+            'payment child no longer commits the award state')
+    award_path = directory / 'award-applied.borsh'
+    with award_path.open('xb') as stream:
+        applied = pinned_carriage(node, payout['child'], stream)
+    require(applied['parent'] == receipt, 'payment child carries another applied state')
     coinbase = bytes.fromhex(award['transactions'][0]['payload'])
     require(len(coinbase) >= 16, 'award coinbase omits subsidy')
     final_daa = json.loads(read_claim_detail(node, claim)['viewJson'])['claim']['phaseDaa']
@@ -57,15 +64,16 @@ def check_consumed(clients, cfg, policy, expected, claim, receipt, payout, direc
     else:
         raise ValueError('beacon history exceeded audit budget')
     request = dict(policy=str(policy), salt=cfg['registration']['salt'], genesis=expected['genesisHash'],
-                   consensusParamsId=expected['consensusParamsId'], claim=claim, receipt=award['header'],
+                   consensusParamsId=expected['consensusParamsId'], claim=claim, receipt=award['header'], paymentChild=child['header'], awardAppliedRoot=applied['root'],
                    payoutAcceptedDaa=payout['output']['blockDaaScore'], awardParentRoot=parent['root'], subsidy=int.from_bytes(coinbase[8:16], 'little'),
                    root=rows[0]['root'], statePoint=rows[0]['parent'], ancestors=ancestors)
     capture = directory / 'spent-capture.json'
     write_new(capture, request)
-    process = subprocess.run([str(Path(validator).resolve(strict=True)), str(capture), str(state_path), str(parent_path)], capture_output=True, timeout=240)
+    process = subprocess.run([str(Path(validator).resolve(strict=True)), str(capture), str(state_path), str(parent_path), str(award_path)], capture_output=True, timeout=240)
     (directory / 'spent-audit.stderr').write_bytes(process.stderr)
     require(process.returncode == 0, f'native consumed receipt audit exited {process.returncode}: {process.stderr[:500]!r}')
     report = json.loads(process.stdout)
     require(report['nativeAdmissionError'] == 'QuantumAlreadySpent' and report['receipt'] == receipt
             and report['awardParentRoot'] == parent['root'] and report['claim'] == claim and report['stateRoot'] == rows[0]['root'], 'native rejection differs from the award')
-    return dict(audit=report, peers=rows, awardParent=parent, exitCode=process.returncode)
+    require(report['awardAccounting']['root'] == applied['root'], 'native award accounting has another applied root')
+    return dict(audit=report, peers=rows, awardParent=parent, awardApplied=applied, exitCode=process.returncode)

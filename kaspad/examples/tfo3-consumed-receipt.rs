@@ -39,6 +39,8 @@ struct Capture {
     claim: Hash64,
     receipt: RpcHeader,
     award_parent_root: Hash64,
+    payment_child: Option<RpcHeader>,
+    award_applied_root: Option<Hash64>,
     subsidy: u64,
     payout_accepted_daa: u64,
     root: Hash64,
@@ -63,7 +65,7 @@ fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [report, bytes, before] = args.as_slice() else {
+    let [report, bytes, before, extra @ ..] = args.as_slice() else {
         return Err("expected CAPTURE.json POST-STATE.borsh AWARD-PARENT.borsh".into());
     };
     let capture: Capture = serde_json::from_slice(&bounded(report.as_ref(), 8 << 20)?)?;
@@ -160,6 +162,80 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let pre_claim = parent.claim(&capture.claim).ok_or("award parent lacks claim")?;
     let PalwClaimSourceV2::FreePrompt { quanta, .. } = pre_claim.source else { return Err("expected a free-prompt receipt".into()) };
+    let obligation =
+        kaspa_consensus_core::palw_settlement_once_v1::PalwSettlementObligationV1::receipt_spend(capture.claim, spend.quantum_index);
+    let accounting = match (extra, &capture.payment_child, capture.award_applied_root) {
+        ([], None, None) => None,
+        ([path], Some(child), Some(root)) => {
+            use kaspa_consensus_core::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1;
+            use kaspa_consensus_core::palw_settlement_once_v1::{
+                PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementOnceRowV1,
+            };
+            let child_header: Header = child.try_into()?;
+            let image: PalwStateCarriageV2 = borsh::from_slice(&bounded(path.as_ref(), 64 << 20)?)?;
+            let applied_point = image.last_point.ok_or("missing award point")?;
+            if hash(&child_header) != child.hash
+                || !child_header.direct_parents().contains(&header.hash)
+                || applied_point.block != header.hash
+                || applied_point.daa_score != header.daa_score
+            {
+                return Err("payment child or immediate award point differs".into());
+            }
+            let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(applied_point.daa_score));
+            let applied = image.into_state_v3(&bundle.state, Some(root), weightless, canonical)?;
+            if kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2(&applied, &params)
+                != child_header.palw_state_root
+            {
+                return Err("payment child does not commit to the consumed award".into());
+            }
+            let work_id = pre_claim.work_id.ok_or("award parent lacks the admitted free-prompt work identity")?;
+            for view in [&parent, &applied, &state] {
+                let mut owners = view.claims_iter().filter(|(_, c)| c.work_id == Some(work_id));
+                if owners.next().map(|(id, _)| *id) != Some(capture.claim) || owners.next().is_some() {
+                    return Err("free-prompt work identity no longer belongs uniquely to its admitted claim".into());
+                }
+            }
+            let applied_claim = applied.claim(&capture.claim).ok_or("immediate award state lost the claim")?;
+            let PalwClaimSourceV2::FreePrompt { spent: old, .. } = &pre_claim.source else { return Err("not free prompt".into()) };
+            let PalwClaimSourceV2::FreePrompt { spent: new, .. } = &applied_claim.source else { return Err("not free prompt".into()) };
+            if new.len() != old.len() + 1 || !old.iter().all(|index| new.contains(index)) || !new.contains(&spend.quantum_index) {
+                return Err("award did not add exactly its signed quantum".into());
+            }
+            let before = parent.bond_budget().and_then(|b| b.claim_row(&capture.claim)).ok_or("missing pre-award budget")?;
+            let after = applied.bond_budget().and_then(|b| b.claim_row(&capture.claim)).ok_or("missing applied award budget")?;
+            let charged = after.consumed.reward_sompi.checked_sub(before.consumed.reward_sompi).ok_or("reward debit regressed")?;
+            if charged == 0
+                || after.consumed.block_units.checked_sub(before.consumed.block_units) != Some(PALW_BUDGET_BLOCK_UNIT_V1)
+                || !parent.bond_budget_spend_fits_v1(&bundle.state, &capture.claim, header.daa_score, || charged)
+            {
+                return Err("award budget does not cover its observed one-block debit".into());
+            }
+            let id = obligation.id_v1();
+            let marker =
+                applied.kernel_route_state_v1().and_then(|r| r.aux_row::<PalwSettlementOnceRowV1>(PALW_SETTLEMENT_ONCE_TABLE_V1, &id));
+            if bundle.state.settlement_once_active_at(header.daa_score) {
+                let row = marker.ok_or("award omitted its active settlement marker")?;
+                row.validate_v1(&id)?;
+                if parent
+                    .kernel_route_state_v1()
+                    .and_then(|r| r.aux_row::<PalwSettlementOnceRowV1>(PALW_SETTLEMENT_ONCE_TABLE_V1, &id))
+                    .is_some()
+                    || row.consumer != PalwSettlementConsumerV1::ReceiptBlock
+                    || row.settled_daa != header.daa_score
+                    || row.amount != charged
+                    || row.debit != (PalwSettlementDebitV1::Issuance { carve: charged })
+                {
+                    return Err("award marker does not record the single issuance debit".into());
+                }
+            }
+            Some(json!({"root":root,"child":child.hash,"spentBefore":old.len(),"spentAfter":new.len(),
+                "obligationId":faster_hex::hex_string(&id),"markerPresent":marker.is_some(),"executionRoot":pre_claim.execution_root,"workId":work_id,
+                "claimReserveSompi":pre_claim.reserved.to_string(),"rewardDebitSompi":charged,
+                "rewardConsumedBefore":before.consumed.reward_sompi,"rewardConsumedAfter":after.consumed.reward_sompi,
+                "blockUnitsBefore":before.consumed.block_units,"blockUnitsAfter":after.consumed.block_units}))
+        }
+        _ => return Err("supply both the payment child and its applied award carriage".into()),
+    };
     let target = palw_fp_quantum_receipt_target_v1(&parent, pre_claim, quanta, &pricing).ok_or("missing receipt target")?;
     let ticket = fp_quantum_ticket_v3(domain, beacon.beacon_block, capture.claim, spend.quantum_index);
     match check_palw_receipt_spend_admission_v4(
@@ -187,7 +263,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "quantumIndex":spend.quantum_index,"spendId":spend_id,"ticket":ticket.to_string(),"target":target.to_string(),
         "payoutMaturity":{"acceptedDaa":capture.payout_accepted_daa,"ageDaa":payout_age,"classicFloorDaa":params.coinbase_maturity(),
         "maturityWithoutAnchorDaa":params.coinbase_spend_maturity(),"classicFloorReached":payout_age>=params.coinbase_maturity(),
-        "spendableWithoutAnchor":payout_age>=params.coinbase_spend_maturity()},"awardParentRoot":capture.award_parent_root,"awardParent":pre_point.block,"nativeAdmissionError":"QuantumAlreadySpent","beacon":beacon.beacon_block,
+        "spendableWithoutAnchor":payout_age>=params.coinbase_spend_maturity()},"awardParentRoot":capture.award_parent_root,"awardParent":pre_point.block,"awardAccounting":accounting,"nativeAdmissionError":"QuantumAlreadySpent","beacon":beacon.beacon_block,
         "gateC":{"finalDaa":final_daa,"certifiedDaa":cert_daa,"drawnDaa":cert.drawn_daa,"producerBond":hex(&cert.producer_bond),
         "draws":cert.draws.iter().map(hex).collect::<Vec<_>>(),"attestations":attestations,"positivePositions":cert.positive_positions()}})
     );
