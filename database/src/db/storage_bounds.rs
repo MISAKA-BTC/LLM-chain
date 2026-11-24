@@ -34,6 +34,8 @@ pub struct StorageDbBounds {
     /// Background jobs (flushes + compactions): bounds how many compactions hold transient output
     /// at once. Overrides the parallelism the preset derived from the core count.
     pub max_background_jobs: i32,
+    /// Optional compression level for long-lived SSTs after compaction.
+    pub bottommost_zstd_level: Option<i32>,
 }
 
 impl StorageDbBounds {
@@ -49,7 +51,12 @@ impl StorageDbBounds {
         max_log_file_size: 32 << 20,
         bytes_per_sync: 1 << 20,
         max_background_jobs: 4,
+        bottommost_zstd_level: None,
     };
+
+    /// Capped PALW consensus DB on the default preset. Large CourtService before/after
+    /// images compress well at level 12. Apply the cost to cold tables only.
+    pub const PRUNED_PALW: Self = Self { bottommost_zstd_level: Some(12), ..Self::CONSENSUS };
 
     /// The small databases (meta, utxo index, address manager).
     pub const SMALL: StorageDbBounds = StorageDbBounds {
@@ -63,6 +70,7 @@ impl StorageDbBounds {
         max_log_file_size: 8 << 20,
         bytes_per_sync: 1 << 20,
         max_background_jobs: 2,
+        bottommost_zstd_level: None,
     };
 
     /// Worst-case transient bytes one DB can hold beyond its live data under these bounds: the WAL
@@ -89,6 +97,10 @@ impl StorageDbBounds {
         opts.set_bytes_per_sync(self.bytes_per_sync);
         opts.set_wal_bytes_per_sync(self.bytes_per_sync);
         opts.set_max_background_jobs(self.max_background_jobs);
+        if let Some(level) = self.bottommost_zstd_level {
+            opts.set_bottommost_compression_type(rocksdb::DBCompressionType::Zstd);
+            opts.set_bottommost_compression_options(-14, level, 0, 0, true);
+        }
     }
 }
 

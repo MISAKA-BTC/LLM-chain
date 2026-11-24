@@ -95,3 +95,14 @@ cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib pr
 容量予算（`--storage-cap-bytes`）を有効にしたノードで、物理空き容量が不明な間は新規予約を拒否し、監視周期で書き込み受付を停止する。空き容量を取得し直し、再開余裕を満たすと受付を戻す。取得障害だけを理由に回収処理を実行しない。Unixの資料回収では割当ブロックで見積もり、別のhard linkが残るinodeを解放量に算入しない。再開判定には回収後の実測値を使う。
 
 `kaspa-utils --lib storage_budget::` の10件、`kaspad --features private-integration-clock --lib palw_retention::` の22件が成功。後者は資料の長さで回収量を期待していた2つのfixtureを割当ブロックの実測に更新して再実行した。
+
+## 容量制限付きPruned Nodeの最下層SST
+
+通常のdefault presetで、PALW ConsensusV2、pruned、容量予算ありの3条件を満たす場合に、activeとstagingのconsensus DBで最下層SSTのZstandard level 12圧縮を使う。最下層への通常compactionで適用する。ノード起動時に手動compactionを要求する運用は追加しない。
+
+DAA 8602の独立した16行fixtureで通常presetの容量制限を比較した。最下層compaction後のSST割当は152,129,536バイトから22,609,920バイト（85.1%減）。同じマシンでcompactionは1.19秒から16.72秒になった。両方のDBを一般の読み取り設定で再開し、16行すべて元の値と一致した。実運用でのcompactionの処理待ちと長期増加率は未計測。既存の旧blob移行fixtureも同一実行で成功した。
+
+```sh
+MISAKA_S3_COLD_CONSENSUS="$DB" cargo +1.93.0 test --locked --offline -p kaspa-database --test private_palw_journal -- --ignored --nocapture --test-threads=1
+cargo +1.93.0 check --locked --offline -p kaspa-consensus --features evm
+```
