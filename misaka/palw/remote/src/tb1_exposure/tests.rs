@@ -23,6 +23,7 @@ static COORDINATES: LazyLock<Vec<Tb1Field>> = LazyLock::new(|| (1..=4).map(field
 
 // The reader fixture has selected chains 1-2-3 and 1-4-5. Signatures and storage are real.
 use kaspa_consensus_core::{errors::consensus::ConsensusResult, palw_native_settlement_v1::NativeSettlementSnapshotV1};
+use kaspa_consensus_core::{errors::pruning::PruningImportResult, pruning::PruningImportSessionStateV1};
 struct Branch {
     tip: u64,
     finalized: Option<u64>,
@@ -42,6 +43,10 @@ fn freeze(context: Tb1ReleaseContext<'_>) -> Tb1HolderFreeze {
     }
 }
 impl ConsensusApi for Branch {
+    fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+        Ok((Default::default(), true))
+    }
+
     fn get_header(&self, hash: Hash64) -> ConsensusResult<std::sync::Arc<kaspa_consensus_core::header::Header>> {
         let mut header = kaspa_consensus_core::header::Header::from(&kaspa_consensus_core::config::genesis::SIMNET_GENESIS);
         header.hash = hash;
@@ -146,6 +151,10 @@ fn round16_close_requires_its_fixed_position_and_a_stable_selected_view() {
         commitments: AtomicUsize,
     }
     impl ConsensusApi for CloseView {
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            Ok((Default::default(), true))
+        }
+
         fn get_header(&self, hash: Hash64) -> ConsensusResult<Arc<Header>> {
             let mut header = (*self.branch.get_header(hash)?).clone();
             if hash == block(2) {
@@ -373,7 +382,8 @@ fn replaced_or_unlinked_journal_withholds_release() {
     let mut journal = Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0).unwrap();
     let shares = shares(0);
     let row = Tb1HolderRelease { context: original(), holder_slot: 0, shares: &shares };
-    let sign = |journal: &mut Tb1ExposureJournal| journal.sign_release(&A, freeze(original()), &QUALIFIED, &row, LIMIT, &KEYS[0], [5; 32]);
+    let sign =
+        |journal: &mut Tb1ExposureJournal| journal.sign_release(&A, freeze(original()), &QUALIFIED, &row, LIMIT, &KEYS[0], [5; 32]);
     sign(&mut journal).unwrap();
     let saved = dir.path().join("saved");
     fs::rename(&path, &saved).unwrap();
@@ -389,6 +399,10 @@ fn holder_signature_is_withheld_if_finality_changes_after_reservation() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct ChangesAfterReservation(AtomicUsize);
     impl ConsensusApi for ChangesAfterReservation {
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            Ok((Default::default(), true))
+        }
+
         fn get_native_settlement_snapshot(&self) -> ConsensusResult<Option<NativeSettlementSnapshotV1>> {
             // The reservation checks two coherent settlement snapshots before and after its fsync.
             let view = if self.0.fetch_add(1, Ordering::Relaxed) < 4 { &A } else { &B };
@@ -465,6 +479,10 @@ fn generation_change_during_read_neither_reserves_nor_halts() {
         calls: AtomicUsize,
     }
     impl ConsensusApi for MovingView<'_> {
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            Ok((Default::default(), true))
+        }
+
         fn get_native_settlement_snapshot(&self) -> ConsensusResult<Option<NativeSettlementSnapshotV1>> {
             let view = if self.calls.fetch_add(1, Ordering::Relaxed) == 0 { self.first } else { self.next };
             view.get_native_settlement_snapshot()
@@ -499,4 +517,61 @@ fn generation_change_during_read_neither_reserves_nor_halts() {
     assert_eq!(journal.observe_branch(&moved).unwrap_err().kind(), ErrorKind::WouldBlock);
     assert_eq!(journal.read_record().unwrap(), Some(saved));
     journal.observe_branch(&A).unwrap();
+}
+
+#[test]
+fn pruning_import_withholds_release_and_preserves_reserved_round() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ImportView {
+        branch: Branch,
+        stable: bool,
+        change_after_snapshots: usize,
+        snapshots: AtomicUsize,
+    }
+    impl ConsensusApi for ImportView {
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            let epoch = u64::from(self.snapshots.load(Ordering::Relaxed) >= self.change_after_snapshots);
+            Ok((PruningImportSessionStateV1 { epoch, ..Default::default() }, self.stable))
+        }
+        fn get_native_settlement_snapshot(&self) -> ConsensusResult<Option<NativeSettlementSnapshotV1>> {
+            self.snapshots.fetch_add(1, Ordering::Relaxed);
+            self.branch.get_native_settlement_snapshot()
+        }
+        fn get_sink(&self) -> Hash64 {
+            self.branch.get_sink()
+        }
+        fn get_header(&self, hash: Hash64) -> ConsensusResult<std::sync::Arc<kaspa_consensus_core::header::Header>> {
+            self.branch.get_header(hash)
+        }
+        fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
+            self.branch.is_chain_ancestor_of(low, high)
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let key = &PUBLIC[0];
+    let q = qualified();
+    let values = shares(0);
+    let row = Tb1HolderRelease { context: original(), holder_slot: 0, shares: &values };
+    Tb1ExposureJournal::provision(dir.path(), ROUND, key, 0).unwrap();
+    let resume = || Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0).unwrap();
+    let sign = |journal: &mut Tb1ExposureJournal, native: &dyn ConsensusApi| {
+        journal.sign_release(native, freeze(original()), &q, &row, LIMIT, &KEYS[0], [19; 32])
+    };
+    let mut journal = resume();
+    let importing = ImportView { branch: B, stable: false, change_after_snapshots: usize::MAX, snapshots: 0.into() };
+    assert!(matches!(sign(&mut journal, &importing), Err(e) if e.kind() == ErrorKind::WouldBlock));
+    assert!(journal.read_record().unwrap().is_none());
+
+    // Two snapshot reads before reservation and two after fsync. The next
+    // native observation occurs after signing, with an unchanged finalized head.
+    let replaced = ImportView { branch: A, stable: true, change_after_snapshots: 5, snapshots: 0.into() };
+    assert!(matches!(sign(&mut journal, &replaced), Err(e) if e.kind() == ErrorKind::WouldBlock));
+    assert!(journal.read_record().unwrap().is_some());
+    assert_eq!(journal.observe_branch(&importing).unwrap_err().kind(), ErrorKind::WouldBlock);
+    let transitioning = ImportView { branch: B, stable: true, change_after_snapshots: 1, snapshots: 0.into() };
+    assert_eq!(journal.observe_branch(&transitioning).unwrap_err().kind(), ErrorKind::WouldBlock);
+    drop(journal);
+    assert!(sign(&mut resume(), &replaced).is_ok());
 }

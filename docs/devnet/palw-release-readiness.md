@@ -173,6 +173,10 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p misaka-palw-rem
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib native_withdrawal_halts_an_exposed_holder_while_its_block_is_still_selected -- --test-threads=1 --nocapture
 ```
 
+holderの署名処理は、予約開始時のローカルpruning import epochを署名返却まで保持する。各finality観測の前後でepoch、UTXOの安定状態、取込セッションと進行フラグを確認する。取込中や世代の切替中に取得した分岐情報では署名を返さず、曝露済みroundの恒久停止も記録しない。
+
+holder試験9件が4.18秒で成功した。追加fixtureでは、取込中の初回予約、予約後の署名中に同じ選択先端で完了した世代切替、分岐観測途中の世代切替を再現した。署名返却を保留し、元の予約は保持された。別途、上記の3プロセスのnative分岐試験が2.33秒で成功し、安定した世代で実際にfinalityが撤回された場合は再起動後も停止することを確認した。この結果は通常Nodeからholderへの配信や、別DBへのcold restore後の再開を検証するものではない。
+
 ## 追いつき同期時のpruning point更新
 
 T12の短縮深度fixtureで、既知のpruning pointを検証してから履歴・virtual・UTXO importの状態を更新する経路を検査した。欠落したsinkヘッダー、現行pointより前への更新、検証と書き込みの間に現行pointが進んだ場合を拒否した。最後のケースでは更新ロック内でpointを再照合し、既存のimportセッションのトークンが保持された。正当な更新後、genesis側の合意検証とstagingへの履歴取り込みは成功した（0.62秒）。このfixtureはヘッダー同期とpruning履歴の検査用で、通常ノードのP2P同期完了は別途検証する。

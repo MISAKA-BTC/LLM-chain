@@ -186,6 +186,27 @@ fn anchor_state(native: &dyn ConsensusApi, anchor: Hash64) -> io::Result<(Anchor
     Ok((state, sink_daa, sink))
 }
 
+// A pruning import can replace local state without changing the selected hash.
+// A transient view must neither authorize a release nor permanently halt custody.
+fn custody_epoch(native: &dyn ConsensusApi) -> io::Result<u64> {
+    let (session, stable) = native.pruning_import_status().map_err(Error::other)?;
+    if !stable || session.active.is_some() || session.utxos_started || session.utxos_imported {
+        return Err(Error::new(ErrorKind::WouldBlock, "TB1 custody unavailable during pruning import"));
+    }
+    Ok(session.epoch)
+}
+
+fn custody_anchor_state(native: &dyn ConsensusApi, anchor: Hash64, epoch: u64) -> io::Result<(AnchorState, u64, Hash64)> {
+    if custody_epoch(native)? != epoch {
+        return Err(Error::new(ErrorKind::WouldBlock, "TB1 custody import epoch changed"));
+    }
+    let view = anchor_state(native, anchor)?;
+    if custody_epoch(native)? != epoch {
+        return Err(Error::new(ErrorKind::WouldBlock, "TB1 custody import epoch changed"));
+    }
+    Ok(view)
+}
+
 /// Per holder key and RoundRef. Slot, qualification and freeze cannot select
 /// a different journal file. Only a digest of the private shares is retained.
 pub struct Tb1ExposureJournal {
@@ -280,14 +301,14 @@ impl Tb1ExposureJournal {
     /// across an A-B-A reorg and process restart.
     pub fn observe_branch(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
         if let Some(body) = self.read_record()? {
-            self.check_exposed(native, &body)?;
+            self.check_exposed(native, &body, custody_epoch(native)?)?;
         }
         Ok(())
     }
 
-    fn check_exposed(&mut self, native: &dyn ConsensusApi, body: &[u8; BODY]) -> io::Result<u64> {
+    fn check_exposed(&mut self, native: &dyn ConsensusApi, body: &[u8; BODY], epoch: u64) -> io::Result<u64> {
         let anchor = Hash64::from_bytes(body[..64].try_into().expect("fixed anchor width"));
-        let (state, daa, _) = anchor_state(native, anchor)?;
+        let (state, daa, _) = custody_anchor_state(native, anchor, epoch)?;
         match state {
             AnchorState::Finalized => Ok(daa),
             AnchorState::Pending | AnchorState::Detached => {
@@ -317,13 +338,14 @@ impl Tb1ExposureJournal {
         if key.verification_key.as_slice() != self.key.as_slice() {
             return Err(invalid("TB1 signing key differs from holder enrollment"));
         }
-        let message = self.reserve_signing_message(native, freeze, qualified, row, byte_limit)?;
+        let epoch = custody_epoch(native)?;
+        let message = self.reserve_at_epoch(native, freeze, qualified, row, byte_limit, epoch)?;
         let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
             .map_err(|_| invalid("TB1 holder release signing failed"))?;
         ml_dsa_65::verify(&self.key, &message, RELEASE_CONTEXT, &signature)
             .map_err(|_| invalid("TB1 holder release signature differs from enrollment"))?;
         let saved = self.read_record()?.ok_or_else(|| invalid("missing TB1 release reservation"))?;
-        freeze.check_window(self.check_exposed(native, &saved)?)?;
+        freeze.check_window(self.check_exposed(native, &saved, epoch)?)?;
         self.check_journal_path()?;
         Ok(signature)
     }
@@ -339,9 +361,21 @@ impl Tb1ExposureJournal {
         row: &Tb1HolderRelease<'_>,
         byte_limit: usize,
     ) -> io::Result<Vec<u8>> {
+        self.reserve_at_epoch(native, freeze, qualified, row, byte_limit, custody_epoch(native)?)
+    }
+
+    fn reserve_at_epoch(
+        &mut self,
+        native: &dyn ConsensusApi,
+        freeze: Tb1HolderFreeze,
+        qualified: &Tb1Qualification<'_>,
+        row: &Tb1HolderRelease<'_>,
+        byte_limit: usize,
+        epoch: u64,
+    ) -> io::Result<Vec<u8>> {
         let previous = self.read_record()?;
         if let Some(saved) = &previous {
-            let daa = self.check_exposed(native, saved)?;
+            let daa = self.check_exposed(native, saved, epoch)?;
             freeze.check_window(daa)?;
         }
         let message = qualified
@@ -366,7 +400,7 @@ impl Tb1ExposureJournal {
             Some(_) => {}
             None => {
                 freeze.check_tip_deadline(native)?;
-                let (state, daa, _) = anchor_state(native, freeze.accepting_block)?;
+                let (state, daa, _) = custody_anchor_state(native, freeze.accepting_block, epoch)?;
                 freeze.check_window(daa)?;
                 if !matches!(state, AnchorState::Finalized) {
                     return Err(Error::new(ErrorKind::WouldBlock, "TB1 freeze has not reached the native finalized head"));
@@ -379,7 +413,7 @@ impl Tb1ExposureJournal {
         }
         self.file.sync_all()?;
         self.directory.sync_all()?;
-        freeze.check_window(self.check_exposed(native, &body)?)?;
+        freeze.check_window(self.check_exposed(native, &body, epoch)?)?;
         self.check_journal_path()?;
         Ok(message)
     }
