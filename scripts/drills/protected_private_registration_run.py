@@ -674,6 +674,8 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
             peers_at_failure = []
             try:
                 original = output / 'studio/original.json'
+                if not original.exists() and checkpoint is not None:
+                    original = checkpoint / 'studio/original.json'
                 if original.exists():
                     claim = json.loads(original.read_bytes())['expected']['claim']
                 for i, rpc in enumerate(clients):

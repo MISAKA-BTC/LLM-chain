@@ -105,6 +105,26 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
         stage = 'active_tokenizer'
     elif not (previous / 'registration').exists():
         stage = 'warmup'
+        marker = previous / 'warmup-resume.json'
+        if marker.is_file():
+            handoff = json.loads(marker.read_bytes())
+            source = Path(handoff['source']).resolve(strict=True)
+            if source.parent != previous.resolve().parent or source == previous.resolve():
+                raise ValueError('startup resume source is outside this devnet lineage')
+            if (source / 'studio/original.json').is_file():
+                # A stopped restart can relay a retained heartbeat before it ever copies the
+                # admitted job. Reuse that job only while both persisted clocks agree.
+                if any(previous.glob('clock-*.json')) or (previous / 'studio').exists():
+                    raise ValueError('restart advanced before preserving its admitted claim; reconcile the selected state')
+                current_clock = json.loads((previous / 'clock/clock.json').read_bytes())
+                prior_clock = json.loads((source / 'clock/clock.json').read_bytes())
+                if current_clock != prior_clock or handoff['timestampMs'] != prior_clock['timestampMs']:
+                    raise ValueError('startup moved the saved clock before recovering the admitted claim')
+                previous = source
+                stage = 'claim'
+                if (source / 'studio/receipt-checkpoint.json').is_file():
+                    receipt_checkpoint(source)
+                    stage = 'settlement'
     else:
         raise ValueError(f'registration interrupted; inspect signed submission checkpoint: {previous}')
     # Validate before publishing a successor. A rejected checkpoint stays current.
