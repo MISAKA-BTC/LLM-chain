@@ -132,7 +132,9 @@ def serve(home, cfg):
         watcher = threading.Thread(target=stop_requested, daemon=True)
         watcher.start()
         try:
-            result = run(cfg, out, registered, **resume)
+            # The private clock binds each heartbeat template to the current parent.
+            # Tokenizer controls also bind the signed transaction to its reserved DAA.
+            result = run(cfg, out, registered, isolated_node=cfg['node'], **resume)
             status = result.get('status')
             if status not in ('receipt-settled', 'receipt-deadline-passed-unspent'):
                 raise ValueError(f'unexpected terminal receipt outcome: {status}')
