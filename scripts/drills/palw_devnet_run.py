@@ -43,7 +43,11 @@ def control(home, command, prompt=None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if not (home / 'current').exists():
+                raise ValueError('devnet startup has not published its run')
             out = latest(home)
+            if (out / 'exit.json').exists():
+                raise ValueError('the published run has finished')
             request = out / (command + '.request')
             if command == 'award':
                 payload = json.dumps({'prompt': prompt}) if prompt is not None else ''
@@ -151,11 +155,13 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             if sha256_file(node_build['path']) != node_build['sha256']:
                 raise ValueError('resumed native executable changed')
         node = node_build['path'] if node_build else cfg['node']
-        # run() owns creation of the fresh output. The lock serializes names and publication.
         out = home / f'run-{time.time_ns()}'
-        with tempfile.NamedTemporaryFile('w', dir=home, delete=False) as pointer:
-            pointer.write(out.name)
-        os.replace(pointer.name, home / 'current')
+        # Publish only once the new run owns its recovery metadata and clock.
+        def publish_run():
+            with tempfile.NamedTemporaryFile('w', dir=home, delete=False) as pointer:
+                pointer.write(out.name)
+            os.replace(pointer.name, home / 'current')
+
         stopped = threading.Event()
 
         def stop_requested():
@@ -205,7 +211,7 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
         try:
             # The private clock binds each heartbeat template to the current parent.
             # Tokenizer controls also bind the signed transaction to its reserved DAA.
-            result = run(cfg, out, registered, isolated_node=node, node_build=node_build, after_ticket_loss=after_ticket_loss, **resume)
+            result = run(cfg, out, registered, isolated_node=node, node_build=node_build, after_ticket_loss=after_ticket_loss, publish_run=publish_run, **resume)
             status = result.get('status')
             if status not in ('receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
                 raise ValueError(f'unexpected terminal receipt outcome: {status}')
@@ -213,7 +219,8 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             write_new(out / 'exit.json', dict(status=status, exitCode=code))
             return code
         except KeyboardInterrupt:
-            write_new(out / 'exit.json', dict(status='stopped', exitCode=130))
+            if out.is_dir():
+                write_new(out / 'exit.json', dict(status='stopped', exitCode=130))
             print(json.dumps(dict(status='stopped', run=str(out))))
             return 130
         except Exception as error:

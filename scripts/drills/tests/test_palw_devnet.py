@@ -258,7 +258,7 @@ class DevnetTests(unittest.TestCase):
     def test_cold_start_after_registration_reuses_the_admitted_material_in_serve(self):
         from contextlib import ExitStack
         from unittest.mock import patch
-        from palw_devnet_run import serve
+        from palw_devnet_run import control, latest, serve
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             home = Path(directory).resolve()
             source, interrupted = home / 'run-1', home / 'run-2'
@@ -277,7 +277,14 @@ class DevnetTests(unittest.TestCase):
             observed = stack.enter_context(patch('palw_devnet_run.resume_admitted_studio', return_value=dict(status='ticket-lost')))
             def run(config, out, registered, **kwargs):
                 self.assertEqual(kwargs['resume_claim'], source)
+                self.assertEqual(latest(home), interrupted)
+                (interrupted / 'exit.json').write_text('{"status":"stopped","exitCode":130}')
+                with self.assertRaisesRegex(ValueError, 'published run has finished'):
+                    control(home, 'award', 'same claim')
+                self.assertFalse((interrupted / 'award.request').exists())
                 out.mkdir()
+                kwargs['publish_run']()
+                self.assertEqual(latest(home), out)
                 return registered(dict(expected=dict(genesisHash='g')), [], None, None, None)
             stack.enter_context(patch('palw_devnet_run.run', side_effect=run))
             self.assertEqual(serve(home, cfg), 3)

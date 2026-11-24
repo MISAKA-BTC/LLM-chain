@@ -518,7 +518,7 @@ def continue_active_tokenizer(checkpoint, workflow, clients, expected, relay_con
 
 
 def run(config, output, after_registration=None, resume_warmup=None, *, resume_inventory=None,
-        resume_tokenizer=None, tokenizer_clock_checkpoint=None, resume_active_tokenizer=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False, node_build=None, after_ticket_loss=False, resume_queued=None):
+        resume_tokenizer=None, tokenizer_clock_checkpoint=None, resume_active_tokenizer=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False, node_build=None, after_ticket_loss=False, resume_queued=None, publish_run=None):
     require(sum(path is not None for path in (resume_warmup, resume_inventory, resume_tokenizer, resume_active_tokenizer, resume_studio, resume_claim, resume_settlement, resume_queued)) <= 1, 'choose one checkpoint')
     require(tokenizer_clock_checkpoint is None or resume_tokenizer is not None,
             'a separate clock checkpoint requires a tokenizer resume')
@@ -609,6 +609,8 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
         provider = start_provider(config['provider'], output, stack, step_timeout) if 'provider' in config else None
         clock = stack.enter_context(ProtectedHistoricalClock(
             output / 'clock', profile['genesis'], bootstrap['genesisTimestampMs'], initial_timestamp))
+        if publish_run is not None:
+            publish_run()
         permit_path = clock.directory / 'heartbeat-permit.json' if isolated_node is not None else None
         node = isolated_node or config['node']
         for index, peer in enumerate(peers):
