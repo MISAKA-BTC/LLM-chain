@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from protected_registration_workflow import RegistrationWorkflow, chain_identity, completed_registration_on_peers, registration_status, next_control
-from protected_private_registration_run import fund_private_carriers, registration_peer, relay_registered_control, require_independent_funding, warmup_checkpoint
+from protected_private_registration_run import fund_private_carriers, isolated_replay_holding, registration_peer, relay_registered_control, require_independent_funding, warmup_checkpoint
 from protected_inventory_acceptance import AcceptancePending
 from rfc12_acceptance_observe import ContextMoved
 from test_protected_claim_observation import Rpc as BaseRpc, h
@@ -174,6 +174,26 @@ class RegistrationTests(unittest.TestCase):
             (root / 'registration').mkdir()
             with self.assertRaisesRegex(ValueError, 'never began registration'):
                 warmup_checkpoint(config, root, dict(profile=profile))
+
+    def test_seat_uses_registered_tokenizer_with_separately_configured_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = root / 'tokenizer.json'
+            raw.write_bytes(b'registered')
+            models = root / 'run'
+            models.mkdir()
+            artifact = models / 'model.palwtir'
+            artifact.write_bytes(b'artifact')
+            sibling = artifact.with_name('tokenizer.json')
+            sibling.write_bytes(b'another class')
+            output = root / 'peer-run'
+            output.mkdir()
+            held = isolated_replay_holding(output, artifact, raw)
+            self.assertEqual(held.read_bytes(), artifact.read_bytes())
+            self.assertEqual(held.with_name('tokenizer.json').read_bytes(), raw.read_bytes())
+            self.assertEqual(sibling.read_bytes(), b'another class')
+            sibling.write_bytes(raw.read_bytes())
+            self.assertEqual(isolated_replay_holding(output, artifact, raw), artifact)
 
     def test_fresh_funding_sends_once_and_waits_for_every_peer(self):
         with tempfile.TemporaryDirectory() as directory:

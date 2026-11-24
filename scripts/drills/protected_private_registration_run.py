@@ -400,6 +400,21 @@ def studio_peer_plan(config, bootstrap):
     return producer, bond['bondOutpoint'], artifact
 
 
+def isolated_replay_holding(output, artifact, raw):
+    """Prepare the adjacent tokenizer that the native Panel opens during replay."""
+    sibling = artifact.with_name('tokenizer.json')
+    if sibling.is_file() and (sibling.samefile(raw) or sha256_file(sibling) == sha256_file(raw)):
+        return artifact
+    holding = output / 'seat-model'
+    holding.mkdir(mode=0o700)
+    require(artifact.name != 'tokenizer.json', 'invalid class artifact name')
+    for source, name in ((artifact, artifact.name), (raw, 'tokenizer.json')):
+        destination = holding / name
+        shutil.copyfile(source, destination)
+        require(sha256_file(destination) == sha256_file(source), 'local replay holding copy differs')
+    return holding / artifact.name
+
+
 def warmup_checkpoint(config, previous, bootstrap, *, inventory=False, tokenizer=False, studio=False, admitted=False, settlement=False):
     """Resume only native warmup from the original owned databases."""
     require(previous.is_absolute() and previous.is_dir(), 'warmup run must be an absolute existing directory')
@@ -561,6 +576,8 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
         initial_timestamp = clock['timestampMs']
     output.mkdir(mode=0o700)
     write_new(output / 'run.json', config)
+    if artifact is not None and isolated_node is not None:
+        artifact = isolated_replay_holding(output, artifact, Path(registration['rawTokenizer']))
     if node_build is not None:
         write_new(output / 'node-build.json', node_build)
     if checkpoint is not None:
