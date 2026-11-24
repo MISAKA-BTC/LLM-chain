@@ -1,0 +1,36 @@
+{
+  "studio": {
+    "id": "1a20cb4727eba5025d8",
+    "claim_id": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+    "fp_job_id": "2e6178d6b6ab3c95b9e61bd95d4bc8cccf9da024eb87660856d2c3a0f5a8f973af01175c326b913d28393bebf5743efb14708e5d0b4411d9a0ba4e366166d537",
+    "prompt": "Continue the sequence: four, five,",
+    "answer": "Continue",
+    "prompt_tokens": 17,
+    "completion_tokens": 1,
+    "attempts": 1,
+    "started_ms": 1795509482111,
+    "finished_ms": 1795509508305,
+    "status": "committed"
+  },
+  "elapsedStudioMilliseconds": 26194,
+  "nativeNodeSha256": "e7b44cfa41c071e20fa283d2612985946b2e905abb037303f48c25277082b02a",
+  "gatewaySha256": "5d51d0593ed7f18b28e823293648e4dc1052579f73a9f5ada05f1884fa50fb16",
+  "gatewayCommit": "32abd7afe",
+  "gatewayTestConfigCommit": "5ff962fae",
+  "gatewayTests": {
+    "firstCompileExit": 101,
+    "firstError": "gateway testkit Config initializer missing protected_original",
+    "budgetExit": 0,
+    "suiteExit": 0,
+    "passed": 164,
+    "ignored": 1
+  },
+  "preexistingWorktreeFiles": {
+    "consensus/core/src/palw_security_certification_fold_v1.rs": "268a0c5b233846f0e929018f090d319ec333b601fac08900ebb93b3484ef6b3f",
+    "consensus/core/src/palw_security_certification_v1.rs": "d6a6789e5775e3e7d4c468e637b825868893ff4e10b38c3e99bb04bc6f3325bf",
+    "consensus/core/src/palw_state_v2/qf1_terminal_court.rs": "08e9f15ed8b65676a7dc952ebe8b374e5c406b7bfab5c64436cc3383b85b84b3",
+    "kaspad/src/palw_service_receipt_replay_e2e.rs": "7102cf70dbf52e1fcc97d59b8033e05f1214cdd3d66ae077a3457e32a07152be",
+    "kaspad/src/palw_service_receipt_branch_e2e.rs": "79e019651315d6474f93c5b86610a46f9e64ffe79407c30234ef6b3f034cab7b"
+  },
+  "provenance": "The private binaries were built in the T12 worktree. These local FOW1 and service-test sources predated this run. The running node and gateway are identified by their executable digests."
+}
