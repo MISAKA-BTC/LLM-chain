@@ -1287,12 +1287,25 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
     write_new(data / 'gate-c-certification.json', certification)
 
     receipt_reads = 0
+    offered_beacons = set()
 
     def receipt_read():
         nonlocal receipt_reads
         current = progress_view()
         if current['receiptQuanta']['spentCount'] == 0:
             draw = current.get('receiptDraw')
+            if (draw and draw['winningIndices'] and draw['beaconBlock'] not in offered_beacons
+                    and current['tipDaa'] <= draw['lastEligibleDaa']):
+                # Keep the native winner's parent available for template signing. Driving another
+                # heartbeat immediately can stale a valid template while the producer is hashing it.
+                beacon = hash64(draw['beaconBlock'])
+                offered_beacons.add(beacon)
+                write_new(data / f'winning-draw-{beacon}.json', dict(claim=expected['claim'], draw=draw))
+                deadline = time.monotonic() + min(30, config['stepTimeoutSeconds'])
+                while time.monotonic() < deadline:
+                    if rpc.call('getBlockDagInfo')['sink'] != draw['selectedParent']:
+                        raise ContextMoved('selected parent advanced during native receipt production')
+                    time.sleep(.25)
             if draw and draw['allLoseThroughDeadline']:
                 views = []
                 for client in clients:
@@ -1643,7 +1656,7 @@ def resume_receipt_settlement(config, output, checkpoint, registration, clients,
     timeout = unsigned(config['studio']['timeoutSeconds'])
     until = partial(until_claim_observation, step=step, timeout=timeout, deadline=time.monotonic() + timeout, check_alive=None)
     return follow_receipt_settlement(previous, data, clients, until, restarted=True, seen_payouts=seen,
-                                     replace_receipt=replacement_receipt_reader(config, [checkpoint / 'clock', output / 'clock'], data, clients))
+                                     replace_receipt=replacement_receipt_reader(config, [output / 'clock', checkpoint / 'clock'], data, clients))
 
 
 def main():
