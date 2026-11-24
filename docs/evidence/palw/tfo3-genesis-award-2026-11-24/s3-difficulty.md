@@ -50,3 +50,16 @@ claim=$(jq -r .claim docs/evidence/palw/tfo3-genesis-award-2026-11-24/s2-native-
 target/protected-core-tests/debug/examples/tfo3-consumed-receipt --cold-signed-draw "$db" \
   "$s2/bootstrap/protected-policy.json" "$(jq -r .registration.salt "$s2/run.json")" "$claim" "$s2/bootstrap/bond-0.seed"
 ```
+
+## 担保を予約した現行Gate Cの短時間fixture
+
+`kaspad/tests/tfo3_funded_receipt.rs` は固定した経済設定と合成の実行記録から、1席Panelの署名、Final、独立Gate Cの75抽選・41席閾値、固定beaconでのTicket判定を通す。未認証の支出を拒否し、当選quantumから作った署名付きPFS3を処理する。claimの予約から62 sompiと1ブロック分を消費し、二重消費を拒否する。残額では同額の2回目を賄えない。受理したbondの支払先でcoinbaseを組み立てて照合し、受理DAA 198のworker UTXOを得る。後続attemptがFinalを経てDAA 291で独立認証されると、決済frontierは198に達する。受賞と決済の差分について巻き戻し・再適用と保存形式からの復元を照合する。
+
+この試験の入力は合成ヘッダー・mergeset・実行記録。実LLM、通常submitBlock、P2P初回伝播はS3実走の記録で判定する。2026-11-24の実行は1件成功、終了コード0、試験本体0.91秒。T12 worktreeでの再現コマンドは以下のとおり。
+
+```sh
+export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+export CARGO_TARGET_DIR=target/protected-core-tests RUST_MIN_STACK=67108864
+cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-clock \
+  --test tfo3_funded_receipt -- --nocapture
+```
