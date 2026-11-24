@@ -1044,14 +1044,25 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
     audit = validate_receipt_observation(rpc, record, observed, expected, receipt, validator, quantum)
     peers = {str(index): receipt_peer_view(client, expected, observed, receipt, quantum)
              for index, client in enumerate(clients) if index != producer}
+    # The receipt header commits to its parent. Read the applied state at the
+    # common selected tip as well, while the observation stamps still match.
+    roots = []
+    for client in clients:
+        vesting = client.call('getPalwRewardVesting', dict(bond='', payoutAddress='', claimId=expected['claim'],
+                                                          limit=1, after='', execAfter=''))
+        if not vesting['available'] or vesting['native']['tipDaa'] != observed['detail']['tipDaa']:
+            raise ContextMoved('receipt post-state unavailable at the observed DAA')
+        roots.append(hash64(vesting['stateRoot']))
     for index, client in enumerate(clients):
         _, stamp = chain_identity(client, expected)
         prior = observed if index == producer else peers[str(index)]
         if list(stamp) != prior['context']:
             raise ContextMoved('peer advanced during the final receipt audit')
+    require(len(set(roots)) == 1, 'receipt post-state roots differ at the common selected tip')
     peer_record = record.with_suffix('.peers.json')
     write_new(peer_record, peers)
     return observed, dict(receiptAudit=audit, receiptObservation=record.name,
+                          receiptStateSink=observed['context'][0], receiptPeerStateRoots={str(i): root for i, root in enumerate(roots)},
                           receiptPeerObservations=peer_record.name,
                           receiptReadbackPeers=[producer, *(int(index) for index in peers)],
                           phase=observed['detail']['claim']['phase'],

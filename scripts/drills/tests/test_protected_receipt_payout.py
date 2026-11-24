@@ -113,6 +113,8 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
                             safeFrontierDaa=191, safeFrontierBlueScore=210)
         self.clients = [Mock() for _ in range(3)]
         for rpc in self.clients:
+            rpc.call.side_effect = lambda method, args, rpc=rpc: (
+                dict(available=True, native=dict(tipDaa=200), stateRoot=self.sink) if method == 'getPalwRewardVesting' else rpc.call.return_value)
             rpc.call.return_value = self.settled
         stamp = (self.sink, None, 200)
         observed = dict(self.original, detail=self.detail, receiptBlock=dict(header=dict(hash=self.receipt)),
@@ -130,6 +132,12 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.block_read = mock('block_read', return_value=dict(header=dict(daaScore=199), verboseData=dict(isChainBlock=True)))
         self.expectation = mock('expectation_from_studio', return_value=self.expected)
 
+    def test_receipt_checkpoint_requires_matching_post_state_on_all_peers(self):
+        self.clients[-1].call.side_effect = lambda method, args: dict(available=True, native=dict(tipDaa=200), stateRoot=self.child)
+        with self.assertRaisesRegex(ValueError, 'post-state roots differ'):
+            self.run_lifecycle()
+        self.assertFalse((self.data / 'receipt-checkpoint.json').exists())
+
     def run_lifecycle(self):
         def until(stage, read, *, admitted):
             self.assertTrue(admitted)
@@ -145,11 +153,13 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.assertEqual(result['expected'], self.expected)
         self.assertEqual(result['receiptAudit']['quantumIndex'], 4)
         self.assertEqual(result['peers'], 3)
+        self.assertEqual(result['receiptPeerStateRoots'], {str(i): self.sink for i in range(3)})
+        self.assertEqual(result['receiptStateSink'], self.sink)
         self.assertEqual(result['status'], 'receipt-settled')
         self.assertEqual(result['payout'], self.payout)
         self.assertEqual(result['settlement'], dict(sink=self.sink, settlement=self.settled))
         for rpc in self.clients:
-            rpc.call.assert_called_once_with('getPalwSettlement', dict(daaScore=191))
+            rpc.call.assert_called_with('getPalwSettlement', dict(daaScore=191))
         self.assertTrue((self.data / 'receipt-checkpoint.json').is_file())
         marker = self.data / 'receipt-checkpoint.json'
         audited = json.loads(marker.read_text())
