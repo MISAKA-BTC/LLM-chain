@@ -851,6 +851,97 @@
         "endVirtualDaa": 7805,
         "exitCode": 0
       }
+    },
+    "ownerProducerEnabled": {
+      "flag": "--palw-produce",
+      "peer": 1,
+      "previousProducerStates": [
+        "off",
+        "off",
+        "off"
+      ],
+      "status": {
+        "peer": 1,
+        "producerState": "drawing",
+        "producerReason": "",
+        "draws": 21,
+        "producedBlocks": 0,
+        "networkLost": 0,
+        "producerBond": "ab2ffbe1d9372b524ff6ca3dae7084892a84aa082c34a2dceb7130bb72c17be39507cb2bbb52ee1b7fdfc655e4d533edf3460c91cc2fcd3e0195612bcc5ab3eb:0",
+        "producerClass": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "genesisHash": "3b4233aee0ffa89811d939d4048362926bb93d21b86905fabc72ea4e3d4fc023f68c8de3c6b89e161a660b67191a1239e87b64ef96a00f003d6afa767b717b9d",
+        "consensusParamsId": "ab561ca8997430974c993004330a51cecc662f774b2b32acf74d989626c3112b"
+      },
+      "statusReadExitCode": 0,
+      "followingPeerReadExitCode": 0,
+      "peers": [
+        {
+          "peer": 0,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "50a37ab2b1cbb4dcef5fc1682a29d80181015761b5138a9ced0401cf18a8e5cb0faf3318ffecad22e204aa66f76f6fbf412178f15943026d0d459f0eef80752e",
+          "virtualDaa": 7809,
+          "headerRoot": "ce198890a63de6bb780989584696aedd750b1ab153bd3f75b742242a68b49aeaf9e6f8b36da6053afc3e64ea8564c59d1ee940e580000eb500632e7db51bd948",
+          "algo": 8,
+          "tipStateRoot": "755cd1b0260026c55c04bdb1e8099d0ffe3da7d4bc2974b58961e02595864f4ceec80da3fc7f3b91425e5d2a7ceb551db797288e77a3efb329bebdcc7a941a16",
+          "tipDaa": 7808,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        },
+        {
+          "peer": 1,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "50a37ab2b1cbb4dcef5fc1682a29d80181015761b5138a9ced0401cf18a8e5cb0faf3318ffecad22e204aa66f76f6fbf412178f15943026d0d459f0eef80752e",
+          "virtualDaa": 7809,
+          "headerRoot": "ce198890a63de6bb780989584696aedd750b1ab153bd3f75b742242a68b49aeaf9e6f8b36da6053afc3e64ea8564c59d1ee940e580000eb500632e7db51bd948",
+          "algo": 8,
+          "tipStateRoot": "755cd1b0260026c55c04bdb1e8099d0ffe3da7d4bc2974b58961e02595864f4ceec80da3fc7f3b91425e5d2a7ceb551db797288e77a3efb329bebdcc7a941a16",
+          "tipDaa": 7808,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        },
+        {
+          "peer": 2,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "50a37ab2b1cbb4dcef5fc1682a29d80181015761b5138a9ced0401cf18a8e5cb0faf3318ffecad22e204aa66f76f6fbf412178f15943026d0d459f0eef80752e",
+          "virtualDaa": 7809,
+          "headerRoot": "ce198890a63de6bb780989584696aedd750b1ab153bd3f75b742242a68b49aeaf9e6f8b36da6053afc3e64ea8564c59d1ee940e580000eb500632e7db51bd948",
+          "algo": 8,
+          "tipStateRoot": "755cd1b0260026c55c04bdb1e8099d0ffe3da7d4bc2974b58961e02595864f4ceec80da3fc7f3b91425e5d2a7ceb551db797288e77a3efb329bebdcc7a941a16",
+          "tipDaa": 7808,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        }
+      ]
     }
   }
 }
