@@ -1,0 +1,35 @@
+{
+  "exception": "timeout",
+  "cause": "timed out",
+  "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+  "peers": [
+    {
+      "peer": 0,
+      "selectedParent": "2e6b9bb760ce2393c3c125fb540526d60deab9ab0cad6dec12384f5282138b3b09cd76a4278fe80821b18cab331aae59ed8a7a47af15dce74d57cfb056d9acee",
+      "daa": 4615,
+      "stateRoot": "8ae89b29c31ab734ecc32d34caff16af6d8b080722f9914e6292167046c50b83715a2cd2fb92e03374e8e73e4c91f59c1dd1a43a26fcc2ee36fa3f6230766451",
+      "appliedDaa": 4614
+    },
+    {
+      "peer": 1,
+      "readError": "timed out"
+    },
+    {
+      "peer": 2,
+      "selectedParent": "2e6b9bb760ce2393c3c125fb540526d60deab9ab0cad6dec12384f5282138b3b09cd76a4278fe80821b18cab331aae59ed8a7a47af15dce74d57cfb056d9acee",
+      "daa": 4615,
+      "stateRoot": "8ae89b29c31ab734ecc32d34caff16af6d8b080722f9914e6292167046c50b83715a2cd2fb92e03374e8e73e4c91f59c1dd1a43a26fcc2ee36fa3f6230766451",
+      "appliedDaa": 4614
+    }
+  ],
+  "retry": "normal restart on the same admitted job after all three cold stores applied the same retained heartbeat",
+  "claimSource": "preceding admitted job referenced by warmup-resume",
+  "coldReadback": {
+    "agreeingPeers": 3,
+    "selectedBlock": "2e6b9bb760ce2393c3c125fb540526d60deab9ab0cad6dec12384f5282138b3b09cd76a4278fe80821b18cab331aae59ed8a7a47af15dce74d57cfb056d9acee",
+    "appliedDaa": 4614,
+    "stateRoot": "8ae89b29c31ab734ecc32d34caff16af6d8b080722f9914e6292167046c50b83715a2cd2fb92e03374e8e73e4c91f59c1dd1a43a26fcc2ee36fa3f6230766451",
+    "carriageBytes": 6384357
+  },
+  "exitCode": 1
+}
