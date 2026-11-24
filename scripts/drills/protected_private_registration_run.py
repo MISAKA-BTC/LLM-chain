@@ -641,12 +641,13 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
                     temporary = Path(stream.name)
                     json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=txid), stream)
                 os.replace(temporary, permit_path)
-            acknowledgement = clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
             request = None
-            if (resume_claim is not None and permit_path is not None and pending_control is None
-                    and (output / 'studio/panel-approval.json').is_file() and not (output / 'studio/final.json').exists()):
+            # An unreserved heartbeat can encounter a taken slot at any stage.
+            # Ask before advancing so the miner can publish its parent-bound opening.
+            if permit_path is not None and pending_control is None:
                 request = clock.directory / f"heartbeat-slot-{before['sink']}-{before['virtualDaaScore']}.request"
                 request.touch()
+            acknowledgement = clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
             steps += 1
             after = before
             deadline = time.monotonic() + settle_seconds
