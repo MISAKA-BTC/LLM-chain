@@ -17,7 +17,7 @@ from uuid import uuid4
 from misaka_wrpc_json import WsRpc
 from rfc12_acceptance_observe import rfc12_state_value, sha256_file
 from protected_claim_observation import (
-    ClaimReadBusy, HostClaimReadBusy, read_claim_detail, block_read, chain_read, expectation_from_studio, hash64, observe, observe_claim_progress, receipt_from_producer_log,
+    ClaimReadBusy, HostClaimReadBusy, read_claim_detail, block_read, chain_read, expectation_from_studio, hash64, observe, observe_claim_progress, panel_approval_candidates, receipt_from_producer_log,
     require, require_gate_c_status, unsigned, validate_receipt_observation,
 )
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
@@ -1338,6 +1338,22 @@ def replacement_receipt_reader(config, log_dirs, data, clients):
     return read
 
 
+def independent_replay_record(logs, claim, executor):
+    """Find a separate peer's completed comparison of this exact protected job."""
+    import re
+    pattern = re.compile(r'claim ' + hash64(claim) + r': public bond PalwBondKeyV2\(TransactionOutpoint \{ transaction_id: '
+                         r'([0-9a-f]{128}), index: (\d+) \}\) reproduced the protected prompt, execution, output, stop and tokenizer;')
+    for path in logs:
+        with path.open() as stream:
+            for line in stream:
+                match = pattern.search(line)
+                if match:
+                    bond = f'{match[1]}:{match[2]}'
+                    if bond != executor:
+                        return dict(peer=path.stem, bond=bond, claim=claim, record=line.strip())
+    return None
+
+
 def observe_admitted_studio(config, registration, clients, until, log_dirs, data, original, executor_bond):
     expected = original['expected']
     producer = unsigned(config['studio']['producerPeer'])
@@ -1367,7 +1383,18 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         detail = progress_view()
         if not detail['protectedOriginal']['fullReplayApprovalRecorded']:
             return pending_stage('Panel approval', detail)
-        return observe_lifecycle(previous=original, panel_logs=panel_logs, excluded_panel_bond=executor_bond)
+        rows = detail.get('protectedReplayApprovals', [])
+        logged = panel_approval_candidates(panel_logs, original['origin'])
+        if any(row['bond'] != executor_bond and row['carrierTransaction'] in logged for row in rows):
+            return observe_lifecycle(previous=original, panel_logs=panel_logs, excluded_panel_bond=executor_bond)
+        # Multiple seat services can share a peer. Keep the on-chain selected non-executor
+        # approval and additionally require a full independent comparison on another peer.
+        witness = independent_replay_record(panel_logs, expected['claim'], executor_bond)
+        if witness is None:
+            return pending_stage('independent peer replay', detail)
+        current = observe_lifecycle(previous=original, panel_logs=producer_logs, excluded_panel_bond=executor_bond)
+        current['panelReplayPlacement'] = dict(approvalPeer=producer, executorPeer=producer, independentReplay=witness)
+        return current
 
     approved = until('same-claim included Panel approval', panel_approved, admitted=True)
     write_new(data / 'panel-approval.json', approved)

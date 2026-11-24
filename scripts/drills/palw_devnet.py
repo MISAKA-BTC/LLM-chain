@@ -25,11 +25,14 @@ def read(path):
     return json.loads(Path(path).read_bytes())
 
 
-def peers(base):
+def peers(base, *, isolate_executor=False):
     if not 1024 <= base <= 65535 - 42:
         raise ValueError('port-base must leave space for all loopback listeners')
     result = []
-    for index, (primary, *extras) in enumerate(SEATS):
+    # The genesis Studio executor runs alone. Every other selectable seat lives on
+    # a different peer, including seats used for the independent certification.
+    seats = ((2, 3, 4, 5), (0,), (1, 6, 7)) if isolate_executor else SEATS
+    for index, (primary, *extras) in enumerate(seats):
         ports = {name: base + 10 * index + n for n, name in enumerate(('p2p', 'grpc', 'borsh', 'json'))}
         result.append(dict(ports, seat=primary, extraSeats=extras))
     return result
@@ -98,7 +101,7 @@ def initialize(args, report):
     if boot['profile']['protectedClaimPrivatePolicyV3']['activationDaa'] != 200 or len(boot['seats']) != 8:
         raise ValueError('native export differs from P200 activation or seat count')
     producer, registrant = (boot['seats'][i]['bond'] for i in (0, 7))
-    topology = peers(base)
+    topology = peers(base, isolate_executor=args.genesis_model or args.short_award)
     reg = dict(read(PROFILE / 'registration.json'), bootstrap=str(manifest), salt=salt,
                cli=tools['misaka'], palwClass=tools['palw-class'], artifact=files['model.palwtir'],
                container=files['smollm2-135m-t12.palwart'], semantics=files['class-semantics.borsh'],

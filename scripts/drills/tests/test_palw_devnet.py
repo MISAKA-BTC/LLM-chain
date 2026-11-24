@@ -12,6 +12,12 @@ from rfc12_acceptance_observe import sha256_file
 
 
 class DevnetTests(unittest.TestCase):
+    def test_genesis_executor_is_physically_separate_from_every_other_seat(self):
+        topology = peers(54000, isolate_executor=True)
+        self.assertEqual(topology[1]['seat'], 0)
+        self.assertEqual(topology[1]['extraSeats'], [])
+        self.assertEqual(sorted(seat for peer in topology for seat in [peer['seat'], *peer['extraSeats']]), list(range(8)))
+
     def test_fence_wait_requires_a_future_native_activation(self):
         from palw_devnet_live import FENCES, fence_readiness
         rows = [dict(name=name, activationDaa=200, scheduled=True, armed=False) for name in FENCES[:3]]
