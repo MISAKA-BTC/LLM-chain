@@ -128,7 +128,10 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.validator = mock('validate_receipt_observation', return_value=dict(claim=self.claim, block=self.receipt,
                                                                                quantumIndex=4, nativeReceiptEnvelopeValidated=True))
         mock('receipt_peer_view', return_value=observed)
-        mock('resubmit_selected_receipt', return_value='receipt-observation-0001.submit.json')
+        def submitted(clients, producer, receipt, path):
+            path.write_text(json.dumps(dict(blockHash=receipt)))
+            return path.name
+        mock('resubmit_selected_receipt', side_effect=submitted)
         self.payment = mock('receipt_payout', return_value=self.payout)
         self.block_read = mock('block_read', return_value=dict(header=dict(daaScore=199), verboseData=dict(isChainBlock=True)))
         self.expectation = mock('expectation_from_studio', return_value=self.expected)
@@ -183,6 +186,8 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         result = resume_receipt_settlement(self.config, out, self.root, self.registration,
                                            self.clients, lambda: self.fail('snapshot is already settled'))
         self.assertEqual(result['receiptAudit']['block'], self.receipt)
+        submissions = out / 'studio' / result['receiptResubmissions']
+        self.assertEqual(json.loads(submissions.read_bytes())['blockHash'], self.receipt)
         self.assertEqual(result['peers'], 3)
         self.assertEqual(json.loads((out / 'studio/receipt-payout.json').read_text()), [self.payout] * 3)
         self.assertEqual(self.payment.call_args.kwargs['previously_seen'], self.payout)

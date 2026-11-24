@@ -1579,7 +1579,10 @@ def resume_receipt_settlement(config, output, checkpoint, registration, clients,
             'completed receipt belongs to another Studio job or chain')
     data = output / 'studio'
     data.mkdir(mode=0o700)
-    for name in ('original.json', previous['receiptObservation'], previous['receiptPeerObservations']):
+    files = ['original.json', previous['receiptObservation'], previous['receiptPeerObservations']]
+    if 'receiptResubmissions' in previous:
+        files.append(previous['receiptResubmissions'])
+    for name in files:
         require(Path(name).name == name, 'invalid receipt checkpoint filename')
         write_new(data / name, json.loads((prior / name).read_text()))
     write_new(data / 'studio-run.json', job)
