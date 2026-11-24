@@ -155,7 +155,9 @@ Save a cold snapshot after the native owner reports `receipt-settled`. Run the
 following command with unused loopback ports and a fresh output directory.
 
 ```sh
+cargo build --locked -p kaspad --features private-integration-clock --example tfo3-consumed-receipt
 python3 scripts/drills/palw_devnet_reorg.py --home "$HOME_DIR" --snapshot "$SNAPSHOT" \
+  --consumed-validator target/debug/examples/tfo3-consumed-receipt \
   --port-base 55720 --output "$OUTPUT_DIR"
 ```
 
@@ -165,7 +167,7 @@ blocks from the same parent. Only the first peer in the latter group receives
 the competing branch over RPC. All three must report removal of the previous
 tip, selection of the competing tip and identical post-reorg roots. The real
 award precedes this fork. The reader checks its spent quantum and settled worker
-outpoint on both branches. `--registered-preflight` exercises transport and
+outpoint on both branches. The native audit checks the original signed receipt against the selected spent state and records the exact duplicate-quantum rejection. `--registered-preflight` exercises transport and
 fork selection on a registered pre-inference snapshot. The resulting report
 has empty claim, spend and payment fields.
 

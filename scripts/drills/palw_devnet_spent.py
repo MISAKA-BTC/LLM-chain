@@ -1,0 +1,64 @@
+"""Read the actual signed award and a later selected state from the owned peers."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+from protected_claim_observation import block_read, hash64, read_claim_detail, require
+from protected_registration_workflow import write_new
+
+
+def pinned_carriage(client, block, output=None):
+    offset, total, identity = 0, None, None
+    digest = hashlib.sha256()
+    while total is None or offset < total:
+        page = client.call('getPalwStateCarriage', dict(blockHash=block, offset=offset, limitBytes=262144))
+        require(page['available'] and page['offset'] == offset and page['header']['hash'] == block, 'state page moved')
+        here = (hash64(page['parentHeader']['hash']), hash64(page['stateRoot']), page['totalBytes'])
+        if total is None:
+            identity, total = here, here[2]
+            require(0 < total <= 64 << 20, 'native receipt post-state exceeds audit budget')
+        require(here == identity, 'state page changed its point, root or extent')
+        chunk = bytes.fromhex(page['bytes']) if isinstance(page['bytes'], str) else bytes(page['bytes'])
+        require(0 < len(chunk) <= min(262144, total-offset), 'invalid state page extent')
+        digest.update(chunk)
+        if output is not None:
+            output.write(chunk)
+        offset += len(chunk)
+    return dict(parent=identity[0], root=identity[1], bytes=total, sha256=digest.hexdigest())
+
+
+def check_consumed(clients, cfg, policy, expected, claim, receipt, directory, validator):
+    node = clients[0]
+    selected = hash64(node.call('getBlockDagInfo')['sink'])
+    state_path = directory / 'spent-state.borsh'
+    with state_path.open('xb') as stream:
+        rows = [pinned_carriage(node, selected, stream)]
+    rows.extend(pinned_carriage(client, selected) for client in clients[1:])
+    require(len(rows) == 3 and rows[1:] == rows[:-1], 'three private peers disagree on the pinned receipt post-state')
+    award = block_read(node, receipt)
+    final_daa = json.loads(read_claim_detail(node, claim)['viewJson'])['claim']['phaseDaa']
+    cursor = award['verboseData']['selectedParentHash']
+    ancestors = []
+    for _ in range(12000):
+        block = block_read(node, cursor)
+        header = block['header']
+        require(block['verboseData']['isChainBlock'] and header['hash'] == cursor, 'beacon ancestor changed')
+        ancestors.append(dict(block=cursor, daa=header['daaScore'], algo=header['powAlgoId']))
+        if cursor == expected['genesisHash'] or (header['daaScore'] < final_daa and header['powAlgoId'] in (6, 9)):
+            break
+        cursor = block['verboseData']['selectedParentHash']
+    else:
+        raise ValueError('beacon history exceeded audit budget')
+    request = dict(policy=str(policy), salt=cfg['registration']['salt'], genesis=expected['genesisHash'],
+                   consensusParamsId=expected['consensusParamsId'], claim=claim, receipt=award['header'],
+                   root=rows[0]['root'], statePoint=rows[0]['parent'], ancestors=ancestors)
+    capture = directory / 'spent-capture.json'
+    write_new(capture, request)
+    process = subprocess.run([str(Path(validator).resolve(strict=True)), str(capture), str(state_path)], capture_output=True, timeout=240)
+    (directory / 'spent-audit.stderr').write_bytes(process.stderr)
+    require(process.returncode == 0, f'native consumed receipt audit exited {process.returncode}: {process.stderr[:500]!r}')
+    report = json.loads(process.stdout)
+    require(report['nativeAdmissionError'] == 'QuantumAlreadySpent' and report['receipt'] == receipt
+            and report['claim'] == claim and report['stateRoot'] == rows[0]['root'], 'native rejection differs from the award')
+    return dict(audit=report, peers=rows, exitCode=process.returncode)

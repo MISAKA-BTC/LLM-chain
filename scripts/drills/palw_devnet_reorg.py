@@ -11,6 +11,7 @@ import time
 from misaka_wrpc_json import WsRpc
 from palw_devnet import peers
 from palw_devnet_run import latest
+from palw_devnet_spent import check_consumed
 from palw_devnet_snapshot import copy_stopped_tree, inventory
 from protected_claim_observation import block_read, hash64, read_claim_detail, require
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
@@ -77,7 +78,7 @@ def accounting(clients, expected, claim, receipt, payouts, quantum):
     return dict(roots=roots, spentIndices=spends, settlement=settlement)
 
 
-def run(home, snapshot, output, base, registered):
+def run(home, snapshot, output, base, registered, validator):
     require(re.fullmatch('[0-9a-f]{32}', snapshot), 'invalid snapshot identifier')
     image = home.parent / ('.' + home.name + '.snapshots') / snapshot
     manifest, source = read(image / 'manifest.json'), image / 'data'
@@ -97,6 +98,7 @@ def run(home, snapshot, output, base, registered):
     digest = build['sha256'] if build else env['binarySha256']['misaka-rfc12-private-node']
     require(binary.is_file() and sha256_file(binary) == digest, 'snapshot executable differs')
     policy = source / Path(boot['policyFile']).relative_to(home)
+    require(registered or validator and validator.is_file(), 'settled reorg requires --consumed-validator')
     claim = receipt = payouts = quantum = None
     if registered:
         require(manifest.get('registration') and not (run_dir / 'studio/original.json').exists(), 'expected registered pre-inference snapshot')
@@ -170,6 +172,8 @@ def run(home, snapshot, output, base, registered):
                             for x in changes), 'native branch removal/addition missing')
                 outcome['changes'] = changes
                 outcome['after'] = accounting(clients, expected, claim, receipt, payouts, quantum)
+                if claim:
+                    outcome['repeatedSpend'] = check_consumed(clients, cfg, policy, expected, claim, receipt, work, validator)
                 require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
             else:
                 outcome[branch]['clockMs'] = clock.current
@@ -184,5 +188,6 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--port-base', required=True, type=int)
     parser.add_argument('--registered-preflight', action='store_true')
+    parser.add_argument('--consumed-validator', type=Path)
     args = parser.parse_args()
-    run(args.home.resolve(), args.snapshot, args.output.resolve(), args.port_base, args.registered_preflight)
+    run(args.home.resolve(), args.snapshot, args.output.resolve(), args.port_base, args.registered_preflight, args.consumed_validator)

@@ -151,3 +151,7 @@ misaka-palw-tir.workspace = true
 misaka-palw-tir-artifact = { path = "../misaka/palw/tir/artifact" }
 # The operator path's e2e: a tiny Hugging Face fixture lowered to a PALWTIR1 artifact.
 misaka-palw-tir-lower = { path = "../misaka/palw/tir/lower" }
+
+[[example]]
+name = "tfo3-consumed-receipt"
+required-features = ["private-integration-clock"]
