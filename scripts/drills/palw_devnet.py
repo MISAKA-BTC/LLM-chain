@@ -167,7 +167,7 @@ def main():
     parser.add_argument('--models', type=Path, default=Path('models'))
     parser.add_argument('--bin-dir', type=Path, default=ROOT / 'target/release')
     parser.add_argument('--port-base', type=int, default=54700)
-    parser.add_argument('--min-free-bytes', type=int, default=536870912, help='minimum free bytes before initialization (larger Full runs need additional space)')
+    parser.add_argument('--min-free-bytes', type=int, default=536870912, help='minimum free bytes before initialization and to keep during snapshot or restore')
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument('--short-award', action='store_true', help='initialize with the Studio genesis model and S3 funded collateral, heartbeat and receipt difficulty')
     profiles.add_argument('--genesis-model', action='store_true', help='initialize with the Studio TIR model at genesis')
@@ -215,7 +215,10 @@ def main():
         if args.command in ('snapshot','restore'):
             from palw_devnet_snapshot import lifecycle_lock, snapshot, restore
             with lifecycle_lock(home):
-                result = restore(home, args.scenario) if args.command == 'restore' else snapshot(home, registered=args.registered, rolling=args.rolling)
+                if args.command == 'restore':
+                    result = restore(home, args.scenario, min_free_bytes=args.min_free_bytes)
+                else:
+                    result = snapshot(home, registered=args.registered, rolling=args.rolling, min_free_bytes=args.min_free_bytes)
             print(json.dumps(result))
             return 0
         if args.mode == 'fast':

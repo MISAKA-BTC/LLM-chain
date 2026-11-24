@@ -232,3 +232,15 @@ Round 16 の復元では、checkpoint から600件の差分を適用する前に
 DAA 8602世代のpeer 1で、保存PALW先端は8602、UTXOの選択先端は8601だった。1件のdeltaを戻すと選択先端のrootと一致した。他の2ピアは8602、次の保存世代は3ピアとも8667で、巻き戻しは不要だった。従来のDAA指定の読み取りは保存PALW先端だけの観測であり、この世代の3ピアで選択先端が一致したことまでは示さない。
 
 6個のDBすべてで同じworker出力 320,084,650,080 sompi が未使用で残り、受理DAA 7867、safe frontier 7866、settled=false だった。各世代で受理ブロックを受賞ブロックの代わりに入力すると拒否した。[世代・ピアごとの照合結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-award-settlement.json)
+
+### snapshot・restoreの空き容量下限と世代交代
+
+`scripts/palw-devnet snapshot --home "$home" --rolling --min-free-bytes 12884901888` のように、コピー先に残す容量をバイト単位で指定できる。restoreも同じ引数を受け付ける。既定は512 MiB。コピー処理はmacOSのclonefileまたはLinuxのFICLONEを試し、非対応・異なるvolumeで通常コピーへ移るときはデータ区間を見積もる。疎ファイルでは空白区間を保持する。コピー中も空き容量を再取得し、読取不能・不足なら作成途中の世代を破棄する。外部プロセスが同時にディスクを使う場合の専有予約は行わない。
+
+新世代のデータ・manifest・ディレクトリを同期し、世代名へのrenameと保存先ディレクトリのfsyncが成功してから古いrolling世代を回収する。保存を明示したmilestoneは回収対象外。容量不足のsnapshot・restoreで元の作業台帳と既存世代を保持し、世代名公開直後のfsync失敗でも旧世代を保持する試験を含め、devnet管理試験25件が1.25秒で成功した。
+
+DAA 8602の保存世代のpeer 0から003366.sst（73,194,132 bytes）を一時ディレクトリへクローンした。コピーのSHA-256は原本と一致し、コピーを書き換えた後も原本は `3ecbfc3991398e51bbe9f337d7eac711d16a43b2c2fca51e85cfc35b63abf101` だった。別の疎ファイルで通常コピーを強制すると、論理134,217,728 bytes、割当32,768 bytesで前後のSHA-256が一致した。これらはmacOS上の測定。Linux FICLONEの実機試験と、長時間運転時の総ディスク消費は未検証。
+
+```sh
+python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py
+```

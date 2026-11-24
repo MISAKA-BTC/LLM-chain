@@ -1,12 +1,14 @@
 """Cold snapshots for a devnet whose native paths are bound to its original home."""
 from contextlib import contextmanager
+import ctypes
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
+import stat
 import sys
 import tempfile
 import uuid
@@ -100,13 +102,126 @@ def registration_marker(home, identity):
                 registrationParentRoot=hash64(peers[0]['acceptedParentRoot']), peerCount=len(peers))
 
 
-def copy_stopped_tree(source, destination):
-    # APFS can share the immutable table extents between a checkpoint and the
-    # subsequently reopened DB. Both directories remain independently writable.
+def check_copy_space(directory, floor, payload=0):
+    free = shutil.disk_usage(directory).free
+    if free < floor + payload:
+        raise ValueError(f'snapshot volume has {free} free bytes; copy needs {payload} bytes above reserve {floor}')
+
+
+_darwin_libc = ctypes.CDLL(None, use_errno=True) if sys.platform == 'darwin' else None
+
+
+def darwin_copy_call(function, source, destination, *args):
+    if getattr(_darwin_libc, function)(os.fsencode(source), os.fsencode(destination), *args) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), destination)
+
+
+def copy_metadata(source, destination):
     if sys.platform == 'darwin':
-        subprocess.run(['/bin/cp', '-cRpP', str(source), str(destination)], check=True)
+        # copyfile.h: ACL | STAT | XATTR | NOFOLLOW_SRC | NOFOLLOW_DST.
+        darwin_copy_call('copyfile', source, destination, None, 7 | (1 << 18) | (1 << 19))
     else:
-        shutil.copytree(source, destination, symlinks=True)
+        shutil.copystat(source, destination, follow_symlinks=False)
+
+
+def clone_regular_file(source, destination):
+    if sys.platform == 'darwin':
+        # clonefile.h: CLONE_NOFOLLOW | CLONE_ACL. No implicit full-copy fallback.
+        darwin_copy_call('clonefile', source, destination, 5)
+    elif sys.platform.startswith('linux'):
+        with source.open('rb') as src, destination.open('xb') as dst:
+            try:
+                fcntl.ioctl(dst.fileno(), getattr(fcntl, 'FICLONE', 0x40049409), src.fileno())
+            except OSError:
+                destination.unlink()
+                raise
+    else:
+        raise OSError(errno.ENOTSUP, 'file cloning unavailable')
+
+
+def data_extents(src, size):
+    offset = 0
+    while offset < size:
+        if not hasattr(os, 'SEEK_DATA') or not hasattr(os, 'SEEK_HOLE'):
+            yield offset, size
+            return
+        try:
+            start = os.lseek(src.fileno(), offset, os.SEEK_DATA)
+        except OSError as exc:
+            if exc.errno == errno.ENXIO:
+                return
+            if exc.errno in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+                yield offset, size
+                return
+            raise
+        end = os.lseek(src.fileno(), start, os.SEEK_HOLE)
+        if not offset <= start < end <= size:
+            raise ValueError('snapshot source extents changed during copy')
+        yield start, end
+        offset = end
+
+
+def copy_file_data(source, target, floor):
+    with source.open('rb', buffering=0) as src:
+        size = os.fstat(src.fileno()).st_size
+        payload = sum(end - start for start, end in data_extents(src, size))
+        check_copy_space(target.parent, floor, payload)
+        with target.open('xb') as dst:
+            dst.truncate(size)
+            for start, end in data_extents(src, size):
+                src.seek(start)
+                dst.seek(start)
+                remaining = end - start
+                while remaining:
+                    chunk = src.read(min(remaining, 1 << 20))
+                    if not chunk:
+                        raise ValueError('snapshot source shortened during copy')
+                    check_copy_space(target.parent, floor, len(chunk))
+                    dst.write(chunk)
+                    remaining -= len(chunk)
+
+
+def copy_stopped_tree(source, destination, *, min_free_bytes=0):
+    # Reserve applies to the destination volume. Reflinks cost metadata now;
+    # a filesystem without reflinks must be able to afford each full payload.
+    check_copy_space(destination.parent, min_free_bytes)
+    destination.mkdir(mode=0o700)
+    for path in source.iterdir():
+        target = destination / path.name
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            copy_stopped_tree(path, target, min_free_bytes=min_free_bytes)
+        elif stat.S_ISLNK(info.st_mode):
+            target.symlink_to(os.readlink(path))
+            copy_metadata(path, target)
+        elif stat.S_ISREG(info.st_mode):
+            check_copy_space(destination, min_free_bytes)
+            try:
+                clone_regular_file(path, target)
+            except OSError as error:
+                if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV, errno.EINVAL, errno.ENOSYS):
+                    raise
+                copy_file_data(path, target, min_free_bytes)
+                copy_metadata(path, target)
+            else:
+                if sys.platform != 'darwin':
+                    copy_metadata(path, target)
+        else:
+            raise ValueError(f'unsupported snapshot entry: {path}')
+        if stat.S_ISREG(info.st_mode):
+            sync_path(target)
+    copy_metadata(source, destination)
+    sync_path(destination)
+    check_copy_space(destination, min_free_bytes)
+
+
+def sync_path(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def rolling_generations(store, home, identity):
@@ -124,28 +239,35 @@ def rolling_generations(store, home, identity):
     return sorted(generations)
 
 
-def snapshot(home, *, registered=False, rolling=False):
+def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
     identity = stopped(home)
     marker = registration_marker(home, identity) if registered else None
     store = home.parent / ('.' + home.name + '.snapshots')
     store.mkdir(mode=0o700, exist_ok=True)
+    sync_path(home.parent)
+    check_copy_space(store, min_free_bytes)
     previous = rolling_generations(store, home, identity) if rolling else []
     identifier = uuid.uuid4().hex
     with tempfile.TemporaryDirectory(dir=store) as scratch:
         work = Path(scratch) / 'image'
         work.mkdir(mode=0o700)
         records = inventory(home, home)
-        copy_stopped_tree(home, work / 'data')
+        copy_stopped_tree(home, work / 'data', min_free_bytes=min_free_bytes)
         if inventory(work / 'data', home) != records:
             raise ValueError('snapshot copy changed')
         manifest = dict(version=1, home=str(home), identity=identity, files=records)
         if marker:
             manifest['registration'] = marker
         (work / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True))
+        sync_path(work / 'manifest.json')
         if rolling:
             generation = previous[-1][0] + 1 if previous else 1
             (work / 'rolling.json').write_text(json.dumps(dict(generation=generation, home=str(home), identity=identity)))
+            sync_path(work / 'rolling.json')
+        sync_path(work)
+        check_copy_space(store, min_free_bytes)
         work.rename(store / identifier)
+        sync_path(store)
     # The verified replacement is visible before retiring any generation.
     for _, expired in previous[:-1]:
         shutil.rmtree(expired)
@@ -155,7 +277,7 @@ def snapshot(home, *, registered=False, rolling=False):
     return result
 
 
-def restore(home, identifier):
+def restore(home, identifier, *, min_free_bytes=0):
     if not re.fullmatch('[0-9a-f]{32}', identifier):
         raise ValueError('invalid snapshot ID')
     store = home.parent / ('.' + home.name + '.snapshots')
@@ -165,15 +287,17 @@ def restore(home, identifier):
         raise ValueError('snapshot belongs to another environment path')
     if home.exists() and stopped(home, verify=False, replacing=True) != manifest['identity']:
         raise ValueError('existing environment has another identity')
+    check_copy_space(home.parent, min_free_bytes)
     data = image / 'data'
     if inventory(data, home) != manifest['files']:
         raise ValueError('snapshot contents changed')
     backup = None
     with tempfile.TemporaryDirectory(dir=home.parent) as scratch:
         staged = Path(scratch) / 'restored'
-        copy_stopped_tree(data, staged)
+        copy_stopped_tree(data, staged, min_free_bytes=min_free_bytes)
         if inventory(staged, home) != manifest['files']:
             raise ValueError('restore copy changed')
+        check_copy_space(home.parent, min_free_bytes)
         if home.exists():
             backup = store / ('before-restore-' + uuid.uuid4().hex)
             home.rename(backup)

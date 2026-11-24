@@ -242,6 +242,103 @@ class DevnetTests(unittest.TestCase):
             restore(home, milestone)
             self.assertEqual(state.read_bytes(), b'award')
 
+    def test_full_copy_reserve_preserves_live_home_and_saved_generations(self):
+        import errno
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from palw_devnet_snapshot import snapshot, restore
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}):
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            state = home / 'journal'
+            state.write_bytes(b'initial award')
+            milestone = snapshot(home)['snapshot']
+            ids = [snapshot(home, rolling=True)['snapshot'] for _ in range(2)]
+            store = home.parent / '.home.snapshots'
+            state.write_bytes(b'unsettled reward')
+            with patch('palw_devnet_snapshot.clone_regular_file', side_effect=OSError(errno.ENOTSUP, 'clone unavailable')), \
+                 patch('palw_devnet_snapshot.shutil.disk_usage', return_value=SimpleNamespace(free=103)):
+                with self.assertRaisesRegex(ValueError, 'above reserve 100'):
+                    snapshot(home, rolling=True, min_free_bytes=100)
+                with self.assertRaisesRegex(ValueError, 'above reserve 100'):
+                    restore(home, milestone, min_free_bytes=100)
+            self.assertEqual(state.read_bytes(), b'unsettled reward')
+            self.assertEqual({p.name for p in store.iterdir()}, {milestone, *ids})
+            with patch('palw_devnet_snapshot.clone_regular_file', side_effect=OSError(errno.EXDEV, 'different device')):
+                restore(home, milestone, min_free_bytes=100)
+            self.assertEqual(state.read_bytes(), b'initial award')
+
+    def test_rotation_waits_for_durable_snapshot_directory(self):
+        from unittest.mock import patch
+        from palw_devnet_snapshot import snapshot, sync_path
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}):
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            (home / 'held-claim').write_bytes(b'pending court')
+            old = [snapshot(home, rolling=True)['snapshot'] for _ in range(2)]
+            store = home.parent / '.home.snapshots'
+
+            def failed_publication(path):
+                if path == store:
+                    raise OSError('simulated directory sync failure')
+                sync_path(path)
+
+            with patch('palw_devnet_snapshot.sync_path', side_effect=failed_publication):
+                with self.assertRaisesRegex(OSError, 'directory sync failure'):
+                    snapshot(home, rolling=True)
+            for identifier in old:
+                self.assertEqual((store / identifier / 'data/held-claim').read_bytes(), b'pending court')
+
+    def test_clone_isolated_under_reserve_smaller_than_payload(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from palw_devnet_snapshot import copy_stopped_tree, clone_regular_file
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / 'source', Path(tmp) / 'target'
+            source.mkdir()
+            payload = source / 'ledger'
+            payload.write_bytes(bytes(range(256)) * 4096)
+            probe = Path(tmp) / 'probe'
+            try:
+                clone_regular_file(payload, probe)
+            except OSError as exc:
+                import errno
+                if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.ENOSYS, errno.EINVAL):
+                    self.skipTest('test volume lacks native reflinks')
+                raise
+            with patch('palw_devnet_snapshot.shutil.disk_usage', return_value=SimpleNamespace(free=101)):
+                copy_stopped_tree(source, target, min_free_bytes=100)
+            self.assertEqual((target / 'ledger').read_bytes(), payload.read_bytes())
+            (target / 'ledger').write_bytes(b'after restore')
+            self.assertEqual(payload.stat().st_size, 1 << 20)
+
+    def test_full_copy_keeps_sparse_ledger_holes_under_reserve(self):
+        import errno
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from palw_devnet_snapshot import copy_stopped_tree, data_extents
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / 'source', Path(tmp) / 'target'
+            source.mkdir()
+            ledger = source / 'ledger'
+            with ledger.open('wb', buffering=0) as f:
+                f.truncate(128 << 20)
+                f.write(b'claim')
+                f.seek(64 << 20)
+                f.write(b'award')
+            with ledger.open('rb') as f:
+                data_bytes = sum(end - start for start, end in data_extents(f, ledger.stat().st_size))
+            if data_bytes >= ledger.stat().st_size:
+                self.skipTest('volume does not expose sparse extents')
+            floor = 1000
+            with patch('palw_devnet_snapshot.clone_regular_file', side_effect=OSError(errno.EXDEV, 'different volume')), \
+                 patch('palw_devnet_snapshot.shutil.disk_usage', return_value=SimpleNamespace(free=floor + data_bytes)):
+                copy_stopped_tree(source, target, min_free_bytes=floor)
+            copied = target / 'ledger'
+            self.assertEqual(sha256_file(ledger), sha256_file(copied))
+            self.assertEqual(copied.stat().st_size, 128 << 20)
+            self.assertLess(copied.stat().st_blocks * 512, 1 << 20)
+
     def test_snapshot_copy_preserves_links_and_isolates_later_file_writes(self):
         from palw_devnet_snapshot import copy_stopped_tree, inventory
         with tempfile.TemporaryDirectory() as tmp:
