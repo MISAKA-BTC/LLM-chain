@@ -1028,7 +1028,9 @@ impl FlowContext {
                 mining_manager,
                 tick_service,
                 notification_root,
-                block_event_logger: Some(BlockEventLogger::new(bps)),
+                // The three-peer protected drill audits the first acceptance of a specific receipt.
+                // A one-second summary can discard its hash when a heartbeat arrived in the same batch.
+                block_event_logger: (!config.params.has_protected_lifecycle_drill_genesis_v1()).then(|| BlockEventLogger::new(bps)),
                 bps,
                 orphan_resolution_range,
                 max_orphans,
