@@ -100,7 +100,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>
     let point = carriage.last_point.ok_or("missing applied point")?;
     let header = headers.get_header(point.block)?;
     let (root, delta) = store.delta_of(point.block)?;
-    if delta.point != point || header.hash != point.block || header.daa_score != point.daa_score {
+    if delta.point != point || hash(&header) != point.block || header.daa_score != point.daa_score {
         return Err("journal and applied carriage disagree on block identity".into());
     }
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
