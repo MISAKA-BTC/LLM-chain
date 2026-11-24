@@ -69,7 +69,11 @@ report an effective assignment at the same tip. An existing allocation to anothe
 model requires operator review. You can queue the Full award test during warmup.
 It waits for registration and an effective assignment. The owner checks admission
 prerequisites before invoking the Studio workflow and stores the readback in
-`before-inference.json`. Online doctor reads the native fence schedule,
+`before-inference.json`. It also obtains the native price for the archived
+17-token Studio workload on all peers. An exhausted per-model block opportunity
+waits under the configured clock and time limits. Other pricing refusals end the
+run with the native answer in `before-inference-price.json`. The gateway and
+rail price the live job using its own token IDs and actual execution. Online doctor reads the native fence schedule,
 model allocation, executor assignment, bond status and fee outputs at one tip.
 Each required fence includes the observed DAA, native activation DAA and status.
 A scheduled future fence reports `waiting-for-activation`.

@@ -35,6 +35,17 @@ class DevnetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'view unavailable'):
             native_view(rpc, 'model-allocation', 'model', optional=True)
 
+    def test_price_wait_is_limited_to_the_recorded_block_opportunity_refusal(self):
+        from palw_devnet_quote import quote_status
+        record = read(PROFILE.parents[3] / 'docs/evidence/palw/mas1-qf1-native-2026-11-21/p200-studio-mining-path.json')
+        error = record['beforeAssignment']['queue']['error']
+        quote = dict(available=True, priced=False, refusal=error)
+        self.assertEqual(quote_status(quote), 'waiting-for-model-block-opportunity')
+        for reason in ('MissingClass', 'BondBudgetExhausted { why: "the capital is exhausted" }'):
+            self.assertEqual(quote_status(dict(quote, refusal=reason)), 'refused')
+        self.assertEqual(quote_status(dict(quote, priced=True)), 'priced')
+        self.assertEqual(quote_status(dict(quote, available=False)), 'unavailable')
+
     def test_first_assignment_uses_the_native_pending_and_effective_rows(self):
         from palw_devnet_assignment import assignment_phase
         view = dict(fence=dict(status='active'), assigned=False, sequence=None)

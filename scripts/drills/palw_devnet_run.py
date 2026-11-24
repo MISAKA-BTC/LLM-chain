@@ -15,6 +15,7 @@ from protected_private_registration_run import (
 from palw_devnet_live import observe
 from palw_devnet_assignment import ensure_assignment
 from palw_devnet_studio import run_queue
+from palw_devnet_quote import await_quote
 from rfc12_acceptance_observe import sha256_file
 
 
@@ -130,6 +131,7 @@ def serve(home, cfg):
             write_new(out / 'before-inference.json', observed)
             if observed['native']['issues']:
                 raise ValueError('admission prerequisites: ' + ', '.join(observed['native']['issues']))
+            await_quote(cfg, out, registration['chain'], clients, executor, step)
             return run_queue(cfg, out, registration, clients, step, logs, executor)
 
         watcher = threading.Thread(target=stop_requested, daemon=True)
