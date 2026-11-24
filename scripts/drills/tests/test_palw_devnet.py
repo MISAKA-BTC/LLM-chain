@@ -46,6 +46,25 @@ class DevnetTests(unittest.TestCase):
         self.assertEqual(quote_status(dict(quote, priced=True)), 'priced')
         self.assertEqual(quote_status(dict(quote, available=False)), 'unavailable')
 
+    def test_genesis_priced_by_all_peers_needs_no_assignment(self):
+        from unittest.mock import patch
+        from palw_devnet_assignment import ensure_assignment
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            manifest, settings = out / 'manifest.json', out / 'settings.json'
+            model, sink, domain = 'a' * 128, 'b' * 128, 'c' * 128
+            manifest.write_text(json.dumps(dict(profile=dict(genesis='d'*128, consensusParamsId='e'*64),
+                networkDomain=domain, seats=[dict(bond=dict(bondOutpoint='f'*128+':0'))])))
+            settings.write_text(json.dumps(dict(node=dict(free_prompt=dict(tir_class_id=model)))))
+            cfg = dict(registration=dict(bootstrap=str(manifest), genesisClassId=model),
+                       studio=dict(settings=str(settings), producerPeer=0), peers=[dict(seat=0)])
+            quote = dict(available=True, priced=True, chainPoint=sink, networkDomain=domain)
+            with patch('palw_devnet_assignment.chain_identity', return_value=(dict(sink=sink), ())), \
+                 patch('palw_devnet_assignment.price_probe', return_value=quote) as probe:
+                ensure_assignment(cfg, out, [object() for _ in range(3)], self.fail)
+            self.assertEqual(probe.call_count, 3)
+            self.assertEqual(read(out / 'genesis-mining-quote.json')['peers'], [quote]*3)
+
     def test_first_assignment_uses_the_native_pending_and_effective_rows(self):
         from palw_devnet_assignment import assignment_phase
         view = dict(fence=dict(status='active'), assigned=False, sequence=None)
