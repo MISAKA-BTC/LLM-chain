@@ -138,3 +138,5 @@ DAA 8603で生成したブロックのworkとdeltaは保存されていた。3�
 "$reader" --cold-lead-room "$db8602" "$policy" "$salt" "$class" "$artifact" 8604
 "$reader" --cold-lead-room "$db8667" "$policy" "$salt" "$class" "$artifact" 8668
 ```
+
+`cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib allocation_view_reports_only_models_and_their_remaining_block_units` が成功。同一epochで残りがちょうど1ブロックの時、使用直後、次のDAAで回復した時、epoch切替前後の判定を確認した。private nodeと読取exampleのビルドも成功した。
