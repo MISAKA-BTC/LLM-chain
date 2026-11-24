@@ -2348,6 +2348,36 @@ mod tfo3_genesis_model_tests {
     };
 
     #[test]
+    fn funded_tfo3_prices_one_observed_studio_receipt_within_its_bond_room() {
+        for (tag, short, funded) in [
+            (TFO3_MODEL_GENESIS_TAG, false, false),
+            (TFO3_SHORT_CLOCK_TAG, true, false),
+            (TFO3_FUNDED_FULL_TAG, false, true),
+            (TFO3_FUNDED_SHORT_TAG, true, true),
+        ] {
+            let mut bytes = [1; 32];
+            bytes[..tag.len()].copy_from_slice(tag);
+            let salt = PalwDrillSaltV1::from_bytes(bytes).unwrap();
+            let params = palw_chain_params_v1(palw_drill_network_v1(), Some(&salt)).unwrap();
+            assert_eq!(params.has_tfo3_funded_genesis(), funded);
+            assert_eq!(params.has_tfo3_short_award_genesis(), short);
+            assert_eq!(params.palw_heartbeat.unwrap().work_log2, if short { 12 } else { crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2 });
+            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("missing genesis bundle") };
+            let slash = bundle.genesis_objects.iter().find_map(|object| match object {
+                PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, .. } if *class_id == bundle.state.base_class_id() => {
+                    Some(*slash_value_per_pwu)
+                }
+                _ => None,
+            }).unwrap();
+            // S2 native claim 48f1263e: 20,259 normalized PWU, 25% export,
+            // 320,084,650,080 sompi worker carve and 46,953,160,500,520 sompi room.
+            let reserved = 20_259_u128 * u128::from(slash);
+            assert_eq!(reserved / 4 >= 320_084_650_080, funded);
+            assert!(reserved + 51_333_223 < 46_953_160_500_520);
+        }
+    }
+
+    #[test]
     fn studio_tir_model_and_seat_capabilities_fold_at_private_genesis() {
         let mut bytes = [1; 32];
         bytes[..15].copy_from_slice(TFO3_MODEL_GENESIS_TAG);
