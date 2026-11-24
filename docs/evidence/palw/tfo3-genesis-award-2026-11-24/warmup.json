@@ -1,0 +1,167 @@
+{
+  "scope": "TFO3 private genesis and warmup",
+  "awardObserved": false,
+  "clockSamples": [
+    {
+      "profile": "S1",
+      "genesis": "901756248d2b0b9da88ca0d94fcfbb7407d63f22f2816ca76e876ee72cf6ded030e3f6c2e40840820550d19c516b83b13e81cc1fd62fb4c73e6c22c5e7386e85",
+      "consensusParamsId": "6f6eae8d5dd8d4e27e0af3b1c9936b46d7067aa5045262f43a1fcc1cc45e1023",
+      "nodeSha256": "170a2cac8b605d13c6ea29f94dc687c468b77dc508cb186c57f3839fd4aaa3c5",
+      "heartbeatWorkBits": 24,
+      "firstToSeventhSeconds": 201.779576647,
+      "steps": [
+        {
+          "step": 1,
+          "requestedMs": 1788220920000,
+          "sink": "307fc80b0e4d4714aca698eef9e2211bb86daf962f208028cef6152fa299e2c49a8a7db1435168690a305b865743f894fe84ba2146764f3a0b85933865a8085e",
+          "daa": 0,
+          "observedNs": 1795499742676619869
+        },
+        {
+          "step": 2,
+          "requestedMs": 1788221040000,
+          "sink": "f41d8f20320b484eb49978cf30257fd767616979da912f18d4f84e5d613c9c1f1f3c314313a3bec4a38c539e926ffee4f5305a61b6a743b06a923c81697fa40b",
+          "daa": 1,
+          "observedNs": 1795499762453668723
+        },
+        {
+          "step": 3,
+          "requestedMs": 1788221160000,
+          "sink": "e5aac41d969cd747edd0a9a7d3d1a0b3dbba40ad4a7b982c1791ec66c5bfd998d8fec798866fe46f4ecac7f9d73af6e92c1de4994ab3702906d051ab66b9729e",
+          "daa": 1,
+          "observedNs": 1795499788280225513
+        },
+        {
+          "step": 4,
+          "requestedMs": 1788221280000,
+          "sink": "767acef87c3805afaf7ab1280f4d2dc86e81d342ba2d795ad76dbc9602092343f8b1a26ce5426bfa7a4157a7338f14190a4f4eb54b9062700ba12ef857233d09",
+          "daa": 2,
+          "observedNs": 1795499799912262063
+        },
+        {
+          "step": 5,
+          "requestedMs": 1788221400000,
+          "sink": "51e3087538090a213f08c022efd4638d4a869808c2f8ef9cc2836833e657f88ec665f4860075377a01a5ab9ac5d819e2e6af6c75c98ee7daa238103682edb38b",
+          "daa": 2,
+          "observedNs": 1795499803420380180
+        },
+        {
+          "step": 6,
+          "requestedMs": 1788221520000,
+          "sink": "51a30c5430f03e5df27ab6ecae1c42921c73f6f28ada3191d958d2e1299ec3d1b7a95f7780e99398988d2cf62506719cd5e4c2ca4e31065bf48afe0b886850e5",
+          "daa": 3,
+          "observedNs": 1795499815446605399
+        },
+        {
+          "step": 7,
+          "requestedMs": 1788221640000,
+          "sink": "953f86dcf0f8539d95204aacaff6813d5e9496ca70f51cd6b442e2a48331d0fb090f335e87c8b808ae7d5fd507d369c6221fb2e785642f658d58811390df7ed6",
+          "daa": 3,
+          "observedNs": 1795499944456196516
+        }
+      ]
+    },
+    {
+      "profile": "S2",
+      "genesis": "7072bf78da995e98c933ac73521cb24cba11e1eb39f164958087fde8b99485e08bdb9c10fc01e61419b628ea100b6d41921903bb77fec90b0ecc2810146aeacc",
+      "consensusParamsId": "aaa8ad5dc7e35bef687ce25f7462dc162e5574c7eb78273a9372d09049b369e9",
+      "nodeSha256": "2fc3730d1d5df738c51e5f0c487eca764025ba8b11186494fb3eaba385a1f531",
+      "heartbeatWorkBits": 12,
+      "firstToSeventhSeconds": 8.775617548,
+      "steps": [
+        {
+          "step": 1,
+          "requestedMs": 1788220920000,
+          "sink": "57030e27df4f1525360dc10bd578459076337d98c36d9da162277c6510c21816cd4e9ccadc5ab46b64462c220cb9504f2369786f16b4792b88058f394fa40e7d",
+          "daa": 0,
+          "observedNs": 1795500429608642741
+        },
+        {
+          "step": 2,
+          "requestedMs": 1788221040000,
+          "sink": "e1586009a2f56123874e8a6977cd7979e97c39934ed7c9656d176f0710af60b1af5e7f27cbb9481215e94cd5b032aa758e7e8ebbaf8f2c7218f15821ef2317f0",
+          "daa": 1,
+          "observedNs": 1795500435676121753
+        },
+        {
+          "step": 3,
+          "requestedMs": 1788221160000,
+          "sink": "5643f599cc4d0e03efb37dbc063efec596872ae7538db5f4e3b3bc456b6d620670653896fb65d6c019e3ec98a486ac736f35b9fd648c270d6837881ae4cb3175",
+          "daa": 1,
+          "observedNs": 1795500437186950372
+        },
+        {
+          "step": 4,
+          "requestedMs": 1788221280000,
+          "sink": "fa925f414ab7adae8389d953390b8eeeb5e199708a8305709434de19f9bf1b102325adf0fe46cbad05b461f7b7f688e4d482667f75ea5f44e219059d856ff9bf",
+          "daa": 2,
+          "observedNs": 1795500437622577437
+        },
+        {
+          "step": 5,
+          "requestedMs": 1788221400000,
+          "sink": "e802f9b4b5fc66c1f1ccf758a692a19129d6587260aeab73e751294ca2607eb2b58f3234871b42ec205e0d4c17d99813e98105903913ad41e5aba03dd43d6e1c",
+          "daa": 2,
+          "observedNs": 1795500437805548705
+        },
+        {
+          "step": 6,
+          "requestedMs": 1788221520000,
+          "sink": "86b3bc4d57833e5a96be024c8420aeec13cdc45a2245d9010edf264d4587d1d9403dd2f74d14ac2034d5190849bbb46ad0d0a9ea7cf0e9290f1d5ed6efc0992b",
+          "daa": 3,
+          "observedNs": 1795500438248011403
+        },
+        {
+          "step": 7,
+          "requestedMs": 1788221640000,
+          "sink": "5dfa1d356a4beeee0958a1a81abb9dab79f793c60178ba7ae3c9df6a7822617e0e6a23a99e38a89d866c83155f5e8b79896fe54c04c5646687a36adda350f518",
+          "daa": 3,
+          "observedNs": 1795500438384260289
+        }
+      ]
+    }
+  ],
+  "fast": [
+    {
+      "scenario": "award",
+      "source": "native unit fixtures",
+      "exitCode": 0,
+      "passed": [
+        "24"
+      ],
+      "binarySha256": "a7241684b042af633906118606da5b58ceaaa8fad5f2bf0725c15a482332de6c"
+    },
+    {
+      "scenario": "double-spend",
+      "source": "native unit fixtures",
+      "exitCode": 0,
+      "passed": [
+        "1"
+      ],
+      "binarySha256": "a7241684b042af633906118606da5b58ceaaa8fad5f2bf0725c15a482332de6c"
+    },
+    {
+      "scenario": "draw",
+      "source": "saved Studio P200 claim",
+      "exitCode": 0
+    },
+    {
+      "scenario": "reject",
+      "source": "native unit fixtures",
+      "exitCode": 0,
+      "passed": [
+        "1"
+      ],
+      "binarySha256": "a7241684b042af633906118606da5b58ceaaa8fad5f2bf0725c15a482332de6c"
+    },
+    {
+      "scenario": "reorg",
+      "source": "native unit fixtures",
+      "exitCode": 0,
+      "passed": [
+        "2"
+      ],
+      "binarySha256": "a7241684b042af633906118606da5b58ceaaa8fad5f2bf0725c15a482332de6c"
+    }
+  ]
+}
