@@ -312,6 +312,71 @@ fn open_private_snapshot(path: &Path) -> std::sync::Arc<kaspa_database::prelude:
 }
 
 #[test]
+#[ignore = "requires the preserved private Round 16 ConsensusV2 database"]
+fn verify_recovery_pruning_snapshot_at_selected_successor() {
+    use std::{fs, path::PathBuf};
+    use crate::{
+        model::stores::{
+            headers::{DbHeadersStore, HeaderStoreReader},
+            palw_state_v2::DbPalwStateV2Store,
+            pruning::{DbPruningStore, PruningStoreReader},
+            selected_chain::{DbSelectedChainStore, SelectedChainStoreReader},
+        },
+        pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration,
+    };
+    use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+    use kaspa_database::prelude::CachePolicy::Empty;
+
+    let source = PathBuf::from(std::env::var_os("MISAKA_PRIVATE_GENESIS_SUFFIX_DB").unwrap());
+    let copy_dir = kaspa_database::utils::get_kaspa_tempdir();
+    let copy = copy_dir.path().join("db");
+    fs::create_dir(&copy).unwrap();
+    for entry in fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap();
+        assert!(entry.file_type().unwrap().is_file());
+        fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+    }
+    let (mut config, _, _, _) = parts_custom(Some(FENCE), false, |params| arm_private_registration(params, true));
+    config.is_archival = true;
+    let original = open_private_snapshot(&source);
+    let original_pruning = DbPruningStore::new(original.clone());
+    let original_point = original_pruning.pruning_point_and_index().unwrap();
+    let original_retention = original_pruning.retention_period_root().unwrap();
+    assert_eq!(original_retention, original_pruning.retention_checkpoint().unwrap());
+    let old_snapshot = DbPalwStateV2Store::new(original, Empty).pruning_snapshot_key().unwrap().unwrap().0;
+    assert_ne!(old_snapshot, original_point.0, "fixture must require recovery");
+    println!("recovering point={} from captured={old_snapshot}", original_point.0);
+    let consensus = stable_panel::reopen_checkpoint(&config, &copy);
+    let unchanged_sink = consensus.get_sink();
+    let ctx = crate::pipeline::virtual_processor::tests::TestContext::new(consensus);
+    assert_eq!(ctx.consensus.get_sink(), unchanged_sink);
+    drop(ctx);
+    let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };
+    let db = open_private_snapshot(&copy);
+    let recovered = DbPruningStore::new(db.clone());
+    assert_eq!(recovered.retention_period_root().unwrap(), original_retention);
+    assert_eq!(recovered.retention_checkpoint().unwrap(), original_retention);
+    let (point, generation) = recovered.pruning_point_and_index().unwrap();
+    assert_eq!((point, generation), original_point);
+    assert_ne!(point, config.params.genesis.hash);
+    assert!(generation > 0);
+    let selected = DbSelectedChainStore::new(db.clone(), Empty);
+    let successor = selected.get_by_index(selected.get_by_hash(point).unwrap() + 1).unwrap();
+    let headers = DbHeadersStore::new(db.clone(), Empty, Empty);
+    let store = DbPalwStateV2Store::new(db, Empty)
+        .with_uncertified_weightless(config.params.palw_uncertified_weightless)
+        .with_canonical_work_daa(config.params.palw_canonical_work_daa())
+        .with_native39_frontier_context_v1(&config.params);
+    let (captured, state) = store.load_pruning_snapshot_retained_v1(&bundle.state).unwrap().expect("captured pruning snapshot");
+    assert_eq!(point, captured);
+    let root = state.state_root();
+    let successor_header = headers.get_header(successor).unwrap();
+    assert_eq!(kaspa_consensus_core::hashing::header::hash(&successor_header), successor);
+    assert_eq!(successor_header.palw_state_root, root);
+    println!("pruning point={point} index={generation} daa={} successor={successor} root={root}", headers.get_header(point).unwrap().daa_score);
+}
+
+#[test]
 #[ignore = "requires a preserved private consensus DB and its accepted raw block archive"]
 fn verify_recovery_snapshot_tip() {
     use crate::{

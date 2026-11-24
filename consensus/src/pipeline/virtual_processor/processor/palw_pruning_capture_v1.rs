@@ -48,6 +48,17 @@ struct PruningCaptureContextV1 {
 }
 
 impl VirtualStateProcessor {
+    /// Recovery only needs the durable identity to detect an interrupted publication.
+    /// Actual serving and any deletion still require the fully validated carriage.
+    pub(crate) fn palw_pruning_snapshot_missing_at_v1(&self, point: BlockHash) -> Result<bool, PalwPruningCaptureFaultV1> {
+        if self.palw_state_params_v2.is_none() || point == self.genesis.hash {
+            return Ok(false);
+        }
+        self.palw_state_v2_store.read().pruning_snapshot_key()
+            .map(|key| key.is_none_or(|(captured, _)| captured != point))
+            .map_err(PalwPruningCaptureFaultV1::store)
+    }
+
     // A short, nonblocking generation read. An import/point change is a local
     // retry, never permission to publish a snapshot from another generation.
     fn pruning_capture_context_v1(&self) -> Result<PruningCaptureContextV1, PalwPruningCaptureFaultV1> {

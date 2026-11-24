@@ -180,3 +180,15 @@ T12の短縮深度fixtureで、既知のpruning pointを検証してから履歴
 ```sh
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib t12_a_moved_pruning_point_s_proof_builds_validates_and_applies_at_225 -- --test-threads=1
 ```
+
+## 保存済みConsensusV2台帳でのsnapshot世代復旧
+
+Round 16の保存台帳ではpruning pointが第46世代（DAA 13798）に進んだ時点で、PALW snapshotは前のpointを指していた。Archival Nodeのretention rootと削除済み位置は一致しており、従来の起動条件ではsnapshot復旧が省略された。起動・再試行時にsnapshotの保存先ブロックも確認し、現行pointのsnapshotが必要なら既存の差分再計算・保存・読み戻しを通すよう修正した。削除は従来のretention境界に未処理の差がある場合だけ実行する。
+
+保存台帳の私有コピーで通常のconsensus起動・停止を通し、再度読み取り専用で開いた。先端、pruning point、retention rootと削除済み位置を保持し、復旧した状態rootが選択チェーン上の直後のヘッダーのcommitmentと一致した。10.05秒で成功。原本118ファイルは試験の前後で同じSHA-256一覧に一致した。snapshotの保持・失敗・再試行など既存12件も1.17秒で成功。これは供給側の復旧確認で、空のConsensusV2ノードへのP2P転送・先端一致は未達。[世代・ブロック・rootの観測記録](../evidence/palw/pruned-ibd-2026-11-25/round16-archival-recovery.json)
+
+[保存台帳の所在](../evidence/palw/mas1-qf1-native-2026-11-21/t12-handoff-2026-11-22.md)に記載した `snapshot` を使う。
+
+```sh
+MISAKA_PRIVATE_GENESIS_SUFFIX_DB="$snapshot/db" RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib verify_recovery_pruning_snapshot_at_selected_successor -- --ignored --test-threads=1 --nocapture
+```

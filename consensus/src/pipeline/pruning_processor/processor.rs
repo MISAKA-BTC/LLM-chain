@@ -240,14 +240,25 @@ impl PruningProcessor {
             retention_checkpoint, retention_period_root, pruning_point
         );
 
-        // This indicates the node crashed or was forced to stop during a former data prune operation hence
-        // we need to complete it
-        #[allow(clippy::collapsible_if)]
-        if retention_checkpoint != retention_period_root {
+        // Archival nodes keep their retention root when the pruning point moves. A crash
+        // before snapshot publication still leaves the new point unservable on restart.
+        let delete_pending = retention_checkpoint != retention_period_root;
+        let recover_palw_snapshot = match self.virtual_processor.palw_pruning_snapshot_missing_at_v1(pruning_point) {
+            Ok(missing) => missing,
+            Err(why) => {
+                warn!("Pruning recovery deferred reading snapshot identity at {pruning_point}: {why}");
+                return false;
+            }
+        };
+        if delete_pending || recover_palw_snapshot {
             if let Err(why) = self.virtual_processor.with_pruning_snapshots_before_delete_while_v1(
                 pruning_point,
                 || !self.is_consensus_exiting.load(Ordering::Relaxed),
-                || self.prune(pruning_point, retention_period_root),
+                || {
+                    if delete_pending {
+                        self.prune(pruning_point, retention_period_root);
+                    }
+                },
             ) {
                 warn!("Pruning recovery deferred before snapshot readiness at {pruning_point}: {why}");
                 return false;
