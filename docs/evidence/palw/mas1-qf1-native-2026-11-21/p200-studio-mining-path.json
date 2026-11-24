@@ -770,6 +770,87 @@
           "panelApproval": true
         }
       ]
+    },
+    "coldResumeAt7804": {
+      "driverExitCode": 75,
+      "availableKiBAfterOnlineTrim": 1863940,
+      "hostAvailableGiBAfterColdTrimApprox": 9.8,
+      "reopenedPeerReadExitCode": 0,
+      "peers": [
+        {
+          "peer": 0,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "abe9f58e86d0d27f7907c552b6d1e135799e4532fd400e502968f5348c6801dd3dbf4c52087f8d6c6abcd3933fb9ef6ddf30a0422d6a8b2e1882aa5197c9fbae",
+          "virtualDaa": 7805,
+          "headerRoot": "d260b6f4daed176247a1f7ad3ea50d653f9287818ed1037f307192f752cef227fc8847bc5eea8d39ba8886a4d5c7aece2ecfa177075221a8e03b0ba03c7a0870",
+          "algo": 8,
+          "tipStateRoot": "2695e3a25fcf70c1a181583c20181eab153614b778c813bab8e318b22b6169059cf04a3ef089013e9de8883fc5fb1a8318547adf2b2f1bda625a87d54d89e1a6",
+          "tipDaa": 7804,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        },
+        {
+          "peer": 1,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "abe9f58e86d0d27f7907c552b6d1e135799e4532fd400e502968f5348c6801dd3dbf4c52087f8d6c6abcd3933fb9ef6ddf30a0422d6a8b2e1882aa5197c9fbae",
+          "virtualDaa": 7805,
+          "headerRoot": "d260b6f4daed176247a1f7ad3ea50d653f9287818ed1037f307192f752cef227fc8847bc5eea8d39ba8886a4d5c7aece2ecfa177075221a8e03b0ba03c7a0870",
+          "algo": 8,
+          "tipStateRoot": "2695e3a25fcf70c1a181583c20181eab153614b778c813bab8e318b22b6169059cf04a3ef089013e9de8883fc5fb1a8318547adf2b2f1bda625a87d54d89e1a6",
+          "tipDaa": 7804,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        },
+        {
+          "peer": 2,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "abe9f58e86d0d27f7907c552b6d1e135799e4532fd400e502968f5348c6801dd3dbf4c52087f8d6c6abcd3933fb9ef6ddf30a0422d6a8b2e1882aa5197c9fbae",
+          "virtualDaa": 7805,
+          "headerRoot": "d260b6f4daed176247a1f7ad3ea50d653f9287818ed1037f307192f752cef227fc8847bc5eea8d39ba8886a4d5c7aece2ecfa177075221a8e03b0ba03c7a0870",
+          "algo": 8,
+          "tipStateRoot": "2695e3a25fcf70c1a181583c20181eab153614b778c813bab8e318b22b6169059cf04a3ef089013e9de8883fc5fb1a8318547adf2b2f1bda625a87d54d89e1a6",
+          "tipDaa": 7804,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        }
+      ],
+      "savedRpcBlockContinuity": {
+        "startBlock": "c7524a3db3eb6c2dac0fccbaa95ac06f337490e14a0fe324da2f0101cc2d4f423b6cdeddbcc45288687a96994a2dc5b45d69b2865150c9438d1a10ce82e4e914",
+        "verifiedChildren": 99,
+        "endBlock": "abe9f58e86d0d27f7907c552b6d1e135799e4532fd400e502968f5348c6801dd3dbf4c52087f8d6c6abcd3933fb9ef6ddf30a0422d6a8b2e1882aa5197c9fbae",
+        "endVirtualDaa": 7805,
+        "exitCode": 0
+      }
     }
   }
 }
