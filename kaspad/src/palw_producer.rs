@@ -1304,6 +1304,8 @@ impl PalwProducerService {
         let mut redemption_sync: Option<std::thread::JoinHandle<std::io::Result<misaka_palw_remote::transport::RedemptionSyncV1>>> =
             None;
         let mut next_redemption_sync = std::time::Instant::now();
+        #[cfg(feature = "private-integration-clock")]
+        let studio_receipt_drill = self.consensus_config.params.has_tfo3_model_genesis() && kaspa_core::time::test_clock::active();
         loop {
             if !self.tick(std::time::Duration::from_millis(200)).await {
                 break;
@@ -1513,6 +1515,12 @@ impl PalwProducerService {
                         }
                     }
                 }
+            }
+            // Studio supplies the measured inference on the dedicated historical drill.
+            // Keep the receipt worker running without launching unrelated autonomous floor draws.
+            #[cfg(feature = "private-integration-clock")]
+            if studio_receipt_drill {
+                continue;
             }
             // Registry holds constrain new attempts. Mature receipt and redemption
             // rights were evaluated above against their own claim and bond rules.
