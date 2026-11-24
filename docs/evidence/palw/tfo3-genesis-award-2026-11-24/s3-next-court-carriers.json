@@ -9,7 +9,8 @@
     "4cb2df9641a220066615aac48ece17c61a2c5cda32126cfcedc51a67b3583e741ce14c71d6da46fd6a6247fc33a4dfee7d45bdfa544f26c1ddd05902e48b77c8": {
       "kind": "DisputeReservedV1",
       "round": 4294967285,
-      "peer": "peer-2"
+      "peer": "peer-2",
+      "nodeRecord": "2026-11-24 19:25:03.247+09:00 [WARN ] [palw-panel] carrier 4cb2df9641a220066615aac48ece17c61a2c5cda32126cfcedc51a67b3583e741ce14c71d6da46fd6a6247fc33a4dfee7d45bdfa544f26c1ddd05902e48b77c8 was neither mined nor kept \u2014 re-resolving funding from the chain"
     }
   },
   "peerPorts": [
