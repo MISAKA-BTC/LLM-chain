@@ -6,6 +6,7 @@ import time
 import http.client
 
 from misaka_wrpc_json import WsRpc
+from palw_devnet_quote import price_probe, quote_status
 from protected_claim_observation import hash64, read_claim_detail, require
 from protected_registration_workflow import chain_identity, ContextMoved
 
@@ -95,7 +96,9 @@ def admission_view(client, model, executor, seats):
             issues.append(f'seat {seat} fee UTXO unavailable')
     if len(set(operators.values())) != len(seats):
         issues.append('eight distinct active seat operators required')
-    return dict(issues=issues, fences=fences, seatOperators=operators, modelAllocation=models, assignment=assignment, feeOutputs=floats)
+    reference = price_probe(client, model, executor)
+    return dict(issues=issues, fences=fences, referencePrice=dict(status=quote_status(reference), native=reference),
+                seatOperators=operators, modelAllocation=models, assignment=assignment, feeOutputs=floats)
 
 
 def claim_observation(client, expected, tip, claim):

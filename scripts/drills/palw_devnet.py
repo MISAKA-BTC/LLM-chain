@@ -209,7 +209,8 @@ def main():
             print(json.dumps(result, indent=2))
             if args.command == 'diagnose':
                 return 0 if result['found'] or any(p['diagnosticAvailable'] for p in result['peers']) else 2
-            return 2 if result['native'].get('issues') else 0
+            readiness = result['native']
+            return 2 if readiness['issues'] or readiness['referencePrice']['status'] != 'priced' else 0
         result = preflight(args)
         if not result['errors'] and args.command == 'init':
             from palw_devnet_snapshot import lifecycle_lock
