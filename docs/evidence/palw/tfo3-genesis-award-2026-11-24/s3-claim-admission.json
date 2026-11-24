@@ -1,0 +1,146 @@
+{
+  "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+  "expected": {
+    "version": 1,
+    "genesisHash": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "consensusParamsId": "5ba9ad0813d64cbd87fc0122734e19d586b985c6fcb92c816109c1367f8dddec",
+    "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee",
+    "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+    "transactionId": "2340ad0fe2cf4da19e1634ebd4f9e129ecb26b7f49466b96dd0ea21673e4525a18ec93c46b576a16e78d1027883071ccc96a3a0e27759cb754b4047254496197",
+    "executionRoot": "87256b5928c6afe47f88cf88b7dbab982f72c09d37cdce354e0823d3cd7a3650568b04e61b70578d370dcd301215b2ea162f2da5b0a5d749ec45b5b44bea6aef"
+  },
+  "origin": {
+    "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+    "executionRoot": "87256b5928c6afe47f88cf88b7dbab982f72c09d37cdce354e0823d3cd7a3650568b04e61b70578d370dcd301215b2ea162f2da5b0a5d749ec45b5b44bea6aef",
+    "original": "76d810995ccc47fc769bd53d045a075f48642bc14cf5b1c068492656ce7fef79645deef25390b2bc85c3dca76a3987ee04d53cb50338cde3107165268d20a5c5",
+    "carrierTransaction": "2340ad0fe2cf4da19e1634ebd4f9e129ecb26b7f49466b96dd0ea21673e4525a18ec93c46b576a16e78d1027883071ccc96a3a0e27759cb754b4047254496197",
+    "carrierBlock": "96143b0a6de067ceabc896b3a7235d6bd0e0bfb08c9da839a13559379d3b58f12f80a81091b808575ebfaba5a6630dae22120e4ebd1b522aca95108e7179062b",
+    "acceptingBlock": "ae9aa41d46a73bc0c7407274e991e8f788983fdd91b581e2af8273b1c2229f5eb6e190e73d2495fb8d647b841c24d2c6abe3f8a066ce67119414f1db0cc8eae8",
+    "acceptedTxOrdinal": 1,
+    "eventOrdinal": 0,
+    "acceptedDaa": 274,
+    "acceptedBlueScore": 550
+  },
+  "observedPhase": "provisional",
+  "receiptQuanta": {
+    "spentCount": 0,
+    "spentIndices": [],
+    "spentIndicesComplete": true,
+    "total": 21
+  },
+  "gatewayBuild": {
+    "path": "/Users/wata/.local/share/misaka-tfo3-award/s3-priced-gateway",
+    "sha256": "5d51d0593ed7f18b28e823293648e4dc1052579f73a9f5ada05f1884fa50fb16"
+  },
+  "nodeBuild": {
+    "path": "/Users/wata/.local/share/misaka-tfo3-award/s3-budget-diagnostic-node",
+    "sha256": "e7b44cfa41c071e20fa283d2612985946b2e905abb037303f48c25277082b02a"
+  },
+  "studio": {
+    "id": "1a20cb4727eba5025d8",
+    "fp_job_id": "2e6178d6b6ab3c95b9e61bd95d4bc8cccf9da024eb87660856d2c3a0f5a8f973af01175c326b913d28393bebf5743efb14708e5d0b4411d9a0ba4e366166d537",
+    "claim_id": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+    "prompt_tokens": 17,
+    "completion_tokens": 1,
+    "status": "committed"
+  },
+  "workLeaves": 85938,
+  "quotedSompi": 1620771231928,
+  "claimBudgetPermille": 100,
+  "exportCapSompi": 405180000000,
+  "peers": [
+    {
+      "port": 55423,
+      "budget": {
+        "acceptedDaa": 274,
+        "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "consumed": {
+          "blockUnits": 0,
+          "claims": 0,
+          "finalWeight": "0",
+          "rewardSompi": 0,
+          "roundRights": 0
+        },
+        "inWindow": true,
+        "liabilitySompi": "1620720000000",
+        "live": true,
+        "model": {
+          "epoch": 0,
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625"
+        },
+        "open": true,
+        "origin": "FreePrompt",
+        "reserved": {
+          "blockUnits": 21000000,
+          "claims": 1,
+          "finalWeight": "56851536",
+          "rewardSompi": 6721777651680,
+          "roundRights": 0
+        },
+        "reuseNotBefore": 994
+      }
+    },
+    {
+      "port": 55433,
+      "budget": {
+        "acceptedDaa": 274,
+        "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "consumed": {
+          "blockUnits": 0,
+          "claims": 0,
+          "finalWeight": "0",
+          "rewardSompi": 0,
+          "roundRights": 0
+        },
+        "inWindow": true,
+        "liabilitySompi": "1620720000000",
+        "live": true,
+        "model": {
+          "epoch": 0,
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625"
+        },
+        "open": true,
+        "origin": "FreePrompt",
+        "reserved": {
+          "blockUnits": 21000000,
+          "claims": 1,
+          "finalWeight": "56851536",
+          "rewardSompi": 6721777651680,
+          "roundRights": 0
+        },
+        "reuseNotBefore": 994
+      }
+    },
+    {
+      "port": 55443,
+      "budget": {
+        "acceptedDaa": 274,
+        "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "consumed": {
+          "blockUnits": 0,
+          "claims": 0,
+          "finalWeight": "0",
+          "rewardSompi": 0,
+          "roundRights": 0
+        },
+        "inWindow": true,
+        "liabilitySompi": "1620720000000",
+        "live": true,
+        "model": {
+          "epoch": 0,
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625"
+        },
+        "open": true,
+        "origin": "FreePrompt",
+        "reserved": {
+          "blockUnits": 21000000,
+          "claims": 1,
+          "finalWeight": "56851536",
+          "rewardSompi": 6721777651680,
+          "roundRights": 0
+        },
+        "reuseNotBefore": 994
+      }
+    }
+  ]
+}
