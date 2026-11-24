@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import time
 
@@ -180,6 +181,24 @@ def run(home, snapshot, output, base, registered, validator):
                 require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
             else:
                 outcome[branch]['clockMs'] = clock.current
+        if claim and branch == 'original':
+            spent = outcome['repeatedSpend']
+            journals = []
+            for i in range(len(topology)):
+                databases = list((work / f'peer-{i}').glob('*/datadir/consensus/consensus-*/CURRENT'))
+                require(len(databases) == 1, f'expected one cold consensus database on peer {i}')
+                replay = subprocess.run([str(validator), '--cold-journal', str(databases[0].parent),
+                                         str(policy), cfg['registration']['salt'], str(work / 'award-applied.borsh')],
+                                        capture_output=True, timeout=120)
+                (work / f'award-journal-peer-{i}.stderr').write_bytes(replay.stderr)
+                require(replay.returncode == 0, f'peer {i} award journal validation exited {replay.returncode}')
+                row = json.loads(replay.stdout)
+                require(row['powAlgoId'] == 7 and row['block'] == receipt and row['fullStateRestored']
+                        and row['parent'] == spent['awardParent']['parent']
+                        and row['revertedRoot'] == spent['awardParent']['root']
+                        and row['appliedRoot'] == spent['awardApplied']['root'], 'journal differs from signed award accounting')
+                journals.append(dict(peer=i, exitCode=replay.returncode, **row))
+            outcome['awardJournalReplay'] = journals
         write_new(work / 'outcome.json', outcome[branch])
     write_new(output / 'result.json', outcome)
 

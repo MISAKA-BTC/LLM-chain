@@ -41,3 +41,5 @@ S3の2件目のclaimを受理した後、DAA 4539で各ノードの10 GB上限�
 ```sh
 cargo test --locked -p kaspa-database --test private_palw_journal -- --ignored --nocapture
 ```
+
+決済後の3ピアreorg試験は、共通受賞ブロック以降の分岐を通常の合意で切り替える。各ピアの停止済み試験コピーでは、同じ実受賞ブロックの保存済みdeltaを支払子が認証したcarriageからメモリ内で巻き戻し、再適用する。`awardJournalReplay` に受賞直前・直後のroot、完全な状態の再現、各終了コードを記録する。

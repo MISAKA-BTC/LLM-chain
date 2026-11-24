@@ -63,8 +63,71 @@ fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(bytes)
 }
 
+/// Exercise the native reorg journal on a cold snapshot, using the payment child's
+/// applied carriage for a historical award or the database tip for a short preflight.
+fn replay_cold_journal(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    use kaspa_consensus::model::stores::{
+        headers::{DbHeadersStore, HeaderStoreReader},
+        palw_state_v2::DbPalwStateV2Store,
+    };
+    use kaspa_consensus_core::{
+        palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
+        palw_state_v2::{apply_delta_v2, revert_delta_v2},
+    };
+    use kaspa_database::prelude::{CachePolicy::Empty, DB};
+    use std::sync::Arc;
+
+    let [database, policy, salt, image @ ..] = args else { return Err("expected DB POLICY SALT [APPLIED.borsh]".into()) };
+    let params = PrivateProtectedClaimProfileV3::read(Path::new(policy))?.params_v3(&salt.to_str().ok_or("invalid salt")?.parse()?)?;
+    if !params.has_tfo3_model_genesis() {
+        return Err("expected private TFO3 genesis".into());
+    }
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing PALW rules".into()) };
+    let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
+    let mut options = rocksdb::Options::default();
+    options.set_max_open_files(32);
+    let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, database, false)?;
+    let db = Arc::new(DB::new(inner, guard));
+    let headers = DbHeadersStore::new(db.clone(), Empty, Empty);
+    headers.get_header(params.genesis.hash)?;
+    let store = DbPalwStateV2Store::new(db, Empty);
+    let bytes = match image {
+        [] => store.tip_record()?.ok_or("missing cold tip")?.carriage_borsh,
+        [path] => bounded(path.as_ref(), 64 << 20)?,
+        _ => return Err("supply at most one applied carriage".into()),
+    };
+    let carriage: PalwStateCarriageV2 = borsh::from_slice(&bytes)?;
+    let point = carriage.last_point.ok_or("missing applied point")?;
+    let header = headers.get_header(point.block)?;
+    let (root, delta) = store.delta_of(point.block)?;
+    if delta.point != point || header.hash != point.block || header.daa_score != point.daa_score {
+        return Err("journal and applied carriage disagree on block identity".into());
+    }
+    let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
+    let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    let reverted = revert_delta_v2(&applied, &delta, &bundle.state)?;
+    let parent = reverted.last_point().ok_or("missing reverted point")?.block;
+    let parent_root = reverted.state_root();
+    if !header.direct_parents().contains(&parent) || store.state_root_of(parent)? != parent_root {
+        return Err("reorg did not restore the recorded parent".into());
+    }
+    if header.pow_algo_id == 7 && palw_committed_state_root_v2(&reverted, &params) != header.palw_state_root {
+        return Err("reverted state differs from the signed PFS3 parent commitment".into());
+    }
+    let reapplied = apply_delta_v2(&reverted, &delta, &bundle.state)?;
+    if reapplied != applied || reapplied.state_root() != root {
+        return Err("reapplying the stored delta changed the original award state".into());
+    }
+    println!("{}", json!({"block":point.block,"powAlgoId":header.pow_algo_id,"daa":point.daa_score,"appliedRoot":root,
+                         "parent":parent,"revertedRoot":parent_root,"journalEntries":delta.entries.len(),"fullStateRestored":true}));
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-journal") {
+        return replay_cold_journal(&args[1..]);
+    }
     let [report, bytes, before, extra @ ..] = args.as_slice() else {
         return Err("expected CAPTURE.json POST-STATE.borsh AWARD-PARENT.borsh".into());
     };
