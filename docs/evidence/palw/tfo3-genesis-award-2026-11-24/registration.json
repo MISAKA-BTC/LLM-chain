@@ -1,0 +1,92 @@
+{
+  "profile": "TFO3 private short S2",
+  "genesis": "7072bf78da995e98c933ac73521cb24cba11e1eb39f164958087fde8b99485e08bdb9c10fc01e61419b628ea100b6d41921903bb77fec90b0ecc2810146aeacc",
+  "consensusParamsId": "aaa8ad5dc7e35bef687ce25f7462dc162e5574c7eb78273a9372d09049b369e9",
+  "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+  "snapshot": "59891e3a2ae04c5791a7d51b9d3979fc",
+  "inventoryFinish": {
+    "acceptingBlock": "0a4626912eda3f752e860ed9f13a477e1feab76d9bd017ef1ab2b0cb7d41000b131aeeb30c12aef75a6d2e8c4befb433d290f1eb4c4055a8a0e113ce1c2ef356",
+    "acceptedDaa": 342,
+    "acceptedTransactionIds": {
+      "acceptedTransactionIds": [
+        "f04ec06a5da0581d3ed5ecfd7d305a5820fe7be9f96bbca9206b392ad63044453b9b241e33fce274e58a160c1e10ab31fb098e28112df52ab626cce51105379a",
+        "bfae0f8fc0dbc2ce66a63f0053e8cc6cc1d466b24ac896d23769fbaaa84e2f2a82bec7e6f7c4c0989fb729079678efbb3e39da26fc13aebdc589091b0ba13f0d"
+      ],
+      "acceptingBlockHash": "0a4626912eda3f752e860ed9f13a477e1feab76d9bd017ef1ab2b0cb7d41000b131aeeb30c12aef75a6d2e8c4befb433d290f1eb4c4055a8a0e113ce1c2ef356"
+    }
+  },
+  "peers": [
+    {
+      "port": 55223,
+      "openId": "1f65fb1700f0ec5962115a043485cd9897fe711cb49f59da8d92cb093fdeb061a7bf0852aa6698db9373a685a50f45c80501a6cb9760e69cc3bdbcd675dfa551",
+      "registrationId": "7c41d6c6d9c03363b74e031cb0f4d82e080cffba641a4d6e59024d1d39c1f6defdd52b9b6a91cd5f648c397088eb6055622056a836474e8668076c728cc47535",
+      "parts": 33,
+      "status": "complete",
+      "terminal": {
+        "block": "c6a435636f352398c2ad884c07f0440c6cdc5804a1bd28c6c129c5a5ae31c7ee6fe8c7c9b6b866c408b6f41402b9ec429d6d447ed0a8df3df90b3b7c8bc6e6a7",
+        "blueScore": 756,
+        "daa": 377
+      },
+      "selected": {
+        "block": "c6a435636f352398c2ad884c07f0440c6cdc5804a1bd28c6c129c5a5ae31c7ee6fe8c7c9b6b866c408b6f41402b9ec429d6d447ed0a8df3df90b3b7c8bc6e6a7",
+        "blueScore": 756,
+        "daa": 377
+      },
+      "stateRoot": "cda30dd4486899e2f2f4c4e41b61c97e62c2860da7fd7fd7fdf9229303535ace32e0835c128af53a87bebba03eb2ff3f333adece2586d123bc30e7b67b6aa360",
+      "referenceQuote": {
+        "priced": true,
+        "pricedInCompute": true,
+        "quanta": 21,
+        "daaScore": 378
+      }
+    },
+    {
+      "port": 55233,
+      "openId": "1f65fb1700f0ec5962115a043485cd9897fe711cb49f59da8d92cb093fdeb061a7bf0852aa6698db9373a685a50f45c80501a6cb9760e69cc3bdbcd675dfa551",
+      "registrationId": "7c41d6c6d9c03363b74e031cb0f4d82e080cffba641a4d6e59024d1d39c1f6defdd52b9b6a91cd5f648c397088eb6055622056a836474e8668076c728cc47535",
+      "parts": 33,
+      "status": "complete",
+      "terminal": {
+        "block": "c6a435636f352398c2ad884c07f0440c6cdc5804a1bd28c6c129c5a5ae31c7ee6fe8c7c9b6b866c408b6f41402b9ec429d6d447ed0a8df3df90b3b7c8bc6e6a7",
+        "blueScore": 756,
+        "daa": 377
+      },
+      "selected": {
+        "block": "c6a435636f352398c2ad884c07f0440c6cdc5804a1bd28c6c129c5a5ae31c7ee6fe8c7c9b6b866c408b6f41402b9ec429d6d447ed0a8df3df90b3b7c8bc6e6a7",
+        "blueScore": 756,
+        "daa": 377
+      },
+      "stateRoot": "cda30dd4486899e2f2f4c4e41b61c97e62c2860da7fd7fd7fdf9229303535ace32e0835c128af53a87bebba03eb2ff3f333adece2586d123bc30e7b67b6aa360",
+      "referenceQuote": {
+        "priced": true,
+        "pricedInCompute": true,
+        "quanta": 21,
+        "daaScore": 378
+      }
+    },
+    {
+      "port": 55243,
+      "openId": "1f65fb1700f0ec5962115a043485cd9897fe711cb49f59da8d92cb093fdeb061a7bf0852aa6698db9373a685a50f45c80501a6cb9760e69cc3bdbcd675dfa551",
+      "registrationId": "7c41d6c6d9c03363b74e031cb0f4d82e080cffba641a4d6e59024d1d39c1f6defdd52b9b6a91cd5f648c397088eb6055622056a836474e8668076c728cc47535",
+      "parts": 33,
+      "status": "complete",
+      "terminal": {
+        "block": "c6a435636f352398c2ad884c07f0440c6cdc5804a1bd28c6c129c5a5ae31c7ee6fe8c7c9b6b866c408b6f41402b9ec429d6d447ed0a8df3df90b3b7c8bc6e6a7",
+        "blueScore": 756,
+        "daa": 377
+      },
+      "selected": {
+        "block": "c6a435636f352398c2ad884c07f0440c6cdc5804a1bd28c6c129c5a5ae31c7ee6fe8c7c9b6b866c408b6f41402b9ec429d6d447ed0a8df3df90b3b7c8bc6e6a7",
+        "blueScore": 756,
+        "daa": 377
+      },
+      "stateRoot": "cda30dd4486899e2f2f4c4e41b61c97e62c2860da7fd7fd7fdf9229303535ace32e0835c128af53a87bebba03eb2ff3f333adece2586d123bc30e7b67b6aa360",
+      "referenceQuote": {
+        "priced": true,
+        "pricedInCompute": true,
+        "quanta": 21,
+        "daaScore": 378
+      }
+    }
+  ]
+}
