@@ -148,8 +148,8 @@ def initialize(args, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('doctor','init','diagnose','up','down','test'))
-    parser.add_argument('scenario', nargs='?', choices=('award','double-spend','reorg'))
+    parser.add_argument('command', choices=('doctor','init','diagnose','up','down','test','snapshot','restore'))
+    parser.add_argument('scenario', nargs='?', metavar='SCENARIO_OR_SNAPSHOT')
     parser.add_argument('--profile', choices=('tfo3',), default='tfo3')
     parser.add_argument('--mode', choices=('fast','full'), default='full')
     parser.add_argument('--home', type=Path, default=Path('.palw-devnet/tfo3'))
@@ -167,8 +167,14 @@ def main():
         if args.min_free_bytes < 0:
             parser.error('min-free-bytes must be nonnegative')
         home = args.home.resolve()
-        if (args.command == 'test') != bool(args.scenario):
-            parser.error('test requires a scenario')
+        if (args.command in ('test','restore')) != bool(args.scenario):
+            parser.error('test requires a scenario and restore requires a snapshot ID')
+        if args.command in ('snapshot','restore'):
+            from palw_devnet_snapshot import lifecycle_lock, snapshot, restore
+            with lifecycle_lock(home):
+                result = restore(home, args.scenario) if args.command == 'restore' else snapshot(home)
+            print(json.dumps(result))
+            return 0
         if args.mode == 'fast':
             if args.command != 'test':
                 parser.error('fast mode runs native test fixtures')
@@ -179,13 +185,15 @@ def main():
         if args.command in ('up', 'down', 'test'):
             from palw_devnet_run import serve, control, wait_command
             if args.command == 'up':
-                if not home.exists():
-                    report = preflight(args)
-                    if report['errors']:
-                        print(json.dumps(report, indent=2))
-                        return 2
-                    initialize(args, report)
-                return serve(home, read(home / 'run.json'))
+                from palw_devnet_snapshot import lifecycle_lock
+                with lifecycle_lock(home):
+                    if not home.exists():
+                        report = preflight(args)
+                        if report['errors']:
+                            print(json.dumps(report, indent=2))
+                            return 2
+                        initialize(args, report)
+                    return serve(home, read(home / 'run.json'))
             out = control(home, args.scenario or args.command)
             return wait_command(home, out, args.scenario or args.command)
         if args.online or args.command == 'diagnose':
@@ -198,7 +206,9 @@ def main():
             return 2 if result['native'].get('issues') else 0
         result = preflight(args)
         if not result['errors'] and args.command == 'init':
-            result = initialize(args, result)
+            from palw_devnet_snapshot import lifecycle_lock
+            with lifecycle_lock(home):
+                result = initialize(args, result)
         print(json.dumps(result, indent=2))
         return 2 if result.get('errors') else 0
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:

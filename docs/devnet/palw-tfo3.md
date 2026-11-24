@@ -63,7 +63,21 @@ for read-only checks.
 the native node logs under `clock/`, funding transactions, registration and
 Studio evidence as each stage completes. `down` requests cooperative shutdown
 of the owning process. Re-run `up` with the same home to continue warmup.
-Snapshots, full-claim reorg, and a fresh Full award are still pending verification.
+After a clean stop, capture or restore the private environment:
+
+```sh
+./scripts/palw-devnet snapshot
+./scripts/palw-devnet restore "$SNAPSHOT_ID"
+./scripts/palw-devnet up
+```
+
+The snapshot ID is printed as JSON. Snapshot data lives in a private sibling
+directory named `.<home-name>.snapshots`. Restore uses the original absolute
+home so bootstrap paths, clock, evidence links and DB lineage continue to resolve.
+It checks the copied tree, profile, genesis, consensus identity, signing domain,
+external model inputs and executable hashes. It retains the previous home under
+the reported `previousHome` path. Snapshots include local test signing keys.
+Full-claim reorg and a fresh Full award are still pending verification.
 
 ## Fast fixtures
 

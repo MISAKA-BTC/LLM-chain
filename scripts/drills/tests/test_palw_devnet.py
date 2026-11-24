@@ -55,3 +55,15 @@ class DevnetTests(unittest.TestCase):
             self.assertEqual(rows[2][1],{initial+':2'})
         with self.assertRaisesRegex(ValueError,'duplicate'):
             apply_fee_outpoints(boot,{'4':change})
+
+    def test_snapshot_rejects_external_link_and_inventories_internal_target(self):
+        from palw_devnet_snapshot import inventory
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'home'
+            root.mkdir()
+            (root / 'store').mkdir()
+            (root / 'evidence').symlink_to(root / 'store')
+            self.assertEqual(inventory(root, root)['evidence'], dict(link=str(root / 'store')))
+            (root / 'outside').symlink_to('../other')
+            with self.assertRaisesRegex(ValueError, 'external snapshot symlink'):
+                inventory(root, root)
