@@ -1142,6 +1142,15 @@ impl VirtualStateProcessor {
                 }
             }
         }
+        // A lead reserves a whole block against its artifact's allocation. A locally
+        // valid work ticket can otherwise be merged and refused by the accepting fold.
+        if facts.class_admission_refusal.is_none() {
+            facts.class_admission_refusal = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
+                &state, state_params, &class_id, &facts.artifact_root, extras.artifact_root_ownership_active, candidate_daa,
+            )
+            .err()
+            .map(|refusal| refusal.to_string());
+        }
         // **RFC-0002 Part II Proposal A (`palw_class_seating`): and the class is seated for the named bond**, the fold's
         // seating door asked before an inference is spent (`Ok` below the fence).
         if facts.class_admission_refusal.is_none()

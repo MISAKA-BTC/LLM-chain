@@ -75,6 +75,17 @@ fn allocation_view_reports_only_models_and_their_remaining_block_units() {
     assert_eq!(rows["models"][0]["availableBlockUnits"], PALW_BUDGET_BLOCK_UNIT_V1);
     assert_eq!(rows["models"], view(Some(&model)).unwrap()["models"]);
     assert!(view(Some(&palw_allocation_blocks_key_v1(&model, 0))).is_none());
+
+    let check_lead = |state: &PalwChainStateV2, daa| {
+        crate::palw_producer_v2::palw_lead_model_opportunity_v1(state, &params, &model, &model, false, daa)
+    };
+    assert_eq!(check_lead(&state, 101), Ok(()));
+    state.bond_budget.as_mut().unwrap().reserve_model_blocks_v1(&model, PALW_BUDGET_BLOCK_UNIT_V1, &mut Vec::new());
+    assert_eq!(check_lead(&state, 101), Err(PalwBudgetRefusalV1::ModelBlockOpportunity));
+    assert_eq!(check_lead(&state, 102), Ok(()));
+    state.bond_budget.as_mut().unwrap().reserve_model_blocks_v1(&model, (boundary - 100) * PALW_BUDGET_BLOCK_UNIT_V1, &mut Vec::new());
+    assert_eq!(check_lead(&state, boundary - 1), Err(PalwBudgetRefusalV1::ModelBlockOpportunity));
+    assert_eq!(check_lead(&state, boundary), Ok(()));
 }
 
 fn carriage_bytes(state: &PalwChainStateV2) -> Vec<u8> {

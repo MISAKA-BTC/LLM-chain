@@ -369,11 +369,23 @@ impl PalwBondBudgetStateV1 {
         daa: u64,
         quanta: u32,
     ) -> Result<(), PalwBudgetRefusalV1> {
+        self.check_model_block_room_v1(mirror, model, daa, u64::from(quanta) * PALW_BUDGET_BLOCK_UNIT_V1)
+    }
+
+    /// Parent-local preflight for the model units a lead or free-prompt job would reserve.
+    /// Across an unrolled allocation boundary the accepting fold computes the new room.
+    pub fn check_model_block_room_v1(
+        &self,
+        mirror: &PalwBondBudgetMirrorV1,
+        model: &Hash64,
+        daa: u64,
+        requested_units: u64,
+    ) -> Result<(), PalwBudgetRefusalV1> {
         if mirror.active_at(daa)
             && let Some(policy) = mirror.allocation_at(daa)
             && self.header.allocation.map(|e| e.index) == mirror.allocation_epoch_at(daa)
             && let Some(room) = self.model_block_room_v1(policy, model, daa)
-            && u64::from(quanta) * PALW_BUDGET_BLOCK_UNIT_V1 > room
+            && requested_units > room
         {
             return Err(PalwBudgetRefusalV1::ModelBlockOpportunity);
         }

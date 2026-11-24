@@ -106,3 +106,35 @@ DAA 8602の独立した16行fixtureで通常presetの容量制限を比較した
 MISAKA_S3_COLD_CONSENSUS="$DB" cargo +1.93.0 test --locked --offline -p kaspa-database --test private_palw_journal -- --ignored --nocapture --test-threads=1
 cargo +1.93.0 check --locked --offline -p kaspa-consensus --features evm
 ```
+
+## TFO3の後続attemptとGate Cの時計
+
+DAA 8602の3ピアで、選択された履歴から、直近の確定frontierになったattemptの当該ブロックのjournalを照合した。DAA 7866でProvisional、8370でFinalとGate Cのcommit、8402でdraw、8440で7 attestationsによるcertificationと同じブロックでのfrontier更新を確認した。これは報酬受付7867に達する前の実履歴である。次の後続Finalでは、8527のcommit時点のspanは8402、必要なanchor spanは8403、8602時点のanchor spanは8402。席の抽選と署名の受付はまだ始まっていない。未抽選の期限は10687。[3ピアの履歴](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-native-frontier-path.json)
+
+```sh
+"$reader" --cold-frontier-path "$db" "$policy" "$salt"
+"$reader" --cold-settlement "$db" "$policy" "$salt" 7867
+```
+
+既存受賞の1回の再開には `scripts/palw-devnet up --home "$home" --resume-node "$node" --settlement-budget SECONDS MIN_FREE_BYTES` を使う。受賞の検証済みpayout checkpointを必要とし、時間上限、容量下限、空き容量の読み取り失敗で停止する。通常の停止処理で各プロセスを閉じる。devnet試験21件（制限時間による実際の割り込みと終了理由の記録を含む）、決済ランナー試験23件が成功。
+
+## S3の300秒再開とDAA 8667保存世代
+
+DAA 8602の保存世代を保持し、既存の受賞から300秒、空き容量下限12 GiBの条件で一度再開した。新規Studio推論は0件。時間上限で終了し、3ピアのDAA 8667の保存世代が一致した。受賞受付は7867、決済frontierは7866、後続Finalのanchor spanは8402である。実受賞の報酬は未決済。[保存世代と受理結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-bounded-8667.json)
+
+DAA 8603で生成したブロックのworkとdeltaは保存されていた。3ピアともmerge時にモデル当期のブロック割当不足でattemptを拒否した。通常のlead producerの事前判定に、既存の会計規則で候補DAAとartifactに対応するモデルの残り単位を確認する処理を追加した。選択親の状態を使うため、生成後に競合が生じた場合の受理判断は引き続きmerge時のfoldが行う。
+
+生成済みブロックからclassとartifactを取得して、新しい事前判定を保存DB上で実行した。各行とも3ピアの結果が一致した。1ブロックの必要量は1,000,000単位。候補DAAの結果は、親の状態を固定した場合の割当判定である。
+
+| 保存親DAA | 候補DAA | 残り単位 | leadの割当判定 |
+|---:|---:|---:|---|
+| 8602 | 8603 | 998,548 | 不足（実際のmerge拒否と一致） |
+| 8602 | 8604 | 1,003,513 | 通過 |
+| 8667 | 8668 | 1,321,240 | 通過 |
+
+```sh
+"$reader" --cold-produced-attempt "$db8667" "$policy" "$salt" "$block"
+"$reader" --cold-lead-room "$db8602" "$policy" "$salt" "$class" "$artifact" 8603
+"$reader" --cold-lead-room "$db8602" "$policy" "$salt" "$class" "$artifact" 8604
+"$reader" --cold-lead-room "$db8667" "$policy" "$salt" "$class" "$artifact" 8668
+```

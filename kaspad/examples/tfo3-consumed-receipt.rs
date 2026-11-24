@@ -231,6 +231,8 @@ enum ColdRead {
     Retention(Hash64),
     StorageWindow(usize),
     FrontierPath,
+    ProducedAttempt(Hash64),
+    LeadRoom(Hash64, Hash64, u64),
 }
 
 /// Exercise the native reorg journal on a cold snapshot, using the payment child's
@@ -288,6 +290,52 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    if let ColdRead::LeadRoom(class, artifact, daa) = mode {
+        let owned = params.palw_artifact_root_ownership_at(daa);
+        let model = applied.artifact_line_of_root(&class, &artifact, owned).unwrap_or(class);
+        let mirror = bundle.state.bond_budget().ok_or("missing accounting mirror")?;
+        let budget = applied.bond_budget().ok_or("missing applied budget")?;
+        let room = mirror.allocation_at(daa).and_then(|policy| budget.model_block_room_v1(policy, &model, daa));
+        let result = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
+            &applied,
+            &bundle.state,
+            &class,
+            &artifact,
+            owned,
+            daa,
+        );
+        println!(
+            "{}",
+            json!({"sink":point.block,"sinkDaa":point.daa_score,"candidateDaa":daa,"model":model,
+             "availableUnits":room,"refusal":result.err().map(|e|e.to_string())})
+        );
+        return Ok(());
+    }
+    if let ColdRead::ProducedAttempt(block) = mode {
+        use kaspa_consensus::model::stores::selected_chain::{DbSelectedChainStore, SelectedChainStoreReader};
+        use kaspa_database::prelude::StoreError;
+        let chain = DbSelectedChainStore::new(db.clone(), Empty);
+        let selected_index = match chain.get_by_hash(block) {
+            Ok(index) => Some(index),
+            Err(StoreError::KeyNotFound(_)) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let work_header = headers.get_header(block)?;
+        if hash(&work_header) != block {
+            return Err("attempt block hash mismatch".into());
+        }
+        let attempt = kaspa_consensus_core::palw_attempt_material_v3::native_attempt_base_v3(&work_header.palw_commitment)?;
+        let id = kaspa_consensus_core::palw_attempt_v2::attempt_id_v2(&attempt.attempt);
+        let row = applied.claim(&id);
+        println!(
+            "{}",
+            json!({"sink":point.block,"sinkDaa":point.daa_score,"block":block,"blockDaa":work_header.daa_score,"class":attempt.attempt.class_id,"artifact":attempt.attempt.artifact_root,
+            "selectedIndex":selected_index,"hasDelta":store.has_delta(block)?,"claim":id,
+            "acceptedBlock":row.map(|c|c.accepted_block),"acceptedDaa":row.map(|c|c.accepted_daa),
+            "phase":row.map(|c|format!("{:?}",c.phase))})
+        );
+        return Ok(());
+    }
     if matches!(mode, ColdRead::FrontierPath) {
         println!("{}", frontier_path::trace(db, &headers, &store, &applied, &bundle.state, point)?);
         return Ok(());
@@ -537,6 +585,24 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-lead-room") {
+        let [_, db, policy, salt, class, artifact, daa] = args.as_slice() else {
+            return Err("expected DB POLICY SALT CLASS ARTIFACT CANDIDATE_DAA".into());
+        };
+        let mode = ColdRead::LeadRoom(
+            class.to_str().ok_or("invalid class")?.parse()?,
+            artifact.to_str().ok_or("invalid artifact")?.parse()?,
+            daa.to_str().ok_or("invalid DAA")?.parse()?,
+        );
+        return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], mode);
+    }
+    if args.first().is_some_and(|arg| arg == "--cold-produced-attempt") {
+        let [_, db, policy, salt, block] = args.as_slice() else { return Err("expected DB POLICY SALT BLOCK".into()) };
+        return replay_cold_journal(
+            &[db.clone(), policy.clone(), salt.clone()],
+            ColdRead::ProducedAttempt(block.to_str().ok_or("invalid block")?.parse()?),
+        );
+    }
     if args.first().is_some_and(|arg| arg == "--cold-frontier-path") {
         let [_, db, policy, salt] = args.as_slice() else { return Err("expected DB POLICY SALT".into()) };
         return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::FrontierPath);

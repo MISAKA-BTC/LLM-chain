@@ -25,6 +25,20 @@ use crate::palw_admission_v2::PalwAdmissionParamsV2;
 use crate::palw_state_v2::{PalwBondKeyV2, PalwChainStateV2, PalwPwuRuleV2, PalwStateParamsV2};
 use kaspa_hashes::Hash64;
 
+/// Whether the captured parent has one model block unit for a producer's own attempt.
+pub fn palw_lead_model_opportunity_v1(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    params: &crate::palw_state_v2::PalwStateParamsV2,
+    class: &Hash64,
+    artifact: &Hash64,
+    ownership_active: bool,
+    candidate_daa: u64,
+) -> Result<(), crate::palw_bond_budget_v1::PalwBudgetRefusalV1> {
+    let (Some(budget), Some(mirror)) = (state.bond_budget(), params.bond_budget()) else { return Ok(()) };
+    let model = state.artifact_line_of_root(class, artifact, ownership_active).unwrap_or(*class);
+    budget.check_model_block_room_v1(mirror, &model, candidate_daa, crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1)
+}
+
 /// The bond half — read only when a producer names the bond it intends to sign under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PalwProducerBondFactsV2 {
