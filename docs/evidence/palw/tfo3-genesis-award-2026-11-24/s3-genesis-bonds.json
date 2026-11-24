@@ -1,0 +1,202 @@
+{
+  "genesis": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+  "preInferenceDaa": 273,
+  "preInferenceOperators": {
+    "2": "bc1732eb0bddfc7c70b09f3205b8ef7e49672693a9f118bd8ea7b02c2044c20dd4753b72fa54127d60a7c78b6e540011fd8a0a5e4a72b0b6ef9e1c10498da637",
+    "3": "f4ca20f6fc481265120d734f4767c6fe1633a4dcdea52c91cddb6ca877c5fbfdb23acc53a58391a51500ce6a8b7c6968421135623c61f2aa8dd2ccc57e58b782",
+    "4": "fe3b163c771a8e3d4a364d4fbd901a6691d16cb21990d1fcb83123c0d454d7b0301f25ba3e1adc08b84918aab19942bf90b31d9d1864ef863d99c1ca07473c2a",
+    "5": "8a65501b2e07a47900e150d0ae0b19ede58102cae43d4df7d51e32bc09419c6ea51030b51d594095c9fa10e8eb8ddef8dcfe8b9f17a7b7a3cd0f8ab1689c460e",
+    "0": "98ede0213890dfd5fe2782e4b627229f1344419a3d14f7b3685eccc637c8df491f3bf42fc7392688f6a2bd134b1d885c1efafaabc019132313f2b9fb3198c350",
+    "1": "7a3b1bf4ed43ad31b88e228773de80217b703865fb489d3e49e485588c36905ffe3f927fe613f6b07a0eca9bbab699bea657e86733818967d7c0fac836454805",
+    "6": "1dd0229ddf075bf1107712bf441992a8917ab80db4a2487781cc34084b20784826fe31d83b92025cee85e2d46e146d5458c157dea6b04548c361ab1973d54843",
+    "7": "dbd5b7c1aad3740450fef442c2e2e4943a28d89166e303646bff66112634a5fd3916fdbd30deafcb3edc4f94009215a8634f14fab4c6e4f35cb139a19f4ac18e"
+  },
+  "peers": [
+    {
+      "port": 55423,
+      "daa": 2471,
+      "bonds": [
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:2",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:3",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:4",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:5",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:6",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:7",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        }
+      ]
+    },
+    {
+      "port": 55433,
+      "daa": 2471,
+      "bonds": [
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:2",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:3",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:4",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:5",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:6",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:7",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        }
+      ]
+    },
+    {
+      "port": 55443,
+      "daa": 2471,
+      "bonds": [
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:2",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:3",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:4",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:5",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:6",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        },
+        {
+          "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:7",
+          "bondRegisteredDaa": 0,
+          "bondCollateral": 93906321001040,
+          "bondRetiringSinceDaa": null,
+          "bondSlashed": 0
+        }
+      ]
+    }
+  ]
+}
