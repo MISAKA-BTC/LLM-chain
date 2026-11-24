@@ -81,6 +81,10 @@ impl RocksDbPreset {
                 opts.set_compression_per_level(&[]);
                 opts.set_compression_type(rocksdb::DBCompressionType::Zstd);
                 opts.set_compression_options(-14, 12, 0, 0);
+                // A private DB may have been created with the HDD preset.
+                // Re-inline surviving blob references as their SSTs compact.
+                opts.set_enable_blob_gc(true);
+                opts.set_blob_gc_age_cutoff(1.0);
             }
         }
     }

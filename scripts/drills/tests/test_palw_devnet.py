@@ -165,6 +165,26 @@ class DevnetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'clean stop'):
                 stopped(home, verify=False, replacing=True)
 
+    def test_rolling_snapshots_preserve_milestones_and_last_two_generations(self):
+        from palw_devnet_snapshot import snapshot, restore
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_snapshot.stopped', return_value={'profile':'tfo3'}):
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            state = home / 'journal'
+            state.write_bytes(b'award')
+            milestone = snapshot(home)['snapshot']
+            ids = []
+            for index in range(3):
+                state.write_bytes(bytes([index]))
+                ids.append(snapshot(home, rolling=True)['snapshot'])
+            store = home.parent / '.home.snapshots'
+            self.assertEqual({p.name for p in store.iterdir()}, {milestone, *ids[1:]})
+            restore(home, ids[1])
+            self.assertEqual(state.read_bytes(), bytes([1]))
+            restore(home, milestone)
+            self.assertEqual(state.read_bytes(), b'award')
+
     def test_snapshot_copy_preserves_links_and_isolates_later_file_writes(self):
         from palw_devnet_snapshot import copy_stopped_tree, inventory
         with tempfile.TemporaryDirectory() as tmp:

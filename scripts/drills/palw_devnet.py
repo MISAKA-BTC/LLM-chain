@@ -172,6 +172,7 @@ def main():
     profiles.add_argument('--short-award', action='store_true', help='initialize with the Studio genesis model and S3 funded collateral, heartbeat and receipt difficulty')
     profiles.add_argument('--genesis-model', action='store_true', help='initialize with the Studio TIR model at genesis')
     parser.add_argument('--registered', action='store_true', help='require a reusable, pre-inference registration snapshot')
+    parser.add_argument('--rolling', action='store_true', help='retain the newest two rolling snapshots alongside saved milestones')
     parser.add_argument('--online', action='store_true', help='inspect the selected state on all three configured peers')
     parser.add_argument('--config', type=Path, help='existing P200 run.json for online observation')
     parser.add_argument('--databases', type=Path, help='owned directory containing peer-0..2 for persisted fee outputs')
@@ -194,6 +195,8 @@ def main():
     try:
         if (args.short_award or args.genesis_model) and args.command not in ('init', 'up'):
             parser.error('select a genesis profile with init or up')
+        if args.rolling and (args.command != 'snapshot' or args.registered):
+            parser.error('--rolling requires a non-registration snapshot')
         if args.registered and args.command != 'snapshot':
             parser.error('--registered is only valid with snapshot')
         if args.min_free_bytes < 0:
@@ -204,7 +207,7 @@ def main():
         if args.command in ('snapshot','restore'):
             from palw_devnet_snapshot import lifecycle_lock, snapshot, restore
             with lifecycle_lock(home):
-                result = restore(home, args.scenario) if args.command == 'restore' else snapshot(home, registered=args.registered)
+                result = restore(home, args.scenario) if args.command == 'restore' else snapshot(home, registered=args.registered, rolling=args.rolling)
             print(json.dumps(result))
             return 0
         if args.mode == 'fast':

@@ -54,5 +54,29 @@ fn compressed_court_journals_reopen_with_identical_values() -> Result<(), Box<dy
         sizes.push(stored);
     }
     assert!(sizes[1] < sizes[0]);
+
+    let legacy = temp.path().join(RocksDbPreset::Hdd.to_string());
+    let blob_bytes = || -> Result<u64, std::io::Error> {
+        fs::read_dir(&legacy)?.try_fold(0u64, |total, entry| {
+            let file = entry?;
+            Ok(total + if file.path().extension().is_some_and(|v| v == "blob") { file.metadata()?.len() } else { 0 })
+        })
+    };
+    let old_blobs = blob_bytes()?;
+    assert!(old_blobs > 0);
+    let mut options = Options::default();
+    RocksDbPreset::PrivatePalw.apply_to_options(&mut options, 2, 64 << 20, None);
+    {
+        let db = DB::open(&options, &legacy)?;
+        let mut compact = rocksdb::CompactOptions::default();
+        compact.set_bottommost_level_compaction(rocksdb::BottommostLevelCompaction::Force);
+        db.compact_range_opt(Some(prefix), Some([prefix[0] + 1]), &compact);
+    }
+    let db = DB::open_for_read_only(&options, &legacy, false)?;
+    for (key, value) in &sample {
+        assert_eq!(db.get_pinned(key)?.as_deref(), Some(value.as_ref()));
+    }
+    assert_eq!(blob_bytes()?, 0);
+    println!("all {old_blobs} legacy blob bytes retired after compaction; all 16 delta rows reopened");
     Ok(())
 }

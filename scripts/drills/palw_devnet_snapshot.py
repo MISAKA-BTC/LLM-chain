@@ -109,11 +109,27 @@ def copy_stopped_tree(source, destination):
         shutil.copytree(source, destination, symlinks=True)
 
 
-def snapshot(home, *, registered=False):
+def rolling_generations(store, home, identity):
+    generations = []
+    for path in store.iterdir():
+        if not re.fullmatch('[0-9a-f]{32}', path.name) or path.is_symlink():
+            continue
+        # Only generations created explicitly for rotation carry this marker.
+        marker = path / 'rolling.json'
+        if not marker.is_file():
+            continue
+        record = json.loads(marker.read_bytes())
+        if record['home'] == str(home) and record['identity'] == identity:
+            generations.append((record['generation'], path))
+    return sorted(generations)
+
+
+def snapshot(home, *, registered=False, rolling=False):
     identity = stopped(home)
     marker = registration_marker(home, identity) if registered else None
     store = home.parent / ('.' + home.name + '.snapshots')
     store.mkdir(mode=0o700, exist_ok=True)
+    previous = rolling_generations(store, home, identity) if rolling else []
     identifier = uuid.uuid4().hex
     with tempfile.TemporaryDirectory(dir=store) as scratch:
         work = Path(scratch) / 'image'
@@ -126,7 +142,13 @@ def snapshot(home, *, registered=False):
         if marker:
             manifest['registration'] = marker
         (work / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True))
+        if rolling:
+            generation = previous[-1][0] + 1 if previous else 1
+            (work / 'rolling.json').write_text(json.dumps(dict(generation=generation, home=str(home), identity=identity)))
         work.rename(store / identifier)
+    # The verified replacement is visible before retiring any generation.
+    for _, expired in previous[:-1]:
+        shutil.rmtree(expired)
     result = dict(snapshot=identifier, identity=identity, files=len(records))
     if marker:
         result['registration'] = marker
