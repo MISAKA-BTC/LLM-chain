@@ -48,7 +48,7 @@ def preflight(args):
             artifacts[name] = str(path)
     for name in TOOLS:
         candidate = args.bin_dir / name
-        if name == 'protected_capital_assignment' and not candidate.is_file():
+        if name in ('protected_capital_assignment', 'protected-receipt-observe') and not candidate.is_file():
             candidate = args.bin_dir / 'examples' / name
         resolved = str(candidate.resolve()) if candidate.is_file() else shutil.which(name)
         if not resolved or not os.access(resolved, os.X_OK):

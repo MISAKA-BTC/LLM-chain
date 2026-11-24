@@ -42,8 +42,6 @@ def control(home, command):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             out = latest(home)
-            if command == 'award' and not (out / 'registered.json').exists():
-                raise ValueError(f'registration has not completed: {out}')
             (out / (command + '.request')).touch(exist_ok=True)
             return out
         raise ValueError('devnet is stopped')

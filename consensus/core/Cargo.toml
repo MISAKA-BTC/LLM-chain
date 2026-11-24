@@ -103,6 +103,10 @@ web-sys.workspace = true
 kaspa-database.workspace = true
 tempfile.workspace = true
 
+[[example]]
+name = "protected-receipt-observe"
+path = "../../scripts/drills/protected_receipt_observe.rs"
+
 [[bench]]
 name = "serde_benchmark"
 harness = false
