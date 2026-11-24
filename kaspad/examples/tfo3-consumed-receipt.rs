@@ -81,9 +81,118 @@ fn frontier_attempt(state: &PalwChainStateV2, params: &PalwStateParamsV2) -> Opt
     })
 }
 
+fn worker_carve(
+    params: &kaspa_consensus_core::config::params::Params,
+    state: &PalwStateParamsV2,
+    earning_daa: u64,
+    subsidy: u64,
+) -> Result<u64, Box<dyn Error>> {
+    let schedule = if params.palw_dns_retired_at(earning_daa) {
+        Some(kaspa_consensus_core::palw_reward_v2::PalwRewardParamsV2::new(
+            kaspa_consensus_core::palw_native_settlement_v1::NATIVE_ESCROW_PERMILLE_V1,
+        )?)
+    } else {
+        kaspa_consensus_core::config::params::palw_overlay_escrow_carve_at_v1(params.palw_overlay_carve, earning_daa, earning_daa)
+    };
+    Ok(state.worker_carve_at(subsidy, schedule))
+}
+
+/// Read the selected chain's own journal backward. The old counter rows at a
+/// boundary are the closed epoch's census even if a class first produces in
+/// the new epoch at that very block.
+fn difficulty_history(
+    store: &kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store,
+    headers: &kaspa_consensus::model::stores::headers::DbHeadersStore,
+    ghostdag: &kaspa_consensus::model::stores::ghostdag::DbGhostdagStore,
+    image: &PalwStateCarriageV2,
+    epoch_length: u64,
+    seeded_by_daa: Option<u64>,
+) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
+    use kaspa_consensus_core::{palw_freeprompt_v3::fp_pooled_receipt_key_v1, palw_state_v2::PalwDeltaEntryV2};
+    let key = fp_pooled_receipt_key_v1();
+    let mut work = image.work_target;
+    let mut pooled = image.receipt_targets.get(&key).map(|row| row.target);
+    let mut attempts = image.epoch_counters.clone();
+    let mut receipts = image.receipt_epoch_counters.clone();
+    use kaspa_consensus::model::stores::{ghostdag::GhostdagStoreReader, headers::HeaderStoreReader};
+    use kaspa_consensus_core::pow_layer0::POW_ALGO_ID_HEARTBEAT_V1;
+    let mut header = headers.get_header(image.last_point.ok_or("missing applied point")?.block)?;
+    let mut history = Vec::new();
+    for _ in 0..20_000 {
+        if header.daa_score == 0 {
+            history.reverse();
+            return Ok(history);
+        }
+        let dag = ghostdag.get_data(header.hash)?;
+        let selected_parent = dag.selected_parent;
+        let parent_header = headers.get_header(selected_parent)?;
+        let closed = parent_header.daa_score / epoch_length;
+        let boundary = header.daa_score / epoch_length != closed;
+        // After a retained compute commitment the pooled row is already seeded.
+        // Within an epoch only an own or merged attempt/receipt can change
+        // either census. Include every merge colour and the selected parent.
+        if !boundary
+            && seeded_by_daa.is_some_and(|daa| parent_header.daa_score > daa)
+            && header.pow_algo_id == POW_ALGO_ID_HEARTBEAT_V1
+        {
+            let mut heartbeat_only = true;
+            for member in dag.mergeset_blues.iter().chain(dag.mergeset_reds.iter()) {
+                if headers.get_header(*member)?.pow_algo_id != POW_ALGO_ID_HEARTBEAT_V1 {
+                    heartbeat_only = false;
+                    break;
+                }
+            }
+            if heartbeat_only {
+                header = parent_header;
+                continue;
+            }
+        }
+        let (_, delta) = store.delta_of(header.hash)?;
+        let point = delta.point;
+        if point.block != header.hash || point.daa_score != header.daa_score {
+            return Err("journal point mismatch".into());
+        }
+        let after = pooled;
+        let work_after = work;
+        let mut parent = None;
+        for entry in delta.entries.iter().rev() {
+            match entry {
+                PalwDeltaEntryV2::LastPoint { old, .. } => parent = *old,
+                PalwDeltaEntryV2::WorkTarget { old, .. } => work = *old,
+                PalwDeltaEntryV2::ReceiptTarget { key: id, old, .. } if *id == key => pooled = old.as_ref().map(|row| row.target),
+                PalwDeltaEntryV2::Epoch { key, old, .. } | PalwDeltaEntryV2::ReceiptEpoch { key, old, .. } => {
+                    let rows = if matches!(entry, PalwDeltaEntryV2::Epoch { .. }) { &mut attempts } else { &mut receipts };
+                    if let Some(row) = old {
+                        rows.insert(*key, row.clone());
+                    } else {
+                        rows.remove(key);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let previous = parent.ok_or("missing parent journal point")?;
+        if previous.block != selected_parent {
+            return Err("journal ancestry differs from GHOSTDAG".into());
+        }
+        if boundary {
+            let count = |rows: &std::collections::BTreeMap<_, kaspa_consensus_core::palw_state_v2::PalwEpochCounterV2>| {
+                rows.values().filter(|r| r.epoch_index == closed).map(|r| u128::from(r.produced_blocks)).sum::<u128>()
+            };
+            history.push(json!({"closedEpoch":closed,"boundaryDaa":point.daa_score,"boundaryBlock":point.block,
+                "attempts":count(&attempts),"receipts":count(&receipts),"pooledBefore":pooled.map(|x|x.to_string()),
+                "pooledAfter":after.map(|x|x.to_string()),"workBefore":work.map(|w|w.work.to_string()),
+                "floorBefore":work.map(|w|w.floor.to_string()),"workAfter":work_after.map(|w|w.work.to_string()),
+                "floorAfter":work_after.map(|w|w.floor.to_string())}));
+        }
+        header = parent_header;
+    }
+    Err("selected journal exceeds private diagnostic block limit".into())
+}
+
 /// Exercise the native reorg journal on a cold snapshot, using the payment child's
 /// applied carriage for a historical award or the database tip for a short preflight.
-fn replay_cold_journal(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+fn replay_cold_journal(args: &[std::ffi::OsString], difficulty: bool, history: bool) -> Result<(), Box<dyn Error>> {
     use kaspa_consensus::model::stores::{
         headers::{DbHeadersStore, HeaderStoreReader},
         palw_state_v2::DbPalwStateV2Store,
@@ -103,12 +212,17 @@ fn replay_cold_journal(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing PALW rules".into()) };
     let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
     let mut options = rocksdb::Options::default();
+    if history {
+        let mut table = rocksdb::BlockBasedOptions::default();
+        table.set_block_cache(&rocksdb::Cache::new_lru_cache(256 << 20));
+        options.set_block_based_table_factory(&table);
+    }
     options.set_max_open_files(32);
     let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, database, false)?;
     let db = Arc::new(DB::new(inner, guard));
     let headers = DbHeadersStore::new(db.clone(), Empty, Empty);
     headers.get_header(params.genesis.hash)?;
-    let store = DbPalwStateV2Store::new(db, Empty);
+    let store = DbPalwStateV2Store::new(db.clone(), Empty);
     let bytes = match image {
         [] => store.tip_record()?.ok_or("missing cold tip")?.carriage_borsh,
         [path] => bounded(path.as_ref(), 64 << 20)?,
@@ -122,7 +236,48 @@ fn replay_cold_journal(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>
         return Err("journal and applied carriage disagree on block identity".into());
     }
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
+    let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    if difficulty {
+        use kaspa_consensus_core::palw_freeprompt_v3::{fp_pooled_receipt_key_v1, fp_pooled_target_ceiling_v1};
+        let mut pricing = PalwFpPricingV1::of(&bundle.state, params.palw_canonical_work_daa());
+        pricing.private_short_award = params.has_tfo3_short_award_genesis();
+        let quantum = pricing.network_quantum(&applied);
+        let pooled = applied.receipt_target(&fp_pooled_receipt_key_v1()).map(|row| row.target);
+        let ceiling = work.map(|w| fp_pooled_target_ceiling_v1(quantum, w.work.max(w.floor)));
+        let carve = worker_carve(&params, &bundle.state, point.daa_score, point.subsidy)?;
+        let claims: Vec<_> = applied
+            .claims_iter()
+            .filter_map(|(id, claim)| {
+                let PalwClaimSourceV2::FreePrompt { quanta, .. } = claim.source else { return None };
+                let target = palw_fp_quantum_receipt_target_v1(&applied, claim, quanta, &pricing);
+                let cap = bundle.state.bond_budget().filter(|m| m.active_at(point.daa_score)).map(|m|
+                    kaspa_consensus_core::palw_bond_budget_v1::palw_bond_budget_export_cap_v1(&m.policy, claim.reserved));
+                let reward_left = applied.bond_budget().and_then(|budget| budget.remaining(id, kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetDimV1::Reward));
+                Some(json!({"claim":id,"workerCarveAtPoint":carve,"exportCapDuringHold":cap,"rewardRemaining":reward_left.map(|r|r.to_string()),"phase":format!("{:?}",claim.phase),"pwu":claim.pwu,"quanta":quanta,
+                "perQuantum":claim.pwu.checked_div(u64::from(quanta)), "reserveSompi":claim.reserved.to_string(),
+                "targetAtPoint":target.map(|t| t.to_string())}))
+            })
+            .collect();
+        let seeded = applied.claims_iter().filter(|(_, c)| pricing.prices_in_compute(c)).map(|(_, c)| c.accepted_daa).min();
+        let image = PalwStateCarriageV2::from_state(&applied);
+        let census = |rows: &std::collections::BTreeMap<_, kaspa_consensus_core::palw_state_v2::PalwEpochCounterV2>| {
+            let mut epochs = std::collections::BTreeMap::<u64, u128>::new();
+            for row in rows.values() {
+                *epochs.entry(row.epoch_index).or_default() += u128::from(row.produced_blocks);
+            }
+            epochs
+        };
+        println!(
+            "{}",
+            json!({"block":point.block,"daa":point.daa_score,"root":root,"epochLength":bundle.state.epoch_length(),
+            "work":work.map(|w| w.work.to_string()),"floor":work.map(|w| w.floor.to_string()),"quantum":quantum.to_string(),
+            "pooledTarget":pooled.map(|t|t.to_string()),"pooledCeiling":ceiling.map(|t|t.to_string()),
+            "attemptCounterRowsByEpoch":census(&image.epoch_counters),"receiptCounterRowsByEpoch":census(&image.receipt_epoch_counters),
+            "claims":claims,"epochHistory":if history { Some(difficulty_history(&store, &headers, &kaspa_consensus::model::stores::ghostdag::DbGhostdagStore::new(db, 0, Empty, Empty), &image, bundle.state.epoch_length(), seeded)?) } else { None }})
+        );
+        return Ok(());
+    }
     let reverted = revert_delta_v2(&applied, &delta, &bundle.state)?;
     let parent = reverted.last_point().ok_or("missing reverted point")?.block;
     let parent_root = reverted.state_root();
@@ -147,7 +302,10 @@ fn replay_cold_journal(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--cold-journal") {
-        return replay_cold_journal(&args[1..]);
+        return replay_cold_journal(&args[1..], false, false);
+    }
+    if args.first().is_some_and(|arg| arg == "--cold-difficulty" || arg == "--cold-difficulty-history") {
+        return replay_cold_journal(&args[1..], true, args[0] == "--cold-difficulty-history");
     }
     let [report, bytes, before, extra @ ..] = args.as_slice() else {
         return Err("expected CAPTURE.json POST-STATE.borsh AWARD-PARENT.borsh".into());
@@ -290,18 +448,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let charged = after.consumed.reward_sompi.checked_sub(before.consumed.reward_sompi).ok_or("reward debit regressed")?;
             // A PFS3 receipt is outside the floor-attempt exception to the native 92% schedule.
             let earning_daa = header.daa_score;
-            let schedule = if params.palw_dns_retired_at(earning_daa) {
-                Some(kaspa_consensus_core::palw_reward_v2::PalwRewardParamsV2::new(
-                    kaspa_consensus_core::palw_native_settlement_v1::NATIVE_ESCROW_PERMILLE_V1,
-                )?)
-            } else {
-                kaspa_consensus_core::config::params::palw_overlay_escrow_carve_at_v1(
-                    params.palw_overlay_carve,
-                    earning_daa,
-                    earning_daa,
-                )
-            };
-            let expected_carve = bundle.state.worker_carve_at(capture.subsidy, schedule);
+            let expected_carve = worker_carve(&params, &bundle.state, earning_daa, capture.subsidy)?;
             if charged == 0
                 || charged != expected_carve
                 || after.consumed.block_units.checked_sub(before.consumed.block_units) != Some(PALW_BUDGET_BLOCK_UNIT_V1)

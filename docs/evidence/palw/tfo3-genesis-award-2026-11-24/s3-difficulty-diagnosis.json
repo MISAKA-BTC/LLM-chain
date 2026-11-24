@@ -1,0 +1,221 @@
+{
+  "identity": {
+    "profile": "tfo3",
+    "genesis": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "consensusParamsId": "5ba9ad0813d64cbd87fc0122734e19d586b985c6fcb92c816109c1367f8dddec",
+    "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee"
+  },
+  "checkpoint": "eb54edd4f11d485594811d5e45b58a66",
+  "agreeingPeers": 3,
+  "point": {
+    "attemptCounterRowsByEpoch": {
+      "6": 1
+    },
+    "block": "594cf54d417e6cee5fb25df5ba1965f2d89395eb486f471eb33dcaac08af540e903e96ecde5b1e16e33be002a2e4d5e4bcc1c87ea68eb03df6cef6c68f9a0ee2",
+    "claims": [
+      {
+        "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+        "exportCapDuringHold": 405180000000,
+        "perQuantum": 2710684,
+        "phase": "ReceiptLicensed { licensed_daa: 4324 }",
+        "pwu": 56924364,
+        "quanta": 21,
+        "reserveSompi": "1620720000000",
+        "rewardRemaining": "6721777651680",
+        "targetAtPoint": "42492857642785034246503491573461008384",
+        "workerCarveAtPoint": 320084650080
+      },
+      {
+        "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+        "exportCapDuringHold": 405180000000,
+        "perQuantum": 2710684,
+        "phase": "Final { final_daa: 3395 }",
+        "pwu": 56924364,
+        "quanta": 21,
+        "reserveSompi": "1620720000000",
+        "rewardRemaining": "6721777651680",
+        "targetAtPoint": "42492857642785034246503491573461008384",
+        "workerCarveAtPoint": 320084650080
+      }
+    ],
+    "daa": 6445,
+    "epochHistory": [
+      {
+        "attempts": 4,
+        "boundaryBlock": "f21e007c7efbc99a585a92ade7689839b212295bde4f52c4ede0e6fcabab46fb6d4d1d7320db2ddbae658f08f46c8c81b648eaae040a8f1dbaf2af7c0771314c",
+        "boundaryDaa": 1000,
+        "closedEpoch": 0,
+        "floorAfter": "355649611200",
+        "floorBefore": null,
+        "pooledAfter": "340282366920938463463374607431768211455",
+        "pooledBefore": "170141183460469231731687303715884105727",
+        "receipts": 0,
+        "workAfter": "355649611200",
+        "workBefore": null
+      },
+      {
+        "attempts": 0,
+        "boundaryBlock": "5d5f4d372cf718666eb628e7db70748c15c503ae5f87fbe2e7fe78e0b1da9f24f5d4ebd25c603840d813a3b1f9c1ecacb2d4aade3b5b1aca380b535126c566de",
+        "boundaryDaa": 2000,
+        "closedEpoch": 1,
+        "floorAfter": "355649611200",
+        "floorBefore": "355649611200",
+        "pooledAfter": "340282366920938463463374607431768211455",
+        "pooledBefore": "340282366920938463463374607431768211455",
+        "receipts": 0,
+        "workAfter": "355649611200",
+        "workBefore": "355649611200"
+      },
+      {
+        "attempts": 2,
+        "boundaryBlock": "9cc6ac24c9034ac8399c1db5e8fd092fad645af651000791826cc88c2e8ec4612614df115e9595572b8d01e72ebb2f2757c14e21be56313e9e64cacdcc261ec4",
+        "boundaryDaa": 3000,
+        "closedEpoch": 2,
+        "floorAfter": "355649611200",
+        "floorBefore": "355649611200",
+        "pooledAfter": "2590240054355598135132906202465720",
+        "pooledBefore": "340282366920938463463374607431768211455",
+        "receipts": 0,
+        "workAfter": "355649611200",
+        "workBefore": "355649611200"
+      },
+      {
+        "attempts": 1,
+        "boundaryBlock": "5b72064b6ba788edb8b411250fa2e8318ad3c7831323b4d6711cf6e633ed9e1d6d589d4ffca47587db3ca15bb5a53b4694592fd590f9843c541e794817e16f40",
+        "boundaryDaa": 4000,
+        "closedEpoch": 3,
+        "floorAfter": "355649611200",
+        "floorBefore": "355649611200",
+        "pooledAfter": "2590240054355598135132906202465720",
+        "pooledBefore": "2590240054355598135132906202465720",
+        "receipts": 0,
+        "workAfter": "355649611200",
+        "workBefore": "355649611200"
+      },
+      {
+        "attempts": 6,
+        "boundaryBlock": "194993b5db1b69d331cc0b2a26a434f9a253203786c321388328299584ddb25e2812d51b314f9e1c8ec45885d23f8de3da6020541126f5479016e27bea30d6f5",
+        "boundaryDaa": 5000,
+        "closedEpoch": 4,
+        "floorAfter": "355649611200",
+        "floorBefore": "355649611200",
+        "pooledAfter": "2590240054355598135132906202465720",
+        "pooledBefore": "2590240054355598135132906202465720",
+        "receipts": 0,
+        "workAfter": "355649611200",
+        "workBefore": "355649611200"
+      },
+      {
+        "attempts": 2,
+        "boundaryBlock": "bc83a5aab550b67ec7f5929a08f8dfaccdd4d7e0d1724a41280733e74924e356ece1f4067d4a04ead26676834489cd26e117cc492375483aeec58fc7ee135c13",
+        "boundaryDaa": 6000,
+        "closedEpoch": 5,
+        "floorAfter": "355649611200",
+        "floorBefore": "355649611200",
+        "pooledAfter": "2590240054355598135132906202465720",
+        "pooledBefore": "2590240054355598135132906202465720",
+        "receipts": 0,
+        "workAfter": "355649611200",
+        "workBefore": "355649611200"
+      }
+    ],
+    "epochLength": 1000,
+    "floor": "355649611200",
+    "pooledCeiling": "2590240054355598135132906202465720",
+    "pooledTarget": "2590240054355598135132906202465720",
+    "quantum": "2707216",
+    "receiptCounterRowsByEpoch": {},
+    "root": "7d722b37eb1a3b8057cd33d474f6583e2a2ed8c842f18b675f84984101ea20b081c250ff66915ee463653c5853c0de3f2d00607a860ba27d3a566ee180688cf0",
+    "work": "355649611200"
+  },
+  "firstClaimCheckpoint": "796e4905b2a7451d8f87de43aae5d685",
+  "firstClaimPricingPoint": {
+    "attemptCounterRowsByEpoch": {
+      "2": 2
+    },
+    "block": "84698a1380c0ada96b464aa200f4549a214b6a886ce7391696be2c623dd72455a365848291d06b151d985bebd0f51e41b7d94f0ad6c2b32a62a192f88467013b",
+    "claims": [
+      {
+        "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+        "exportCapDuringHold": 405180000000,
+        "perQuantum": 2710684,
+        "phase": "ReceiptLicensed { licensed_daa: 502 }",
+        "pwu": 56924364,
+        "quanta": 21,
+        "reserveSompi": "1620720000000",
+        "rewardRemaining": "6721777651680",
+        "targetAtPoint": "42492857642785034246503491573461008384",
+        "workerCarveAtPoint": 320084650080
+      }
+    ],
+    "daa": 3293,
+    "epochHistory": null,
+    "epochLength": 1000,
+    "floor": "355649611200",
+    "pooledCeiling": "2590240054355598135132906202465720",
+    "pooledTarget": "2590240054355598135132906202465720",
+    "quantum": "2707216",
+    "receiptCounterRowsByEpoch": {},
+    "root": "0d3c43317c6ce0d727594b718c7735b8d96f9a4681198ec5123e8b9288498a54b765dbb923e53476af835afd6cc5e0c1fe01c389d2fd45991cbfe868e7e575e1",
+    "work": "355649611200"
+  },
+  "priorDraw": {
+    "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+    "record": "s3-terminal-draw.json",
+    "nativeExit": 3,
+    "allLoseThroughDeadline": true,
+    "beaconBlock": "febb3a81db307e9a41244dd1631e7d99b3e0564bce898bc2e39e097f196ef24fc4150ff8f45c0e551148ca7ddbf1fe91a9c856dc7244b179d0a7240cb1787825",
+    "beaconDaa": 3821,
+    "budgetRefusalStateRoot": null,
+    "candidateDaa": 4001,
+    "claimReserveSompi": "1620720000000",
+    "exportHold": {
+      "capSompi": "405180000000",
+      "untilDaa": 13395
+    },
+    "lastEligibleDaa": 4421,
+    "maximumRemainingTarget": "42492857642785034246503491573461008384",
+    "selectedParent": "5b72064b6ba788edb8b411250fa2e8318ad3c7831323b4d6711cf6e633ed9e1d6d589d4ffca47587db3ca15bb5a53b4694592fd590f9843c541e794817e16f40",
+    "spendBudgetFits": true,
+    "target": "42492857642785034246503491573461008384",
+    "tickets": [
+      "119100919123083801534428345960652032147",
+      "121220535576908508049735131475934412449",
+      "68412938465261424882289350742097002455",
+      "92804172725526413800282632903995416865",
+      "247723793213277171081640712466597887508",
+      "163470173916086208785240591456385806082",
+      "292522339140369691279212866328779599113",
+      "131365426722071947094763444668392582259",
+      "305293122719611671470440322832291236818",
+      "237900155391955878343699423129946722314",
+      "130433872161992310455604594663810767165",
+      "255554107486590371465316007474609529259",
+      "98695654126808008705642642571716351648",
+      "272482843329518721780960202962398762477",
+      "145829869892322241797208185141059264250",
+      "250178140833151889752146741211090760490",
+      "86069805935188477258492549437725004264",
+      "325524705410342898471767506454031843287",
+      "65325816040884642059962241926739310251",
+      "159127595977587822274118826832514475667",
+      "68452544373389651668054734077838094906"
+    ],
+    "winningIndices": [],
+    "workerCarveSompi": "320084650080",
+    "odds": {
+      "ticket": "0.124875285273473680097193369292231039788159761361102656297889",
+      "atLeastOne": "0.939260819109960130053578616598276815942605097063925346864240",
+      "allLose": "0.0607391808900398699464213834017231840573949029360746531357597",
+      "expectedClaims": "1.06466700159769900722385336120504570941151579762058257648634"
+    }
+  },
+  "currentClaim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+  "currentClaimTicketStatus": "pending Final, independent Gate C and beacon",
+  "currentClaimOddsAtPoint": {
+    "ticket": "0.124875285273473680097193369292231039788159761361102656297889",
+    "atLeastOne": "0.939260819109960130053578616598276815942605097063925346864240",
+    "allLose": "0.0607391808900398699464213834017231840573949029360746531357597",
+    "expectedClaims": "1.06466700159769900722385336120504570941151579762058257648634"
+  }
+}

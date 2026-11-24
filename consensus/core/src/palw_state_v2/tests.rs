@@ -15032,6 +15032,13 @@ mod fp_compute_pricing {
         // With a work target the ceiling binds: easing stops at the forward-of-equal-compute odds.
         let work = quantum * 1_000;
         let ceiling = fp_pooled_target_ceiling_v1(quantum, work);
+        // A heartbeat crosses the epoch without contributing to either lane's census.
+        let below = ceiling / 8;
+        assert_eq!(crossed(&epoch_zero(0, 0, below, Some(work))), below);
+        assert_eq!(crossed(&epoch_zero(0, 0, ceiling, Some(work))), ceiling);
+        assert!(crossed(&epoch_zero(900, 0, below, Some(work))) > below);
+        let dearer_work = work * 2;
+        assert_eq!(crossed(&epoch_zero(900, 0, ceiling, Some(dearer_work))), fp_pooled_target_ceiling_v1(quantum, dearer_work));
         let capped = crossed(&epoch_zero(900, 0, ceiling, Some(work)));
         assert_eq!(capped, ceiling, "never past the most the network pays for a unit of compute");
     }
