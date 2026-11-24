@@ -1,0 +1,97 @@
+{
+  "profile": "TFO3 private short S2",
+  "studio": {
+    "fp_job_id": "9d22fa6253eb4861dce10d8b0d28fa052a2f29c18f8ed5ced9758a740aed32b4991aaf79a4cc6193e4fc97670549aca6c2c44737868385c3289911a79c206624",
+    "claim_id": "48f1263eb00445396c67474f591d254975595fc804b4db7f23b57f05bcc29c44fa746799fdaac309b081465b75dea7a1c7e09c09887c81d7bcac5708cd77e7ce",
+    "prompt": "Continue the sequence: one, two,",
+    "status": "committed",
+    "attempts": 1,
+    "prompt_tokens": 17,
+    "completion_tokens": 1,
+    "started_ms": 1795502609487,
+    "finished_ms": 1795502623806
+  },
+  "expected": {
+    "version": 1,
+    "genesisHash": "7072bf78da995e98c933ac73521cb24cba11e1eb39f164958087fde8b99485e08bdb9c10fc01e61419b628ea100b6d41921903bb77fec90b0ecc2810146aeacc",
+    "consensusParamsId": "aaa8ad5dc7e35bef687ce25f7462dc162e5574c7eb78273a9372d09049b369e9",
+    "networkDomain": "37bc9a2ce59332863914c006a62fcce300f74281c2eb976cb76684ccfe6a16e25efd362e47573000890e4d7ceec2aff5fe2ce6abf3e0fe8b55b94e60e86fb855",
+    "claim": "48f1263eb00445396c67474f591d254975595fc804b4db7f23b57f05bcc29c44fa746799fdaac309b081465b75dea7a1c7e09c09887c81d7bcac5708cd77e7ce",
+    "transactionId": "f8ccdf3a832bb4ef4f9b21983c9e8ccafd481007d1170b3906e403cbd4a2974b0b1480b2e666b48be954900cd8593d77cc9cccbae90e35a91cee15392eee225a",
+    "executionRoot": "9ce0ed53aa5aa016ec329371af43d43d5c35d50b6f76f3703ef3d5aec7eb1eff588fa0cd3bf6d2dfbb36d0c17a07eb28d4f9880ffcbfc0521a54bce4bfdc0e19"
+  },
+  "origin": {
+    "claim": "48f1263eb00445396c67474f591d254975595fc804b4db7f23b57f05bcc29c44fa746799fdaac309b081465b75dea7a1c7e09c09887c81d7bcac5708cd77e7ce",
+    "executionRoot": "9ce0ed53aa5aa016ec329371af43d43d5c35d50b6f76f3703ef3d5aec7eb1eff588fa0cd3bf6d2dfbb36d0c17a07eb28d4f9880ffcbfc0521a54bce4bfdc0e19",
+    "original": "776a7a83f1e3549efb7bb00c9cb46373ddc1f0c36cc033c994d24bd1cc2f0faa37cc35ccb0a4306c145cae488d88dd83519b4dff7441e2f422ce5176571b9c81",
+    "carrierTransaction": "f8ccdf3a832bb4ef4f9b21983c9e8ccafd481007d1170b3906e403cbd4a2974b0b1480b2e666b48be954900cd8593d77cc9cccbae90e35a91cee15392eee225a",
+    "carrierBlock": "33c898ee8be70cd4068633e960561995506467b75981295071636f6bb54dd878585c2d0c9469ed177f84738c4b36a841cfc55c43482fd938d60a90125bbfc67b",
+    "acceptingBlock": "1c82458580df956ec3c5823d9e58c0c9c5c62e2dd5b3fe452bfb4b353061bb5229a961557eb67a09165afd03abbeea41b5bc6f98a9b94eaef0b5e56124af9234",
+    "acceptedTxOrdinal": 1,
+    "eventOrdinal": 0,
+    "acceptedDaa": 378,
+    "acceptedBlueScore": 758
+  },
+  "observations": [
+    {
+      "port": 55223,
+      "sink": "3ad32a602f9875b02199f7aa7cf82a64df3495aa2adbf9b9df510f4fe92687d4b27b7c28076ffd4263e7597191324410dcba59c168e09bb898fa55d8c2c1a266",
+      "daa": 483,
+      "claim": {
+        "claimId": "48f1263eb00445396c67474f591d254975595fc804b4db7f23b57f05bcc29c44fa746799fdaac309b081465b75dea7a1c7e09c09887c81d7bcac5708cd77e7ce",
+        "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "acceptedBlock": "1c82458580df956ec3c5823d9e58c0c9c5c62e2dd5b3fe452bfb4b353061bb5229a961557eb67a09165afd03abbeea41b5bc6f98a9b94eaef0b5e56124af9234",
+        "acceptedDaa": 378,
+        "quanta": 21,
+        "workLeaves": 85938,
+        "executorBond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:0",
+        "phase": "panel_bound",
+        "phaseDaa": 451,
+        "openCourts": 0,
+        "seats": [
+          "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:6"
+        ]
+      }
+    },
+    {
+      "port": 55233,
+      "sink": "6d38a9a3217bdf4f4e9ba7ad41a8f466ab0fc884fd3f180eb2d9f3e60f1fbc8b247d559c744ccded7793425c1c2529a6105b38faa7f14812782c44aa6677801e",
+      "daa": 484,
+      "claim": {
+        "claimId": "48f1263eb00445396c67474f591d254975595fc804b4db7f23b57f05bcc29c44fa746799fdaac309b081465b75dea7a1c7e09c09887c81d7bcac5708cd77e7ce",
+        "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "acceptedBlock": "1c82458580df956ec3c5823d9e58c0c9c5c62e2dd5b3fe452bfb4b353061bb5229a961557eb67a09165afd03abbeea41b5bc6f98a9b94eaef0b5e56124af9234",
+        "acceptedDaa": 378,
+        "quanta": 21,
+        "workLeaves": 85938,
+        "executorBond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:0",
+        "phase": "panel_bound",
+        "phaseDaa": 451,
+        "openCourts": 0,
+        "seats": [
+          "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:6"
+        ]
+      }
+    },
+    {
+      "port": 55243,
+      "sink": "6d38a9a3217bdf4f4e9ba7ad41a8f466ab0fc884fd3f180eb2d9f3e60f1fbc8b247d559c744ccded7793425c1c2529a6105b38faa7f14812782c44aa6677801e",
+      "daa": 484,
+      "claim": {
+        "claimId": "48f1263eb00445396c67474f591d254975595fc804b4db7f23b57f05bcc29c44fa746799fdaac309b081465b75dea7a1c7e09c09887c81d7bcac5708cd77e7ce",
+        "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "acceptedBlock": "1c82458580df956ec3c5823d9e58c0c9c5c62e2dd5b3fe452bfb4b353061bb5229a961557eb67a09165afd03abbeea41b5bc6f98a9b94eaef0b5e56124af9234",
+        "acceptedDaa": 378,
+        "quanta": 21,
+        "workLeaves": 85938,
+        "executorBond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:0",
+        "phase": "panel_bound",
+        "phaseDaa": 451,
+        "openCourts": 0,
+        "seats": [
+          "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:6"
+        ]
+      }
+    }
+  ]
+}
