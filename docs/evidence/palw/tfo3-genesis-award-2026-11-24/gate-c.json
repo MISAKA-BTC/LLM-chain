@@ -1,0 +1,46 @@
+{
+  "claim": "48f1263eb00445396c67474f591d254975595fc804b4db7f23b57f05bcc29c44fa746799fdaac309b081465b75dea7a1c7e09c09887c81d7bcac5708cd77e7ce",
+  "certification": {
+    "anchorSpan": 3658,
+    "approvals": 75,
+    "attempt": false,
+    "attestations": 7,
+    "committedDaa": 3499,
+    "deadlineDaa": 5099,
+    "drawn": true,
+    "drawnDaa": 3659,
+    "draws": 75,
+    "finalDaa": 3499,
+    "heldRewardSompi": 0,
+    "k": 41,
+    "m": 75,
+    "negatives": 0,
+    "outcome": "Certified",
+    "outcomeDaa": 3675,
+    "veto": 0
+  },
+  "peers": [
+    {
+      "port": 55223,
+      "daa": 3675,
+      "selected": "bb976d64c3f2cd5adcb4b3cf4668ec5a1a65ad3fe00addda719e1f79def5c58bec86025d793a64b2387751f5fda46e4b7cf87c170b6b2a879797167086c7f16c"
+    },
+    {
+      "port": 55233,
+      "daa": 3675,
+      "selected": "bb976d64c3f2cd5adcb4b3cf4668ec5a1a65ad3fe00addda719e1f79def5c58bec86025d793a64b2387751f5fda46e4b7cf87c170b6b2a879797167086c7f16c"
+    },
+    {
+      "port": 55243,
+      "daa": 3675,
+      "selected": "bb976d64c3f2cd5adcb4b3cf4668ec5a1a65ad3fe00addda719e1f79def5c58bec86025d793a64b2387751f5fda46e4b7cf87c170b6b2a879797167086c7f16c"
+    }
+  ],
+  "sourceSha256": "ada0e38ebb9aabec34e0bdf8af5977675fe255a1449ab2630bfbb1dfc09c8e24",
+  "quanta": {
+    "spentCount": 0,
+    "spentIndices": [],
+    "spentIndicesComplete": true,
+    "total": 21
+  }
+}
