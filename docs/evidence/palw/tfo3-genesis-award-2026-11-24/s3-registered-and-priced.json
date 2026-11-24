@@ -1,0 +1,128 @@
+{
+  "genesis": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+  "consensusParamsId": "5ba9ad0813d64cbd87fc0122734e19d586b985c6fcb92c816109c1367f8dddec",
+  "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee",
+  "seats": [
+    [
+      2,
+      3,
+      4,
+      5
+    ],
+    [
+      0
+    ],
+    [
+      1,
+      6,
+      7
+    ]
+  ],
+  "commit": "b8d514d893358affb89d85261a218cbd4477ce75",
+  "binarySha256": {
+    "misaka-rfc12-private-node": "b6b2562a9a8caa4a825bddc931178bec49cdb41bc13ccd219d076f773863f9cc",
+    "misaka": "be4f64d1fa8b7e9c68c28ef28e5a3e5a507a251f0b16168aa8baf23cd6cefc49",
+    "palw-class": "34e1993d99364e487973e2e846f408e3826f52e8c102f34bfe4451d662fdc96d",
+    "palw-evidence": "b306455e30cb533e3ebd033aa245922e967b5c2d8718e3c01082512d030386a2",
+    "misaka-studiod": "6297b2a75d0a46af9c1d63742c67d717d3201be4f4a95c3b3c8c1fe87db7e7ad",
+    "protected-receipt-observe": "4e923da432dce88819608e318b3fea5c31490e5ad83a3c97b2edd4d57a6db729",
+    "misaka-palw-gateway": "7669fe3f04da914521a30f72c7b573aebdf3e63525af40d6e095f51815a79034",
+    "misaka-palw-fp-rail": "558f67ac4cffb11722405b9c79e17509b0eeda890494a2b44c2653a1b2964183",
+    "palw-tir-fp-worker": "c05cb90813550d2165e7ca3cca6e41c4692ee43f1216bbd2a4d48a0f5aadce0e",
+    "palw-protected-material": "517f5a1e382887f520892841f1eb3023b6f78ad9076ed599b42962ebb0512656",
+    "protected_capital_assignment": "8b5a251010737bb26498a602f6ce6c359c2af6ac8f5066368bf60245c0446ab5"
+  },
+  "modelSha256": {
+    "model.palwtir": "48c72278b0d9b45c7ab92b6e70f5fbcef47fa86cc8644cd4307798354639fe90",
+    "smollm2-135m-t12.palwart": "cffd1790cff20c99054bab7dc10a7550e4a53a6138ca29ecc1de13183ecee395",
+    "tokenizer.json": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+    "class-semantics.borsh": "97d051af02a5859cceecd6ac003f8e3f83ad0403c42b62cdf7e523641832956b",
+    "eog-opening.borsh": "367fe728565511ed45bba510815ee42c7017a92214d5bd51a5fb0d20c35a7552",
+    "artifact-reference.hfa1": "7818ec4c9ad80cd41acadd392f5e5decb05fc13abdfa2ed974b5607f1e1a3f08"
+  },
+  "snapshot": "539994e02c9f40e6b134822d02a69cb5",
+  "registration": {
+    "registrationId": "4b8a0331087d3fa10b4427dd06a3b631ff5071891e27e7bbd4b4e8106fcee2bdc6b91dd399da9bf7b9f16a6b417f8f35642e3a6b2a0d0da16f9b524762ac73d3",
+    "terminalBlock": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+    "registrationParent": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+    "registrationParentRoot": "f489ded93120021ef6dcb41b2650b9c8cd36e9ed266fac495ef4983d19200fa141eb3794e440b974b90e61af751736c74530db02fd9a9eb06b00e3a8756716cc",
+    "peerCount": 3
+  },
+  "referenceWorkloadQuote": {
+    "status": "priced",
+    "sink": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+    "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+    "peers": [
+      {
+        "accountingActive": false,
+        "accountingQuoteVersion": 1,
+        "available": true,
+        "bondRoomSompi": "46263709881919",
+        "chainPoint": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+        "daaScore": 273,
+        "massPerScriptPubKeyByte": 10,
+        "massPerSigOp": 10000,
+        "massPerTxByte": 1,
+        "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee",
+        "priced": true,
+        "pricedInCompute": true,
+        "pwu": 56924364,
+        "quanta": 21,
+        "refusal": "",
+        "reservedSompi": "1620771231928",
+        "storageMassParameter": 1000000000000
+      },
+      {
+        "accountingActive": false,
+        "accountingQuoteVersion": 1,
+        "available": true,
+        "bondRoomSompi": "46263709881919",
+        "chainPoint": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+        "daaScore": 273,
+        "massPerScriptPubKeyByte": 10,
+        "massPerSigOp": 10000,
+        "massPerTxByte": 1,
+        "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee",
+        "priced": true,
+        "pricedInCompute": true,
+        "pwu": 56924364,
+        "quanta": 21,
+        "refusal": "",
+        "reservedSompi": "1620771231928",
+        "storageMassParameter": 1000000000000
+      },
+      {
+        "accountingActive": false,
+        "accountingQuoteVersion": 1,
+        "available": true,
+        "bondRoomSompi": "46263709881919",
+        "chainPoint": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+        "daaScore": 273,
+        "massPerScriptPubKeyByte": 10,
+        "massPerSigOp": 10000,
+        "massPerTxByte": 1,
+        "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee",
+        "priced": true,
+        "pricedInCompute": true,
+        "pwu": 56924364,
+        "quanta": 21,
+        "refusal": "",
+        "reservedSompi": "1620771231928",
+        "storageMassParameter": 1000000000000
+      }
+    ]
+  },
+  "observedPriorWorkload": {
+    "normalizedPwu": 20259,
+    "oldSlashSompiPerPwu": 5,
+    "newSlashSompiPerPwu": 80000000,
+    "projectedComputeReserveSompi": 1620720000000,
+    "projectedExportCapSompi": 405180000000,
+    "workerCarveSompiAtS2Beacon": 320084650080
+  },
+  "genesisRegressionExit": 0,
+  "devnetUnitTests": {
+    "count": 15,
+    "exitCode": 0
+  }
+}
