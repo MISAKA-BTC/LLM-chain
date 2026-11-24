@@ -309,6 +309,9 @@ class ObservationTests(unittest.TestCase):
         original = observe(rpc, rpc.expected)
         self.assertFalse(receipt_window_elapsed(original, dict(tipDaa=10_100)))
         self.assertTrue(receipt_window_elapsed(original, dict(tipDaa=10_101)))
+        draw = dict(lastEligibleDaa=200)
+        self.assertFalse(receipt_window_elapsed(original, dict(tipDaa=200, receiptDraw=draw)))
+        self.assertTrue(receipt_window_elapsed(original, dict(tipDaa=201, receiptDraw=draw)))
 
     def test_only_competing_native_capacity_is_retried_without_advancing_the_claim(self):
         from unittest.mock import Mock, patch

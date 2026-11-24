@@ -844,7 +844,10 @@ def studio_admission(rpc, expected, scan_from, data):
 
 def receipt_window_elapsed(original, detail):
     accepted_daa = unsigned(original['origin']['acceptedDaa'])
-    return unsigned(detail['tipDaa']) > accepted_daa + PROTECTED_HARD_WINDOW_DAA
+    deadline = accepted_daa + PROTECTED_HARD_WINDOW_DAA
+    if detail.get('receiptDraw'):
+        deadline = min(deadline, unsigned(detail['receiptDraw']['lastEligibleDaa']))
+    return unsigned(detail['tipDaa']) > deadline
 
 
 def expired_unspent_receipt(clients, expected, original):
@@ -863,7 +866,7 @@ def expired_unspent_receipt(clients, expected, original):
         require(detail['claim']['phase'] == 'final' and require_gate_c_status(detail)
                 and detail['claim']['quantaSpent'] == 0 and quanta['spentIndicesComplete'] is True
                 and quanta['spentIndices'] == [], 'incomplete certified unspent receipt view')
-        rows.append(dict(sink=dag['sink'], tipDaa=detail['tipDaa'], quanta=quanta))
+        rows.append(dict(sink=dag['sink'], tipDaa=detail['tipDaa'], quanta=quanta, draw=detail.get('receiptDraw')))
         stamps.append(stamp)
     if any(row != rows[0] for row in rows):
         raise ContextMoved('peers differ at the receipt deadline')
@@ -1344,7 +1347,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
                     if rpc.call('getBlockDagInfo')['sink'] != draw['selectedParent']:
                         raise ContextMoved('selected parent advanced during native receipt production')
                     time.sleep(.25)
-            if draw and draw['allLoseThroughDeadline']:
+            if draw and not receipt_window_elapsed(original, current) and draw['allLoseThroughDeadline']:
                 views = []
                 for client in clients:
                     detail = observe_claim_progress(client, expected, original)
