@@ -27,6 +27,7 @@ def lifecycle_lock(home):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError('devnet is running or being restored') from exc
+        recover_restore(home)
         yield
 
 
@@ -277,6 +278,65 @@ def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
     return result
 
 
+def restore_work(home):
+    return home.parent / ('.' + home.name + '.restore-pending')
+
+
+def directory_id(path):
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(entry.st_mode):
+        raise ValueError(f'restore path is not a directory: {path}')
+    return [entry.st_dev, entry.st_ino]
+
+
+def recover_restore(home):
+    """Under the lifecycle lock, roll back any swap that did not finish validation."""
+    work = restore_work(home)
+    if directory_id(work) is None:
+        return
+    staged = work / 'candidate'
+    prepared = work / 'prepared.json'
+    owner = work / 'restore-v1'
+    contents = {p.name for p in work.iterdir()}
+    if contents and (directory_id(owner) is None or not contents <= {'restore-v1', 'candidate', 'preparing.json', 'prepared.json'}):
+        raise ValueError(f'unrecognized restore workspace: {work}')
+    if prepared.exists():
+        record = json.loads(prepared.read_bytes())
+        if record['home'] != str(home) or not re.fullmatch('before-restore-[0-9a-f]{32}', record['backup']):
+            raise ValueError('invalid pending restore record')
+        backup = home.parent / ('.' + home.name + '.snapshots') / record['backup']
+        current, saved = directory_id(home), directory_id(backup)
+        if saved is not None and saved != record['original']:
+            raise ValueError('pending restore backup changed')
+        if current == record['candidate']:
+            if saved != record['original'] or directory_id(staged) is not None:
+                raise ValueError('pending restore lacks the original ledger or staging slot')
+            home.rename(staged)
+            sync_path(work)
+            sync_path(home.parent)
+            current = None
+        if current is None and saved is not None:
+            backup.rename(home)
+        elif current != record['original'] or saved is not None:
+            raise ValueError('pending restore does not match the original home')
+        # A previous recovery may have stopped immediately after its rename.
+        sync_path(home.parent)
+        sync_path(backup.parent)
+        sync_path(work)
+        prepared.unlink()
+        sync_path(work)
+    if directory_id(staged) is not None:
+        shutil.rmtree(staged)
+    (work / 'preparing.json').unlink(missing_ok=True)
+    if owner.exists():
+        owner.rmdir()
+    work.rmdir()
+    sync_path(home.parent)
+
+
 def restore(home, identifier, *, min_free_bytes=0):
     if not re.fullmatch('[0-9a-f]{32}', identifier):
         raise ValueError('invalid snapshot ID')
@@ -291,27 +351,41 @@ def restore(home, identifier, *, min_free_bytes=0):
     data = image / 'data'
     if inventory(data, home) != manifest['files']:
         raise ValueError('snapshot contents changed')
-    backup = None
-    with tempfile.TemporaryDirectory(dir=home.parent) as scratch:
-        staged = Path(scratch) / 'restored'
+    work = restore_work(home)
+    work.mkdir(mode=0o700)
+    staged = work / 'candidate'
+    original = directory_id(home)
+    backup = store / ('before-restore-' + uuid.uuid4().hex)
+    try:
+        (work / 'restore-v1').mkdir()
+        sync_path(work)
         copy_stopped_tree(data, staged, min_free_bytes=min_free_bytes)
         if inventory(staged, home) != manifest['files']:
             raise ValueError('restore copy changed')
+        record = dict(home=str(home), original=original, candidate=directory_id(staged), backup=backup.name)
+        preparing = work / 'preparing.json'
+        preparing.write_text(json.dumps(record))
+        sync_path(preparing)
+        prepared = work / 'prepared.json'
+        preparing.rename(prepared)
+        sync_path(work)
+        sync_path(home.parent)
         check_copy_space(home.parent, min_free_bytes)
-        if home.exists():
-            backup = store / ('before-restore-' + uuid.uuid4().hex)
+        if original is not None:
             home.rename(backup)
-        try:
-            staged.rename(home)
-            if stopped(home) != manifest['identity']:
-                raise ValueError('restored native identity differs')
-            if 'registration' in manifest and registration_marker(home, manifest['identity']) != manifest['registration']:
-                raise ValueError('restored registration differs from the saved native records')
-        except BaseException:
-            if home.exists():
-                home.rename(Path(scratch) / 'failed')
-            if backup:
-                backup.rename(home)
-            raise
-    return dict(snapshot=identifier, restored=str(home), previousHome=str(backup) if backup else None,
+            sync_path(store)
+            sync_path(home.parent)
+        staged.rename(home)
+        sync_path(home.parent)
+        sync_path(work)
+        if stopped(home) != manifest['identity']:
+            raise ValueError('restored native identity differs')
+        if 'registration' in manifest and registration_marker(home, manifest['identity']) != manifest['registration']:
+            raise ValueError('restored registration differs from the saved native records')
+        # The live name, original backup and identity checks are now committed.
+        prepared.unlink()
+        sync_path(work)
+    finally:
+        recover_restore(home)
+    return dict(snapshot=identifier, restored=str(home), previousHome=str(backup) if original is not None else None,
                 identity=manifest['identity'])

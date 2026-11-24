@@ -289,6 +289,71 @@ class DevnetTests(unittest.TestCase):
             for identifier in old:
                 self.assertEqual((store / identifier / 'data/held-claim').read_bytes(), b'pending court')
 
+    def test_killed_restore_recovers_at_next_lifecycle_lock(self):
+        import subprocess
+        from unittest.mock import patch
+        from palw_devnet_snapshot import lifecycle_lock, restore_work, snapshot
+        child = """
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+from palw_devnet_snapshot import lifecycle_lock, restore
+home, image, phase = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+rename, unlink = Path.rename, Path.unlink
+def move(src, dst):
+    result = rename(src, dst)
+    if ((phase == 'backup' and src == home) or (phase == 'installed' and dst == home)
+            or (phase == 'undo-install' and src == home and dst.name == 'candidate')
+            or (phase == 'undo-backup' and src.name.startswith('before-restore-') and dst == home)):
+        os._exit(79)
+    return result
+def remove(src, *args, **kwargs):
+    result = unlink(src, *args, **kwargs)
+    if phase == 'validated' and src.name == 'prepared.json':
+        os._exit(79)
+    return result
+with patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}), patch.object(Path, 'rename', move), patch.object(Path, 'unlink', remove):
+    with lifecycle_lock(home):
+        if not phase.startswith('undo-'):
+            restore(home, image)
+"""
+        for phase, existing in [('backup', True), ('installed', True), ('validated', True),
+                                ('installed', False), ('validated', False)]:
+            with self.subTest(phase=phase, existing=existing), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / 'home'
+                home.mkdir()
+                (home / 'ledger').write_bytes(b'checkpoint')
+                with patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}):
+                    image = snapshot(home)['snapshot']
+                if existing:
+                    (home / 'ledger').write_bytes(b'newer unpaid award')
+                else:
+                    (home / 'ledger').unlink()
+                    home.rmdir()
+                status = subprocess.run([sys.executable, '-c', child, str(home), image, phase],
+                                        cwd=Path(__file__).resolve().parents[1], timeout=10)
+                self.assertEqual(status.returncode, 79)
+                self.assertTrue(restore_work(home).exists())
+                if phase == 'installed' and existing:
+                    for interrupt in ('undo-install', 'undo-backup'):
+                        retry = subprocess.run([sys.executable, '-c', child, str(home), image, interrupt],
+                                               cwd=Path(__file__).resolve().parents[1], timeout=10)
+                        self.assertEqual(retry.returncode, 79)
+                with lifecycle_lock(home):
+                    self.assertFalse(restore_work(home).exists())
+                    if phase == 'validated':
+                        self.assertEqual((home / 'ledger').read_bytes(), b'checkpoint')
+                    elif existing:
+                        self.assertEqual((home / 'ledger').read_bytes(), b'newer unpaid award')
+                    else:
+                        self.assertFalse(home.exists())
+                store = home.parent / '.home.snapshots'
+                backups = list(store.glob('before-restore-*'))
+                self.assertEqual(len(backups), int(existing and phase == 'validated'))
+                if backups:
+                    self.assertEqual((backups[0] / 'ledger').read_bytes(), b'newer unpaid award')
+                self.assertEqual((store / image / 'data/ledger').read_bytes(), b'checkpoint')
+
     def test_clone_isolated_under_reserve_smaller_than_payload(self):
         from types import SimpleNamespace
         from unittest.mock import patch
