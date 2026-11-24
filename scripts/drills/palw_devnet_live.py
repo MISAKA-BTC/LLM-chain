@@ -61,15 +61,15 @@ def fence_readiness(schedule):
     return result
 
 
-def admission_view(client, model, executor, seats):
+def admission_view(client, model, executor, seats, *, genesis_model=False):
     fences = fence_readiness(native_view(client, 'fence-schedule'))
     issues = [f'inactive fence: {name}' for name, row in fences.items() if row['status'] != 'active']
     allocation = native_view(client, 'model-allocation', model, optional=True)
     models = [m for m in allocation['models'] if m['model'] == model] if allocation else []
-    if not (allocation and allocation['engine'] and len(models) == 1 and models[0]['availableSompi'] > 0):
+    if not genesis_model and not (allocation and allocation['engine'] and len(models) == 1 and models[0]['availableSompi'] > 0):
         issues.append('registered model allocation unavailable or exhausted')
     assignment = native_view(client, 'capital-assignment', executor)
-    if not any(x['model'] == model and int(x['amountSompi']) > 0 for x in assignment.get('effective') or []):
+    if not genesis_model and not any(x['model'] == model and int(x['amountSompi']) > 0 for x in assignment.get('effective') or []):
         issues.append('executor assignment to model is not effective')
     addresses = [bond['address'] for bond, _ in seats.values()]
     utxos = client.call('getUtxosByAddresses', dict(addresses=addresses))['entries']
@@ -157,7 +157,9 @@ def observe(config, databases=None, claim=None):
                     reads = [claim_observation(c, expected, tip, hash64(claim)) for c in clients]
                     rows = [r[0] for r in reads]
                 else:
-                    rows = [admission_view(c, fp['tir_class_id'], executor, seats) for c in clients]
+                    genesis_model = config['registration'].get('genesisClassId') == fp['tir_class_id']
+                    rows = [admission_view(c, fp['tir_class_id'], executor, seats, genesis_model=genesis_model)
+                            for c in clients]
                 if any(c.call('getBlockDagInfo')['sink'] != tip for c in clients):
                     raise ContextMoved('selected tip changed during read')
                 require(rows[1:] == rows[:-1], 'three native observations differ at the same tip')

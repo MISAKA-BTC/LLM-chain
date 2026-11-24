@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 
 from palw_devnet_live import native_view
+from palw_devnet_quote import price_probe, quote_status
 from protected_claim_observation import hash64, require
 from protected_private_registration_run import require_independent_funding, write_receipt_checkpoint
 from protected_registration_workflow import chain_identity, write_new
@@ -37,6 +38,14 @@ def ensure_assignment(cfg, out, clients, step):
     submitted = False
     while True:
         before = [chain_identity(c, expected)[0]['sink'] for c in clients]
+        if cfg['registration'].get('genesisClassId') == model:
+            quotes = [price_probe(c, model, executor) for c in clients]
+            if all(quote_status(q) == 'priced' and q['chainPoint'] == before[0]
+                   and q['networkDomain'] == boot['networkDomain'] for q in quotes):
+                if len(set(before)) == 1 and quotes[1:] == quotes[:-1] and all(
+                        chain_identity(c, expected)[0]['sink'] == before[0] for c in clients):
+                    write_new(out / 'genesis-mining-quote.json', dict(sink=before[0], model=model, peers=quotes))
+                    return
         views = [native_view(c, 'capital-assignment', executor) for c in clients]
         after = [chain_identity(c, expected)[0]['sink'] for c in clients]
         if before != after or len(set(before)) != 1:
