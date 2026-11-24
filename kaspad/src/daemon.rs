@@ -416,11 +416,11 @@ pub fn create_core(args: Args, fd_total_budget: i32) -> (Arc<Core>, Arc<RpcCoreS
 /// Configure RocksDB parameters from CLI arguments.
 ///
 /// Returns: (preset, cache_budget, wal_directory)
-fn configure_rocksdb(args: &Args) -> (RocksDbPreset, Option<usize>, Option<PathBuf>) {
+fn configure_rocksdb(args: &Args, salted_private_config: bool) -> (RocksDbPreset, Option<usize>, Option<PathBuf>) {
     // Parse preset
     let preset = if let Some(preset_str) = &args.rocksdb_preset {
         match preset_str.parse::<RocksDbPreset>() {
-            Ok(RocksDbPreset::PrivatePalw) if !cfg!(feature = "private-integration-clock") || args.palw_drill_genesis_salt.is_none() => {
+            Ok(RocksDbPreset::PrivatePalw) if !cfg!(feature = "private-integration-clock") || !salted_private_config => {
                 eprintln!("private-palw storage requires a salted private-integration-clock drill");
                 exit(1);
             }
@@ -513,7 +513,7 @@ pub(crate) fn create_core_with_runtime_inner(
     };
 
     // Configure RocksDB parameters
-    let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args);
+    let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args, private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some()));
 
     // Make sure args forms a valid set of properties
     if let Err(err) = validate_args(args) {
