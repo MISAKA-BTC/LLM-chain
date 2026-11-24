@@ -35,7 +35,7 @@ def stopped(home, *, verify=True):
             raise ValueError('stop the running devnet before snapshot or restore') from exc
     if (home / 'current').exists():
         outcome = json.loads((latest(home) / 'exit.json').read_bytes())
-        if outcome['status'] not in ('stopped', 'receipt-settled', 'receipt-deadline-passed-unspent'):
+        if outcome['status'] not in ('stopped', 'receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
             raise ValueError('snapshot requires a clean stop')
     config = json.loads((home / 'run.json').read_bytes())
     if verify:

@@ -118,6 +118,24 @@ class DevnetTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'before the first Studio'):
                     registration_marker(home, identity)
 
+    def test_completed_ticket_loss_allows_cold_restore(self):
+        from palw_devnet_snapshot import stopped
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            run = home / 'run-1'
+            run.mkdir()
+            (home / 'current').write_text(run.name)
+            identity = dict(profile='tfo3', genesis='g', consensusParamsId='p', networkDomain='n')
+            (home / 'environment.json').write_text(json.dumps(identity))
+            manifest = home / 'manifest.json'
+            manifest.write_text(json.dumps(dict(profile=identity, networkDomain=identity['networkDomain'])))
+            (home / 'run.json').write_text(json.dumps(dict(registration=dict(bootstrap=str(manifest)))))
+            (run / 'exit.json').write_text(json.dumps(dict(status='ticket-lost', exitCode=3)))
+            self.assertEqual(stopped(home, verify=False), identity)
+            (run / 'exit.json').write_text(json.dumps(dict(status='local-failure', exitCode=1)))
+            with self.assertRaisesRegex(ValueError, 'clean stop'):
+                stopped(home, verify=False)
+
     def test_snapshot_rejects_external_link_and_inventories_internal_target(self):
         from palw_devnet_snapshot import inventory
         with tempfile.TemporaryDirectory() as tmp:
