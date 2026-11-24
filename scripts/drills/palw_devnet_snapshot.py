@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -95,6 +97,15 @@ def registration_marker(home, identity):
                 registrationParentRoot=hash64(peers[0]['acceptedParentRoot']), peerCount=len(peers))
 
 
+def copy_stopped_tree(source, destination):
+    # APFS can share the immutable table extents between a checkpoint and the
+    # subsequently reopened DB. Both directories remain independently writable.
+    if sys.platform == 'darwin':
+        subprocess.run(['/bin/cp', '-cRpP', str(source), str(destination)], check=True)
+    else:
+        shutil.copytree(source, destination, symlinks=True)
+
+
 def snapshot(home, *, registered=False):
     identity = stopped(home)
     marker = registration_marker(home, identity) if registered else None
@@ -105,7 +116,7 @@ def snapshot(home, *, registered=False):
         work = Path(scratch) / 'image'
         work.mkdir(mode=0o700)
         records = inventory(home, home)
-        shutil.copytree(home, work / 'data', symlinks=True)
+        copy_stopped_tree(home, work / 'data')
         if inventory(work / 'data', home) != records:
             raise ValueError('snapshot copy changed')
         manifest = dict(version=1, home=str(home), identity=identity, files=records)
@@ -135,7 +146,7 @@ def restore(home, identifier):
     backup = None
     with tempfile.TemporaryDirectory(dir=home.parent) as scratch:
         staged = Path(scratch) / 'restored'
-        shutil.copytree(data, staged, symlinks=True)
+        copy_stopped_tree(data, staged)
         if inventory(staged, home) != manifest['files']:
             raise ValueError('restore copy changed')
         if home.exists():

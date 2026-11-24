@@ -161,6 +161,18 @@ class DevnetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'clean stop'):
                 stopped(home, verify=False)
 
+    def test_snapshot_copy_preserves_links_and_isolates_later_file_writes(self):
+        from palw_devnet_snapshot import copy_stopped_tree, inventory
+        with tempfile.TemporaryDirectory() as tmp:
+            image, restored = Path(tmp) / 'image', Path(tmp) / 'restored'
+            image.mkdir()
+            (image / 'table').write_bytes(b'checkpoint')
+            (image / 'alias').symlink_to('table')
+            copy_stopped_tree(image, restored)
+            self.assertEqual(inventory(image, image), inventory(restored, restored))
+            (restored / 'alias').write_bytes(b'reopened')
+            self.assertEqual((image / 'table').read_bytes(), b'checkpoint')
+
     def test_snapshot_rejects_external_link_and_inventories_internal_target(self):
         from palw_devnet_snapshot import inventory
         with tempfile.TemporaryDirectory() as tmp:
