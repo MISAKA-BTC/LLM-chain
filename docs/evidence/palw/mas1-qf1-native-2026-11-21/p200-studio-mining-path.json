@@ -1017,6 +1017,18 @@
         }
       ],
       "readbackExitCode": 0
+    },
+    "loopbackEvidenceAfterColdResume": {
+      "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+      "originAgreementPeers": 3,
+      "protectedExecutionRoot": "2f651fda3b82e6763ea775b1b344e0517b3b8f8c20b3aa86775900dd7ea8da863ae8b4b7bd9c641b40120dfcad723019f70a3220de246bbcb55c4b52ab80d9d3",
+      "manifestSha256": "07a5f121068e8089efa54cdc2504d138f5feb65991554688072a1bb322fd7712",
+      "chunkCount": 24,
+      "materialBytes": 24621472,
+      "materialSha256": "ca09413ec96f4bb8f4902d4a1702871e9ca4d48de6ac5e2ff57d2320921825e8",
+      "matchesRetainedRailMaterial": true,
+      "readExitCode": 0,
+      "providerCount": 1
     }
   }
 }
