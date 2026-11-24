@@ -216,3 +216,15 @@ Round 16 の復元では、checkpoint から600件の差分を適用する前に
 同じ保存世代・同じ復旧試験の所要時間は前回10.21秒、今回1.07秒。各1回のローカル測定。DAA 13798のrootと後続ヘッダーのcommitmentが一致し、UTXO 73件、EVMとクラス宣言の検査も通過した。原本118ファイルは前後とも保存済みSHA-256一覧に一致した。関連するsnapshot試験は12件成功した。
 
 受信側でpruning履歴の優劣を比較する際、ローカルのheaders selected tipが読めないときは、ローカルのpruning pointを伴う読み取りエラーを返す。`pruning_proof_comparison_requires_readable_local_tip` で実DBの行の欠損・破損の両方を検査し、復旧後は同じ累積workの候補を通常どおり拒否することを確認した。
+
+### S3 の実受賞ブロックからの決済照合
+
+停止中の2世代を読み取り専用で開いた。下記の診断は受賞ブロックだけを指定し、選択チェーンの子が作ったcoinbase、次のブロックの受理記録、現在のUTXOの金額・worker script・受理DAAを照合する。PALW保存先端とvirtualの選択先端が異なる場合は、journalをメモリ内で巻き戻し・再適用し、選択先端の保存rootを照合して決済を判定する。対象はDNS退役前の私設S3の単一blue報酬である。
+
+```sh
+"$reader" --cold-award-settlement "$db" "$policy" "$salt" "$receipt_block"
+```
+
+DAA 8602世代のpeer 1で、保存PALW先端は8602、UTXOの選択先端は8601だった。1件のdeltaを戻すと選択先端のrootと一致した。他の2ピアは8602、次の保存世代は3ピアとも8667で、巻き戻しは不要だった。従来のDAA指定の読み取りは保存PALW先端だけの観測であり、この世代の3ピアで選択先端が一致したことまでは示さない。
+
+6個のDBすべてで同じworker出力 320,084,650,080 sompi が未使用で残り、受理DAA 7867、safe frontier 7866、settled=false だった。各世代で受理ブロックを受賞ブロックの代わりに入力すると拒否した。[世代・ピアごとの照合結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-award-settlement.json)

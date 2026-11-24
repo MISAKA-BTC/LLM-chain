@@ -1,4 +1,6 @@
 //! Recheck a selected, signed private receipt against its later committed spend ledger.
+#[path = "tfo3-consumed-receipt/award_settlement.rs"]
+mod award_settlement;
 #[path = "tfo3-consumed-receipt/frontier_path.rs"]
 mod frontier_path;
 #[path = "tfo3-consumed-receipt/storage_window.rs"]
@@ -228,6 +230,7 @@ enum ColdRead {
     History,
     SignedDraw,
     Settlement(u64),
+    AwardSettlement(Hash64),
     Retention(Hash64),
     StorageWindow(usize),
     FrontierPath,
@@ -366,7 +369,21 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
         );
         return Ok(());
     }
-    if let ColdRead::Settlement(accepted) = mode {
+    if matches!(mode, ColdRead::Settlement(_) | ColdRead::AwardSettlement(_)) {
+        let (applied, accepted, audit) = match mode {
+            ColdRead::Settlement(accepted) => (applied, accepted, None),
+            ColdRead::AwardSettlement(receipt) => {
+                let (state, walk) = award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, applied)?;
+                let selected = state.last_point().ok_or("missing selected PALW point")?;
+                if params.palw_dns_retirement.is_some_and(|r| r.activation.is_active(selected.daa_score)) {
+                    return Err("this cold S3 audit requires pre-retirement settlement rules".into());
+                }
+                let (accepted, award) = award_settlement::read(db, &params, &headers, selected.block, receipt)?;
+                (state, accepted, Some((award, walk)))
+            }
+            _ => unreachable!(),
+        };
+        let point = applied.last_point().ok_or("missing selected PALW point")?;
         let frontier = applied.safe_frontier().1;
         let frontier_daa = if frontier == Hash64::default() { None } else { Some(headers.get_header(frontier)?.daa_score) };
         let settlement = kaspa_consensus_core::palw_settlement_v1::palw_settlement_v1(&applied, &bundle.state, frontier_daa, accepted)
@@ -399,12 +416,14 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
             });
             attempts.push(json!({"certificationProgress":certification_progress(&applied, &bundle.state, id)?, "g14PanelSeed": seed, "claim": detail["claim"], "gateCGoverns": detail["gateCGoverns"], "bindBackstopDaa": detail["bindBackstopDaa"]}));
         }
-        println!(
-            "{}",
-            json!({"sink":point.block, "stateRoot":root, "sinkDaa":settlement.sink_daa, "acceptedDaa":accepted,
+        let mut report = json!({"sink":point.block, "stateRoot":applied.state_root(), "sinkDaa":settlement.sink_daa, "acceptedDaa":accepted,
             "settled":settlement.settled, "safeFrontierDaa":settlement.safe_frontier_daa, "depth":settlement.depth,
-            "pendingAnchors":settlement.pending, "uncertifiedFinalAnchors":settlement.uncertified_final, "coveringAttempts":attempts})
-        );
+            "pendingAnchors":settlement.pending, "uncertifiedFinalAnchors":settlement.uncertified_final, "coveringAttempts":attempts});
+        if let Some((award, walk)) = audit {
+            report["award"] = award;
+            report["journalWalk"] = walk;
+        }
+        println!("{report}");
         return Ok(());
     }
     if let Some((id, seed)) = signing {
@@ -616,6 +635,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let [_, db, policy, salt, claim] = args.as_slice() else { return Err("expected DB POLICY SALT CLAIM".into()) };
         let id = claim.to_str().ok_or("invalid claim ID")?.parse()?;
         return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::Retention(id));
+    }
+    if args.first().is_some_and(|arg| arg == "--cold-award-settlement") {
+        let [_, db, policy, salt, receipt] = args.as_slice() else { return Err("expected DB POLICY SALT RECEIPT_BLOCK".into()) };
+        return replay_cold_journal(
+            &[db.clone(), policy.clone(), salt.clone()],
+            ColdRead::AwardSettlement(receipt.to_str().ok_or("invalid receipt hash")?.parse()?),
+        );
     }
     if args.first().is_some_and(|arg| arg == "--cold-settlement") {
         let [_, db, policy, salt, accepted] = args.as_slice() else { return Err("expected DB POLICY SALT UTXO_ACCEPTED_DAA".into()) };
