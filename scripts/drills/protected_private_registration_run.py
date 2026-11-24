@@ -1133,7 +1133,27 @@ def resubmit_selected_receipt(clients, producer, receipt, path):
     return path.name
 
 
-def audit_protected_receipt(clients, producer, expected, original, approval, receipt, quantum, validator, record):
+def receipt_delivery(log_dirs, producer, receipt, peer_count):
+    """Read the first native acceptance for this hash on each peer, oldest run first."""
+    prefix = f'Accepted block {hash64(receipt)} via '
+    rows = []
+    for peer in range(peer_count):
+        expected = 'submit block' if peer == producer else 'relay'
+        for directory in reversed(log_dirs):
+            path = directory / f'peer-{peer}.log'
+            with path.open(errors='replace') as stream:
+                line = next((line.rstrip() for line in stream if prefix in line), None)
+            if line is not None:
+                route = line.split(prefix, 1)[1]
+                require(route == expected, f'receipt {receipt} peer {peer} first accepted via {route}, expected {expected}')
+                rows.append(dict(peer=peer, route=route, log=str(path), event=line))
+                break
+        else:
+            raise ValueError(f'receipt {receipt} peer {peer} has no individual native acceptance event')
+    return rows
+
+
+def audit_protected_receipt(clients, producer, expected, original, approval, receipt, quantum, validator, record, log_dirs):
     rpc = clients[producer]
     observed = observe(rpc, expected, previous=original, receipt=receipt, panel_approval=approval,
                        maximum_chain_blocks=PROTECTED_LIFECYCLE_SCAN_BLOCKS)
@@ -1145,6 +1165,7 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
              for index, client in enumerate(clients) if index != producer}
     # The receipt header commits to its parent. Read the applied state at the
     # common selected tip as well, while the observation stamps still match.
+    first_delivery = receipt_delivery(log_dirs, producer, receipt, len(clients))
     submit_record = resubmit_selected_receipt(clients, producer, receipt, record.with_suffix('.submit.json'))
     roots = []
     for client in clients:
@@ -1163,7 +1184,7 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
     write_new(peer_record, peers)
     return observed, dict(receiptAudit=audit, receiptObservation=record.name,
                           receiptStateSink=observed['context'][0], receiptPeerStateRoots={str(i): root for i, root in enumerate(roots)},
-                          receiptPeerObservations=peer_record.name, receiptResubmissions=submit_record,
+                          receiptPeerObservations=peer_record.name, receiptResubmissions=submit_record, receiptFirstAcceptance=first_delivery,
                           receiptReadbackPeers=[producer, *(int(index) for index in peers)],
                           phase=observed['detail']['claim']['phase'],
                           securityCertification=observed['detail']['claim']['securityCertification'],
@@ -1193,7 +1214,7 @@ def replacement_receipt_reader(config, log_dirs, data, clients):
             record = data / f'replacement-receipt-{uuid4().hex}.json'
             approval = previous['panelApproval']['carrierTransaction']
             replacement, fields = audit_protected_receipt(
-                clients, producer, expected, observed, approval, receipt, quantum, validator, record)
+                clients, producer, expected, observed, approval, receipt, quantum, validator, record, log_dirs)
         except ValueError:
             if chain_identity(rpc, expected)[1] != stamp:
                 raise ContextMoved('selected branch moved during replacement receipt readback')
@@ -1292,7 +1313,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         receipt, quantum = candidate
         receipt_reads += 1
         record = data / f'receipt-observation-{receipt_reads:04d}.json'
-        observed, fields = audit_protected_receipt(clients, producer, expected, original, approval, receipt, quantum, validator, record)
+        observed, fields = audit_protected_receipt(clients, producer, expected, original, approval, receipt, quantum, validator, record, log_dirs)
         return dict(version=1, registration=registration, expected=expected, original=observed['origin'], **fields)
 
     result = until('same-claim receipt block and validated spent quantum', receipt_read, admitted=True)
