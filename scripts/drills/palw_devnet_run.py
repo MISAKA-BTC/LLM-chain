@@ -14,7 +14,7 @@ from protected_private_registration_run import (
 )
 from palw_devnet_live import observe
 from palw_devnet_assignment import ensure_assignment
-from palw_devnet_studio import run_queue
+from palw_devnet_studio import can_resume_committed, resume_committed, run_queue
 from palw_devnet_quote import await_quote
 from rfc12_acceptance_observe import sha256_file
 
@@ -95,6 +95,8 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
         stage = 'settlement'
     elif (previous / 'studio/original.json').is_file():
         stage = 'claim'
+    elif can_resume_committed(previous / 'studio-queue'):
+        stage = 'queued'
     elif (previous / 'studio-queue/request.json').exists():
         raise ValueError(f'Studio queue request already issued; inspect signed submission and resume the same job: {previous}')
     elif (previous / 'registration-result.json').is_file():
@@ -107,7 +109,7 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
         raise ValueError(f'registration interrupted; inspect signed submission checkpoint: {previous}')
     # Validate before publishing a successor. A rejected checkpoint stays current.
     warmup_checkpoint(cfg, previous, bootstrap, studio=stage == 'studio', admitted=stage in ('claim','settlement'),
-                      settlement=stage == 'settlement', tokenizer=stage == 'active_tokenizer', after_ticket_loss=after_ticket_loss)
+                      settlement=stage == 'settlement', tokenizer=stage == 'active_tokenizer', after_ticket_loss=after_ticket_loss, queued=stage == 'queued')
     return {'resume_' + stage: previous}
 
 
@@ -148,6 +150,9 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
                     return
 
         def registered(registration, clients, step, logs, executor):
+            if 'resume_queued' in resume:
+                write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash'], resumed=True))
+                return resume_committed(cfg, out, previous, registration, clients, step, logs, executor)
             if after_ticket_loss:
                 from protected_claim_observation import block_read
                 loss = json.loads((previous / 'studio/ticket-loss.json').read_bytes())

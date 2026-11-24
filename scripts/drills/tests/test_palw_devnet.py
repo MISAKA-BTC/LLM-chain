@@ -254,3 +254,21 @@ class DevnetTests(unittest.TestCase):
                     dict(receiptAudit=dict(nativeReceiptEnvelopeValidated=True))))
                 self.assertEqual(resume_options(root,cfg),dict(resume_settlement=root))
                 self.assertTrue(check.call_args.kwargs['settlement'])
+
+    def test_retain_one_committed_job_only_after_an_unambiguous_pre_sign_refusal(self):
+        from palw_devnet_studio import QUOTE_MOVED, can_resume_committed
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'outbox').mkdir()
+            job = 'ab' * 64
+            stem = root / 'outbox' / ('fp-job-' + job[:16])
+            (root / 'committed.json').write_text(json.dumps(dict(status='committed', fp_job_id=job)))
+            stem.with_suffix('.commitment-unsigned.borsh').write_bytes(b'locally retained')
+            log = root / 'rail.log'
+            log.write_text('connection closed after submit')
+            self.assertFalse(can_resume_committed(root))
+            log.write_text('job: ' + QUOTE_MOVED)
+            self.assertTrue(can_resume_committed(root))
+            (root / 'rail-attempt-001.log').write_text(QUOTE_MOVED)
+            (root / 'rail-attempt-002.log').write_text(QUOTE_MOVED)
+            self.assertFalse(can_resume_committed(root))
