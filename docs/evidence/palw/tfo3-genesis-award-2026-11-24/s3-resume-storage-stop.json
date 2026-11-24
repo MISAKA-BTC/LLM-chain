@@ -1,0 +1,34 @@
+{
+  "reasonCode": "local-free-space-guard",
+  "observedExit": {
+    "status": "stopped",
+    "exitCode": 130
+  },
+  "freeBytesAtRead": 2477715456,
+  "minimumFreeBytes": 3221225472,
+  "lastClockStep": {
+    "blockCount": 3365,
+    "difficulty": 1.0000001192093038,
+    "headerCount": 3365,
+    "network": "testnet-12",
+    "pastMedianTime": 1789085853871,
+    "pruningPointHash": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "sink": "db92bedd6ebfa287fb91fe0bb8d77d4dab19acf27c619fe96e6dc867f9dd6c3e176d3f47c0a0134f28240d49e7979182776e05c9aef1d5b8b4e04e0374f374fd",
+    "tipHashes": [
+      "db92bedd6ebfa287fb91fe0bb8d77d4dab19acf27c619fe96e6dc867f9dd6c3e176d3f47c0a0134f28240d49e7979182776e05c9aef1d5b8b4e04e0374f374fd"
+    ],
+    "virtualDaaScore": 3365,
+    "virtualParentHashes": [
+      "db92bedd6ebfa287fb91fe0bb8d77d4dab19acf27c619fe96e6dc867f9dd6c3e176d3f47c0a0134f28240d49e7979182776e05c9aef1d5b8b4e04e0374f374fd"
+    ]
+  },
+  "selectedParent": "6573483b1f397cc9cb930fc7ec8fbd5a2827291fa7ec91cd1f04cdf36661a50dbdd40a1e3382345a5a45c1981bfa37ac1b3a43bbf184acd140f8c88fb6ca3f74",
+  "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+  "genesis": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+  "checkpoint": "796e4905b2a7451d8f87de43aae5d685",
+  "checkpointDaa": 3293,
+  "stage": "Final pending at last observed step",
+  "stateRoot": null,
+  "stateRootObservation": "stop guard requested cooperative shutdown before a rooted final readback",
+  "retryCondition": "restore working space for three RocksDB stores while retaining original snapshot and the admitted claim"
+}

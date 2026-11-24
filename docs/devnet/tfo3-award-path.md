@@ -22,3 +22,5 @@ python3 scripts/drills/palw_receipt_archive_suffix.py \
   --archive "$HOME/Downloads/misaka-tn1-settled-receipt-20261121.jsonl.zst" \
   --validator target/debug/examples/tfo3-archive-suffix --output ./historical-receipt.json
 ```
+
+最小プールの独立試験は `cargo run --locked -p kaspa-consensus-core --example tfo3_gate_c_minimum_pool` で実行する。S3と同じ区分のgenesis設定で通常の適格性判定と復元抽選を呼び、producerのみのプールが空になることと、成熟した別operatorが1人なら75位置すべてがそのbondに割り当てられることを確認する。必要な賛成は41位置。このfixtureは割り当てまでを検証し、認証署名の生成やFinalの成立は扱わない。実走の8席の構成は保存済みS3台帳に従う。
