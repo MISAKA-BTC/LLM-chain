@@ -117,6 +117,11 @@ parent/root. Restore that ID at the same home, then run `up` and queue `test awa
 The owner checks the completed registration on the reopened peers before Studio.
 The registration carriers and their fees are incurred only on the original run.
 
+After a recorded ticket loss, keep that run's evidence. Restore the registered
+snapshot, start the owner, and submit a distinct input, for example
+`./scripts/palw-devnet test award --prompt 'What is basalt?'`. Each live run
+queues one inference and records the exact submitted prompt.
+
 The snapshot ID is printed as JSON. Snapshot data lives in a private sibling
 directory named `.<home-name>.snapshots`. Restore uses the original absolute
 home so bootstrap paths, clock, evidence links and DB lineage continue to resolve.

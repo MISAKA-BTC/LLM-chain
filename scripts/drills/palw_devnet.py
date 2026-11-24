@@ -173,7 +173,12 @@ def main():
     parser.add_argument('--config', type=Path, help='existing P200 run.json for online observation')
     parser.add_argument('--databases', type=Path, help='owned directory containing peer-0..2 for persisted fee outputs')
     parser.add_argument('--claim', help='native claim id for diagnose')
+    parser.add_argument('--prompt', help='submit this prompt as a fresh live Studio inference')
     args = parser.parse_args()
+    if args.prompt is not None and (args.command, args.scenario, args.mode) != ('test', 'award', 'full'):
+        parser.error('--prompt requires a live test award')
+    if args.prompt is not None and not args.prompt.strip():
+        parser.error('--prompt must contain text')
     try:
         if (args.short_award or args.genesis_model) and args.command not in ('init', 'up'):
             parser.error('select a genesis profile with init or up')
@@ -216,7 +221,7 @@ def main():
                         if not bytes.fromhex(cfg['registration']['salt']).startswith(expected):
                             raise ValueError('the existing home belongs to a different genesis profile')
                     return serve(home, cfg)
-            out = control(home, args.scenario or args.command)
+            out = control(home, args.scenario or args.command, args.prompt)
             return wait_command(home, out, args.scenario or args.command)
         if args.online or args.command == 'diagnose':
             if args.command == 'init' or (args.command == 'diagnose' and not args.claim):

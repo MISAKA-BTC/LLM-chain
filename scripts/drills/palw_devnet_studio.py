@@ -14,7 +14,7 @@ from protected_private_registration_run import (
 )
 
 
-def run_queue(config, output, registration, clients, step, logs, executor):
+def run_queue(config, output, registration, clients, step, logs, executor, prompt):
     studio = config['studio']
     settings = json.loads(Path(studio['settings']).read_bytes())
     node = settings['node']
@@ -95,11 +95,11 @@ def run_queue(config, output, registration, clients, step, logs, executor):
 
         health = wait_until(time.monotonic() + config['startupTimeoutSeconds'], ready)
         write_new(directory / 'health.json', health)
-        write_new(directory / 'request.json', dict(prompt=studio['prompt']))
-        queued = request(queue_url, dict(prompt=studio['prompt']))
+        write_new(directory / 'request.json', dict(prompt=prompt))
+        queued = request(queue_url, dict(prompt=prompt))
         write_new(directory / 'enqueued.json', queued)
         job = read_committed_queue_row(studio['port'], queued['id'], time.monotonic() + studio['timeoutSeconds'])
-        require(job['gateway_url'] == gateway_url and job['prompt'] == studio['prompt'], 'Studio committed another request')
+        require(job['gateway_url'] == gateway_url and job['prompt'] == prompt, 'Studio committed another request')
         write_new(directory / 'committed.json', job)
         stem = outbox / ('fp-job-' + hash64(job['fp_job_id'])[:16])
         funding = require_independent_funding(clients[producer], bond, 0)

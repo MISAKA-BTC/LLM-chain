@@ -38,13 +38,26 @@ def latest(home):
     return home / name
 
 
-def control(home, command):
+def control(home, command, prompt=None):
     with (home / 'owner.lock').open('r') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             out = latest(home)
-            (out / (command + '.request')).touch(exist_ok=True)
+            request = out / (command + '.request')
+            if command == 'award':
+                payload = json.dumps({'prompt': prompt}) if prompt is not None else ''
+                # Publish complete input once, including when two clients queue at once.
+                with tempfile.NamedTemporaryFile('w', dir=out) as staged:
+                    staged.write(payload)
+                    staged.flush()
+                    try:
+                        os.link(staged.name, request)
+                    except FileExistsError:
+                        if request.read_text() != payload:
+                            raise ValueError('a different Studio inference is already queued')
+            else:
+                request.touch(exist_ok=True)
             return out
         raise ValueError('devnet is stopped')
 
@@ -132,7 +145,9 @@ def serve(home, cfg):
             if observed['native']['issues']:
                 raise ValueError('admission prerequisites: ' + ', '.join(observed['native']['issues']))
             await_quote(cfg, out, registration['chain'], clients, executor, step)
-            return run_queue(cfg, out, registration, clients, step, logs, executor)
+            payload = (out / 'award.request').read_text()
+            prompt = json.loads(payload)['prompt'] if payload else cfg['studio']['prompt']
+            return run_queue(cfg, out, registration, clients, step, logs, executor, prompt)
 
         watcher = threading.Thread(target=stop_requested, daemon=True)
         watcher.start()
