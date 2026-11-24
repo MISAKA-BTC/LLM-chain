@@ -250,3 +250,14 @@ python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py
 従来のrestoreは、既存homeをbackupへ移してから復元台帳をhomeへ移す間にプロセスが終了すると、次のupが空のhomeと判断できた。現在はコピーとmanifest照合の後、元台帳・復元台帳のデバイス番号とinode、退避先を記録して同期し、その後に名前を切り替える。復元先のnative identityと、該当する場合は登録記録を照合してから復元完了を記録する。途中で停止した場合は、次にup・init・snapshot・restoreがlifecycle lockを取った時点で未完了の切替を戻す。記録と異なるディレクトリが置かれていれば停止する。
 
 短時間fixtureは、元台帳を退避した直後、復元台帳を設置した直後、検証を終えた直後に子プロセスを終了させた。元homeが存在しなかった場合も照合した。復元台帳を戻す処理と元台帳を戻す処理の直後に再度終了しても、次回の起動前に未決済報酬を含む元台帳を回復した。検証済みの場合は復元台帳がhomeに残り、元台帳をbackupから読めた。保存snapshotは全ケースで維持された。管理試験26件が1.91秒で成功。対象はプロセス停止で、電源断実機試験は未実施。
+
+### MOE2決済receiptを含むsnapshotの復元
+
+Pruned NodeがPALW状態を復元するとき、永久LP receiptに保存された決済直前の市場からRFC-0064の整数quoteを再計算し、買付数量・LP投入量・burn・決済直後の市場全体を照合する。LPを発行しない少額決済では、決済後のreserve、buyback累計、Position在庫とretired累計を逆算してから同じ計算を適用する。delta取込でも同じquote検査を使い、同一ブロックの実際の市場差分と予算debitを引き続き照合する。
+
+MOE2単体8件が成功した。隔離3プロセスの登録・決済・reorg fixtureは2.35秒で完了。3者とも買付4,800,000,000 sompi、永久LP投入3,200,000,000 sompi、Position burn 1単位、Miner 6,400,000,000 sompi、Panel 1,600,000,000 sompiを観測した。正常な保存状態の再読込と巻戻しに成功し、決済前市場のbuyback累計が変わった状態、およびreceiptとquoteのburn量が同時に1単位ずれた状態の復元は拒否された。fixtureのwork識別子は会計試験用に与えている。実LLM受賞またはEVM残高との一貫決済はこの試験の検証範囲外。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib palw_model_market_v1::moe2
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture
+```

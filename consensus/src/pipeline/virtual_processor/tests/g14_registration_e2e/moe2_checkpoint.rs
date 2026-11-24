@@ -1374,6 +1374,23 @@ pub(super) async fn check_exec_settlement_rewind(
     }
 
     let mut carried = PalwStateCarriageV2::from_state(&child);
+    // An internally matching receipt and quote must still reproduce the AMM
+    // transition from the historical pre-market, independently of today's pool.
+    let mut bad_market = carried.clone();
+    let row = bad_market.private_moe2_exec_settlements.get_mut(&claim).unwrap();
+    row.permanent_liquidity.as_mut().unwrap().before.buyback_sompi += 1;
+    assert!(matches!(
+        bad_market.into_state(params, None),
+        Err(PalwStateV2Error::CarriageInconsistent(ref why)) if why == "inconsistent private MOE2 EXEC settlement"
+    ));
+    let mut bad_burn = carried.clone();
+    let row = bad_burn.private_moe2_exec_settlements.get_mut(&claim).unwrap();
+    row.reward.allocation.market.as_mut().unwrap().retired_units += 1;
+    row.permanent_liquidity.as_mut().unwrap().retired_units += 1;
+    assert!(matches!(
+        bad_burn.into_state(params, None),
+        Err(PalwStateV2Error::CarriageInconsistent(ref why)) if why == "inconsistent private MOE2 EXEC settlement"
+    ));
     let mut false_release = carried.clone();
     false_release.private_moe2_exec_settlements.get_mut(&claim).unwrap().reward.miner_now += 1;
     assert!(matches!(false_release.into_state(params, None), Err(PalwStateV2Error::CarriageInconsistent(_))));

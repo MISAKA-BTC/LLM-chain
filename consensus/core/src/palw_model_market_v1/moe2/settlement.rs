@@ -484,25 +484,26 @@ impl Moe2NativeExecSettlement {
     pub(crate) fn has_consistent_reward(&self) -> bool {
         let Moe2RewardAllocation { miner, panel_pool, market } = self.reward.allocation;
         let Some(workers) = miner.checked_add(panel_pool) else { return false };
+        let Some(total) = self.total_reward() else { return false };
         if self.reward.miner_now > miner
             || self.reward.panel_now > panel_pool
             || ((self.reward.miner_now, self.reward.panel_now) != (miner, panel_pool) && self.reward.vest_until.is_none())
             || (panel_pool != 0 && (market.is_none() || panel_pool != workers / 5))
-            || market.is_some_and(|q| {
-                q.split.workers != workers || self.total_reward().is_none_or(|total| q.split != Moe2RewardSplit::additional(total))
-            })
+            || market.is_some_and(|q| q.split.workers != workers || q.split != Moe2RewardSplit::additional(total))
         {
             return false;
         }
         match (self.reward.allocation.market, self.permanent_liquidity) {
             (Some(q), Some(lp)) => {
                 q.split.liquidity > 0
+                    && q.reproduced_by(&lp.before, total)
                     && (lp.claim, lp.model, lp.artifact_root, lp.position)
                         == (self.claim, self.model, self.artifact_root, self.position)
                     && (lp.after, lp.purchase, lp.liquidity, lp.purchased_units, lp.liquidity_units, lp.retired_units)
                         == (q.after, q.split.purchase, q.split.liquidity, q.purchased_units, q.liquidity_units, q.retired_units)
             }
-            (market, None) => market.is_none_or(|q| q.split.liquidity == 0),
+            (Some(q), None) => q.before_purchase_only().is_some_and(|before| q.reproduced_by(&before, total)),
+            (None, None) => true,
             (None, Some(_)) => false,
         }
     }

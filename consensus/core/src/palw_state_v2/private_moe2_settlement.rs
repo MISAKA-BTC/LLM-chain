@@ -7,9 +7,8 @@ use crate::config::params::Params;
 use crate::palw_bond_budget_v1::{PALW_BUDGET_TABLE_CLAIMS_V1, PalwBudgetClaimRowV1, palw_bond_budget_export_cap_v1};
 use crate::palw_mode_v2::PalwConsensusMode;
 use crate::palw_model_market_v1::moe2::{
-    Moe2ModelAllocation, Moe2QuantityLimits, Moe2RegisteredModel, Moe2RewardSplit,
+    Moe2ModelAllocation, Moe2RegisteredModel, Moe2RewardSplit,
     award_reference::{Moe2AwardReference, Moe2AwardSource},
-    quote_additional_reward,
     settlement::{
         Moe2ExecSlot, Moe2NativeExecSettlement, Moe2Position, Moe2PreDrawQuote, Moe2SettledReward, Moe2SettlementBook,
         Moe2SettlementError, Moe2SettlementFunding, Moe2SettlementUndo, Moe2WorkerRelease,
@@ -459,17 +458,7 @@ pub(super) fn check_exec_settlement_debit_v1(
         market => (prefix, market.map(|quote| quote.after)),
     };
     if let Some((market, quote)) = before_market.zip(allocation.market) {
-        let bounds = Moe2QuantityLimits {
-            max_reward: total,
-            max_purchase_sompi: quote.split.purchase,
-            min_out: quote.purchased_units,
-            max_purchase_units: quote.purchased_units,
-            max_lp_sompi: quote.split.liquidity,
-            max_lp_units: quote.liquidity_units,
-        };
-        if quote_additional_reward(&market, total, bounds) != Ok(quote)
-            || record.permanent_liquidity.is_some_and(|lp| lp.before != market)
-        {
+        if !quote.reproduced_by(&market, total) || record.permanent_liquidity.is_some_and(|lp| lp.before != market) {
             return Err(mismatch());
         }
     }

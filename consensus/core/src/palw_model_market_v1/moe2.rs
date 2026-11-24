@@ -100,6 +100,37 @@ pub struct Moe2MarketQuote {
     pub after: PalwModelMarketV1,
 }
 
+impl Moe2MarketQuote {
+    /// Replay the two recorded legs without consulting the current market,
+    /// which may have traded since this receipt was written.
+    pub(crate) fn reproduced_by(self, before: &PalwModelMarketV1, reward: u64) -> bool {
+        let bounds = Moe2QuantityLimits {
+            max_reward: reward,
+            max_purchase_sompi: self.split.purchase,
+            min_out: self.purchased_units,
+            max_purchase_units: self.purchased_units,
+            max_lp_sompi: self.split.liquidity,
+            max_lp_units: self.liquidity_units,
+        };
+        quote_additional_reward(before, reward, bounds) == Ok(self)
+    }
+
+    /// Without an LP leg the receipt carries only the post-market. Undo the
+    /// purchase and retirement counters before checking the forward quote.
+    fn before_purchase_only(self) -> Option<PalwModelMarketV1> {
+        if self.split.liquidity != 0 {
+            return None;
+        }
+        Some(PalwModelMarketV1 {
+            msk_reserve: self.after.msk_reserve.checked_sub(self.split.purchase)?,
+            buyback_sompi: self.after.buyback_sompi.checked_sub(self.split.purchase)?,
+            position_units: self.after.position_units.checked_add(self.retired_units)?,
+            retired_units: self.after.retired_units.checked_sub(self.retired_units)?,
+            ..self.after
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moe2QuoteRefusal {
     InvalidMarket,
@@ -247,6 +278,22 @@ mod tests {
         let mut market = PalwModelMarketV1::seed_v1(1, 1_000, Default::default());
         market.position_units = 10_000;
         market
+    }
+
+    #[test]
+    fn purchase_only_checkpoint_replays_from_its_own_post_market() {
+        let before = market();
+        for reward in [3, 4] {
+            let quote = quote_additional_reward(&before, reward, LIMITS).unwrap();
+            assert_eq!(quote.before_purchase_only(), Some(before));
+            assert!(quote.reproduced_by(&before, reward));
+            let mut wrong = quote;
+            wrong.purchased_units += 1;
+            assert!(!wrong.reproduced_by(&wrong.before_purchase_only().unwrap(), reward));
+        }
+        let mut underfunded = quote_additional_reward(&before, 4, LIMITS).unwrap();
+        underfunded.after.buyback_sompi = 0;
+        assert!(underfunded.before_purchase_only().is_none());
     }
 
     #[test]
