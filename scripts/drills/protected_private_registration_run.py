@@ -621,9 +621,9 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
                             kernel = rpc.call('getPalwKernelClaim', dict(claimId=claim))
                             if kernel.get('diagnosticJson'):
                                 row['diagnostic'] = json.loads(kernel['diagnosticJson'])
-                        if (vesting['available'] and vesting['native']['tipDaa'] == before['virtualDaaScore']
-                                and chain_identity(rpc, expected)[1] == stamp):
+                        if vesting['available'] and chain_identity(rpc, expected)[1] == stamp:
                             row['stateRoot'] = hash64(vesting['stateRoot'])
+                            row['appliedDaa'] = unsigned(vesting['native']['tipDaa'])
                     except Exception as diagnostic_error:
                         row['readError'] = str(diagnostic_error)
                     peers_at_failure.append(row)
