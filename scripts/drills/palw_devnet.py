@@ -83,9 +83,9 @@ def initialize(args, report):
     tools, files = report['binaries'], report['artifacts']
     base = args.port_base
     node = tools['misaka-rfc12-private-node']
-    salt_prefix = b'MISAKA/TFO3/G1/' if args.genesis_model else b'MISAKA/P200/V1/'
+    salt_prefix = b'MISAKA/TFO3/G2/' if args.genesis_model else b'MISAKA/P200/V1/'
     if args.short_award:
-        salt_prefix = b'MISAKA/TFO3/S2/'
+        salt_prefix = b'MISAKA/TFO3/S3/'
     salt = (salt_prefix + secrets.token_bytes(17)).hex()
     policy = read(PROFILE / 'policy.json')
     policy['tokenizer_policy_path'] = str(PROFILE / 'tokenizer-policy.borsh')
@@ -146,7 +146,7 @@ def initialize(args, report):
                       consensusParamsId=boot['profile']['consensusParamsId'], networkDomain=boot['networkDomain'],
                       commit=subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'], text=True).strip(),
                       binarySha256={k:sha256_file(v) for k,v in tools.items()},
-                      executables=tools, modelSha256=read(PROFILE / 'model-sha256.json'), seats=SEATS,
+                      executables=tools, modelSha256=read(PROFILE / 'model-sha256.json'), seats=[[peer["seat"], *peer["extraSeats"]] for peer in topology],
                       inputSha256={str(path):sha256_file(path) for path in (
                           *files.values(), manifest, home / 'policy.json', home / 'planning.json',
                           home / 'publisher.json', home / 'studio.json', home / 'run.json',
@@ -169,7 +169,7 @@ def main():
     parser.add_argument('--port-base', type=int, default=54700)
     parser.add_argument('--min-free-bytes', type=int, default=536870912, help='minimum free bytes before initialization (larger Full runs need additional space)')
     profiles = parser.add_mutually_exclusive_group()
-    profiles.add_argument('--short-award', action='store_true', help='initialize with the Studio genesis model and S2 heartbeat and receipt difficulty')
+    profiles.add_argument('--short-award', action='store_true', help='initialize with the Studio genesis model and S3 funded collateral, heartbeat and receipt difficulty')
     profiles.add_argument('--genesis-model', action='store_true', help='initialize with the Studio TIR model at genesis')
     parser.add_argument('--registered', action='store_true', help='require a reusable, pre-inference registration snapshot')
     parser.add_argument('--online', action='store_true', help='inspect the selected state on all three configured peers')
@@ -223,7 +223,7 @@ def main():
                         initialize(args, report)
                     cfg = read(home / 'run.json')
                     if args.short_award or args.genesis_model:
-                        expected = b'MISAKA/TFO3/S2/' if args.short_award else b'MISAKA/TFO3/G1/'
+                        expected = (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/S3/') if args.short_award else (b'MISAKA/TFO3/G1/', b'MISAKA/TFO3/G2/')
                         if not bytes.fromhex(cfg['registration']['salt']).startswith(expected):
                             raise ValueError('the existing home belongs to a different genesis profile')
                     return serve(home, cfg, args.resume_node)

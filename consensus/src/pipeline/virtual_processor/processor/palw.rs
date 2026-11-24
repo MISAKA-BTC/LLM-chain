@@ -2534,6 +2534,7 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
         id: kaspa_hashes::Hash64,
+        candidate_daa: u64,
     ) -> Option<serde_json::Value> {
         use kaspa_consensus_core::palw_freeprompt_v3::{fp_draw_slot_v3, fp_quantum_ticket_v3};
         use kaspa_consensus_core::palw_pwu::palw_ticket_admits_v1;
@@ -2573,8 +2574,20 @@ impl VirtualStateProcessor {
         } else {
             u128::MAX
         };
+        let carve = params.worker_carve_at(
+            self.coinbase_manager.calc_block_subsidy(candidate_daa),
+            self.palw_escrow_carve_at(candidate_daa, candidate_daa),
+        );
+        let budget_fits = state.bond_budget_spend_fits_v1(params, &id, candidate_daa, || carve);
+        let export_hold = params.bond_budget().filter(|mirror| mirror.active_at(candidate_daa)).map(|mirror| {
+            let cap = kaspa_consensus_core::palw_bond_budget_v1::palw_bond_budget_export_cap_v1(&mirror.policy, claim.reserved);
+            serde_json::json!({"untilDaa": final_daa.saturating_add(mirror.policy.liability_hold_daa), "capSompi": cap.to_string()})
+        });
         Some(serde_json::json!({
             "selectedParent": point.block, "beaconBlock": beacon.beacon_block, "beaconDaa": beacon.beacon_daa,
+            "candidateDaa": candidate_daa, "workerCarveSompi": carve.to_string(),
+            "budgetRefusalStateRoot": (!budget_fits).then(|| state.state_root()),
+            "spendBudgetFits": budget_fits, "exportHold": export_hold, "claimReserveSompi": claim.reserved.to_string(),
             "lastEligibleDaa": end, "target": target.to_string(), "maximumRemainingTarget": maximum.to_string(),
             "tickets": tickets.iter().map(u128::to_string).collect::<Vec<_>>(), "winningIndices": winners,
             "allLoseThroughDeadline": tickets.iter().all(|&ticket| !palw_ticket_admits_v1(ticket, maximum))
@@ -4781,6 +4794,16 @@ impl VirtualStateProcessor {
             let PalwClaimSourceV2::FreePrompt { quanta, spent } = &claim.source else {
                 continue;
             };
+            // Receipt candidates use the model worker carve. Apply the same strict
+            // ADR-0176 budget and export hold the selected-parent admission checks.
+            if !state.bond_budget_spend_fits_v1(state_params, claim_id, candidate_daa, || {
+                state_params.worker_carve_at(
+                    self.coinbase_manager.calc_block_subsidy(candidate_daa),
+                    self.palw_escrow_carve_at(candidate_daa, candidate_daa),
+                )
+            }) {
+                continue;
+            }
             if forfeited.as_ref().is_some_and(|roots| roots.contains(&claim.execution_root)) {
                 continue;
             }

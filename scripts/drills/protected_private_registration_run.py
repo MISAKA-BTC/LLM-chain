@@ -1432,7 +1432,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
     next_attempt_yield = 0
     attempt_yields = 0
     salt = config.get('registration', {}).get('salt', '')
-    genesis_model = any(salt.startswith(tag.hex()) for tag in (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/G1/'))
+    genesis_model = any(salt.startswith(tag.hex()) for tag in (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/G1/', b'MISAKA/TFO3/S3/', b'MISAKA/TFO3/G2/'))
 
     def receipt_read():
         nonlocal receipt_reads, next_attempt_yield, attempt_yields
@@ -1451,8 +1451,13 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
                           dict(parent=parent, daa=current['tipDaa'], elapsedSeconds=time.monotonic()-began))
                 if rpc.call('getBlockDagInfo')['sink'] != parent:
                     raise ContextMoved('native block arrived while obtaining the draw beacon')
+            if draw and draw['winningIndices'] and draw.get('spendBudgetFits') is False:
+                blocked = data / 'winning-draw-budget-refusal.json'
+                if not blocked.exists():
+                    write_new(blocked, dict(reason='RECEIPT_BOND_BUDGET', claim=expected['claim'], draw=draw,
+                                            stateRoot=draw['budgetRefusalStateRoot'], retry='candidate budget fits on selected parent'))
             if (draw and draw['winningIndices'] and draw['beaconBlock'] not in offered_beacons
-                    and current['tipDaa'] <= draw['lastEligibleDaa']):
+                    and draw.get('spendBudgetFits', True) and current['tipDaa'] <= draw['lastEligibleDaa']):
                 # Keep the native winner's parent available for template signing. Driving another
                 # heartbeat immediately can stale a valid template while the producer is hashing it.
                 beacon = hash64(draw['beaconBlock'])

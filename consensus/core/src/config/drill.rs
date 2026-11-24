@@ -67,6 +67,8 @@ use kaspa_muhash::MuHash;
 /// The salt's width: 32 bytes, 64 hex characters (`openssl rand -hex 32`). One width, so a salt is
 /// one string an operator copies between hosts and never a prefix of another drill's.
 pub const PALW_DRILL_SALT_LEN_V1: usize = 32;
+const TFO3_FUNDED_SHORT_TAG: &[u8; 15] = b"MISAKA/TFO3/S3/";
+const TFO3_FUNDED_FULL_TAG: &[u8; 15] = b"MISAKA/TFO3/G2/";
 const TFO3_SHORT_CLOCK_TAG: &[u8; 15] = b"MISAKA/TFO3/S2/";
 const TFO3_SHORT_AWARD_GENESIS_TAG: &[u8; 15] = b"MISAKA/TFO3/S1/";
 const TFO3_MODEL_GENESIS_TAG: &[u8; 15] = b"MISAKA/TFO3/G1/";
@@ -106,6 +108,8 @@ impl PalwDrillSaltV1 {
             || self.0.starts_with(TFO3_MODEL_GENESIS_TAG)
             || self.0.starts_with(TFO3_SHORT_AWARD_GENESIS_TAG)
             || self.0.starts_with(TFO3_SHORT_CLOCK_TAG)
+            || self.0.starts_with(TFO3_FUNDED_SHORT_TAG)
+            || self.0.starts_with(TFO3_FUNDED_FULL_TAG)
     }
 
     pub fn from_bytes(bytes: [u8; PALW_DRILL_SALT_LEN_V1]) -> Result<Self, PalwDrillSaltErrorV1> {
@@ -463,16 +467,28 @@ impl crate::config::params::Params {
     }
 
     pub fn has_tfo3_model_genesis(&self) -> bool {
-        self.has_protected_drill_tag(TFO3_MODEL_GENESIS_TAG) || self.has_tfo3_short_award_genesis()
+        self.has_protected_drill_tag(TFO3_MODEL_GENESIS_TAG)
+            || self.has_protected_drill_tag(TFO3_FUNDED_FULL_TAG)
+            || self.has_tfo3_short_award_genesis()
     }
 
     pub fn has_tfo3_short_award_genesis(&self) -> bool {
-        self.has_protected_drill_tag(TFO3_SHORT_AWARD_GENESIS_TAG) || self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG)
+        self.has_protected_drill_tag(TFO3_SHORT_AWARD_GENESIS_TAG)
+            || self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG)
+            || self.has_protected_drill_tag(TFO3_FUNDED_SHORT_TAG)
     }
 
-    /// S2 alone prices a private heartbeat at twelve bits; its genesis and ruleset commit the choice.
+    pub fn has_tfo3_funded_genesis(&self) -> bool {
+        self.has_protected_drill_tag(TFO3_FUNDED_FULL_TAG) || self.has_protected_drill_tag(TFO3_FUNDED_SHORT_TAG)
+    }
+
+    /// S2 and S3 price a private heartbeat at twelve bits; its genesis and ruleset commit the choice.
     pub fn heartbeat_work_log2_for_genesis(&self) -> u32 {
-        if self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG) { 12 } else { crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2 }
+        if self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG) || self.has_protected_drill_tag(TFO3_FUNDED_SHORT_TAG) {
+            12
+        } else {
+            crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2
+        }
     }
 
     fn has_protected_drill_tag(&self, tag: &[u8]) -> bool {

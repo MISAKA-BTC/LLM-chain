@@ -9013,6 +9013,7 @@ pub fn palw_v2_params_with_class_rows_v1(
     // than chosen here, because a class priced under a form its ruleset does not run is the
     // "figure measured under one configuration" defect ADR-0082 §1 opens with.
     let prompt_ids_form = params.palw_prompt_ids_form_at(0);
+    let funded_tfo3 = params.has_tfo3_funded_genesis();
     let tir_rules = if params.has_tfo3_model_genesis() {
         params.palw_class_semantics_v1 = Some(ForkActivation::always());
         (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(&mut params, Some(ForkActivation::always()));
@@ -9023,6 +9024,24 @@ pub fn palw_v2_params_with_class_rows_v1(
     let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &mut params.palw_consensus_mode else {
         unreachable!("palw_rc_params_from_artifacts installs a ConsensusV2 bundle or returns Err");
     };
+
+    // The private TFO3 workload reserved 101,295 sompi at the original floor price.
+    // At 25% export that cannot pay one 320,084,650,080-sompi worker share. These
+    // distinct genesis profiles lock 16 million times the actual claim collateral.
+    if funded_tfo3 {
+        let base = bundle.state.base_class_id();
+        let floor = bundle
+            .genesis_objects
+            .iter_mut()
+            .find_map(|object| match object {
+                crate::palw_state_v2::PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, .. } if *class_id == base => {
+                    Some(slash_value_per_pwu)
+                }
+                _ => None,
+            })
+            .ok_or(invalid("funded TFO3 genesis lacks the base class"))?;
+        *floor = floor.checked_mul(16_000_000).ok_or(invalid("funded TFO3 exposure price overflows"))?;
+    }
 
     // The floor's economics, read off the base assembly's own genesis object rather than restated:
     // a second spelling of the slash value would be a second place for it to drift.

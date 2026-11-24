@@ -4460,7 +4460,7 @@ impl ConsensusApi for Consensus {
     fn palw_claim_detail_v1(&self, claim: kaspa_consensus_core::Hash64) -> Result<Option<(u64, Option<String>)>, String> {
         self.virtual_processor.palw_user_view_v1_impl(|state, params, clock, anchor_delay| {
             let mut doc = kaspa_consensus_core::palw_user_views_v1::palw_claim_detail_json_v1(state, params, &claim, clock, anchor_delay)?;
-            if let Some(draw) = self.virtual_processor.tfo3_draw_view(state, params, claim) {
+            if let Some(draw) = self.virtual_processor.tfo3_draw_view(state, params, claim, clock.next_daa) {
                 doc["receiptDraw"] = draw;
             }
             Some(doc.to_string())
