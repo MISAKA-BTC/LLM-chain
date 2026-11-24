@@ -1,0 +1,188 @@
+"""Exercise a real selected-chain reorg in cold copies of a private TFO3 snapshot."""
+import argparse
+from contextlib import ExitStack, closing
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+
+from misaka_wrpc_json import WsRpc
+from palw_devnet import peers
+from palw_devnet_run import latest
+from palw_devnet_snapshot import copy_stopped_tree, inventory
+from protected_claim_observation import block_read, hash64, read_claim_detail, require
+from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
+from protected_private_registration_run import acknowledge_requested_slot, receipt_settlement_view, wait_until
+from protected_registration_workflow import chain_identity, write_new
+from rfc12_acceptance_observe import sha256_file
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def connect(port):
+    try:
+        return WsRpc('127.0.0.1', port, timeout=6)
+    except OSError:
+        return None
+
+
+def agreed(clients, expected):
+    views = [chain_identity(c, expected)[0] for c in clients]
+    return views[0] if all(v['sink'] == views[0]['sink'] for v in views) else None
+
+
+def heartbeat(clock, clients, expected, before):
+    permit = clock.directory / 'heartbeat-permit.json'
+    with tempfile.NamedTemporaryFile(mode='w', dir=clock.directory, delete=False) as stream:
+        json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=None), stream)
+    os.replace(stream.name, permit)
+    clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
+    request = clock.directory / f"heartbeat-slot-{before['sink']}-{before['virtualDaaScore']}.request"
+    request.touch()
+
+    def changed():
+        clock._alive()
+        view = agreed(clients, expected)
+        if view and view['sink'] != before['sink']:
+            return view
+        acknowledge_requested_slot(clock, before)
+        return None
+
+    try:
+        return wait_until(time.monotonic() + 60, changed)
+    finally:
+        request.unlink(missing_ok=True)
+
+
+def accounting(clients, expected, claim, receipt, payouts, quantum):
+    roots, spends = [], []
+    for c in clients:
+        vesting = c.call('getPalwRewardVesting', dict(bond='', payoutAddress='', claimId=claim or '',
+                        limit=1, after='', execAfter=''))
+        require(vesting['available'], 'PALW root unavailable')
+        roots.append(hash64(vesting['stateRoot']))
+        if claim:
+            detail = json.loads(read_claim_detail(c, claim)['viewJson'])
+            indices = detail['receiptQuanta']['spentIndices']
+            require(detail['claim']['phase'] == 'final' and detail['receiptQuanta']['spentIndicesComplete']
+                    and indices.count(quantum) == 1 and len(set(indices)) == len(indices), 'selected receipt spend changed')
+            spends.append(indices)
+    require(len(set(roots)) == 1 and (not spends or spends[1:] == spends[:-1]), 'peer accounting differs')
+    settlement = receipt_settlement_view(clients, expected, receipt, seen_payouts=payouts) if claim else None
+    require(not claim or settlement is not None, 'worker outpoint or native settlement unavailable')
+    return dict(roots=roots, spentIndices=spends, settlement=settlement)
+
+
+def run(home, snapshot, output, base, registered):
+    require(re.fullmatch('[0-9a-f]{32}', snapshot), 'invalid snapshot identifier')
+    image = home.parent / ('.' + home.name + '.snapshots') / snapshot
+    manifest, source = read(image / 'manifest.json'), image / 'data'
+    require(manifest['home'] == str(home) and inventory(source, home) == manifest['files'], 'snapshot inventory differs')
+    require(output.is_absolute() and not output.exists() and not output.is_relative_to(home)
+            and not output.is_relative_to(image.parent), 'use a fresh output outside the home and snapshots')
+    cfg = read(source / 'run.json')
+    run_dir = latest(source)
+    clock_state = read(run_dir / 'clock/clock.json')
+    boot = read(source / Path(cfg['registration']['bootstrap']).relative_to(home))
+    expected = dict(genesisHash=boot['profile']['genesis'], consensusParamsId=boot['profile']['consensusParamsId'])
+    require(clock_state['genesis'] == expected['genesisHash'] == manifest['identity']['genesis']
+            and manifest['identity']['profile'] == 'tfo3' and not boot['profile']['skipProofOfWork'], 'expected native TFO3 snapshot')
+    build = read(run_dir / 'node-build.json') if (run_dir / 'node-build.json').exists() else None
+    binary = Path(build['path'] if build else cfg['node'])
+    env = read(source / 'environment.json')
+    digest = build['sha256'] if build else env['binarySha256']['misaka-rfc12-private-node']
+    require(binary.is_file() and sha256_file(binary) == digest, 'snapshot executable differs')
+    policy = source / Path(boot['policyFile']).relative_to(home)
+    claim = receipt = payouts = quantum = None
+    if registered:
+        require(manifest.get('registration') and not (run_dir / 'studio/original.json').exists(), 'expected registered pre-inference snapshot')
+    else:
+        result = read(run_dir / 'result.json')
+        require(result['status'] == 'receipt-settled', 'reorg requires a settled live award')
+        claim, receipt, quantum = (result['receiptAudit'][k] for k in ('claim', 'block', 'quantumIndex'))
+        payouts = read(run_dir / 'studio/receipt-payout.json')
+    db_run = run_dir
+    while (db_run / 'warmup-resume.json').exists():
+        db_run = source / Path(read(db_run / 'warmup-resume.json')['source']).relative_to(home)
+    output.mkdir(mode=0o700)
+    alternatives = []
+    outcome = dict(snapshot=snapshot, expected=expected, claim=claim, receipt=receipt)
+    for branch, count, length, address in [('alternate', 2, 6, boot['workers']['payout']['address']),
+                                            ('original', 3, 2, boot['workers']['heartbeat']['address'])]:
+        work = output / branch
+        work.mkdir(mode=0o700)
+        topology = peers(base)[:count]
+        require(not {p[k] for p in topology for k in ('p2p','grpc','borsh','json')} &
+                {p[k] for p in cfg['peers'] for k in ('p2p','grpc','borsh','json')}, 'fork ports overlap the source')
+        with ExitStack() as stack:
+            clock = stack.enter_context(ProtectedHistoricalClock(work / 'clock', expected['genesisHash'],
+                                        boot['genesisTimestampMs'], clock_state['timestampMs']))
+            for i, ports in enumerate(topology):
+                appdir = work / f'peer-{i}'
+                copy_stopped_tree(db_run / f'peer-{i}', appdir)
+                args = ['--private-probe-salt=' + cfg['registration']['salt'], '--private-probe-protected-policy=' + str(policy),
+                        '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc', '--utxoindex',
+                        '--appdir=' + str(appdir), f"--listen=127.0.0.1:{ports['p2p']}", f"--rpclisten=127.0.0.1:{ports['grpc']}",
+                        f"--rpclisten-borsh=127.0.0.1:{ports['borsh']}", f"--rpclisten-json=127.0.0.1:{ports['json']}"]
+                if i == 0:
+                    args.append('--palw-heartbeat-miner-address=' + address)
+                clock.start_peer(f'peer-{i}', binary, args, heartbeat_permit=clock.directory / 'heartbeat-permit.json' if i == 0 else None)
+            clock.seal(timeout=60)
+            clients = [stack.enter_context(closing(wait_until(time.monotonic()+600, lambda p=p: connect(p['json'])))) for p in topology]
+            for c in clients[1:]:
+                c.call('addPeer', dict(peerAddress=dict(ip='127.0.0.1', port=base), isPermanent=True))
+            wait_until(time.monotonic()+60, lambda: True if all(c.call('getConnectedPeerInfo')['peerInfo'] for c in clients) else None)
+            view = wait_until(time.monotonic()+60, lambda: agreed(clients, expected))
+            if branch == 'alternate':
+                outcome['commonParent'] = view['sink']
+            require(view['sink'] == outcome['commonParent'], 'branches did not start from the same selected block')
+            for _ in range(length):
+                child = heartbeat(clock, clients, expected, view)
+                block = block_read(clients[0], child['sink'], transactions=True)
+                require(block['verboseData']['selectedParentHash'] == view['sink'] and block['header']['powAlgoId'] == 8,
+                        'unexpected branch extension')
+                view = child
+                if branch == 'alternate':
+                    alternatives.append(block)
+            outcome[branch] = dict(tip=view['sink'], daa=view['virtualDaaScore'])
+            if branch == 'original':
+                outcome['before'] = accounting(clients, expected, claim, receipt, payouts, quantum)
+                # Bring both owned historical clocks to the same time before delivering
+                # the separately validated branch. The heartbeat permit still pins its old parent.
+                while clock.current < outcome['alternate']['clockMs']:
+                    clock.advance_to(min(outcome['alternate']['clockMs'], clock.current + HEARTBEAT_INTERVAL_MS))
+                outcome['alternateSubmissions'] = []
+                for block in alternatives:
+                    response = clients[0].call('submitBlock', dict(block=block, allowNonDAABlocks=False))
+                    require(response['report']['type'] == 'success', f'alternate heartbeat rejected: {response}')
+                    outcome['alternateSubmissions'].append(dict(block=block['header']['hash'], report=response['report']))
+                def switched():
+                    state = agreed(clients, expected)
+                    return state if state and state['sink'] == outcome['alternate']['tip'] else None
+                wait_until(time.monotonic()+90, switched)
+                changes = [c.call('getVirtualChainFromBlock', dict(startHash=view['sink'], includeAcceptedTransactionIds=False,
+                             minConfirmationCount=None)) for c in clients]
+                require(all(view['sink'] in x['removedChainBlockHashes'] and outcome['alternate']['tip'] in x['addedChainBlockHashes']
+                            for x in changes), 'native branch removal/addition missing')
+                outcome['changes'] = changes
+                outcome['after'] = accounting(clients, expected, claim, receipt, payouts, quantum)
+                require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
+            else:
+                outcome[branch]['clockMs'] = clock.current
+        write_new(work / 'outcome.json', outcome[branch])
+    write_new(output / 'result.json', outcome)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--home', required=True, type=Path)
+    parser.add_argument('--snapshot', required=True)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--port-base', required=True, type=int)
+    parser.add_argument('--registered-preflight', action='store_true')
+    args = parser.parse_args()
+    run(args.home.resolve(), args.snapshot, args.output.resolve(), args.port_base, args.registered_preflight)

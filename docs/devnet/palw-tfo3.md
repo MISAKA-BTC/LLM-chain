@@ -149,6 +149,26 @@ The short run used `KASPAD_STORAGE_CAP_BYTES=3000000000` on each peer.
 The native storage manager meters the peer's local data and retains a free-space
 margin. Keep the environment setting for a resumed run on the same host.
 
+## Reorganize the selected suffix of a settled award
+
+Save a cold snapshot after the native owner reports `receipt-settled`. Run the
+following command with unused loopback ports and a fresh output directory.
+
+```sh
+python3 scripts/drills/palw_devnet_reorg.py --home "$HOME_DIR" --snapshot "$SNAPSHOT" \
+  --port-base 55720 --output "$OUTPUT_DIR"
+```
+
+The drill opens disposable copies of the snapshot. One pair generates six
+heartbeat blocks. A separate group of three selects two different heartbeat
+blocks from the same parent. Only the first peer in the latter group receives
+the competing branch over RPC. All three must report removal of the previous
+tip, selection of the competing tip and identical post-reorg roots. The real
+award precedes this fork. The reader checks its spent quantum and settled worker
+outpoint on both branches. `--registered-preflight` exercises transport and
+fork selection on a registered pre-inference snapshot. The resulting report
+has empty claim, spend and payment fields.
+
 ## Fast fixtures
 
 ```sh
