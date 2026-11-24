@@ -145,9 +145,30 @@ For the isolated genesis model the opener signs the registration objects and the
 separate devnet treasury funds the transaction fees. Panel change can depend on
 an unconfirmed transaction that cannot be selected in a Part's reserved block.
 
-The short run used `KASPAD_STORAGE_CAP_BYTES=3000000000` on each peer.
-The native storage manager meters the peer's local data and retains a free-space
-margin. Keep the environment setting for a resumed run on the same host.
+The November 24 S2 run paused at DAA 2575 under a 3.6 GB per-peer storage cap.
+It resumed on the same databases with `KASPAD_STORAGE_CAP_BYTES=5500000000`
+and `KASPAD_ROCKSDB_PRESET=hdd`. Allow room for all three databases, temporary
+compaction files and snapshots.
+
+### Original 24-bit heartbeat on Apple silicon
+
+The private node accepts optional nonce candidates over a local directory.
+For a G1 run, start the bounded Metal worker in another terminal with the same
+directory. The node checks each candidate with its normal header verifier.
+
+```sh
+export MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR="$(mktemp -d)"
+python3 scripts/drills/tfo3-heartbeat-metal/worker.py --dir "$MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR" \
+  --seconds 28800 --hash-limit 2199023255552 --batch 1048576 &
+scripts/palw-devnet up --home "$HOME_DIR"
+```
+
+The worker requires Apple's command-line developer tools and Metal. With no
+`--dir` it benchmarks a fixed input. Each batch checks its first full digest
+against the Python CPU implementation and checks each published 24-bit winner.
+The November 24 fixed-input run checked 134,217,728 nonces in 4.34 seconds on
+an M1 Max. A separate native Rust verification reproduced the winning digest
+and nonce saved in the evidence directory.
 
 ## Reorganize the selected suffix of a settled award
 

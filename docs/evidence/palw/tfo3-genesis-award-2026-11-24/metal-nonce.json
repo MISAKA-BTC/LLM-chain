@@ -1,0 +1,25 @@
+{
+  "kind": "isolated-24bit-heartbeat-nonce-benchmark",
+  "device": "Apple M1 Max",
+  "benchmark": {
+    "hashes": 134217728,
+    "seconds": 4.3359264170000005,
+    "hashesPerSecond": 30954798.373369165,
+    "winningBatches": 5
+  },
+  "cpuAndNativeVector": {
+    "work": {
+      "version": 1,
+      "network": "testnet-12",
+      "algo": 8,
+      "prehash": "12121212121212121212121212121212121212121212121212121212121212121212121212121212121212121212121212121212121212121212121212121212",
+      "timestamp": 42,
+      "bits": 553648127
+    },
+    "nonce": 30015611,
+    "digest": "42722c11f96ffb23a8e2f2fcb32329b016a3d0aa4a95e9a6f4c4886ef1c09179681a381eff408f16e28d57cf1e8233f6356a5a822f7ac57901e7753f4e000000"
+  },
+  "nativePowExitCode": 0,
+  "mailboxExitCode": 0,
+  "scope": "Fixed input; no block submitted."
+}
