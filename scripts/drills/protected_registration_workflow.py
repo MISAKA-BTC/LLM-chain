@@ -161,7 +161,7 @@ def next_control(view):
 
 
 class RegistrationWorkflow:
-    def __init__(self, config, output, rpc, progress=None):
+    def __init__(self, config, output, rpc, progress=None, relay_carrier=None):
         require(config['version'] == 1, 'unknown workflow version')
         bootstrap = json.loads(Path(config['bootstrap']).read_text())
         profile = bootstrap['profile']
@@ -200,6 +200,7 @@ class RegistrationWorkflow:
         self.output.mkdir(mode=0o700)
         write_new(self.output / 'input.json', config)
         self.deadline = time.monotonic() + config['workflowTimeoutSeconds']
+        self.relay_carrier = relay_carrier
         self.progress = progress or (lambda: time.sleep(0.1))
         self.prefix = [config['cli'], '--network', 'testnet-12', '--output', 'json',
                        '--rpc', f"127.0.0.1:{config['borshPort']}", '--palw-drill-genesis-salt', config['salt']]
@@ -253,6 +254,9 @@ class RegistrationWorkflow:
         carriers = result['carriers']
         require([c['object'] for c in carriers] == list(map(str, paths)), 'submitted object order/identity changed')
         require(len({c['txid'] for c in carriers}) == len(carriers), 'duplicate submitted transaction')
+        if self.relay_carrier:
+            for carrier in carriers:
+                self.relay_carrier(hash64(carrier['txid']))
         accepted = [self.acceptance(c['txid'], anchor) for c in carriers]
         write_new(self.output / (label + '-acceptance.json'), accepted)
         return accepted

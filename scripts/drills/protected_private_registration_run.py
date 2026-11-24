@@ -757,7 +757,6 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
                     require(block['verboseData']['isChainBlock'] is True and block['header']['daaScore'] == terminal['daa'],
                             'checkpoint registration Finish is no longer selected')
         else:
-            workflow = RegistrationWorkflow(registration, output / 'registration', clients[registrant], progress=step)
             def relay_control(txid, slot):
                 """Place the exact signed control at the heartbeat miner."""
                 nonlocal pending_control
@@ -777,6 +776,20 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
 
                 relay_registered_control(source, miner, txid, step_timeout, check_context)
 
+            def relay_carrier(txid):
+                # A fence reconnect can interrupt the registrant's first transaction announcement.
+                # Once the transaction has left its mempool the native acceptance reader takes over.
+                try:
+                    clients[registrant].call('getMempoolEntry', dict(transactionId=txid, includeOrphanPool=True,
+                                                                  filterTransactionPool=False))
+                except RuntimeError as error:
+                    if 'not found' in str(error):
+                        return
+                    raise
+                relay_control(txid, None)
+
+            workflow = RegistrationWorkflow(registration, output / 'registration', clients[registrant], progress=step,
+                                            relay_carrier=relay_carrier if isolated_node else None)
             result = workflow.execute(resume_inventory / 'registration' if resume_inventory else None,
                                       tkr_checkpoint=resume_tokenizer / 'registration' if resume_tokenizer else None,
                                       relay_control=relay_control)
