@@ -45,3 +45,12 @@ cargo test --locked -p kaspa-database --test private_palw_journal -- --ignored -
 決済後の3ピアreorg試験は、共通受賞ブロック以降の分岐を通常の合意で切り替える。各ピアの停止済み試験コピーでは、同じ実受賞ブロックの保存済みdeltaを支払子が認証したcarriageからメモリ内で巻き戻し、再適用する。`awardJournalReplay` に受賞直前・直後のroot、完全な状態の再現、各終了コードを記録する。
 
 Gate C適用中の旧決済方式では、決済後のreorg検証が選択状態のsafe frontierに一致するattemptのブロックhash、claim ID、受付DAA、Final DAA、認証DAAを取り出す。その受付DAAがworker UTXOの受付DAA以降であることを照合する。S3の保存済みDAA 4614で行った事前試験では、3ピアが同じattempt（受付4000、Final 4442、認証4512）を保持していた。この数値は受賞前のfrontierに対応する。
+
+S3の開発ビルドでは、3ピアのCourt journal圧縮がCPU時間を多く使う。既存の圧縮レベル12を保ち、ロック済みの `zstd-sys` だけに最適化を指定して隔離ノードをビルドできる。
+
+```sh
+cargo build --offline --locked --config 'profile.dev.package.zstd-sys.opt-level=3' \
+  -p kaspad --bin misaka-rfc12-private-node --features private-integration-clock
+```
+
+DAA 4614の同じ保存台帳から採取した16行（198,306,359バイト）を使い、同時にS3を稼働させた状態で比較した。通常の開発ビルドの書き込み・flushは20.44秒と19.12秒、最適化ビルドは4.35秒と3.67秒だった。各回の保存量は22,340,176バイトで、再オープン後の16件の値も元データと一致した。これはストレージ処理の測定値で、DAAあたりの実走時間は別に計測する。
