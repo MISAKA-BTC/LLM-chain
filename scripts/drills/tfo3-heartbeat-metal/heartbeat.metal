@@ -83,7 +83,7 @@ inline void keccak(thread ulong *s) {
 // Packed host input: layer-1 block, first SHA3 state, padded last SHA3 rate block,
 // and the two finalizer blocks. Nonce and layer-1 digest slots start at zero.
 kernel void search(constant ulong *input [[buffer(0)]], constant ulong &start [[buffer(1)]],
-                   device atomic_uint *winner [[buffer(2)]], device ulong *sample [[buffer(3)]],
+                   device atomic_uint *winner [[buffer(2)]], device ulong *sample [[buffer(3)]], constant uint &workLog2 [[buffer(4)]],
                    uint id [[thread_position_in_grid]]) {
     ulong n=start+id, h[8], m[16], s[25], final_blocks[32];
     for (uint i=0; i<8; i++) h[i]=l1_key_state[i];
@@ -107,7 +107,7 @@ kernel void search(constant ulong *input [[buffer(0)]], constant ulong &start [[
     compress(h,final_blocks,256,false);
     compress(h,final_blocks+16,355,true);
     if (id==0) for (uint i=0; i<8; i++) sample[i]=h[i];
-    if ((h[7] >> 40)==0) atomic_fetch_min_explicit(winner,id,memory_order_relaxed);
+    if ((h[7] >> (64-workLog2))==0) atomic_fetch_min_explicit(winner,id,memory_order_relaxed);
 }
 
 kernel void prepare(device ulong *input [[buffer(0)]]) {

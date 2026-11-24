@@ -29,9 +29,10 @@ int main(int argc, char **argv) {
         id<MTLBuffer> winner = [gpu newBufferWithLength:4 options:MTLResourceStorageModeShared];
         id<MTLBuffer> sample = [gpu newBufferWithLength:64 options:MTLResourceStorageModeShared];
         uint64_t start;
-        uint32_t count;
+        uint32_t count, workLog2;
         while (fread(&start, sizeof start, 1, stdin) == 1) @autoreleasepool {
             if (fread(&count, sizeof count, 1, stdin) != 1 || !count || count > (1u << 22) ||
+                fread(&workLog2, sizeof workLog2, 1, stdin) != 1 || (workLog2 != 12 && workLog2 != 24) ||
                 fread(input.contents, input.length, 1, stdin) != 1) return 2;
             *(uint32_t *)winner.contents = UINT32_MAX;
             id<MTLCommandBuffer> cmd = [queue commandBuffer];
@@ -46,6 +47,7 @@ int main(int argc, char **argv) {
             [enc setBytes:&start length:sizeof start atIndex:1];
             [enc setBuffer:winner offset:0 atIndex:2];
             [enc setBuffer:sample offset:0 atIndex:3];
+            [enc setBytes:&workLog2 length:sizeof workLog2 atIndex:4];
             [enc dispatchThreads:MTLSizeMake(count,1,1) threadsPerThreadgroup:MTLSizeMake(MIN(count,scan.threadExecutionWidth),1,1)];
             [enc endEncoding];
             [cmd commit];

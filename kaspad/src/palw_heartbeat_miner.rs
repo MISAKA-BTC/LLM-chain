@@ -717,10 +717,12 @@ impl PalwHeartbeatMinerService {
             if let Some(pool) = historical_grind {
                 use rayon::prelude::*;
                 let prepared = private_heartbeat::PreparedHeartbeat::new(&header0, network_id.as_bytes(), heartbeat_work_log2);
-                let auxiliary = private_heartbeat::PrivateNonceSource::for_header(&header0, &network_id);
+                let auxiliary = private_heartbeat::PrivateNonceSource::for_header(&header0, &network_id, heartbeat_work_log2);
+                // A local accelerator can finish well before a full CPU search window.
+                let window = if auxiliary.is_some() { 256 } else { NONCES_PER_CHECK };
                 return grind_nonce_windows_v1(
                     NONCES_PER_TEMPLATE,
-                    NONCES_PER_CHECK,
+                    window,
                     |range| {
                         auxiliary.as_ref().and_then(|source| source.verified(&solves)).or_else(|| {
                             pool.install(|| range.into_par_iter().find_any(|&nonce| prepared.solves(nonce) && solves(nonce)))

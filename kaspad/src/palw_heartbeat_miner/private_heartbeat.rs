@@ -46,7 +46,7 @@ pub(super) struct PrivateNonceSource {
 }
 
 impl PrivateNonceSource {
-    pub(super) fn for_header(header: &Header, network_id: &str) -> Option<Self> {
+    pub(super) fn for_header(header: &Header, network_id: &str, work_log2: u32) -> Option<Self> {
         let directory = std::path::PathBuf::from(std::env::var_os("MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR")?);
         if !directory.is_absolute() {
             return None;
@@ -54,7 +54,7 @@ impl PrivateNonceSource {
         let prehash = hashing::header::pre_pow_hash_64(header);
         let work = serde_json::json!({
             "version": 1, "network": network_id, "prehash": faster_hex::hex_string(prehash.as_byte_slice()),
-            "timestamp": header.timestamp, "bits": header.bits, "algo": header.pow_algo_id,
+            "timestamp": header.timestamp, "bits": header.bits, "algo": header.pow_algo_id, "workLog2": work_log2,
         });
         publish_private_file(&directory.join("work.json"), work.to_string().as_bytes()).ok()?;
         Some(Self { answer: directory.join("nonce.le64") })

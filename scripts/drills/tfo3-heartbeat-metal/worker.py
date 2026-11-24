@@ -58,19 +58,22 @@ def drive(gpu, args):
             try:
                 key = (args.dir / 'work.json').read_bytes()
             except FileNotFoundError:
-                time.sleep(.05)
+                time.sleep(.01)
                 continue
         else:
             key = b'{"version":1,"network":"testnet-12","algo":8,"prehash":"' + b'12'*64 + b'","timestamp":42,"bits":553648127}'
         if job != key:
             work = json.loads(key)
+            work_log2 = work.get("workLog2", 24) if args.dir else args.work_log2
+            if work_log2 not in (12, 24):
+                raise ValueError("unsupported private heartbeat difficulty")
             raw, first, final = inputs(work)
             job, solved, start = key, False, 0
         if args.dir and solved:
-            time.sleep(.05)
+            time.sleep(.01)
             continue
         count = min(args.batch, args.hash_limit - done)
-        gpu.stdin.write(struct.pack('<QI', start, count) + raw)
+        gpu.stdin.write(struct.pack('<QII', start, count, work_log2) + raw)
         gpu.stdin.flush()
         response = gpu.stdout.read(68)
         if len(response) != 68 or digest(first, final, start) != response[4:]:
@@ -78,8 +81,8 @@ def drive(gpu, args):
         index = struct.unpack_from('<I', response)[0]
         if index != 0xffffffff:
             n = start + index
-            if index >= count or digest(first, final, n)[-3:] != bytes(3):
-                raise ValueError('GPU nonce did not meet 24-bit heartbeat PoW')
+            if index >= count or int.from_bytes(digest(first, final, n), 'little') >> (512 - work_log2):
+                raise ValueError(f'GPU nonce did not meet {work_log2}-bit heartbeat PoW')
             winners += 1
             if first_winner is None:
                 first_winner = dict(work=work, nonce=n, digest=digest(first, final, n).hex())
@@ -97,6 +100,7 @@ def drive(gpu, args):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--dir', type=Path, help='owned private nonce directory, omit to benchmark')
+    ap.add_argument('--work-log2', choices=(12, 24), type=int, default=24, help='offline benchmark difficulty')
     ap.add_argument('--seconds', type=int, default=10)
     ap.add_argument('--hash-limit', type=int, default=1 << 28)
     ap.add_argument('--batch', type=int, default=1 << 18)
