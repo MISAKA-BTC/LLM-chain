@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from protected_private_registration_run import (
-    ContextMoved, follow_receipt_settlement, observe_admitted_studio, receipt_checkpoint, receipt_payout,
+    ContextMoved, follow_receipt_settlement, native_attempt_opportunities, observe_admitted_studio, receipt_checkpoint, receipt_payout,
     receipt_settlement_view, resume_receipt_settlement,
 )
 from protected_claim_observation import receipt_from_producer_log
@@ -178,6 +178,25 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         audited = json.loads(marker.read_text())
         marker.rename(self.root / 'result.json')  # historical checkpoint layout
         self.assertEqual(receipt_checkpoint(self.root), audited)
+
+    def test_only_a_missing_post_payout_anchor_offers_the_ordinary_producer_a_parent(self):
+        offer = Mock()
+        unsettled = dict(self.settled, settled=False, safeFrontierDaa=189, depth=0, pendingAnchors=0)
+        for changes in (dict(available=False), dict(pendingAnchors=1), dict(depth=1), dict(dnsRetiredAt=100), {}):
+            self.clients[0].call.return_value = dict(unsettled, **changes)
+            self.assertIsNone(receipt_settlement_view(self.clients, self.expected, self.receipt, offer_anchor=offer))
+        offer.assert_called_once_with(self.clients[0], self.sink, 199)
+
+    def test_native_producer_parent_opportunities_are_bounded_and_private(self):
+        self.assertIsNone(native_attempt_opportunities({}, self.data, 'test-anchor'))
+        config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
+        offer = native_attempt_opportunities(config, self.data, 'test-anchor')
+        rpc = Mock()
+        rpc.call.return_value = dict(sink=self.sink)
+        for daa in range(200, 430):
+            offer(rpc, self.sink, daa)
+        slots = [json.loads(p.read_bytes())['daa'] for p in sorted(self.data.glob('test-anchor-*.json'))]
+        self.assertEqual(slots, [200, 232, 264, 296, 328, 360])
 
     def test_unsettled_peer_leaves_resumable_receipt_and_rechecks_the_same_spend(self):
         self.clients[-1].call.return_value = dict(self.settled, settled=False)

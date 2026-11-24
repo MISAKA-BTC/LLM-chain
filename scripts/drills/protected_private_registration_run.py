@@ -1354,6 +1354,34 @@ def independent_replay_record(logs, claim, executor):
     return None
 
 
+def native_attempt_opportunities(config, data, prefix):
+    """Give the ordinary producer a stable parent when the next step requires a new attempt."""
+    salt = config.get('registration', {}).get('salt', '')
+    enabled = any(salt.startswith(tag.hex()) for tag in
+                  (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/G1/', b'MISAKA/TFO3/S3/', b'MISAKA/TFO3/G2/'))
+    count, next_daa = 0, 0
+
+    def offer(rpc, parent, daa):
+        nonlocal count, next_daa
+        if count >= 6 or daa < next_daa:
+            return
+        count += 1
+        next_daa = daa + 32
+        began = time.monotonic()
+        end = began + min(45, config['stepTimeoutSeconds'])
+        while rpc.call('getBlockDagInfo')['sink'] == parent:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(.25, remaining))
+        write_new(data / f'{prefix}-{count}.json',
+                  dict(parent=parent, daa=daa, elapsedSeconds=time.monotonic() - began))
+        if rpc.call('getBlockDagInfo')['sink'] != parent:
+            raise ContextMoved('ordinary producer advanced the selected parent')
+
+    return offer if enabled else None
+
+
 def observe_admitted_studio(config, registration, clients, until, log_dirs, data, original, executor_bond):
     expected = original['expected']
     producer = unsigned(config['studio']['producerPeer'])
@@ -1426,31 +1454,15 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
 
     receipt_reads = 0
     offered_beacons = set()
-    # A P200 draw needs actual attempt blocks. While its beacon is absent, leave
-    # the current parent to the ordinary producer briefly instead of continuously
-    # spending heartbeat slots on which the producer has to discard its template.
-    next_attempt_yield = 0
-    attempt_yields = 0
-    salt = config.get('registration', {}).get('salt', '')
-    genesis_model = any(salt.startswith(tag.hex()) for tag in (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/G1/', b'MISAKA/TFO3/S3/', b'MISAKA/TFO3/G2/'))
+    beacon_opportunity = native_attempt_opportunities(config, data, 'attempt-opportunity')
 
     def receipt_read():
-        nonlocal receipt_reads, next_attempt_yield, attempt_yields
+        nonlocal receipt_reads
         current = progress_view()
         if current['receiptQuanta']['spentCount'] == 0:
             draw = current.get('receiptDraw')
-            if draw is None and genesis_model and attempt_yields < 6 and current['tipDaa'] >= next_attempt_yield:
-                attempt_yields += 1
-                next_attempt_yield = current['tipDaa'] + 32
-                began = time.monotonic()
-                end = began + min(45, config['stepTimeoutSeconds'])
-                parent = current['tipBlock']
-                while time.monotonic() < end and rpc.call('getBlockDagInfo')['sink'] == parent:
-                    time.sleep(.25)
-                write_new(data / f'attempt-opportunity-{attempt_yields}.json',
-                          dict(parent=parent, daa=current['tipDaa'], elapsedSeconds=time.monotonic()-began))
-                if rpc.call('getBlockDagInfo')['sink'] != parent:
-                    raise ContextMoved('native block arrived while obtaining the draw beacon')
+            if draw is None and beacon_opportunity:
+                beacon_opportunity(rpc, current['tipBlock'], current['tipDaa'])
             if draw and draw['winningIndices'] and draw.get('spendBudgetFits') is False:
                 blocked = data / 'winning-draw-budget-refusal.json'
                 if not blocked.exists():
@@ -1511,6 +1523,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         return result
     write_receipt_checkpoint(data / 'receipt-checkpoint.json', result)
     return follow_receipt_settlement(result, data, clients, until,
+                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt'),
                                      replace_receipt=replacement_receipt_reader(config, log_dirs, data, clients))
 
 
@@ -1624,7 +1637,7 @@ def receipt_payout(rpc, receipt, *, dag=None, previously_seen=None):
                 receiptSubsidy=int.from_bytes(payload[8:16], 'little'))
 
 
-def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on_paid=None, confirm_spend=None):
+def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on_paid=None, confirm_spend=None, offer_anchor=None):
     """Read the worker UTXO and its own accepting DAA under one stable generation per peer."""
     payouts, rows, stamps = [], [], []
     for i, rpc in enumerate(clients):
@@ -1668,6 +1681,12 @@ def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on
             raise ContextMoved('settlement generation changed')
         require(unsigned(row['daaScore']) == accepted, 'settlement read names another accepting DAA')
         if row['available'] is not True or row['settled'] is not True:
+            # Past DNS retirement the native safe block governs. On the earlier profile a
+            # later certified attempt must cover the paid UTXO. Rapidly changing every
+            # template parent can prevent the ordinary producer from making that attempt.
+            if (offer_anchor and row['available'] and row.get('dnsRetiredAt') is None
+                    and row['safeFrontierDaa'] < accepted and row['depth'] == 0 and row['pendingAnchors'] == 0):
+                offer_anchor(rpc, sink, row['sinkDaa'])
             return None
         rows.append(dict(sink=sink, payout=payout, settlement=row))
     for rpc, stamp in zip(clients, stamps):
@@ -1691,7 +1710,7 @@ def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on
     return rows
 
 
-def follow_receipt_settlement(previous, data, clients, until, *, restarted=False, seen_payouts=None, replace_receipt=None):
+def follow_receipt_settlement(previous, data, clients, until, *, restarted=False, seen_payouts=None, replace_receipt=None, offer_anchor=None):
     expected, audit = previous['expected'], previous['receiptAudit']
     observed = json.loads((data / previous['receiptObservation']).read_text())
     receipt, quantum = hash64(audit['block']), unsigned(audit['quantumIndex'], 32)
@@ -1767,7 +1786,7 @@ def follow_receipt_settlement(previous, data, clients, until, *, restarted=False
         if selected_spend() is None:
             return None
         return receipt_settlement_view(clients, expected, receipt, seen_payouts=seen,
-                                       on_paid=keep_payouts, confirm_spend=consumed)
+                                       on_paid=keep_payouts, confirm_spend=consumed, offer_anchor=offer_anchor)
 
     rows = until('native settlement through worker payout', settlement_read, admitted=True)
     payouts = [row['payout'] for row in rows]
@@ -1818,6 +1837,7 @@ def resume_receipt_settlement(config, output, checkpoint, registration, clients,
     timeout = unsigned(config['studio']['timeoutSeconds'])
     until = partial(until_claim_observation, step=step, timeout=timeout, deadline=time.monotonic() + timeout, check_alive=None)
     return follow_receipt_settlement(previous, data, clients, until, restarted=True, seen_payouts=seen,
+                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt'),
                                      replace_receipt=replacement_receipt_reader(config, [output / 'clock', checkpoint / 'clock'], data, clients))
 
 
