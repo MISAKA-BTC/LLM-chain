@@ -28,7 +28,7 @@ def pinned_carriage(client, block, output=None):
     return dict(parent=identity[0], root=identity[1], bytes=total, sha256=digest.hexdigest())
 
 
-def check_consumed(clients, cfg, policy, expected, claim, receipt, directory, validator):
+def check_consumed(clients, cfg, policy, expected, claim, receipt, payout, directory, validator):
     node = clients[0]
     selected = hash64(node.call('getBlockDagInfo')['sink'])
     state_path = directory / 'spent-state.borsh'
@@ -58,7 +58,7 @@ def check_consumed(clients, cfg, policy, expected, claim, receipt, directory, va
         raise ValueError('beacon history exceeded audit budget')
     request = dict(policy=str(policy), salt=cfg['registration']['salt'], genesis=expected['genesisHash'],
                    consensusParamsId=expected['consensusParamsId'], claim=claim, receipt=award['header'],
-                   awardParentRoot=parent['root'], subsidy=int.from_bytes(coinbase[8:16], 'little'),
+                   payoutAcceptedDaa=payout['output']['blockDaaScore'], awardParentRoot=parent['root'], subsidy=int.from_bytes(coinbase[8:16], 'little'),
                    root=rows[0]['root'], statePoint=rows[0]['parent'], ancestors=ancestors)
     capture = directory / 'spent-capture.json'
     write_new(capture, request)

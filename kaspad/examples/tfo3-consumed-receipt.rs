@@ -40,6 +40,7 @@ struct Capture {
     receipt: RpcHeader,
     award_parent_root: Hash64,
     subsidy: u64,
+    payout_accepted_daa: u64,
     root: Hash64,
     state_point: Hash64,
     ancestors: Vec<Ancestor>,
@@ -176,6 +177,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         other => return Err(format!("unexpected native spend admission: {other:?}").into()),
     }
     let hex = |id: &[u8; 64]| faster_hex::hex_string(id);
+    let payout_age = point.daa_score.checked_sub(capture.payout_accepted_daa).ok_or("payout acceptance is later than the audit")?;
     let attestations: Vec<_> = cert.attestations.iter().map(|a| json!({
         "verifier": hex(&a.verifier), "verdict": format!("{:?}", a.verdict), "attestedDaa": a.attested_daa, "transcript": hex(&a.transcript)
     })).collect();
@@ -183,7 +185,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         "{}",
         json!({"stateRoot":capture.root,"statePoint":point.block,"receipt":header.hash,"claim":capture.claim,
         "quantumIndex":spend.quantum_index,"spendId":spend_id,"ticket":ticket.to_string(),"target":target.to_string(),
-        "awardParentRoot":capture.award_parent_root,"awardParent":pre_point.block,"nativeAdmissionError":"QuantumAlreadySpent","beacon":beacon.beacon_block,
+        "payoutMaturity":{"acceptedDaa":capture.payout_accepted_daa,"ageDaa":payout_age,"classicFloorDaa":params.coinbase_maturity(),
+        "maturityWithoutAnchorDaa":params.coinbase_spend_maturity(),"classicFloorReached":payout_age>=params.coinbase_maturity(),
+        "spendableWithoutAnchor":payout_age>=params.coinbase_spend_maturity()},"awardParentRoot":capture.award_parent_root,"awardParent":pre_point.block,"nativeAdmissionError":"QuantumAlreadySpent","beacon":beacon.beacon_block,
         "gateC":{"finalDaa":final_daa,"certifiedDaa":cert_daa,"drawnDaa":cert.drawn_daa,"producerBond":hex(&cert.producer_bond),
         "draws":cert.draws.iter().map(hex).collect::<Vec<_>>(),"attestations":attestations,"positivePositions":cert.positive_positions()}})
     );
