@@ -105,12 +105,23 @@ def resume_options(previous, cfg):
     return {'resume_' + stage: previous}
 
 
-def serve(home, cfg):
+def serve(home, cfg, resume_node=None):
     with (home / 'owner.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
         resume = resume_options(previous, cfg)
+        node_build = None
+        if resume_node is not None:
+            if not resume:
+                raise ValueError('--resume-node requires an existing validated checkpoint')
+            binary = resume_node.resolve(strict=True)
+            node_build = dict(path=str(binary), sha256=sha256_file(binary))
+        elif previous and (previous / 'node-build.json').exists():
+            node_build = json.loads((previous / 'node-build.json').read_bytes())
+            if sha256_file(node_build['path']) != node_build['sha256']:
+                raise ValueError('resumed native executable changed')
+        node = node_build['path'] if node_build else cfg['node']
         # run() owns creation of the fresh output. The lock serializes names and publication.
         out = home / f'run-{time.time_ns()}'
         with tempfile.NamedTemporaryFile('w', dir=home, delete=False) as pointer:
@@ -154,7 +165,7 @@ def serve(home, cfg):
         try:
             # The private clock binds each heartbeat template to the current parent.
             # Tokenizer controls also bind the signed transaction to its reserved DAA.
-            result = run(cfg, out, registered, isolated_node=cfg['node'], **resume)
+            result = run(cfg, out, registered, isolated_node=node, node_build=node_build, **resume)
             status = result.get('status')
             if status not in ('receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
                 raise ValueError(f'unexpected terminal receipt outcome: {status}')

@@ -455,7 +455,7 @@ def warmup_checkpoint(config, previous, bootstrap, *, inventory=False, tokenizer
 
 
 def run(config, output, after_registration=None, resume_warmup=None, *, resume_inventory=None,
-        resume_tokenizer=None, tokenizer_clock_checkpoint=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False):
+        resume_tokenizer=None, tokenizer_clock_checkpoint=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False, node_build=None):
     require(sum(path is not None for path in (resume_warmup, resume_inventory, resume_tokenizer, resume_studio, resume_claim, resume_settlement)) <= 1, 'choose one checkpoint')
     require(tokenizer_clock_checkpoint is None or resume_tokenizer is not None,
             'a separate clock checkpoint requires a tokenizer resume')
@@ -529,6 +529,8 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
         initial_timestamp = clock['timestampMs']
     output.mkdir(mode=0o700)
     write_new(output / 'run.json', config)
+    if node_build is not None:
+        write_new(output / 'node-build.json', node_build)
     if checkpoint is not None:
         write_new(output / 'warmup-resume.json', dict(source=str(checkpoint), timestampMs=initial_timestamp))
     if resume_claim is not None:

@@ -174,7 +174,10 @@ def main():
     parser.add_argument('--databases', type=Path, help='owned directory containing peer-0..2 for persisted fee outputs')
     parser.add_argument('--claim', help='native claim id for diagnose')
     parser.add_argument('--prompt', help='submit this prompt as a fresh live Studio inference')
+    parser.add_argument('--resume-node', type=Path, help='resume on a rebuilt private node, recording its path and SHA-256')
     args = parser.parse_args()
+    if args.resume_node is not None and args.command != 'up':
+        parser.error('--resume-node requires up')
     if args.prompt is not None and (args.command, args.scenario, args.mode) != ('test', 'award', 'full'):
         parser.error('--prompt requires a live test award')
     if args.prompt is not None and not args.prompt.strip():
@@ -220,7 +223,7 @@ def main():
                         expected = b'MISAKA/TFO3/S2/' if args.short_award else b'MISAKA/TFO3/G1/'
                         if not bytes.fromhex(cfg['registration']['salt']).startswith(expected):
                             raise ValueError('the existing home belongs to a different genesis profile')
-                    return serve(home, cfg)
+                    return serve(home, cfg, args.resume_node)
             out = control(home, args.scenario or args.command, args.prompt)
             return wait_command(home, out, args.scenario or args.command)
         if args.online or args.command == 'diagnose':

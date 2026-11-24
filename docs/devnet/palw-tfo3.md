@@ -122,6 +122,12 @@ snapshot, start the owner, and submit a distinct input, for example
 `./scripts/palw-devnet test award --prompt 'What is basalt?'`. Each live run
 queues one inference and records the exact submitted prompt.
 
+To test a node-side fix on the same private protocol, keep both executables and
+use `up --resume-node /absolute/path/to/rebuilt-private-node` at a stopped
+checkpoint. Each successor records and checks the chosen executable's SHA-256.
+Startup also verifies the original inputs and the three nodes' genesis and
+consensus identities. Changes to consensus parameters require a fresh genesis.
+
 The snapshot ID is printed as JSON. Snapshot data lives in a private sibling
 directory named `.<home-name>.snapshots`. Restore uses the original absolute
 home so bootstrap paths, clock, evidence links and DB lineage continue to resolve.

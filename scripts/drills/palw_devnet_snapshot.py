@@ -40,6 +40,11 @@ def stopped(home, *, verify=True):
     config = json.loads((home / 'run.json').read_bytes())
     if verify:
         verify_inputs(home, config)
+        marker = latest(home) / 'node-build.json' if (home / 'current').exists() else None
+        if marker and marker.exists():
+            build = json.loads(marker.read_bytes())
+            if sha256_file(build['path']) != build['sha256']:
+                raise ValueError('snapshot native executable changed')
     env = json.loads((home / 'environment.json').read_bytes())
     native = json.loads(Path(config['registration']['bootstrap']).read_bytes())
     identity = dict(profile=env['profile'], genesis=native['profile']['genesis'],
