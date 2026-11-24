@@ -1,0 +1,34 @@
+{
+  "exception": "RuntimeError",
+  "cause": "submitBlock: {'code': 0, 'message': 'block not submitted: node storage is in the low-space pause (--storage-cap-bytes); retry once space is reclaimed', 'data': None}",
+  "claim": "7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166",
+  "peers": [
+    {
+      "peer": 0,
+      "selectedParent": "ff21142cfd1685760eeeacf95219d497f01465a38d9320c2258ac7e3e7e18f2f860a2df4afa345648b122ffa7f05d08f88c4aefd7358b7c27996791fafb84ce9",
+      "daa": 3715,
+      "stateRoot": "dd5aba2c0d6863abb1d98a1109ea21daeb717070b5b86c54cf9a3f540fdae698fef7c36b4e5751c93b2c7dfe3628fcae18edb19765534bea612080c6183292c2",
+      "appliedDaa": 3714
+    },
+    {
+      "peer": 1,
+      "selectedParent": "5f012d8cf17ef106668876cb0bf431a5175b3d2ebe529aa176532c298153638b27b316ce9072eccb6fa4916da2a9183e545dd520a092f9fd5209f53784e3649b",
+      "daa": 3714,
+      "stateRoot": "f9bfd2c82102f8c9434459443c1d5c13764c75d8e74dc1656a2c13df7193024f9aad68d23f7e4cfd549203a07b7b35ebae8b514d77e2d4a2814ce1fa6e797d0d",
+      "appliedDaa": 3714
+    },
+    {
+      "peer": 2,
+      "selectedParent": "5f012d8cf17ef106668876cb0bf431a5175b3d2ebe529aa176532c298153638b27b316ce9072eccb6fa4916da2a9183e545dd520a092f9fd5209f53784e3649b",
+      "daa": 3714,
+      "stateRoot": "f9bfd2c82102f8c9434459443c1d5c13764c75d8e74dc1656a2c13df7193024f9aad68d23f7e4cfd549203a07b7b35ebae8b514d77e2d4a2814ce1fa6e797d0d",
+      "appliedDaa": 3714
+    }
+  ],
+  "retry": "reconcile the last signed carrier and selected state before restarting",
+  "reasonCode": "storage-cap-low-space-pause",
+  "exitCode": 1,
+  "previousPerPeerBytes": 5500000000,
+  "nextPerPeerBytes": 10000000000,
+  "retryCondition": "same selected funded claim; increase private local RocksDB quota for compaction, keep host reserve"
+}
