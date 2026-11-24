@@ -407,7 +407,13 @@ impl PalwHeartbeatMinerService {
     /// miners keep their ordinary wait and shutdown behavior.
     async fn wait_for_slot(&self, wait_ms: u64) {
         #[cfg(feature = "private-integration-clock")]
-        let wait_ms = if kaspa_core::time::test_clock::active() { wait_ms.min(250) } else { wait_ms };
+        if kaspa_core::time::test_clock::active() {
+            tokio::select! {
+                _ = crate::private_integration::HEARTBEAT_CLOCK_CHANGED.notified() => {}
+                _ = self.tick(std::time::Duration::from_millis(wait_ms.min(250))) => {}
+            }
+            return;
+        }
         self.tick(std::time::Duration::from_millis(wait_ms)).await;
     }
 
@@ -679,7 +685,7 @@ impl PalwHeartbeatMinerService {
                 } else {
                     trace!("[{PALW_HEARTBEAT}] still standing aside ({} s of budget left)", remaining_ms / 1000);
                 }
-                self.tick(std::time::Duration::from_millis(wait_ms)).await;
+                self.wait_for_slot(wait_ms).await;
                 return Ok(PassOutcomeV1::Waited);
             }
             HeartbeatYieldDecision::Mine { ended_yield } => {

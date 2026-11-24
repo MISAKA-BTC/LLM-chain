@@ -16,6 +16,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+// Each node has one heartbeat worker. A retained notification also covers a
+// command that arrives between reading the consensus slot and entering its wait.
+pub(crate) static HEARTBEAT_CLOCK_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ClockCommand {
@@ -84,6 +88,7 @@ impl PrivateHistoricalClockV1 {
                         Ok(next) => {
                             if next != last {
                                 kaspa_core::time::test_clock::advance_to(next);
+                                HEARTBEAT_CLOCK_CHANGED.notify_one();
                                 eprintln!(
                                     "[private-historical-clock] requested_ms={next} observed_ms={}",
                                     kaspa_core::time::unix_now()

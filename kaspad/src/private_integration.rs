@@ -37,6 +37,8 @@ pub use protected_claim_factory_v3::{PrivateProtectedClaimProfileV3, export_priv
 mod historical_clock;
 #[cfg(feature = "private-integration-clock")]
 pub use historical_clock::PrivateHistoricalClockV1;
+#[cfg(feature = "private-integration-clock")]
+pub(crate) use historical_clock::HEARTBEAT_CLOCK_CHANGED;
 pub use bootstrap::export_private_complete_bootstrap_v1;
 mod claim_paid_bootstrap;
 mod paid_request;
