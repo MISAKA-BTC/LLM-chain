@@ -63,3 +63,18 @@ export CARGO_TARGET_DIR=target/protected-core-tests RUST_MIN_STACK=67108864
 cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-clock \
   --test tfo3_funded_receipt -- --nocapture
 ```
+
+## S3で照合する実装経路
+
+| 段階 | コードと照合対象 |
+|---|---|
+| Studioからclaim受付 | `studio_lifecycle`・`follow_studio_queue_submission` がStudioのジョブ、outbox、署名された実行記録を結び、`studio_admission` が選択チェーン上の受付を読む。受付済みチェックポイントの再開は `resume_admitted_studio` を通る。 |
+| Panel・Court・Final | `observe_admitted_studio` が当該claimと実行者を固定し、独立再実行、承認carrierの採用、反証の有無、Finalを照合する。 |
+| 独立Gate C | `try_attest_claim_certification_v1` と `sweep_security_certification_v1` が抽選席の署名、判定、訴追期間を処理する。認証DAAを基点に受賞用のdraw slotを求める。 |
+| Ticket・署名 | `tfo3_draw_view` がbeaconと各indexのTicketを算出する。`PalwProducerService::produce_receipt` は現在の選択親と候補DAAで支出可能な当選quantumを選び、同じテンプレートに実行者の署名を結ぶ。 |
+| 通常受理・P2P | `submit_receipt_block` とRPCの `submit_block_call` は同じ `FlowContext::submit_rpc_block` に入る。ここで `validate_and_insert_block`、P2P通知、virtual更新を行う。実走での初回受理の証拠は `receipt_delivery` と3ピアの選択チェーン読み戻しに残る。 |
+| 一回消費・予算 | claim受付時に仕事キーを索引化する。`apply_receipt_spend` が二重消費を拒否し、`bond_budget_receipt_spend_v1` の予算更新とquantum消費を同じ遷移で反映する。仕事キーの所有者は元のclaimのまま。 |
+| UTXO・決済 | `CoinbaseManager::expected_coinbase_transaction` が受賞を支払う子のcoinbaseを構築する。`receipt_payout` が後続ブロックでのcoinbase受理とUTXOを照合する。`receipt_settlement_view` がそのUTXOの受理DAAを指定して `getPalwSettlement` を読み、後続attemptの認証に基づくfrontierを3ピアで照合する。 |
+| 巻き戻し・再起動 | `apply_delta_v2`・`revert_delta_v2` が仕事キー、quantum、予算を含む遷移を再現する。`palw_devnet_reorg.py` は保存台帳の複製上に競合枝を作り、同一受賞を含む共通prefixの支払い・消費・決済と、受賞ブロック自身の差分を検査する。 |
+
+実装の入口は [Studio・3ピアの観測](../../../../scripts/drills/protected_private_registration_run.py)、[ブロック生成](../../../../kaspad/src/palw_producer.rs)、[通常受理](../../../../protocol/flows/src/flow_context.rs)、[claim・受賞状態の遷移](../../../../consensus/core/src/palw_state_v2.rs)、[決済](../../../../consensus/core/src/palw_settlement_v1.rs)。
