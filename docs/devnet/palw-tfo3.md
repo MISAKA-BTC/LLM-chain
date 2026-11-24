@@ -136,6 +136,19 @@ external model inputs and executable hashes. It retains the previous home under
 the reported `previousHome` path. Snapshots include local test signing keys.
 Full-claim reorg and a fresh Full award are still pending verification.
 
+A stopped isolated run with a rooted tokenizer Open can continue its existing reservation.
+Run `scripts/palw-devnet up --home "$HOME_DIR"` again. The controller checks the signed
+Open bytes, the selected parent, the received Parts and the remaining slots on all
+three peers. It records these in `registration/active-open.json`. An outstanding
+submission for the next slot must be reconciled with all three mempools first.
+For the isolated genesis model the opener signs the registration objects and the
+separate devnet treasury funds the transaction fees. Panel change can depend on
+an unconfirmed transaction that cannot be selected in a Part's reserved block.
+
+The short run used `KASPAD_STORAGE_CAP_BYTES=3000000000` on each peer.
+The native storage manager meters the peer's local data and retains a free-space
+margin. Keep the environment setting for a resumed run on the same host.
+
 ## Fast fixtures
 
 ```sh

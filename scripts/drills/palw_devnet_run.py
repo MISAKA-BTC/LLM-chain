@@ -95,13 +95,15 @@ def resume_options(previous, cfg):
         raise ValueError(f'Studio queue request already issued; inspect signed submission and resume the same job: {previous}')
     elif (previous / 'registration-result.json').is_file():
         stage = 'studio'
+    elif (previous / 'registration/active-open.json').exists() or any((previous / 'registration').glob('*-tkr-send-open.stdout')):
+        stage = 'active_tokenizer'
     elif not (previous / 'registration').exists():
         stage = 'warmup'
     else:
         raise ValueError(f'registration interrupted; inspect signed submission checkpoint: {previous}')
     # Validate before publishing a successor. A rejected checkpoint stays current.
     warmup_checkpoint(cfg, previous, bootstrap, studio=stage == 'studio', admitted=stage in ('claim','settlement'),
-                      settlement=stage == 'settlement')
+                      settlement=stage == 'settlement', tokenizer=stage == 'active_tokenizer')
     return {'resume_' + stage: previous}
 
 

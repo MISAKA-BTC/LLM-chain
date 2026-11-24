@@ -206,6 +206,7 @@ class RegistrationWorkflow:
                        '--rpc', f"127.0.0.1:{config['borshPort']}", '--palw-drill-genesis-salt', config['salt']]
         self.tokenizer = self.prefix + ['palw', 'tokenizer-registration']
         self.key = ['--key-file', config['keyFile']]
+        self.tokenizer_fee_key = self.key
         self.sequence = 0
 
     def wait(self, read):
@@ -432,7 +433,10 @@ class RegistrationWorkflow:
                          '--output-dir', str(draft)])
         self.run('tkr-prepare', self.tokenizer + ['prepare', *self.key, '--open-body', str(draft / 'open-body.borsh'),
                  '--raw-tokenizer', c['rawTokenizer'], '--eog-opening', c['eogOpening'], '--output-dir', str(prepared)])
-        open_id = hash64(draft_result['openId'])
+        return self.finish_tokenizer(hash64(draft_result['openId']), draft, prepared, relay_control)
+
+    def finish_tokenizer(self, open_id, draft, prepared, relay_control, *, resumed=False):
+        c, out = self.config, self.output
         open_hex = (draft / 'open-body.borsh').read_bytes().hex()
         view = None
         def status():
@@ -442,14 +446,15 @@ class RegistrationWorkflow:
             return current
         def send(name, slot=None):
             sent = self.run('tkr-send-' + name.removesuffix('.tkr1') + (f'-{slot}' if slot is not None else ''),
-                            self.tokenizer + ['send', *self.key, '--payload', str(prepared / name),
+                            self.tokenizer + ['send', *self.tokenizer_fee_key, '--payload', str(prepared / name),
                             '--quote', str(prepared / 'quote.json'), '--max-fee', str(c['maximumTkrFeeSompi']), '--submit'])
             require(sent['submitted'] is True and sent['openId'] == open_id and sent['reservedDaa'] == slot,
                     'sender returned another control or reservation')
             hash64(sent['txid'])
             if relay_control is not None:
                 relay_control(sent['txid'], slot)
-        send('open.tkr1')
+        if not resumed:
+            send('open.tkr1')
         self.wait(status)
         while True:
             action = next_control(view)

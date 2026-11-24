@@ -244,6 +244,7 @@ class RegistrationTests(unittest.TestCase):
                                   maximumTkrFeeSompi=200, nonce=h(50))
             workflow.deadline = time.monotonic() + 5
             workflow.prefix, workflow.tokenizer, workflow.key = ['cli'], ['cli', 'tokenizer'], ['--key-file', 'private-seed']
+            workflow.tokenizer_fee_key = ['--key-file', 'fee-sponsor']
             workflow.progress = lambda: self.fail('unexpected wait without a state transition')
             calls = []
             def submit(label, paths):
@@ -263,6 +264,7 @@ class RegistrationTests(unittest.TestCase):
                     (root / 'tkr-draft/open-body.borsh').write_bytes(bytes.fromhex('abcd'))
                     return dict(openId=h(22))
                 if label.startswith('tkr-send-'):
+                    self.assertEqual(argv[argv.index('--key-file') + 1], 'fee-sponsor')
                     row = workflow.rpc.view['registration']
                     now = workflow.rpc.view['prospectiveDaa']
                     slot = None if label == 'tkr-send-open' else now

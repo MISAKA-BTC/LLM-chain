@@ -22,7 +22,7 @@ from protected_claim_observation import (
 )
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
 from protected_inventory_acceptance import AcceptancePending, observe_transaction
-from protected_registration_workflow import ContextMoved, RegistrationWorkflow, chain_identity, completed_registration_on_peers, write_new
+from protected_registration_workflow import ContextMoved, RegistrationWorkflow, chain_identity, completed_registration_on_peers, next_control, registration_status, write_new
 
 
 # The protected receipt spend horizon is at most DISPUTE_WINDOW_DAA in
@@ -154,8 +154,8 @@ def relay_registered_control(source, miner, txid, timeout, check_context):
                 transfer(parent_id, pending, ancestors | {transaction_id})
         try:
             reply = miner.call('submitTransaction', dict(transaction=tx, allowOrphan=False))
-        except RuntimeError:
-            if entry(miner, transaction_id) is None:
+        except RuntimeError as error:
+            if f'transaction {transaction_id} was already accepted by the consensus' not in str(error) and entry(miner, transaction_id) is None:
                 raise
         else:
             require(reply['transactionId'] == transaction_id, 'tokenizer miner returned another transaction')
@@ -424,7 +424,7 @@ def warmup_checkpoint(config, previous, bootstrap, *, inventory=False, tokenizer
         require(not any((previous / name).exists() for name in ('registration-result.json', 'studio', 'result.json')),
                 'checkpoint already passed inventory registration')
         if tokenizer:
-            require(any((previous / 'registration').glob('*-tkr-send-open.stdout')),
+            require((previous / 'registration/active-open.json').exists() or any((previous / 'registration').glob('*-tkr-send-open.stdout')),
                     'tokenizer resume requires a submitted Open')
         elif inventory:
             require((previous / 'registration/inventory-open-submit-acceptance.json').is_file(),
@@ -454,16 +454,48 @@ def warmup_checkpoint(config, previous, bootstrap, *, inventory=False, tokenizer
     return paths, timestamp
 
 
+def continue_active_tokenizer(checkpoint, workflow, clients, expected, relay_control):
+    prior = checkpoint / 'registration'
+    history = prior / 'active-open.json'
+    origin = Path(json.loads(history.read_bytes())['origin']) if history.exists() else prior
+    require(origin.parent.parent == checkpoint.parent and origin.name == 'registration', 'unexpected tokenizer origin')
+    sent, = origin.glob('*-tkr-send-open.stdout')
+    open_id = hash64(json.loads(sent.read_bytes())['openId'])
+    draft, prepared = origin / 'tkr-draft', origin / 'tkr-prepared'
+    body = (draft / 'open-body.borsh').read_bytes().hex()
+    reads = [registration_status(client, expected, open_id, body) for client in clients]
+    require(reads[0] and all(row == reads[0] for row in reads), 'tokenizer restart views disagree')
+    action = next_control(reads[0])
+    if action:
+        name, slot = action
+        for intent in prior.glob(f"*-tkr-send-{name.removesuffix('.tkr1')}-{slot}.intent.json"):
+            response = json.loads(intent.with_suffix('').with_suffix('.stdout').read_bytes())
+            txid = hash64(response['txid'])
+            require(response['submitted'] and response['openId'] == open_id and response['reservedDaa'] == slot,
+                    'inconsistent signed tokenizer submission')
+            for client in clients:
+                try:
+                    client.call('getMempoolEntry', dict(transactionId=txid, includeOrphanPool=True, filterTransactionPool=False))
+                except RuntimeError as error:
+                    if 'not found' in str(error):
+                        continue
+                    raise
+                raise ValueError(f'previous tokenizer transaction still in pool: {txid}')
+    write_new(workflow.output / 'active-open.json', dict(origin=str(origin), openId=open_id, next=action,
+              selected=reads[0]['acceptedParent'], received=sum(p['received'] for p in reads[0]['registration']['parts'])))
+    return workflow.finish_tokenizer(open_id, draft, prepared, relay_control, resumed=True)
+
+
 def run(config, output, after_registration=None, resume_warmup=None, *, resume_inventory=None,
-        resume_tokenizer=None, tokenizer_clock_checkpoint=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False, node_build=None):
-    require(sum(path is not None for path in (resume_warmup, resume_inventory, resume_tokenizer, resume_studio, resume_claim, resume_settlement)) <= 1, 'choose one checkpoint')
+        resume_tokenizer=None, tokenizer_clock_checkpoint=None, resume_active_tokenizer=None, isolated_node=None, resume_studio=None, resume_claim=None, resume_settlement=None, prepare_funding=False, node_build=None):
+    require(sum(path is not None for path in (resume_warmup, resume_inventory, resume_tokenizer, resume_active_tokenizer, resume_studio, resume_claim, resume_settlement)) <= 1, 'choose one checkpoint')
     require(tokenizer_clock_checkpoint is None or resume_tokenizer is not None,
             'a separate clock checkpoint requires a tokenizer resume')
     if resume_settlement is not None:
         resume_claim = resume_settlement
     require(resume_claim is None or ('studio' in config and after_registration is not None),
             'claim resume requires the Studio lifecycle')
-    checkpoint = resume_claim or resume_studio or resume_tokenizer or resume_inventory or resume_warmup
+    checkpoint = resume_claim or resume_studio or resume_tokenizer or resume_active_tokenizer or resume_inventory or resume_warmup
     require(not prepare_funding or (checkpoint is None and after_registration is None),
             'funding preparation requires a fresh run')
     registration = config['registration']
@@ -510,7 +542,7 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
         appdirs = [output / f'peer-{index}' for index in range(len(peers))]
         initial_timestamp = config['initialTimestampMs']
     else:
-        appdirs, initial_timestamp = warmup_checkpoint(config, checkpoint, bootstrap, inventory=resume_inventory is not None, tokenizer=resume_tokenizer is not None, studio=resume_studio is not None, admitted=resume_claim is not None, settlement=resume_settlement is not None)
+        appdirs, initial_timestamp = warmup_checkpoint(config, checkpoint, bootstrap, inventory=resume_inventory is not None, tokenizer=resume_tokenizer is not None or resume_active_tokenizer is not None, studio=resume_studio is not None, admitted=resume_claim is not None, settlement=resume_settlement is not None)
     if tokenizer_clock_checkpoint is not None:
         clock_resume = json.loads((tokenizer_clock_checkpoint / 'warmup-resume.json').read_text())
         require(clock_resume['source'] == str(resume_tokenizer),
@@ -790,9 +822,18 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
 
             workflow = RegistrationWorkflow(registration, output / 'registration', clients[registrant], progress=step,
                                             relay_carrier=relay_carrier if isolated_node else None)
-            result = workflow.execute(resume_inventory / 'registration' if resume_inventory else None,
-                                      tkr_checkpoint=resume_tokenizer / 'registration' if resume_tokenizer else None,
-                                      relay_control=relay_control)
+            if isolated_node and registration.get('genesisClassId'):
+                # Prepared controls already carry the opener signature. Fund their exact-slot
+                # carriers with the separate test treasury, which never runs a Panel service.
+                fee_key = Path(registration['bootstrap']).parent / bootstrap['main']['seedFile']
+                require(fee_key.is_file(), 'isolated tokenizer fee payer unavailable')
+                workflow.tokenizer_fee_key = ['--key-file', str(fee_key)]
+            if resume_active_tokenizer is not None:
+                result = continue_active_tokenizer(resume_active_tokenizer, workflow, clients, expected, relay_control)
+            else:
+                result = workflow.execute(resume_inventory / 'registration' if resume_inventory else None,
+                                          tkr_checkpoint=resume_tokenizer / 'registration' if resume_tokenizer else None,
+                                          relay_control=relay_control)
         if resume_claim is None:
             readback = wait_until(time.monotonic() + step_timeout,
                                   partial(completed_registration_on_peers, clients, expected, result['registration']))
