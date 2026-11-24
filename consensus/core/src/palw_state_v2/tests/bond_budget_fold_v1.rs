@@ -45,6 +45,38 @@ fn mirror(from: u64, allocation_from: Option<u64>) -> PalwBondBudgetMirrorV1 {
     PalwBondBudgetMirrorV1 { from_daa: from, policy: test_policy(1), allocation: allocation_from.map(|at| (at, test_allocation())) }
 }
 
+#[test]
+fn allocation_view_reports_only_models_and_their_remaining_block_units() {
+    let model = h64(1);
+    let weight = PalwAllocationWeightV1::from_u64(1);
+    let policy = PalwModelAllocationPolicyV1::decided_unapproved_v3();
+    let boundary = 100 + policy.epoch_daa;
+    let mut mirror = mirror(100, None);
+    mirror.allocation = Some((100, policy));
+    let mut budget = PalwBondBudgetStateV1::new(100, &mirror.policy);
+    budget.header.allocation = Some(PalwAllocationEpochV1 { index: 0, start_daa: 100, sum_a: weight, accrued_sompi: 200 });
+    budget.models.insert(model, PalwModelBudgetRowV1 { epoch: 0, capital: 1_000, weight, reserved_sompi: 0 });
+    budget.reserve_model_blocks_v1(&model, PALW_BUDGET_BLOCK_UNIT_V1, &mut Vec::new());
+    let params = params().with_bond_budget(Some(mirror));
+    let (mut state, _) = apply_palw_transition_v3(
+        &PalwChainStateV2::genesis(),
+        &params,
+        &ctx(1, 1, 1),
+        &register_class_and_bond(),
+        PalwBlockWorkV3::None,
+    )
+    .unwrap();
+    state.bond_budget = Some(budget);
+    let view = |model| crate::palw_user_status_v1::palw_model_allocation_json_v1(&state, &params, model, 101);
+    let rows = view(None).unwrap();
+    assert_eq!(rows["modelCount"], 1);
+    assert_eq!(rows["nextAllocationEpochDaa"], boundary);
+    assert_eq!(rows["baseAttemptBudgetModel"], model.to_string());
+    assert_eq!(rows["models"][0]["availableBlockUnits"], PALW_BUDGET_BLOCK_UNIT_V1);
+    assert_eq!(rows["models"], view(Some(&model)).unwrap()["models"]);
+    assert!(view(Some(&palw_allocation_blocks_key_v1(&model, 0))).is_none());
+}
+
 fn carriage_bytes(state: &PalwChainStateV2) -> Vec<u8> {
     borsh::to_vec(&PalwStateCarriageV2::from_state(state)).expect("a carriage serializes")
 }

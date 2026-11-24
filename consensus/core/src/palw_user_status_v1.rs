@@ -486,6 +486,17 @@ pub fn palw_model_allocation_json_v1(
     now: u64,
 ) -> Option<Value> {
     let engine = state.bond_budget();
+    let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
+    let is_model = |row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
+        !crate::palw_bond_budget_v1::PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
+    };
+    let base_class = params.base_class_id();
+    let base_model = state.class(&base_class).and_then(|class| {
+        // The view has no candidate ownership fence. Quote the base producer only when both lookups agree.
+        let model = |active| state.artifact_line_of_root(&base_class, &class.artifact_root, active).unwrap_or(base_class);
+        let current = model(true);
+        (current == model(false)).then_some(current)
+    });
     let model_json = |id: &Hash64, row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         let tier = crate::palw_model_tier_v1::palw_model_tier_of_model_v1(state, params, id, now);
         json!({
@@ -495,13 +506,24 @@ pub fn palw_model_allocation_json_v1(
             "weight": row.weight.to_string(),
             "reservedSompi": row.reserved_sompi,
             "availableSompi": engine.map(|b| b.model_available(id)),
+            "availableBlockUnits": engine.zip(policy).and_then(|(b, p)| b.model_block_room_v1(p, id, now)),
             "tier": tier.name(),
             "cPermille": crate::palw_model_tier_v1::palw_model_tier_coefficient_permille_v1(params.model_tier_v1(), tier, now),
         })
     };
     let (rows, total): (Vec<Value>, usize) = match (engine, model) {
-        (Some(b), Some(m)) => (b.model_row(m).map(|r| vec![model_json(m, r)]).unwrap_or_default(), 1),
-        (Some(b), None) => (b.models.iter().take(PALW_USER_STATUS_ROWS_V1).map(|(id, r)| model_json(id, r)).collect(), b.models.len()),
+        (Some(b), Some(m)) => (b.models.get(m).filter(|r| is_model(r)).map(|r| vec![model_json(m, r)]).unwrap_or_default(), 1),
+        (Some(b), None) => {
+            let mut rows = Vec::new();
+            let mut count = 0;
+            for (id, row) in b.models.iter().filter(|(_, row)| is_model(row)) {
+                count += 1;
+                if rows.len() < PALW_USER_STATUS_ROWS_V1 {
+                    rows.push(model_json(id, row));
+                }
+            }
+            (rows, count)
+        }
         (None, _) => (Vec::new(), 0),
     };
     if model.is_some() && rows.is_empty() && engine.is_some() {
@@ -517,6 +539,9 @@ pub fn palw_model_allocation_json_v1(
             "epoch": epoch.map(|e| json!({
                 "index": e.index, "startDaa": e.start_daa, "sumA": e.sum_a.to_string(), "accruedSompi": e.accrued_sompi,
             })),
+            "baseAttemptBudgetModel": base_model.map(|id| id.to_string()),
+            "blockUnitsPerBlock": crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1,
+            "nextAllocationEpochDaa": epoch.zip(policy).and_then(|(e, p)| e.start_daa.checked_add(p.epoch_daa)),
             "modelCount": total,
             "truncated": total > rows.len(),
             "models": rows,

@@ -207,6 +207,21 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
                 observe_admitted_studio(self.config, self.registration, self.clients, until,
                                         [self.root], self.data, self.original, '06' * 64)
 
+    def test_admission_opportunity_preserves_the_hold_until_block_room_accrues(self):
+        config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
+        offer = native_attempt_opportunities(config, self.data, 'settlement-attempt', needs_admission=True)
+        rpc = Mock()
+        rpc.call.return_value = dict(sink=self.sink)
+        model = dict(model=self.sink, availableBlockUnits=999999)
+        view = dict(baseAttemptBudgetModel=self.sink, models=[model], nextAllocationEpochDaa=8000, nowDaa=7560, blockUnitsPerBlock=1000000)
+        with patch('protected_private_registration_run.native_view', return_value=view):
+            offer(rpc, self.sink, 7560)
+            self.assertFalse(list(self.data.glob('settlement-attempt-*.json')))
+            view['nowDaa'] += 1
+            model['availableBlockUnits'] += 1
+            offer(rpc, self.sink, 7561)
+        self.assertEqual(json.loads((self.data/'settlement-attempt-1.json').read_text())['daa'], 7561)
+
     def test_native_producer_parent_opportunities_are_bounded_and_private(self):
         self.assertIsNone(native_attempt_opportunities({}, self.data, 'test-anchor'))
         config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)

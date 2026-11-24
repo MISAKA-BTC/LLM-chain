@@ -15,6 +15,7 @@ import urllib.request
 from uuid import uuid4
 
 from misaka_wrpc_json import WsRpc
+from palw_devnet_live import native_view
 from rfc12_acceptance_observe import rfc12_state_value, sha256_file
 from protected_claim_observation import (
     ClaimReadBusy, HostClaimReadBusy, read_claim_detail, block_read, chain_read, expectation_from_studio, hash64, observe, observe_claim_progress, panel_approval_candidates, receipt_from_producer_log,
@@ -1368,7 +1369,7 @@ def independent_replay_record(logs, claim, executor):
     return None
 
 
-def native_attempt_opportunities(config, data, prefix):
+def native_attempt_opportunities(config, data, prefix, *, needs_admission=False):
     """Give the ordinary producer a stable parent when the next step requires a new attempt."""
     salt = config.get('registration', {}).get('salt', '')
     enabled = any(salt.startswith(tag.hex()) for tag in
@@ -1379,6 +1380,21 @@ def native_attempt_opportunities(config, data, prefix):
         nonlocal count, next_daa
         if count >= 6 or daa < next_daa:
             return
+        if needs_admission:
+            allocation = native_view(rpc, 'model-allocation')
+            base = allocation.get('baseAttemptBudgetModel')
+            row = next((r for r in allocation['models'] if r['model'] == base), None)
+            if base and row is None and allocation['truncated']:
+                single = native_view(rpc, 'model-allocation', base, optional=True)
+                row = single['models'][0] if single and single['models'] else None
+            room = row.get('availableBlockUnits') if row else None
+            boundary = allocation.get('nextAllocationEpochDaa')
+            if (room is not None and boundary is not None and max(daa, allocation['nowDaa']) + 1 < boundary
+                    and room < allocation['blockUnitsPerBlock']):
+                if rpc.call('getBlockDagInfo')['sink'] != parent:
+                    raise ContextMoved('allocation quote moved off the offered attempt parent')
+                next_daa = daa + 1
+                return
         count += 1
         next_daa = daa + 32
         began = time.monotonic()
@@ -1454,9 +1470,16 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
     final = until('same-claim Final with included Panel approval', finalized, admitted=True)
     write_new(data / 'final.json', final)
 
+    certification_anchor = native_attempt_opportunities(config, data, 'certification-attempt', needs_admission=True)
+
     def certified():
         detail = progress_view()
         if not require_gate_c_status(detail):
+            if certification_anchor:
+                lifecycle = native_view(rpc, 'claim-lifecycle', expected['claim'])
+                certification = lifecycle.get('certification')
+                if certification and not certification['drawn'] and certification['outcome'] is None:
+                    certification_anchor(rpc, detail['tipBlock'], detail['tipDaa'])
             return pending_stage('Gate C certification', detail)
         current = observe_lifecycle(previous=original, panel_approval=approval)
         if current['detail']['claim']['phase'] != 'final' or not require_gate_c_status(current['detail']):
@@ -1537,7 +1560,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         return result
     write_receipt_checkpoint(data / 'receipt-checkpoint.json', result)
     return follow_receipt_settlement(result, data, clients, until,
-                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt'),
+                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True),
                                      replace_receipt=replacement_receipt_reader(config, log_dirs, data, clients))
 
 
@@ -1855,7 +1878,7 @@ def resume_receipt_settlement(config, output, checkpoint, registration, clients,
     timeout = unsigned(config['studio']['timeoutSeconds'])
     until = partial(until_claim_observation, step=step, timeout=timeout, deadline=time.monotonic() + timeout, check_alive=None)
     return follow_receipt_settlement(previous, data, clients, until, restarted=True, seen_payouts=seen,
-                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt'),
+                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True),
                                      replace_receipt=replacement_receipt_reader(config, [output / 'clock', checkpoint / 'clock'], data, clients))
 
 

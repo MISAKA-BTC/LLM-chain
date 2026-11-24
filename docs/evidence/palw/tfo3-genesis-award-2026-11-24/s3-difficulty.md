@@ -109,3 +109,18 @@ done
 ```
 
 今回の実走の入口は、元チェックポイントを保持したS3の `scripts/palw-devnet up --home "$pool/network-s3" --resume-node "$pool/s3-zstd-optimized-private-node"`。起動時の環境は `KASPAD_STORAGE_CAP_BYTES=16000000000`、`KASPAD_ROCKSDB_PRESET=private-palw`、`MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR="$pool/s3-honest-nonces"`。Metal workerには `--seconds 3600 --hash-limit 268435456 --batch 16384` を指定し、同じnonceディレクトリを渡した。経過時間3600秒または空き3 GiBでローカル監視が `scripts/palw-devnet down` を発行する構成を使用した。停止済みの最新ホームをこの起点に戻す操作は、この読み取り専用の再検査には不要。
+
+### 基本クラスの後続attemptに必要な枠
+
+停止時に配分epoch 11の基本クラスが予約済みだった量は1,000,000 block units。次の1,000,000 unitsが発生するDAAは8402であり、署名によるGate C認証や決済の予定時刻を意味しない。直前に確定したfrontierのattemptは受付7766、Final 7989、認証8250。UTXOの受理7867を覆うには、別の受付済みattemptがFinalと認証に到達する必要がある。
+
+修正後の `model-allocation` 診断は、報酬のsompi残高と独立にモデルの利用可能block units、次の配分境界、基本クラスの通常producerが使う配分モデルを返す。履歴行とブロック予約の内部行はモデル一覧から除く。隔離ランナーは、Gate Cの抽選または決済に受付済みattemptが必要で、同じ選択親のモデル枠が1ブロックに満たない間、producer専用の45秒待機枠を使わずに通常の進行を続ける。beacon観測はヘッダーの規則に従う。保存した実走は起動時の旧ノード・旧ランナーで得た結果。
+
+```sh
+PYTHONPATH=scripts/drills python3 -m unittest discover -s scripts/drills/tests -p test_protected_receipt_payout.py
+CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 RUST_MIN_STACK=67108864 \
+  cargo +1.93.0 --config 'profile.test.package.kaspa-consensus-core.opt-level=0' test --locked --offline \
+  -p kaspa-consensus-core --lib allocation_view_reports_only_models_and_their_remaining_block_units
+```
+
+2026-11-25の最終確認はランナー21件が0.123秒、ネイティブ配分照合1件が0.02秒で、いずれも終了コード0。変更後のconsensus-coreの型検査も終了コード0。
