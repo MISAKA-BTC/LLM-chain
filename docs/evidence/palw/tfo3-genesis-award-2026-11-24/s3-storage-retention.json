@@ -18,7 +18,12 @@
     "logicalValueBytes": 99642903,
     "nonterminalClaimsAtTip": 1,
     "parentDaa": 8594,
+    "repeatedStagedCourtValueBytesByDigest": 43588846,
     "sample": "selected delta SST files only",
+    "stagedCourtEntryBytesByKeyTag": {
+      "12": 99631680
+    },
+    "stagedCourtValueBytes": 99631648,
     "tip": "76f6765de188b75eb889cf02d9daf913a8686f5b0e8d2d9ee6da42fce76f28f64eafe31f5012ccd7a4437e4f850ef0feb39c3eefd00244aea9ba5ac27bbad44f",
     "tipDaa": 8602,
     "tipStateRoot": "4592c453bbecaf53c26b1bc448a4fd0ba02e093749d1233354094696c605f80cb3f50a5e25c802b20da797bc654404d3f3b621c98b00c34ce2e1abbe203a130e",
@@ -88,5 +93,29 @@
     },
     "netAllocatedBytes": 1332961280,
     "totalAllocatedBytesPerDaaFloor": 4488085
+  },
+  "priorSelectedWindow": {
+    "allocatedSstBytes": 12161024,
+    "allocatedSstBytesPerDaa": 1520128,
+    "blocks": 16,
+    "logicalJournalEntryBytesByWireTag": {
+      "19": 2864,
+      "191": 5264,
+      "210": 99631680,
+      "52": 370
+    },
+    "logicalValueBytes": 99642930,
+    "nonterminalClaimsAtTip": 2,
+    "parentDaa": 8297,
+    "repeatedStagedCourtValueBytesByDigest": 43588846,
+    "sample": "selected delta SST files only",
+    "stagedCourtEntryBytesByKeyTag": {
+      "12": 99631680
+    },
+    "stagedCourtValueBytes": 99631648,
+    "tip": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+    "tipDaa": 8305,
+    "tipStateRoot": "9c318cbfb024b50b30a1635f12c71b989693fa3e1f26e4dda85495dde342d1923bd244e73b707128be927064c0f701e57ff76ebc9d5e8b44e30c4a63aff67d77",
+    "verifiedRows": 16
   }
 }

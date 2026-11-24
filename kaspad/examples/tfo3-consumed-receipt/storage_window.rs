@@ -48,6 +48,10 @@ pub(super) fn measure(
         })
     };
     let mut entry_bytes = std::collections::BTreeMap::<String, u64>::new();
+    let mut court_keys = std::collections::BTreeMap::<u8, u64>::new();
+    let mut seen_rows = std::collections::BTreeSet::new();
+    let mut court_value_bytes = 0u64;
+    let mut repeated_court_value_bytes = 0u64;
     for block in keys.iter().rev() {
         let (_, delta) = store.delta_of(*block)?;
         for entry in &delta.entries {
@@ -57,6 +61,18 @@ pub(super) fn measure(
                 _ => encoded[0].to_string(),
             };
             *entry_bytes.entry(category).or_default() += encoded.len() as u64;
+            if let kaspa_consensus_core::palw_state_v2::PalwDeltaEntryV2::StagedCourtSeed { key, old, new } = entry {
+                let key_tag = borsh::to_vec(key)?[0];
+                *court_keys.entry(key_tag).or_default() += encoded.len() as u64;
+                for row in [old, new].into_iter().flatten() {
+                    let wire = borsh::to_vec(row)?;
+                    let size = wire.len() as u64;
+                    court_value_bytes += size;
+                    if !seen_rows.insert((size, *blake2b_simd::blake2b(&wire).as_array())) {
+                        repeated_court_value_bytes += size;
+                    }
+                }
+            }
         }
         let key = DbKey::new(prefix.as_ref(), *block);
         let value = source.get_pinned(&key)?.ok_or("selected block lacks a journal")?;
@@ -77,5 +93,6 @@ pub(super) fn measure(
     }
     Ok(json!({"sample":"selected delta SST files only","blocks":blocks,"tip":tip.block,"tipStateRoot":store.state_root_of(tip.block)?,
         "tipDaa":tip.daa_score,"parentDaa":parent_daa,"nonterminalClaimsAtTip":pending_claims,"logicalValueBytes":logical,
-        "logicalJournalEntryBytesByWireTag":entry_bytes,"allocatedSstBytes":allocated,"allocatedSstBytesPerDaa":allocated.checked_div(daa_span),"verifiedRows":keys.len()}))
+        "logicalJournalEntryBytesByWireTag":entry_bytes,"stagedCourtEntryBytesByKeyTag":court_keys,
+        "stagedCourtValueBytes":court_value_bytes,"repeatedStagedCourtValueBytesByDigest":repeated_court_value_bytes,"allocatedSstBytes":allocated,"allocatedSstBytesPerDaa":allocated.checked_div(daa_span),"verifiedRows":keys.len()}))
 }

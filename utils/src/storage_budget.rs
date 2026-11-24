@@ -231,6 +231,8 @@ pub enum StorageRefusalReason {
     CategoryBudget,
     /// The physical volume has less free space than requested (after its margin and pending reservations).
     PhysicalVolume,
+    /// The node cannot measure the physical free space on its data volume.
+    UnknownVolume,
     /// The node is in the low-space PAUSED state.
     Paused,
 }
@@ -241,6 +243,7 @@ impl fmt::Display for StorageRefusal {
             StorageRefusalReason::Cap => "the storage cap",
             StorageRefusalReason::CategoryBudget => "the category budget",
             StorageRefusalReason::PhysicalVolume => "the physical volume",
+            StorageRefusalReason::UnknownVolume => "unavailable physical free-space measurement",
             StorageRefusalReason::Paused => "the low-space pause",
         };
         write!(
@@ -365,7 +368,7 @@ pub fn reclaim_temp_dir(dir: &Path, horizon: Duration) -> u64 {
     freed
 }
 
-/// Free bytes of the physical volume holding a path (`None` = unknown, treated as unlimited).
+/// Free bytes of the physical volume holding a path (`None` = unknown, suspends intake).
 pub type FreeSpaceProbe = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
 /// One measurement.
@@ -430,9 +433,10 @@ impl StorageBudget {
     pub fn with_probe(mut config: StorageBudgetConfig, probe: FreeSpaceProbe) -> Arc<Self> {
         config.resume_margin_bytes = config.resume_margin_bytes.max(config.safety_margin_bytes);
         let root = config.root.clone();
+        let physical_free = probe(&root);
         Arc::new(Self {
             config,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State { physical_free, ..State::default() }),
             paths: Mutex::new(vec![(root, StorageCategory::Other)]),
             reclaimers: Mutex::new(Vec::new()),
             pause_hooks: Mutex::new(Vec::new()),
@@ -541,7 +545,7 @@ impl StorageBudget {
         let cap_headroom = self.config.cap_bytes.saturating_sub(total);
         match state.physical_free {
             Some(free) => cap_headroom.min(free.saturating_sub(self.pending(state)).saturating_sub(self.config.physical_margin_bytes)),
-            None => cap_headroom,
+            None => 0,
         }
     }
 
@@ -564,6 +568,7 @@ impl StorageBudget {
         if refuse_when_paused && state.paused {
             return refusal(StorageRefusalReason::Paused, 0);
         }
+        let Some(free) = state.physical_free else { return refusal(StorageRefusalReason::UnknownVolume, 0) };
         let i = category.index();
         // The charge of the category and of the whole root once this reservation is added.
         let (charge, total) = self.charges(state);
@@ -591,11 +596,9 @@ impl StorageBudget {
             };
             return refusal(StorageRefusalReason::CategoryBudget, budget.saturating_sub(used));
         }
-        if let Some(free) = state.physical_free {
-            let avail = free.saturating_sub(self.pending(state)).saturating_sub(self.config.physical_margin_bytes);
-            if added > avail {
-                return refusal(StorageRefusalReason::PhysicalVolume, avail);
-            }
+        let avail = free.saturating_sub(self.pending(state)).saturating_sub(self.config.physical_margin_bytes);
+        if added > avail {
+            return refusal(StorageRefusalReason::PhysicalVolume, avail);
         }
         Ok(())
     }
@@ -607,6 +610,11 @@ impl StorageBudget {
         category: StorageCategory,
         bytes: u64,
     ) -> Result<StorageReservation, StorageRefusal> {
+        let free = (self.probe)(&self.config.root);
+        self.state.lock().physical_free = free;
+        if free.is_none() {
+            return Err(StorageRefusal { category, requested: bytes, reason: StorageRefusalReason::UnknownVolume, available: 0 });
+        }
         self.run_reclaimers(ReclaimMode::Obsolete);
         self.refresh_measurement();
         match self.reserve(category, bytes) {
@@ -662,7 +670,8 @@ impl StorageBudget {
             let headroom = self.headroom(&state);
             // Below the margin — or still paused and not yet back above the resume margin — reclaim
             // first: data may have become reclaimable since the last tick.
-            (headroom < self.config.safety_margin_bytes || (state.paused && headroom < self.config.resume_margin_bytes))
+            (state.physical_free.is_some()
+                && (headroom < self.config.safety_margin_bytes || (state.paused && headroom < self.config.resume_margin_bytes)))
                 .then(|| self.config.resume_margin_bytes - headroom.min(self.config.resume_margin_bytes))
         };
         if let Some(need) = short {
@@ -675,12 +684,12 @@ impl StorageBudget {
             let headroom = self.headroom(&state);
             let mut entered = false;
             let mut left = false;
-            if !state.paused && headroom < self.config.safety_margin_bytes {
+            if !state.paused && (state.physical_free.is_none() || headroom < self.config.safety_margin_bytes) {
                 state.paused = true;
                 state.paused_since = Some(Instant::now());
                 self.paused_flag.store(true, Ordering::Release);
                 entered = true;
-            } else if state.paused && headroom >= self.config.resume_margin_bytes {
+            } else if state.paused && state.physical_free.is_some() && headroom >= self.config.resume_margin_bytes {
                 state.paused = false;
                 state.paused_since = None;
                 self.paused_flag.store(false, Ordering::Release);
@@ -690,7 +699,7 @@ impl StorageBudget {
         };
         if entered {
             log::warn!(
-                "[storage] headroom under the safety margin of {} bytes: PAUSING write intake (IBD, block relay, block submission). \
+                "[storage] physical free space unavailable or headroom under the safety margin of {} bytes: PAUSING write intake (IBD, block relay, block submission). \
                  State is flushed; nothing is invalidated. The node resumes once {} bytes are free under the cap.",
                 self.config.safety_margin_bytes,
                 self.config.resume_margin_bytes
@@ -801,7 +810,7 @@ pub fn allocated_bytes(meta: &std::fs::Metadata) -> u64 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        (meta.blocks() * 512).max(if meta.blocks() == 0 { meta.len() } else { 0 })
+        meta.blocks().saturating_mul(512)
     }
     #[cfg(not(unix))]
     {
@@ -1005,6 +1014,24 @@ mod tests {
         b.assign_path(root.join("logs"), StorageCategory::Logs);
         b.assign_path(root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill);
         b
+    }
+
+    #[test]
+    fn unknown_volume_pauses_intake_without_authorizing_reclamation() {
+        let root = tempdir("unknown-volume");
+        let free = Arc::new(Mutex::new(None));
+        let source = free.clone();
+        let budget = StorageBudget::with_probe(StorageBudgetConfig::for_cap(root.clone(), 50 * MB), Arc::new(move |_| *source.lock()));
+        budget.register_reclaimer(FnReclaimer::new("unexpected collection", |_| panic!("unknown free space triggered deletion")));
+        assert_eq!(budget.reserve(StorageCategory::Logs, 1).unwrap_err().reason, StorageRefusalReason::UnknownVolume);
+        assert_eq!(budget.reserve_after_reclaim(StorageCategory::Logs, 1).unwrap_err().reason, StorageRefusalReason::UnknownVolume);
+        budget.refresh();
+        assert!(budget.is_paused());
+        *free.lock() = Some(100 * MB);
+        budget.refresh();
+        assert!(!budget.is_paused());
+        assert!(budget.reserve(StorageCategory::Logs, 1).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

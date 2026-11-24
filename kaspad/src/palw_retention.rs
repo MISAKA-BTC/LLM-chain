@@ -437,7 +437,7 @@ fn retention_prune_plan_with_material_v1(
         if due {
             doomed.push(i);
             freed = freed.saturating_add(c.bytes);
-        } else if free < reserve && c.kind != RetainedKindV1::FreePrompt {
+        } else if free < reserve && c.bytes > 0 && c.kind != RetainedKindV1::FreePrompt {
             pressure_candidates.push(i);
         }
     }
@@ -460,6 +460,16 @@ fn retention_prune_plan_with_material_v1(
     (doomed, short)
 }
 
+// A remaining hard link keeps the inode alive. Cloned extents can also be
+// shared, so the budget monitor remeasures the volume before resuming intake.
+fn unlink_allocation(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(meta) > 1 {
+        return 0;
+    }
+    kaspa_utils::storage_budget::allocated_bytes(meta)
+}
+
 fn prune_retained_claims_v1(
     claims: &[RetainedClaimV1],
     doomed: Vec<usize>,
@@ -480,24 +490,24 @@ fn prune_retained_claims_v1(
         unchanged.clear();
         for file in &c.files {
             match std::fs::symlink_metadata(&file.path) {
-                Ok(meta) if file.matches(&meta) => unchanged.push(file),
+                Ok(meta) if file.matches(&meta) => unchanged.push((file, unlink_allocation(&meta))),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 _ => continue 'claims,
             }
         }
         let mut removed_file = false;
-        for file in &unchanged {
+        for &(file, allocated) in &unchanged {
             match std::fs::remove_file(&file.path) {
                 Ok(()) => {
                     removed_file = true;
-                    bytes = bytes.saturating_add(file.bytes);
+                    bytes = bytes.saturating_add(allocated);
                     if c.kind != RetainedKindV1::Foreign && file.path.extension().is_some_and(|ext| ext == "material") {
                         let marker = file.path.with_extension(ATTEMPT_PRESSURE_GRACE_EXTENSION);
                         if let Ok(meta) = std::fs::symlink_metadata(&marker)
                             && meta.is_file()
                             && std::fs::remove_file(marker).is_ok()
                         {
-                            bytes = bytes.saturating_add(meta.len());
+                            bytes = bytes.saturating_add(unlink_allocation(&meta));
                         }
                     }
                 }
@@ -567,7 +577,7 @@ fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> std::io::Result<
                 claims.push(RetainedClaimV1 {
                     claim,
                     files: vec![RetainedFileV1::new(path, &meta)],
-                    bytes: meta.len(),
+                    bytes: unlink_allocation(&meta),
                     age,
                     kind: RetainedKindV1::Foreign,
                 });
@@ -590,7 +600,7 @@ fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> std::io::Result<
                 row.kind = capture_kind(&path);
             }
             row.files.push(RetainedFileV1::new(path, &meta));
-            row.bytes = row.bytes.saturating_add(meta.len());
+            row.bytes = row.bytes.saturating_add(unlink_allocation(&meta));
         }
     }
     // An `.answer` alone is classified by the chain view later only if it matters; its bytes are
@@ -666,6 +676,10 @@ impl PalwRetentionJanitor {
             Some(budget) => {
                 use kaspa_utils::storage_budget::StorageCategory;
                 let snapshot = budget.snapshot();
+                if snapshot.physical_free.is_none() {
+                    warn!("[{PALW_RETENTION}] retaining files until a physical free-space measurement is available");
+                    return (0, 0, 0);
+                }
                 let i = StorageCategory::PalwRetained.index();
                 let over_target = snapshot.scanned[i].saturating_sub(budget.config().budgets[i]);
                 (snapshot.headroom, budget.config().resume_margin_bytes.saturating_add(over_target))
@@ -864,9 +878,10 @@ mod tests {
 
         let (doomed, _) = plan(unowed);
         let newly_owed = |row: &RetainedClaimV1| Ok(row.claim == claims[0].claim);
-        assert_eq!(prune_retained_claims_v1(&claims, doomed, newly_owed), (2, 50));
+        let allocated = claims.each_ref().map(|claim| kaspa_utils::storage_budget::disk_usage(&claim.files[0].path));
+        assert_eq!(prune_retained_claims_v1(&claims, doomed, newly_owed), (2, allocated[1] + allocated[2]));
         assert!(claims[0].files[0].path.is_file());
-        assert_eq!(prune_retained_claims_v1(&claims, vec![0], unowed), (1, 40));
+        assert_eq!(prune_retained_claims_v1(&claims, vec![0], unowed), (1, allocated[0]));
         assert!(claims.iter().all(|claim| !claim.files[0].path.exists()));
     }
 
@@ -885,7 +900,8 @@ mod tests {
         assert_eq!(prune_retained_claims_v1(&[row.clone()], vec![0], |_| Ok(false)), (0, 0));
         assert_eq!(std::fs::read(&material).unwrap(), b"new");
         drop(second);
-        assert_eq!(prune_retained_claims_v1(&[row], vec![0], |_| Ok(false)), (1, 3));
+        let allocated = kaspa_utils::storage_budget::disk_usage(&material);
+        assert_eq!(prune_retained_claims_v1(&[row], vec![0], |_| Ok(false)), (1, allocated));
     }
 
     #[test]
@@ -1177,6 +1193,22 @@ mod tests {
         assert_eq!(std::fs::read(&answer).unwrap(), b"answer");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_retained_link_does_not_report_the_shared_inode_as_freed() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = Hash64::from_u64_word(313);
+        let path = dir.path().join(format!("{claim}.material"));
+        std::fs::write(&path, b"retained bytes").unwrap();
+        let link = dir.path().join("saved");
+        std::fs::hard_link(&path, &link).unwrap();
+        let (rows, _) = scan_retention_v1(dir.path(), std::time::SystemTime::now()).unwrap();
+        assert_eq!(rows[0].bytes, 0);
+        assert_eq!(retention_prune_plan_v1(&rows, |_| None, 60 * MIN, 0, 1), (vec![], 1));
+        assert_eq!(prune_retained_claims_v1(&rows, vec![0], |_| Ok(false)), (1, 0));
+        assert_eq!(std::fs::read(link).unwrap(), b"retained bytes");
+    }
+
     #[test]
     fn retention_reclaim_reports_only_files_it_removed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1189,7 +1221,8 @@ mod tests {
             row.files.push(RetainedFileV1::new(path.clone(), &std::fs::metadata(path).unwrap()));
         }
         std::fs::remove_file(missing).unwrap();
-        assert_eq!(prune_retained_claims_v1(&[row.clone()], vec![0], |_| Ok(false)), (1, 14));
+        let allocated = kaspa_utils::storage_budget::disk_usage(&material);
+        assert_eq!(prune_retained_claims_v1(&[row.clone()], vec![0], |_| Ok(false)), (1, allocated));
         assert!(!material.exists());
         assert_eq!(prune_retained_claims_v1(&[row], vec![0], |_| Ok(false)), (0, 0));
     }
@@ -1311,7 +1344,9 @@ mod tests {
         assert_eq!(abandoned[0].0, Some(a));
         assert_eq!(abandoned[0].1.path, partial);
         let by = |c: &Hash64| claims.iter().find(|x| &x.claim == c).cloned().unwrap();
-        assert_eq!((by(&a).kind, by(&a).bytes, by(&a).files.len()), (RetainedKindV1::Attempt, 8, 2));
+        let held = by(&a);
+        let allocated = held.files.iter().map(|f| kaspa_utils::storage_budget::disk_usage(&f.path)).sum::<u64>();
+        assert_eq!((held.kind, held.bytes, held.files.len()), (RetainedKindV1::Attempt, allocated, 2));
         assert_eq!(by(&f).kind, RetainedKindV1::FreePrompt);
         assert_eq!(by(&g).kind, RetainedKindV1::Foreign);
         assert!(by(&a).age.is_some_and(|age| age >= Duration::from_secs(7000)), "two hours after the writes");

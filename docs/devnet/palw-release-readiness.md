@@ -69,7 +69,7 @@ DAA 8602のmanifestには同一ハッシュのPanelモデルが17件あり、2�
 
 別に、DAA 8305から8602までの297 DAAで、3ピアと実走資料を含む保存世代全体のファイル割当合計は1,332,961,280バイト増（約4.49 MB/DAA）。SSTは950,411,264バイト増、blobは同量、WALは338,239,488バイト減。各世代を単独で走査した差分にはAPFSの共有extentを含む。
 
-先端16ブロックのdeltaではCourtの `StagedCourtSeed`（wire tag 210）が99,631,680バイトで、全行の値の99.98%以上を占めた。このentryはCourtキーとその変更前後の行を保存する。
+先端16ブロックのdeltaではCourtの `StagedCourtSeed`（wire tag 210）が99,631,680バイトで、全行の値の99.98%以上を占めた。全件が単一のCourtServiceキー（tag 12）の変更前後を記録したものだった。旧世代DAA 8305でも、16ブロックの区間に同じキーが99,631,680バイトあり、圧縮後SSTの割当も同じだった。未決claim数は8305で2件、8602で1件。各区間のCourt行の値99,631,648バイト中43,588,846バイトは、同区間で既出の長さ・BLAKE2b digestと一致した。反復量は論理値で、物理削減量は別に実測する。
 
 受賞claimのGate Cはcertified、後続FinalのGate Cはpendingで、両方とも資料保持対象だった。各claimのopen court、open DA sessionは0件。合意状態からの保持判断に、係争、未回答のDA session、進行中claim、Final後の独立Gate C待ちを含めた。3ピアの測定結果は全項目が一致した。[保存世代の測定値](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-storage-retention.json)
 
@@ -91,3 +91,7 @@ cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib p2
 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib p2_t48_a_reorg_across_latch_move_mint_and_burn_lands_on_a_fresh_replay_s_root
 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib pruning_snapshot_readiness_ -- --test-threads=1
 ```
+
+容量予算（`--storage-cap-bytes`）を有効にしたノードで、物理空き容量が不明な間は新規予約を拒否し、監視周期で書き込み受付を停止する。空き容量を取得し直し、再開余裕を満たすと受付を戻す。取得障害だけを理由に回収処理を実行しない。Unixの資料回収では割当ブロックで見積もり、別のhard linkが残るinodeを解放量に算入しない。再開判定には回収後の実測値を使う。
+
+`kaspa-utils --lib storage_budget::` の10件、`kaspad --features private-integration-clock --lib palw_retention::` の22件が成功。後者は資料の長さで回収量を期待していた2つのfixtureを割当ブロックの実測に更新して再実行した。
