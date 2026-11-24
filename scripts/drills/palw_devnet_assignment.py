@@ -40,12 +40,19 @@ def ensure_assignment(cfg, out, clients, step):
         before = [chain_identity(c, expected)[0]['sink'] for c in clients]
         if cfg['registration'].get('genesisClassId') == model:
             quotes = [price_probe(c, model, executor) for c in clients]
-            if all(quote_status(q) == 'priced' and q['chainPoint'] == before[0]
-                   and q['networkDomain'] == boot['networkDomain'] for q in quotes):
-                if len(set(before)) == 1 and quotes[1:] == quotes[:-1] and all(
-                        chain_identity(c, expected)[0]['sink'] == before[0] for c in clients):
-                    write_new(out / 'genesis-mining-quote.json', dict(sink=before[0], model=model, peers=quotes))
-                    return
+            if len(set(before)) != 1 or any(chain_identity(c, expected)[0]['sink'] != before[0] for c in clients):
+                step()
+                continue
+            require(quotes[1:] == quotes[:-1], 'genesis workload quote differs on the same selected parent')
+            quote = quotes[0]
+            if quote['available']:
+                require(quote['chainPoint'] == before[0] and quote['networkDomain'] == boot['networkDomain'],
+                        'genesis workload quote identifies another parent or network')
+            status = quote_status(quote)
+            if status != 'waiting-for-model-block-opportunity':
+                write_new(out / 'genesis-mining-quote.json', dict(status=status, sink=before[0], model=model, peers=quotes))
+                require(status == 'priced', f"native genesis workload price {status}: {quote.get('refusal')}")
+                return
         views = [native_view(c, 'capital-assignment', executor) for c in clients]
         after = [chain_identity(c, expected)[0]['sink'] for c in clients]
         if before != after or len(set(before)) != 1:
