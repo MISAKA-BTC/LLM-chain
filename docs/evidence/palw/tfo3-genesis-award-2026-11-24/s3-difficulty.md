@@ -143,3 +143,14 @@ done
 ```
 
 この検査の各終了コードは0。決済ランナーの短時間試験は22件、終了コード0。新しい診断を返す隔離ノードは `cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node` でビルドする。実走の60分枠を消費した後、この照合ではS3を起動していない。
+
+### 追加30分枠での決済追跡
+
+DAA 8305の同じ受賞と報酬UTXOを追跡した。全再開で追加Studio推論は0件。各回で3ピアの再起動後の受賞claimは認証済み、消費済みindexは `[0]`。診断ビルドから前回使用した高速ビルドへ切り替える前に、両者のprivate profile出力が一致することを確認した。終了時刻を最初の起動時から固定し、Metal workerの切替時は前workerのバッチ数の上界を総上限から引いた。後半はノード内蔵のCPU heartbeat採掘を使用した。
+
+- DAA 8402で通常producerが次のattemptを生成し、受付8247の後続claimにG14の1席を確保した。DAA 8406にReceiptLicensed、監査後のFinal期限は8526、Final記録は8527。DAA 8532で3ピアがこのFinalとGate C保留を返した。
+- 最終停止時はDAA 8602。3ピアの冷停止DBに対する `--cold-settlement` は同じroot、frontier 7866、未認証Finalの後続attempt 1件、進行中の後続attempt 1件を返した。報酬UTXOの受理DAAは7867で `settled=false`。この1 DAA差は、あと1ブロックで決済されるという予測には使えない。
+- 基本モデルでは同一epochの2枠を8247と8402で使用した。記録された配分重みでの3枠目の計算値は8604。受理された後続attemptによる独立Gate C抽選、署名・認証、決済の実走確認が残る。最後の実走は3 GiBの空き容量下限で停止し、残り時間が3ピアの再起動所要時間を下回った。
+- 報酬支払をその実行中に3ピアで確認した後の監視では、既知のUTXO受理ブロックの選択状態と決済frontierを先に読むよう変更した。受理ブロックの離脱または決済成立を検出したら3ピアの証跡全体を再検証する。短時間試験23件、終了コード0。最後の再開にはこの変更を使用した。
+
+詳細は `s3-settlement-continuation.json` に記録した。再現には上記の読み取り専用ループで `image="$pool/.network-s3.snapshots/ef7c7a37e92c440fa3ef4f487455f1b8/data"` を指定する。DB用のrunディレクトリと引数7867は同じ。元の6445、8305の各スナップショットも保存している。

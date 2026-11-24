@@ -1,0 +1,1409 @@
+{
+  "sourceSnapshot": "9e327e58d2e04f2599b17b337e5a644b",
+  "previousIntegration": "s3-second-claim-integration.json",
+  "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+  "coveringClaim": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+  "award": "bb8a1337a59c242e442dd0f0c3bc0a1e905849baabb533ec0d4377713021200c5e436cea49254f7ba756386bbc5e527d163a7b82ed0f08796421f72cbea587eb",
+  "workerOutpoint": "82af6b1ee7bb6dd9e1b5bf87ff7f3509e31b0045f9771576c42c7ba7358adec19a1835b0c2b32a01a04e7604b0492dc7e5bdfe9834dcb01ad649243255eadf74:0",
+  "payoutSompi": 320084650080,
+  "additionalStudioInferences": 0,
+  "wallSeconds": 1800,
+  "actualRuns": [
+    {
+      "run": "run-1795546100818812000",
+      "controller": "s3-settlement-window-1795546097371301000",
+      "node": "e57f260a24e3b9abfd913c861672ca768ad3aeccc8d98c881e2f00611aaab546",
+      "limits": {
+        "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+        "previous": "run-1795531117263218000",
+        "snapshot": "9e327e58d2e04f2599b17b337e5a644b",
+        "startEpoch": 1795546097.371386,
+        "seconds": 1800,
+        "hashLimit": 268435456,
+        "perPeerStorageCap": 16000000000,
+        "freeFloor": 3221225472,
+        "additionalInference": 0
+      },
+      "stop": {
+        "run": "/Users/wata/.local/share/misaka-tfo3-award/network-s3/run-1795546100818812000",
+        "nativeExit": 130,
+        "reason": "gpu-exit",
+        "elapsed": 336.26630345899997,
+        "freeBytes": 4973375488
+      },
+      "exit": {
+        "status": "stopped",
+        "exitCode": 130
+      },
+      "clockSteps": 49,
+      "lastClockVirtualDaa": 8330,
+      "stages": [],
+      "fundedParents": [],
+      "restartedSpend": [
+        {
+          "tip": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+          "daa": 8305,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+          "daa": 8305,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+          "daa": 8305,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        }
+      ],
+      "threePeerObservations": [],
+      "producerParentWaits": [],
+      "coveringProgress": [
+        {
+          "time": 1795546208.2626681,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 1,
+            "safeFrontierBlueScore": 15560,
+            "safeFrontierDaa": 7766,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8305,
+            "uncertifiedFinalAnchors": 0
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": null,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "provisional",
+            "phaseDaa": 0,
+            "phaseDeadlineDaa": 8267,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": {
+            "anchorBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "anchorSpan": 8247,
+            "bindBaseDaa": 8247,
+            "canSupplyPostCommitAnchor": true,
+            "currentSpan": 8306,
+            "hasPostCommitSeed": false,
+            "spanDaa": 1
+          },
+          "selected": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256"
+        }
+      ]
+    },
+    {
+      "run": "run-1795546435977814000",
+      "controller": "s3-settlement-optimized-1795546433992818000",
+      "node": "0df0ba62ed457b7a11390fe76c432ca4ad3cff847500dd799cc31a3cbabfb62f",
+      "limits": {
+        "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+        "previous": "run-1795546100818812000",
+        "snapshot": "9e327e58d2e04f2599b17b337e5a644b",
+        "startEpoch": 1795546433.9929159,
+        "seconds": 1462,
+        "hashLimit": 242991104,
+        "perPeerStorageCap": 16000000000,
+        "freeFloor": 3221225472,
+        "additionalInference": 0,
+        "firstController": "s3-settlement-window-1795546097371301000",
+        "priorBatchUpperBound": 1553
+      },
+      "stop": {
+        "run": "/Users/wata/.local/share/misaka-tfo3-award/network-s3/run-1795546435977814000",
+        "nativeExit": 130,
+        "reason": "free-space-floor",
+        "elapsed": 216.248177417,
+        "freeBytes": 2789183488
+      },
+      "exit": {
+        "status": "stopped",
+        "exitCode": 130
+      },
+      "clockSteps": 81,
+      "lastClockVirtualDaa": 8371,
+      "stages": [],
+      "fundedParents": [],
+      "restartedSpend": [
+        {
+          "tip": "dff4d9b692b4a5232738ef0008e49dfd92fd48b530eb0b9060a183c84e6a99bcc84873c13191ddd30e25ef0591766488e402755c080aa2f4af284ee0e2981df1",
+          "daa": 8330,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "dff4d9b692b4a5232738ef0008e49dfd92fd48b530eb0b9060a183c84e6a99bcc84873c13191ddd30e25ef0591766488e402755c080aa2f4af284ee0e2981df1",
+          "daa": 8330,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "dff4d9b692b4a5232738ef0008e49dfd92fd48b530eb0b9060a183c84e6a99bcc84873c13191ddd30e25ef0591766488e402755c080aa2f4af284ee0e2981df1",
+          "daa": 8330,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        }
+      ],
+      "threePeerObservations": [],
+      "producerParentWaits": [],
+      "coveringProgress": [
+        {
+          "time": 1795546502.544801,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 1,
+            "safeFrontierBlueScore": 15560,
+            "safeFrontierDaa": 7766,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8330,
+            "uncertifiedFinalAnchors": 0
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": null,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "provisional",
+            "phaseDaa": 0,
+            "phaseDeadlineDaa": 8267,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": null,
+          "selected": "dff4d9b692b4a5232738ef0008e49dfd92fd48b530eb0b9060a183c84e6a99bcc84873c13191ddd30e25ef0591766488e402755c080aa2f4af284ee0e2981df1"
+        },
+        {
+          "time": 1795546630.848486,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 1,
+            "safeFrontierBlueScore": 15560,
+            "safeFrontierDaa": 7766,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8370,
+            "uncertifiedFinalAnchors": 0
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": null,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "provisional",
+            "phaseDaa": 0,
+            "phaseDeadlineDaa": 8267,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": null,
+          "selected": "ab07c467e0fdfd1956e60b551654fca06645b4a47d608adb22f29fee88e8b709512e1f30e0f12f9896b458a0983e2f152f0587673ba47751f667ab10b06d0f53"
+        }
+      ]
+    },
+    {
+      "run": "run-1795546936642729000",
+      "controller": "s3-settlement-native-1795546934615269000",
+      "node": "0df0ba62ed457b7a11390fe76c432ca4ad3cff847500dd799cc31a3cbabfb62f",
+      "limits": {
+        "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+        "previous": "run-1795546435977814000",
+        "snapshot": "9e327e58d2e04f2599b17b337e5a644b",
+        "startEpoch": 1795546934.615581,
+        "seconds": 961,
+        "hashLimit": 268435456,
+        "perPeerStorageCap": 16000000000,
+        "freeFloor": 3221225472,
+        "additionalInference": 0,
+        "firstController": "s3-settlement-window-1795546097371301000",
+        "additionalMetalHashLimit": 0,
+        "previousController": "s3-settlement-optimized-1795546433992818000"
+      },
+      "stop": {
+        "run": "/Users/wata/.local/share/misaka-tfo3-award/network-s3/run-1795546936642729000",
+        "nativeExit": 130,
+        "reason": "free-space-floor",
+        "elapsed": 706.206522125,
+        "freeBytes": 3961950208
+      },
+      "exit": {
+        "status": "stopped",
+        "exitCode": 130
+      },
+      "clockSteps": 438,
+      "lastClockVirtualDaa": 8591,
+      "stages": [
+        {
+          "time": 1795547214.755869,
+          "tip": "1723ecba6bdb5573844edbac75ac6bca9ced130c02a39feb08d791039dd603db543896fc6a7cc36aeca1eb17a05fe611224f2486d234e1ec80c1bb754ef6e96e",
+          "daa": 8433,
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "receipt_licensed",
+            "phaseDaa": 8406,
+            "phaseDeadlineDaa": 8526,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "lifecycle": {
+            "approvalBasis": 1,
+            "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "certification": null,
+            "certificationCode": "pending",
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "final": false,
+            "gateCGoverns": true,
+            "held": false,
+            "kind": "palwClaimLifecycle",
+            "newAttemptOfClassNow": {
+              "admitted": true
+            },
+            "nowDaa": 8434,
+            "panelSeatCount": 1,
+            "phase": "receipt_licensed",
+            "phaseDaa": 8406,
+            "reasons": [
+              {
+                "code": "pending",
+                "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+              }
+            ],
+            "route": "chain",
+            "securityCertified": false,
+            "verificationRoute": "g14ModelPanelOne",
+            "version": 1,
+            "voidCode": null,
+            "voided": false
+          }
+        },
+        {
+          "time": 1795547419.8646631,
+          "tip": "63c4647250d54c024ee79ec1de099193650d6b48979f4c3513c55276773ccb0b9ef4ccfc7cc5959500adb9ce8de78d296d27c827bc87fa37050cfa54d39c5541",
+          "daa": 8527,
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "0",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": {
+              "credit": 7708,
+              "firstRound": null,
+              "lastRound": null,
+              "span": 8527,
+              "stage": "credited",
+              "tickets": 0,
+              "ticketsSpent": 0
+            },
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "final",
+            "phaseDaa": 8527,
+            "phaseDeadlineDaa": 11527,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "lifecycle": {
+            "approvalBasis": 1,
+            "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "certification": {
+              "anchorSpan": null,
+              "approvals": 0,
+              "attempt": true,
+              "attestations": 0,
+              "committedDaa": 8527,
+              "deadlineDaa": null,
+              "drawn": false,
+              "drawnDaa": null,
+              "draws": 0,
+              "finalDaa": 8527,
+              "heldRewardSompi": 320084650080,
+              "k": 41,
+              "m": 75,
+              "negatives": 0,
+              "outcome": null,
+              "outcomeDaa": null,
+              "veto": 0
+            },
+            "certificationCode": "pending",
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "final": true,
+            "gateCGoverns": true,
+            "held": true,
+            "kind": "palwClaimLifecycle",
+            "newAttemptOfClassNow": {
+              "admitted": true
+            },
+            "nowDaa": 8528,
+            "panelSeatCount": 1,
+            "phase": "final",
+            "phaseDaa": 8527,
+            "reasons": [
+              {
+                "code": "pending",
+                "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+              }
+            ],
+            "route": "chain",
+            "securityCertified": false,
+            "verificationRoute": "g14ModelPanelOne",
+            "version": 1,
+            "voidCode": null,
+            "voided": false
+          }
+        }
+      ],
+      "fundedParents": [
+        {
+          "stage": "provisional",
+          "daa": 8402,
+          "first": 8402,
+          "budgetUsed": 1000000,
+          "epoch": 11,
+          "initial": "e658b1eb336a552dc4efd6fbd3cf0353a30cb8af802766136c0f5c65f8443c0e151514d29d3dcbfade55384c6260532e35519af2db9de21d39ce7d094e49fbca",
+          "tip": "cbc34761fc23fce7d5995d2fded5300535636ace1523245b230c5eb37d94e2ee0860da6c5b30d6dc4f3b78fc9ad5d1683bbfd0cf5356d589fcd88af6dc0c837b",
+          "seconds": 36.82189500000001
+        }
+      ],
+      "restartedSpend": [
+        {
+          "tip": "ea25bec619998aefe85840a2f147c03624dfdd38c8dadeb632202aa1ad31df49b0c4a6b63164e754f2d8e9be42ff60203e805b6bc8d01fa19244595ad03148b5",
+          "daa": 8371,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "ea25bec619998aefe85840a2f147c03624dfdd38c8dadeb632202aa1ad31df49b0c4a6b63164e754f2d8e9be42ff60203e805b6bc8d01fa19244595ad03148b5",
+          "daa": 8371,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "ea25bec619998aefe85840a2f147c03624dfdd38c8dadeb632202aa1ad31df49b0c4a6b63164e754f2d8e9be42ff60203e805b6bc8d01fa19244595ad03148b5",
+          "daa": 8371,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        }
+      ],
+      "threePeerObservations": [
+        [
+          {
+            "port": 55423,
+            "selected": "9db5ebeb7571773749f3e017cdd607a85f418295544fe67beb9bd27e5db01375d09619028f1a4076cd0249e6908dd8889d6d53fc9be4c7447b2f5ec9b77745da",
+            "tipDaa": 8532,
+            "claim": {
+              "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+              "acceptedBlueScore": 16530,
+              "acceptedDaa": 8247,
+              "boundDaa": 8402,
+              "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+              "claimLocalSettlement": null,
+              "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "committedSompi": "0",
+              "escrowedRewardSompi": 320084650080,
+              "execLane": {
+                "credit": 7708,
+                "firstRound": null,
+                "lastRound": null,
+                "span": 8649,
+                "stage": "maturing",
+                "tickets": 0,
+                "ticketsSpent": 0
+              },
+              "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+              "freePrompt": false,
+              "openCourts": 0,
+              "payoutPendingSompi": null,
+              "phase": "final",
+              "phaseDaa": 8527,
+              "phaseDeadlineDaa": 11527,
+              "quanta": 0,
+              "quantaSpent": 0,
+              "reboundDaa": null,
+              "reservationSplit": null,
+              "reservedSompi": "128877760000",
+              "seats": [
+                "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+              ],
+              "securityCertification": "pending",
+              "voidReason": null,
+              "workLeaves": 0
+            },
+            "lifecycle": {
+              "approvalBasis": 1,
+              "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+              "certification": {
+                "anchorSpan": null,
+                "approvals": 0,
+                "attempt": true,
+                "attestations": 0,
+                "committedDaa": 8527,
+                "deadlineDaa": null,
+                "drawn": false,
+                "drawnDaa": null,
+                "draws": 0,
+                "finalDaa": 8527,
+                "heldRewardSompi": 320084650080,
+                "k": 41,
+                "m": 75,
+                "negatives": 0,
+                "outcome": null,
+                "outcomeDaa": null,
+                "veto": 0
+              },
+              "certificationCode": "pending",
+              "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+              "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "final": true,
+              "gateCGoverns": true,
+              "held": true,
+              "kind": "palwClaimLifecycle",
+              "newAttemptOfClassNow": {
+                "admitted": true
+              },
+              "nowDaa": 8533,
+              "panelSeatCount": 1,
+              "phase": "final",
+              "phaseDaa": 8527,
+              "reasons": [
+                {
+                  "code": "pending",
+                  "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+                }
+              ],
+              "route": "chain",
+              "securityCertified": false,
+              "verificationRoute": "g14ModelPanelOne",
+              "version": 1,
+              "voidCode": null,
+              "voided": false
+            },
+            "settlement": {
+              "available": true,
+              "daaScore": 7867,
+              "depth": 0,
+              "depthIsLowerBound": false,
+              "pendingAnchors": 1,
+              "safeFrontierBlueScore": 15762,
+              "safeFrontierDaa": 7866,
+              "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+              "settled": false,
+              "sinkDaa": 8532,
+              "uncertifiedFinalAnchors": 1
+            }
+          },
+          {
+            "port": 55433,
+            "selected": "9db5ebeb7571773749f3e017cdd607a85f418295544fe67beb9bd27e5db01375d09619028f1a4076cd0249e6908dd8889d6d53fc9be4c7447b2f5ec9b77745da",
+            "tipDaa": 8532,
+            "claim": {
+              "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+              "acceptedBlueScore": 16530,
+              "acceptedDaa": 8247,
+              "boundDaa": 8402,
+              "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+              "claimLocalSettlement": null,
+              "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "committedSompi": "0",
+              "escrowedRewardSompi": 320084650080,
+              "execLane": {
+                "credit": 7708,
+                "firstRound": null,
+                "lastRound": null,
+                "span": 8649,
+                "stage": "maturing",
+                "tickets": 0,
+                "ticketsSpent": 0
+              },
+              "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+              "freePrompt": false,
+              "openCourts": 0,
+              "payoutPendingSompi": null,
+              "phase": "final",
+              "phaseDaa": 8527,
+              "phaseDeadlineDaa": 11527,
+              "quanta": 0,
+              "quantaSpent": 0,
+              "reboundDaa": null,
+              "reservationSplit": null,
+              "reservedSompi": "128877760000",
+              "seats": [
+                "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+              ],
+              "securityCertification": "pending",
+              "voidReason": null,
+              "workLeaves": 0
+            },
+            "lifecycle": {
+              "approvalBasis": 1,
+              "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+              "certification": {
+                "anchorSpan": null,
+                "approvals": 0,
+                "attempt": true,
+                "attestations": 0,
+                "committedDaa": 8527,
+                "deadlineDaa": null,
+                "drawn": false,
+                "drawnDaa": null,
+                "draws": 0,
+                "finalDaa": 8527,
+                "heldRewardSompi": 320084650080,
+                "k": 41,
+                "m": 75,
+                "negatives": 0,
+                "outcome": null,
+                "outcomeDaa": null,
+                "veto": 0
+              },
+              "certificationCode": "pending",
+              "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+              "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "final": true,
+              "gateCGoverns": true,
+              "held": true,
+              "kind": "palwClaimLifecycle",
+              "newAttemptOfClassNow": {
+                "admitted": true
+              },
+              "nowDaa": 8533,
+              "panelSeatCount": 1,
+              "phase": "final",
+              "phaseDaa": 8527,
+              "reasons": [
+                {
+                  "code": "pending",
+                  "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+                }
+              ],
+              "route": "chain",
+              "securityCertified": false,
+              "verificationRoute": "g14ModelPanelOne",
+              "version": 1,
+              "voidCode": null,
+              "voided": false
+            },
+            "settlement": {
+              "available": true,
+              "daaScore": 7867,
+              "depth": 0,
+              "depthIsLowerBound": false,
+              "pendingAnchors": 1,
+              "safeFrontierBlueScore": 15762,
+              "safeFrontierDaa": 7866,
+              "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+              "settled": false,
+              "sinkDaa": 8532,
+              "uncertifiedFinalAnchors": 1
+            }
+          },
+          {
+            "port": 55443,
+            "selected": "9db5ebeb7571773749f3e017cdd607a85f418295544fe67beb9bd27e5db01375d09619028f1a4076cd0249e6908dd8889d6d53fc9be4c7447b2f5ec9b77745da",
+            "tipDaa": 8532,
+            "claim": {
+              "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+              "acceptedBlueScore": 16530,
+              "acceptedDaa": 8247,
+              "boundDaa": 8402,
+              "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+              "claimLocalSettlement": null,
+              "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "committedSompi": "0",
+              "escrowedRewardSompi": 320084650080,
+              "execLane": {
+                "credit": 7708,
+                "firstRound": null,
+                "lastRound": null,
+                "span": 8649,
+                "stage": "maturing",
+                "tickets": 0,
+                "ticketsSpent": 0
+              },
+              "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+              "freePrompt": false,
+              "openCourts": 0,
+              "payoutPendingSompi": null,
+              "phase": "final",
+              "phaseDaa": 8527,
+              "phaseDeadlineDaa": 11527,
+              "quanta": 0,
+              "quantaSpent": 0,
+              "reboundDaa": null,
+              "reservationSplit": null,
+              "reservedSompi": "128877760000",
+              "seats": [
+                "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+              ],
+              "securityCertification": "pending",
+              "voidReason": null,
+              "workLeaves": 0
+            },
+            "lifecycle": {
+              "approvalBasis": 1,
+              "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+              "certification": {
+                "anchorSpan": null,
+                "approvals": 0,
+                "attempt": true,
+                "attestations": 0,
+                "committedDaa": 8527,
+                "deadlineDaa": null,
+                "drawn": false,
+                "drawnDaa": null,
+                "draws": 0,
+                "finalDaa": 8527,
+                "heldRewardSompi": 320084650080,
+                "k": 41,
+                "m": 75,
+                "negatives": 0,
+                "outcome": null,
+                "outcomeDaa": null,
+                "veto": 0
+              },
+              "certificationCode": "pending",
+              "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+              "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "final": true,
+              "gateCGoverns": true,
+              "held": true,
+              "kind": "palwClaimLifecycle",
+              "newAttemptOfClassNow": {
+                "admitted": true
+              },
+              "nowDaa": 8533,
+              "panelSeatCount": 1,
+              "phase": "final",
+              "phaseDaa": 8527,
+              "reasons": [
+                {
+                  "code": "pending",
+                  "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+                }
+              ],
+              "route": "chain",
+              "securityCertified": false,
+              "verificationRoute": "g14ModelPanelOne",
+              "version": 1,
+              "voidCode": null,
+              "voided": false
+            },
+            "settlement": {
+              "available": true,
+              "daaScore": 7867,
+              "depth": 0,
+              "depthIsLowerBound": false,
+              "pendingAnchors": 1,
+              "safeFrontierBlueScore": 15762,
+              "safeFrontierDaa": 7866,
+              "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+              "settled": false,
+              "sinkDaa": 8532,
+              "uncertifiedFinalAnchors": 1
+            }
+          }
+        ]
+      ],
+      "producerParentWaits": [
+        {
+          "parent": "63c4647250d54c024ee79ec1de099193650d6b48979f4c3513c55276773ccb0b9ef4ccfc7cc5959500adb9ce8de78d296d27c827bc87fa37050cfa54d39c5541",
+          "daa": 8527,
+          "elapsedSeconds": 45.00866225000004
+        },
+        {
+          "parent": "e9f860febcadfbb7c32a6d4f1b4a2d439e15cd4a8037dcd60626fe3af3fb9636483ff80890f87d6b668d231eaeffd5145c54f3ea687e52efed0f87687a77a84e",
+          "daa": 8559,
+          "elapsedSeconds": 19.681871916999967
+        }
+      ],
+      "coveringProgress": [
+        {
+          "time": 1795547009.088453,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 1,
+            "safeFrontierBlueScore": 15560,
+            "safeFrontierDaa": 7766,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8371,
+            "uncertifiedFinalAnchors": 0
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": null,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "provisional",
+            "phaseDaa": 0,
+            "phaseDeadlineDaa": 8267,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": null,
+          "selected": "ea25bec619998aefe85840a2f147c03624dfdd38c8dadeb632202aa1ad31df49b0c4a6b63164e754f2d8e9be42ff60203e805b6bc8d01fa19244595ad03148b5"
+        },
+        {
+          "time": 1795547161.534964,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 2,
+            "safeFrontierBlueScore": 15560,
+            "safeFrontierDaa": 7766,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8406,
+            "uncertifiedFinalAnchors": 0
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "receipt_licensed",
+            "phaseDaa": 8406,
+            "phaseDeadlineDaa": null,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": null,
+          "selected": "f928f0a8423f6006d385c19258372fca005e7e18847bf370cc957846901e1f2a9ff783ab3a341f9b506691d3b11cd96100fa205cc430c7be79cda3836f718a75"
+        },
+        {
+          "time": 1795547233.781638,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 2,
+            "safeFrontierBlueScore": 15762,
+            "safeFrontierDaa": 7866,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8442,
+            "uncertifiedFinalAnchors": 0
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "receipt_licensed",
+            "phaseDaa": 8406,
+            "phaseDeadlineDaa": 8526,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": null,
+          "selected": "3e6e0820dbfbbdc33c57f107cdc79c80772c32f9418c0906f5b8b84f75c61b0a07f8dcc8ca6d3678467ba3a044895148bbf039a88d440c7805f5bdbb42976d13"
+        },
+        {
+          "time": 1795547418.366195,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 1,
+            "safeFrontierBlueScore": 15762,
+            "safeFrontierDaa": 7866,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8527,
+            "uncertifiedFinalAnchors": 1
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "0",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": {
+              "credit": 7708,
+              "firstRound": null,
+              "lastRound": null,
+              "span": 8527,
+              "stage": "credited",
+              "tickets": 0,
+              "ticketsSpent": 0
+            },
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "final",
+            "phaseDaa": 8527,
+            "phaseDeadlineDaa": 11527,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": null,
+          "selected": "63c4647250d54c024ee79ec1de099193650d6b48979f4c3513c55276773ccb0b9ef4ccfc7cc5959500adb9ce8de78d296d27c827bc87fa37050cfa54d39c5541"
+        },
+        {
+          "time": 1795547562.711875,
+          "settlement": {
+            "available": true,
+            "daaScore": 7867,
+            "depth": 0,
+            "depthIsLowerBound": false,
+            "pendingAnchors": 1,
+            "safeFrontierBlueScore": 15762,
+            "safeFrontierDaa": 7866,
+            "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+            "settled": false,
+            "sinkDaa": 8568,
+            "uncertifiedFinalAnchors": 1
+          },
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "0",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": {
+              "credit": 7708,
+              "firstRound": null,
+              "lastRound": null,
+              "span": 8649,
+              "stage": "maturing",
+              "tickets": 0,
+              "ticketsSpent": 0
+            },
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "final",
+            "phaseDaa": 8527,
+            "phaseDeadlineDaa": 11527,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "seed": null,
+          "selected": "7bd70e958ffaa6e9c029dc6cf965c70c3d995054feccd733170ce0e6614f34eb6aed4d13265deafed5d5d4939997cae964df46495de6b5ffba8c8cd13a625a60"
+        }
+      ]
+    },
+    {
+      "run": "run-1795547713556953000",
+      "controller": "s3-settlement-frontier-1795547711508060000",
+      "node": "0df0ba62ed457b7a11390fe76c432ca4ad3cff847500dd799cc31a3cbabfb62f",
+      "limits": {
+        "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+        "previous": "run-1795546936642729000",
+        "snapshot": "9e327e58d2e04f2599b17b337e5a644b",
+        "startEpoch": 1795547711.5086322,
+        "seconds": 184,
+        "hashLimit": 268435456,
+        "perPeerStorageCap": 16000000000,
+        "freeFloor": 3221225472,
+        "additionalInference": 0,
+        "firstController": "s3-settlement-window-1795546097371301000",
+        "additionalMetalHashLimit": 0,
+        "previousController": "s3-settlement-native-1795546934615269000"
+      },
+      "stop": {
+        "run": "/Users/wata/.local/share/misaka-tfo3-award/network-s3/run-1795547713556953000",
+        "nativeExit": 130,
+        "reason": "free-space-floor",
+        "elapsed": 145.957323333,
+        "freeBytes": 3924623360
+      },
+      "exit": {
+        "status": "stopped",
+        "exitCode": 130
+      },
+      "clockSteps": 21,
+      "lastClockVirtualDaa": 8602,
+      "stages": [
+        {
+          "time": 1795547779.4320698,
+          "tip": "e83790d9558d8fb9b47d7a862dc7f5c968e946d85fd157d70fb1e9b0dbfff96273786616d846739617fc4db948824ca4b3ce6bfef52b03b016f498523da42510",
+          "daa": 8591,
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "0",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": {
+              "credit": 7708,
+              "firstRound": null,
+              "lastRound": null,
+              "span": 8649,
+              "stage": "maturing",
+              "tickets": 0,
+              "ticketsSpent": 0
+            },
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "final",
+            "phaseDaa": 8527,
+            "phaseDeadlineDaa": 11527,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "lifecycle": {
+            "approvalBasis": 1,
+            "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "certification": {
+              "anchorSpan": null,
+              "approvals": 0,
+              "attempt": true,
+              "attestations": 0,
+              "committedDaa": 8527,
+              "deadlineDaa": null,
+              "drawn": false,
+              "drawnDaa": null,
+              "draws": 0,
+              "finalDaa": 8527,
+              "heldRewardSompi": 320084650080,
+              "k": 41,
+              "m": 75,
+              "negatives": 0,
+              "outcome": null,
+              "outcomeDaa": null,
+              "veto": 0
+            },
+            "certificationCode": "pending",
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "final": true,
+            "gateCGoverns": true,
+            "held": true,
+            "kind": "palwClaimLifecycle",
+            "newAttemptOfClassNow": {
+              "admitted": true
+            },
+            "nowDaa": 8592,
+            "panelSeatCount": 1,
+            "phase": "final",
+            "phaseDaa": 8527,
+            "reasons": [
+              {
+                "code": "pending",
+                "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+              }
+            ],
+            "route": "chain",
+            "securityCertified": false,
+            "verificationRoute": "g14ModelPanelOne",
+            "version": 1,
+            "voidCode": null,
+            "voided": false
+          }
+        }
+      ],
+      "fundedParents": [],
+      "restartedSpend": [
+        {
+          "tip": "e83790d9558d8fb9b47d7a862dc7f5c968e946d85fd157d70fb1e9b0dbfff96273786616d846739617fc4db948824ca4b3ce6bfef52b03b016f498523da42510",
+          "daa": 8591,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "e83790d9558d8fb9b47d7a862dc7f5c968e946d85fd157d70fb1e9b0dbfff96273786616d846739617fc4db948824ca4b3ce6bfef52b03b016f498523da42510",
+          "daa": 8591,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        },
+        {
+          "tip": "e83790d9558d8fb9b47d7a862dc7f5c968e946d85fd157d70fb1e9b0dbfff96273786616d846739617fc4db948824ca4b3ce6bfef52b03b016f498523da42510",
+          "daa": 8591,
+          "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+          "quanta": [
+            0
+          ],
+          "status": "certified"
+        }
+      ],
+      "threePeerObservations": [],
+      "producerParentWaits": [
+        {
+          "parent": "e83790d9558d8fb9b47d7a862dc7f5c968e946d85fd157d70fb1e9b0dbfff96273786616d846739617fc4db948824ca4b3ce6bfef52b03b016f498523da42510",
+          "daa": 8591,
+          "elapsedSeconds": 45.00265533299999
+        }
+      ]
+    }
+  ],
+  "snapshot": {
+    "snapshot": "ef7c7a37e92c440fa3ef4f487455f1b8",
+    "identity": {
+      "profile": "tfo3",
+      "genesis": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+      "consensusParamsId": "5ba9ad0813d64cbd87fc0122734e19d586b985c6fcb92c816109c1367f8dddec",
+      "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee"
+    },
+    "files": 19111
+  },
+  "finalReadOnlySettlement": {
+    "peerExitCodes": [
+      0,
+      0,
+      0
+    ],
+    "identicalReplies": 3,
+    "result": {
+      "acceptedDaa": 7867,
+      "coveringAttempts": [
+        {
+          "bindBackstopDaa": null,
+          "claim": {
+            "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+            "acceptedBlueScore": 16530,
+            "acceptedDaa": 8247,
+            "boundDaa": 8402,
+            "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "0",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": {
+              "credit": 7708,
+              "firstRound": null,
+              "lastRound": null,
+              "span": 8649,
+              "stage": "maturing",
+              "tickets": 0,
+              "ticketsSpent": 0
+            },
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "final",
+            "phaseDaa": 8527,
+            "phaseDeadlineDaa": 11527,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [
+              "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:1"
+            ],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "g14PanelSeed": null,
+          "gateCGoverns": true
+        },
+        {
+          "bindBackstopDaa": 9002,
+          "claim": {
+            "acceptedBlock": "cbc34761fc23fce7d5995d2fded5300535636ace1523245b230c5eb37d94e2ee0860da6c5b30d6dc4f3b78fc9ad5d1683bbfd0cf5356d589fcd88af6dc0c837b",
+            "acceptedBlueScore": 16841,
+            "acceptedDaa": 8402,
+            "boundDaa": null,
+            "claimId": "9540b648cfbc7386bc705a8c8f6c6fa89d5a8d3dcc97621c3f193b360177631d3dcb39a819554ac2b17dff4d4d678758889ed9ef28ae52f416fee8b28e34894d",
+            "claimLocalSettlement": null,
+            "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "committedSompi": "129197844651",
+            "escrowedRewardSompi": 320084650080,
+            "execLane": null,
+            "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+            "freePrompt": false,
+            "openCourts": 0,
+            "payoutPendingSompi": null,
+            "phase": "provisional",
+            "phaseDaa": 0,
+            "phaseDeadlineDaa": 8422,
+            "quanta": 0,
+            "quantaSpent": 0,
+            "reboundDaa": null,
+            "reservationSplit": null,
+            "reservedSompi": "128877760000",
+            "seats": [],
+            "securityCertification": "pending",
+            "voidReason": null,
+            "workLeaves": 0
+          },
+          "g14PanelSeed": {
+            "anchorBlock": "cbc34761fc23fce7d5995d2fded5300535636ace1523245b230c5eb37d94e2ee0860da6c5b30d6dc4f3b78fc9ad5d1683bbfd0cf5356d589fcd88af6dc0c837b",
+            "anchorSpan": 8402,
+            "bindBaseDaa": 8402,
+            "canSupplyPostCommitAnchor": true,
+            "currentSpan": 8603,
+            "hasPostCommitSeed": false,
+            "spanDaa": 1
+          },
+          "gateCGoverns": true
+        }
+      ],
+      "depth": 0,
+      "pendingAnchors": 1,
+      "safeFrontierDaa": 7866,
+      "settled": false,
+      "sink": "76f6765de188b75eb889cf02d9daf913a8686f5b0e8d2d9ee6da42fce76f28f64eafe31f5012ccd7a4437e4f850ef0feb39c3eefd00244aea9ba5ac27bbad44f",
+      "sinkDaa": 8602,
+      "stateRoot": "4592c453bbecaf53c26b1bc448a4fd0ba02e093749d1233354094696c605f80cb3f50a5e25c802b20da797bc654404d3f3b621c98b00c34ce2e1abbe203a130e",
+      "uncertifiedFinalAnchors": 1
+    }
+  },
+  "lastBlockingCondition": {
+    "reason": "free-space-floor",
+    "freeFloorBytes": 3221225472,
+    "stage": "covering-attempt-final-awaits-independent-Gate-C-draw",
+    "priorModelEpochStart": 8000,
+    "priorEpochSumA": "895750221063043962",
+    "priorModelWeight": "4446937937251777",
+    "admittedModelBlocksInEpochDaa": [
+      8247,
+      8402
+    ],
+    "nextThirdBlockFundingDaaAtRecordedWeights": 8604,
+    "certificateDrawObserved": false,
+    "settled": false
+  },
+  "checks": {
+    "payoutRunnerTests": 23,
+    "payoutRunnerExit": 0,
+    "stoppedSnapshotExit": 0,
+    "selectedChainReorgAfterSettlementVerified": false
+  }
+}
