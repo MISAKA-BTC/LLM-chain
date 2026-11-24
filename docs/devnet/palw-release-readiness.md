@@ -27,6 +27,12 @@ python3 -m unittest discover -s scripts/drills/tests -p test_protected_receipt_p
 
 世代交代と復元を含む18件、決済ランナー23件が成功。これらは新規Pruned IBDや実受賞の最終決済の証跡には含めない。
 
+## Pruned NodeとArchival Nodeの保持範囲
+
+通常のPruned Nodeはpruning pointと設定された履歴保持期間に従ってretention rootを進める。pruning pointのPALW snapshotと必要なEVM anchorを用意し、対象ブロックのbodyとPALW deltaを同じバッチで落とす。支払済みの公開資料には固有の保持期限があり、archive GCは不可逆なpruning pointのDAAを使う。Court資料を整理するローカルjanitorは、その時点のclaimの保持義務を別途照会する。
+
+`--archival` でもpruning pointの計算は続く。retention rootは維持し、履歴のprune処理は入口で戻る。snapshotを復元した新規参加ピアの検証には、同じ選択ブロックのrootと、その後に同じ入力を処理した結果を照合する。[pruning processorの実装](../../consensus/src/pipeline/pruning_processor/processor.rs)
+
 ## DAA 8602のDB内訳と旧blobの回収
 
 停止DBを読み取り専用で開く診断を追加した。下記の `DB` は対象ピアの consensus-001 ディレクトリ。prefix別の値はRocksDBによるflush済み範囲の推計で、blob・WAL・APFS共有を含む回収可能量ではない。
@@ -61,7 +67,9 @@ DAA 8602のmanifestには同一ハッシュのPanelモデルが17件あり、2�
 
 3ピアでpruning point、retention root、checkpointはいずれもgenesisにあり、pruning point indexは0だった。この世代では通常の履歴pruningで先端のdeltaを回収できない。先端から選択親を16ブロック遡るとDAAは8594になった。各ピアで該当する16件のdelta（値の合計99,642,903バイト）を独立したprivate-palw DBに書き、flushと再起動後に全バイトを照合した。SSTの割当は12,161,024バイト、区間のDAA増分8あたりで割ると1,520,128バイト/DAA。対象は選択されたdeltaの短区間で、他のDB区分、並列ブロック、履歴の削除を含むノード全体の増加率は別途計測が必要。
 
-この区間のdeltaではCourtの `StagedCourtSeed`（wire tag 210）が99,631,680バイトで、全行の値の99.98%以上を占めた。このentryはCourtキーとその変更前後の行を保存する。
+別に、DAA 8305から8602までの297 DAAで、3ピアと実走資料を含む保存世代全体のファイル割当合計は1,332,961,280バイト増（約4.49 MB/DAA）。SSTは950,411,264バイト増、blobは同量、WALは338,239,488バイト減。各世代を単独で走査した差分にはAPFSの共有extentを含む。
+
+先端16ブロックのdeltaではCourtの `StagedCourtSeed`（wire tag 210）が99,631,680バイトで、全行の値の99.98%以上を占めた。このentryはCourtキーとその変更前後の行を保存する。
 
 受賞claimのGate Cはcertified、後続FinalのGate Cはpendingで、両方とも資料保持対象だった。各claimのopen court、open DA sessionは0件。合意状態からの保持判断に、係争、未回答のDA session、進行中claim、Final後の独立Gate C待ちを含めた。3ピアの測定結果は全項目が一致した。[保存世代の測定値](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-storage-retention.json)
 
@@ -73,3 +81,13 @@ DAA 8602のmanifestには同一ハッシュのPanelモデルが17件あり、2�
 ```
 
 保持判定の変更commitは `7f50782d5`。kaspadの `palw_retention::` 21件、Panelの `seat_r_tests::foreign_gc` 4件と `seat_r_tests::the_foreign_retention` 1件が成功。読み取り失敗、一覧の不完備、資料差し替え、再起動後と分岐変更後の保持義務を含む。
+
+## Pruned Nodeの短時間fixture
+
+`p2_t49_a_node_that_imports_its_pruning_point_inside_a_backlog_mints_what_an_archival_node_mints` は0.36秒で成功。試験の支払待ち状態（50行、reporter 3件）をpruning pointで渡し、point以下のdeltaを持たないimporterのrootが一致した。さらに連続11ブロックのheader hash、coinbase、選択状態のrootをArchival Nodeと照合した。`p2_t48_a_reorg_across_latch_move_mint_and_burn_lands_on_a_fresh_replay_s_root` は0.59秒で成功し、mint・burnをまたぐ分岐変更後のrootを新規replayと照合した。いずれもプロセス内のfixture。pruning snapshotの読み取り失敗、同一点での再試行、storeからの再取得を含む12件も1.11秒で成功。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib p2_t49_a_node_that_imports_its_pruning_point_inside_a_backlog_mints_what_an_archival_node_mints
+cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib p2_t48_a_reorg_across_latch_move_mint_and_burn_lands_on_a_fresh_replay_s_root
+cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib pruning_snapshot_readiness_ -- --test-threads=1
+```

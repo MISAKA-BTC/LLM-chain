@@ -55,5 +55,38 @@
     "retentionCheckpoint": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
     "retentionRoot": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
     "stateRoot": "4592c453bbecaf53c26b1bc448a4fd0ba02e093749d1233354094696c605f80cb3f50a5e25c802b20da797bc654404d3f3b621c98b00c34ce2e1abbe203a130e"
+  },
+  "snapshotAllocationInterval": {
+    "definition": "regular-file allocated blocks per snapshot including shared clone extents and the manifest",
+    "from": {
+      "daa": 8305,
+      "snapshot": "9e327e58d2e04f2599b17b337e5a644b",
+      "allocatedBytesByCategory": {
+        "other": 2676625408,
+        "logs": 92364800,
+        "consensusSst": 17235525632,
+        "otherDbFiles": 14626816,
+        "consensusBlob": 15431081984,
+        "wal": 491667456,
+        "utxoIndex": 802816,
+        "retainedMaterial": 107028480
+      }
+    },
+    "to": {
+      "daa": 8602,
+      "snapshot": "ef7c7a37e92c440fa3ef4f487455f1b8",
+      "allocatedBytesByCategory": {
+        "other": 3412275200,
+        "logs": 99209216,
+        "consensusSst": 18185936896,
+        "consensusBlob": 15431081984,
+        "otherDbFiles": 2465792,
+        "wal": 153427968,
+        "utxoIndex": 892928,
+        "retainedMaterial": 97394688
+      }
+    },
+    "netAllocatedBytes": 1332961280,
+    "totalAllocatedBytesPerDaaFloor": 4488085
   }
 }
