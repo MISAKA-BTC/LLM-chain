@@ -1109,6 +1109,21 @@ def until_claim_observation(stage, read, *, step, timeout, deadline, check_alive
     raise TimeoutError(stage)
 
 
+def resubmit_selected_receipt(clients, producer, receipt, path):
+    block = block_read(clients[producer], receipt, transactions=True)
+    require(block['verboseData']['isChainBlock'] and block['transactions'], 'receipt body unavailable or off-chain')
+    reports = []
+    try:
+        for index, client in enumerate(clients):
+            report = client.call('submitBlock', dict(block=block, allowNonDAABlocks=False))['report']
+            reports.append(dict(peer=index, report=report))
+    finally:
+        write_new(path, dict(blockHash=receipt, operation='resubmit-selected-body', responses=reports))
+    require(all(row['report']['type'] == 'success' for row in reports),
+            f'receipt submitBlock refused; inspect {path.name}')
+    return path.name
+
+
 def audit_protected_receipt(clients, producer, expected, original, approval, receipt, quantum, validator, record):
     rpc = clients[producer]
     observed = observe(rpc, expected, previous=original, receipt=receipt, panel_approval=approval,
@@ -1121,6 +1136,7 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
              for index, client in enumerate(clients) if index != producer}
     # The receipt header commits to its parent. Read the applied state at the
     # common selected tip as well, while the observation stamps still match.
+    submit_record = resubmit_selected_receipt(clients, producer, receipt, record.with_suffix('.submit.json'))
     roots = []
     for client in clients:
         vesting = client.call('getPalwRewardVesting', dict(bond='', payoutAddress='', claimId=expected['claim'],
@@ -1138,7 +1154,7 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
     write_new(peer_record, peers)
     return observed, dict(receiptAudit=audit, receiptObservation=record.name,
                           receiptStateSink=observed['context'][0], receiptPeerStateRoots={str(i): root for i, root in enumerate(roots)},
-                          receiptPeerObservations=peer_record.name,
+                          receiptPeerObservations=peer_record.name, receiptResubmissions=submit_record,
                           receiptReadbackPeers=[producer, *(int(index) for index in peers)],
                           phase=observed['detail']['claim']['phase'],
                           securityCertification=observed['detail']['claim']['securityCertification'],

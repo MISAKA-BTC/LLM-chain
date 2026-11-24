@@ -128,6 +128,7 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.validator = mock('validate_receipt_observation', return_value=dict(claim=self.claim, block=self.receipt,
                                                                                quantumIndex=4, nativeReceiptEnvelopeValidated=True))
         mock('receipt_peer_view', return_value=observed)
+        mock('resubmit_selected_receipt', return_value='receipt-observation-0001.submit.json')
         self.payment = mock('receipt_payout', return_value=self.payout)
         self.block_read = mock('block_read', return_value=dict(header=dict(daaScore=199), verboseData=dict(isChainBlock=True)))
         self.expectation = mock('expectation_from_studio', return_value=self.expected)

@@ -69,6 +69,30 @@ class Rpc:
 
 
 class ObservationTests(unittest.TestCase):
+    def test_selected_receipt_resubmission_records_every_peer_and_reject(self):
+        from unittest.mock import Mock
+        from protected_private_registration_run import resubmit_selected_receipt
+        rpc = Rpc()
+        body = rpc.blocks[h(10)]
+        for reject in (False, True):
+            clients = [Mock() for _ in range(3)]
+            for i, client in enumerate(clients):
+                report = dict(type='reject', reason='blockInvalid') if reject and i == 1 else dict(type='success')
+                client.call.side_effect = lambda method, args, report=report: (
+                    rpc.call(method, args) if method == 'getBlock' else dict(report=report))
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'submissions.json'
+                if reject:
+                    with self.assertRaisesRegex(ValueError, 'submitBlock refused'):
+                        resubmit_selected_receipt(clients, 1, h(10), path)
+                else:
+                    self.assertEqual(resubmit_selected_receipt(clients, 1, h(10), path), path.name)
+                record = json.loads(path.read_bytes())
+                self.assertEqual(record['blockHash'], h(10))
+                self.assertEqual([row['peer'] for row in record['responses']], [0, 1, 2])
+                for client in clients:
+                    client.call.assert_called_with('submitBlock', dict(block=body, allowNonDAABlocks=False))
+
     def test_resume_retries_only_the_existing_body_at_the_lagging_peer(self):
         from unittest.mock import Mock
         from protected_private_registration_run import retry_retained_sink
