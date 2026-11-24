@@ -39,5 +39,10 @@
     }
   ],
   "phase": "panel_bound",
-  "noticeEndDaa": 3394
+  "noticeEndDaa": 3394,
+  "panelReplayPlacement": {
+    "executorPeer": 1,
+    "approvalPeer": 0,
+    "record": "2026-11-24 17:43:00.670+09:00 [INFO ] [palw-panel] submitted a full-replay approval claim=7af71df28137ec3faa61815499209c358ffb782c7dd8296c09146a06772a04fed430b70b6c1406fef7a30c63ce1d6dedc269ef605e23b6ce1d435934c6490166 original=76d810995ccc47fc769bd53d045a075f48642bc14cf5b1c068492656ce7fef79645deef25390b2bc85c3dca76a3987ee04d53cb50338cde3107165268d20a5c5 accepting_block=ae9aa41d46a73bc0c7407274e991e8f788983fdd91b581e2af8273b1c2229f5eb6e190e73d2495fb8d647b841c24d2c6abe3f8a066ce67119414f1db0cc8eae8 txid=426e669a4521943e06174844393aa685264c05cb9c7526f7e022fb72a3237095ec56acb0a5bb1ee09a146a3f068008aa8f762a4cf525e46a47133231b5f39e34"
+  }
 }
