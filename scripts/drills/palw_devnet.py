@@ -180,7 +180,9 @@ def main():
         if args.mode == 'fast':
             if args.command != 'test':
                 parser.error('fast mode runs native test fixtures')
-            from palw_devnet_fast import run_fast
+            from palw_devnet_fast import run_fast, run_saved_draw
+            if args.scenario == 'draw':
+                return run_saved_draw(ROOT, home, args.bin_dir)
             return run_fast(ROOT, home, args.scenario, args.fast_binary)
         if args.command == 'test' and args.scenario != 'award':
             parser.error('this scenario is currently available in fast mode')

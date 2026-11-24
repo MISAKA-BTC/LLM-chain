@@ -535,6 +535,30 @@ mod tests {
         assert!(admit(&spent_state, &ctx(7, 136, 7), &beacon(), &spend(1)).is_ok());
     }
 
+    #[test]
+    fn receipt_spend_survives_carriage_reload_and_reverts_on_reorg() {
+        use crate::palw_state_v2::{PalwBlockWorkV3, PalwStateCarriageV2, apply_palw_transition_v3, revert_delta_v2};
+        let p = params();
+        let parent = certified_state(u128::MAX);
+        let env = spend(0);
+        let child = ctx(6, 135, 6);
+        admit(&parent, &child, &beacon(), &env).unwrap();
+        let (paid, delta) = apply_palw_transition_v3(&parent, &p, &child, &[], PalwBlockWorkV3::ReceiptSpend(&env.spend)).unwrap();
+        let wire = borsh::to_vec(&PalwStateCarriageV2::from_state(&paid)).unwrap();
+        let saved: PalwStateCarriageV2 = borsh::from_slice(&wire).unwrap();
+        let loaded = saved.into_state(&p, Some(paid.state_root())).unwrap();
+        assert_eq!(loaded, paid);
+        assert!(matches!(
+            admit(&loaded, &ctx(7, 136, 7), &beacon(), &env),
+            Err(PalwFpAdmissionV3Error::QuantumAlreadySpent { index: 0, .. })
+        ));
+        let reverted = revert_delta_v2(&loaded, &delta, &p).unwrap();
+        assert_eq!(reverted, parent);
+        admit(&reverted, &child, &beacon(), &env).unwrap();
+        let (reapplied, _) = apply_palw_transition_v3(&reverted, &p, &child, &[], PalwBlockWorkV3::ReceiptSpend(&env.spend)).unwrap();
+        assert_eq!(reapplied, paid);
+    }
+
     /// Item 3: a beacon fact from the wrong slot, and a spend naming a different block than the
     /// validated fact, are both refused.
     #[test]

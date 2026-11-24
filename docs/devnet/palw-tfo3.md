@@ -12,14 +12,24 @@ Put the pinned SmolLM2-135M TIR artifact and tokenizer in a directory as
 inputs, measured replay budget and P200 policy are in
 `scripts/drills/profiles/tfo3/`. The model checksums are in `model-sha256.json`.
 
-Put the executables printed by `doctor` on PATH or in `--bin-dir`. Build
-`misaka-rfc12-private-node` with the `private-integration-clock` feature.
-Build the first-assignment signer with
-`cargo build --release -p misaka-palw-gateway --example protected_capital_assignment`.
-The doctor also looks for it under `--bin-dir/examples`.
-Full mode also uses a compatible Studio daemon and the native receipt observer
-from `scripts/drills/protected_receipt_observe.rs`. Keep test keys, bootstrap
-logs, DBs and inference material inside the private working directory.
+Build the repository tools from its root:
+
+```sh
+cargo build --locked --release -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node
+cargo build --locked --release -p misaka-cli --bin misaka
+cargo build --locked --release -p misaka-palw-remote --bin palw-evidence
+cargo build --locked --release -p misaka-palw-sdk --bin palw-class --bin palw-protected-material --bin palw-tir-fp-worker
+cargo build --locked --release -p misaka-palw-gateway --bin misaka-palw-gateway --bin misaka-palw-fp-rail --example protected_capital_assignment
+cargo build --locked --release -p kaspa-consensus-core --example protected-receipt-observe --example protected_studio_draw
+```
+
+Use MISAKA-Studio main revision `c9257516b23b14527ef9cef06af143756a422e8f`.
+In that checkout run `cargo build --locked --release -p misaka-studio-runtime --bin misaka-studiod`.
+Put its executable on PATH or in the same `--bin-dir`. The runner sends the prompt
+to the local Studio mining queue. Its gateway starts the pinned TIR worker and its
+rail signs and submits the resulting protected carrier. The job, gateway identity,
+gateway health, anchor and submission are retained under `studio-queue/`. The doctor looks for both Cargo examples under `--bin-dir/examples`.
+Keep test keys, bootstrap logs, DBs and inference material inside the private working directory.
 
 ## Fresh start and monitoring
 
@@ -45,14 +55,24 @@ In a second terminal:
 ./scripts/palw-devnet down
 ```
 
+The private heartbeat builder checks each template against its permitted parent and DAA.
+During tokenizer registration it also requires the reserved signed control in that template.
+Full requests one Studio job with at most one output token. The owner allows up to
+60,000 clock steps per invocation and up to 432,000 seconds of stalled post-admission
+progress per stage. Registration and inference use the fee and resource bounds in
+the saved environment. A new Full run can end with every quantum unspent.
+
 On a new network, the owner signs the first executor assignment to the registered
 model using independent carrier funds. It retains the signed transaction,
 submits it to the heartbeat builder, and advances normal blocks until three peers
 report an effective assignment at the same tip. An existing allocation to another
-model requires operator review. Full award requests require completed registration. The owner checks admission
+model requires operator review. You can queue the Full award test during warmup.
+It waits for registration and an effective assignment. The owner checks admission
 prerequisites before invoking the Studio workflow and stores the readback in
 `before-inference.json`. Online doctor reads the native fence schedule,
 model allocation, executor assignment, bond status and fee outputs at one tip.
+Each required fence includes the observed DAA, native activation DAA and status.
+A scheduled future fence reports `waiting-for-activation`.
 Use `--databases DIR` to include persisted seat fee change outputs on an existing
 run. `diagnose` returns the native claim detail on all peers after checking that
 their selected state and applied PALW root agree. It also reads op 210's
@@ -87,17 +107,21 @@ Full-claim reorg and a fresh Full award are still pending verification.
 
 ```sh
 ./scripts/palw-devnet test award --mode fast
+./scripts/palw-devnet test draw --mode fast --bin-dir ./target/release
+./scripts/palw-devnet test reject --mode fast
 ./scripts/palw-devnet test double-spend --mode fast
+./scripts/palw-devnet test restart --mode fast
 ./scripts/palw-devnet test reorg --mode fast
 ```
 
-These run the native `kaspa-consensus-core` receipt admission fixtures. To use
+The draw command uses `zstd` and the native `protected_studio_draw` reader to replay
+the archived P200 Studio claim and compare its entire draw with the saved result.
+Its expected result is 21 tickets and zero winners. The other commands run the native
+`kaspa-consensus-core` receipt admission fixtures. To use
 a previously built libtest executable, pass `--fast-binary PATH`. Results record
 the scenario, command, test count, log and exit code under `HOME/fast/`.
-A filter that executes zero tests fails. The fast reorg case covers rollback of
-the receipt pause row. Peer partition/reconnection is a separate Full test.
+A filter that executes zero tests fails. The restart and reorg commands use a shared receipt fixture. It serializes the spent state, reloads it against the committed root, refuses a duplicate spend, and reverts and reapplies the spend. The reorg command also checks rollback of the receipt pause row. Peer partition/reconnection is a separate Full test.
 
 Offline or online prerequisite failures return 2. Native read or process
 failures return 1. A Full run that records an elapsed unspent receipt window
-returns 3. Full receipt success requires the existing native receipt audit and
-settlement observation. A cooperative stop returns 0 to the down command.
+returns 3. Full receipt success requires the native receipt audit and settlement observation. The receipt checkpoint links the three applied roots, the selected block observations, and the ordinary RPC responses from resubmitting the same selected body. The latter records resubmission after selection. A cooperative stop returns 0 to the down command.
