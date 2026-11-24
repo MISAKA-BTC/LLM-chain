@@ -1,0 +1,68 @@
+{
+  "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+  "previousSnapshot": "df2ead9da6da4b5e9004f72a80d97bf2",
+  "snapshotFiles": 13187,
+  "oldNode": "357cc693456a668b0f766400618274a1e4480cb73cd2087576e13143aeee0cae",
+  "newNode": "0df0ba62ed457b7a11390fe76c432ca4ad3cff847500dd799cc31a3cbabfb62f",
+  "previous": {
+    "first": "clock-001564.json",
+    "last": "clock-001764.json",
+    "fromDaa": 5397,
+    "toDaa": 5497,
+    "seconds": 167.086,
+    "secondsPerDaa": 1.6709
+  },
+  "afterReopen": {
+    "first": "clock-000021.json",
+    "last": "clock-000221.json",
+    "fromDaa": 5845,
+    "toDaa": 5945,
+    "seconds": 339.556,
+    "secondsPerDaa": 3.3956
+  },
+  "afterCatchup": {
+    "first": "clock-000221.json",
+    "last": "clock-000421.json",
+    "fromDaa": 5945,
+    "toDaa": 6045,
+    "seconds": 157.554,
+    "secondsPerDaa": 1.5755
+  },
+  "timeLimitEpoch": 1795523183.0,
+  "oldMaxHashes": 68719476736,
+  "oldHashesUpperBound": 33226473472,
+  "remainingHashLimit": 35493003264,
+  "rootedRead": {
+    "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+    "run": "run-1795521923134030000",
+    "peers": [
+      {
+        "port": 55423,
+        "stable": true,
+        "selected": "dbb0e0f2257596dcc6754a867e922226852cbe247f4d9ab6cf8c624fa1d155e993fc6764419ea905d92db77c108c0429d925db87d87c8b3a50c7fff1db04f114",
+        "daa": 5875,
+        "root": "5f2f812bb1ff6260484764c39062d354b5de7d80578c2496290f144bdc6447a340a5fcd79bd38699d78fb7bfecd1231d3349e0ec5506c233457256baa0a5c942",
+        "phase": "receipt_licensed",
+        "spent": 0
+      },
+      {
+        "port": 55433,
+        "stable": true,
+        "selected": "dbb0e0f2257596dcc6754a867e922226852cbe247f4d9ab6cf8c624fa1d155e993fc6764419ea905d92db77c108c0429d925db87d87c8b3a50c7fff1db04f114",
+        "daa": 5875,
+        "root": "5f2f812bb1ff6260484764c39062d354b5de7d80578c2496290f144bdc6447a340a5fcd79bd38699d78fb7bfecd1231d3349e0ec5506c233457256baa0a5c942",
+        "phase": "receipt_licensed",
+        "spent": 0
+      },
+      {
+        "port": 55443,
+        "stable": true,
+        "selected": "dbb0e0f2257596dcc6754a867e922226852cbe247f4d9ab6cf8c624fa1d155e993fc6764419ea905d92db77c108c0429d925db87d87c8b3a50c7fff1db04f114",
+        "daa": 5875,
+        "root": "5f2f812bb1ff6260484764c39062d354b5de7d80578c2496290f144bdc6447a340a5fcd79bd38699d78fb7bfecd1231d3349e0ec5506c233457256baa0a5c942",
+        "phase": "receipt_licensed",
+        "spent": 0
+      }
+    ]
+  }
+}
