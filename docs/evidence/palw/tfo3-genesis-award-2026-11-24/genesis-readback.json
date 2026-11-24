@@ -1,0 +1,257 @@
+[
+  {
+    "port": 55223,
+    "genesis": "7072bf78da995e98c933ac73521cb24cba11e1eb39f164958087fde8b99485e08bdb9c10fc01e61419b628ea100b6d41921903bb77fec90b0ecc2810146aeacc",
+    "consensusParamsId": "aaa8ad5dc7e35bef687ce25f7462dc162e5574c7eb78273a9372d09049b369e9",
+    "startSink": "3c910b13ebe9606f7cff1f624be8ad5e04a8ed4617b6a1d0b2ada12279562e59f9d010eeb7c773574e3aa97c251efbe049467f631897046deae5e07179270a70",
+    "endSink": "3c910b13ebe9606f7cff1f624be8ad5e04a8ed4617b6a1d0b2ada12279562e59f9d010eeb7c773574e3aa97c251efbe049467f631897046deae5e07179270a70",
+    "model": {
+      "artifactRoot": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+      "budgetBlocks": 1,
+      "canonicalLeaves": 5173266,
+      "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "fpCertified": false,
+      "held": false,
+      "isBaseClass": false,
+      "registeredDaa": 0,
+      "sharePermille": 0,
+      "status": "Active"
+    },
+    "seats": [
+      {
+        "seat": 0,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:0",
+        "operator": "aca174fec63310a51c0c83d0598fb1eaed8ea3e9af274fe35eaee3a86f9559a58a9b3afe81ab290dbb114e17f12e8503dcbcfd16a8ce86f3d2db68b7c22310c3",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 1,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:1",
+        "operator": "6068b89086fa706981288cd3eba4a5b3d6c09a1b76778fc027dd2042c2b7dda8f3efa82e8bdbd763fba545677e4c971495d5347d2a1b5dba024d30a643dd9acb",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 2,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:2",
+        "operator": "ef94e100d49815cee7818f7ff32a6c88dbd57e674172b16cc54a53c716ad9a7534ae982586d85c449c350f8ff05ab99abee876041ed61d39598df5a2479ff164",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 3,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:3",
+        "operator": "9370f8bb6b95ed425f1cfcbbb145b598f922d15dd91735eeb5b8a55ac94207ab824013dd97d352d5cb2ac2c950bd4c8bed441074877df85c75f55a4357a24e2f",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 4,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:4",
+        "operator": "7e04f95c5f930e826da21041fc6379c7166f9ec50deee2c83406c37b602f6925eeb01386fcb4dccba9b1c7c65008f5960526b5b702f81d7cf9a5904534082ef2",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 5,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:5",
+        "operator": "190ff6143112ead5e4f49850d96e3eee463853f1d31330ca8a4a2a5f66b7cba85da5afe5aa598c83ff43aa90caf79a523d38408266891eeabbcaa736d013f9be",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 6,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:6",
+        "operator": "32cb1b817f7d39beda3a1b91e8f501a39df85add68bbee7ced65c71043f45314632c77ec78fbf247b6e54054d5565131988049a6795704fa08daecfdd9f87dc9",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 7,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:7",
+        "operator": "a50cf2e964edd675c5aa8f6bb161398b7f61eef0ca56d61111e04ba545016e856598c8c0b106037bb399856cde06595d7cf152d37a51a3b9223e3015db3d62e8",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      }
+    ]
+  },
+  {
+    "port": 55233,
+    "genesis": "7072bf78da995e98c933ac73521cb24cba11e1eb39f164958087fde8b99485e08bdb9c10fc01e61419b628ea100b6d41921903bb77fec90b0ecc2810146aeacc",
+    "consensusParamsId": "aaa8ad5dc7e35bef687ce25f7462dc162e5574c7eb78273a9372d09049b369e9",
+    "startSink": "3c910b13ebe9606f7cff1f624be8ad5e04a8ed4617b6a1d0b2ada12279562e59f9d010eeb7c773574e3aa97c251efbe049467f631897046deae5e07179270a70",
+    "endSink": "3c910b13ebe9606f7cff1f624be8ad5e04a8ed4617b6a1d0b2ada12279562e59f9d010eeb7c773574e3aa97c251efbe049467f631897046deae5e07179270a70",
+    "model": {
+      "artifactRoot": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+      "budgetBlocks": 1,
+      "canonicalLeaves": 5173266,
+      "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "fpCertified": false,
+      "held": false,
+      "isBaseClass": false,
+      "registeredDaa": 0,
+      "sharePermille": 0,
+      "status": "Active"
+    },
+    "seats": [
+      {
+        "seat": 0,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:0",
+        "operator": "aca174fec63310a51c0c83d0598fb1eaed8ea3e9af274fe35eaee3a86f9559a58a9b3afe81ab290dbb114e17f12e8503dcbcfd16a8ce86f3d2db68b7c22310c3",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 1,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:1",
+        "operator": "6068b89086fa706981288cd3eba4a5b3d6c09a1b76778fc027dd2042c2b7dda8f3efa82e8bdbd763fba545677e4c971495d5347d2a1b5dba024d30a643dd9acb",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 2,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:2",
+        "operator": "ef94e100d49815cee7818f7ff32a6c88dbd57e674172b16cc54a53c716ad9a7534ae982586d85c449c350f8ff05ab99abee876041ed61d39598df5a2479ff164",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 3,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:3",
+        "operator": "9370f8bb6b95ed425f1cfcbbb145b598f922d15dd91735eeb5b8a55ac94207ab824013dd97d352d5cb2ac2c950bd4c8bed441074877df85c75f55a4357a24e2f",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 4,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:4",
+        "operator": "7e04f95c5f930e826da21041fc6379c7166f9ec50deee2c83406c37b602f6925eeb01386fcb4dccba9b1c7c65008f5960526b5b702f81d7cf9a5904534082ef2",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 5,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:5",
+        "operator": "190ff6143112ead5e4f49850d96e3eee463853f1d31330ca8a4a2a5f66b7cba85da5afe5aa598c83ff43aa90caf79a523d38408266891eeabbcaa736d013f9be",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 6,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:6",
+        "operator": "32cb1b817f7d39beda3a1b91e8f501a39df85add68bbee7ced65c71043f45314632c77ec78fbf247b6e54054d5565131988049a6795704fa08daecfdd9f87dc9",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 7,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:7",
+        "operator": "a50cf2e964edd675c5aa8f6bb161398b7f61eef0ca56d61111e04ba545016e856598c8c0b106037bb399856cde06595d7cf152d37a51a3b9223e3015db3d62e8",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      }
+    ]
+  },
+  {
+    "port": 55243,
+    "genesis": "7072bf78da995e98c933ac73521cb24cba11e1eb39f164958087fde8b99485e08bdb9c10fc01e61419b628ea100b6d41921903bb77fec90b0ecc2810146aeacc",
+    "consensusParamsId": "aaa8ad5dc7e35bef687ce25f7462dc162e5574c7eb78273a9372d09049b369e9",
+    "startSink": "3c910b13ebe9606f7cff1f624be8ad5e04a8ed4617b6a1d0b2ada12279562e59f9d010eeb7c773574e3aa97c251efbe049467f631897046deae5e07179270a70",
+    "endSink": "3c910b13ebe9606f7cff1f624be8ad5e04a8ed4617b6a1d0b2ada12279562e59f9d010eeb7c773574e3aa97c251efbe049467f631897046deae5e07179270a70",
+    "model": {
+      "artifactRoot": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+      "budgetBlocks": 1,
+      "canonicalLeaves": 5173266,
+      "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "fpCertified": false,
+      "held": false,
+      "isBaseClass": false,
+      "registeredDaa": 0,
+      "sharePermille": 0,
+      "status": "Active"
+    },
+    "seats": [
+      {
+        "seat": 0,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:0",
+        "operator": "aca174fec63310a51c0c83d0598fb1eaed8ea3e9af274fe35eaee3a86f9559a58a9b3afe81ab290dbb114e17f12e8503dcbcfd16a8ce86f3d2db68b7c22310c3",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 1,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:1",
+        "operator": "6068b89086fa706981288cd3eba4a5b3d6c09a1b76778fc027dd2042c2b7dda8f3efa82e8bdbd763fba545677e4c971495d5347d2a1b5dba024d30a643dd9acb",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 2,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:2",
+        "operator": "ef94e100d49815cee7818f7ff32a6c88dbd57e674172b16cc54a53c716ad9a7534ae982586d85c449c350f8ff05ab99abee876041ed61d39598df5a2479ff164",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 3,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:3",
+        "operator": "9370f8bb6b95ed425f1cfcbbb145b598f922d15dd91735eeb5b8a55ac94207ab824013dd97d352d5cb2ac2c950bd4c8bed441074877df85c75f55a4357a24e2f",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 4,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:4",
+        "operator": "7e04f95c5f930e826da21041fc6379c7166f9ec50deee2c83406c37b602f6925eeb01386fcb4dccba9b1c7c65008f5960526b5b702f81d7cf9a5904534082ef2",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 5,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:5",
+        "operator": "190ff6143112ead5e4f49850d96e3eee463853f1d31330ca8a4a2a5f66b7cba85da5afe5aa598c83ff43aa90caf79a523d38408266891eeabbcaa736d013f9be",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 6,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:6",
+        "operator": "32cb1b817f7d39beda3a1b91e8f501a39df85add68bbee7ced65c71043f45314632c77ec78fbf247b6e54054d5565131988049a6795704fa08daecfdd9f87dc9",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      },
+      {
+        "seat": 7,
+        "bond": "433e1ece619b2340080423e99efc565d8905dfea5b96cfd3284871b110c4f2f19e34177cf08a0c76e6ef55d26c5b37dacbf41640737ae6f2a16bee083c6c7dd5:7",
+        "operator": "a50cf2e964edd675c5aa8f6bb161398b7f61eef0ca56d61111e04ba545016e856598c8c0b106037bb399856cde06595d7cf152d37a51a3b9223e3015db3d62e8",
+        "collateralSompi": 93906321001040,
+        "active": true,
+        "capable": true
+      }
+    ]
+  }
+]
