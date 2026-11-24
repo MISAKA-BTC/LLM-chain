@@ -21,6 +21,7 @@ use kaspa_consensus_core::{
     api::BlockValidationFuture,
     block::Block,
     config::ibd_checkpoint::{self, IbdCheckpoint, IbdCheckpointViolation},
+    errors::pruning::PruningImportError,
     header::Header,
     pruning::{PruningImportSessionV1, PruningPointProof, PruningPointsList, PruningProofMetadata},
     trusted::TrustedBlock,
@@ -54,6 +55,13 @@ use tokio::{sync::broadcast, time::sleep};
 
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, order::ParentFirstHeaders, progress::ProgressReporter};
 type BlockBody = Vec<Transaction>;
+
+/// A missing header in the local import context cannot select a fence or a time baseline.
+async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
+    consensus.async_get_header(hash).await.map_err(|error| {
+        PruningImportError::PruningPointImportContextUnavailable(hash, format!("IBD chain header: {error}")).into()
+    })
+}
 
 /// How often a waiting proof fetch re-checks that its lease is still its own.
 ///
@@ -1910,7 +1918,7 @@ impl IbdFlow {
             return Err(ProtocolError::Other("peer is in a finality conflict with the local pruning point"));
         }
 
-        let hst_header = consensus.async_get_header(consensus.async_get_header_download_hint().await).await.unwrap();
+        let hst_header = import_context_header(consensus, consensus.async_get_header_download_hint().await).await?;
         let pruning_depth = self.ctx.config.pruning_depth();
         if relay_header.blue_score >= hst_header.blue_score + pruning_depth && relay_header.blue_work > hst_header.blue_work {
             let finality_duration_in_milliseconds = self.ctx.config.finality_duration_in_milliseconds();
@@ -2048,9 +2056,8 @@ impl IbdFlow {
         }
         // **lane: rcore/hf-pptake2 — the fence height, read at the INCUMBENT's DAA.** A challenger's
         // own DAA score is attacker-chosen, so the fence is keyed on this node's own confirmed sink,
-        // exactly as the deep-reorg fence reads it at the incumbent's DAA. `Ok(0)` on a missing
-        // header falls to the unfenced rule below rather than failing the sync.
-        let incumbent_daa = consensus.async_get_header(incumbent_sink).await.map(|h| h.daa_score).unwrap_or(0);
+        // exactly as the deep-reorg fence reads it at the incumbent's DAA.
+        let incumbent_daa = import_context_header(consensus, incumbent_sink).await?.daa_score;
         // **ADR-0178: past rule E's fence the commit is rule E's**, over the claim-set difference of the two states (the two
         // consensus instances share no DAG) — the same comparator the relay path's deep-reorg gate runs, so the two paths decide a
         // pair alike. Fail closed exactly as below.
@@ -2725,8 +2732,8 @@ impl IbdFlow {
     ) -> Result<(), ProtocolError> {
         // The purpose of this check is to prevent the potential abuse explained here:
         // https://github.com/kaspanet/research/issues/3#issuecomment-895243792
-        let staging_hst = staging_consensus.async_get_header(staging_consensus.async_get_header_download_hint().await).await.unwrap();
-        let current_hst = consensus.async_get_header(consensus.async_get_header_download_hint().await).await.unwrap();
+        let staging_hst = import_context_header(staging_consensus, staging_consensus.async_get_header_download_hint().await).await?;
+        let current_hst = import_context_header(consensus, consensus.async_get_header_download_hint().await).await?;
         // If staging is behind current or within 10 minutes ahead of it, then something is wrong and we reject the IBD
         if staging_hst.timestamp < current_hst.timestamp || staging_hst.timestamp - current_hst.timestamp < 600_000 {
             Err(ProtocolError::OtherOwned(format!(
@@ -3287,6 +3294,32 @@ fn storage_intake_open() -> Result<(), ProtocolError> {
 
 #[cfg(test)]
 mod switch_budget_tests {
+    #[tokio::test]
+    async fn unavailable_local_import_header_preserves_the_point_and_defers_sync() {
+        use super::{Arc, BlockHash, Header, ProtocolError, PruningImportError, import_context_header};
+        use kaspa_consensus_core::{
+            api::ConsensusApi,
+            errors::consensus::{ConsensusError, ConsensusResult},
+        };
+        use kaspa_consensusmanager::{ConsensusInstance, SessionLock};
+
+        struct MissingHeader;
+        impl ConsensusApi for MissingHeader {
+            fn get_header(&self, hash: BlockHash) -> ConsensusResult<Arc<Header>> {
+                Err(ConsensusError::HeaderNotFound(hash))
+            }
+        }
+
+        let point = BlockHash::from_u64_word(77);
+        let instance = ConsensusInstance::new(SessionLock::new(), Arc::new(MissingHeader));
+        let refusal = import_context_header(&instance.unguarded_session(), point).await.unwrap_err();
+        assert!(refusal.is_local_native_resource_unavailable());
+        assert!(matches!(
+            refusal,
+            ProtocolError::PruningImportError(PruningImportError::PruningPointImportContextUnavailable(hash, _)) if hash == point
+        ));
+    }
+
     /// **Refusing to adopt a chain is not a reason to stop participating** (launch audit F14).
     ///
     /// `authorize_commit` runs before `staging.commit()`, so every refusal leaves the node on the

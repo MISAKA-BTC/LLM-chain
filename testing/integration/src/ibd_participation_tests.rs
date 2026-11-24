@@ -46,6 +46,8 @@ fn gated_args() -> Args {
         simnet: true,
         unsafe_rpc: true,
         disable_upnp: true,
+        disable_dns_seeding: true,
+        outbound_target: 0,
         // Needed to mine at all from genesis on simnet: a fresh node's sink is old, so it is not
         // "nearly synced" and submitBlock would be refused for reasons unrelated to this work.
         // Note this bypasses the submitBlock gate ONLY — it is not on the validator path and cannot
@@ -72,7 +74,8 @@ fn miner_address(daemon: &Daemon) -> Address {
 async fn mine(client: &GrpcClient, address: &Address, count: usize) -> u64 {
     for _ in 0..count {
         let template = client.get_block_template(address.clone(), vec![]).await.unwrap();
-        client.submit_block(template.block, false).await.unwrap();
+        let report = client.submit_block(template.block, false).await.unwrap().report;
+        assert!(report.is_success(), "fixture block was refused: {report:?}");
     }
     client.get_block_dag_info().await.unwrap().virtual_daa_score
 }
@@ -307,6 +310,13 @@ async fn a_node_that_ran_an_ibd_does_not_report_itself_synced() {
     assert!(leader_client.get_sync_status().await.unwrap(), "the leader mined its own chain and should not be held back");
 
     let (mut follower, follower_client) = joined_follower(&overrides, leader.p2p_port, target).await;
+
+    let source = leader_client.get_block_dag_info().await.unwrap();
+    let imported = follower_client.get_block_dag_info().await.unwrap();
+    assert_eq!(imported.sink, source.sink);
+    assert_eq!(imported.pruning_point_hash, source.pruning_point_hash);
+    assert_eq!(imported.virtual_daa_score, source.virtual_daa_score);
+    println!("Pruned IBD parity at DAA {}, sink {}, pruning point {}", imported.virtual_daa_score, imported.sink, imported.pruning_point_hash);
 
     // At the leader's DAA score, and still refusing to say it is synced. Being at the tip is not the
     // same as having established that the tip is the right one.

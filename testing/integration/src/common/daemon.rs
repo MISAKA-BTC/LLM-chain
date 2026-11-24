@@ -125,7 +125,7 @@ pub struct Daemon {
 /// weight it could not bear.
 ///
 /// The counter starts somewhere random so two concurrent `cargo test` processes do not march in
-/// step, and the test bind uses `0.0.0.0` to match what the daemon will actually ask for.
+/// step, and the test bind uses `127.0.0.1` to match what the daemon will actually ask for.
 fn free_port() -> u16 {
     /// Above the ephemeral range on Linux and macOS, so the OS is not handing these out to
     /// outgoing connections while the fixture is handing them to daemons.
@@ -143,7 +143,7 @@ fn free_port() -> u16 {
         // immediately, as it must be — the daemon binds it later itself — so this narrows the
         // window rather than closing it. Closing it would mean passing bound sockets into the
         // daemon, which is a change to the node rather than to its fixture.
-        if let Ok(listener) = std::net::TcpListener::bind(("0.0.0.0", port)) {
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
             drop(listener);
             return port;
         }
@@ -162,10 +162,10 @@ impl Daemon {
         let rpc_json_port = free_port();
         let rpc_borsh_port = free_port();
 
-        args.rpclisten = Some(format!("0.0.0.0:{rpc_port}").try_into().unwrap());
-        args.listen = Some(format!("0.0.0.0:{p2p_port}").try_into().unwrap());
-        args.rpclisten_json = Some(format!("0.0.0.0:{rpc_json_port}").parse().unwrap());
-        args.rpclisten_borsh = Some(format!("0.0.0.0:{rpc_borsh_port}").parse().unwrap());
+        args.rpclisten = Some(format!("127.0.0.1:{rpc_port}").try_into().unwrap());
+        args.listen = Some(format!("127.0.0.1:{p2p_port}").try_into().unwrap());
+        args.rpclisten_json = Some(format!("127.0.0.1:{rpc_json_port}").parse().unwrap());
+        args.rpclisten_borsh = Some(format!("127.0.0.1:{rpc_borsh_port}").parse().unwrap());
     }
 
     pub fn new_random(fd_total_budget: i32) -> Daemon {

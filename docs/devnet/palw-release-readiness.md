@@ -150,3 +150,14 @@ DAA 8603で生成したブロックのworkとdeltaは保存されていた。3�
 ```sh
 cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib snapshot -- --test-threads=1
 ```
+
+## 空DBからの通常P2P IBD（simnet）
+
+同一プロセス内で別々の空DBを開く2台のkaspadをloopback TCPで接続した。送信側のみ3,500ブロックを生成し、各submitの受理を確認した。短縮pruning設定でpruning pointが動いている間に一度pointの不一致で同期を中止し、自動再接続後にheaders proofを検査してstagingを採用した。参加ノードは1,499 UTXOを受信し、DAA 3500、sink、pruning pointが送信側と一致した。単一ソースのchain participationは所定どおり審査待ちだった。104.67秒で成功。[通常IBDの観測結果](../evidence/palw/pruned-ibd-2026-11-25/simnet.json)
+
+このsimnetはPALW ConsensusV2無効。前節のPALW snapshot転送fixtureと、実際のConsensusV2 pruning pointを経由する空DBからの同期は別の検証項目である。後者は未達。通常のIBDではローカルヘッダーを読み出せない場合の扱いも修正した。同期方式の選択、stagingと現行tipの時刻検査、PALWの適用規則を決める現行sinkのDAA取得で、対象hashを伴うローカルの読み取りエラーを返す。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-testing-integration --lib ibd_participation_tests::a_node_that_ran_an_ibd_does_not_report_itself_synced -- --exact --nocapture
+cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib unavailable_local_import_header
+```
