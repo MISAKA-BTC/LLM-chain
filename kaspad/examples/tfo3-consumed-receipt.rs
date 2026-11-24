@@ -204,7 +204,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             let before = parent.bond_budget().and_then(|b| b.claim_row(&capture.claim)).ok_or("missing pre-award budget")?;
             let after = applied.bond_budget().and_then(|b| b.claim_row(&capture.claim)).ok_or("missing applied award budget")?;
             let charged = after.consumed.reward_sompi.checked_sub(before.consumed.reward_sompi).ok_or("reward debit regressed")?;
+            // A PFS3 receipt is outside the floor-attempt exception to the native 92% schedule.
+            let earning_daa = header.daa_score;
+            let schedule = if params.palw_dns_retired_at(earning_daa) {
+                Some(kaspa_consensus_core::palw_reward_v2::PalwRewardParamsV2::new(
+                    kaspa_consensus_core::palw_native_settlement_v1::NATIVE_ESCROW_PERMILLE_V1,
+                )?)
+            } else {
+                kaspa_consensus_core::config::params::palw_overlay_escrow_carve_at_v1(
+                    params.palw_overlay_carve,
+                    earning_daa,
+                    earning_daa,
+                )
+            };
+            let expected_carve = bundle.state.worker_carve_at(capture.subsidy, schedule);
             if charged == 0
+                || charged != expected_carve
                 || after.consumed.block_units.checked_sub(before.consumed.block_units) != Some(PALW_BUDGET_BLOCK_UNIT_V1)
                 || !parent.bond_budget_spend_fits_v1(&bundle.state, &capture.claim, header.daa_score, || charged)
             {
@@ -230,7 +245,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some(json!({"root":root,"child":child.hash,"spentBefore":old.len(),"spentAfter":new.len(),
                 "obligationId":faster_hex::hex_string(&id),"markerPresent":marker.is_some(),"executionRoot":pre_claim.execution_root,"workId":work_id,
-                "claimReserveSompi":pre_claim.reserved.to_string(),"rewardDebitSompi":charged,
+                "claimReserveSompi":pre_claim.reserved.to_string(),"rewardDebitSompi":charged,"scheduledWorkerCarveSompi":expected_carve,
                 "rewardConsumedBefore":before.consumed.reward_sompi,"rewardConsumedAfter":after.consumed.reward_sompi,
                 "blockUnitsBefore":before.consumed.block_units,"blockUnitsAfter":after.consumed.block_units}))
         }

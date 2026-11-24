@@ -76,4 +76,9 @@ def check_consumed(clients, cfg, policy, expected, claim, receipt, payout, direc
     require(report['nativeAdmissionError'] == 'QuantumAlreadySpent' and report['receipt'] == receipt
             and report['awardParentRoot'] == parent['root'] and report['claim'] == claim and report['stateRoot'] == rows[0]['root'], 'native rejection differs from the award')
     require(report['awardAccounting']['root'] == applied['root'], 'native award accounting has another applied root')
-    return dict(audit=report, peers=rows, awardParent=parent, awardApplied=applied, exitCode=process.returncode)
+    for client in clients:
+        require(all(block_read(client, block)['verboseData']['isChainBlock']
+                    for block in (receipt, payout['acceptingBlock'], selected)),
+                "payout or audited state left a peer's selected chain")
+    return dict(audit=report, peers=rows, selectedBlock=selected, awardParent=parent, awardApplied=applied,
+                workerOutpoint=payout['outpoint'], workerUtxo=payout['output'], exitCode=process.returncode)
