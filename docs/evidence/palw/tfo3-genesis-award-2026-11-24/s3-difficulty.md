@@ -78,3 +78,34 @@ cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-c
 | 巻き戻し・再起動 | `apply_delta_v2`・`revert_delta_v2` が仕事キー、quantum、予算を含む遷移を再現する。`palw_devnet_reorg.py` は保存台帳の複製上に競合枝を作り、同一受賞を含む共通prefixの支払い・消費・決済と、受賞ブロック自身の差分を検査する。 |
 
 実装の入口は [Studio・3ピアの観測](../../../../scripts/drills/protected_private_registration_run.py)、[ブロック生成](../../../../kaspad/src/palw_producer.rs)、[通常受理](../../../../protocol/flows/src/flow_context.rs)、[claim・受賞状態の遷移](../../../../consensus/core/src/palw_state_v2.rs)、[決済](../../../../consensus/core/src/palw_settlement_v1.rs)。
+
+## 実claimの受賞と60分停止（2026-11-25）
+
+DAA 6445のスナップショット `eb54edd4f11d485594811d5e45b58a66` を起点に、受付済みのStudio claimを再開した。追加のStudio推論は0件。1席Panelの承認済みclaimはDAA 7123でFinalになり、DAA 7766で独立Gate Cの75席が抽選された。3署名が42席を占め、DAA 7795に閾値41を満たした。
+
+DAA 7866のbeaconで21枚中index 0と6が当選した。index 0のTicketは `13913882171893198229823730785476142575`、実効targetは `42492857642785034246503491573461008384`。同じbeaconを親に署名したPFS3受賞ブロックのhashは `bb8a1337a59c242e442dd0f0c3bc0a1e905849baabb533ec0d4377713021200c5e436cea49254f7ba756386bbc5e527d163a7b82ed0f08796421f72cbea587eb`。peer 1の初回受理はsubmit block、peer 0・2はrelay。支払いを含めた子の後続ブロックで、3ピアが同じoutpointに320,084,650,080 sompiを確認した。受賞前後の予算差とUTXO額が一致し、ネイティブ再検査は同じquantumを `QuantumAlreadySpent` で拒否した。
+
+後続attemptを制約したのは、基本クラスのモデル別ブロック配分枠（ADR-0177）。DAA 7194と7296のattemptは仕事の受付で `ModelBlockOpportunity` を返した。配分epoch 10はDAA 7280開始で、1ブロック分はDAA 7561、2ブロック分は7842に達した。7766の仕事がGate Cのanchorになり、7866のbeaconを経て報酬UTXOが7867で受理された。epoch 11ではDAA 8201で基本クラスの1ブロック分が発生した。この間も、受賞済みclaimの支払いと一回消費は選択チェーンに残った。
+
+UTXOを覆える後続attempt `4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e` はDAA 8247で受付。停止前に3ピアで読んだDAA 8300ではProvisional、Panel未結成。DAA 8302の決済RPCは3ピアとも `settled=false`、frontier 7766、pending anchor 1件だった。同epochで基本クラスに次の1ブロック分が発生するのはDAA 8402。署名・Panel・Final・認証の進行にはそれぞれの合意条件がある。
+
+3600秒で停止を要求し、終了処理を含む3615.97秒で終了コード130。新しいスナップショットは `9e327e58d2e04f2599b17b337e5a644b`。3ピアの停止DBを開き直し、DAA 8305の同一選択ブロック・同一rootを確認した。3ピアそれぞれで受賞ブロック自身の保存差分を逆適用して署名済みの親rootを復元し、再適用して受賞後rootが一致した。決済後の稼働ノードによる競合枝への切替は未検証。[識別子・21 Ticket・各ピアの初回受理・会計・決済RPC・停止DB検証](s3-second-claim-integration.json)
+
+### 保存された受賞差分の再検査
+
+次の読み取り専用コマンドは新しいブロックを作らず、冷停止した3ピアの同じ受賞を再検査する。T12 worktreeで実行する。readerのビルド方法は上の「再現」を参照。
+
+```sh
+set -e
+pool="$HOME/.local/share/misaka-tfo3-award"
+image="$pool/.network-s3.snapshots/9e327e58d2e04f2599b17b337e5a644b/data"
+capture="$pool/run-1795531117263218000-funded-quantum-audit"
+reader=target/protected-core-tests/debug/examples/tfo3-consumed-receipt
+salt=$(jq -r .registration.salt "$image/run.json")
+for peer in 0 1 2; do
+  db="$image/run-1795508221092963000/peer-$peer/misaka-testnet-12/datadir/consensus/consensus-001"
+  "$reader" --cold-journal "$db" "$image/bootstrap/protected-policy.json" "$salt" "$capture/award-applied.borsh"
+done
+```
+
+今回の実走の入口は、元チェックポイントを保持したS3の `scripts/palw-devnet up --home "$pool/network-s3" --resume-node "$pool/s3-zstd-optimized-private-node"`。起動時の環境は `KASPAD_STORAGE_CAP_BYTES=16000000000`、`KASPAD_ROCKSDB_PRESET=private-palw`、`MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR="$pool/s3-honest-nonces"`。Metal workerには `--seconds 3600 --hash-limit 268435456 --batch 16384` を指定し、同じnonceディレクトリを渡した。経過時間3600秒または空き3 GiBでローカル監視が `scripts/palw-devnet down` を発行する構成を使用した。停止済みの最新ホームをこの起点に戻す操作は、この読み取り専用の再検査には不要。

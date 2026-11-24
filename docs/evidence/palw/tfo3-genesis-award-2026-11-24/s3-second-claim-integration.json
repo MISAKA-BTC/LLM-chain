@@ -359,7 +359,12 @@
     "2026-11-24 23:52:31.480+09:00 [INFO ] PALW: merged blue 5315aa4fda9173b22f962d6fa527e46c379bcf2a0654d0ff74d22012461f6f55d4ffbf40903f10868e23f65d6306390c3ae3d7a5678f5c7289458afff5f265d7 carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
     "2026-11-24 23:52:33.546+09:00 [INFO ] PALW: merged blue 5315aa4fda9173b22f962d6fa527e46c379bcf2a0654d0ff74d22012461f6f55d4ffbf40903f10868e23f65d6306390c3ae3d7a5678f5c7289458afff5f265d7 carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
     "2026-11-24 23:59:18.337+09:00 [INFO ] PALW: merged blue 9131430bd03a3c2653b62e26c1a4c91b3552c7b2184cc73ec9703f7b55823c1d1b9336587f0011e89e8c4f022024d644eef2e6b01843ff23784bc437b846a678 carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
-    "2026-11-25 00:01:55.194+09:00 [INFO ] PALW: merged blue 1560aea6755528bac97c4c8e890fc5183de6977d5583dc728aea8f2a97699c264753f0d07d4551c02580d4235c0f262555d34f53d23a5dffebfb7ef381f6394a carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)"
+    "2026-11-25 00:01:55.194+09:00 [INFO ] PALW: merged blue 1560aea6755528bac97c4c8e890fc5183de6977d5583dc728aea8f2a97699c264753f0d07d4551c02580d4235c0f262555d34f53d23a5dffebfb7ef381f6394a carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
+    "2026-11-25 00:22:02.221+09:00 [INFO ] PALW: merged blue e0590a1ef53de7a629b28c0bade4a47cb0b644479fba868eb363f05a781ac1187ab800ad340d03d476bd58281f4f41a6d5635a314ed0ddedf8f95aa0e606fe16 carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
+    "2026-11-25 00:25:49.953+09:00 [INFO ] PALW: merged blue 4e8b19e344919c4f16c79ff072fc11789f484344c01edefa703f2d783b8e7d0710ef91532c9317f9be11b4498ed8c390a4f65cafa730224a8fb3a89477e59ac2 carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
+    "2026-11-25 00:25:51.210+09:00 [INFO ] PALW: merged blue 4e8b19e344919c4f16c79ff072fc11789f484344c01edefa703f2d783b8e7d0710ef91532c9317f9be11b4498ed8c390a4f65cafa730224a8fb3a89477e59ac2 carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
+    "2026-11-25 00:31:04.283+09:00 [INFO ] PALW: merged blue 07474ebb8b317d76746b392b9fcd0a1b1734df3b6373cd89959863f901a90ea669d253b7f60903202a46757dce45ae0281e0b3df5a9cb2a66c441faffcd51dda carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)",
+    "2026-11-25 00:33:15.245+09:00 [INFO ] PALW: merged blue debbc908ec56041d386a026ac8a5e6ff9affdd2eb0bc439fa81c39efb1a6331b8006f9c91b9f7d1e6de6abfed13f341341b0c3695f114515bb4d5eeb9c903c91 carried work this chain point refused (the accepting block stands): bond PalwBondKeyV2(TransactionOutpoint { transaction_id: e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742, index: 0 })'s budget refuses the claim: the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 §8.5.5) (ADR-0176)"
   ],
   "winning-draw-6ba3fbb1e86c2d0802d4c5189a570dff02a20ff187e1fb4052884294e976834386be1094fb57a8e0c1732b1f812374866d35bc8546affd27993bde468be58be1": {
     "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
@@ -459,6 +464,17 @@
       "receiptSubsidy": 444562014000
     }
   ],
+  "exit": {
+    "status": "stopped",
+    "exitCode": 130
+  },
+  "window": {
+    "run": "/Users/wata/.local/share/misaka-tfo3-award/network-s3/run-1795531117263218000",
+    "nativeExit": 130,
+    "reason": "wall-limit",
+    "elapsed": 3615.965180292,
+    "freeBytes": 5128712192
+  },
   "award": {
     "receiptAudit": {
       "actualClaimCompletion": false,
@@ -684,5 +700,919 @@
       "blockDaaScore": 7867
     },
     "exitCode": 0
+  },
+  "settlementObservations": [
+    {
+      "epochTime": 1795534022.624377,
+      "sinkDaa": 7996,
+      "epoch": {
+        "accruedSompi": 459641557514880,
+        "index": 10,
+        "startDaa": 7280,
+        "sumA": "1250081143960606145"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 2000000,
+      "oneBlockAvailableFromDaa": null,
+      "nextEpochDaa": 8000,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 7996,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 7996,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 7996,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534031.058052,
+      "sinkDaa": 8001,
+      "epoch": {
+        "accruedSompi": 960253950240,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 0,
+      "oneBlockAvailableFromDaa": 8201,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8001,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8001,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8001,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534193.0050209,
+      "sinkDaa": 8067,
+      "epoch": {
+        "accruedSompi": 43531512410880,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 0,
+      "oneBlockAvailableFromDaa": 8201,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8067,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8067,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8067,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534320.985066,
+      "sinkDaa": 8133,
+      "epoch": {
+        "accruedSompi": 85462601571360,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 0,
+      "oneBlockAvailableFromDaa": 8201,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8133,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8133,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8133,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534450.6254342,
+      "sinkDaa": 8197,
+      "epoch": {
+        "accruedSompi": 127073606081760,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 0,
+      "oneBlockAvailableFromDaa": 8201,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8197,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8197,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 0,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8197,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534599.4408178,
+      "sinkDaa": 8247,
+      "epoch": {
+        "accruedSompi": 158761986439680,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 1000000,
+      "oneBlockAvailableFromDaa": 8402,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8247,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8247,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 10528,
+          "safeFrontierDaa": 5256,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8247,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534607.95904,
+      "sinkDaa": 8251,
+      "epoch": {
+        "accruedSompi": 161322663640320,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 1000000,
+      "oneBlockAvailableFromDaa": 8402,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8251,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8251,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8251,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534701.512635,
+      "sinkDaa": 8298,
+      "epoch": {
+        "accruedSompi": 191410620747840,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 1000000,
+      "oneBlockAvailableFromDaa": 8402,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8298,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8298,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8298,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    },
+    {
+      "epochTime": 1795534710.768578,
+      "sinkDaa": 8302,
+      "epoch": {
+        "accruedSompi": 194291382598560,
+        "index": 11,
+        "startDaa": 8000,
+        "sumA": "895750221063043962"
+      },
+      "weight": "4446937937251777",
+      "reservedBlockUnits": 1000000,
+      "oneBlockAvailableFromDaa": 8402,
+      "nextEpochDaa": 8720,
+      "settlement": [
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8302,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8302,
+          "uncertifiedFinalAnchors": 0
+        },
+        {
+          "available": true,
+          "daaScore": 7867,
+          "depth": 0,
+          "depthIsLowerBound": false,
+          "pendingAnchors": 1,
+          "safeFrontierBlueScore": 15560,
+          "safeFrontierDaa": 7766,
+          "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+          "settled": false,
+          "sinkDaa": 8302,
+          "uncertifiedFinalAnchors": 0
+        }
+      ]
+    }
+  ],
+  "coveringAttemptReceipt": [
+    {
+      "peer": 55423,
+      "selected": "16e0de3de3c9918f57f7618354603bf5f7657aa0a65ca60d83e3c0702b83a92447b82717debb8a7d5ab8f35752944061bb16ffc6be2bb77a52378f30cb5d952a",
+      "daa": 8253,
+      "claim": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+      "detail": {
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "acceptedDaa": 8247,
+        "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+        "boundDaa": null,
+        "phaseDeadlineDaa": 8267,
+        "securityCertification": "pending",
+        "voidReason": null
+      }
+    },
+    {
+      "peer": 55433,
+      "selected": "16e0de3de3c9918f57f7618354603bf5f7657aa0a65ca60d83e3c0702b83a92447b82717debb8a7d5ab8f35752944061bb16ffc6be2bb77a52378f30cb5d952a",
+      "daa": 8253,
+      "claim": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+      "detail": {
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "acceptedDaa": 8247,
+        "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+        "boundDaa": null,
+        "phaseDeadlineDaa": 8267,
+        "securityCertification": "pending",
+        "voidReason": null
+      }
+    },
+    {
+      "peer": 55443,
+      "selected": "16e0de3de3c9918f57f7618354603bf5f7657aa0a65ca60d83e3c0702b83a92447b82717debb8a7d5ab8f35752944061bb16ffc6be2bb77a52378f30cb5d952a",
+      "daa": 8253,
+      "claim": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+      "detail": {
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "acceptedDaa": 8247,
+        "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+        "boundDaa": null,
+        "phaseDeadlineDaa": 8267,
+        "securityCertification": "pending",
+        "voidReason": null
+      }
+    }
+  ],
+  "coveringAttemptBeforeStop": [
+    {
+      "port": 55423,
+      "selected": "a433b8dcebefa0338a80c5a9ac503237392709d9169c591a25651c1d3a3ea1f7ec737adcd4bf0444b7067e6bd4e19e88b9dde1811ba21f70ae3b09c71e7765c1",
+      "tipDaa": 8300,
+      "claim": {
+        "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+        "acceptedBlueScore": 16530,
+        "acceptedDaa": 8247,
+        "boundDaa": null,
+        "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+        "claimLocalSettlement": null,
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "committedSompi": "129197844651",
+        "escrowedRewardSompi": 320084650080,
+        "execLane": null,
+        "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "freePrompt": false,
+        "openCourts": 0,
+        "payoutPendingSompi": null,
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "phaseDeadlineDaa": 8267,
+        "quanta": 0,
+        "quantaSpent": 0,
+        "reboundDaa": null,
+        "reservationSplit": null,
+        "reservedSompi": "128877760000",
+        "seats": [],
+        "securityCertification": "pending",
+        "voidReason": null,
+        "workLeaves": 0
+      },
+      "lifecycle": {
+        "approvalBasis": 0,
+        "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "certification": null,
+        "certificationCode": "pending",
+        "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "final": false,
+        "gateCGoverns": true,
+        "held": false,
+        "kind": "palwClaimLifecycle",
+        "newAttemptOfClassNow": {
+          "admitted": true
+        },
+        "nowDaa": 8301,
+        "panelSeatCount": null,
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "reasons": [
+          {
+            "code": "pending",
+            "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+          }
+        ],
+        "route": "chain",
+        "securityCertified": false,
+        "verificationRoute": "g14ModelPanelOne",
+        "version": 1,
+        "voidCode": null,
+        "voided": false
+      }
+    },
+    {
+      "port": 55433,
+      "selected": "a433b8dcebefa0338a80c5a9ac503237392709d9169c591a25651c1d3a3ea1f7ec737adcd4bf0444b7067e6bd4e19e88b9dde1811ba21f70ae3b09c71e7765c1",
+      "tipDaa": 8300,
+      "claim": {
+        "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+        "acceptedBlueScore": 16530,
+        "acceptedDaa": 8247,
+        "boundDaa": null,
+        "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+        "claimLocalSettlement": null,
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "committedSompi": "129197844651",
+        "escrowedRewardSompi": 320084650080,
+        "execLane": null,
+        "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "freePrompt": false,
+        "openCourts": 0,
+        "payoutPendingSompi": null,
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "phaseDeadlineDaa": 8267,
+        "quanta": 0,
+        "quantaSpent": 0,
+        "reboundDaa": null,
+        "reservationSplit": null,
+        "reservedSompi": "128877760000",
+        "seats": [],
+        "securityCertification": "pending",
+        "voidReason": null,
+        "workLeaves": 0
+      },
+      "lifecycle": {
+        "approvalBasis": 0,
+        "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "certification": null,
+        "certificationCode": "pending",
+        "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "final": false,
+        "gateCGoverns": true,
+        "held": false,
+        "kind": "palwClaimLifecycle",
+        "newAttemptOfClassNow": {
+          "admitted": true
+        },
+        "nowDaa": 8301,
+        "panelSeatCount": null,
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "reasons": [
+          {
+            "code": "pending",
+            "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+          }
+        ],
+        "route": "chain",
+        "securityCertified": false,
+        "verificationRoute": "g14ModelPanelOne",
+        "version": 1,
+        "voidCode": null,
+        "voided": false
+      }
+    },
+    {
+      "port": 55443,
+      "selected": "a433b8dcebefa0338a80c5a9ac503237392709d9169c591a25651c1d3a3ea1f7ec737adcd4bf0444b7067e6bd4e19e88b9dde1811ba21f70ae3b09c71e7765c1",
+      "tipDaa": 8300,
+      "claim": {
+        "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+        "acceptedBlueScore": 16530,
+        "acceptedDaa": 8247,
+        "boundDaa": null,
+        "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+        "claimLocalSettlement": null,
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "committedSompi": "129197844651",
+        "escrowedRewardSompi": 320084650080,
+        "execLane": null,
+        "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "freePrompt": false,
+        "openCourts": 0,
+        "payoutPendingSompi": null,
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "phaseDeadlineDaa": 8267,
+        "quanta": 0,
+        "quantaSpent": 0,
+        "reboundDaa": null,
+        "reservationSplit": null,
+        "reservedSompi": "128877760000",
+        "seats": [],
+        "securityCertification": "pending",
+        "voidReason": null,
+        "workLeaves": 0
+      },
+      "lifecycle": {
+        "approvalBasis": 0,
+        "bond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+        "certification": null,
+        "certificationCode": "pending",
+        "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "final": false,
+        "gateCGoverns": true,
+        "held": false,
+        "kind": "palwClaimLifecycle",
+        "newAttemptOfClassNow": {
+          "admitted": true
+        },
+        "nowDaa": 8301,
+        "panelSeatCount": null,
+        "phase": "provisional",
+        "phaseDaa": 0,
+        "reasons": [
+          {
+            "code": "pending",
+            "text": "Final reached (or not yet) and the drawn verifiers have not decided: reward held, no consensus credit yet"
+          }
+        ],
+        "route": "chain",
+        "securityCertified": false,
+        "verificationRoute": "g14ModelPanelOne",
+        "version": 1,
+        "voidCode": null,
+        "voided": false
+      }
+    }
+  ],
+  "fundedSettlementAttemptOpportunity": {
+    "startDaa": 8201,
+    "earliest": 8201,
+    "elapsedSeconds": 45.36904737500001,
+    "selected": [
+      "55be3f4c1566e3a85fb141d834ae94c50e98a9b70a684017f75b165b639556d3f5f7591835ec02d5c04ae2d804926aaa09802f12a5c2496d338081e7db7748f9"
+    ],
+    "after": {
+      "available": true,
+      "daaScore": 7867,
+      "depth": 0,
+      "depthIsLowerBound": false,
+      "pendingAnchors": 0,
+      "safeFrontierBlueScore": 10528,
+      "safeFrontierDaa": 5256,
+      "securityCertificationPremise": "SecurityCertified is premise-based: m-of-k positive attestations by verifiers drawn from the global bonded pool after the claim was committed, plus the G14 public-prosecution window elapsed with no challenge or conviction. It is sound only while the honest fraction of drawn verifier stake is at least the threshold; signatures are not recomputation proofs. A certified claim later convicted is voided and its consensus credit revoked.",
+      "settled": false,
+      "sinkDaa": 8200,
+      "uncertifiedFinalAnchors": 0
+    }
+  },
+  "afterStop": {
+    "snapshot": {
+      "snapshot": "9e327e58d2e04f2599b17b337e5a644b",
+      "identity": {
+        "profile": "tfo3",
+        "genesis": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+        "consensusParamsId": "5ba9ad0813d64cbd87fc0122734e19d586b985c6fcb92c816109c1367f8dddec",
+        "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee"
+      },
+      "files": 18378
+    },
+    "peers": [
+      {
+        "peer": 0,
+        "awardJournal": {
+          "exitCode": 0,
+          "appliedRoot": "4dd909dc29c6ab9b857c2014e311dcf84198152ef1d064226f771f27430bc7856ac2ddafdde27e0fa187004a0b22d3624338cc97507080f891e2b56defcef559",
+          "block": "bb8a1337a59c242e442dd0f0c3bc0a1e905849baabb533ec0d4377713021200c5e436cea49254f7ba756386bbc5e527d163a7b82ed0f08796421f72cbea587eb",
+          "daa": 7866,
+          "frontierAttempt": {
+            "acceptedDaa": 5256,
+            "block": "edd4ebbef0698baf34a05729c8a5dd78a7d8fec771afa68f94ed700c88ae676e13d2aeda0658496b61a4f284073c33cbce7a00ea3a23c68aaac50a0f6a9d45e3",
+            "blueScore": 10528,
+            "certifiedDaa": 6354,
+            "claim": "f3d1338114f7efa59c684318bbaa5b1ae68c3682245feeed0e3c50bb86700a564bd9618c3b95a4affc91e8abe07a066beb7a9197d73a5509724f000ead0c97b8",
+            "finalDaa": 5694
+          },
+          "fullStateRestored": true,
+          "journalEntries": 10,
+          "parent": "6ba3fbb1e86c2d0802d4c5189a570dff02a20ff187e1fb4052884294e976834386be1094fb57a8e0c1732b1f812374866d35bc8546affd27993bde468be58be1",
+          "powAlgoId": 7,
+          "revertedRoot": "53f570657000a06d6e6a5e1a10fa16cab7e61f996ccfb4a05b474d260b256ff0510b32d9ac2c557054901a1f699210f0a43243a2122abf85809f1a852fcf2cd9"
+        },
+        "tip": {
+          "exitCode": 0,
+          "appliedRoot": "9c318cbfb024b50b30a1635f12c71b989693fa3e1f26e4dda85495dde342d1923bd244e73b707128be927064c0f701e57ff76ebc9d5e8b44e30c4a63aff67d77",
+          "block": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+          "daa": 8305,
+          "frontierAttempt": {
+            "acceptedDaa": 7766,
+            "block": "911739957637b6c0b6f80f250dc02dfa0341642aa0f2f258f43e3041c3d748896f7134159a15a1a4aded7be5f0851e61ce2c6b0ec8187f8f8cc0d5d6913e63eb",
+            "blueScore": 15560,
+            "certifiedDaa": 8250,
+            "claim": "73ac2826c24285c5c631752400f066035ee3edd687b7efa066bfe59e54ae4d37e5a79bd8c6f61058005a2b22cc352a5b98a87004a180847e8dfe30f4665a27ec",
+            "finalDaa": 7989
+          },
+          "fullStateRestored": true,
+          "journalEntries": 5,
+          "parent": "429135f70c5d3d2532b5a5714d1542e29272095993ba7858f119e23de17194d79c5b781f7bde257782b82104ac02a647effafba8bc0010610c8a23dad360c2d6",
+          "powAlgoId": 8,
+          "revertedRoot": "b3e35097b511cfeffe9f5c2cf155e986a221cce13cc49bc18728275e8793153d90eee0a3231f65d99ceafb5af7aa0a473866efe49163aeb084ff576d01ce3f36"
+        }
+      },
+      {
+        "peer": 1,
+        "awardJournal": {
+          "exitCode": 0,
+          "appliedRoot": "4dd909dc29c6ab9b857c2014e311dcf84198152ef1d064226f771f27430bc7856ac2ddafdde27e0fa187004a0b22d3624338cc97507080f891e2b56defcef559",
+          "block": "bb8a1337a59c242e442dd0f0c3bc0a1e905849baabb533ec0d4377713021200c5e436cea49254f7ba756386bbc5e527d163a7b82ed0f08796421f72cbea587eb",
+          "daa": 7866,
+          "frontierAttempt": {
+            "acceptedDaa": 5256,
+            "block": "edd4ebbef0698baf34a05729c8a5dd78a7d8fec771afa68f94ed700c88ae676e13d2aeda0658496b61a4f284073c33cbce7a00ea3a23c68aaac50a0f6a9d45e3",
+            "blueScore": 10528,
+            "certifiedDaa": 6354,
+            "claim": "f3d1338114f7efa59c684318bbaa5b1ae68c3682245feeed0e3c50bb86700a564bd9618c3b95a4affc91e8abe07a066beb7a9197d73a5509724f000ead0c97b8",
+            "finalDaa": 5694
+          },
+          "fullStateRestored": true,
+          "journalEntries": 10,
+          "parent": "6ba3fbb1e86c2d0802d4c5189a570dff02a20ff187e1fb4052884294e976834386be1094fb57a8e0c1732b1f812374866d35bc8546affd27993bde468be58be1",
+          "powAlgoId": 7,
+          "revertedRoot": "53f570657000a06d6e6a5e1a10fa16cab7e61f996ccfb4a05b474d260b256ff0510b32d9ac2c557054901a1f699210f0a43243a2122abf85809f1a852fcf2cd9"
+        },
+        "tip": {
+          "exitCode": 0,
+          "appliedRoot": "9c318cbfb024b50b30a1635f12c71b989693fa3e1f26e4dda85495dde342d1923bd244e73b707128be927064c0f701e57ff76ebc9d5e8b44e30c4a63aff67d77",
+          "block": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+          "daa": 8305,
+          "frontierAttempt": {
+            "acceptedDaa": 7766,
+            "block": "911739957637b6c0b6f80f250dc02dfa0341642aa0f2f258f43e3041c3d748896f7134159a15a1a4aded7be5f0851e61ce2c6b0ec8187f8f8cc0d5d6913e63eb",
+            "blueScore": 15560,
+            "certifiedDaa": 8250,
+            "claim": "73ac2826c24285c5c631752400f066035ee3edd687b7efa066bfe59e54ae4d37e5a79bd8c6f61058005a2b22cc352a5b98a87004a180847e8dfe30f4665a27ec",
+            "finalDaa": 7989
+          },
+          "fullStateRestored": true,
+          "journalEntries": 5,
+          "parent": "429135f70c5d3d2532b5a5714d1542e29272095993ba7858f119e23de17194d79c5b781f7bde257782b82104ac02a647effafba8bc0010610c8a23dad360c2d6",
+          "powAlgoId": 8,
+          "revertedRoot": "b3e35097b511cfeffe9f5c2cf155e986a221cce13cc49bc18728275e8793153d90eee0a3231f65d99ceafb5af7aa0a473866efe49163aeb084ff576d01ce3f36"
+        }
+      },
+      {
+        "peer": 2,
+        "awardJournal": {
+          "exitCode": 0,
+          "appliedRoot": "4dd909dc29c6ab9b857c2014e311dcf84198152ef1d064226f771f27430bc7856ac2ddafdde27e0fa187004a0b22d3624338cc97507080f891e2b56defcef559",
+          "block": "bb8a1337a59c242e442dd0f0c3bc0a1e905849baabb533ec0d4377713021200c5e436cea49254f7ba756386bbc5e527d163a7b82ed0f08796421f72cbea587eb",
+          "daa": 7866,
+          "frontierAttempt": {
+            "acceptedDaa": 5256,
+            "block": "edd4ebbef0698baf34a05729c8a5dd78a7d8fec771afa68f94ed700c88ae676e13d2aeda0658496b61a4f284073c33cbce7a00ea3a23c68aaac50a0f6a9d45e3",
+            "blueScore": 10528,
+            "certifiedDaa": 6354,
+            "claim": "f3d1338114f7efa59c684318bbaa5b1ae68c3682245feeed0e3c50bb86700a564bd9618c3b95a4affc91e8abe07a066beb7a9197d73a5509724f000ead0c97b8",
+            "finalDaa": 5694
+          },
+          "fullStateRestored": true,
+          "journalEntries": 10,
+          "parent": "6ba3fbb1e86c2d0802d4c5189a570dff02a20ff187e1fb4052884294e976834386be1094fb57a8e0c1732b1f812374866d35bc8546affd27993bde468be58be1",
+          "powAlgoId": 7,
+          "revertedRoot": "53f570657000a06d6e6a5e1a10fa16cab7e61f996ccfb4a05b474d260b256ff0510b32d9ac2c557054901a1f699210f0a43243a2122abf85809f1a852fcf2cd9"
+        },
+        "tip": {
+          "exitCode": 0,
+          "appliedRoot": "9c318cbfb024b50b30a1635f12c71b989693fa3e1f26e4dda85495dde342d1923bd244e73b707128be927064c0f701e57ff76ebc9d5e8b44e30c4a63aff67d77",
+          "block": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+          "daa": 8305,
+          "frontierAttempt": {
+            "acceptedDaa": 7766,
+            "block": "911739957637b6c0b6f80f250dc02dfa0341642aa0f2f258f43e3041c3d748896f7134159a15a1a4aded7be5f0851e61ce2c6b0ec8187f8f8cc0d5d6913e63eb",
+            "blueScore": 15560,
+            "certifiedDaa": 8250,
+            "claim": "73ac2826c24285c5c631752400f066035ee3edd687b7efa066bfe59e54ae4d37e5a79bd8c6f61058005a2b22cc352a5b98a87004a180847e8dfe30f4665a27ec",
+            "finalDaa": 7989
+          },
+          "fullStateRestored": true,
+          "journalEntries": 5,
+          "parent": "429135f70c5d3d2532b5a5714d1542e29272095993ba7858f119e23de17194d79c5b781f7bde257782b82104ac02a647effafba8bc0010610c8a23dad360c2d6",
+          "powAlgoId": 8,
+          "revertedRoot": "b3e35097b511cfeffe9f5c2cf155e986a221cce13cc49bc18728275e8793153d90eee0a3231f65d99ceafb5af7aa0a473866efe49163aeb084ff576d01ce3f36"
+        }
+      }
+    ]
+  },
+  "heartbeatWork": {
+    "hashes": 62210048,
+    "seconds": 3600.012617708,
+    "winningBatches": 3721
+  },
+  "verdict": {
+    "liveAward": true,
+    "rewardUtxo": true,
+    "consumedOnce": true,
+    "settled": false,
+    "reason": "wall-limit",
+    "pendingStage": "covering-attempt-panel-final-and-certification",
+    "selectedForkReorgAfterSettlementVerified": false,
+    "afterRestartVerification": "cold database reopen, award journal reversal and reapplication on each peer"
   }
 }
