@@ -112,6 +112,8 @@ impl RocksDbPreset {
             let mut block_opts = BlockBasedOptions::default();
             if *self == Self::PrivatePalw {
                 block_opts.set_block_size(64 << 20);
+                // Missing outpoints and optional PALW rows must not inflate an entire journal block.
+                block_opts.set_bloom_filter(10.0, false);
             }
             block_opts.set_block_cache(&Cache::new_lru_cache_opts(&cache_opts));
             opts.set_block_based_table_factory(&block_opts);
