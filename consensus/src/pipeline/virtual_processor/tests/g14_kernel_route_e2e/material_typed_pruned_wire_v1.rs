@@ -461,3 +461,121 @@ fn compare_wire_nodes(
 
 #[path = "material_typed_pruned_wire_fp_v1.rs"]
 pub(in crate::pipeline::virtual_processor::tests) mod actual_fp_v1;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the preserved private Round 16 database"]
+async fn round16_archival_to_genesis_node_over_tcp() {
+    use crate::pipeline::virtual_processor::tests::{
+        g14_registration_e2e::private_moe2::arm_private_registration,
+        rfc12_zero_dns_matrix::{FENCE, parts_custom},
+    };
+    use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+
+    kaspa_core::log::try_init_logger("info");
+    let original = required_path("MISAKA_PRIVATE_GENESIS_SUFFIX_DB");
+    let run = kaspa_database::utils::get_kaspa_tempdir();
+    let (cfg, _, premine, floats) = parts_custom(Some(FENCE), false, |params| arm_private_registration(params, true));
+    let PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else { unreachable!() };
+    let identity = cfg.params.consensus_params_id().to_string();
+    let directories = |role: &str| {
+        let root = run.path().join(role);
+        std::fs::create_dir(&root).unwrap();
+        let management =
+            ConnBuilder::default().with_files_limit(20).with_db_path(run.path().join(format!("{role}-management"))).build().unwrap();
+        let path = reserve_existing_entry_v1(management.clone(), &root);
+        let (tx, rx) = async_channel::unbounded();
+        (root, management, path, Arc::new(ConsensusNotificationRoot::new(tx)), rx)
+    };
+    let (src_root, src_management, src_path, src_notifications, _src_rx) = directories("archive");
+    std::fs::create_dir(&src_path).unwrap();
+    for entry in std::fs::read_dir(original).unwrap() {
+        let entry = entry.unwrap();
+        assert!(entry.file_type().unwrap().is_file());
+        std::fs::copy(entry.path(), src_path.join(entry.file_name())).unwrap();
+    }
+    let (dst_root, dst_management, dst_path, dst_notifications, _dst_rx) = directories("pruned");
+    let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(dst_path).build().unwrap();
+    let (tx, _rx) = async_channel::unbounded();
+    let seed = t12_genesis_chain_on(TestConsensus::with_db(seed_db, &cfg, tx), &cfg, bundle, &premine, &floats);
+    assert_eq!(seed.sink(), cfg.params.genesis.hash);
+    drop(seed);
+    let source_db = ConnBuilder::default().with_files_limit(20).with_db_path(src_path).with_create_if_missing(false).build().unwrap();
+    let mut archival = cfg.clone();
+    archival.is_archival = true;
+    let (tx, _rx) = async_channel::unbounded();
+    let mut existing = archival.clone();
+    existing.process_genesis = false;
+    let src = TestConsensus::with_db(source_db, &existing, tx);
+    let tip = src.get_sink();
+    let point = src.pruning_point();
+    let tip_header = src.get_header(tip).unwrap();
+    assert_eq!(tip_header.daa_score, 51258);
+    assert_eq!(src.get_header(point).unwrap().daa_score, 13798);
+    drop(src);
+    let clock = FixtureClockV1::new(tip_header.timestamp);
+    let genesis = cfg.params.genesis.hash;
+    let src_factory = Factory::retained_wire_fixture_v1(
+        src_management,
+        &archival,
+        src_root,
+        src_notifications.clone(),
+        &premine,
+        genesis,
+        &identity,
+        FixtureClockV1::new(tip_header.timestamp),
+    );
+    let mut pruned = cfg.clone();
+    pruned.is_archival = false;
+    let dst_factory = Factory::retained_wire_fixture_v1(
+        dst_management,
+        &pruned,
+        dst_root,
+        dst_notifications.clone(),
+        &premine,
+        genesis,
+        &identity,
+        clock.clone(),
+    );
+    let source = WireNode::start(src_factory.clone(), &archival, src_notifications, run.path().join("src-addresses"), true);
+    let target = WireNode::start(dst_factory.clone(), &pruned, dst_notifications, run.path().join("dst-addresses"), false);
+    let initial_dir = dst_factory.retained_fixture_active_directory_v1();
+    assert!(dst_factory.retained_fixture_active_consensus_v1().get_header(point).is_err());
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        let address = source.address.unwrap().to_string();
+        while target.adaptor.connect_peer(address.clone()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        while !source.flow.hub().has_peers() || !target.flow.hub().has_peers() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        source.announce(tip).await;
+        loop {
+            let active = dst_factory.retained_fixture_active_consensus_v1();
+            if active.get_sink() == tip && !target.flow.is_ibd_running() {
+                assert_eq!(active.pruning_point(), point);
+                assert!(active.is_pruning_utxoset_stable());
+                assert_ne!(dst_factory.retained_fixture_active_directory_v1(), initial_dir);
+                assert!(target.reset.0.load(Ordering::Relaxed) > 0 && clock.staging_created() > 0);
+                let source = src_factory.retained_fixture_active_consensus_v1();
+                let load = |node: &crate::consensus::Consensus| {
+                    node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap().1.state_root()
+                };
+                assert_eq!(load(&active), load(&source));
+                assert_eq!(wire_rows(&active), wire_rows(&source));
+                break;
+            }
+            drop(active);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await;
+    eprintln!(
+        "Round 16 TCP: staging creations={}, resets={}, complete={}",
+        clock.staging_created(),
+        target.reset.0.load(Ordering::Relaxed),
+        result.is_ok()
+    );
+    target.stop().await;
+    source.stop().await;
+    result.expect("Round 16 TCP IBD did not reach tip parity within the short fixture budget");
+}

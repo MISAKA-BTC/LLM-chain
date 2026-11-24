@@ -198,3 +198,13 @@ MISAKA_PRIVATE_GENESIS_SUFFIX_DB="$snapshot/db" RUST_MIN_STACK=67108864 cargo +1
 このコピーをPruned Nodeのrecent履歴設定で再度開き、ブロックごとのEVM snapshot保存を停止した場合の復旧を検証した。最初の復旧で当該pointのEVM checkpointを確保し、再試行で再利用できた。コピー内のcheckpointのchecksumを1ビット変更すると復旧は保留となり、retention rootと削除済み位置は維持された。試験全体は10.21秒、保存原本は118ファイルすべてで事前・事後ハッシュが一致した。
 
 UTXOの供給処理は各ページを読む間、UTXO集合の位置・安定フラグを確認する。移動中または再取込中の集合は供給しない。受信側のEVM有効判定にはローカルで読めた当該ヘッダーのDAAを使う。通常の履歴削除では必要なEVM checkpointの読出し・復元・検証・保存の失敗をpruning workerに返し、再試行する。snapshot関連12件と、追いつき同期で未準備のUTXOページを拒否するT12試験1件も通過した。[保存台帳の供給データ照合結果](../evidence/palw/pruned-ibd-2026-11-25/round16-archival-recovery.json)
+
+### Round 16 保存台帳からの TCP 初期同期（2026-11-25）
+
+非公開の Round 16 設定（fixture clock・PoW 検査省略）で、Archival 側には保存台帳のファイルコピー、Pruned 側には同じ genesis のみを与えた。通常の TCP プロトコル 108 で接続し、受信側は独立した staging を1回作成した。供給側の pruning point は DAA 13798、tip は DAA 51258。pruning 履歴のユニークヘッダー 27,601 件を含む検証を経て、受信側は trusted block 266 件を処理し、続くヘッダー同期に入った。
+
+120秒の観測期限時点で後続ヘッダー 15,375 件（20%）まで進んだ。期限で接続を閉じ、試験結果は FAILED（122.57秒）。staging の公開・reset は0回。受信ノードの UTXO 取込、PALW root と tip の一致、報酬決済の検証は未達。S3とは別の保存台帳を使った。再現には保存原本の DB ディレクトリを環境変数 MISAKA_PRIVATE_GENESIS_SUFFIX_DB に指定し、次を実行する。
+
+```sh
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib round16_archival_to_genesis_node_over_tcp -- --ignored --test-threads=1 --nocapture
+```

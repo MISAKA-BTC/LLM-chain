@@ -61,7 +61,7 @@ mod production_market_pipeline_v2;
 mod tb1_holder_finality;
 
 /// The first DAA at which the retirement is in force in these tests. A TEST value: the harness clock reaches DAA 1 and stops.
-const FENCE: u64 = 1;
+pub(super) const FENCE: u64 = 1;
 const DEPOSIT: u64 = 100_000_000;
 const CARRIER_FEE: u64 = 1_000_000;
 const GAS_LIMIT: u64 = 200_000;
