@@ -124,3 +124,22 @@ CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 RUST_MIN_STACK=67108864 \
 ```
 
 2026-11-25の最終確認はランナー21件が0.123秒、ネイティブ配分照合1件が0.02秒で、いずれも終了コード0。変更後のconsensus-coreの型検査も終了コード0。
+
+### DAA 8305の停止台帳で特定したPanel待ち
+
+3ピアの保存DBを読み取り専用で開き、各tipのジャーナルrootでcarriageを検証し、UTXO受理DAA 7867に対して合意の `palw_settlement_v1` を実行した。3件の返信は全フィールド一致。frontierは7766、depthは0、未確定の後続attemptは1件、未認証Finalは0件だった。完全な返信は `s3-second-claim-integration.json` の `afterStop.coldSettlement` に保存した。
+
+後続attemptの受付・bind baseは8247。G14のspan長は1 DAAで、停止時に保持していたseed anchorのspanも8247だった。G14はspan先頭がbind baseを厳密に超えたanchorを要求するため、このattempt自身のseedは使えない。表示された8267は旧方式のanchor slotで、G14のPanel選出日ではない。bind期限は8847（このDAAを含む）。基本モデルの次の配分境界8402はこの期限内にある。そこから通常のattemptが受理されて新しいseedを供給できるか、その後のPanel承認、Final、Gate Cまで進むかは実走で確認する条件として残る。
+
+隔離ランナーは受賞UTXOを覆うattemptをexecutorの通常RPCで照会する。G14の後続seedを供給できる場合と、Final後のGate Cの抽選が未実施の場合に、配分枠がある選択親を通常producerに提示する。既にseedがあるときや署名待ちにこの待機枠を使わない。再開入口から通常producerのbondを引き継ぐ。DAA 8305のホームを読み取りだけで `resume_options` に渡すと `resume_settlement` が選ばれた。
+
+上の読み取り専用手順と同じ `image`、`reader`、`salt` を使用する。最後の引数は保存した報酬UTXOの `output.blockDaaScore`。
+
+```sh
+for peer in 0 1 2; do
+  db="$image/run-1795508221092963000/peer-$peer/misaka-testnet-12/datadir/consensus/consensus-001"
+  "$reader" --cold-settlement "$db" "$image/bootstrap/protected-policy.json" "$salt" 7867 || exit 1
+done
+```
+
+この検査の各終了コードは0。決済ランナーの短時間試験は22件、終了コード0。新しい診断を返す隔離ノードは `cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node` でビルドする。実走の60分枠を消費した後、この照合ではS3を起動していない。

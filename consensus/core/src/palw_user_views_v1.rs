@@ -340,6 +340,7 @@ pub fn palw_claim_detail_json_v1(
 ) -> Option<Value> {
     let claim = state.claim(claim_id)?;
     let mut row = crate::palw_producer_v2::palw_claim_row_v1(state, params, claim_id)?;
+    let bind_backstop = matches!(claim.phase, PalwClaimPhaseV2::Provisional).then_some(row.deadline_daa).flatten();
     if let Some(delay) = anchor_delay {
         crate::palw_producer_v2::palw_claim_rows_bind_by_anchor_slot_v1(std::slice::from_mut(&mut row), params, delay);
     }
@@ -357,6 +358,7 @@ pub fn palw_claim_detail_json_v1(
         "tipDaa": tip.map(|p| p.daa_score).unwrap_or(0),
         "tipBlock": tip.map(|p| p.block.to_string()),
         "claim": claim_row_json(&row, claim.accepted_blue_score),
+        "bindBackstopDaa": opt_u64(bind_backstop),
         // Read from the same immutable snapshot as origin/phase. These are
         // consumed indices, not currently winning or spendable tickets; an
         // auditor must separately match the receipt block's signed envelope.
@@ -383,10 +385,35 @@ pub fn palw_claim_detail_json_v1(
         "daSessions": da_sessions_json(state, claim_id, now),
         "courtSessions": sessions,
         "notes": [
-            "phaseDeadlineDaa is the date the phase ends by itself (palw_claim_phase_deadline_v1); a court or accusation can hold it",
+            "For a provisional claim under R-core+, phaseDeadlineDaa shows the earliest anchor slot when available. G14 single-seat binding uses the post-commit span seed instead. bindBackstopDaa gives the sweep deadline.",
             "For an Attempt, acceptedBlock identifies the carrier. acceptedDaa and acceptedBlueScore identify its fold on the selected chain.",
             "Final is not SecurityCertified: only a certified claim carries consensus credit (RFC-0018 Gate C)",
         ],
+    }))
+}
+
+/// The post-commit seed needed by G14's provisional single-seat assignment.
+pub fn palw_g14_panel_seed_view_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    id: &Hash64,
+    span_daa: u64,
+    next_daa: u64,
+) -> Option<Value> {
+    let claim = state.claim(id)?;
+    if !params.model_panel_one_governs_v1(claim.accepted_daa) || !matches!(claim.phase, PalwClaimPhaseV2::Provisional) {
+        return None;
+    }
+    let base = claim.bind_base_daa();
+    let span = crate::palw_execution_lane_v1::palw_execution_span_v1(next_daa, span_daa);
+    let anchor = state.round_seed_anchor();
+    let deadline = crate::palw_state_v2::palw_provisional_bind_deadline_v1(state, params, id, claim).ok()?;
+    Some(json!({
+        "bindBaseDaa": base, "spanDaa": span_daa, "currentSpan": span, "anchorSpan": anchor.map(|a| a.span),
+        "anchorBlock": anchor.map(|a| a.block.to_string()),
+        "hasPostCommitSeed": crate::palw_model_panel_one_v1::model_panel_one_seed_v1(state, id, base, span_daa).is_some(),
+        "canSupplyPostCommitAnchor": span.saturating_mul(span_daa) > base && next_daa <= deadline
+            && !state.rfc0016_claim_queued_v1(id) && !state.palw_v2_expiry_held_v1(params, id, claim),
     }))
 }
 

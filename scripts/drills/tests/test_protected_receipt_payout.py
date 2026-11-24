@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from protected_private_registration_run import (
     ContextMoved, follow_receipt_settlement, native_attempt_opportunities, observe_admitted_studio, receipt_checkpoint, receipt_payout,
-    receipt_settlement_view, resume_receipt_settlement,
+    receipt_settlement_view, resume_receipt_settlement, settlement_attempt_due,
 )
 from protected_claim_observation import receipt_from_producer_log
 
@@ -185,6 +185,39 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
             self.clients[0].call.return_value = dict(unsettled, **changes)
             self.assertIsNone(receipt_settlement_view(self.clients, self.expected, self.receipt, offer_anchor=offer))
         offer.assert_called_once_with(self.clients[0], self.sink, 199)
+
+    def test_covering_attempt_needs_a_parent_at_panel_slot_and_undrawn_gate_c(self):
+        row = dict(sinkDaa=8305, pendingAnchors=1, uncertifiedFinalAnchors=0)
+        claim = dict(claimId=self.claim, isFreePrompt=False, acceptedDaa=8247, phase='provisional', deadlineDaa=8267)
+        claims = dict(available=True, tipDaa=8305, claims=[claim])
+        rpc = Mock()
+        rpc.call.side_effect = lambda method, args=None: claims if method == 'getPalwClaims' else dict(sink=self.sink)
+
+        def due():
+            return settlement_attempt_due(rpc, self.sink, row, 7867, 'executor:0')
+
+        seed = dict(canSupplyPostCommitAnchor=True, hasPostCommitSeed=False)
+        def detail(*_):
+            return dict(available=True, found=True, viewJson=json.dumps(dict(tipBlock=self.sink, tipDaa=8305, g14PanelSeed=seed)))
+        with patch('protected_private_registration_run.read_claim_detail', side_effect=detail):
+            self.assertTrue(due())
+            seed['hasPostCommitSeed'] = True
+            self.assertFalse(due())
+            seed.update(canSupplyPostCommitAnchor=False, hasPostCommitSeed=False)
+            self.assertFalse(due())
+        for key, value in [('isFreePrompt', True), ('acceptedDaa', 7766), ('phase', 'panel_bound')]:
+            with patch.dict(claim, {key: value}):
+                self.assertFalse(due())
+        claim['phase'] = 'final'
+        row.update(pendingAnchors=0, uncertifiedFinalAnchors=1)
+        cert = dict(drawn=False, outcome=None)
+        with patch('protected_private_registration_run.native_view', return_value=dict(certification=cert)):
+            self.assertTrue(due())
+            cert['drawn'] = True
+            self.assertFalse(due())
+        claims['tipDaa'] += 1
+        with self.assertRaises(ContextMoved):
+            due()
 
     def test_pre_beacon_parent_is_offered_only_when_next_block_can_reach_slot(self):
         self.detail.update(tipBlock=self.sink, receiptDrawSlotDaa=202)

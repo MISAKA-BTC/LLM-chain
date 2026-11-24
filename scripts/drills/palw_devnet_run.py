@@ -183,7 +183,7 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             elif 'resume_settlement' in resume or 'resume_claim' in resume:
                 write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash'], resumed=True))
                 if 'resume_settlement' in resume:
-                    return resume_receipt_settlement(cfg, out, resume['resume_settlement'], registration, clients, step)
+                    return resume_receipt_settlement(cfg, out, resume['resume_settlement'], registration, clients, step, executor)
                 return resume_admitted_studio(cfg, out, resume['resume_claim'], registration, clients, step, logs, executor)
             if 'capitalAssignmentSigner' in cfg['studio']:
                 ensure_assignment(cfg, out, clients, step)

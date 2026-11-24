@@ -1412,6 +1412,43 @@ def native_attempt_opportunities(config, data, prefix, *, needs_admission=False)
     return offer if enabled else None
 
 
+def settlement_attempt_due(rpc, sink, settlement, accepted, executor_bond):
+    """A covering attempt can itself need an attempt block to bind or draw Gate C."""
+    if not settlement['pendingAnchors'] and not settlement.get('uncertifiedFinalAnchors', 0):
+        return True
+    if not executor_bond:
+        return False
+    claims = rpc.call('getPalwClaims', dict(bond=executor_bond, role='executor', includeTerminal=True, limit=0))
+    if not claims['available']:
+        return False
+    daa = settlement['sinkDaa']
+    if claims['tipDaa'] != daa:
+        raise ContextMoved('covering attempt list moved')
+    due = False
+    for claim in claims['claims']:
+        if claim['isFreePrompt'] or claim['acceptedDaa'] < accepted:
+            continue
+        if claim['phase'] == 'provisional':
+            reply = read_claim_detail(rpc, claim['claimId'])
+            if not reply['available'] or not reply['found']:
+                continue
+            detail = json.loads(reply['viewJson'])
+            if detail['tipBlock'] != sink or detail['tipDaa'] != daa:
+                raise ContextMoved('covering Panel seed moved')
+            seed = detail.get('g14PanelSeed')
+            if seed is not None:
+                due = seed['canSupplyPostCommitAnchor'] and not seed['hasPostCommitSeed']
+        elif claim['phase'] == 'final' and settlement.get('uncertifiedFinalAnchors', 0):
+            lifecycle = native_view(rpc, 'claim-lifecycle', claim['claimId'])
+            certification = lifecycle.get('certification')
+            due = certification and not certification['drawn'] and certification['outcome'] is None
+        if due:
+            break
+    if rpc.call('getBlockDagInfo')['sink'] != sink:
+        raise ContextMoved('covering attempt evaluation moved')
+    return bool(due)
+
+
 def observe_admitted_studio(config, registration, clients, until, log_dirs, data, original, executor_bond):
     expected = original['expected']
     producer = unsigned(config['studio']['producerPeer'])
@@ -1560,6 +1597,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
         return result
     write_receipt_checkpoint(data / 'receipt-checkpoint.json', result)
     return follow_receipt_settlement(result, data, clients, until,
+                                     executor_bond=executor_bond,
                                      offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True),
                                      replace_receipt=replacement_receipt_reader(config, log_dirs, data, clients))
 
@@ -1676,7 +1714,7 @@ def receipt_payout(rpc, receipt, *, dag=None, previously_seen=None):
                 receiptSubsidy=int.from_bytes(payload[8:16], 'little'))
 
 
-def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on_paid=None, confirm_spend=None, offer_anchor=None):
+def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on_paid=None, confirm_spend=None, offer_anchor=None, executor_bond=None):
     """Read the worker UTXO and its own accepting DAA under one stable generation per peer."""
     payouts, rows, stamps = [], [], []
     for i, rpc in enumerate(clients):
@@ -1724,7 +1762,8 @@ def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on
             # later certified attempt must cover the paid UTXO. Rapidly changing every
             # template parent can prevent the ordinary producer from making that attempt.
             if (offer_anchor and row['available'] and row.get('dnsRetiredAt') is None
-                    and row['safeFrontierDaa'] < accepted and row['depth'] == 0 and row['pendingAnchors'] == 0):
+                    and row['safeFrontierDaa'] < accepted and row['depth'] == 0
+                    and settlement_attempt_due(rpc, sink, row, accepted, executor_bond)):
                 offer_anchor(rpc, sink, row['sinkDaa'])
             return None
         rows.append(dict(sink=sink, payout=payout, settlement=row))
@@ -1751,7 +1790,7 @@ def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on
     return rows
 
 
-def follow_receipt_settlement(previous, data, clients, until, *, restarted=False, seen_payouts=None, replace_receipt=None, offer_anchor=None):
+def follow_receipt_settlement(previous, data, clients, until, *, restarted=False, seen_payouts=None, replace_receipt=None, offer_anchor=None, executor_bond=None):
     expected, audit = previous['expected'], previous['receiptAudit']
     observed = json.loads((data / previous['receiptObservation']).read_text())
     receipt, quantum = hash64(audit['block']), unsigned(audit['quantumIndex'], 32)
@@ -1827,7 +1866,7 @@ def follow_receipt_settlement(previous, data, clients, until, *, restarted=False
         if selected_spend() is None:
             return None
         return receipt_settlement_view(clients, expected, receipt, seen_payouts=seen,
-                                       on_paid=keep_payouts, confirm_spend=consumed, offer_anchor=offer_anchor)
+                                       on_paid=keep_payouts, confirm_spend=consumed, offer_anchor=offer_anchor, executor_bond=executor_bond)
 
     rows = until('native settlement through worker payout', settlement_read, admitted=True)
     payouts = [row['payout'] for row in rows]
@@ -1848,7 +1887,7 @@ def receipt_checkpoint(checkpoint):
     return result
 
 
-def resume_receipt_settlement(config, output, checkpoint, registration, clients, step):
+def resume_receipt_settlement(config, output, checkpoint, registration, clients, step, executor_bond=None):
     previous = receipt_checkpoint(checkpoint)
     prior = checkpoint / 'studio'
     evidence = json.loads((prior / 'studio-evidence.json').read_text())
@@ -1878,6 +1917,7 @@ def resume_receipt_settlement(config, output, checkpoint, registration, clients,
     timeout = unsigned(config['studio']['timeoutSeconds'])
     until = partial(until_claim_observation, step=step, timeout=timeout, deadline=time.monotonic() + timeout, check_alive=None)
     return follow_receipt_settlement(previous, data, clients, until, restarted=True, seen_payouts=seen,
+                                     executor_bond=executor_bond,
                                      offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True),
                                      replace_receipt=replacement_receipt_reader(config, [output / 'clock', checkpoint / 'clock'], data, clients))
 
@@ -1915,7 +1955,7 @@ def main():
     if 'studio' in config and not args.prepare_funding:
         def continuation(registration, clients, step, logs, executor_bond):
             if args.resume_settlement is not None:
-                return resume_receipt_settlement(config, args.output, args.resume_settlement, registration, clients, step)
+                return resume_receipt_settlement(config, args.output, args.resume_settlement, registration, clients, step, executor_bond)
             if args.resume_claim is not None:
                 return resume_admitted_studio(config, args.output, args.resume_claim, registration, clients, step, logs, executor_bond)
             if queue_requested:

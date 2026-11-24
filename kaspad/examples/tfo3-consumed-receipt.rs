@@ -195,6 +195,7 @@ enum ColdRead {
     Pricing,
     History,
     SignedDraw,
+    Settlement(u64),
 }
 
 /// Exercise the native reorg journal on a cold snapshot, using the payment child's
@@ -252,6 +253,47 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    if let ColdRead::Settlement(accepted) = mode {
+        let frontier = applied.safe_frontier().1;
+        let frontier_daa = if frontier == Hash64::default() { None } else { Some(headers.get_header(frontier)?.daa_score) };
+        let settlement = kaspa_consensus_core::palw_settlement_v1::palw_settlement_v1(&applied, &bundle.state, frontier_daa, accepted)
+            .ok_or("cannot date settlement frontier")?;
+        let mut attempts = Vec::new();
+        for (id, claim) in applied.claims_iter() {
+            if claim.accepted_daa < accepted || !matches!(claim.source, PalwClaimSourceV2::Attempt) {
+                continue;
+            }
+            let detail = kaspa_consensus_core::palw_user_views_v1::palw_claim_detail_json_v1(
+                &applied,
+                &bundle.state,
+                id,
+                &kaspa_consensus_core::palw_user_views_v1::PalwUserViewClockV1 {
+                    next_daa: point.daa_score.saturating_add(1),
+                    ..Default::default()
+                },
+                Some(bundle.panel.anchor_delay()),
+            )
+            .ok_or("missing covering attempt")?;
+            let next = point.daa_score.saturating_add(1);
+            let seed = params.palw_execution_lane_at(next).and_then(|lane| {
+                kaspa_consensus_core::palw_user_views_v1::palw_g14_panel_seed_view_v1(
+                    &applied,
+                    &bundle.state,
+                    id,
+                    lane.schedule_span_daa_at(next),
+                    next,
+                )
+            });
+            attempts.push(json!({"g14PanelSeed": seed, "claim": detail["claim"], "gateCGoverns": detail["gateCGoverns"], "bindBackstopDaa": detail["bindBackstopDaa"]}));
+        }
+        println!(
+            "{}",
+            json!({"sink":point.block, "stateRoot":root, "sinkDaa":settlement.sink_daa, "acceptedDaa":accepted,
+            "settled":settlement.settled, "safeFrontierDaa":settlement.safe_frontier_daa, "depth":settlement.depth,
+            "pendingAnchors":settlement.pending, "uncertifiedFinalAnchors":settlement.uncertified_final, "coveringAttempts":attempts})
+        );
+        return Ok(());
+    }
     if let Some((id, seed)) = signing {
         use kaspa_consensus::model::stores::ghostdag::{DbGhostdagStore, GhostdagStoreReader};
         use kaspa_consensus_core::palw_fp_admission_v3::check_palw_receipt_spend_admission_full_v4;
@@ -430,6 +472,11 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-settlement") {
+        let [_, db, policy, salt, accepted] = args.as_slice() else { return Err("expected DB POLICY SALT UTXO_ACCEPTED_DAA".into()) };
+        let daa = accepted.to_str().ok_or("invalid UTXO accepting DAA")?.parse()?;
+        return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::Settlement(daa));
+    }
     if args.first().is_some_and(|arg| arg == "--cold-signed-draw") {
         return replay_cold_journal(&args[1..], ColdRead::SignedDraw);
     }

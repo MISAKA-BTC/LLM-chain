@@ -1598,7 +1598,69 @@
           "revertedRoot": "b3e35097b511cfeffe9f5c2cf155e986a221cce13cc49bc18728275e8793153d90eee0a3231f65d99ceafb5af7aa0a473866efe49163aeb084ff576d01ce3f36"
         }
       }
-    ]
+    ],
+    "coldSettlement": {
+      "peerExitCodes": [
+        0,
+        0,
+        0
+      ],
+      "identicalReplies": 3,
+      "result": {
+        "acceptedDaa": 7867,
+        "coveringAttempts": [
+          {
+            "bindBackstopDaa": 8847,
+            "claim": {
+              "acceptedBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+              "acceptedBlueScore": 16530,
+              "acceptedDaa": 8247,
+              "boundDaa": null,
+              "claimId": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+              "claimLocalSettlement": null,
+              "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "committedSompi": "129197844651",
+              "escrowedRewardSompi": 320084650080,
+              "execLane": null,
+              "executorBond": "e4d97e8bf22482387413dc2a206d96d1b1f88c09ccb83511da341ddf7ec82e6ce36807d800a3dbda076782b44dfdf8144c57619913644886079142ea80f19742:0",
+              "freePrompt": false,
+              "openCourts": 0,
+              "payoutPendingSompi": null,
+              "phase": "provisional",
+              "phaseDaa": 0,
+              "phaseDeadlineDaa": 8267,
+              "quanta": 0,
+              "quantaSpent": 0,
+              "reboundDaa": null,
+              "reservationSplit": null,
+              "reservedSompi": "128877760000",
+              "seats": [],
+              "securityCertification": "pending",
+              "voidReason": null,
+              "workLeaves": 0
+            },
+            "g14PanelSeed": {
+              "anchorBlock": "4d6853849d40f93437c8c74ffc46b2811edfa6d2d00cc78c0bd0d97d4f6969d14b9b4c0dc535d9434b26ad997587c709ba15365b75ed7298f1e7013e1ab6f8b5",
+              "anchorSpan": 8247,
+              "bindBaseDaa": 8247,
+              "canSupplyPostCommitAnchor": true,
+              "currentSpan": 8306,
+              "hasPostCommitSeed": false,
+              "spanDaa": 1
+            },
+            "gateCGoverns": true
+          }
+        ],
+        "depth": 0,
+        "pendingAnchors": 1,
+        "safeFrontierDaa": 7766,
+        "settled": false,
+        "sink": "d53efd7b2e2069491c46d043a3f5232609fa1cb6ed3037cf28a9f5f2218d6e9447d391996ea3ca7964f8f886f2d69da1a64a1e3c6e207092128bc22599470256",
+        "sinkDaa": 8305,
+        "stateRoot": "9c318cbfb024b50b30a1635f12c71b989693fa3e1f26e4dda85495dde342d1923bd244e73b707128be927064c0f701e57ff76ebc9d5e8b44e30c4a63aff67d77",
+        "uncertifiedFinalAnchors": 0
+      }
+    }
   },
   "heartbeatWork": {
     "hashes": 62210048,

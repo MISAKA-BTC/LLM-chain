@@ -4452,6 +4452,13 @@ impl ConsensusApi for Consensus {
     fn palw_claim_detail_v1(&self, claim: kaspa_consensus_core::Hash64) -> Result<Option<(u64, Option<String>)>, String> {
         self.virtual_processor.palw_user_view_v1_impl(|state, params, clock, anchor_delay| {
             let mut doc = kaspa_consensus_core::palw_user_views_v1::palw_claim_detail_json_v1(state, params, &claim, clock, anchor_delay)?;
+            if let Some(lane) = self.config.params.palw_execution_lane_at(clock.next_daa)
+                && let Some(seed) = kaspa_consensus_core::palw_user_views_v1::palw_g14_panel_seed_view_v1(
+                    state, params, &claim, lane.schedule_span_daa_at(clock.next_daa), clock.next_daa,
+                )
+            {
+                doc["g14PanelSeed"] = seed;
+            }
             if let Some(slot) = self.virtual_processor.tfo3_draw_slot(state, params, claim) {
                 doc["receiptDrawSlotDaa"] = slot.into();
                 if let Some(draw) = self.virtual_processor.tfo3_draw_view(state, params, claim, slot, clock.next_daa) {
