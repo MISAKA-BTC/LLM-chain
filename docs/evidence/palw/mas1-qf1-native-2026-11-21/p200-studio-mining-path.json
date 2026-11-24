@@ -695,6 +695,81 @@
         "maximumEffectiveTarget": "10374232822945565001587766497427006",
         "possibleIndicesAtMaximum": []
       }
+    },
+    "resumedAfterTrim": {
+      "startDaa": 7767,
+      "hostFreeGiBApproxBefore": 3,
+      "hostFreeGiBApproxAfter": 13,
+      "storageAction": "trim unused ZFS pool extents, then discard unused ext4 blocks on the guest",
+      "peerReadbackExitCode": 0,
+      "peers": [
+        {
+          "peer": 0,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "f4266d20534f5e5ec609f6ae76d1f3f9e8072f3a41f6fd1d8fcd05d8423603a6676a01a12021679b82de4ced878775bbfcb83c6ff21325c183ced378cf3860fb",
+          "virtualDaa": 7768,
+          "headerRoot": "5122f0cc568a0078eb8702055a2919d02aa9cd4cfe3917f244cef52e1713c8ba6da145f5200df3584627c4cb6ee138b6a08d3e89abdb0f8b13c9b1b18ee2345c",
+          "algo": 8,
+          "tipStateRoot": "e5f38621802d125b2c55381fc951ea7ece30fa71b50d3840014b47a7f66f15b3aacae75855f7d9132825e6a43a59a1479e53cc7997b570426e7cee289278c834",
+          "tipDaa": 7767,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        },
+        {
+          "peer": 1,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "f4266d20534f5e5ec609f6ae76d1f3f9e8072f3a41f6fd1d8fcd05d8423603a6676a01a12021679b82de4ced878775bbfcb83c6ff21325c183ced378cf3860fb",
+          "virtualDaa": 7768,
+          "headerRoot": "5122f0cc568a0078eb8702055a2919d02aa9cd4cfe3917f244cef52e1713c8ba6da145f5200df3584627c4cb6ee138b6a08d3e89abdb0f8b13c9b1b18ee2345c",
+          "algo": 8,
+          "tipStateRoot": "e5f38621802d125b2c55381fc951ea7ece30fa71b50d3840014b47a7f66f15b3aacae75855f7d9132825e6a43a59a1479e53cc7997b570426e7cee289278c834",
+          "tipDaa": 7767,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        },
+        {
+          "peer": 2,
+          "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "sink": "f4266d20534f5e5ec609f6ae76d1f3f9e8072f3a41f6fd1d8fcd05d8423603a6676a01a12021679b82de4ced878775bbfcb83c6ff21325c183ced378cf3860fb",
+          "virtualDaa": 7768,
+          "headerRoot": "5122f0cc568a0078eb8702055a2919d02aa9cd4cfe3917f244cef52e1713c8ba6da145f5200df3584627c4cb6ee138b6a08d3e89abdb0f8b13c9b1b18ee2345c",
+          "algo": 8,
+          "tipStateRoot": "e5f38621802d125b2c55381fc951ea7ece30fa71b50d3840014b47a7f66f15b3aacae75855f7d9132825e6a43a59a1479e53cc7997b570426e7cee289278c834",
+          "tipDaa": 7767,
+          "phase": "receipt_licensed",
+          "finalDeadline": 10866,
+          "gateC": "pending",
+          "gateCGoverns": true,
+          "quanta": {
+            "spentCount": 0,
+            "spentIndices": [],
+            "spentIndicesComplete": true,
+            "total": 21
+          },
+          "accusationPending": false,
+          "panelApproval": true
+        }
+      ]
     }
   }
 }
