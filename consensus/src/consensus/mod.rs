@@ -3768,16 +3768,8 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_virtual_utxo_entry(&self, outpoint: TransactionOutpoint) -> Option<UtxoEntry> {
-        // Seek to the first entry at-or-after `outpoint`; it is the requested
-        // entry iff the key matches exactly (the outpoint is unspent).
         let virtual_stores = self.virtual_stores.read();
-        virtual_stores
-            .utxo_set
-            .seek_iterator(Some(outpoint), 1, false)
-            .next()
-            .and_then(|item| item.ok())
-            .filter(|(op, _)| *op == outpoint)
-            .map(|(_, entry)| entry)
+        UtxoSetStoreReader::get(&virtual_stores.utxo_set, &outpoint).ok().map(|entry| entry.as_ref().clone())
     }
 
     fn get_tips(&self) -> Vec<BlockHash> {
