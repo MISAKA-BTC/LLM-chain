@@ -8,13 +8,14 @@ import time
 import urllib.error
 import urllib.request
 
+from rfc12_acceptance_observe import sha256_file
 from protected_private_registration_run import (
     chain_identity, follow_studio_queue_submission, hash64, read_committed_queue_row,
     require, require_independent_funding, stop_child, wait_until, write_new,
 )
 
 
-def run_queue(config, output, registration, clients, step, logs, executor, prompt):
+def run_queue(config, output, registration, clients, step, logs, executor, prompt, *, gateway_build=None):
     studio = config['studio']
     settings = json.loads(Path(studio['settings']).read_bytes())
     node = settings['node']
@@ -32,6 +33,10 @@ def run_queue(config, output, registration, clients, step, logs, executor, promp
     node['misaka_rpc'] = rpc
     directory = output / 'studio-queue'
     directory.mkdir(mode=0o700)
+    if gateway_build is not None:
+        require(sha256_file(gateway_build['path']) == gateway_build['sha256'], 'rebuilt gateway changed before Studio')
+        fp['gateway_path'] = gateway_build['path']
+        write_new(directory / 'gateway-build.json', gateway_build)
     settings_path = directory / 'settings.json'
     write_new(settings_path, settings)
     identity = directory / 'identity.json'

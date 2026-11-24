@@ -178,7 +178,10 @@ def main():
     parser.add_argument('--claim', help='native claim id for diagnose')
     parser.add_argument('--prompt', help='submit this prompt as a fresh live Studio inference')
     parser.add_argument('--resume-node', type=Path, help='resume on a rebuilt private node, recording its path and SHA-256')
+    parser.add_argument('--resume-gateway', type=Path, help='use a rebuilt local gateway for a new Studio request on a registered snapshot')
     args = parser.parse_args()
+    if args.resume_gateway is not None and args.command != 'up':
+        parser.error('--resume-gateway requires up')
     if args.resume_node is not None and args.command != 'up':
         parser.error('--resume-node requires up')
     if args.prompt is not None and (args.command, args.scenario, args.mode) != ('test', 'award', 'full'):
@@ -226,7 +229,7 @@ def main():
                         expected = (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/S3/') if args.short_award else (b'MISAKA/TFO3/G1/', b'MISAKA/TFO3/G2/')
                         if not bytes.fromhex(cfg['registration']['salt']).startswith(expected):
                             raise ValueError('the existing home belongs to a different genesis profile')
-                    return serve(home, cfg, args.resume_node)
+                    return serve(home, cfg, args.resume_node, args.resume_gateway)
             out = control(home, args.scenario or args.command, args.prompt)
             return wait_command(home, out, args.scenario or args.command)
         if args.online or args.command == 'diagnose':

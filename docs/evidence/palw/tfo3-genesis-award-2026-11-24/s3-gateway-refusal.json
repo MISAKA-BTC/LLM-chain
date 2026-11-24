@@ -1,0 +1,88 @@
+{
+  "genesis": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+  "reasonCode": "GATEWAY_CANONICAL_ESTIMATE_EXCEEDS_LOCAL_BUDGET",
+  "nativeReferencePrice": {
+    "accountingActive": false,
+    "accountingQuoteVersion": 1,
+    "available": true,
+    "bondRoomSompi": "46263709881919",
+    "chainPoint": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+    "daaScore": 273,
+    "massPerScriptPubKeyByte": 10,
+    "massPerSigOp": 10000,
+    "massPerTxByte": 1,
+    "networkDomain": "a8591a53aef9855c44234281d7cd779d14a16183d0b015bb29b0b1d41ec3c8f73fc10f24b0246da355ad5cfebd6ff056326ed53d545f67d0bdc0a5b228a792ee",
+    "priced": true,
+    "pricedInCompute": true,
+    "pwu": 56924364,
+    "quanta": 21,
+    "refusal": "",
+    "reservedSompi": "1620771231928",
+    "storageMassParameter": 1000000000000
+  },
+  "failure": {
+    "exception": "ValueError",
+    "cause": "Studio job 1a20caacb91b7ef4970 ended with refused: answered, not committed: one claim reserves 36860146730080 sompi and this window's whole claim budget is 4626370992191 (100\u2030 of the bond's room 46263709921919): no local job can commit at this setting \u2014 raise --claim-budget-permille (the Studio pool runs 1000) or the bond's room",
+    "claim": null,
+    "peers": [
+      {
+        "peer": 0,
+        "selectedParent": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+        "daa": 273,
+        "stateRoot": "f489ded93120021ef6dcb41b2650b9c8cd36e9ed266fac495ef4983d19200fa141eb3794e440b974b90e61af751736c74530db02fd9a9eb06b00e3a8756716cc",
+        "appliedDaa": 272
+      },
+      {
+        "peer": 1,
+        "selectedParent": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+        "daa": 273,
+        "stateRoot": "f489ded93120021ef6dcb41b2650b9c8cd36e9ed266fac495ef4983d19200fa141eb3794e440b974b90e61af751736c74530db02fd9a9eb06b00e3a8756716cc",
+        "appliedDaa": 272
+      },
+      {
+        "peer": 2,
+        "selectedParent": "64f8fcd400d20897a9bafc3d1f199c08790b83f7fc98e3dbc69a570d242e010c31a562806aa1a450e45150438facbb518d946c8d692e1a1478a44c04041f44e1",
+        "daa": 273,
+        "stateRoot": "f489ded93120021ef6dcb41b2650b9c8cd36e9ed266fac495ef4983d19200fa141eb3794e440b974b90e61af751736c74530db02fd9a9eb06b00e3a8756716cc",
+        "appliedDaa": 272
+      }
+    ],
+    "retry": "reconcile the last signed carrier and selected state before restarting"
+  },
+  "job": {
+    "id": "1a20caacb91b7ef4970",
+    "conversation_id": null,
+    "message_id": null,
+    "prompt": "Continue the sequence: two, three,",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Continue the sequence: two, three,"
+      }
+    ],
+    "created_ms": 1795508849553,
+    "status": "refused",
+    "attempts": 1,
+    "not_before_ms": 0,
+    "started_ms": 1795508849555,
+    "finished_ms": 1795508881461,
+    "fp_job_id": null,
+    "claim_id": null,
+    "answer": null,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "error": "answered, not committed: one claim reserves 36860146730080 sompi and this window's whole claim budget is 4626370992191 (100\u2030 of the bond's room 46263709921919): no local job can commit at this setting \u2014 raise --claim-budget-permille (the Studio pool runs 1000) or the bond's room",
+    "gateway_url": "http://127.0.0.1:55462"
+  },
+  "worker": {
+    "claim_exposure_sompi": 36860146730080,
+    "work_leaves": 85938,
+    "fp_job_id": "362a208f57edb36b3e2b5398a160bf9c1bcbc09fb64cef14f2b615420c032344febd06bd925acf82d7c7a30ac8f8c9c02df465e59dd259918266e7c867f65a30",
+    "output_root": "f128e2ea479fac79a3bfec5047d7464c05d5ac40fce509f9805692d50eeb2fed8c7b0fcf3d21821fa4f84b042346663a461d25d6880098fd3472ffd8b3386b0d"
+  },
+  "requestSha256": "bce51ae42d323892d618059f39fc0da662cc67bd763e2e756591a3ac9f95d263",
+  "resultSha256": "04e8ebd3b1bb7f465e530a5337317661377f9cf38aaf5509924d6a1688ceb740",
+  "claimSubmitted": false,
+  "exitCode": 1,
+  "retry": "restore registered checkpoint and use actual native per-job price before writing the commitment"
+}

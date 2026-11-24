@@ -107,12 +107,18 @@ def resume_options(previous, cfg):
     return {'resume_' + stage: previous}
 
 
-def serve(home, cfg, resume_node=None):
+def serve(home, cfg, resume_node=None, resume_gateway=None):
     with (home / 'owner.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
         resume = resume_options(previous, cfg)
+        gateway_build = None
+        if resume_gateway is not None:
+            if 'resume_studio' not in resume:
+                raise ValueError('--resume-gateway requires a registered checkpoint before inference')
+            binary = resume_gateway.resolve(strict=True)
+            gateway_build = dict(path=str(binary), sha256=sha256_file(binary))
         node_build = None
         if resume_node is not None:
             if not resume:
@@ -160,7 +166,7 @@ def serve(home, cfg, resume_node=None):
             await_quote(cfg, out, registration['chain'], clients, executor, step)
             payload = (out / 'award.request').read_text()
             prompt = json.loads(payload)['prompt'] if payload else cfg['studio']['prompt']
-            return run_queue(cfg, out, registration, clients, step, logs, executor, prompt)
+            return run_queue(cfg, out, registration, clients, step, logs, executor, prompt, gateway_build=gateway_build)
 
         watcher = threading.Thread(target=stop_requested, daemon=True)
         watcher.start()

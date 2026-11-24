@@ -160,6 +160,10 @@ class DevnetTests(unittest.TestCase):
             (run / 'exit.json').write_text(json.dumps(dict(status='local-failure', exitCode=1)))
             with self.assertRaisesRegex(ValueError, 'clean stop'):
                 stopped(home, verify=False)
+            self.assertEqual(stopped(home, verify=False, replacing=True), identity)
+            (run / 'exit.json').write_text(json.dumps(dict(status='running', exitCode=1)))
+            with self.assertRaisesRegex(ValueError, 'clean stop'):
+                stopped(home, verify=False, replacing=True)
 
     def test_snapshot_copy_preserves_links_and_isolates_later_file_writes(self):
         from palw_devnet_snapshot import copy_stopped_tree, inventory

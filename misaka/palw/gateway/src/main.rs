@@ -1599,8 +1599,19 @@ fn handle_chat(
     // outage, and what makes an uncertified class an answer rather than a refusal.
     let mut price = ExposurePrice::resolve(config, facts);
     let mut commit_refusal = facts.commit_refusal_for_protected(config.protected_original);
+    let mut canonical_budget_refusal = None;
     if commit_refusal.is_none() {
-        commit_refusal = budget.lock().expect("the budget lock is never poisoned").may_commit(config, price).err();
+        let refusal = budget.lock().expect("the budget lock is never poisoned").may_commit(config, price).err();
+        // The producer estimate prices a whole canonical job. A protected Studio job
+        // can cost less. Only a live, priced native quote may supersede this refusal.
+        if config.protected_original && chain_source.can_submit() && !config.answer_never_commit
+            && config.claim_exposure_sompi == 0 && config.bond_exposure_room_sompi == 0
+            && config.claim_budget_permille > 0 && price.room_sompi > 0
+        {
+            canonical_budget_refusal = refusal;
+        } else {
+            commit_refusal = refusal;
+        }
     }
     let (sampling_seed, temperature_q) = sampling;
 
@@ -1721,6 +1732,9 @@ fn handle_chat(
         .fp_job_price(&carried_ids, result.job.prompt_tokens, commitment.decode_tokens_executed, work_leaves)
         .filter(|_| commit_refusal.is_none());
     let quanta = chain_price.as_ref().filter(|p| p.priced).map(|p| p.quanta).unwrap_or(quanta);
+    if chain_price.is_none() {
+        commit_refusal = commit_refusal.or(canonical_budget_refusal);
+    }
     if let Some(refused) = chain_price.as_ref().filter(|p| !p.priced) {
         commit_refusal = Some(format!("the chain would refuse this commitment: {}", refused.refusal));
     }
@@ -1782,16 +1796,20 @@ fn handle_chat(
     // (ADR-0077 Decision 3 / SA-1 / SA-7). Refused, the user still gets the answer above; what
     // does not happen is a claim this bond cannot back, discovered at the transition instead of at
     // the entrance.
-    match &commit_refusal {
-        None => {
+    {
+        let mut guard = budget.lock().expect("the budget lock is never poisoned");
+        if commit_refusal.is_none() {
+            // Jobs may complete concurrently while publishing evidence. Admit the
+            // outbox write and reserve its exact price under the same window lock.
+            commit_refusal = guard.may_commit(config, price).err();
+        }
+        if commit_refusal.is_none() {
             let commitment_borsh = config.outbox.join(format!("{artifact_stem}.commitment-unsigned.borsh"));
             let commitment_bytes = borsh::to_vec(&commitment).map_err(|e| format!("cannot serialize the commitment: {e}"))?;
             std::fs::write(&commitment_borsh, &commitment_bytes)
                 .map_err(|e| format!("cannot write {}: {e}", commitment_borsh.display()))?;
-            budget.lock().expect("the budget lock is never poisoned").charge(price);
-        }
-        Some(_) => {
-            let mut guard = budget.lock().expect("the budget lock is never poisoned");
+            guard.charge(price);
+        } else {
             guard.answered_without_commit += 1;
         }
     }

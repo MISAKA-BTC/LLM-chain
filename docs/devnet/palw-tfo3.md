@@ -128,6 +128,10 @@ queues one inference and records the exact submitted prompt.
 To test a node-side fix on the same private protocol, keep both executables and
 use `up --resume-node /absolute/path/to/rebuilt-private-node` at a stopped
 checkpoint. Each successor records and checks the chosen executable's SHA-256.
+For a Gateway pricing fix, restore the registered snapshot, then use
+`up --resume-gateway /absolute/path/to/rebuilt-gateway` before queuing the new Studio job.
+The run records the gateway path and SHA-256 in `studio-queue/gateway-build.json`.
+A failed owner with a recorded exit can be replaced by a verified snapshot; its working directory remains in `previousHome`.
 Startup also verifies the original inputs and the three nodes' genesis and
 consensus identities. Changes to consensus parameters require a fresh genesis.
 

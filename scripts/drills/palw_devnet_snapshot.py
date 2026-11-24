@@ -28,7 +28,7 @@ def lifecycle_lock(home):
         yield
 
 
-def stopped(home, *, verify=True):
+def stopped(home, *, verify=True, replacing=False):
     # Older managers only own this inner lock. Check them before copying or moving a home.
     with (home / 'owner.lock').open('a+') as lock:
         try:
@@ -37,7 +37,10 @@ def stopped(home, *, verify=True):
             raise ValueError('stop the running devnet before snapshot or restore') from exc
     if (home / 'current').exists():
         outcome = json.loads((latest(home) / 'exit.json').read_bytes())
-        if outcome['status'] not in ('stopped', 'receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
+        # The failed working tree is archived intact by restore. Only the
+        # already validated cold image will become the replacement ledger.
+        failed_owner_exited = replacing and outcome.get('status') == 'local-failure' and outcome.get('exitCode') == 1
+        if not failed_owner_exited and outcome['status'] not in ('stopped', 'receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
             raise ValueError('snapshot requires a clean stop')
     config = json.loads((home / 'run.json').read_bytes())
     if verify:
@@ -138,7 +141,7 @@ def restore(home, identifier):
     manifest = json.loads((image / 'manifest.json').read_bytes())
     if manifest['version'] != 1 or manifest['home'] != str(home):
         raise ValueError('snapshot belongs to another environment path')
-    if home.exists() and stopped(home, verify=False) != manifest['identity']:
+    if home.exists() and stopped(home, verify=False, replacing=True) != manifest['identity']:
         raise ValueError('existing environment has another identity')
     data = image / 'data'
     if inventory(data, home) != manifest['files']:
