@@ -161,3 +161,14 @@ cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib snapshot -- --tes
 cargo +1.93.0 test --locked --offline -p kaspa-testing-integration --lib ibd_participation_tests::a_node_that_ran_an_ibd_does_not_report_itself_synced -- --exact --nocapture
 cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib unavailable_local_import_header
 ```
+
+## TB1 holderの署名返却とfinality撤回
+
+隔離fixtureのEXEC・PANEL holderは、登録鍵を照合し、署名対象をjournalへ同期書き込みしてから署名する。署名を返す直前に選択履歴・finality・元の公開期限を再確認する。開いたjournalとパス上のファイルの同一性も確認する。署名中のfinality撤回を観測したroundは再起動後も停止した。journalが削除された場合や、同内容の別ファイルに交換された場合も署名を返さなかった。
+
+journal関連8件が3.79秒で成功した。別の3プロセスのnative fixtureでは、分岐の切替後もanchorが選択履歴に残る一方、深さ不足でfinalityが撤回され、holderの停止が再起動後も続くことを確認した（2.51秒）。後者は既定のテストスレッドスタックではoverflowし、64 MiBで成功した。通常ノードからholderへの配信と継続的な分岐監視は未検証。
+
+```sh
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p misaka-palw-remote --lib tb1_exposure::tests -- --test-threads=1
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib native_withdrawal_halts_an_exposed_holder_while_its_block_is_still_selected -- --test-threads=1 --nocapture
+```

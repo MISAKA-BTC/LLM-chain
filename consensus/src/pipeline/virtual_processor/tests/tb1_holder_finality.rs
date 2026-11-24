@@ -3080,8 +3080,7 @@ async fn run(stable: bool, registered: bool) {
     let row = Tb1HolderRelease { context, holder_slot: slot, shares: &values };
     Tb1ExposureJournal::provision(dir.path(), round_ref, &public[slot], slot as u32).unwrap();
     let mut journal = Tb1ExposureJournal::resume(dir.path(), round_ref, &public[slot], slot as u32).unwrap();
-    let msg = journal.reserve_signing_message(api, freeze, &q, &row, 2048).unwrap();
-    let sig = ml_dsa_65::sign(&keys[slot].signing_key, &msg, RELEASE_CONTEXT, [71; 32]).unwrap();
+    let sig = journal.sign_release(api, freeze, &q, &row, 2048, &keys[slot], [71; 32]).unwrap();
     peer_log!(
         "TB1 native acceptance pid {}, slot {slot}, anchor {anchor}, sink {}, qualification {}",
         std::process::id(),

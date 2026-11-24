@@ -7,12 +7,12 @@
 use crate::monetary_material::try_exclusive_lease;
 use kaspa_consensus_core::palw_tb1::{qualification::Tb1Qualification, releases::Tb1HolderRelease};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_native_settlement_v1::SettlementStopV1};
-use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
+use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Error, ErrorKind, Read, Seek, SeekFrom, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -190,6 +190,7 @@ fn anchor_state(native: &dyn ConsensusApi, anchor: Hash64) -> io::Result<(Anchor
 /// a different journal file. Only a digest of the private shares is retained.
 pub struct Tb1ExposureJournal {
     file: File,
+    path: PathBuf,
     directory: File,
     id: [u8; 64],
     key: MLDSA65VerificationKey,
@@ -210,17 +211,28 @@ impl Tb1ExposureJournal {
 
     pub fn resume(dir: &Path, round: &[u8], key: &MLDSA65VerificationKey, slot: u32) -> io::Result<Self> {
         let id = binding(round, key)?;
-        let file = options().open(location(dir, &id))?;
+        let path = std::path::absolute(location(dir, &id))?;
+        let file = options().open(&path)?;
         if !file.metadata()?.is_file() {
             return Err(invalid("TB1 custody is not a regular file"));
         }
         try_exclusive_lease(&file)?;
-        let mut journal = Self { file, directory: File::open(dir)?, id, key: key.clone(), slot };
+        let mut journal = Self { file, path, directory: File::open(dir)?, id, key: key.clone(), slot };
         journal.read_record()?;
         Ok(journal)
     }
 
+    fn check_journal_path(&self) -> io::Result<()> {
+        let named = std::fs::symlink_metadata(&self.path)?;
+        let held = self.file.metadata()?;
+        if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+            return Err(invalid("TB1 custody path no longer names the leased journal"));
+        }
+        Ok(())
+    }
+
     fn read_record(&mut self) -> io::Result<Option<[u8; BODY]>> {
+        self.check_journal_path()?;
         self.file.rewind()?;
         let mut stored_header = [0; HEADER];
         self.file.read_exact(&mut stored_header)?;
@@ -289,6 +301,33 @@ impl Tb1ExposureJournal {
         }
     }
 
+    /// Sign a holder release under its enrollment and check the selected branch again
+    /// after signing, before the signature leaves custody.
+    pub fn sign_release(
+        &mut self,
+        native: &dyn ConsensusApi,
+        freeze: Tb1HolderFreeze,
+        qualified: &Tb1Qualification<'_>,
+        row: &Tb1HolderRelease<'_>,
+        byte_limit: usize,
+        key: &MLDSA65KeyPair,
+        randomness: [u8; 32],
+    ) -> io::Result<MLDSA65Signature> {
+        use kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT;
+        if key.verification_key.as_slice() != self.key.as_slice() {
+            return Err(invalid("TB1 signing key differs from holder enrollment"));
+        }
+        let message = self.reserve_signing_message(native, freeze, qualified, row, byte_limit)?;
+        let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
+            .map_err(|_| invalid("TB1 holder release signing failed"))?;
+        ml_dsa_65::verify(&self.key, &message, RELEASE_CONTEXT, &signature)
+            .map_err(|_| invalid("TB1 holder release signature differs from enrollment"))?;
+        let saved = self.read_record()?.ok_or_else(|| invalid("missing TB1 release reservation"))?;
+        freeze.check_window(self.check_exposed(native, &saved)?)?;
+        self.check_journal_path()?;
+        Ok(signature)
+    }
+
     /// Return the exact private-profile signing preimage only after the file
     /// and its directory entry are durable. A failed sync is retried even
     /// for an identical reservation. Never overwrite a torn or different row.
@@ -341,6 +380,7 @@ impl Tb1ExposureJournal {
         self.file.sync_all()?;
         self.directory.sync_all()?;
         freeze.check_window(self.check_exposed(native, &body)?)?;
+        self.check_journal_path()?;
         Ok(message)
     }
 }

@@ -576,8 +576,7 @@ pub(super) async fn release<'t>(
     if checkpoint_replay || std::env::var_os("MISAKA_PRIVATE_QF1_MISSING_REPLAY_MATERIAL").is_some() {
         node.api().checkpoint_database(&checkpoint_dir.join("before-panel-release"));
     }
-    let msg = journal.reserve_signing_message(node.api().as_ref(), gate.holder_freeze(), q, &row, 2048).unwrap();
-    let sig = ml_dsa_65::sign(&key.signing_key, &msg, RELEASE_CONTEXT, rand::random()).unwrap();
+    let sig = journal.sign_release(node.api().as_ref(), gate.holder_freeze(), q, &row, 2048, key, rand::random()).unwrap();
     let record = ReleaseRecord {
         holder: slot,
         shares: shares.iter().map(|(d, v)| (*d, v.to_bytes().to_vec())).collect(),

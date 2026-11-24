@@ -238,19 +238,19 @@ fn custody_process() {
     let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
     let dir = Path::new(&dir);
     let mut journal = Tb1ExposureJournal::resume(dir, ROUND, &PUBLIC[slot], slot as u32).unwrap();
-    let message = journal.reserve_signing_message(&A, freeze(context), &qualified(), &row, LIMIT);
     match mode.as_str() {
         "kill-before-signature" => {
-            message.unwrap();
+            journal.reserve_signing_message(&A, freeze(context), &qualified(), &row, LIMIT).unwrap();
             // SAFETY: SIGKILL terminates only this disposable test subprocess.
             unsafe { libc::raise(libc::SIGKILL) };
             unreachable!();
         }
         "competing-freeze" => {
-            assert!(message.unwrap_err().to_string().contains("different exposure"));
+            let refusal = journal.sign_release(&A, freeze(context), &qualified(), &row, LIMIT, &KEYS[slot], [53; 32]);
+            assert!(matches!(refusal, Err(reason) if reason.to_string().contains("different exposure")));
         }
         "sign-original" => {
-            let sig = ml_dsa_65::sign(&KEYS[slot].signing_key, &message.unwrap(), RELEASE_CONTEXT, [53; 32]).unwrap();
+            let sig = journal.sign_release(&A, freeze(context), &qualified(), &row, LIMIT, &KEYS[slot], [53; 32]).unwrap();
             let mut file = OpenOptions::new().write(true).create_new(true).open(dir.join(format!("holder-{slot}.sig"))).unwrap();
             file.write_all(sig.as_slice()).unwrap();
         }
@@ -362,6 +362,62 @@ fn incomplete_substitution_contention_and_cold_import_cannot_reset_custody() {
         assert!(Tb1ExposureJournal::resume(dir, ROUND, key, 0).is_err());
         assert_eq!(fs::read(&file).unwrap(), bad);
     }
+}
+
+#[test]
+fn replaced_or_unlinked_journal_withholds_release() {
+    let dir = tempdir().unwrap();
+    let key = &PUBLIC[0];
+    let path = location(dir.path(), &binding(ROUND, key).unwrap());
+    Tb1ExposureJournal::provision(dir.path(), ROUND, key, 0).unwrap();
+    let mut journal = Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0).unwrap();
+    let shares = shares(0);
+    let row = Tb1HolderRelease { context: original(), holder_slot: 0, shares: &shares };
+    let sign = |journal: &mut Tb1ExposureJournal| journal.sign_release(&A, freeze(original()), &QUALIFIED, &row, LIMIT, &KEYS[0], [5; 32]);
+    sign(&mut journal).unwrap();
+    let saved = dir.path().join("saved");
+    fs::rename(&path, &saved).unwrap();
+    assert!(matches!(sign(&mut journal), Err(e) if e.kind() == ErrorKind::NotFound));
+    fs::copy(&saved, &path).unwrap();
+    assert!(matches!(sign(&mut journal), Err(e) if e.kind() == ErrorKind::InvalidData));
+    fs::rename(&saved, &path).unwrap();
+    sign(&mut journal).unwrap();
+}
+
+#[test]
+fn holder_signature_is_withheld_if_finality_changes_after_reservation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ChangesAfterReservation(AtomicUsize);
+    impl ConsensusApi for ChangesAfterReservation {
+        fn get_native_settlement_snapshot(&self) -> ConsensusResult<Option<NativeSettlementSnapshotV1>> {
+            // The reservation checks two coherent settlement snapshots before and after its fsync.
+            let view = if self.0.fetch_add(1, Ordering::Relaxed) < 4 { &A } else { &B };
+            view.get_native_settlement_snapshot()
+        }
+        fn get_sink(&self) -> Hash64 {
+            if self.0.load(Ordering::Relaxed) <= 4 { A.get_sink() } else { B.get_sink() }
+        }
+        fn get_header(&self, hash: Hash64) -> ConsensusResult<std::sync::Arc<kaspa_consensus_core::header::Header>> {
+            A.get_header(hash)
+        }
+        fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
+            A.is_chain_ancestor_of(low, high)
+        }
+    }
+    let dir = tempdir().unwrap();
+    let q = qualified();
+    let values = shares(0);
+    let row = Tb1HolderRelease { context: original(), holder_slot: 0, shares: &values };
+    let fresh = || Tb1ExposureJournal::resume(dir.path(), ROUND, &PUBLIC[0], 0);
+    Tb1ExposureJournal::provision(dir.path(), ROUND, &PUBLIC[0], 0).unwrap();
+    let mut journal = fresh().unwrap();
+    assert!(journal.sign_release(&A, freeze(original()), &q, &row, LIMIT, &KEYS[1], [1; 32]).is_err());
+    assert!(journal.read_record().unwrap().is_none());
+    let native = ChangesAfterReservation(AtomicUsize::new(0));
+    let refusal = journal.sign_release(&native, freeze(original()), &q, &row, LIMIT, &KEYS[0], [1; 32]);
+    assert!(matches!(refusal, Err(reason) if reason.to_string().contains("halted")));
+    drop(journal);
+    assert!(matches!(fresh(), Err(e) if e.to_string().contains("halted")));
 }
 
 #[test]
