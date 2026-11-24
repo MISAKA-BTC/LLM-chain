@@ -9,7 +9,8 @@ import shutil
 import tempfile
 import uuid
 
-from palw_devnet_run import latest, verify_inputs
+from palw_devnet_run import latest, resume_options, verify_inputs
+from protected_claim_observation import hash64, require
 from rfc12_acceptance_observe import sha256_file
 
 
@@ -67,8 +68,31 @@ def inventory(tree, original):
     return records
 
 
-def snapshot(home):
+def registration_marker(home, identity):
+    run = latest(home)
+    config = json.loads((home / 'run.json').read_bytes())
+    require(resume_options(run, config) == {'resume_studio': run},
+            'registered snapshot requires a completed registration before the first Studio request')
+    result = json.loads((run / 'registration-result.json').read_bytes())
+    registration = result['registration']
+    row = registration['registration']
+    peers = json.loads((run / 'tokenizer-registration-three-peer-readback.json').read_bytes())
+    require(result['nativeTokenizerRegistered'] is True and row['status'] == 'complete'
+            and all(result['chain'][k] == identity[k] for k in ('networkDomain', 'consensusParamsId'))
+            and result['chain']['genesisHash'] == identity['genesis'], 'registered snapshot identity mismatch')
+    require(len(peers) == len(config['peers']) == 3 and all(
+        p['openId'] == registration['openId'] and p['registration'] == row
+        and p['acceptedParent'] == peers[0]['acceptedParent']
+        and p['acceptedParentRoot'] == peers[0]['acceptedParentRoot'] for p in peers),
+        'registered snapshot lacks matching three-peer registration records')
+    return dict(registrationId=hash64(row['registrationId']), terminalBlock=hash64(row['terminal']['block']),
+                registrationParent=hash64(peers[0]['acceptedParent']['block']),
+                registrationParentRoot=hash64(peers[0]['acceptedParentRoot']), peerCount=len(peers))
+
+
+def snapshot(home, *, registered=False):
     identity = stopped(home)
+    marker = registration_marker(home, identity) if registered else None
     store = home.parent / ('.' + home.name + '.snapshots')
     store.mkdir(mode=0o700, exist_ok=True)
     identifier = uuid.uuid4().hex
@@ -80,9 +104,14 @@ def snapshot(home):
         if inventory(work / 'data', home) != records:
             raise ValueError('snapshot copy changed')
         manifest = dict(version=1, home=str(home), identity=identity, files=records)
+        if marker:
+            manifest['registration'] = marker
         (work / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True))
         work.rename(store / identifier)
-    return dict(snapshot=identifier, identity=identity, files=len(records))
+    result = dict(snapshot=identifier, identity=identity, files=len(records))
+    if marker:
+        result['registration'] = marker
+    return result
 
 
 def restore(home, identifier):
@@ -111,6 +140,8 @@ def restore(home, identifier):
             staged.rename(home)
             if stopped(home) != manifest['identity']:
                 raise ValueError('restored native identity differs')
+            if 'registration' in manifest and registration_marker(home, manifest['identity']) != manifest['registration']:
+                raise ValueError('restored registration differs from the saved native records')
         except BaseException:
             if home.exists():
                 home.rename(Path(scratch) / 'failed')

@@ -160,12 +160,15 @@ def main():
     parser.add_argument('--bin-dir', type=Path, default=ROOT / 'target/release')
     parser.add_argument('--port-base', type=int, default=54700)
     parser.add_argument('--min-free-bytes', type=int, default=536870912, help='minimum free bytes before initialization (larger Full runs need additional space)')
+    parser.add_argument('--registered', action='store_true', help='require a reusable, pre-inference registration snapshot')
     parser.add_argument('--online', action='store_true', help='inspect the selected state on all three configured peers')
     parser.add_argument('--config', type=Path, help='existing P200 run.json for online observation')
     parser.add_argument('--databases', type=Path, help='owned directory containing peer-0..2 for persisted fee outputs')
     parser.add_argument('--claim', help='native claim id for diagnose')
     args = parser.parse_args()
     try:
+        if args.registered and args.command != 'snapshot':
+            parser.error('--registered is only valid with snapshot')
         if args.min_free_bytes < 0:
             parser.error('min-free-bytes must be nonnegative')
         home = args.home.resolve()
@@ -174,7 +177,7 @@ def main():
         if args.command in ('snapshot','restore'):
             from palw_devnet_snapshot import lifecycle_lock, snapshot, restore
             with lifecycle_lock(home):
-                result = restore(home, args.scenario) if args.command == 'restore' else snapshot(home)
+                result = restore(home, args.scenario) if args.command == 'restore' else snapshot(home, registered=args.registered)
             print(json.dumps(result))
             return 0
         if args.mode == 'fast':

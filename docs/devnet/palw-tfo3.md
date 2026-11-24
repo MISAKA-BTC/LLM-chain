@@ -99,6 +99,15 @@ After a clean stop, capture or restore the private environment:
 ./scripts/palw-devnet up
 ```
 
+For a registered starting point, stop after the owner has written
+`registration-result.json` and `tokenizer-registration-three-peer-readback.json`,
+before the first Studio request. Use `./scripts/palw-devnet snapshot --registered`
+and save the returned snapshot ID. This variant checks the three native registration
+records and records the registration ID, terminal block and common registration
+parent/root. Restore that ID at the same home, then run `up` and queue `test award`.
+The owner checks the completed registration on the reopened peers before Studio.
+The registration carriers and their fees are incurred only on the original run.
+
 The snapshot ID is printed as JSON. Snapshot data lives in a private sibling
 directory named `.<home-name>.snapshots`. Restore uses the original absolute
 home so bootstrap paths, clock, evidence links and DB lineage continue to resolve.

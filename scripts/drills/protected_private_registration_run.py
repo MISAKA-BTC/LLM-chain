@@ -688,14 +688,15 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
             resume_pending_funding(resume_warmup, output, registration, bootstrap, expected, peers, clients, recipients, step)
         if resume_claim is None:
             funding = {label: require_independent_funding(clients[owner], bond, minimum, require_reservation=False)
-                       for label, owner, bond, minimum in recipients}
+                       for label, owner, bond, minimum in recipients if resume_studio is None or label == 'studio'}
             write_new(output / 'carrier-funding.json', funding)
             if prepare_funding:
                 return dict(status='registration-carriers-funded', sink=view['sink'], daa=view['virtualDaaScore'],
                             signers=list(funding), registrationSubmitted=False)
             while view['virtualDaaScore'] < activation:
                 view = step()
-            require_independent_funding(clients[registrant], registration_bond, registration_budget)
+            if resume_studio is None:
+                require_independent_funding(clients[registrant], registration_bond, registration_budget)
             if producer is not None:
                 require_independent_funding(clients[producer], studio_bond, 0)
         if resume_studio is not None or resume_claim is not None:

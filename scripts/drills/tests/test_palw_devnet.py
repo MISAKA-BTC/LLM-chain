@@ -90,6 +90,34 @@ class DevnetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'duplicate'):
             apply_fee_outpoints(boot,{'4':change})
 
+    def test_registered_snapshot_requires_matching_completed_native_views(self):
+        from unittest.mock import patch
+        from palw_devnet_snapshot import registration_marker
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            run = home / 'run-1'
+            run.mkdir()
+            (home / 'current').write_text(run.name)
+            (home / 'run.json').write_text(json.dumps(dict(peers=[{}, {}, {}])))
+            chain = dict(genesisHash='1'*128, networkDomain='2'*128, consensusParamsId='3'*64)
+            identity = dict(genesis=chain['genesisHash'], networkDomain=chain['networkDomain'],
+                            consensusParamsId=chain['consensusParamsId'])
+            row = dict(status='complete', registrationId='4'*128, terminal=dict(block='5'*128))
+            view = dict(openId='6'*128, registration=row, acceptedParent=dict(block='7'*128),
+                        acceptedParentRoot='8'*128)
+            (run / 'registration-result.json').write_text(json.dumps(dict(
+                nativeTokenizerRegistered=True, chain=chain, registration=view)))
+            reads = run / 'tokenizer-registration-three-peer-readback.json'
+            with patch('palw_devnet_snapshot.resume_options', return_value=dict(resume_studio=run)):
+                reads.write_text(json.dumps([view]*3))
+                self.assertEqual(registration_marker(home, identity)['terminalBlock'], row['terminal']['block'])
+                reads.write_text(json.dumps([view, view, dict(view, acceptedParentRoot='9'*128)]))
+                with self.assertRaisesRegex(ValueError, 'three-peer'):
+                    registration_marker(home, identity)
+            with patch('palw_devnet_snapshot.resume_options', return_value=dict(resume_claim=run)):
+                with self.assertRaisesRegex(ValueError, 'before the first Studio'):
+                    registration_marker(home, identity)
+
     def test_snapshot_rejects_external_link_and_inventories_internal_target(self):
         from palw_devnet_snapshot import inventory
         with tempfile.TemporaryDirectory() as tmp:
