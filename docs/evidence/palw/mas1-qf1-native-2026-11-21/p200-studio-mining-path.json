@@ -638,11 +638,63 @@
         "filter": "palw_state_v2::tests::protected_original_service_v1",
         "exitCode": 0,
         "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6119 filtered out; finished in 0.01s"
+      },
+      {
+        "filter": "rooted_tokenizer_stop_material_pins_original_ids_rendering_and_eog",
+        "exitCode": 0,
+        "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6119 filtered out; finished in 6.51s"
       }
     ],
     "protectedDrillTests": {
       "passed": 85,
       "exitCode": 0
+    },
+    "forwardReplay": {
+      "startVirtualDaa": 7755,
+      "acceptedSelectedChildren": 23,
+      "allPeerCount": 3,
+      "first": {
+        "daa": 7756,
+        "block": "3534e58f9caf305605f30c41ad88402b51f9ab1340618b3a20449a8eef54ce6be2dda13e9758f8659d5f8777e97f5d970ef779914a8e52c5280f03967aa93674",
+        "algo": 8,
+        "palwStateRoot": "dac1f8bb91da485ecf237186d688cdc320ca6601e61458c7803200821ebd2d19edb9cab0a8d39f01f8d6d4f42cfe2b86e2f50258ad0705479c326538517ed0e7",
+        "tipStateRoot": "7f6740c2492a3c858ed58f80cede67870db33f1ee926df61046596b2b5b16f891993b9fdce060010f9fa902450e7631f2f6072e832123b1e901822af7ceb7bd8",
+        "phase": "receipt_licensed",
+        "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+        "certifications": "pending",
+        "finalDeadline": 10866
+      },
+      "last": {
+        "daa": 7767,
+        "block": "35efa25cff9d93d98bf2923231b06e0d55a708ffbd722333bcec9cae34a0d7e405569b675600cee2e062668546ec1460ec46a2722d0418571c23b8b429999815",
+        "algo": 8,
+        "palwStateRoot": "ce7f0e038095a5933f27f1dbf98da994cd24ffc5505d98065ca8c65866133796c2df73ee224cae8a7f1a2e92a302df7162f2115f8de71fe46332d8e535c6cd7f",
+        "tipStateRoot": "5fb3e3cb0ef41d8742fbf59348bff71744b89a76de53b4a9977eba59293b2c828fcba54da8f0c66a5c1613ed1e2702bfd58205dae7f51afea9eb333172df322c",
+        "phase": "receipt_licensed",
+        "claim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+        "certifications": "pending",
+        "finalDeadline": 10866
+      },
+      "checkedEachChild": [
+        "same selected sink and selected child header",
+        "same claim detail",
+        "same applied tip state root"
+      ],
+      "driverExitCode": 75,
+      "stopReason": "host filesystem space guard",
+      "guardThresholdKiB": 1572864,
+      "observedHostAvailableKiB": 1529724
+    },
+    "previousClaimDrawRecheck": {
+      "exitCode": 0,
+      "claim": "05ba473f3d5e4cfa37065a0790a864542e19492d9bf7b8011edc98581df9951f1bcaf34cab0b9b17879eabdd4eca59326be3cc57a553ff492290c6efe1c0cce9",
+      "ticketsChecked": 21,
+      "winningIndices": [],
+      "remainingWindowBound": {
+        "lastEligibleDaa": 8330,
+        "maximumEffectiveTarget": "10374232822945565001587766497427006",
+        "possibleIndicesAtMaximum": []
+      }
     }
   }
 }
