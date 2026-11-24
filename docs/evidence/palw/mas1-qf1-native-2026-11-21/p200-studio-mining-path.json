@@ -978,6 +978,45 @@
       "missingSeats": [],
       "readExitCode": 0,
       "source": "Per-seat persisted fee outpoint lineage from active worker directories matched against unspent non-coinbase outputs at the registered addresses on three peers."
+    },
+    "firstSelectedAttemptAfterOwnerStart": {
+      "submittedByBond": "ab2ffbe1d9372b524ff6ca3dae7084892a84aa082c34a2dceb7130bb72c17be39507cb2bbb52ee1b7fdfc655e4d533edf3460c91cc2fcd3e0195612bcc5ab3eb:0",
+      "block": "6a7f3e9efa988239ad016777f911cd81d27b4bdf7268925781b4481bc06b9d7131c04b9480568e6bd4042ba861a7d73586df7b2d0c225f7c5b5e96172f2675e3",
+      "algo": 6,
+      "observedPostStateRoot": "259c3b8fffc8930bc5f404a8455f78554c18fd9157ffdf98014fec3d9985b4f3a08c016d37496bd8f9d44e603d0f742fe7903a9297df5ad5f4721be8a3ba288b",
+      "peers": [
+        {
+          "peer": 0,
+          "headerRoot": "f1269d2bd3d9e1b0abef00a659f2a9e91aad9c18290356d7eca73fb04fb79cf8930aa5c5679ec21123cc7507003fb861f8b5c874c61fcdcaa406388e3c9faa97",
+          "headerDaa": 7814,
+          "attemptClaim": "4fd02008e9b8cfabfb8b9697b5a2c51ba7605d2f31802ac14a740ccd4f12a323aa5734c1fa3d01d4bab09f62eed6f25336895e9de3e083042f87bebc789e7494",
+          "attemptAcceptedDaa": 7814,
+          "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "studioClaim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "studioPhase": "receipt_licensed"
+        },
+        {
+          "peer": 1,
+          "headerRoot": "f1269d2bd3d9e1b0abef00a659f2a9e91aad9c18290356d7eca73fb04fb79cf8930aa5c5679ec21123cc7507003fb861f8b5c874c61fcdcaa406388e3c9faa97",
+          "headerDaa": 7814,
+          "attemptClaim": "4fd02008e9b8cfabfb8b9697b5a2c51ba7605d2f31802ac14a740ccd4f12a323aa5734c1fa3d01d4bab09f62eed6f25336895e9de3e083042f87bebc789e7494",
+          "attemptAcceptedDaa": 7814,
+          "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "studioClaim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "studioPhase": "receipt_licensed"
+        },
+        {
+          "peer": 2,
+          "headerRoot": "f1269d2bd3d9e1b0abef00a659f2a9e91aad9c18290356d7eca73fb04fb79cf8930aa5c5679ec21123cc7507003fb861f8b5c874c61fcdcaa406388e3c9faa97",
+          "headerDaa": 7814,
+          "attemptClaim": "4fd02008e9b8cfabfb8b9697b5a2c51ba7605d2f31802ac14a740ccd4f12a323aa5734c1fa3d01d4bab09f62eed6f25336895e9de3e083042f87bebc789e7494",
+          "attemptAcceptedDaa": 7814,
+          "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "studioClaim": "1a4a84115e223ad247eadfc76492bc8612d4b0024974087f5f3c3704078870b72215280fe520a556a607fd6c55532f4170a4de0bba74710643c9f2de84fcc982",
+          "studioPhase": "receipt_licensed"
+        }
+      ],
+      "readbackExitCode": 0
     }
   }
 }
