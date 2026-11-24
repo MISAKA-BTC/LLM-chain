@@ -134,8 +134,6 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
         resume = resume_options(previous, cfg, after_ticket_loss=after_ticket_loss)
-        if resume:
-            previous, = resume.values()
         gateway_build = None
         if resume_gateway is not None:
             if 'resume_studio' not in resume and not after_ticket_loss:
@@ -179,8 +177,8 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             elif 'resume_settlement' in resume or 'resume_claim' in resume:
                 write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash'], resumed=True))
                 if 'resume_settlement' in resume:
-                    return resume_receipt_settlement(cfg, out, previous, registration, clients, step)
-                return resume_admitted_studio(cfg, out, previous, registration, clients, step, logs, executor)
+                    return resume_receipt_settlement(cfg, out, resume['resume_settlement'], registration, clients, step)
+                return resume_admitted_studio(cfg, out, resume['resume_claim'], registration, clients, step, logs, executor)
             if 'capitalAssignmentSigner' in cfg['studio']:
                 ensure_assignment(cfg, out, clients, step)
             write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash']))

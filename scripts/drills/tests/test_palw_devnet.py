@@ -255,6 +255,34 @@ class DevnetTests(unittest.TestCase):
                 self.assertEqual(resume_options(root,cfg),dict(resume_settlement=root))
                 self.assertTrue(check.call_args.kwargs['settlement'])
 
+    def test_cold_start_after_registration_reuses_the_admitted_material_in_serve(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from palw_devnet_run import serve
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            home = Path(directory).resolve()
+            source, interrupted = home / 'run-1', home / 'run-2'
+            for run in (source, interrupted):
+                (run / 'clock').mkdir(parents=True)
+                (run / 'clock/clock.json').write_text(json.dumps(dict(timestampMs=55, genesis='g')))
+            (source / 'studio').mkdir()
+            (source / 'studio/original.json').write_text('{}')
+            (interrupted / 'registration-result.json').write_text('{}')
+            (interrupted / 'warmup-resume.json').write_text(json.dumps(dict(source=str(source), timestampMs=55)))
+            (home / 'current').write_text(interrupted.name)
+            (home / 'bootstrap').write_text('{}')
+            cfg = dict(node='private-test-node', registration=dict(bootstrap=str(home / 'bootstrap')))
+            stack.enter_context(patch('palw_devnet_run.verify_inputs'))
+            stack.enter_context(patch('palw_devnet_run.warmup_checkpoint'))
+            observed = stack.enter_context(patch('palw_devnet_run.resume_admitted_studio', return_value=dict(status='ticket-lost')))
+            def run(config, out, registered, **kwargs):
+                self.assertEqual(kwargs['resume_claim'], source)
+                out.mkdir()
+                return registered(dict(expected=dict(genesisHash='g')), [], None, None, None)
+            stack.enter_context(patch('palw_devnet_run.run', side_effect=run))
+            self.assertEqual(serve(home, cfg), 3)
+            self.assertEqual(observed.call_args.args[2], source)
+
     def test_retain_one_committed_job_only_after_an_unambiguous_pre_sign_refusal(self):
         from palw_devnet_studio import QUOTE_MOVED, can_resume_committed
         with tempfile.TemporaryDirectory() as directory:
