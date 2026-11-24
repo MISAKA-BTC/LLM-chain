@@ -87,6 +87,21 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
         raise ValueError('next inference requires an existing terminal losing claim')
     if previous is None:
         return {}
+    marker = previous / 'warmup-resume.json'
+    if (not after_ticket_loss and marker.is_file() and not (previous / 'studio').exists()
+            and not (previous / 'studio-queue').exists() and not (previous / 'registration').exists()):
+        handoff = json.loads(marker.read_bytes())
+        source = Path(handoff['source']).resolve(strict=True)
+        if source.parent != previous.resolve().parent or source == previous.resolve():
+            raise ValueError('startup resume source is outside this devnet lineage')
+        if (source / 'studio/original.json').is_file():
+            # Registration can already have been re-read when startup fails. The
+            # material and original still belong to the admitted source.
+            current_clock = json.loads((previous / 'clock/clock.json').read_bytes())
+            prior_clock = json.loads((source / 'clock/clock.json').read_bytes())
+            if any(previous.glob('clock-*.json')) or current_clock != prior_clock or handoff['timestampMs'] != prior_clock['timestampMs']:
+                raise ValueError('startup moved the saved clock before recovering the admitted claim')
+            previous = source
     bootstrap = json.loads(Path(cfg['registration']['bootstrap']).read_bytes())
     if after_ticket_loss:
         stage = 'claim'
@@ -105,26 +120,6 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
         stage = 'active_tokenizer'
     elif not (previous / 'registration').exists():
         stage = 'warmup'
-        marker = previous / 'warmup-resume.json'
-        if marker.is_file():
-            handoff = json.loads(marker.read_bytes())
-            source = Path(handoff['source']).resolve(strict=True)
-            if source.parent != previous.resolve().parent or source == previous.resolve():
-                raise ValueError('startup resume source is outside this devnet lineage')
-            if (source / 'studio/original.json').is_file():
-                # A stopped restart can relay a retained heartbeat before it ever copies the
-                # admitted job. Reuse that job only while both persisted clocks agree.
-                if any(previous.glob('clock-*.json')) or (previous / 'studio').exists():
-                    raise ValueError('restart advanced before preserving its admitted claim; reconcile the selected state')
-                current_clock = json.loads((previous / 'clock/clock.json').read_bytes())
-                prior_clock = json.loads((source / 'clock/clock.json').read_bytes())
-                if current_clock != prior_clock or handoff['timestampMs'] != prior_clock['timestampMs']:
-                    raise ValueError('startup moved the saved clock before recovering the admitted claim')
-                previous = source
-                stage = 'claim'
-                if (source / 'studio/receipt-checkpoint.json').is_file():
-                    receipt_checkpoint(source)
-                    stage = 'settlement'
     else:
         raise ValueError(f'registration interrupted; inspect signed submission checkpoint: {previous}')
     # Validate before publishing a successor. A rejected checkpoint stays current.
@@ -139,6 +134,8 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
         resume = resume_options(previous, cfg, after_ticket_loss=after_ticket_loss)
+        if resume:
+            previous, = resume.values()
         gateway_build = None
         if resume_gateway is not None:
             if 'resume_studio' not in resume and not after_ticket_loss:
