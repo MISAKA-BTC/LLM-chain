@@ -1808,6 +1808,7 @@ Do you confirm? (y/n)";
             }
             Some(Arc::new(crate::palw_heartbeat_miner::PalwHeartbeatMinerService::new(
                 crate::palw_heartbeat_miner::PalwHeartbeatMinerConfig {
+                    heartbeat_work_log2: config.params.heartbeat_work_log2_for_genesis(),
                     pay_address: pay_address.clone(),
                     address_prefix: config.prefix(),
                     network_id: config.params.net,

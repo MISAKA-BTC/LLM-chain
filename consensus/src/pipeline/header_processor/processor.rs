@@ -115,6 +115,7 @@ pub struct HeaderProcessor {
     /// bytes) fed to the kaspa-pq Layer 0 PoW finalizer (ADR-0007 §4.2)
     /// during header PoW validation.
     pub(super) network_id: Vec<u8>,
+    pub(super) heartbeat_work_log2: u32,
     /// kaspa-pq Phase 3 PoW (ADR-0007): BLAKE2b-512 ∥ SHA3-512 (`algo_id = 3`) activation. Drives the
     /// per-header `pow_algo_id` rule (see `check_pow_algo_id`).
     pub(super) pow_blake2b_sha3_activation: kaspa_consensus_core::config::params::ForkActivation,
@@ -285,6 +286,7 @@ impl HeaderProcessor {
             max_block_level: params.max_block_level,
             // PR-8.6: Layer 0 PoW per-network domain separation tag.
             network_id: params.net.to_string().into_bytes(),
+            heartbeat_work_log2: params.heartbeat_work_log2_for_genesis(),
             pow_blake2b_sha3_activation: params.pow_blake2b_sha3_activation,
             pow_palw_activation: params.pow_palw_activation,
             palw_required_algo_id: params.palw_consensus_mode.required_algo_id(),

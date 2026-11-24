@@ -179,7 +179,15 @@ impl PalwHeartbeatRelayV1 {
 /// looks into cost its sender the lane's work (P2-9 review, finding 4). The network id bytes are
 /// consensus's own (`params.net`'s string form).
 pub fn palw_heartbeat_pow_passes_v1(params: &Params, header: &Header) -> bool {
-    matches!(kaspa_pow::StateLayer0::new(header, params.net.to_string().as_bytes()).check_pow_layer0(header.nonce), Ok((true, _)))
+    matches!(
+        kaspa_pow::StateLayer0::with_heartbeat_work(
+            header,
+            params.net.to_string().as_bytes(),
+            params.heartbeat_work_log2_for_genesis()
+        )
+        .check_pow_layer0(header.nonce),
+        Ok((true, _))
+    )
 }
 
 /// **ADR-0152 v3.1 H-1's relay half: is `block` spared H2's two rules?** The whole decision (the

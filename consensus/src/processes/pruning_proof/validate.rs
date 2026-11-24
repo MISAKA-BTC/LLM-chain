@@ -17,7 +17,7 @@ use kaspa_database::{
     prelude::{CachePolicy, ConnBuilder, StoreResultUnitExt},
     utils::DbLifetime,
 };
-use kaspa_pow::{calc_block_level_check_pow_layer0_v2, calc_block_level_layer0};
+use kaspa_pow::calc_block_level_check_pow_with_heartbeat;
 use kaspa_utils::vec::VecExtensions;
 use parking_lot::RwLock;
 use rayon::prelude::*;
@@ -246,7 +246,7 @@ impl ProofContext {
         // redundant call is cheap and keeps this earliest site from being an ungated path to the
         // finalizer.
         ppm.check_proof_header_shape(&proof_pp_header, 0)?;
-        let proof_pp_level = calc_block_level_layer0(&proof_pp_header, &ppm.network_id, ppm.max_block_level);
+        let proof_pp_level = ppm.header_level(&proof_pp_header);
         let proof_pp = proof_pp_header.hash;
 
         // **A peer's level 0 rooted at genesis is held to its own declared work** (lane
@@ -318,22 +318,24 @@ impl ProofContext {
                     // One header is the overwhelmingly common case — steady state, and every
                     // network whose PoW is a hash — so keep it off the thread pool entirely.
                     if window.len() == 1 {
-                        pow_ahead.push_back(calc_block_level_check_pow_layer0_v2(
+                        pow_ahead.push_back(calc_block_level_check_pow_with_heartbeat(
                             header,
                             &ppm.network_id,
                             ppm.max_block_level,
                             ppm.palw_single_lottery_at(header.daa_score),
+                            ppm.heartbeat_work_log2,
                         ));
                     } else {
                         pow_ahead.extend(
                             window
                                 .par_iter()
                                 .map(|h| {
-                                    calc_block_level_check_pow_layer0_v2(
+                                    calc_block_level_check_pow_with_heartbeat(
                                         h,
                                         &ppm.network_id,
                                         ppm.max_block_level,
                                         ppm.palw_single_lottery_at(h.daa_score),
+                                        ppm.heartbeat_work_log2,
                                     )
                                 })
                                 .collect::<Vec<_>>(),

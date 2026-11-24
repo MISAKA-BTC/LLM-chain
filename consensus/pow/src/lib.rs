@@ -131,6 +131,22 @@ pub fn calc_block_level_check_pow_layer0_v2(
     max_block_level: BlockLevel,
     single_lottery: bool,
 ) -> (BlockLevel, bool) {
+    calc_block_level_check_pow_with_heartbeat(
+        header,
+        network_id,
+        max_block_level,
+        single_lottery,
+        kaspa_consensus_core::pow_layer0::PALW_HEARTBEAT_WORK_LOG2,
+    )
+}
+
+pub fn calc_block_level_check_pow_with_heartbeat(
+    header: &Header,
+    network_id: &[u8],
+    max_block_level: BlockLevel,
+    single_lottery: bool,
+    heartbeat_work_log2: u32,
+) -> (BlockLevel, bool) {
     // Through the SHARED predicate, so that any gate which must run before this function can ask the
     // same question and cannot drift from it. Inlining `parents_by_level.is_empty()` here is what let
     // the pruning-proof gate exempt a header shape whose PoW still ran (see the predicate's docs).
@@ -138,7 +154,7 @@ pub fn calc_block_level_check_pow_layer0_v2(
         return (max_block_level, true); // Genesis has the max block level
     }
 
-    let state = StateLayer0::new(header, network_id);
+    let state = StateLayer0::with_heartbeat_work(header, network_id, heartbeat_work_log2);
     let single_lottery = single_lottery && kaspa_consensus_core::pow_layer0::is_palw_attempt_algo_id(header.pow_algo_id);
     match state.check_pow_layer0_v2(header.nonce, single_lottery) {
         // ADR-0044 Decision 6: a receipt header's digest is free to re-roll, so deriving a BLOCK
@@ -275,6 +291,10 @@ impl StateLayer0 {
     /// on another.
     #[inline]
     pub fn new(header: &Header, network_id: &[u8]) -> Self {
+        Self::with_heartbeat_work(header, network_id, kaspa_consensus_core::pow_layer0::PALW_HEARTBEAT_WORK_LOG2)
+    }
+
+    pub fn with_heartbeat_work(header: &Header, network_id: &[u8], heartbeat_work_log2: u32) -> Self {
         let pre_pow_hash_64 = hashing::header::pre_pow_hash_64(header);
         // **ADR-0066 Decision 1: the heartbeat lane is priced by a network constant, and its
         // `bits` are the GLOBAL expected bits like every other lane's.**
@@ -301,7 +321,7 @@ impl StateLayer0 {
         // blocks a minute against a 0.5/min target, flat for five minutes, and the public entry
         // node could never complete a review floor because it was IBD-ing continuously.
         let target_512 = if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_HEARTBEAT_V1 {
-            Uint512::MAX >> kaspa_consensus_core::pow_layer0::PALW_HEARTBEAT_WORK_LOG2
+            Uint512::MAX >> heartbeat_work_log2
         } else if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 {
             // ADR-0125: a round block's price is a network constant too — the permit meters the
             // lane, and a round block never enters a difficulty window for `bits` to describe.
@@ -710,6 +730,10 @@ mod tests_pq {
         assert_eq!(StateLayer0::new(&easy, b"testnet-10").target_512, expected, "trivial bits do not make the lane cheap");
         assert_eq!(StateLayer0::new(&hard, b"testnet-10").target_512, expected, "hard bits do not make it expensive either");
 
+        let private = StateLayer0::with_heartbeat_work(&hard, b"testnet-12", 12);
+        assert_eq!(private.target_512, Uint512::MAX >> 12);
+        let nonce = (0..200_000).find(|n| private.check_pow_layer0(*n).unwrap().0).expect("a private heartbeat solution");
+        assert!(!StateLayer0::new(&hard, b"testnet-12").check_pow_layer0(nonce).unwrap().0);
         // The neighbouring lane still reads its bits, so this is a substitution for ONE id and not
         // a change to how targets work.
         let sha3 = dummy_header_algo(0x207fffff, 0, 1_700_000_000, POW_ALGO_ID_BLAKE2B_SHA3);

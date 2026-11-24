@@ -17,7 +17,6 @@ use kaspa_consensus_core::{
     trusted::TrustedBlock,
 };
 use kaspa_core::{debug, trace};
-use kaspa_pow::calc_block_level_layer0;
 use kaspa_utils::{binary_heap::BinaryHeapExtensions, vec::VecExtensions};
 use rayon::prelude::*;
 use rocksdb::WriteBatch;
@@ -285,11 +284,9 @@ impl PruningProofManager {
             // One header is the overwhelmingly common case — every network whose PoW is a hash —
             // so keep it off the thread pool entirely.
             if chunk.len() == 1 {
-                levels.push(calc_block_level_layer0(chunk[0], &self.network_id, self.max_block_level));
+                levels.push(self.header_level(chunk[0]));
             } else {
-                levels.extend(
-                    chunk.par_iter().map(|h| calc_block_level_layer0(h, &self.network_id, self.max_block_level)).collect::<Vec<_>>(),
-                );
+                levels.extend(chunk.par_iter().map(|h| self.header_level(h)).collect::<Vec<_>>());
             }
         }
         levels

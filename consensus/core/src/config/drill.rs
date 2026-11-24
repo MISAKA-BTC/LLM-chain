@@ -67,6 +67,7 @@ use kaspa_muhash::MuHash;
 /// The salt's width: 32 bytes, 64 hex characters (`openssl rand -hex 32`). One width, so a salt is
 /// one string an operator copies between hosts and never a prefix of another drill's.
 pub const PALW_DRILL_SALT_LEN_V1: usize = 32;
+const TFO3_SHORT_CLOCK_TAG: &[u8; 15] = b"MISAKA/TFO3/S2/";
 const TFO3_SHORT_AWARD_GENESIS_TAG: &[u8; 15] = b"MISAKA/TFO3/S1/";
 const TFO3_MODEL_GENESIS_TAG: &[u8; 15] = b"MISAKA/TFO3/G1/";
 const PROTECTED_LIFECYCLE_DRILL_TAG_V1: &[u8; 15] = b"MISAKA/P200/V1/";
@@ -101,7 +102,10 @@ const PALW_DRILL_SALT_ID_DOMAIN_V1: &[u8] = b"misaka-palw-drill-salt-id/v1";
 impl PalwDrillSaltV1 {
     /// Explicit namespace for protected lifecycle drills and their signing tools.
     pub fn is_protected_lifecycle_v1(&self) -> bool {
-        self.0.starts_with(PROTECTED_LIFECYCLE_DRILL_TAG_V1) || self.0.starts_with(TFO3_MODEL_GENESIS_TAG) || self.0.starts_with(TFO3_SHORT_AWARD_GENESIS_TAG)
+        self.0.starts_with(PROTECTED_LIFECYCLE_DRILL_TAG_V1)
+            || self.0.starts_with(TFO3_MODEL_GENESIS_TAG)
+            || self.0.starts_with(TFO3_SHORT_AWARD_GENESIS_TAG)
+            || self.0.starts_with(TFO3_SHORT_CLOCK_TAG)
     }
 
     pub fn from_bytes(bytes: [u8; PALW_DRILL_SALT_LEN_V1]) -> Result<Self, PalwDrillSaltErrorV1> {
@@ -463,7 +467,12 @@ impl crate::config::params::Params {
     }
 
     pub fn has_tfo3_short_award_genesis(&self) -> bool {
-        self.has_protected_drill_tag(TFO3_SHORT_AWARD_GENESIS_TAG)
+        self.has_protected_drill_tag(TFO3_SHORT_AWARD_GENESIS_TAG) || self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG)
+    }
+
+    /// S2 alone prices a private heartbeat at twelve bits; its genesis and ruleset commit the choice.
+    pub fn heartbeat_work_log2_for_genesis(&self) -> u32 {
+        if self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG) { 12 } else { crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2 }
     }
 
     fn has_protected_drill_tag(&self, tag: &[u8]) -> bool {
@@ -2326,9 +2335,15 @@ mod tfo3_genesis_model_tests {
     fn studio_tir_model_and_seat_capabilities_fold_at_private_genesis() {
         let mut bytes = [1; 32];
         bytes[..15].copy_from_slice(TFO3_MODEL_GENESIS_TAG);
+        let full = palw_chain_params_v1(palw_drill_network_v1(), Some(&PalwDrillSaltV1::from_bytes(bytes).unwrap())).unwrap();
+        assert!(full.has_tfo3_model_genesis());
+        assert_eq!(full.palw_heartbeat.unwrap().work_log2, crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2);
+        bytes[..15].copy_from_slice(TFO3_SHORT_CLOCK_TAG);
         let salt = PalwDrillSaltV1::from_bytes(bytes).unwrap();
         let params = palw_chain_params_v1(palw_drill_network_v1(), Some(&salt)).unwrap();
-        assert!(params.has_tfo3_model_genesis());
+        assert!(params.has_tfo3_short_award_genesis());
+        assert_eq!(params.palw_heartbeat.unwrap().work_log2, 12);
+        assert_ne!(params.genesis.hash, full.genesis.hash);
         params.validate_palw_v2().unwrap();
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("no genesis bundle") };
         let point = PalwBlockContextV2 { block: params.genesis.hash, daa_score: 0, blue_score: 0, subsidy: 0 };

@@ -279,6 +279,7 @@ pub struct PalwHeartbeatMinerConfig {
     pub pay_address: String,
     pub address_prefix: kaspa_addresses::Prefix,
     pub network_id: NetworkId,
+    pub heartbeat_work_log2: u32,
     // `enable_unsynced_mining` used to live here, "honoured exactly as the producer honours it" —
     // which was the defect: the sink-age clause it waived should never have applied to the clock
     // at all (see the worker's gate comment, ADR-0068 launch audit). The lane needs no waiver
@@ -686,6 +687,7 @@ impl PalwHeartbeatMinerService {
         // parents would be one that loses the race, gets relayed and ticks nothing.
         let header0 = template.block.header.clone();
         let network_id = self.config.network_id;
+        let heartbeat_work_log2 = self.config.heartbeat_work_log2;
         let parents: kaspa_consensus_core::BlockHashSet = header0.direct_parents().iter().copied().collect();
         let watcher = session.clone();
         let shutdown = self.shutdown.listener.clone();
@@ -693,14 +695,14 @@ impl PalwHeartbeatMinerService {
         let historical_grind = self.historical_grind.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             let network_id = network_id.to_string();
-            let state = kaspa_pow::StateLayer0::new(&header0, network_id.as_bytes());
+            let state = kaspa_pow::StateLayer0::with_heartbeat_work(&header0, network_id.as_bytes(), heartbeat_work_log2);
             let solves = |nonce| state.check_pow_layer0(nonce).map(|(ok, _)| ok).unwrap_or(false);
             let shutting_down = || shutdown.is_triggered();
             let superseded = || watcher.get_virtual_parents() != parents;
             #[cfg(feature = "private-integration-clock")]
             if let Some(pool) = historical_grind {
                 use rayon::prelude::*;
-                let prepared = private_heartbeat::PreparedHeartbeat::new(&header0, network_id.as_bytes());
+                let prepared = private_heartbeat::PreparedHeartbeat::new(&header0, network_id.as_bytes(), heartbeat_work_log2);
                 let auxiliary = private_heartbeat::PrivateNonceSource::for_header(&header0, &network_id);
                 return grind_nonce_windows_v1(
                     NONCES_PER_TEMPLATE,

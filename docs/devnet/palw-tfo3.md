@@ -53,7 +53,7 @@ To mine the pinned Studio model from genesis, create a fresh home with an explic
 ./scripts/palw-devnet up --home .palw-devnet/studio-short
 ```
 
-S1 fixes the receipt target at genesis to the ordinary compute-priced target multiplied by 16,384, capped at one quarter of the maximum ticket value. The native draw still uses the claim, beacon and quantum index. Use `--genesis-model` in place of `--short-award` and a separate fresh home for the P200 receipt difficulty. Both profiles commit the SmolLM2 class and tokenizer declaration at DAA 0. They publish its layout and container binding, register the tokenizer inventory and run the executor's capital assignment on chain. Each profile has its own genesis salt prefix.
+S2 requires a 12-bit native heartbeat PoW and fixes the receipt target at genesis to the ordinary compute-priced target multiplied by 16,384, capped at one quarter of the maximum ticket value. The native draw still uses the claim, beacon and quantum index. Use `--genesis-model` in place of `--short-award` and a separate fresh home for the P200 receipt difficulty. Both profiles commit the SmolLM2 class and tokenizer declaration at DAA 0. They publish its layout and container binding, register the tokenizer inventory and run the executor's capital assignment on chain. Each profile has its own genesis salt prefix.
 
 In a second terminal:
 

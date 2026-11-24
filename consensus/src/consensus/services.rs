@@ -269,6 +269,7 @@ impl ConsensusServices {
             params.genesis.hash,
             // PR-8.6: Layer 0 PoW per-network domain separation tag.
             params.net.to_string().into_bytes(),
+            params.heartbeat_work_log2_for_genesis(),
             params.pruning_proof_m,
             params.anticone_finalization_depth(),
             params.ghostdag_k(),

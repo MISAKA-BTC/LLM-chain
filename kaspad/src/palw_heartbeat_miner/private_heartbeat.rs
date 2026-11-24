@@ -4,7 +4,7 @@ use kaspa_consensus_core::{
     hashing,
     header::Header,
     pow_layer0::{
-        PALW_HEARTBEAT_WORK_LOG2, POW_ALGO_ID_HEARTBEAT_V1, POW_FINALIZER_BYTES, POW_FINALIZER_DOMAIN, POW_L1_BLAKE2B_SHA3_OUT_BYTES,
+        POW_ALGO_ID_HEARTBEAT_V1, POW_FINALIZER_BYTES, POW_FINALIZER_DOMAIN, POW_L1_BLAKE2B_SHA3_OUT_BYTES,
         POW_L1_BLAKE2B_SHA3_V1_DOMAIN,
     },
 };
@@ -84,7 +84,7 @@ pub(super) struct PreparedHeartbeat {
 }
 
 impl PreparedHeartbeat {
-    pub(super) fn new(header: &Header, network_id: &[u8]) -> Self {
+    pub(super) fn new(header: &Header, network_id: &[u8], heartbeat_work_log2: u32) -> Self {
         assert_eq!(header.pow_algo_id, POW_ALGO_ID_HEARTBEAT_V1);
         let network_len = (network_id.len() as u16).to_le_bytes();
         let prehash = hashing::header::pre_pow_hash_64(header);
@@ -105,7 +105,7 @@ impl PreparedHeartbeat {
             .update(prehash)
             .update(&header.timestamp.to_le_bytes())
             .update(&header.bits.to_le_bytes());
-        Self { blake_prefix, sha_prefix, finalizer_prefix, target: Uint512::MAX >> PALW_HEARTBEAT_WORK_LOG2 }
+        Self { blake_prefix, sha_prefix, finalizer_prefix, target: Uint512::MAX >> heartbeat_work_log2 }
     }
 
     #[inline]
@@ -186,7 +186,7 @@ mod tests {
         );
         for network in [b"testnet-12".as_slice(), b"simnet".as_slice()] {
             let pow = StateLayer0::new(&header, network);
-            let prepared = PreparedHeartbeat::new(&header, network);
+            let prepared = PreparedHeartbeat::new(&header, network, kaspa_consensus_core::pow_layer0::PALW_HEARTBEAT_WORK_LOG2);
             for nonce in (0..256).chain([u32::MAX.into(), u64::MAX]) {
                 assert_eq!(prepared.digest(nonce), pow.calculate_pow_layer0(nonce).unwrap());
                 assert_eq!(prepared.solves(nonce), pow.check_pow_layer0(nonce).unwrap().0);

@@ -683,7 +683,7 @@ impl HeaderProcessor {
         // refused by `check_daa_score` on the same block.
         let single_lottery = self.palw_single_lottery.is_some_and(|fence| fence.is_active(header.daa_score));
         let (level, passed) =
-            kaspa_pow::calc_block_level_check_pow_layer0_v2(header, &self.network_id, self.max_block_level, single_lottery);
+            kaspa_pow::calc_block_level_check_pow_with_heartbeat(header, &self.network_id, self.max_block_level, single_lottery, self.heartbeat_work_log2);
         if passed || self.skip_proof_of_work { Ok(level) } else { Err(RuleError::InvalidPoW) }
     }
 }

@@ -1761,7 +1761,7 @@ impl Params {
         // stance `check_algo_id_known` takes for an algorithm the binary cannot derive.
         if let Some(heartbeat) = self.palw_heartbeat
             && heartbeat.activation != ForkActivation::never()
-            && heartbeat.work_log2 != crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2
+            && heartbeat.work_log2 != self.heartbeat_work_log2_for_genesis()
         {
             return Err(PalwModeV2Error::Invalid(
                 "palw_heartbeat declares a work_log2 this binary does not implement: the lane's target is a \

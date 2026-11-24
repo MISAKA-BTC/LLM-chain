@@ -11264,6 +11264,10 @@ fn palw_t12_public_params_over_v1(base: Params) -> Params {
 pub fn palw_t12_drill_params_v1(salt: &crate::config::drill::PalwDrillSaltV1) -> Params {
     let mut base = palw_t12_base_params();
     base.genesis = crate::config::drill::palw_t12_drill_genesis_block_v1(salt);
+    let heartbeat_work = base.heartbeat_work_log2_for_genesis();
+    if let Some(heartbeat) = &mut base.palw_heartbeat {
+        heartbeat.work_log2 = heartbeat_work;
+    }
     base.dns_seeders = &[];
     if PALW_RC_GENESIS_ARTIFACT_ROOT == crate::Hash64::from_bytes([0u8; 64]) {
         return with_registered_models(base);

@@ -31,7 +31,6 @@ use kaspa_consensus_core::{
 };
 use kaspa_core::info;
 use kaspa_database::prelude::StoreResultExt;
-use kaspa_pow::calc_block_level_layer0;
 use thiserror::Error;
 
 use crate::{
@@ -119,6 +118,7 @@ pub struct PruningProofManager {
     /// PR-8.6: Layer 0 PoW per-network domain-separation tag, used when
     /// re-checking proof-header PoW (ADR-0007 §4.2).
     network_id: Vec<u8>,
+    heartbeat_work_log2: u32,
     pruning_proof_m: u64,
     anticone_finalization_depth: u64,
     ghostdag_k: KType,
@@ -172,6 +172,17 @@ pub struct PruningProofManager {
 }
 
 impl PruningProofManager {
+    fn header_level(&self, header: &Header) -> BlockLevel {
+        kaspa_pow::calc_block_level_check_pow_with_heartbeat(
+            header,
+            &self.network_id,
+            self.max_block_level,
+            false,
+            self.heartbeat_work_log2,
+        )
+        .0
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         db: Arc<DB>,
@@ -184,6 +195,7 @@ impl PruningProofManager {
         max_block_level: BlockLevel,
         genesis_hash: BlockHash,
         network_id: Vec<u8>,
+        heartbeat_work_log2: u32,
         pruning_proof_m: u64,
         anticone_finalization_depth: u64,
         ghostdag_k: KType,
@@ -231,6 +243,7 @@ impl PruningProofManager {
             max_block_level,
             genesis_hash,
             network_id,
+            heartbeat_work_log2,
             pruning_proof_m,
             anticone_finalization_depth,
             ghostdag_k,
@@ -399,7 +412,7 @@ impl PruningProofManager {
                 self.pruning_samples_store.insert_batch(&mut batch, header.hash, pruning_points[i - 1].hash).unwrap();
             }
             if insert_headers[i] {
-                let block_level = calc_block_level_layer0(header, &self.network_id, self.max_block_level);
+                let block_level = self.header_level(header);
                 self.headers_store.insert_batch(&mut batch, header.hash, header.clone(), block_level).unwrap();
             }
         }
