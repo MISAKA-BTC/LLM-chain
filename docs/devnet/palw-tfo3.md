@@ -67,6 +67,12 @@ devnet_home=.palw-devnet/studio-short
 ./scripts/palw-devnet down --home "$devnet_home"
 ```
 
+After Court participants have submitted their reservations and releases, the following read-only command matches their signed carrier transaction IDs to the selected accepting block and transaction ordinal on each live peer. The report also records the independent re-execution messages for that Studio claim. Supply a new output path. An exit code of 2 means the peers agreed but some submitted carriers were still absent.
+
+```sh
+python3 scripts/drills/palw_devnet_court_readback.py --home "$devnet_home" --output ./court-readback.json
+```
+
 The private heartbeat builder checks each template against its permitted parent and DAA.
 During tokenizer registration it also requires the reserved signed control in that template.
 Full requests one Studio job with at most one output token. The owner allows up to
