@@ -420,6 +420,10 @@ fn configure_rocksdb(args: &Args) -> (RocksDbPreset, Option<usize>, Option<PathB
     // Parse preset
     let preset = if let Some(preset_str) = &args.rocksdb_preset {
         match preset_str.parse::<RocksDbPreset>() {
+            Ok(RocksDbPreset::PrivatePalw) if !cfg!(feature = "private-integration-clock") || args.palw_drill_genesis_salt.is_none() => {
+                eprintln!("private-palw storage requires a salted private-integration-clock drill");
+                exit(1);
+            }
             Ok(p) => {
                 info!("Using RocksDB preset: {} - {}", p, p.description());
                 info!("  Use case: {}", p.use_case());

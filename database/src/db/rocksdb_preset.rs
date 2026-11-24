@@ -37,6 +37,8 @@ pub enum RocksDbPreset {
     ///
     /// Recommended for archival nodes on HDD storage.
     Hdd,
+    /// Keep adjacent, mostly identical Court journals in the same compressed data block.
+    PrivatePalw,
 }
 
 impl FromStr for RocksDbPreset {
@@ -46,7 +48,8 @@ impl FromStr for RocksDbPreset {
         match s.to_lowercase().as_str() {
             "default" => Ok(Self::Default),
             "hdd" => Ok(Self::Hdd),
-            _ => Err(format!("Unknown RocksDB preset: '{}'. Valid options: default, hdd", s)),
+            "private-palw" => Ok(Self::PrivatePalw),
+            _ => Err(format!("Unknown RocksDB preset: '{}'. Valid options: default, hdd, private-palw", s)),
         }
     }
 }
@@ -56,6 +59,7 @@ impl std::fmt::Display for RocksDbPreset {
         match self {
             Self::Default => write!(f, "default"),
             Self::Hdd => write!(f, "hdd"),
+            Self::PrivatePalw => write!(f, "private-palw"),
         }
     }
 }
@@ -71,6 +75,13 @@ impl RocksDbPreset {
         match self {
             Self::Default => self.apply_default(opts, parallelism, mem_budget, cache_budget),
             Self::Hdd => self.apply_hdd(opts, parallelism, cache_budget),
+            Self::PrivatePalw => {
+                self.apply_default(opts, parallelism, mem_budget, cache_budget.or(Some(DEFAULT_PRESET_CONSENSUS_BLOCK_CACHE_BYTES)));
+                opts.set_write_buffer_size(128 << 20);
+                opts.set_compression_per_level(&[]);
+                opts.set_compression_type(rocksdb::DBCompressionType::Zstd);
+                opts.set_compression_options(-14, 12, 0, 0);
+            }
         }
     }
 
@@ -99,6 +110,9 @@ impl RocksDbPreset {
             cache_opts.set_capacity(cache_bytes);
             cache_opts.set_num_shard_bits(BLOCK_CACHE_SHARD_BITS);
             let mut block_opts = BlockBasedOptions::default();
+            if *self == Self::PrivatePalw {
+                block_opts.set_block_size(64 << 20);
+            }
             block_opts.set_block_cache(&Cache::new_lru_cache_opts(&cache_opts));
             opts.set_block_based_table_factory(&block_opts);
         }
@@ -204,6 +218,7 @@ impl RocksDbPreset {
     pub fn description(&self) -> &'static str {
         match self {
             Self::Default => "Default preset - balanced for SSD/NVMe (64MB write buffer, standard compression)",
+            Self::PrivatePalw => "Private PALW drill with grouped Zstandard-compressed journal rows",
             Self::Hdd => {
                 "HDD preset - optimized for hard disk drives (256MB write buffer, BlobDB, aggressive compression, rate limiting)"
             }
@@ -214,6 +229,7 @@ impl RocksDbPreset {
     pub fn use_case(&self) -> &'static str {
         match self {
             Self::Default => "General purpose nodes on SSD/NVMe storage",
+            Self::PrivatePalw => "Isolated PALW replay and award drills",
             Self::Hdd => "Archival nodes on HDD storage (--archival flag recommended)",
         }
     }
@@ -222,6 +238,7 @@ impl RocksDbPreset {
     pub fn memory_requirements(&self) -> &'static str {
         match self {
             Self::Default => "~4GB minimum, scales with --ram-scale",
+            Self::PrivatePalw => "64 MiB data blocks and a shared block cache per database",
             Self::Hdd => "~4GB minimum (256MB write buffer + 256MB cache + overhead), 8GB+ recommended for public RPC",
         }
     }

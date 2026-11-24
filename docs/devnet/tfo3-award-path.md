@@ -31,3 +31,13 @@ python3 scripts/drills/palw_receipt_archive_suffix.py \
 scripts/palw-devnet up --home "$HOME_DIR" --after-ticket-loss --resume-gateway "$GATEWAY"
 scripts/palw-devnet test award --home "$HOME_DIR" --mode full --prompt 'Continue the sequence: seven, eight,'
 ```
+
+## S3のCourt journalと保存容量
+
+S3の2件目のclaimを受理した後、DAA 4539で各ノードの10 GB上限に達した。停止後、全ピアの適用済みブロック（DAA 4538）とstate rootが一致した。大きな `PalwStateV2Deltas` にはCourtサービス行の更新前後が含まれる。塩付きの隔離ノードに `KASPAD_ROCKSDB_PRESET=private-palw` を指定すると、隣接するjournalを64 MiBのデータブロックにまとめ、Zstandardで圧縮する。既存のHDD形式の行も同じキーで読み出す。
+
+停止したS3の `datadir/consensus/consensus-001` ディレクトリを `MISAKA_S3_COLD_CONSENSUS` に指定し、次の短時間試験で両形式の保存量、再オープン後のポイント読み出し、全バイトの一致を確認できる。試験用データベースは一時ディレクトリに作成する。
+
+```sh
+cargo test --locked -p kaspa-database --test private_palw_journal -- --ignored --nocapture
+```
