@@ -13,9 +13,13 @@ FENCES = ('palw_protected_planning_v3', 'palw_model_bond_allocation_v1',
           'palw_tir_public_conviction_v1', 'palw_independently_work_certified_v1')
 
 
-def native_view(client, view, key=''):
+def native_view(client, view, key='', *, optional=False):
     reply = client.call('getPalwFenceSchedule', dict(view=view, key=key))
     require(reply['available'], f'native {view} view unavailable')
+    if reply.get('found') is False:
+        if optional:
+            return None
+        raise ValueError(f'native {view} row missing for {key}')
     return json.loads(reply['viewJson'])
 
 
@@ -59,9 +63,9 @@ def fence_readiness(schedule):
 def admission_view(client, model, executor, seats):
     fences = fence_readiness(native_view(client, 'fence-schedule'))
     issues = [f'inactive fence: {name}' for name, row in fences.items() if row['status'] != 'active']
-    allocation = native_view(client, 'model-allocation', model)
-    models = [m for m in allocation['models'] if m['model'] == model]
-    if not (allocation['engine'] and len(models) == 1 and models[0]['availableSompi'] > 0):
+    allocation = native_view(client, 'model-allocation', model, optional=True)
+    models = [m for m in allocation['models'] if m['model'] == model] if allocation else []
+    if not (allocation and allocation['engine'] and len(models) == 1 and models[0]['availableSompi'] > 0):
         issues.append('registered model allocation unavailable or exhausted')
     assignment = native_view(client, 'capital-assignment', executor)
     if not any(x['model'] == model and int(x['amountSompi']) > 0 for x in assignment.get('effective') or []):

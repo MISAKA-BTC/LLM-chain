@@ -25,6 +25,16 @@ class DevnetTests(unittest.TestCase):
         schedule['nowDaa'] = 201
         self.assertEqual(fence_readiness(schedule)[FENCES[0]]['status'], 'scheduled-but-inactive')
 
+    def test_absent_allocation_is_a_prerequisite_and_unavailable_rpc_is_an_error(self):
+        from unittest.mock import Mock
+        from palw_devnet_live import native_view
+        rpc = Mock()
+        rpc.call.return_value = dict(available=True, found=False, viewJson='')
+        self.assertIsNone(native_view(rpc, 'model-allocation', 'model', optional=True))
+        rpc.call.return_value['available'] = False
+        with self.assertRaisesRegex(ValueError, 'view unavailable'):
+            native_view(rpc, 'model-allocation', 'model', optional=True)
+
     def test_first_assignment_uses_the_native_pending_and_effective_rows(self):
         from palw_devnet_assignment import assignment_phase
         view = dict(fence=dict(status='active'), assigned=False, sequence=None)
