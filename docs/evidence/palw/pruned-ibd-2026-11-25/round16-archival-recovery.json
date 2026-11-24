@@ -19,5 +19,14 @@
     "validatedClassDeclarations": 2,
     "prunedRecentRecoveryRefusesCorruptEvmCheckpoint": true,
     "elapsedTestSeconds": 10.21
+  },
+  "indexedAnchorSelection": {
+    "test": "verify_recovery_pruning_snapshot_at_selected_successor",
+    "previousLiveTipPathHops": 74920,
+    "checkpointReplayHops": 600,
+    "elapsedTestSeconds": 1.07,
+    "previousElapsedTestSeconds": 10.21,
+    "sourceManifestMatchingFilesBeforeAndAfter": 118,
+    "recoveredRootMatchesSelectedSuccessor": true
   }
 }

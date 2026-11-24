@@ -17638,6 +17638,47 @@ async fn rfc0012_retirement_uses_incumbent_and_ignores_opposed_dns_anchor() {
     }
 }
 
+#[test]
+fn pruning_proof_comparison_requires_readable_local_tip() {
+    use kaspa_consensus_core::{
+        errors::pruning::{ProofWeakness, PruningImportError},
+        pruning::PruningProofMetadata,
+    };
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder, registry::DatabaseStorePrefixes};
+
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let (tx, _rx) = async_channel::unbounded();
+    let config = ConfigBuilder::new(DEVNET_PARAMS).skip_proof_of_work().build();
+    let consensus = TestConsensus::with_db(db.clone(), &config, tx);
+    let proof = consensus.try_get_pruning_point_proof().unwrap();
+    let metadata = PruningProofMetadata::new(Default::default());
+    let key: Vec<u8> = DatabaseStorePrefixes::HeadersSelectedTip.into();
+    let original = db.get(&key).unwrap().unwrap();
+    let check_tie = || {
+        assert!(matches!(
+            consensus.validate_pruning_proof(&proof, &metadata),
+            Err(PruningImportError::ProofWeaknessError(ProofWeakness::InsufficientBlueWork))
+        ))
+    };
+    check_tie();
+    for damaged in [None, Some(&[0xff][..])] {
+        match damaged {
+            None => db.delete(&key).unwrap(),
+            Some(bytes) => db.put(&key, bytes).unwrap(),
+        }
+        let mut store = consensus.storage.headers_selected_tip_store.write();
+        *store = store.clone_with_new_cache();
+        drop(store);
+        assert!(matches!(
+            consensus.validate_pruning_proof(&proof, &metadata),
+            Err(PruningImportError::PruningPointImportContextUnavailable(point, detail))
+                if point == config.params.genesis.hash && detail.contains("local headers selected tip")
+        ));
+    }
+    db.put(key, original).unwrap();
+    check_tie();
+}
+
 /// Actual public import/completion APIs refuse before replacing money or exposing
 /// a mixed generation. This small native fixture is not P2P or a pruning proof.
 #[tokio::test]

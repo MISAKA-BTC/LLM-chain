@@ -54,7 +54,9 @@ impl VirtualStateProcessor {
         if self.palw_state_params_v2.is_none() || point == self.genesis.hash {
             return Ok(false);
         }
-        self.palw_state_v2_store.read().pruning_snapshot_key()
+        self.palw_state_v2_store
+            .read()
+            .pruning_snapshot_key()
             .map(|key| key.is_none_or(|(captured, _)| captured != point))
             .map_err(PalwPruningCaptureFaultV1::store)
     }
@@ -143,15 +145,33 @@ impl VirtualStateProcessor {
         if !self.reachability_service.has_reachability_data(point) || !self.reachability_service.has_reachability_data(tip_key.0) {
             return Err(PalwPruningCaptureFaultV1::Context("snapshot anchor/target reachability is absent"));
         }
-        let tip_path = self.dag_traversal_manager.calculate_chain_path(tip_key.0, point, None);
-        let tip_hops = tip_path.removed.len() + tip_path.added.len();
         let prior = detached.pruning_snapshot_key().map_err(PalwPruningCaptureFaultV1::store)?;
         let prior_path = prior
             .filter(|(block, _)| self.reachability_service.has_reachability_data(*block))
             .map(|key| (key, self.dag_traversal_manager.calculate_chain_path(key.0, point, None)));
+        // On one indexed selected chain the index difference is the path length.
+        // Only construct the live-tip path if it wins or the index lacks an endpoint.
+        let build_tip_path = || self.dag_traversal_manager.calculate_chain_path(tip_key.0, point, None);
+        let mut tip_path = None;
+        let use_prior = if let Some((_, path)) = &prior_path {
+            let indexed_distance = {
+                let chain = self.selected_chain_store.read();
+                // This index is only a cost hint. If unreadable, use the exact DAG walk.
+                let tip = chain.get_by_hash(tip_key.0).ok();
+                let target = chain.get_by_hash(point).ok();
+                tip.zip(target).map(|(a, b)| a.abs_diff(b))
+            };
+            let tip_distance = indexed_distance.unwrap_or_else(|| {
+                let path = tip_path.insert(build_tip_path());
+                (path.removed.len() + path.added.len()) as u64
+            });
+            ((path.removed.len() + path.added.len()) as u64) < tip_distance
+        } else {
+            false
+        };
         let (anchor_key, path, from_checkpoint) = match prior_path {
-            Some((key, path)) if path.removed.len() + path.added.len() < tip_hops => (key, path, true),
-            _ => (tip_key, tip_path, false),
+            Some((key, path)) if use_prior => (key, path, true),
+            _ => (tip_key, tip_path.unwrap_or_else(build_tip_path), false),
         };
         let (tip, mut state) =
             if from_checkpoint { detached.load_pruning_snapshot_retained_v1(params) } else { detached.load_tip_retained_v1(params) }
@@ -165,7 +185,7 @@ impl VirtualStateProcessor {
         }
         checkpoint()?;
         info!(
-            "PALW: pruning snapshot {point} loaded {} anchor {tip} after {} ms ({} hops; live-tip path {tip_hops} hops)",
+            "PALW: pruning snapshot {point} loaded {} anchor {tip} after {} ms ({} hops)",
             if from_checkpoint { "checkpoint" } else { "tip" },
             started.elapsed().as_millis(),
             path.removed.len() + path.added.len()

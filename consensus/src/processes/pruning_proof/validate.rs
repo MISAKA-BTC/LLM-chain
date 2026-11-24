@@ -523,12 +523,13 @@ impl PruningProofManager {
             .continue_value()
             .ok_or(PruningImportError::PruningValidationInterrupted)?;
 
-        Ok(self.compare_proofs_inner(
-            defender,
-            challenger,
-            self.headers_selected_tip_store.read().get().unwrap().blue_work,
-            proof_metadata.relay_block_blue_work,
-        )?)
+        let local_tip = self.headers_selected_tip_store.read().get().map_err(|error| {
+            PruningImportError::PruningPointImportContextUnavailable(
+                defender.pp_header.hash,
+                format!("local headers selected tip: {error}"),
+            )
+        })?;
+        Ok(self.compare_proofs_inner(defender, challenger, local_tip.blue_work, proof_metadata.relay_block_blue_work)?)
     }
 
     /// Compares two MLS pruning proofs and determines whether the challenger supersedes the defender.

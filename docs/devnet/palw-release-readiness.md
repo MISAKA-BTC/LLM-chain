@@ -208,3 +208,11 @@ UTXOの供給処理は各ページを読む間、UTXO集合の位置・安定フ
 ```sh
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib round16_archival_to_genesis_node_over_tcp -- --ignored --test-threads=1 --nocapture
 ```
+
+### 復元時の経路選択と受信側のtip読み取り
+
+Round 16 の復元では、checkpoint から600件の差分を適用する前に、比較のためだけに現tipから74,920件分の経路を展開していた。両端が選択チェーンの索引にあるときは、その位置の差で経路長を得る。索引が読めない場合は従来の経路走査を使う。選んだ経路の差分再生とstate root検査を通してからsnapshotを発行する。
+
+同じ保存世代・同じ復旧試験の所要時間は前回10.21秒、今回1.07秒。各1回のローカル測定。DAA 13798のrootと後続ヘッダーのcommitmentが一致し、UTXO 73件、EVMとクラス宣言の検査も通過した。原本118ファイルは前後とも保存済みSHA-256一覧に一致した。関連するsnapshot試験は12件成功した。
+
+受信側でpruning履歴の優劣を比較する際、ローカルのheaders selected tipが読めないときは、ローカルのpruning pointを伴う読み取りエラーを返す。`pruning_proof_comparison_requires_readable_local_tip` で実DBの行の欠損・破損の両方を検査し、復旧後は同じ累積workの候補を通常どおり拒否することを確認した。
