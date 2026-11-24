@@ -1,4 +1,7 @@
 //! Recheck a selected, signed private receipt against its later committed spend ledger.
+#[path = "tfo3-consumed-receipt/storage_window.rs"]
+mod storage_window;
+
 use kaspa_consensus_core::{
     Hash64,
     config::drill::PalwDrillSaltV1,
@@ -196,6 +199,8 @@ enum ColdRead {
     History,
     SignedDraw,
     Settlement(u64),
+    Retention(Hash64),
+    StorageWindow(usize),
 }
 
 /// Exercise the native reorg journal on a cold snapshot, using the payment child's
@@ -253,6 +258,32 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    if let ColdRead::StorageWindow(blocks) = mode {
+        let pending = applied.claims_iter().filter(|(_, claim)| !claim.phase.is_terminal()).count();
+        println!("{}", storage_window::measure(db, &store, &headers, point, blocks, pending)?);
+        return Ok(());
+    }
+    if let ColdRead::Retention(id) = mode {
+        use kaspa_consensus::model::stores::pruning::{DbPruningStore, PruningStoreReader};
+        let pruning = DbPruningStore::new(db.clone());
+        let (pruning_point, pruning_index) = pruning.pruning_point_and_index()?;
+        let row = applied.claim(&id);
+        println!(
+            "{}",
+            json!({
+                "block": point.block, "daa": point.daa_score, "stateRoot": root, "claim": id,
+                "claimPresent": row.is_some(), "openCourts": applied.open_courts_of(&id),
+                "openDaSessions": applied.da_sessions_of(&id).count(),
+                "pruningPoint": pruning_point, "pruningPointIndex": pruning_index,
+                "pruningPointDaa": headers.get_header(pruning_point)?.daa_score,
+                "retentionRoot": pruning.retention_period_root()?, "retentionCheckpoint": pruning.retention_checkpoint()?,
+                "gateC": row.map(|row| kaspa_consensus_core::palw_security_certification_v1::palw_claim_certification_status_v1(
+                    &applied, &bundle.state, &id, row)),
+                "captureOwed": kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(&applied, &params, id, point.daa_score)
+            })
+        );
+        return Ok(());
+    }
     if let ColdRead::Settlement(accepted) = mode {
         let frontier = applied.safe_frontier().1;
         let frontier_daa = if frontier == Hash64::default() { None } else { Some(headers.get_header(frontier)?.daa_score) };
@@ -472,6 +503,16 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-storage-window") {
+        let [_, db, policy, salt, blocks] = args.as_slice() else { return Err("expected DB POLICY SALT BLOCK_COUNT".into()) };
+        let count = blocks.to_str().ok_or("invalid block count")?.parse()?;
+        return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::StorageWindow(count));
+    }
+    if args.first().is_some_and(|arg| arg == "--cold-retention") {
+        let [_, db, policy, salt, claim] = args.as_slice() else { return Err("expected DB POLICY SALT CLAIM".into()) };
+        let id = claim.to_str().ok_or("invalid claim ID")?.parse()?;
+        return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::Retention(id));
+    }
     if args.first().is_some_and(|arg| arg == "--cold-settlement") {
         let [_, db, policy, salt, accepted] = args.as_slice() else { return Err("expected DB POLICY SALT UTXO_ACCEPTED_DAA".into()) };
         let daa = accepted.to_str().ok_or("invalid UTXO accepting DAA")?.parse()?;

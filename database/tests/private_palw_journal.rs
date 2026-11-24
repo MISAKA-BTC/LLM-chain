@@ -62,6 +62,8 @@ fn compressed_court_journals_reopen_with_identical_values() -> Result<(), Box<dy
             Ok(total + if file.path().extension().is_some_and(|v| v == "blob") { file.metadata()?.len() } else { 0 })
         })
     };
+    // This fixture writes fresh DBs and never clones or links their files.
+    let allocated_before = kaspa_utils::storage_budget::disk_usage(&legacy);
     let old_blobs = blob_bytes()?;
     assert!(old_blobs > 0);
     let mut options = Options::default();
@@ -77,6 +79,9 @@ fn compressed_court_journals_reopen_with_identical_values() -> Result<(), Box<dy
         assert_eq!(db.get_pinned(key)?.as_deref(), Some(value.as_ref()));
     }
     assert_eq!(blob_bytes()?, 0);
-    println!("all {old_blobs} legacy blob bytes retired after compaction; all 16 delta rows reopened");
+    drop(db);
+    let allocated_after = kaspa_utils::storage_budget::disk_usage(&legacy);
+    assert!(allocated_after > 0 && allocated_after < allocated_before);
+    println!("legacy blob bytes retired={old_blobs}, allocated bytes before={allocated_before} after={allocated_after}");
     Ok(())
 }

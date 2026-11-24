@@ -1,0 +1,59 @@
+{
+  "snapshot": "ef7c7a37e92c440fa3ef4f487455f1b8",
+  "peersWithIdenticalResults": [
+    0,
+    1,
+    2
+  ],
+  "selectedWindow": {
+    "allocatedSstBytes": 12161024,
+    "allocatedSstBytesPerDaa": 1520128,
+    "blocks": 16,
+    "logicalJournalEntryBytesByWireTag": {
+      "19": 2864,
+      "191": 5264,
+      "210": 99631680,
+      "51": 343
+    },
+    "logicalValueBytes": 99642903,
+    "nonterminalClaimsAtTip": 1,
+    "parentDaa": 8594,
+    "sample": "selected delta SST files only",
+    "tip": "76f6765de188b75eb889cf02d9daf913a8686f5b0e8d2d9ee6da42fce76f28f64eafe31f5012ccd7a4437e4f850ef0feb39c3eefd00244aea9ba5ac27bbad44f",
+    "tipDaa": 8602,
+    "tipStateRoot": "4592c453bbecaf53c26b1bc448a4fd0ba02e093749d1233354094696c605f80cb3f50a5e25c802b20da797bc654404d3f3b621c98b00c34ce2e1abbe203a130e",
+    "verifiedRows": 16
+  },
+  "awardedClaim": {
+    "block": "76f6765de188b75eb889cf02d9daf913a8686f5b0e8d2d9ee6da42fce76f28f64eafe31f5012ccd7a4437e4f850ef0feb39c3eefd00244aea9ba5ac27bbad44f",
+    "captureOwed": true,
+    "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+    "claimPresent": true,
+    "daa": 8602,
+    "gateC": "certified",
+    "openCourts": 0,
+    "openDaSessions": 0,
+    "pruningPoint": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "pruningPointDaa": 0,
+    "pruningPointIndex": 0,
+    "retentionCheckpoint": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "retentionRoot": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "stateRoot": "4592c453bbecaf53c26b1bc448a4fd0ba02e093749d1233354094696c605f80cb3f50a5e25c802b20da797bc654404d3f3b621c98b00c34ce2e1abbe203a130e"
+  },
+  "coveringClaim": {
+    "block": "76f6765de188b75eb889cf02d9daf913a8686f5b0e8d2d9ee6da42fce76f28f64eafe31f5012ccd7a4437e4f850ef0feb39c3eefd00244aea9ba5ac27bbad44f",
+    "captureOwed": true,
+    "claim": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
+    "claimPresent": true,
+    "daa": 8602,
+    "gateC": "pending",
+    "openCourts": 0,
+    "openDaSessions": 0,
+    "pruningPoint": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "pruningPointDaa": 0,
+    "pruningPointIndex": 0,
+    "retentionCheckpoint": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "retentionRoot": "ae26a0b875795fb4a90575a96670552a77a41fa31704ee07ee698768cad85c30496379859bde40517f1c5a5253d68069d5507d6654ef074b65dd1e96cd89f1b4",
+    "stateRoot": "4592c453bbecaf53c26b1bc448a4fd0ba02e093749d1233354094696c605f80cb3f50a5e25c802b20da797bc654404d3f3b621c98b00c34ce2e1abbe203a130e"
+  }
+}

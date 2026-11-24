@@ -45,7 +45,7 @@ MISAKA_S3_COLD_CONSENSUS="$DB" cargo +1.93.0 test --locked --offline -p kaspa-da
 
 従来のprivate-palw圧縮は新規書き込みに適用される。旧HDD presetの生存blob参照はGCが無効なままだとcompaction後も外部ファイルを必要とした。private-palwでblob GCを有効にし、通常compactionの対象となったSST内の生存値を圧縮SSTへ移す。pruning pointやdeltaの適用・取り消し形式は共通。
 
-peer 0から抽出した8 MiB超の16行を一時DBに書いた。旧形式71,764,554バイト、新形式22,609,967バイト（SST＋blob、68.5%減）。旧形式DBを新設定で開き、対象prefixのcompaction後に旧blob 71,761,656バイトのファイルがすべて消え、再オープンした16行の全バイトが元の保存行に一致した。保存世代自体は書き換えていない。世代共有を含むボリューム全体の実回収量、DAAあたりの長期増加量は未測定。
+peer 0から抽出した8 MiB超の16行を一時DBに書いた。旧形式71,764,554バイト、新形式22,609,967バイト（SST＋blob、68.5%減）。旧形式DBを新設定で開き、対象prefixのcompaction後に旧blob 71,761,656バイトのファイルがすべて消え、再オープンした16行の全バイトが元の保存行に一致した。同じ16行の独立した旧形式DBで、全通常ファイルの割当はcompaction前84,529,152バイト、後24,506,368バイトになり、60,022,784バイト（71.0%）減少した。保存世代自体は書き換えていない。世代共有を含むボリューム全体の実回収量、DAAあたりの長期増加量は未測定。
 
 同じDAA 8602の3ピアに `--cold-journal` を実行し、先端ブロック `76f6765de188b75eb889cf02d9daf913a8686f5b0e8d2d9ee6da42fce76f28f64eafe31f5012ccd7a4437e4f850ef0feb39c3eefd00244aea9ba5ac27bbad44f` の4件のjournal entryを巻き戻して再適用した。3件の応答は全項目で一致し、各ピアが `fullStateRestored=true` を返した。この検証は保存先端の局所的な再適用であり、決済後の分岐試験は未達。
 
@@ -56,3 +56,20 @@ peer 0から抽出した8 MiB超の16行を一時DBに書いた。旧形式71,76
 保存ホームの全ピアのSST割当量は18,185,936,896バイト、blobは15,431,081,984バイト、WALは153,427,968バイト。停止ホームの計測ファイルは全区分で専有0バイト。最新世代の計測ファイルの専有量は2,449,408バイト、全保存世代・復元前バックアップのファイル専有量合計は39,175,168,000バイト。保存世代は削除していない。
 
 DAA 8602のmanifestには同一ハッシュのPanelモデルが17件あり、2件目以降のファイル長は合計2,885,381,120バイト。再開時に元台帳のrunにあるモデルと隣接tokenizerの両方のSHA-256を入力と照合して既存パスを使用する。どちらかが異なれば独立した保持先にコピーする。既存コピーを削除する移行は行わない。
+
+## DAA 8602のpruning pointと資料保持
+
+3ピアでpruning point、retention root、checkpointはいずれもgenesisにあり、pruning point indexは0だった。この世代では通常の履歴pruningで先端のdeltaを回収できない。先端から選択親を16ブロック遡るとDAAは8594になった。各ピアで該当する16件のdelta（値の合計99,642,903バイト）を独立したprivate-palw DBに書き、flushと再起動後に全バイトを照合した。SSTの割当は12,161,024バイト、区間のDAA増分8あたりで割ると1,520,128バイト/DAA。対象は選択されたdeltaの短区間で、他のDB区分、並列ブロック、履歴の削除を含むノード全体の増加率は別途計測が必要。
+
+この区間のdeltaではCourtの `StagedCourtSeed`（wire tag 210）が99,631,680バイトで、全行の値の99.98%以上を占めた。このentryはCourtキーとその変更前後の行を保存する。
+
+受賞claimのGate Cはcertified、後続FinalのGate Cはpendingで、両方とも資料保持対象だった。各claimのopen court、open DA sessionは0件。合意状態からの保持判断に、係争、未回答のDA session、進行中claim、Final後の独立Gate C待ちを含めた。3ピアの測定結果は全項目が一致した。[保存世代の測定値](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-storage-retention.json)
+
+既存のS3 cold readerのDB・policy・salt指定を使い、診断を再現できる。
+
+```sh
+"$reader" --cold-storage-window "$db" "$policy" "$salt" 16
+"$reader" --cold-retention "$db" "$policy" "$salt" "$claim"
+```
+
+保持判定の変更commitは `7f50782d5`。kaspadの `palw_retention::` 21件、Panelの `seat_r_tests::foreign_gc` 4件と `seat_r_tests::the_foreign_retention` 1件が成功。読み取り失敗、一覧の不完備、資料差し替え、再起動後と分岐変更後の保持義務を含む。
