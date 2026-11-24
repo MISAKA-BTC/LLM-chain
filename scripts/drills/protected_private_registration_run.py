@@ -1426,12 +1426,31 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
 
     receipt_reads = 0
     offered_beacons = set()
+    # A P200 draw needs actual attempt blocks. While its beacon is absent, leave
+    # the current parent to the ordinary producer briefly instead of continuously
+    # spending heartbeat slots on which the producer has to discard its template.
+    next_attempt_yield = 0
+    attempt_yields = 0
+    salt = config.get('registration', {}).get('salt', '')
+    genesis_model = any(salt.startswith(tag.hex()) for tag in (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/G1/'))
 
     def receipt_read():
-        nonlocal receipt_reads
+        nonlocal receipt_reads, next_attempt_yield, attempt_yields
         current = progress_view()
         if current['receiptQuanta']['spentCount'] == 0:
             draw = current.get('receiptDraw')
+            if draw is None and genesis_model and attempt_yields < 6 and current['tipDaa'] >= next_attempt_yield:
+                attempt_yields += 1
+                next_attempt_yield = current['tipDaa'] + 32
+                began = time.monotonic()
+                end = began + min(45, config['stepTimeoutSeconds'])
+                parent = current['tipBlock']
+                while time.monotonic() < end and rpc.call('getBlockDagInfo')['sink'] == parent:
+                    time.sleep(.25)
+                write_new(data / f'attempt-opportunity-{attempt_yields}.json',
+                          dict(parent=parent, daa=current['tipDaa'], elapsedSeconds=time.monotonic()-began))
+                if rpc.call('getBlockDagInfo')['sink'] != parent:
+                    raise ContextMoved('native block arrived while obtaining the draw beacon')
             if (draw and draw['winningIndices'] and draw['beaconBlock'] not in offered_beacons
                     and current['tipDaa'] <= draw['lastEligibleDaa']):
                 # Keep the native winner's parent available for template signing. Driving another

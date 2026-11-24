@@ -32,7 +32,11 @@ while True:
         if mode == 'refuse':
             print('[private-historical-clock] update refused: test rejection', flush=True)
         else:
-            if mode == 'split':
+            if mode == 'mixed':
+                print(f'[private-historical-clock] requested_ms={target}', file=sys.stderr, end='', flush=True)
+                print('readiness submitted during the clock acknowledgement', flush=True)
+                print(f' observed_ms={target}', file=sys.stderr, flush=True)
+            elif mode == 'split':
                 print(f'[private-historical-clock] requested_ms={target}', end='', flush=True)
                 time.sleep(.04)
                 print(f' observed_ms={target}', flush=True)
@@ -71,6 +75,13 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(os.stat(self.clock.path).st_mode & 0o777, 0o600)
         self.clock.close()
         self.assertTrue(all(peer.poll() is not None for peer in peers))
+
+    def test_native_ack_survives_concurrent_stdout(self):
+        self.clock.start_peer('A', self.exe, ['--mode=mixed'])
+        self.clock.seal(timeout=2)
+        ack = self.clock.advance_to(self.initial + 1, timeout=2)
+        self.assertTrue(ack['clockAcknowledged'])
+        self.assertIn('readiness submitted', (self.clock.directory / 'A.log').read_text())
 
     def test_heartbeat_permit_is_visible_only_to_the_owned_miner(self):
         permit = self.clock.directory / 'heartbeat-permit.json'

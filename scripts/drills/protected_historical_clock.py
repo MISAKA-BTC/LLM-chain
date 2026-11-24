@@ -79,11 +79,12 @@ class ProtectedHistoricalClock:
             if heartbeat_permit.parent != self.directory:
                 raise ValueError('heartbeat permit must belong to this clock')
             env['MISAKA_PRIVATE_HEARTBEAT_PERMIT'] = str(heartbeat_permit)
-        with path.open('xb') as output:
-            child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output,
-                                     stderr=subprocess.STDOUT,
-                                     env=env)
-        self.peers[name] = dict(child=child, reader=path.open('rb'), tail=b'', ack=None)
+        # The native clock writes stderr in parts. Combining file descriptors can splice
+        # an unrelated stdout readiness log between requested_ms and observed_ms.
+        clock_log = self.directory / (name + '.stderr.log')
+        with path.open('xb') as output, clock_log.open('xb') as errors:
+            child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=errors, env=env)
+        self.peers[name] = dict(child=child, streams=[dict(reader=p.open('rb'), tail=b'') for p in (path, clock_log)], ack=None)
         return child
 
     def _alive(self):
@@ -104,19 +105,20 @@ class ProtectedHistoricalClock:
             while True:
                 self._alive()
                 for name, peer in self.peers.items():
-                    data = peer['tail'] + peer['reader'].read(64 * 1024)
-                    lines = data.split(b'\n')
-                    peer['tail'] = lines.pop()
-                    if len(peer['tail']) > 64 * 1024:
-                        raise ClockBarrierError(f'owned peer {name} emitted an oversized log line')
-                    for line in lines:
-                        if b'[private-historical-clock] update refused:' in line:
-                            raise ClockBarrierError(f'owned peer {name} refused the clock command')
-                        match = pattern.fullmatch(line.rstrip(b'\r'))
-                        if match and int(match[1]) == target:
-                            if not startup and int(match[2]) < target:
-                                raise ClockBarrierError(f'owned peer {name} did not observe the requested time')
-                            peer['ack'] = target
+                    for stream in peer['streams']:
+                        data = stream['tail'] + stream['reader'].read(64 * 1024)
+                        lines = data.split(b'\n')
+                        stream['tail'] = lines.pop()
+                        if len(stream['tail']) > 64 * 1024:
+                            raise ClockBarrierError(f'owned peer {name} emitted an oversized log line')
+                        for line in lines:
+                            if b'[private-historical-clock] update refused:' in line:
+                                raise ClockBarrierError(f'owned peer {name} refused the clock command')
+                            match = pattern.fullmatch(line.rstrip(b'\r'))
+                            if match and int(match[1]) == target:
+                                if not startup and int(match[2]) < target:
+                                    raise ClockBarrierError(f'owned peer {name} did not observe the requested time')
+                                peer['ack'] = target
                 if all(peer['ack'] == target for peer in self.peers.values()):
                     self._alive()
                     return dict(requestedMs=target, peers={name: peer['child'].pid for name, peer in self.peers.items()},
@@ -171,7 +173,8 @@ class ProtectedHistoricalClock:
                 peer['child'].kill()
                 peer['child'].wait(timeout=5)
             finally:
-                peer['reader'].close()
+                for stream in peer['streams']:
+                    stream['reader'].close()
 
     def __enter__(self):
         return self

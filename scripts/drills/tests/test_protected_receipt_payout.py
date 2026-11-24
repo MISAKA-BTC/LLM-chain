@@ -101,9 +101,18 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.config = dict(studio=dict(producerPeer=0, receiptValidator='/unused-in-test', timeoutSeconds=1),
                            peers=[dict(seat=i) for i in range(3)])
         self.expected = dict(claim=self.claim)
-        self.original = dict(expected=self.expected, origin=dict(acceptedDaa=1))
+        self.original = dict(expected=self.expected, origin=dict(acceptedDaa=1, claim=self.claim, original='07'*64,
+                                                               acceptingBlock='08'*64))
+        approval = '05'*64
+        for index in range(3):
+            route = 'submit block' if index == 0 else 'relay'
+            log = f'Accepted block {self.receipt} via {route}\n'
+            if index == 1:
+                log += (f'submitted a full-replay approval claim={self.claim} original={self.original["origin"]["original"]}'
+                        f' accepting_block={self.original["origin"]["acceptingBlock"]} txid={approval}\n')
+            (self.root / f'peer-{index}.log').write_text(log)
         self.registration = dict(chain={})
-        self.detail = dict(tipDaa=200, gateCGoverns=True, claim=dict(phase='final', quantaSpent=1,
+        self.detail = dict(tipDaa=200, protectedReplayApprovals=[dict(bond='panel',carrierTransaction=approval)], gateCGoverns=True, claim=dict(phase='final', quantaSpent=1,
                            securityCertification='certified'), receiptQuanta=dict(spentCount=1, spentIndices=[4],
                            spentIndicesComplete=True, total=21), protectedOriginal=dict(fullReplayApprovalRecorded=True,
                            publicRefutationRecorded=False))
@@ -245,6 +254,10 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         log = self.root / 'clock' / 'peer-0.log'
         log.write_text(''.join(f'PFS3 submitted block={block} claim={self.claim} quantum={q} parent=x\n'
                                for block, q in [(self.receipt, 4), (unrelated, 1), (replacement, 4)]))
+        for index in range(3):
+            route = 'submit block' if index == 0 else 'relay'
+            with (self.root / 'clock' / f'peer-{index}.log').open('a') as stream:
+                stream.write(f'Accepted block {replacement} via {route}\n')
         self.receipt_log.side_effect = receipt_from_producer_log
         self.block_read.side_effect = lambda rpc, block: dict(header=dict(daaScore=199),
                                                               verboseData=dict(isChainBlock=block != self.receipt))
