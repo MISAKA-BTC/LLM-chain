@@ -3818,20 +3818,28 @@ impl ConsensusApi for Consensus {
         chunk_size: usize,
         skip_first: bool,
     ) -> ConsensusResult<Vec<(TransactionOutpoint, UtxoEntry)>> {
-        if self.pruning_point_store.read().pruning_point().unwrap() != expected_pruning_point {
+        let store_error = |e| ConsensusError::GeneralOwned(format!("reading pruning UTXOs for {expected_pruning_point}: {e}"));
+        let check_point = || {
+            if self.pruning_point_store.read().pruning_point().map_err(store_error)? == expected_pruning_point {
+                Ok(())
+            } else {
+                Err(ConsensusError::UnexpectedPruningPoint)
+            }
+        };
+        check_point()?;
+        let meta = self.pruning_meta_stores.read();
+        // Publication of the pruning point precedes the last UTXO diff; same-point
+        // re-imports can also be incomplete. Check both under the page reader's lock.
+        if meta.utxoset_position().map_err(store_error)? != expected_pruning_point
+            || !meta.try_pruning_utxoset_stable_flag().map_err(store_error)?
+        {
             return Err(ConsensusError::UnexpectedPruningPoint);
         }
-        let pruning_meta_read = self.pruning_meta_stores.read();
-        let iter = pruning_meta_read.utxo_set.seek_iterator(from_outpoint, chunk_size, skip_first);
-        let utxos = iter.map(|item| item.unwrap()).collect();
-        drop(pruning_meta_read);
-
-        // We recheck the expected pruning point in case it was switched just before the utxo set read.
-        // NOTE: we rely on order of operations by pruning processor. See extended comment therein.
-        if self.pruning_point_store.read().pruning_point().unwrap() != expected_pruning_point {
-            return Err(ConsensusError::UnexpectedPruningPoint);
-        }
-
+        let utxos = meta.utxo_set.seek_iterator(from_outpoint, chunk_size, skip_first)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("reading pruning UTXO page for {expected_pruning_point}: {e}")))?;
+        drop(meta);
+        check_point()?;
         Ok(utxos)
     }
 

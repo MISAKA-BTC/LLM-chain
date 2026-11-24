@@ -9,5 +9,15 @@
   "pruningPointDaa": 13798,
   "selectedSuccessor": "3f580c94443d3d468c62c4ff0d459616b4b1f0ad9d5d509619233950a1d35682463a00e670ffb2a2bd79331f070e4e000114324973443607dc5728a6a322f87b",
   "recoveredAndCommittedStateRoot": "e818ba7fd0ec19e48dbedc6de7d34d1b2486cd81668482513da8f5fbe280156902b8443403f01e89dde4122d08fadf9d7e59bf89d61fcf1b41cc96f6480e7a68",
-  "testSeconds": 10.05
+  "testSeconds": 10.05,
+  "donorChecks": {
+    "utxoPageLimit": 32,
+    "utxosMatchingHeaderCommitment": 73,
+    "evmHeaderCommitment": "17ed29345428e4dccd02eb851a4ae6d216c0ed48f3ce625a79b79c35bfd8b0850742509e135a038ae09309c5590cc7205133ac0e86f64543e0f4c196d7d391e4",
+    "verifiedEvmStateRoot": true,
+    "overlayPointMatches": true,
+    "validatedClassDeclarations": 2,
+    "prunedRecentRecoveryRefusesCorruptEvmCheckpoint": true,
+    "elapsedTestSeconds": 10.21
+  }
 }

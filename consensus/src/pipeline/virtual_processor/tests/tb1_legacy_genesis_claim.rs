@@ -350,7 +350,67 @@ fn verify_recovery_pruning_snapshot_at_selected_successor() {
     let unchanged_sink = consensus.get_sink();
     let ctx = crate::pipeline::virtual_processor::tests::TestContext::new(consensus);
     assert_eq!(ctx.consensus.get_sink(), unchanged_sink);
+    let donor = &ctx.consensus;
+    let point = original_point.0;
+    let header = donor.get_header(point).unwrap();
+    assert!(config.is_evm_active(header.daa_score));
+    let (evm, accounts) = donor.pruning_point_evm_state(point).expect("servable EVM snapshot");
+    assert_eq!(evm.commitment_root(), header.evm_commitment_root);
+    let restored = kaspa_evm::snapshot::seed_cachedb(&accounts).unwrap();
+    assert_eq!(evm.state_root, kaspa_hashes::EvmH256::from_bytes(kaspa_evm::state::state_root(&restored).0));
+    assert_eq!(donor.pruning_point_overlay_snapshot().expect("servable overlay").pruning_point, point);
+
+    use kaspa_consensus_core::muhash::MuHashExtensions;
+    let mut utxos = kaspa_muhash::MuHash::new();
+    let mut cursor = None;
+    let mut count = 0;
+    loop {
+        let page = donor.get_pruning_point_utxos(point, cursor, 32, cursor.is_some()).unwrap();
+        if page.is_empty() {
+            break;
+        }
+        for (outpoint, entry) in &page {
+            utxos.add_utxo(outpoint, entry);
+        }
+        let next = page.last().unwrap().0;
+        assert_ne!(cursor, Some(next));
+        cursor = Some(next);
+        count += page.len();
+    }
+    assert_eq!(utxos.finalize(), header.utxo_commitment);
+    let lease = donor.palw_reserve_native_snapshot_v1(point).unwrap();
+    let carriage = donor.try_pruning_point_palw_state_shared_v1(point).unwrap().expect("servable PALW snapshot");
+    let declarations = donor.palw_class_carriages_for_snapshot_v1(&carriage, true).expect("complete class declarations");
+    println!("donor UTXOs={count} EVM_commitment={} class_declarations={}", header.evm_commitment_root, declarations.len());
+    donor.palw_validate_snapshot_declarations_v1(&carriage, &declarations, true).unwrap();
+    drop((carriage, lease));
     drop(ctx);
+    let mut pruned = config.clone();
+    pruned.is_archival = false;
+    pruned.evm_retire_206 = true;
+    pruned.evm_flat_authoritative = true;
+    pruned.evm_shadow_state_backend = true;
+    pruned.evm_history_mode = kaspa_consensus_core::evm::EvmHistoryMode::Recent;
+    let reader = stable_panel::reopen_checkpoint(&pruned, &copy);
+    // Use normal recovery with the retention root still at the saved checkpoint.
+    assert!(reader.recover_pruning_for_tests());
+    assert!(reader.recover_pruning_for_tests(), "reuse the persisted EVM checkpoint");
+    assert_eq!(reader.get_sink(), unchanged_sink);
+    // Inject a damaged local EVM checkpoint only in the disposable copy, after
+    // verifying the served state. Pruning must preserve its reconstruction inputs.
+    use crate::model::stores::evm::{DbEvmStateCheckpointStore, EvmStateCheckpointStoreReader};
+    let anchors = DbEvmStateCheckpointStore::new(reader.virtual_processor().db.clone(), Empty);
+    let mut damaged = anchors.get(point).unwrap().expect("persisted checkpoint");
+    damaged.checksum[0] ^= 1;
+    let mut batch = rocksdb::WriteBatch::default();
+    anchors.delete_batch(&mut batch, point).unwrap();
+    reader.virtual_processor().db.write(batch).unwrap();
+    let mut batch = rocksdb::WriteBatch::default();
+    anchors.insert_batch(&mut batch, point, damaged).unwrap();
+    reader.virtual_processor().db.write(batch).unwrap();
+    assert!(!reader.recover_pruning_for_tests(), "a corrupt checkpoint must defer pruning recovery");
+    drop(anchors);
+    drop(reader);
     let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };
     let db = open_private_snapshot(&copy);
     let recovered = DbPruningStore::new(db.clone());

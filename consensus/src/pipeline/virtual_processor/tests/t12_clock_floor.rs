@@ -1009,6 +1009,10 @@ async fn t12_a_moved_pruning_point_s_proof_builds_validates_and_applies_at_225()
     ));
     let previous = ctx.consensus.get_n_last_pruning_points(2)[1];
     assert_ne!(previous, genesis);
+    assert!(matches!(
+        ctx.consensus.get_pruning_point_utxos(pp, None, 256, false),
+        Err(kaspa_consensus_core::errors::consensus::ConsensusError::UnexpectedPruningPoint)
+    ), "the newly published point has no completed UTXO set yet");
     let import_before = ctx.consensus.begin_pruning_point_import(pp).unwrap();
     assert!(matches!(
         ctx.consensus.commit_intrusive_pruning_point(previous, pp, sink, [pp].into()),

@@ -162,7 +162,7 @@ impl UtxoSetStoreReader for DbUtxoSetStore {
         let seek_key = from_outpoint.map(UtxoKey::from);
         Box::new(self.access.seek_iterator(None, seek_key, limit, skip_first).map(|res| {
             let (key, entry) = res?;
-            let outpoint: TransactionOutpoint = UtxoKey::try_from(key.as_ref()).unwrap().into();
+            let outpoint: TransactionOutpoint = UtxoKey::try_from(key.as_ref())?.into();
             Ok((outpoint, UtxoEntry::clone(&entry)))
         }))
     }

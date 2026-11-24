@@ -2782,11 +2782,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         import_session: PruningImportSessionV1,
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
-        let evm_active = {
-            let pp = pruning_point;
-            let pp_daa = consensus.clone().spawn_blocking(move |c| c.get_header(pp)).await.map(|h| h.daa_score).unwrap_or(0);
-            self.ctx.config.is_evm_active(pp_daa)
-        };
+        let point_header = import_context_header(consensus, pruning_point).await?;
+        let evm_active = self.ctx.config.is_evm_active(point_header.daa_score);
         self.router
             .enqueue(make_message!(
                 Payload::RequestPruningPointEvmState,

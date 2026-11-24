@@ -192,3 +192,9 @@ Round 16の保存台帳ではpruning pointが第46世代（DAA 13798）に進ん
 ```sh
 MISAKA_PRIVATE_GENESIS_SUFFIX_DB="$snapshot/db" RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib verify_recovery_pruning_snapshot_at_selected_successor -- --ignored --test-threads=1 --nocapture
 ```
+
+同じDAA 13798のコピーで、通常の供給APIからUTXOを32件ずつ取得した。計73件を合算したMuHashは当該ヘッダーのUTXO commitmentと一致した。EVM実行ヘッダーのcommitmentと、供給されたアカウントから再計算したEVM state rootも一致した。overlayの対象ブロックを照合し、PALW snapshotのクラス宣言2件が完全性検査を通過した。
+
+このコピーをPruned Nodeのrecent履歴設定で再度開き、ブロックごとのEVM snapshot保存を停止した場合の復旧を検証した。最初の復旧で当該pointのEVM checkpointを確保し、再試行で再利用できた。コピー内のcheckpointのchecksumを1ビット変更すると復旧は保留となり、retention rootと削除済み位置は維持された。試験全体は10.21秒、保存原本は118ファイルすべてで事前・事後ハッシュが一致した。
+
+UTXOの供給処理は各ページを読む間、UTXO集合の位置・安定フラグを確認する。移動中または再取込中の集合は供給しない。受信側のEVM有効判定にはローカルで読めた当該ヘッダーのDAAを使う。通常の履歴削除では必要なEVM checkpointの読出し・復元・検証・保存の失敗をpruning workerに返し、再試行する。snapshot関連12件と、追いつき同期で未準備のUTXOページを拒否するT12試験1件も通過した。[保存台帳の供給データ照合結果](../evidence/palw/pruned-ibd-2026-11-25/round16-archival-recovery.json)

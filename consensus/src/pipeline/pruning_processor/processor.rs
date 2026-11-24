@@ -250,21 +250,38 @@ impl PruningProcessor {
                 return false;
             }
         };
+        // A time-based retention window can leave both retention markers unchanged
+        // across a point move. Complete an interrupted EVM anchor in that case too.
+        if !delete_pending
+            && !self.config.is_archival
+            && pruning_point != self.config.genesis.hash
+            && let Err(why) = self.ensure_pp_evm_anchor(pruning_point)
+        {
+            warn!("Pruning recovery deferred at {pruning_point}: {why}");
+            return false;
+        }
         if delete_pending || recover_palw_snapshot {
-            if let Err(why) = self.virtual_processor.with_pruning_snapshots_before_delete_while_v1(
-                pruning_point,
-                || !self.is_consensus_exiting.load(Ordering::Relaxed),
-                || {
-                    if delete_pending {
-                        self.prune(pruning_point, retention_period_root);
-                    }
-                },
-            ) {
-                warn!("Pruning recovery deferred before snapshot readiness at {pruning_point}: {why}");
-                return false;
-            }
+            return self.capture_and_prune(pruning_point, delete_pending.then_some(retention_period_root));
         }
         true
+    }
+
+    fn capture_and_prune(&self, point: BlockHash, retention_root: Option<BlockHash>) -> bool {
+        match self.virtual_processor.with_pruning_snapshots_before_delete_while_v1(
+            point,
+            || !self.is_consensus_exiting.load(Ordering::Relaxed),
+            || retention_root.map_or(Ok(()), |root| self.prune(point, root)),
+        ) {
+            Ok(Ok(())) => true,
+            Ok(Err(why)) => {
+                warn!("Pruning deferred at {point}: {why}");
+                false
+            }
+            Err(why) => {
+                warn!("Pruning deferred before snapshot readiness at {point}: {why}");
+                false
+            }
+        }
     }
 
     fn advance_pruning_point_if_possible(&self, sink_ghostdag_data: CompactGhostdagData) -> bool {
@@ -326,14 +343,7 @@ impl PruningProcessor {
 
             // Both normal advancement and cold recovery require exact servable
             // snapshots before the first below-point row may be removed.
-            if let Err(why) = self.virtual_processor.with_pruning_snapshots_before_delete_while_v1(
-                new_pruning_point,
-                || !self.is_consensus_exiting.load(Ordering::Relaxed),
-                || self.prune(new_pruning_point, adjusted_retention_period_root),
-            ) {
-                warn!("Pruning deferred before snapshot readiness at {new_pruning_point}: {why}");
-                return false;
-            }
+            return self.capture_and_prune(new_pruning_point, Some(adjusted_retention_period_root));
         }
         true
     }
@@ -375,96 +385,76 @@ impl PruningProcessor {
         true
     }
 
-    /// F2a (t10 recovery): guarantee the NEW pruning point keeps a servable EVM
-    /// state anchor before its past is deleted. A retired-206 (`--evm-retire-206`)
-    /// node writes no per-block snapshot, its flat head has moved past the pp, and
-    /// §12 reconstruction anchors on CHECKPOINT rows — but the periodic (2048-
-    /// aligned) checkpoints below the pp are exactly what the GC deletes, so after
-    /// every pruning cycle such a node served pruned-IBD only if the pp happened to
-    /// land on a checkpoint (~1/2048). testnet-10's anchors ran in that state and
-    /// no peer could complete pruned IBD from them. Materializing `checkpoint[pp]`
-    /// HERE — while the sub-pp diffs still exist — closes the hole inductively:
-    /// each new pp anchors on the previous one (or on a periodic checkpoint), and a
-    /// freshly imported node gets its first anchor from
-    /// `import_pruning_point_evm_state`. Failure is a loud warn, never a block of
-    /// pruning: the node stays consensus-healthy, only its serving stays broken
-    /// (run `--evm-materialize-pp-anchor` to backfill a datadir already past help).
+    /// Recent history with retired per-block snapshots needs a verified EVM anchor
+    /// before the diffs used to reconstruct it can be deleted.
     #[cfg(feature = "evm")]
-    fn ensure_pp_evm_anchor(&self, new_pruning_point: BlockHash) {
+    fn ensure_pp_evm_anchor(&self, point: BlockHash) -> Result<(), String> {
         use crate::model::stores::evm::{
-            EvmCodeStoreReader, EvmHeaderStoreReader, EvmStateCheckpointStoreReader, EvmStateDiffStoreReader,
+            DbEvmStateCheckpointStore, EvmCodeStoreReader, EvmHeaderStoreReader, EvmStateCheckpointStoreReader,
+            EvmStateDiffStoreReader, EvmStateStoreReader,
         };
-
-        // Only an EFFECTIVE retire-206 node on `recent` history needs the anchor:
-        // non-retired nodes serve the kept 206[pp] row, archive retains all history,
-        // and `head` writes no diffs to materialize from (its startup warning
-        // already declares it non-serving).
-        let retire_effective =
-            self.config.evm_retire_206 && self.config.evm_flat_authoritative && self.config.evm_shadow_state_backend;
-        if !retire_effective
+        let retired = self.config.evm_retire_206 && self.config.evm_flat_authoritative && self.config.evm_shadow_state_backend;
+        if !retired
             || !self.config.evm_history_mode.writes_state_history()
             || self.config.evm_history_mode.retains_state_history_past_pruning()
         {
-            return;
+            return Ok(());
         }
-        // Pre-activation pruning point (no committed EVM header) has no state to anchor.
-        let header = match self.evm_header_store.get(new_pruning_point) {
-            Ok(h) => h,
-            Err(_) => return,
+        let l1 = self.headers_store.get_header(point).map_err(|e| format!("EVM anchor L1 header: {e}"))?;
+        if !self.config.is_evm_active(l1.daa_score) {
+            return Ok(());
+        }
+        let header = self.evm_header_store.get(point).map_err(|e| format!("EVM anchor header: {e}"))?;
+        if l1.evm_commitment_root != header.commitment_root() {
+            return Err("EVM header differs from pruning point commitment".into());
+        }
+        // A failed batch must never authorize a retry through a staged cache entry.
+        let anchors = DbEvmStateCheckpointStore::new(self.db.clone(), kaspa_database::prelude::CachePolicy::Empty);
+        let verify = |snapshot: &kaspa_consensus_core::evm::EvmStateSnapshot| {
+            let db = kaspa_evm::snapshot::seed_cachedb(snapshot).map_err(|e| format!("EVM anchor decoding: {e}"))?;
+            if kaspa_hashes::EvmH256::from_bytes(kaspa_evm::state::state_root(&db).0) != header.state_root {
+                return Err("EVM anchor differs from the committed state root".to_string());
+            }
+            Ok(())
         };
-        if self.evm_state_checkpoint_store.get(new_pruning_point).ok().flatten().is_some() {
-            return; // anchor already present (import-time or a periodic checkpoint)
-        }
-        let gathered = crate::processes::evm::gather_reconstruction_inputs(
-            new_pruning_point,
-            |b| self.evm_state_checkpoint_store.get(b),
-            |b| self.evm_state_diff_store.get(b),
-            // Pre-activation is judged by the L1 DAA score (see gather docs).
-            |b| self.headers_store.get_compact_header_data(b).map(|c| c.daa_score < self.config.params.evm_activation_daa_score),
-        );
-        let (seed, forward_diffs) = match gathered {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(
-                    "[evm] pruning-point anchor materialization for {new_pruning_point} could not gather inputs ({e}); \
-                     this node will NOT be able to serve pruned-IBD for this pruning point — run --evm-materialize-pp-anchor to backfill"
-                );
-                return;
+        if let Some(checkpoint) = anchors.get(point).map_err(|e| format!("reading EVM anchor: {e}"))? {
+            if checkpoint.block != point || checkpoint.evm_number != header.evm_number || checkpoint.state_root != header.state_root {
+                return Err("EVM checkpoint identity differs from the pruning point".into());
             }
+            return verify(&checkpoint.decode_snapshot().map_err(|e| format!("EVM checkpoint: {e}"))?);
+        }
+        let snapshot = if let Some(snapshot) = self.evm_state_store.get(point).optional().map_err(|e| format!("EVM snapshot: {e}"))? {
+            verify(&snapshot)?;
+            snapshot
+        } else {
+            let (seed, diffs) = crate::processes::evm::gather_reconstruction_inputs(
+                point,
+                |b| anchors.get(b),
+                |b| self.evm_state_diff_store.get(b),
+                |b| self.headers_store.get_compact_header_data(b).map(|c| !self.config.is_evm_active(c.daa_score)),
+            )
+            .map_err(|e| format!("EVM anchor inputs: {e}"))?;
+            kaspa_evm::reconstruct::reconstruct_evm_state(
+                &seed,
+                &diffs,
+                |h| self.evm_code_store.get(*h).ok().flatten(),
+                header.state_root,
+            )
+            .map_err(|e| format!("EVM anchor verification: {e}"))?
         };
-        match kaspa_evm::reconstruct::reconstruct_evm_state(
-            &seed,
-            &forward_diffs,
-            |h| self.evm_code_store.get(*h).ok().flatten(),
-            header.state_root,
-        ) {
-            Ok(snapshot) => {
-                let checkpoint = kaspa_consensus_core::evm::EvmStateCheckpointV1::build(
-                    new_pruning_point,
-                    header.evm_number,
-                    header.state_root,
-                    &snapshot,
-                );
-                let mut batch = WriteBatch::default();
-                self.evm_state_checkpoint_store.insert_batch(&mut batch, new_pruning_point, checkpoint).unwrap();
-                self.db.write(batch).unwrap();
-                info!(
-                    "[evm] materialized the pruning-point state anchor for {new_pruning_point} (evm number {}, {} diffs replayed) — pruned-IBD serving stays available",
-                    header.evm_number,
-                    forward_diffs.len()
-                );
-            }
-            Err(e) => {
-                warn!(
-                    "[evm] pruning-point anchor materialization for {new_pruning_point} failed root verification ({e}); \
-                     refusing to persist an unverified anchor — run --evm-materialize-pp-anchor to backfill"
-                );
-            }
-        }
+        let checkpoint =
+            kaspa_consensus_core::evm::EvmStateCheckpointV1::build(point, header.evm_number, header.state_root, &snapshot);
+        let mut batch = WriteBatch::default();
+        anchors.insert_batch(&mut batch, point, checkpoint).map_err(|e| format!("stage EVM anchor: {e}"))?;
+        self.db.write(batch).map_err(|e| format!("persist EVM anchor: {e}"))?;
+        info!("Materialized verified EVM pruning anchor {point}");
+        Ok(())
     }
 
     #[cfg(not(feature = "evm"))]
-    fn ensure_pp_evm_anchor(&self, _new_pruning_point: BlockHash) {}
+    fn ensure_pp_evm_anchor(&self, _point: BlockHash) -> Result<(), String> {
+        Ok(())
+    }
 
     // PR-9.5e: `pruning_point` is a block hash (BlockHash) despite the fn name; the
     // utxo_commitment read below is a 64-byte Hash64 (the MuHash accumulator commitment).
@@ -480,31 +470,23 @@ impl PruningProcessor {
         info!("Pruning point UTXO commitment was verified correctly (sanity test)");
     }
 
-    fn prune(&self, new_pruning_point: BlockHash, retention_period_root: BlockHash) {
+    fn prune(&self, new_pruning_point: BlockHash, retention_period_root: BlockHash) -> Result<(), String> {
         if self.config.is_archival {
             warn!("The node is configured as an archival node -- avoiding data pruning. Note this might lead to heavy disk usage.");
-            return;
+            return Ok(());
         }
 
         // BEFORE deleting anything below the new pruning point, make sure the
         // pruning point itself keeps a servable EVM state anchor — the sub-pp
         // diffs/checkpoints this materialization reads are exactly what the GC
         // below is about to delete.
-        self.ensure_pp_evm_anchor(new_pruning_point);
+        self.ensure_pp_evm_anchor(new_pruning_point)?;
 
         info!("Header and Block pruning: preparing proof and anticone data...");
 
-        let proof = match self.pruning_proof_manager.try_get_pruning_point_proof() {
-            Ok(proof) => proof,
-            Err(error) => {
-                warn!("Pruning paused before deletion: local proof unavailable: {error}");
-                return;
-            }
-        };
-        let data = self
-            .pruning_proof_manager
-            .get_pruning_point_anticone_and_trusted_data()
-            .expect("insufficient depth error is unexpected here");
+        let proof = self.pruning_proof_manager.try_get_pruning_point_proof().map_err(|e| format!("pruning proof: {e}"))?;
+        let data =
+            self.pruning_proof_manager.get_pruning_point_anticone_and_trusted_data().map_err(|e| format!("pruning anticone: {e}"))?;
 
         let genesis = self.past_pruning_points_store.get(0).unwrap();
 
@@ -659,7 +641,7 @@ impl PruningProcessor {
                 if self.is_consensus_exiting.load(Ordering::Relaxed) {
                     drop(prune_guard);
                     info!("Header and Block pruning interrupted: Process is exiting");
-                    return;
+                    return Err("consensus is exiting".into());
                 }
                 prune_guard.blocking_yield();
                 lock_acquire_time = Instant::now();
@@ -858,10 +840,7 @@ impl PruningProcessor {
         );
 
         if self.config.enable_sanity_checks {
-            if let Err(error) = self.assert_proof_rebuilding(proof, new_pruning_point) {
-                warn!("Pruning checkpoint not advanced: local proof rebuild unavailable: {error}");
-                return;
-            }
+            self.assert_proof_rebuilding(proof, new_pruning_point).map_err(|e| format!("pruning proof rebuild: {e}"))?;
             self.assert_data_rebuilding(data, new_pruning_point);
         }
 
@@ -873,6 +852,7 @@ impl PruningProcessor {
             self.db.write(batch).unwrap();
             drop(pruning_point_write);
         }
+        Ok(())
     }
 
     /// Adjusts the retention period root to latest pruning point sample that covers the retention period.

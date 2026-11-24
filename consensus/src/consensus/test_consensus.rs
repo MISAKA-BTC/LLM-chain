@@ -656,6 +656,11 @@ impl TestConsensus {
         self.consensus.db.write(batch).unwrap();
     }
 
+    #[cfg(all(test, feature = "evm"))]
+    pub(crate) fn recover_pruning_for_tests(&self) -> bool {
+        self.consensus.pruning_processor.recover_pruning_workflows_if_needed()
+    }
+
     /// The pruning sample this node recorded from `hash`'s point of view (`None` where it recorded none) — so a fixture can name the
     /// pruning-point history the node already derived when it establishes a sidecar import target (`import_pruning_points`).
     pub fn pruning_sample_from_pov_for_tests(&self, hash: BlockHash) -> Option<BlockHash> {
