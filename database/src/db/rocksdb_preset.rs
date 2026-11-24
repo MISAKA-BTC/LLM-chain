@@ -37,7 +37,7 @@ pub enum RocksDbPreset {
     ///
     /// Recommended for archival nodes on HDD storage.
     Hdd,
-    /// Keep adjacent, mostly identical Court journals in the same compressed data block.
+    /// Compress large Court journals inline while keeping small point reads local.
     PrivatePalw,
 }
 
@@ -111,8 +111,7 @@ impl RocksDbPreset {
             cache_opts.set_num_shard_bits(BLOCK_CACHE_SHARD_BITS);
             let mut block_opts = BlockBasedOptions::default();
             if *self == Self::PrivatePalw {
-                block_opts.set_block_size(64 << 20);
-                // Missing outpoints and optional PALW rows must not inflate an entire journal block.
+                // Missing outpoints and optional rows must not inflate a large Court journal.
                 block_opts.set_bloom_filter(10.0, false);
             }
             block_opts.set_block_cache(&Cache::new_lru_cache_opts(&cache_opts));
@@ -220,7 +219,7 @@ impl RocksDbPreset {
     pub fn description(&self) -> &'static str {
         match self {
             Self::Default => "Default preset - balanced for SSD/NVMe (64MB write buffer, standard compression)",
-            Self::PrivatePalw => "Private PALW drill with grouped Zstandard-compressed journal rows",
+            Self::PrivatePalw => "Private PALW drill with inline Zstandard-compressed journal rows",
             Self::Hdd => {
                 "HDD preset - optimized for hard disk drives (256MB write buffer, BlobDB, aggressive compression, rate limiting)"
             }
@@ -240,7 +239,7 @@ impl RocksDbPreset {
     pub fn memory_requirements(&self) -> &'static str {
         match self {
             Self::Default => "~4GB minimum, scales with --ram-scale",
-            Self::PrivatePalw => "64 MiB data blocks and a shared block cache per database",
+            Self::PrivatePalw => "128 MiB write buffer and a block cache per database",
             Self::Hdd => "~4GB minimum (256MB write buffer + 256MB cache + overhead), 8GB+ recommended for public RPC",
         }
     }

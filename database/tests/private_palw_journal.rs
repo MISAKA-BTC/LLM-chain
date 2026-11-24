@@ -4,7 +4,7 @@ use std::{error::Error, fs, time::Instant};
 
 #[test]
 #[ignore = "requires a stopped S3 consensus database after the second Studio admission"]
-fn grouped_court_journals_reopen_with_identical_values() -> Result<(), Box<dyn Error>> {
+fn compressed_court_journals_reopen_with_identical_values() -> Result<(), Box<dyn Error>> {
     let source = std::env::var_os("MISAKA_S3_COLD_CONSENSUS").ok_or("missing S3 consensus directory")?;
     let archive = DB::open_for_read_only(&Options::default(), source, false)?;
     let prefix = [u8::from(DatabaseStorePrefixes::PalwStateV2Deltas)];

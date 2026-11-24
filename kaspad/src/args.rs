@@ -4105,7 +4105,7 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
                 .require_equals(true)
                 .value_parser(clap::value_parser!(String))
                 .help("RocksDB configuration preset: 'default' (SSD/NVMe) or 'hdd' (optimized for hard disk drives with BlobDB, compression, rate limiting). \
-                       HDD preset recommended for archival nodes on HDD storage (see docs/operations/node/archival.md). The private-palw preset groups Court journals in salted private-integration-clock drills.")
+                       HDD preset recommended for archival nodes on HDD storage (see docs/operations/node/archival.md). The private-palw preset compresses Court journals inline in salted private-integration-clock drills.")
         )
         .arg(
             Arg::new("rocksdb-wal-dir")
