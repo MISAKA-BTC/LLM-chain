@@ -76,6 +76,34 @@ def admission_view(client, model, executor, seats):
     return dict(issues=issues, seatOperators=operators, modelAllocation=models, assignment=assignment, feeOutputs=floats)
 
 
+def claim_observation(client, expected, tip, claim):
+    reply = read_claim_detail(client, claim)
+    require(reply['available'], 'native claim view unavailable')
+    detail = None
+    if reply['found']:
+        detail = json.loads(reply['viewJson'])
+        if detail['tipBlock'] != tip:
+            raise ContextMoved('claim selected tip changed')
+        require(detail['claim']['claimId'] == claim, 'native detail names another claim')
+    kernel = client.call('getPalwKernelClaim', dict(claimId=claim))
+    encoded = kernel.get('diagnosticJson')
+    diagnostic = None
+    if encoded:
+        diagnostic = json.loads(encoded)
+        require(diagnostic['schema_version'] == 1 and diagnostic['claim'] == claim
+                and diagnostic['genesis'] == expected['genesisHash']
+                and diagnostic['config_id'] == expected['consensusParamsId'],
+                'native diagnostic identity mismatch')
+        if diagnostic['selected_parent'] != tip:
+            raise ContextMoved('native diagnostic selected parent changed')
+    vesting = client.call('getPalwRewardVesting', dict(bond='', payoutAddress='', claimId=claim,
+                                                       limit=1, after='', execAfter=''))
+    require(vesting['available'], 'native tip state root unavailable')
+    if detail and vesting['native']['tipDaa'] != detail['tipDaa']:
+        raise ContextMoved('claim and tip state read at different DAA')
+    return detail, hash64(vesting['stateRoot']), diagnostic
+
+
 def observe(config, databases=None, claim=None):
     boot = json.loads(Path(config['registration']['bootstrap']).read_bytes())
     expected = dict(genesisHash=boot['profile']['genesis'], consensusParamsId=boot['profile']['consensusParamsId'])
@@ -101,19 +129,20 @@ def observe(config, databases=None, claim=None):
                 if any(p['sink'] != tip or p['virtualDaaScore'] != points[0]['virtualDaaScore'] for p in points):
                     raise ContextMoved('three peers have different selected tips')
                 if claim:
-                    rows = []
-                    for client in clients:
-                        reply = read_claim_detail(client, hash64(claim))
-                        require(reply['available'] and reply['found'], 'native claim detail unavailable')
-                        detail = json.loads(reply['viewJson'])
-                        if detail['tipBlock'] != tip:
-                            raise ContextMoved('claim selected tip changed')
-                        rows.append(detail)
+                    reads = [claim_observation(c, expected, tip, hash64(claim)) for c in clients]
+                    rows = [r[0] for r in reads]
                 else:
                     rows = [admission_view(c, fp['tir_class_id'], executor, seats) for c in clients]
                 if any(c.call('getBlockDagInfo')['sink'] != tip for c in clients):
                     raise ContextMoved('selected tip changed during read')
                 require(rows[1:] == rows[:-1], 'three native observations differ at the same tip')
+                if claim:
+                    roots = {r[1] for r in reads}
+                    require(len(roots) == 1, 'applied PALW roots differ at a common selected tip')
+                    return dict(genesis=expected['genesisHash'], sink=tip, daa=points[0]['virtualDaaScore'],
+                                claim=claim, found=rows[0] is not None, stateRoot=roots.pop(), native=rows[0],
+                                peers=[dict(port=p['json'], diagnostic=r[2], diagnosticAvailable=r[2] is not None)
+                                       for p,r in zip(config['peers'],reads)])
                 if provider_issue:
                     rows[0]['issues'].append(provider_issue)
                 return dict(genesis=expected['genesisHash'], sink=tip, daa=points[0]['virtualDaaScore'],

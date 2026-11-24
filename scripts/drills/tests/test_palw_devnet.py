@@ -96,3 +96,40 @@ class DevnetTests(unittest.TestCase):
                                                 [('studio', 1, dict(address='seat'), 0)], step)
             fresh.assert_not_called()
             miner.call.assert_called_once_with('submitTransaction', dict(transaction=tx, allowOrphan=False))
+
+    def test_diagnose_reads_native_stages_and_retries_a_moving_parent(self):
+        from unittest.mock import Mock
+        from palw_devnet_live import claim_observation, ContextMoved
+        claim, tip, root = ('1'*128, '2'*128, '3'*128)
+        expected = dict(genesisHash='4'*128, consensusParamsId='5'*64)
+        diagnostic = dict(schema_version=1, claim=claim, genesis=expected['genesisHash'],
+                          config_id=expected['consensusParamsId'], selected_parent=tip,
+                          stages=[dict(code='PALW.FINAL_PENDING')])
+        client = Mock()
+        missing = dict(available=True, found=False)
+        client.call.side_effect = [missing, dict(diagnosticJson=json.dumps(diagnostic)),
+                                   dict(available=True, native=dict(tipDaa=100), stateRoot=root)]
+        detail, observed_root, observed = claim_observation(client, expected, tip, claim)
+        self.assertIsNone(detail)
+        self.assertEqual((observed_root, observed), (root, diagnostic))
+        diagnostic['selected_parent'] = '6'*128
+        client.call.side_effect = [missing, dict(diagnosticJson=json.dumps(diagnostic))]
+        with self.assertRaises(ContextMoved):
+            claim_observation(client, expected, tip, claim)
+
+    def test_award_resume_selects_audited_receipt_before_original_claim(self):
+        from unittest.mock import patch
+        from palw_devnet_run import resume_options
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'studio').mkdir()
+            (root / 'manifest').write_text('{}')
+            cfg = dict(registration=dict(bootstrap=str(root / 'manifest')))
+            with patch('palw_devnet_run.warmup_checkpoint') as check:
+                (root / 'studio/original.json').write_text('{}')
+                self.assertEqual(resume_options(root,cfg),dict(resume_claim=root))
+                self.assertTrue(check.call_args.kwargs['admitted'])
+                (root / 'studio/receipt-checkpoint.json').write_text(json.dumps(
+                    dict(receiptAudit=dict(nativeReceiptEnvelopeValidated=True))))
+                self.assertEqual(resume_options(root,cfg),dict(resume_settlement=root))
+                self.assertTrue(check.call_args.kwargs['settlement'])

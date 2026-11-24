@@ -74,7 +74,9 @@ def preflight(args):
 
 def initialize(args, report):
     home = args.home.resolve()
-    home.mkdir(parents=True, mode=0o700, exist_ok=False)
+    home.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if any(p.name != 'fast' or p.is_symlink() or not p.is_dir() for p in home.iterdir()):
+        raise ValueError('initialization needs an empty home or a home containing only fast results')
     tools, files = report['binaries'], report['artifacts']
     base = args.port_base
     node = tools['misaka-rfc12-private-node']
@@ -187,7 +189,7 @@ def main():
             if args.command == 'up':
                 from palw_devnet_snapshot import lifecycle_lock
                 with lifecycle_lock(home):
-                    if not home.exists():
+                    if not (home / 'run.json').is_file():
                         report = preflight(args)
                         if report['errors']:
                             print(json.dumps(report, indent=2))
@@ -203,6 +205,8 @@ def main():
             result = observe(read(args.config or args.home / 'run.json'), args.databases,
                              args.claim if args.command == 'diagnose' else None)
             print(json.dumps(result, indent=2))
+            if args.command == 'diagnose':
+                return 0 if result['found'] or any(p['diagnosticAvailable'] for p in result['peers']) else 2
             return 2 if result['native'].get('issues') else 0
         result = preflight(args)
         if not result['errors'] and args.command == 'init':

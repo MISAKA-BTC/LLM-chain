@@ -31,8 +31,7 @@ logs, DBs and inference material inside the private working directory.
 The default home is `.palw-devnet/tfo3`. Set `--home` on all commands to select
 another directory. Use `--port-base` when the default loopback ports are busy.
 `up` runs in the foreground and creates a fresh salted genesis on first use.
-`init` exports the environment without launching services. It refuses an existing
-directory. Binary and input hashes, seats, genesis, domain and consensus identity
+`init` exports the environment without launching services. It accepts an empty home or one containing only Fast test results. Binary and input hashes, seats, genesis, domain and consensus identity
 are recorded in `environment.json`. On subsequent starts the owner checks the
 inputs and reopens the existing databases. An interrupted signed registration
 may require the specific checkpoint options in `protected_private_registration_run.py`.
@@ -56,13 +55,18 @@ prerequisites before invoking the Studio workflow and stores the readback in
 model allocation, executor assignment, bond status and fee outputs at one tip.
 Use `--databases DIR` to include persisted seat fee change outputs on an existing
 run. `diagnose` returns the native claim detail on all peers after checking that
-their selected state agrees. `--config RUN_JSON` selects an existing P200 environment
+their selected state and applied PALW root agree. It also reads op 210's
+versioned diagnostic when available and reports each peer's local failure
+separately. Older binaries report `diagnosticAvailable: false`. `--config RUN_JSON` selects an existing P200 environment
 for read-only checks.
 
 `current` names the active or last run under the home. Its directory contains
 the native node logs under `clock/`, funding transactions, registration and
 Studio evidence as each stage completes. `down` requests cooperative shutdown
 of the owning process. Re-run `up` with the same home to continue warmup.
+Once the original claim has been admitted, `up` follows the saved Studio
+job, signed carrier and original admission. If a validated receipt checkpoint
+exists, it resumes the payout audit for that receipt.
 After a clean stop, capture or restore the private environment:
 
 ```sh

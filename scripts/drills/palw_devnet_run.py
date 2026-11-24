@@ -8,7 +8,10 @@ import tempfile
 import threading
 import time
 
-from protected_private_registration_run import run, studio_lifecycle, write_new
+from protected_private_registration_run import (
+    receipt_checkpoint, resume_admitted_studio, resume_receipt_settlement,
+    run, studio_lifecycle, warmup_checkpoint, write_new,
+)
 from palw_devnet_live import observe
 from palw_devnet_assignment import ensure_assignment
 from rfc12_acceptance_observe import sha256_file
@@ -41,7 +44,7 @@ def control(home, command):
             out = latest(home)
             if command == 'award' and not (out / 'registered.json').exists():
                 raise ValueError(f'registration has not completed: {out}')
-            (out / (command + '.request')).touch(exist_ok=command == 'down')
+            (out / (command + '.request')).touch(exist_ok=True)
             return out
         raise ValueError('devnet is stopped')
 
@@ -66,21 +69,33 @@ def wait_command(home, out, command):
     return result['exitCode']
 
 
+def resume_options(previous, cfg):
+    if previous is None:
+        return {}
+    bootstrap = json.loads(Path(cfg['registration']['bootstrap']).read_bytes())
+    if (previous / 'studio/receipt-checkpoint.json').is_file():
+        receipt_checkpoint(previous)
+        stage = 'settlement'
+    elif (previous / 'studio/original.json').is_file():
+        stage = 'claim'
+    elif (previous / 'registration-result.json').is_file():
+        stage = 'studio'
+    elif not (previous / 'registration').exists():
+        stage = 'warmup'
+    else:
+        raise ValueError(f'registration interrupted; inspect signed submission checkpoint: {previous}')
+    # Validate before publishing a successor. A rejected checkpoint stays current.
+    warmup_checkpoint(cfg, previous, bootstrap, studio=stage == 'studio', admitted=stage in ('claim','settlement'),
+                      settlement=stage == 'settlement')
+    return {'resume_' + stage: previous}
+
+
 def serve(home, cfg):
     with (home / 'owner.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
-        resume = {}
-        if previous:
-            if (previous / 'studio/original.json').exists():
-                raise ValueError(f'admitted claim requires claim-checkpoint continuation: {previous}')
-            if (previous / 'registration-result.json').exists():
-                resume['resume_studio'] = previous
-            elif not (previous / 'registration').exists():
-                resume['resume_warmup'] = previous
-            else:
-                raise ValueError(f'registration interrupted; inspect signed submission checkpoint: {previous}')
+        resume = resume_options(previous, cfg)
         # run() owns creation of the fresh output. The lock serializes names and publication.
         out = home / f'run-{time.time_ns()}'
         with tempfile.NamedTemporaryFile('w', dir=home, delete=False) as pointer:
@@ -95,6 +110,11 @@ def serve(home, cfg):
                     return
 
         def registered(registration, clients, step, logs, executor):
+            if 'resume_settlement' in resume or 'resume_claim' in resume:
+                write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash'], resumed=True))
+                if 'resume_settlement' in resume:
+                    return resume_receipt_settlement(cfg, out, previous, registration, clients, step)
+                return resume_admitted_studio(cfg, out, previous, registration, clients, step, logs, executor)
             if 'capitalAssignmentSigner' in cfg['studio']:
                 ensure_assignment(cfg, out, clients, step)
             write_new(out / 'registered.json', dict(genesis=registration['expected']['genesisHash']))
