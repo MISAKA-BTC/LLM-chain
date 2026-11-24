@@ -1,4 +1,6 @@
 //! Recheck a selected, signed private receipt against its later committed spend ledger.
+#[path = "tfo3-consumed-receipt/frontier_path.rs"]
+mod frontier_path;
 #[path = "tfo3-consumed-receipt/storage_window.rs"]
 mod storage_window;
 
@@ -67,6 +69,33 @@ fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 /// Identify the retained attempt behind the state's actual settlement frontier.
+/// Stored Gate C clocks at the selected point, including an undrawn Final.
+/// An old or damaged row must not look like a claim still waiting to be committed.
+fn certification_progress(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    claim: &Hash64,
+) -> Result<Option<serde_json::Value>, Box<dyn Error>> {
+    use kaspa_consensus_core::palw_security_certification_v1::{
+        PALW_SECURITY_CERTIFICATION_TABLE_V1, PalwClaimCertificationRowV1, certification_claim_key_v1, palw_certification_id_v1,
+    };
+    let key = certification_claim_key_v1(&palw_certification_id_v1(claim));
+    let Some(bytes) = state.kernel_route_state_v1().and_then(|route| route.aux.get(&(PALW_SECURITY_CERTIFICATION_TABLE_V1, key)))
+    else {
+        return Ok(None);
+    };
+    let row: PalwClaimCertificationRowV1 = borsh::from_slice(bytes)?;
+    let policy = &params.rfc0018_v1().ok_or("certification row without RFC-0018 parameters")?.certification;
+    let required_span = row.committed_span.saturating_add(policy.anchor_delay_spans.max(1));
+    Ok(Some(json!({
+        "finalDaa":row.final_daa, "committedDaa":row.committed_daa, "committedSpan":row.committed_span,
+        "currentAnchorSpan":state.round_seed_anchor().map(|a|a.span), "requiredAnchorSpan":required_span,
+        "certifyByDaa":row.committed_daa.saturating_add(policy.certify_by_daa),
+        "drawnDaa":row.anchor.map(|_|row.drawn_daa), "attestationDeadlineDaa":row.anchor.map(|_|row.deadline_daa),
+        "drawnPositions":row.draws.len(), "attestations":row.attestations.len(), "outcomeDaa":row.outcome.map(|(_,daa)|daa)
+    })))
+}
+
 fn frontier_attempt(state: &PalwChainStateV2, params: &PalwStateParamsV2) -> Option<serde_json::Value> {
     let (blue_score, block) = state.safe_frontier();
     state.claims_iter().find_map(|(id, claim)| {
@@ -201,6 +230,7 @@ enum ColdRead {
     Settlement(u64),
     Retention(Hash64),
     StorageWindow(usize),
+    FrontierPath,
 }
 
 /// Exercise the native reorg journal on a cold snapshot, using the payment child's
@@ -258,6 +288,10 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    if matches!(mode, ColdRead::FrontierPath) {
+        println!("{}", frontier_path::trace(db, &headers, &store, &applied, &bundle.state, point)?);
+        return Ok(());
+    }
     if let ColdRead::StorageWindow(blocks) = mode {
         let pending = applied.claims_iter().filter(|(_, claim)| !claim.phase.is_terminal()).count();
         println!("{}", storage_window::measure(db, &store, &headers, point, blocks, pending)?);
@@ -315,7 +349,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
                     next,
                 )
             });
-            attempts.push(json!({"g14PanelSeed": seed, "claim": detail["claim"], "gateCGoverns": detail["gateCGoverns"], "bindBackstopDaa": detail["bindBackstopDaa"]}));
+            attempts.push(json!({"certificationProgress":certification_progress(&applied, &bundle.state, id)?, "g14PanelSeed": seed, "claim": detail["claim"], "gateCGoverns": detail["gateCGoverns"], "bindBackstopDaa": detail["bindBackstopDaa"]}));
         }
         println!(
             "{}",
@@ -503,6 +537,10 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-frontier-path") {
+        let [_, db, policy, salt] = args.as_slice() else { return Err("expected DB POLICY SALT".into()) };
+        return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::FrontierPath);
+    }
     if args.first().is_some_and(|arg| arg == "--cold-storage-window") {
         let [_, db, policy, salt, blocks] = args.as_slice() else { return Err("expected DB POLICY SALT BLOCK_COUNT".into()) };
         let count = blocks.to_str().ok_or("invalid block count")?.parse()?;

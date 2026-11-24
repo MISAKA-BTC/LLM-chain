@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import tempfile
 import threading
 import time
@@ -132,12 +133,31 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
     return {'resume_' + stage: previous}
 
 
-def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss=False):
+def settlement_stop_reason(home, deadline, minimum_free):
+    if time.monotonic() >= deadline:
+        return 'settlement time budget reached'
+    try:
+        free = shutil.disk_usage(home).free
+    except OSError as error:
+        return f'cannot measure settlement volume: {error}'
+    if free < minimum_free:
+        return f'settlement volume has {free} bytes free, requires {minimum_free}'
+    return None
+
+
+def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss=False, settlement_budget=None):
+    if settlement_budget:
+        seconds, minimum_free = settlement_budget
+        if min(seconds, minimum_free) <= 0 or after_ticket_loss:
+            raise ValueError('settlement budget requires positive limits and an existing award')
+        deadline = time.monotonic() + seconds
     with (home / 'owner.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
         resume = resume_options(previous, cfg, after_ticket_loss=after_ticket_loss)
+        if settlement_budget and 'resume_settlement' not in resume:
+            raise ValueError('bounded settlement requires a validated award payout checkpoint')
         gateway_build = None
         if resume_gateway is not None:
             if 'resume_studio' not in resume and not after_ticket_loss:
@@ -164,9 +184,14 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
 
         stopped = threading.Event()
 
+        stop_reason = None
+
         def stop_requested():
+            nonlocal stop_reason
             while not stopped.wait(.5):
-                if (out / 'down.request').exists():
+                if settlement_budget:
+                    stop_reason = settlement_stop_reason(home, deadline, minimum_free)
+                if stop_reason or (out / 'down.request').exists():
                     os.kill(os.getpid(), signal.SIGINT)
                     return
 
@@ -206,6 +231,10 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
                 raise ValueError('next Studio inference requires a new prompt')
             return run_queue(cfg, out, registration, clients, step, logs, executor, prompt, gateway_build=gateway_build)
 
+        if settlement_budget:
+            reason = settlement_stop_reason(home, deadline, minimum_free)
+            if reason:
+                raise ValueError(reason)
         watcher = threading.Thread(target=stop_requested, daemon=True)
         watcher.start()
         try:
@@ -220,7 +249,7 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             return code
         except KeyboardInterrupt:
             if out.is_dir():
-                write_new(out / 'exit.json', dict(status='stopped', exitCode=130))
+                write_new(out / 'exit.json', dict(status='stopped', exitCode=130, **({'reason': stop_reason} if stop_reason else {})))
             print(json.dumps(dict(status='stopped', run=str(out))))
             return 130
         except Exception as error:

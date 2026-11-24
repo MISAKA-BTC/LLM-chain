@@ -12,6 +12,36 @@ from rfc12_acceptance_observe import sha256_file
 
 
 class DevnetTests(unittest.TestCase):
+    def test_bounded_settlement_requires_existing_award_and_space(self):
+        from unittest.mock import patch
+        from palw_devnet_run import serve, settlement_stop_reason
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_run.verify_inputs'), patch('palw_devnet_run.run') as runner:
+            home = Path(tmp)
+            with patch('palw_devnet_run.resume_options', return_value={'resume_claim': home}):
+                with self.assertRaisesRegex(ValueError, 'award payout'):
+                    serve(home, {'node': 'unused'}, settlement_budget=(30, 1))
+            with patch('palw_devnet_run.resume_options', return_value={'resume_settlement': home}):
+                with self.assertRaisesRegex(ValueError, 'bytes free'):
+                    serve(home, {'node': 'unused'}, settlement_budget=(30, 2**62))
+            runner.assert_not_called()
+            self.assertIn('time budget', settlement_stop_reason(home, 0, 1))
+            self.assertIn('cannot measure', settlement_stop_reason(home / 'missing', float('inf'), 1))
+
+    def test_bounded_settlement_stops_the_owned_run_and_records_the_reason(self):
+        import time
+        from unittest.mock import patch
+        from palw_devnet_run import serve
+        def pending(cfg, out, registered, **kwargs):
+            out.mkdir()
+            time.sleep(4)
+            self.fail('settlement watcher did not interrupt the run')
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_run.verify_inputs'):
+            home = Path(tmp)
+            with patch('palw_devnet_run.resume_options', return_value={'resume_settlement': home}), patch('palw_devnet_run.run', pending):
+                self.assertEqual(serve(home, {'node': 'unused'}, settlement_budget=(1, 1)), 130)
+            result = json.loads(next(home.glob('run-*/exit.json')).read_text())
+            self.assertEqual((result['status'], result['reason']), ('stopped', 'settlement time budget reached'))
+
     def test_genesis_executor_is_physically_separate_from_every_other_seat(self):
         topology = peers(54000, isolate_executor=True)
         self.assertEqual(topology[1]['seat'], 0)

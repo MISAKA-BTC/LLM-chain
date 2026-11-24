@@ -178,6 +178,8 @@ def main():
     parser.add_argument('--databases', type=Path, help='owned directory containing peer-0..2 for persisted fee outputs')
     parser.add_argument('--claim', help='native claim id for diagnose')
     parser.add_argument('--prompt', help='submit this prompt as a fresh live Studio inference')
+    parser.add_argument('--settlement-budget', nargs=2, type=int, metavar=('SECONDS', 'MIN_FREE_BYTES'),
+                        help='resume one validated award payout, stopping at either limit')
     parser.add_argument('--resume-node', type=Path, help='resume on a rebuilt private node, recording its path and SHA-256')
     parser.add_argument('--resume-gateway', type=Path, help='use a rebuilt local gateway for a new Studio request on a registered snapshot')
     parser.add_argument('--after-ticket-loss', action='store_true', help='run a new Studio job on the existing ledger after a confirmed terminal loss')
@@ -195,6 +197,8 @@ def main():
     try:
         if (args.short_award or args.genesis_model) and args.command not in ('init', 'up'):
             parser.error('select a genesis profile with init or up')
+        if args.settlement_budget and (args.command != 'up' or min(args.settlement_budget) <= 0 or args.after_ticket_loss):
+            parser.error('--settlement-budget requires up, positive limits and an existing award')
         if args.rolling and (args.command != 'snapshot' or args.registered):
             parser.error('--rolling requires a non-registration snapshot')
         if args.registered and args.command != 'snapshot':
@@ -227,6 +231,8 @@ def main():
             from palw_devnet_run import serve, control, wait_command
             if args.command == 'up':
                 from palw_devnet_snapshot import lifecycle_lock
+                if args.settlement_budget and not (home / 'run.json').is_file():
+                    raise ValueError('bounded settlement requires an existing devnet home')
                 with lifecycle_lock(home):
                     if not (home / 'run.json').is_file():
                         report = preflight(args)
@@ -239,7 +245,8 @@ def main():
                         expected = (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/S3/') if args.short_award else (b'MISAKA/TFO3/G1/', b'MISAKA/TFO3/G2/')
                         if not bytes.fromhex(cfg['registration']['salt']).startswith(expected):
                             raise ValueError('the existing home belongs to a different genesis profile')
-                    return serve(home, cfg, args.resume_node, args.resume_gateway, after_ticket_loss=args.after_ticket_loss)
+                    return serve(home, cfg, args.resume_node, args.resume_gateway, after_ticket_loss=args.after_ticket_loss,
+                                 settlement_budget=args.settlement_budget)
             out = control(home, args.scenario or args.command, args.prompt)
             return wait_command(home, out, args.scenario or args.command)
         if args.online or args.command == 'diagnose':
