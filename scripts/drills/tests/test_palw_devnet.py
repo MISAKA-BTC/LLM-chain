@@ -67,3 +67,32 @@ class DevnetTests(unittest.TestCase):
             (root / 'outside').symlink_to('../other')
             with self.assertRaisesRegex(ValueError, 'external snapshot symlink'):
                 inventory(root, root)
+
+    def test_funding_resume_reuses_only_retained_wallet_transaction(self):
+        from unittest.mock import Mock, patch
+        import protected_private_registration_run as workflow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / 'fund-studio'
+            directory.mkdir()
+            txid = '1' * 128
+            tx = dict(verboseData=dict(transactionId=txid))
+            (directory / 'signed.json').write_text(json.dumps(tx))
+            (directory / 'wallet.stdout').write_text(json.dumps(dict(ok=True, dryRun=False, to='seat', txid=txid)))
+            miner, owner = Mock(), Mock()
+            mined = False
+
+            def step():
+                nonlocal mined
+                mined = miner.call.called
+
+            def funds(*args, transaction=None, **kwargs):
+                return {'outpoint':txid+':0'} if mined and transaction == txid else None
+
+            miner.call.return_value = dict(transactionId=txid)
+            with patch.object(workflow, 'independent_funding', side_effect=funds), patch.object(workflow, 'fund_private_carriers') as fresh:
+                workflow.resume_pending_funding(root, root / 'next', {}, {}, {}, [], [miner, owner],
+                                                [('studio', 1, dict(address='seat'), 0)], step)
+            fresh.assert_not_called()
+            miner.call.assert_called_once_with('submitTransaction', dict(transaction=tx, allowOrphan=False))

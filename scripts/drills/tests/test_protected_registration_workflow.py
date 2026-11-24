@@ -184,7 +184,14 @@ class RegistrationTests(unittest.TestCase):
                                 commandTimeoutSeconds=5, salt='59' * 32)
             main = dict(address='private main', seedFile='main.seed')
             bond = dict(address='private seat', bondOutpoint=f'{h(20)}:0', feeFloatOutpoint=f'{h(21)}:0')
-            clients = [BaseRpc(), BaseRpc()]
+            class FundedWalletRpc(BaseRpc):
+                def call(self, method, params=None):
+                    if method == 'getMempoolEntry':
+                        self_id = params['transactionId']
+                        return {'mempoolEntry': {'transaction': {'verboseData': {'transactionId': self_id}}}}
+                    return super().call(method, params)
+
+            clients = [FundedWalletRpc(), BaseRpc()]
             boot = dict(main=main, profile=dict(saltId='ec7f746d72e5b4d1'))
             peers = [dict(borsh=53502), dict(borsh=53512)]
             recipients = [('studio', 0, bond, 20)]
@@ -214,6 +221,8 @@ class RegistrationTests(unittest.TestCase):
                         side_effect=[accepted, AcceptancePending(), accepted, accepted])):
                 fund_private_carriers(root, registration, boot, clients[0].expected, peers, clients, recipients, step)
                 submit.assert_called_once()
+            signed = json.loads((root / 'fund-studio/signed.json').read_bytes())
+            self.assertEqual(signed['verboseData']['transactionId'], h(22))
             result = json.loads((root / 'fund-studio/acceptance.json').read_text())
             self.assertTrue(ready)
             self.assertEqual(result['outputs'], [dict(outpoint=f'{h(22)}:0', amountSompi=10_000_000_000)] * 2)

@@ -282,6 +282,17 @@ def fund_private_carriers(output, registration, bootstrap, expected, peers, clie
                 and result['from'] == main['address'] and result['to'] == bond['address'],
                 'wallet response differs from private carrier funding intent')
         txid = hash64(result['txid'])
+        # Keep the exact signed bytes while they are still in the funded peer's
+        # pool. A restart may discard unconfirmed transactions.
+        try:
+            entry = clients[owner].call('getMempoolEntry', dict(transactionId=txid,
+                includeOrphanPool=False, filterTransactionPool=False))['mempoolEntry']
+        except RuntimeError as error:
+            if 'not found' not in str(error):
+                raise
+        else:
+            require(entry['transaction']['verboseData']['transactionId'] == txid, 'unexpected funding transaction')
+            write_receipt_checkpoint(directory / 'signed.json', entry['transaction'])
         observation = dict(origin, transactionId=txid)
         while True:
             try:
@@ -302,6 +313,48 @@ def fund_private_carriers(output, registration, bootstrap, expected, peers, clie
             except (AcceptancePending, ContextMoved):
                 pass
             step()
+
+
+def resume_pending_funding(source, output, registration, bootstrap, expected, peers, clients, recipients, step):
+    """Finish confirming an already submitted payment before registration resumes."""
+    history = [source]
+    while (source / 'warmup-resume.json').exists():
+        source = Path(json.loads((source / 'warmup-resume.json').read_bytes())['source'])
+        history.append(source)
+    if any((run_dir / 'carrier-funding.json').exists() for run_dir in history):
+        return
+    for label, owner, bond, minimum in recipients:
+        if independent_funding(clients[owner], bond, minimum, require_reservation=False):
+            continue
+        directories = [run_dir / ('fund-' + label) for run_dir in history if (run_dir / ('fund-' + label)).exists()]
+        if not directories:
+            fund_private_carriers(output, registration, bootstrap, expected, peers, clients,
+                                  [(label, owner, bond, minimum)], step)
+            continue
+        require(len(directories) == 1, f'ambiguous {label} funding history')
+        directory = directories[0]
+        require((directory / 'wallet.stdout').is_file(), f'no confirmed {label} funding or saved wallet submission')
+        wallet = json.loads((directory / 'wallet.stdout').read_bytes())
+        require(wallet['ok'] and not wallet['dryRun'] and wallet['to'] == bond['address'],
+                'unexpected saved private funding recipient')
+        txid = hash64(wallet['txid'])
+        signed = directory / 'signed.json'
+        for attempt in range(8):
+            if all(independent_funding(c, bond, minimum, require_reservation=False, transaction=txid) for c in clients):
+                break
+            if attempt == 1 and signed.is_file():
+                tx = json.loads(signed.read_bytes())
+                require(tx['verboseData']['transactionId'] == txid, 'funding checkpoint transaction changed')
+                try:
+                    reply = clients[0].call('submitTransaction', dict(transaction=tx, allowOrphan=False))
+                    require(reply['transactionId'] == txid, 'funding resubmission id changed')
+                except RuntimeError:
+                    pending = clients[0].call('getMempoolEntry', dict(transactionId=txid,
+                        includeOrphanPool=False, filterTransactionPool=False))['mempoolEntry']
+                    require(pending['transaction']['verboseData']['transactionId'] == txid, 'funding carrier unavailable')
+            step()
+        else:
+            raise ValueError(f'confirmed {label} funding unavailable for saved transaction {txid}')
 
 
 def apply_fee_outpoints(bootstrap, overrides):
@@ -631,6 +684,8 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
         if fund_from_genesis and checkpoint is None:
             fund_private_carriers(output, registration, bootstrap, expected, peers, clients, recipients, step)
             view = wait_until(time.monotonic() + step_timeout, agreement)
+        if resume_warmup and fund_from_genesis:
+            resume_pending_funding(resume_warmup, output, registration, bootstrap, expected, peers, clients, recipients, step)
         if resume_claim is None:
             funding = {label: require_independent_funding(clients[owner], bond, minimum, require_reservation=False)
                        for label, owner, bond, minimum in recipients}
