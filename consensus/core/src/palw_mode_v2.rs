@@ -1115,7 +1115,7 @@ impl PalwConsensusParamsV2 {
     pub fn is_genesis_model_registration(
         &self,
         state: &crate::palw_state_v2::PalwChainStateV2,
-        genesis_daa: u64,
+        genesis: &crate::config::genesis::GenesisBlock,
         class: Hash64,
         artifact: Hash64,
     ) -> Result<bool, &'static str> {
@@ -1130,13 +1130,31 @@ impl PalwConsensusParamsV2 {
                 | Object::ClassRegisteredTirV1 { class_id, artifact_root, pwu_rule, slash_value_per_pwu, .. }
                     if *class_id == class =>
                 {
-                    if row.registered_daa != genesis_daa
+                    if row.registered_daa != genesis.daa_score
                         || row.registrant_bond.is_some()
                         || *artifact_root != artifact
                         || *pwu_rule != row.pwu_rule
                         || *slash_value_per_pwu != row.slash_value_per_pwu
                     {
                         return Err("selected class differs from the immutable genesis registration");
+                    }
+                    if self.state.class_registration_origin_active_at(genesis.daa_score) {
+                        use crate::palw_class_registration_origin_v1::{
+                            PALW_CLASS_REGISTRATION_ORIGIN_ROW_VERSION_V1, palw_class_registration_origin_of_v1,
+                            palw_class_registration_origin_row_v1,
+                        };
+                        let origin = palw_class_registration_origin_row_v1(state.kernel_route_state_v1(), &class)
+                            .ok_or("missing genesis registration origin")?;
+                        let contract =
+                            palw_class_registration_origin_of_v1(object).map_err(|_| "invalid genesis admission carriage")?;
+                        if origin.version != PALW_CLASS_REGISTRATION_ORIGIN_ROW_VERSION_V1
+                            || origin.class_id != class
+                            || origin.block != genesis.hash
+                            || origin.daa_score != genesis.daa_score
+                            || Some((origin.door, origin.admission_digest)) != contract
+                        {
+                            return Err("selected registration origin differs from genesis");
+                        }
                     }
                     return Ok(true);
                 }

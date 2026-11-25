@@ -1453,7 +1453,7 @@ impl ConsensusApi for Consensus {
         if tip != parent {
             return Err("model-control selected parent changed".into());
         }
-        let genesis = bundle.is_genesis_model_registration(&state, self.config.params.genesis.daa_score, class, artifact)?;
+        let genesis = bundle.is_genesis_model_registration(&state, &self.config.params.genesis, class, artifact)?;
         Ok(!genesis)
     }
 

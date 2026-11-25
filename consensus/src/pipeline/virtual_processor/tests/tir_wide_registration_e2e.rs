@@ -668,6 +668,26 @@ fn isolated_wide_carrier_origin_boxed_verification(
             wrong_artifact.0[0] ^= 1;
             assert!(tir_registration_admission_bytes_v2(payload, class, wrong_artifact).is_none());
         }
+        // Retain the base class row fields but substitute the admission carriage
+        // from the later, genuinely accepted TIR registration.
+        let base = bundle.state.base_class_id();
+        let base_row = state.class(&base).unwrap();
+        let mut substituted = mined.object.clone();
+        let Obj::ClassRegisteredTirV1 { class_id: substituted_class, artifact_root, pwu_rule, slash_value_per_pwu, .. } =
+            &mut substituted
+        else {
+            unreachable!()
+        };
+        *substituted_class = base;
+        *artifact_root = base_row.artifact_root;
+        *pwu_rule = base_row.pwu_rule;
+        *slash_value_per_pwu = base_row.slash_value_per_pwu;
+        let mut substituted_bundle = bundle.clone();
+        substituted_bundle.genesis_objects = vec![substituted];
+        assert_eq!(
+            substituted_bundle.is_genesis_model_registration(&state, &config.params.genesis, base, base_row.artifact_root),
+            Err("selected registration origin differs from genesis")
+        );
         // registered() already checked this exact carrier's accepted transaction
         // entry and its class-table writer at the same accepting DAA.
         let expected_root = state.state_root();
@@ -689,6 +709,17 @@ fn isolated_wide_carrier_origin_boxed_verification(
         assert_eq!(restored.class(&class_id), Some(&expected_class));
         assert_eq!(restored.tir_class_v1(&class_id), Some(&expected_record));
         assert_eq!(palw_class_registration_origin_row_v1(restored.kernel_route(), &class_id), Some(origin));
+        let genesis = &resumed.params.genesis;
+        let base = bundle.state.base_class_id();
+        let base_root = restored.class(&base).unwrap().artifact_root;
+        assert!(bundle.is_genesis_model_registration(&restored, genesis, base, base_root).unwrap());
+        let mut wrong_network = genesis.clone();
+        wrong_network.hash = sink;
+        assert_eq!(
+            bundle.is_genesis_model_registration(&restored, &wrong_network, base, base_root),
+            Err("selected registration origin differs from genesis")
+        );
+        assert!(!bundle.is_genesis_model_registration(&restored, genesis, class_id, expected_class.artifact_root).unwrap());
         assert!(reopened.ctx.consensus.get_virtual_utxo_entry(change).is_some());
 
         use kaspa_consensus_core::palw_native_resource_v1::{NativeSnapshotResourceLimitsV1, arm_native_logical_limits_v1};

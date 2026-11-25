@@ -860,3 +860,14 @@ MISAKA_TEST_MAS1_RULE_STOP=1 "$CONSENSUS_TEST_BINARY" private_moe2_three_process
 ```
 
 3署名で実証したのはMODEL_STOP。採用投票のYES/NOからFOW1の成功Final・権利消費への接続は引き続き未達。
+
+### 第4回で照合した登録履歴と初期契約
+
+genesis時点で登録履歴の保存が有効なネットワークでは、モデル停止対象の判定に同じ選択状態の登録履歴（aux 141）を用いる。登録ブロックが当該ネットワークのgenesis hashであり、履歴の版、class、登録DAA、登録形式、登録時のcarriage digestが起動時の登録内容と一致することを確認する。履歴が必要な設定で行が欠落した場合はエラーにする。登録履歴の保存開始がgenesisより後の場合は、当時の行を要求せず既存の台帳・起動時登録の照合を使う。
+
+EVM有効の合意テストバイナリで次の2件をRAM上で順次実行した。1件目（0.29秒）は実受理された追加TIR登録のcarriageを元genesisのclass・artifact・PWU規則・単価と組み合わせた入力を拒否した。同じDBを開き直した後も、元genesisだけが免除され、同じDAAで別のgenesis hashを指定すると拒否された。2件目（0.17秒）は既存のgenesis構成と、必要な履歴行が欠ける場合の拒否を確認した。Pruned IBDで取得したsnapshot上の再検証と、FOW1の採用basisに基づく成功Finalは未実施。
+
+```sh
+"$CONSENSUS_TEST_BINARY" isolated_wide_carrier_origin_matches_actual_accepting_block_and_survives_same_db_restore --test-threads=1
+"$CONSENSUS_TEST_BINARY" genesis_control_exemption_checks_immutable_registration --test-threads=1
+```

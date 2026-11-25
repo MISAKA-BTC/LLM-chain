@@ -142,8 +142,17 @@ async fn genesis_control_exemption_checks_immutable_registration() {
     assert!(api.palw_non_genesis_control_target_v1(tip, class, wrong_root).is_err());
     assert!(api.palw_non_genesis_control_target_v1(Hash64::default(), class, root).is_err());
 
-    let genesis_daa = env.config.params.genesis.daa_score;
-    assert!(env.bundle.is_genesis_model_registration(&state, genesis_daa ^ 1, class, root).is_err());
+    let genesis = &env.config.params.genesis;
+    let mut wrong_genesis = genesis.clone();
+    wrong_genesis.daa_score ^= 1;
+    assert!(env.bundle.is_genesis_model_registration(&state, &wrong_genesis, class, root).is_err());
+
+    let mut requires_origin = env.bundle.clone();
+    requires_origin.state = requires_origin.state.with_class_registration_origin_from(Some(genesis.daa_score));
+    assert_eq!(
+        requires_origin.is_genesis_model_registration(&state, genesis, class, root),
+        Err("missing genesis registration origin")
+    );
 
     // Pair the real selected state with inconsistent registration preimages.
     // No conflict may authorize MODEL_STOP or confer the bootstrap exemption.
@@ -166,7 +175,7 @@ async fn genesis_control_exemption_checks_immutable_registration() {
             }
         }
         assert_eq!(
-            bundle.is_genesis_model_registration(&state, genesis_daa, class, root),
+            bundle.is_genesis_model_registration(&state, genesis, class, root),
             Err("selected class differs from the immutable genesis registration")
         );
     }
