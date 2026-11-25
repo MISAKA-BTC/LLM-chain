@@ -791,3 +791,9 @@ python3 scripts/drills/tb1_resume_claim.py --node "$NODE" --generator "$GENERATO
 他ノードの検証済みcapture・answerの初回保存は、共有容量予算が設定されているとき `PalwRetained` の予約を取得し、stagingから公開まで保持する。既存の通常ファイルは容量予約なしで再利用する。変更した実装を既存依存ライブラリとRAM上で単独コンパイルし、予約拒否時のstaging未作成・既存コピー保持と、8書き手が競合しても完全な1コピーのみ残ることの2試験が成功した。kaspad全体の再ビルドと実ノードでの新規foreign保存は未検証。
 
 追加の4ノード試験はホスト空きが12 GiB未満になり中止した。試験後の空きは約11.2 GiBで、4プロセスの終了を確認した。再開fixtureは複製前にも下限を検査し、作業先を作らずに拒否することを確認した。次回は `--producer-peer` で同じ4台のうち別の登録bondを1件選択できる。成熟したEXEC/PANELと報酬決済は引き続き未証明。
+
+第3回の検証者による回答照合。通常panelのattempt出力ID読取りは、メモリ上の候補を借用し、ディスクでは自ノード・他ノード由来の短いanswerをcaptureより先に検査する。anchor、prompt、出力rootの照合に失敗したときは次の候補を試す。DAA 11で受理した実claimの112 BのATA1を使い、ヘッダ由来のanchor・promptと署名済みoutput rootの一致を確認した。anchor、prompt ID、出力ID、magicをそれぞれ変更した4ケースは拒否。1,599,245 Bのcaptureはそのまま独立再実行と資料保持に使える。実ノードのディスクから削減されたバイト数やP2P受信はこの検査では測定していない。[実入力・署名済みroot・試験結果](../evidence/palw/tb1-retained-answer-2026-11-25.json)
+
+Rust 1.93.0と既存の依存ビルドを使い、RAM上で現作業ツリーのkaspadライブラリ、通常のkaspad実行ファイル、ライブラリ全体のテストバイナリを再コンパイル・リンクした。private-integration-clockを含む構成でkaspadのhelp正常終了。保持・回答優先順位・不一致の反証25件と、TB1 holderの再起動・VSS等5件が成功した。4ノード実走は再開していない。
+
+実claimの照合を再現するには、直前の再実行用アーカイブを展開し、今回の実測JSONの `answerHex` をバイナリに戻したファイルを `--replay-attempt` のCAPTUREの次に渡す。

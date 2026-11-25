@@ -125,8 +125,11 @@ def run(node, generator, close, source, work, producer_peer=3):
             peer['child'].send_signal(signal.SIGINT)
         exits = [p['child'].wait(timeout=20) for p in clock.peers.values()]
         require(exits == [0] * 4, 'peer shutdown failed')
-    replay = json.loads(subprocess.check_output([generator, '--replay-attempt', config, block_file,
-                                                 row['acceptedBlock'], row['claimId'], capture], timeout=30))
+    replay_args = [generator, '--replay-attempt', config, block_file, row['acceptedBlock'], row['claimId'], capture]
+    answer = capture.with_suffix('.answer')
+    if answer.is_file():
+        replay_args.append(answer)
+    replay = json.loads(subprocess.check_output(replay_args, timeout=30))
     require(replay['matchedBytes'] == accepted['retainedBytes'] and replay['outputRoot'] == accepted['outputRoot'],
             'replay differs from original four-peer acceptance')
     files = retained_peer_files(work, row['claimId'], capture.read_bytes())

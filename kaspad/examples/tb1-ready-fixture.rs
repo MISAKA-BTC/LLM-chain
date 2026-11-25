@@ -251,8 +251,8 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         palw_backend::PalwExecutionBackendV1,
         palw_mode_v2::PalwConsensusMode,
     };
-    let [config, block_path, block_id, claim_id, capture] = args else {
-        return Err("expected CONFIG RPC_BLOCK BLOCK_ID CLAIM_ID CAPTURE".into());
+    let [config, block_path, block_id, claim_id, capture, extra @ ..] = args else {
+        return Err("expected CONFIG RPC_BLOCK BLOCK_ID CLAIM_ID CAPTURE [ANSWER]".into());
     };
     let params = fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), "tb1-short-v1")?;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing native policy".into()) };
@@ -280,7 +280,27 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let anchor = backend.job_anchor_v1(domain, pre_pow, a.class_id, &a.executor_bond, palw_nonce_bucket_v1(header.nonce))
         .ok_or("missing job anchor")?;
     let (job, prompt) = backend.job_for_anchor(anchor)?;
-    let run = backend.execute(&palw_attempt_job_v1(job, params.palw_prefill_draw_active_at(header.daa_score)), &prompt)?;
+    let job = palw_attempt_job_v1(job, params.palw_prefill_draw_active_at(header.daa_score));
+    let answer_bytes = match extra {
+        [] => None,
+        [path] => {
+            let mut bytes = Vec::new();
+            fs::File::open(path)?.take((1 << 20) + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > 1 << 20 {
+                return Err("oversize fixture answer".into());
+            }
+            let answer = kaspa_consensus_core::palw_attempt_v2::palw_attempt_answer_decode_v1(&bytes).ok_or("invalid answer envelope")?;
+            if answer.anchor != anchor || !answer.prompt_token_ids.iter().map(|&id| id as usize).eq(prompt.iter().copied()) {
+                return Err("answer names another job".into());
+            }
+            if backend.output_root_for_context_v1(&job, &answer.output_token_ids) != Some(a.output_root) {
+                return Err("answer ids differ from signed output".into());
+            }
+            Some(bytes.len())
+        }
+        _ => return Err("expected at most one answer".into()),
+    };
+    let run = backend.execute(&job, &prompt)?;
     if (run.trace_root, run.output_root, run.execution_root, run.trace_manifest_root, run.trace_chunk_count)
         != (a.trace_root, a.output_root, a.execution_root, a.trace_manifest_root, a.trace_chunk_count) {
         return Err("replayed roots or chunk count differ from signed attempt".into());
@@ -292,7 +312,7 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("{}", serde_json::json!({"claim":claim_id,"block":block_id,"acceptedDaa":header.daa_score,"anchor":anchor.to_string(),
         "traceRoot":a.trace_root.to_string(),"outputRoot":a.output_root.to_string(),"executionRoot":a.execution_root.to_string(),
-        "manifestRoot":a.trace_manifest_root.to_string(),"chunks":a.trace_chunk_count,"matchedBytes":stored.len()}));
+        "manifestRoot":a.trace_manifest_root.to_string(),"chunks":a.trace_chunk_count,"matchedBytes":stored.len(),"matchedAnswerBytes":answer_bytes}));
     Ok(())
 }
 

@@ -76,6 +76,7 @@ mod palw_service_violations_e2e;
 pub(crate) mod source_support;
 
 mod answer_accounting;
+mod attempt_answer;
 mod collector;
 mod court_progress;
 mod ingress;
@@ -12452,9 +12453,8 @@ impl PalwPanelService {
         pooled: &[Vec<u8>],
     ) -> Option<Vec<u32>> {
         use kaspa_consensus_core::palw_attempt_v2::palw_attempt_answer_decode_v1;
-        let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| std::fs::read(path).ok());
-        pooled.iter().cloned().chain(disk).find_map(|bytes| {
-            let envelope = palw_attempt_answer_decode_v1(&bytes);
+        let check = |bytes: &[u8]| {
+            let envelope = palw_attempt_answer_decode_v1(bytes);
             let ids = match &envelope {
                 Some(answer) => {
                     if answer.anchor != anchor || answer.prompt_token_ids != prompt_ids {
@@ -12467,7 +12467,7 @@ impl PalwPanelService {
                     }
                     answer.output_token_ids.clone()
                 }
-                None => backend.fp_committed_output_ids(&bytes)?,
+                None => backend.fp_committed_output_ids(bytes)?,
             };
             let recomputed = backend.output_root_for_context_v1(ctx, &ids)?;
             if recomputed != duty.output_root {
@@ -12479,10 +12479,11 @@ impl PalwPanelService {
                 return None;
             }
             if envelope.is_some() {
-                self.persist_foreign_answer(&duty.claim_id, &bytes);
+                self.persist_foreign_answer(&duty.claim_id, bytes);
             }
             Some(ids)
-        })
+        };
+        attempt_answer::find_ids(pooled, self.fp_retained_payload_paths(&duty.claim_id), check)
     }
 
     /// **Which held class wrote a raw family capture** (ADR-0084 Decision 4): the first registered
