@@ -343,7 +343,9 @@ impl VirtualStateProcessor {
             candidate,
             rules.max_block_mass as usize,
         ) {
-            Ok(receipt) => Ok(receipt.map(Qf1TerminalUpdate::PanelClose)),
+            Ok(receipt) => Ok(receipt.map(|(close, draw)| {
+                Qf1TerminalUpdate::PanelClose(close, self.native_redemption_params_v33.private_retained_panel_draw().then_some(draw))
+            })),
             Err(error) => private_tb1_evidence_result(Err(error)),
         }
     }
@@ -422,9 +424,10 @@ impl VirtualStateProcessor {
                 limits,
             )
             .and_then(|receipt| {
+                let history = CloseHistory(self);
                 let draws = match self.private_tb1_panel_policy {
                     Some(policy) => kaspa_consensus_core::palw_tb1::panel_policy::draw_pinned_panel(
-                        &CloseHistory(self),
+                        if self.native_redemption_params_v33.private_retained_panel_draw() { None } else { Some(&history) },
                         policy,
                         state,
                         &receipt,

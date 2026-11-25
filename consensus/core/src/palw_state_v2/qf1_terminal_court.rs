@@ -4,6 +4,7 @@ use crate::palw_tb1::{
     freeze::Tb1MiningClosure,
     moe2_exec_close::Moe2ExecCloseReceipt,
     panel_close::PanelCloseReceipt,
+    panel_policy::RetainedPanelDraw,
     panel_material::{MaterialCaseAnswered, MaterialCaseOpened, PanelMaterialCase, material_reply_actor, verify_material_reply},
     panel_mismatch::PublishedPanelMismatch,
     panel_reply_carrier::{PanelReplayDuty, PublishedPanelApproval},
@@ -58,6 +59,7 @@ wire_struct!(ExecCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32])
 wire_struct!(PanelReplayDuty; [u8; 64], Hash64, Hash64, Hash64, u64, [u8; 64], Vec<Hash64>);
 wire_struct!(Qf1TerminalRuling; Hash64, Hash64, [u8; 64], u64, bool);
 wire_struct!(PanelCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32]);
+wire_struct!(RetainedPanelDraw; Hash64, [(Hash64, u64); 3], u32, u8);
 wire_struct!(PanelCloseReceipt; Hash64, Hash64, Hash64, Hash64, Tb1MiningClosure);
 wire_struct!(PanelMaterialCase; Hash64, u64, [u8; 32], Hash64, u64, u64, bool);
 wire_struct!(Qf1PanelOriginal; Hash64, u64, Hash64, Hash64);
@@ -99,6 +101,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         b'P' => RetainedExecPanelPreparation::scan_native_wire_v1(frame),
         b'E' => Moe2ExecCloseReceipt::scan_native_wire_v1(frame),
         b'B' => PanelCertificateReceipt::scan_native_wire_v1(frame),
+        b'h' => RetainedPanelDraw::scan_native_wire_v1(frame),
         b'C' => PanelCloseReceipt::scan_native_wire_v1(frame),
         b'S' => ExecCertificateReceipt::scan_native_wire_v1(frame),
         b'R' => <(Hash64, u64)>::scan_native_wire_v1(frame),
@@ -122,7 +125,7 @@ pub enum Qf1TerminalUpdate {
     ExecCertificate(ExecCertificateReceipt),
     Original(Qf1OriginalAdmission),
     SuccessFinal(Fow1SuccessfulFinalV1),
-    PanelClose(PanelCloseReceipt),
+    PanelClose(PanelCloseReceipt, Option<RetainedPanelDraw>),
     PanelCertificate { receipt: PanelCertificateReceipt, draws: Vec<PanelReplayDuty> },
     PanelDraw(PanelReplayDuty),
     PanelApproval(PublishedPanelApproval),
@@ -219,6 +222,10 @@ impl PalwChainStateV2 {
 
     pub fn tb1_panel_certificate(&self, close: Hash64) -> Option<PanelCertificateReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'B', &close.as_bytes()))
+    }
+
+    pub fn tb1_panel_draw_inputs(&self, close: Hash64) -> Option<RetainedPanelDraw> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'h', &close.as_bytes()))
     }
 
     pub fn tb1_panel_close(&self, block: Hash64) -> Option<PanelCloseReceipt> {
@@ -546,7 +553,7 @@ pub(super) fn fold_terminal_court(
             builder.write_kernel_row(TABLE, trial, Some(owner.clone()))?;
             return builder.write_kernel_row(TABLE, work, Some(owner));
         }
-        Qf1TerminalUpdate::PanelClose(close) if close.block == point.block && selected_parent == Some(close.parent) => {
+        Qf1TerminalUpdate::PanelClose(close, draw) if close.block == point.block && selected_parent == Some(close.parent) => {
             let round = close.closure.round;
             if point.blue_score != round.close_blue_score || point.daa_score >= round.release_from_daa {
                 return Err(mismatch("TB1 PANEL close differs from its prepared schedule"));
@@ -557,6 +564,9 @@ pub(super) fn fold_terminal_court(
                 .is_none_or(|certificate| certificate.certificate() != close.exec_certificate)
             {
                 return Err(mismatch("TB1 PANEL close has no matching EXEC certificate"));
+            }
+            if let Some(draw) = draw {
+                builder.write_kernel_row(TABLE, key(b'h', &point.block.as_bytes()), Some(borsh::to_vec(&draw).expect("fixed PANEL draw")))?;
             }
             let receipt = borsh::to_vec(&close).expect("fixed TB1 PANEL close receipt");
             return builder.write_kernel_row(TABLE, key(b'C', &point.block.as_bytes()), Some(receipt));
@@ -569,6 +579,9 @@ pub(super) fn fold_terminal_court(
             }
             if builder.state.tb1_panel_certificate(cert.close).is_some() {
                 return Err(mismatch("TB1 PANEL close already has a certificate"));
+            }
+            if builder.state.tb1_panel_draw_inputs(cert.close).is_some() {
+                builder.write_kernel_row(TABLE, key(b'h', &cert.close.as_bytes()), None)?;
             }
             for draw in draws {
                 fold_panel_draw(builder, point, draw)?;

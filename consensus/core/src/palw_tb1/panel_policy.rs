@@ -36,6 +36,15 @@ pub struct Tb1PanelPolicy {
     pub max_originals: u8,
 }
 
+/// Only the authenticated draw inputs survive until certificate acceptance.
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
+pub struct RetainedPanelDraw {
+    policy_id: Hash64,
+    candidates: [(Hash64, u64); 3],
+    seats: u32,
+    originals: u8,
+}
+
 impl Tb1PanelPolicy {
     pub fn id(&self) -> Hash64 {
         Hash64::from_bytes(
@@ -124,9 +133,9 @@ pub fn verify_pinned_panel_close(
     state: &PalwChainStateV2,
     candidate: &Block,
     max_bytes: usize,
-) -> io::Result<Option<PanelCloseReceipt>> {
+) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
     pinned_panel_close(native, policy_id, chain, parent, state, candidate, max_bytes)?
-        .map(|close| close.verify_marker(candidate))
+        .map(|(close, draw)| Ok((close.verify_marker(candidate)?, draw)))
         .transpose()
 }
 
@@ -140,7 +149,7 @@ pub fn pinned_panel_template_marker(
     max_bytes: usize,
 ) -> io::Result<Option<[u8; 64]>> {
     Ok(pinned_panel_close(native, policy_id, chain, parent, state, candidate, max_bytes)?
-        .map(|close| close.closure().commitment(parent)))
+        .map(|(close, _)| close.closure().commitment(parent)))
 }
 
 fn pinned_panel_close(
@@ -151,7 +160,7 @@ fn pinned_panel_close(
     state: &PalwChainStateV2,
     candidate: &Block,
     max_bytes: usize,
-) -> io::Result<Option<PanelCloseReceipt>> {
+) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
     let Some((close, policy, payload)) = pinned_panel_carrier(candidate, policy_id)? else { return Ok(None) };
     let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing QF1 PANEL EXEC close"))?;
     let (exec, panel) =
@@ -204,42 +213,56 @@ fn pinned_panel_close(
         return Err(invalid("QF1 PANEL EXEC body differs from its close"));
     }
     let closure = ExecCloseCarrier::closure_from_block(&origin, max_bytes).map_err(|_| invalid("invalid QF1 PANEL EXEC carrier"))?;
-    indexed_panel_close(
+    let receipt = indexed_panel_close(
         parent,
         state,
         candidate,
         close,
         &closure,
         PanelCloseInputs { materials: &materials, candidates: &policy.candidates, draw_policy: replay_policy_id(policy.seats) },
-    )
-    .map(Some)
+    )?;
+    let draw = RetainedPanelDraw {
+        policy_id,
+        candidates: policy.candidates,
+        seats: policy.seats,
+        originals: materials.len() as u8, // pinned_panel_carrier bounds this by MAX_ORIGINALS
+    };
+    Ok(Some((receipt, draw)))
 }
 
 /// Recover duties from the accepted close policy and the verified PANEL seed.
 /// The indexed intake is frozen at the earlier close score.
 pub fn draw_pinned_panel(
-    native: &dyn ConsensusApi,
+    legacy_history: Option<&dyn ConsensusApi>,
     policy_id: Hash64,
     state: &PalwChainStateV2,
     cert: &PanelCertificateReceipt,
     candidate_daa: u64,
 ) -> io::Result<Vec<PanelReplayDuty>> {
     let close = state.tb1_panel_close(cert.close).ok_or_else(|| invalid("missing accepted QF1 PANEL close"))?;
-    let block = native.get_block(cert.close).map_err(io::Error::other)?;
-    let (exec_close, policy, assignments) =
-        pinned_panel_carrier(&block, policy_id)?.ok_or_else(|| invalid("accepted QF1 PANEL close has no pinned policy"))?;
-    if block.hash() != cert.close
-        || close.exec_close != exec_close
-        || close.closure.commitment(close.parent) != cert.freeze_id
-        || close.closure.policy_root != replay_policy_id(policy.seats).as_bytes()
+    let draw = if let Some(native) = legacy_history {
+        let block = native.get_block(cert.close).map_err(io::Error::other)?;
+        let (exec_close, policy, assignments) =
+            pinned_panel_carrier(&block, policy_id)?.ok_or_else(|| invalid("accepted QF1 PANEL close has no pinned policy"))?;
+        if block.hash() != cert.close || close.exec_close != exec_close {
+            return Err(invalid("QF1 PANEL body differs from the accepted close"));
+        }
+        RetainedPanelDraw {
+            policy_id, candidates: policy.candidates, seats: policy.seats, originals: (assignments.len() / ASSIGNMENT_BYTES) as u8,
+        }
+    } else {
+        state.tb1_panel_draw_inputs(cert.close).ok_or_else(|| io::Error::other("missing retained QF1 PANEL draw inputs"))?
+    };
+    if draw.policy_id != policy_id || close.closure.commitment(close.parent) != cert.freeze_id
+        || close.closure.policy_root != replay_policy_id(draw.seats).as_bytes()
     {
         return Err(invalid("QF1 PANEL draw differs from the accepted close"));
     }
 
-    let mut intake = state.qf1_panel_intake(exec_close, cert.parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
+    let mut intake = state.qf1_panel_intake(close.exec_close, cert.parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
     let seed = Tb1BeaconSeed::from_retained(cert.seed);
     let mut draws = Vec::new();
-    for _ in assignments.chunks_exact(ASSIGNMENT_BYTES) {
+    for _ in 0..draw.originals {
         let (_, original, row) =
             intake.next().ok_or_else(|| invalid("QF1 PANEL draw intake is incomplete"))?.map_err(io::Error::other)?;
         if candidate_daa >= row.deadline {
@@ -253,8 +276,8 @@ pub fn draw_pinned_panel(
                 original,
                 original_block: row.original_block,
                 deadline: row.deadline,
-                candidates: &policy.candidates,
-                seats: policy.seats,
+                candidates: &draw.candidates,
+                seats: draw.seats,
             }
             .draw(cert.certificate, seed)?,
         );

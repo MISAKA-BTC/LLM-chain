@@ -156,16 +156,28 @@ async fn private_moe2_marked_coinbase_requires_a_winning_right_on_normal_accepta
 
 #[tokio::test]
 async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
-    native_preparation(false).await;
+    native_preparation(PreparationFixture::Legacy).await;
+}
+
+#[tokio::test]
+async fn private_tb1_certifies_pruned_panel_from_native_ready() {
+    native_preparation(PreparationFixture::RetainedPanel).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the registered tokenizer named by MISAKA_PRIVATE_QF1_TOKENIZER"]
 async fn private_mad2_intent_from_native_ready() {
-    native_preparation(true).await;
+    native_preparation(PreparationFixture::Intent).await;
 }
 
-async fn native_preparation(with_intent: bool) {
+enum PreparationFixture {
+    Legacy,
+    Intent,
+    RetainedPanel,
+}
+
+async fn native_preparation(profile: PreparationFixture) {
+    let with_intent = matches!(profile, PreparationFixture::Intent);
     use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration;
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::{Tb1BootstrapPlan, verify_bootstrap_preparation},
@@ -206,10 +218,13 @@ async fn native_preparation(with_intent: bool) {
         arm_private_registration(p, with_intent);
         p.genesis = if with_intent {
             kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_exec_intent_genesis(&base, &plan, policy.id())
+        } else if matches!(profile, PreparationFixture::RetainedPanel) {
+            kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_panel_genesis(&base, &plan, policy.id())
         } else {
             palw_private_moe2_tb1_panel_genesis(&base, plan.id(), policy.id())
         }.unwrap();
     });
+    assert_eq!(parts.0.params.private_retained_panel_draw(), matches!(profile, PreparationFixture::RetainedPanel));
     parts.0.params.blockrate.finality_depth = 1;
     parts.0.params.blockrate.pruning_depth = 12;
     parts.0.is_archival = true;
@@ -948,8 +963,9 @@ async fn native_preparation(with_intent: bool) {
             node.vp().block_transactions_store.insert_batch(&mut restore, close.hash(), close.transactions.clone()).unwrap();
             node.vp().db.write(restore).unwrap();
         };
-        if round.purpose == Tb1MiningPurpose::Panel {
-            // Assignment and population preimages for the subsequent duty draw still live in the PANEL body.
+        let retained = node.config.params.private_retained_panel_draw();
+        if round.purpose == Tb1MiningPurpose::Panel && !retained {
+            // Legacy assignment and population preimages for the subsequent duty draw still live in the PANEL body.
             restore_body(node);
         }
         let certificate = node.take(template, "certificate for stored bootstrap shares").await;
@@ -957,6 +973,12 @@ async fn native_preparation(with_intent: bool) {
             assert!(node.api().get_block(close.hash()).is_err());
             let receipt = node.chain.tip_state().1.tb1_exec_certificate(close.hash()).unwrap();
             assert_eq!((receipt.certificate(), receipt.seed), (certificate.hash(), *seed.as_bytes()));
+            restore_body(node);
+        } else if retained {
+            assert!(node.api().get_block(close.hash()).is_err());
+            let state = node.chain.tip_state().1;
+            assert_eq!(state.tb1_panel_certificate(close.hash()).unwrap().certificate(), certificate.hash());
+            assert!(state.tb1_panel_draw_inputs(close.hash()).is_none());
             restore_body(node);
         }
         capture(node, certificate.header.pruning_point).await;
@@ -2263,6 +2285,13 @@ async fn exercise_prepared_exec_certificate(
         let mut miner = new_miner_data();
         miner.extra_data = marker.to_vec();
         let reference = PanelCertificateReference { close: panel_close.hash(), batch: parent };
+        let retained = node.config.params.private_retained_panel_draw();
+        if retained {
+            let mut prune = rocksdb::WriteBatch::default();
+            node.vp().block_transactions_store.delete_batch(&mut prune, panel_close.hash()).unwrap();
+            node.vp().db.write(prune).unwrap();
+            assert!(node.api().get_block(panel_close.hash()).is_err());
+        }
         let template = stable_panel::evidence_template(node, miner, reference.encode());
         let (_, before_certificate) = node.chain.tip_state();
         let panel_cert = node.take(template, "PANEL certificate and draw").await;
@@ -2291,6 +2320,25 @@ async fn exercise_prepared_exec_certificate(
         assert_eq!(reverted.state_root(), before_certificate.state_root());
         assert!(reverted.qf1_panel_draw(original).is_none());
         assert!(reverted.tb1_panel_certificate(panel_close.hash()).is_none());
+        if retained {
+            assert!(node.api().get_block(panel_close.hash()).is_err());
+            use kaspa_consensus_core::{palw_native_resource_v1::preflight_kernel_served_row_v1, palw_state_v2::PalwStateCarriageV2};
+            let key = [b"h".as_slice(), panel_close.hash().as_byte_slice()].concat();
+            let wire = &before_certificate.kernel_route_state_v1().unwrap().aux[&(212, key.clone())];
+            assert_eq!(wire.len(), 285);
+            preflight_kernel_served_row_v1(212, &key, wire).unwrap();
+            assert!(preflight_kernel_served_row_v1(212, &key, &wire[..284]).is_err());
+            let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&before_certificate)).unwrap();
+            let snapshot = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap()
+                .into_state(&node.bundle.state, Some(before_certificate.state_root())).unwrap();
+            assert!(snapshot.tb1_panel_draw_inputs(panel_close.hash()).is_some());
+            assert!(state.tb1_panel_draw_inputs(panel_close.hash()).is_none());
+            assert!(reverted.tb1_panel_draw_inputs(panel_close.hash()).is_some());
+            let mut restore = rocksdb::WriteBatch::default();
+            node.vp().block_transactions_store.insert_batch(&mut restore, panel_close.hash(), panel_close.transactions.clone()).unwrap();
+            node.vp().db.write(restore).unwrap();
+            peer_log!("PANEL duty matched for a pruned close with an admitted Original; rollback restored draw inputs");
+        }
 
         let actors = native_fixture_panel_actors();
         let selected: Vec<_> =
@@ -2666,6 +2714,9 @@ async fn run(stable: bool, registered: bool) {
                     } else {
                         generations
                     }
+                } else if std::env::var_os("MISAKA_PRIVATE_TB1_RETAIN_DRAW").is_some() {
+                    let (bootstrap, _) = mad2_registered_qf1::enrollment();
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_panel_genesis(&base, &bootstrap, panel)
                 } else {
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(&base, plan, panel)
                 }.unwrap();
