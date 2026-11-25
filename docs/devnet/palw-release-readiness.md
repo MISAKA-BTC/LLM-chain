@@ -1164,3 +1164,11 @@ RFC-0018のchain claim用認証行（S）を復号できない場合、従来の
 現在はclose本文から支払指示を読むため、本文回収後のPruned Nodeでの復元は未検証。PANEL署名指示を含む通常の採掘・EXEC close、同一claimの価格付け後worker報酬、PANEL即時総額、実coinbase支払の一連の検証も残る。
 
 Rust 1.93.0、locked/offline、RAM上で逐次検証した。`cargo test -p kaspa-consensus-core --lib palw_security_certification_fold_v1:: -- --test-threads=1` は7件成功（0.19秒）。2つの実署名と2席のfixtureで、異なるfreeze、各署名の破損、本文差替え、重複、承認欠落、minerとの重複、支払先変更を拒否した。2席の抽選順に100を50ずつ割り当て、即時総額99を拒否した。`moe2::settlement::` は4件成功（0.01秒）、`cargo build -p kaspa-consensus --lib` も成功した。
+
+### 第4回・署名済み決済期限と認証済みFinalの責任期間
+
+受賞候補の検査で、独立Gate Cが認証したFinalのDAAとCourt窓から、署名済みquoteが最低限カバーすべき責任期限を計算する。決済foldは選択親と支払直前の両方からminerと期限を導出し、短すぎる責任期間を予算引落し前に拒否する。追加モデルの市場への正の支出と、vesting対象のworkerへの即時支払は、指定された責任期限の次のDAA以降に限る。G15対象のOriginalは受理ヘッダーのhashとDAAを検査し、Final DAA＋Court窓に達した時点でも正の報酬を保留する。
+
+境界fixtureではFinalはDAA 12、独立認証は21、Court窓は500。責任期限の最小値511とG15の保留最終値512を個別に検査する。登録fixtureのslot 10はslot 9と同じOriginal締切で、より長い経済期限にownerとfunderが抽選前に署名する。保存S3のquoteや予約は変更しない。実際の支払には価格付け後のworker報酬、即時額、settled anchorの成熟、受賞ブロックの受理と権利消費の検証が残る。
+
+Rust 1.93.0、locked/offline、RAM上の逐次検証。consensus-coreのフィルタ `palw_security_certification_fold_v1::` は7件、`palw_settlement_liability_v1::` は4件、`moe2::settlement::` は4件成功。通常の `cargo build -p kaspa-consensus --lib` も成功した。登録tokenizerと `MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` で `cargo test -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` が1件成功（23.62秒）。署名済みslot 10からOriginal締切61、経済期限10142を復号した。ReplayVerifiedのOriginalは独立FOW1認証を欠くため支払を拒否した。

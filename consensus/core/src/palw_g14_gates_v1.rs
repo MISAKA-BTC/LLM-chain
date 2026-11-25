@@ -1401,13 +1401,13 @@ pub fn palw_legacy_fp_liability_floor_v1(
 /// claim that is not `Final`. The Gate C sweep names the reward at the first block strictly past it, or the deadline sweep at the claim's
 /// retirement if that comes first (a retired claim can no longer be convicted) — once, and only if the claim is still certified.
 pub fn palw_certified_reward_held_until_v1(params: &PalwStateParamsV2, claim: &PalwClaimStateV2) -> Option<u64> {
-    if !params.reward_liability_horizon_governs_v1(claim.accepted_daa) {
-        return None;
-    }
-    match claim.phase {
-        PalwClaimPhaseV2::Final { final_daa } => Some(final_daa.saturating_add(params.window_court())),
-        _ => None,
-    }
+    let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { return None };
+    palw_certified_final_reward_held_until_v1(params, claim.accepted_daa, final_daa)
+}
+
+/// G-15 uses the rules at acceptance and includes the last DAA of its reward hold.
+pub(crate) fn palw_certified_final_reward_held_until_v1(params: &PalwStateParamsV2, accepted_daa: u64, final_daa: u64) -> Option<u64> {
+    params.reward_liability_horizon_governs_v1(accepted_daa).then(|| final_daa.saturating_add(params.window_court()))
 }
 
 // =================================================================================================================================

@@ -1595,7 +1595,7 @@ mod gc_duty_tests {
         super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &parent).unwrap();
         tb.state.last_point = Some(parent);
         let source = Moe2AwardReference { claim: h(80), attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) };
-        let subject = Fow1CertificationSubjectV1::from_qf1(&h(1).as_bytes(), h(82), source, &h(92).as_bytes(), h(101), h(8), h(93), 12);
+        let subject = Fow1CertificationSubjectV1::from_qf1(&h(1).as_bytes(), h(82), 10, source, &h(92).as_bytes(), h(101), h(8), h(93), 12);
         let table = super::super::qf1_terminal_court::TABLE;
         let key = |tag| [vec![tag], source.claim.as_bytes().to_vec()].concat();
         tb.write_kernel_row(table, key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
@@ -1647,6 +1647,7 @@ mod gc_duty_tests {
         let subject = Fow1CertificationSubjectV1::from_qf1(
             &h(1).as_bytes(),
             h(82),
+            10,
             Moe2AwardReference { claim, attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) },
             &h(92).as_bytes(),
             bonded_beneficiary(&bond(1), h(101)),
@@ -1767,6 +1768,34 @@ mod gc_duty_tests {
         );
         assert!(subject.is_security_certified(&tb.state, &params, 21));
         assert_eq!(subject.certified_miner(&tb.state, &params, 21), Some(bond(1)));
+        // Certification at 21 and the first DAA outside the evidence window are different clocks.
+        let payment = subject.certified_payment(&tb.state, &params, 21).unwrap();
+        let expiry = final_daa + params.window_court();
+        assert_eq!(payment.minimum_liability_until(), expiry - 1);
+        use crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease;
+        let release = Moe2WorkerRelease {
+            reward: 100, miner_now: 40, panel_now: 10, liability_until: expiry - 1,
+            signed_hard_deadline: expiry + 10, material_ttl_until: expiry + 10,
+            vest_until: None, retire_not_before: expiry + 10,
+        };
+        assert!(payment.check_release(expiry - 1, &release, true).is_err());
+        assert!(payment.check_release(expiry, &release, true).is_ok());
+        assert!(payment.check_release(expiry, &Moe2WorkerRelease { liability_until: expiry, ..release }, true).is_err());
+        assert!(payment.check_release(expiry, &Moe2WorkerRelease { liability_until: expiry - 2, ..release }, false).is_err());
+        assert!(payment.check_release(expiry - 1, &release, false).is_ok());
+        let vested = params.clone().with_rcore_plus_mirrors(Some(final_daa), 0, vec![]);
+        let vested = subject.certified_payment(&tb.state, &vested, 21).unwrap();
+        assert!(vested.check_release(expiry - 1, &release, false).is_err());
+        assert!(vested.check_release(expiry, &release, false).is_ok());
+        for (from, held) in [(10, true), (11, false)] {
+            let rules = params.clone().with_reward_liability_horizon_from_daa(Some(from));
+            let payment = subject.certified_payment(&tb.state, &rules, 21).unwrap();
+            assert_eq!(payment.check_release(expiry, &release, true).is_err(), held);
+            assert!(payment.check_release(expiry + 1, &release, true).is_ok());
+        }
+        let held = Moe2WorkerRelease { miner_now: 0, panel_now: 0, vest_until: Some(expiry), ..release };
+        assert!(vested.check_release(expiry - 1, &held, false).is_ok());
+        assert!(vested.check_release(expiry - 1, &held, true).is_err());
         let frozen = row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap();
         for changed in [
             PalwClaimCertificationRowV1 { producer_bond: palw_kernel_bond_id_v1(&bond(4)), ..frozen.clone() },

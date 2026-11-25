@@ -162,6 +162,10 @@ pub fn resolve_certified_work<'a>(
         return Err(Decode("invalid QF1 work disclosure carriage"));
     }
     let original_block = original.hash();
+    if crate::hashing::header::hash(&original.header) != original_block {
+        return Err(Decode("QF1 Original header differs from its accepted hash"));
+    }
+    let accepted_daa = original.header.daa_score;
     let original_transactions = &original.transactions;
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
     check_original_target(&original, &registration).map_err(Decode)?;
@@ -201,6 +205,7 @@ pub fn resolve_certified_work<'a>(
     let certification_subject = Fow1CertificationSubjectV1::from_qf1(
         chain,
         original_block,
+        accepted_daa,
         source.reference,
         &registration.key,
         registration.beneficiary,

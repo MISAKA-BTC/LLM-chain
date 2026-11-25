@@ -3141,12 +3141,13 @@ async fn run(stable: bool, registered: bool) {
     // funder sign a later economic horizon *before* this common close.
     let long_terms = registered_quote.map(|quote| {
         let cert = node.bundle.state.rfc0018_v1().unwrap().certification;
-        let deadline = panel.deadline_exclusive_daa + cert.verifier_maturity_daa + cert.prosecution_window_daa + cert.lifetime_daa();
+        let original = qf1_terms.as_ref().unwrap();
+        let wait = node.bundle.state.window_court().max(cert.verifier_maturity_daa + cert.lifetime_daa());
+        let deadline = original.deadline_exclusive_daa + wait + 1;
         misaka_palw_remote::tb1_exposure::exec_input::ExecInputTerms {
             nonce: [0x36; 32],
-            deadline_exclusive_daa: deadline + 1,
             moe2_quote: Some(kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote { deadline, ..quote }),
-            ..*qf1_terms.as_ref().unwrap()
+            ..*original
         }
     });
     let mut entries = vec![entry];
@@ -3165,6 +3166,14 @@ async fn run(stable: bool, registered: bool) {
         entries.push(entry);
     }
     let inputs = ExecInputBatch::from_signed(node.api().as_ref(), parent, &rounds, &entries, 4, 16).unwrap();
+    if let Some(signed) = entries.iter().find(|entry| entry.slot == 10) {
+        let preimage = signed.terms.registration_preimage(parent, &rounds, signed.owner, 16).unwrap();
+        let (registration, _) = kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::verify(&preimage, signed.signature).unwrap();
+        assert_eq!(registration.deadline_exclusive_daa, qf1_terms.as_ref().unwrap().deadline_exclusive_daa);
+        let deadline = registration.quote.unwrap().deadline;
+        assert!(deadline > registration.deadline_exclusive_daa + node.bundle.state.window_court());
+        peer_log!("slot 10 signed Original deadline {} and economic deadline {}", registration.deadline_exclusive_daa, deadline);
+    }
     if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
         let (artifact, norm) = exercise.as_ref().unwrap();
         let metadata = prediction::readout_metadata(*norm, b"unit scale");
@@ -3367,6 +3376,9 @@ async fn run(stable: bool, registered: bool) {
         let closed_quote = inputs.read_closed_moe2_quote(api, anchor, &closure, &q, 9).unwrap();
         let long = inputs.read_closed_moe2_quote(api, anchor, &closure, &q, 10).unwrap();
         assert_eq!(long.terms(), long_terms.as_ref().unwrap().moe2_quote.unwrap());
+        let original_deadline = qf1_terms.as_ref().unwrap().deadline_exclusive_daa;
+        assert_eq!(long_terms.as_ref().unwrap().deadline_exclusive_daa, original_deadline);
+        assert!(long.terms().deadline > original_deadline + node.bundle.state.window_court());
         let quote = closed_quote.terms();
         assert_eq!(Some(quote), registered_quote);
         assert!(inputs.read_closed_moe2_quote(api, anchor, &closure, &q, 7).is_err());

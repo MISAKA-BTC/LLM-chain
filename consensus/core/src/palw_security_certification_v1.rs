@@ -367,6 +367,7 @@ pub(crate) fn certification_fow1_key_v1(id: &EligDigestV1) -> Vec<u8> {
 pub struct Fow1CertificationSubjectV1 {
     id: EligDigestV1,
     original_block: Hash64,
+    accepted_daa: u64,
     pub(crate) beneficiary: Hash64,
     producer_consent: [u8; 64],
     producer: Option<crate::palw_state_v2::PalwBondKeyV2>,
@@ -376,10 +377,46 @@ pub struct Fow1CertificationSubjectV1 {
     pub(crate) work: Hash64,
 }
 
+/// Branch facts that a private FOW1 release cannot shorten. The expiry is
+/// exclusive, while the liability and signed deadline are inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fow1CertifiedPaymentV1 {
+    pub miner: crate::palw_state_v2::PalwBondKeyV2,
+    evidence_expiry: u64,
+    workers_vest: bool,
+    reward_held_until: Option<u64>,
+}
+
+impl Fow1CertifiedPaymentV1 {
+    pub fn minimum_liability_until(&self) -> u64 {
+        self.evidence_expiry.saturating_sub(1)
+    }
+
+    pub(crate) fn check_release(
+        &self,
+        now: u64,
+        release: &crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease,
+        market_export: bool,
+    ) -> Result<(), &'static str> {
+        if release.liability_until < self.minimum_liability_until() {
+            return Err("FOW1 release shortens the Final evidence window");
+        }
+        if release.reward > 0 && self.reward_held_until.is_some_and(|until| now <= until) {
+            return Err("FOW1 certified reward is still held");
+        }
+        let worker_export = release.miner_now != 0 || release.panel_now != 0;
+        if (market_export || (self.workers_vest && worker_export)) && now <= release.liability_until {
+            return Err("FOW1 export before the end of claim liability");
+        }
+        Ok(())
+    }
+}
+
 impl Fow1CertificationSubjectV1 {
     pub(crate) fn from_qf1(
         chain: &[u8; 64],
         original_block: Hash64,
+        accepted_daa: u64,
         source: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
         registration: &[u8; 64],
         beneficiary: Hash64,
@@ -404,7 +441,7 @@ impl Fow1CertificationSubjectV1 {
             ],
         );
         let producer_consent = crate::palw_tb1::exec_registration::producer_consent_message(chain, registration, source.slot);
-        Self { id, original_block, source, class, beneficiary, producer_consent, producer: None, original_deadline, work }
+        Self { id, original_block, accepted_daa, source, class, beneficiary, producer_consent, producer: None, original_deadline, work }
     }
 
     pub(crate) fn with_original_producer(mut self, parent: &PalwChainStateV2, txs: &[crate::tx::Transaction]) -> Result<Self, &'static str> {
@@ -449,13 +486,29 @@ impl Fow1CertificationSubjectV1 {
         params: &crate::palw_state_v2::PalwStateParamsV2,
         now: u64,
     ) -> Option<crate::palw_state_v2::PalwBondKeyV2> {
+        self.certified_payment(state, params, now).map(|payment| payment.miner)
+    }
+
+    pub fn certified_payment(
+        &self,
+        state: &PalwChainStateV2,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+        now: u64,
+    ) -> Option<Fow1CertifiedPaymentV1> {
         let row = self.certified_row(state, params, now)?;
         let producer = self.producer?;
         let payout = state.bond(&producer)?.payout_payload;
         (row.producer_bond == crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&producer)
             && row.payout_payload == payout.as_bytes()
             && crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) == self.beneficiary)
-            .then_some(producer)
+            .then_some(Fow1CertifiedPaymentV1 {
+                miner: producer,
+                evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(row.final_daa, params.window_court()),
+                workers_vest: params.rcore_plus_active_at(row.final_daa),
+                reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(
+                    params, self.accepted_daa, row.final_daa,
+                ),
+            })
     }
 
     fn certified_row(

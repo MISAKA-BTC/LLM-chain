@@ -225,7 +225,7 @@ pub(super) fn check_award_court(
     claim: Hash64,
     subject: Option<crate::palw_security_certification_v1::Fow1CertificationSubjectV1>,
     miner: PalwBondKeyV2,
-) -> Result<(), PalwStateV2Error> {
+) -> Result<Option<crate::palw_security_certification_v1::Fow1CertifiedPaymentV1>, PalwStateV2Error> {
     let mismatch = PalwStateV2Error::DeltaMismatch;
     if current.qf1_terminal_blocks_award(claim) {
         return Err(PalwStateV2Error::DeltaMismatch("native QF1 terminal Court blocks this MOE2 award"));
@@ -234,11 +234,12 @@ pub(super) fn check_award_court(
         Some(Qf1CourtOutcome::ReplayVerified) => {
             let subject = subject.filter(|subject| subject.source.claim == claim)
                 .ok_or(mismatch("native QF1 Original has no successful Final"))?;
-            let certified_miner = subject.certified_miner(parent, params, daa)
+            let payment = subject.certified_payment(parent, params, daa)
                 .ok_or(mismatch("MOE2 award has no independently certified parent payee"))?;
-            if miner != certified_miner || subject.certified_miner(current, params, daa) != Some(miner) {
+            if miner != payment.miner || subject.certified_payment(current, params, daa) != Some(payment) {
                 return Err(mismatch("MOE2 award miner differs from certified EXEC beneficiary"));
             }
+            Ok(Some(payment))
         }
         Some(Qf1CourtOutcome::Pending)
             if current.qf1_original_verification_at(claim, daa)
@@ -250,9 +251,8 @@ pub(super) fn check_award_court(
             return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"));
         }
         None if subject.is_some() => return Err(mismatch("MOE2 award has no admitted QF1 Original")),
-        None => {}
+        None => Ok(None),
     }
-    Ok(())
 }
 
 pub(super) fn fold_exec_award_v1(
@@ -293,7 +293,7 @@ pub(super) fn fold_exec_award_v1(
         return Err(mismatch("MOE2 award has QF1 work without a recorded EXEC close"));
     }
     let refuse = |why| PalwStateV2Error::BondBudgetRefused(format!("MOE2 EXEC award: {why:?}"));
-    check_award_court(
+    let payment = check_award_court(
         parent, &builder.state, builder.params, point.daa_score, award.claim,
         certified_work.as_ref().map(CertifiedQf1Work::certification_subject), award.payees.miner,
     )?;
@@ -354,6 +354,11 @@ pub(super) fn fold_exec_award_v1(
     }
     let parent_root = builder.native_reservation.state_root_v2(parent).map_err(PalwStateV2Error::NativeResource)?;
     let model = project_award_model(config, &builder.state, &award.slot.quote, point.daa_score).map_err(refuse)?;
+    if let Some(payment) = payment {
+        let split = Moe2RewardSplit::additional(award.release.reward);
+        let market_export = matches!(model.allocation, Moe2ModelAllocation::Additional(_)) && (split.purchase != 0 || split.liquidity != 0);
+        payment.check_release(point.daa_score, &award.release, market_export).map_err(mismatch)?;
+    }
     let mut book = Moe2SettlementBook::for_native_award(model, prior_exec_settlement(&builder.entries));
     let slot = award.slot;
     let claim = award.claim;

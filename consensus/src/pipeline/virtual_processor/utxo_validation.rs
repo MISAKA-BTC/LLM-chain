@@ -2327,17 +2327,18 @@ impl VirtualStateProcessor {
                         if parent.private_moe2_work_claim(&work.key()).is_some() {
                             return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
                         }
-                        if !self.palw_state_params_v2.as_ref().is_some_and(|params| {
-                            work.certification_subject().certified_miner(parent, params, header.daa_score).is_some()
-                        }) {
-                            return Err(PrivateMoe2AwardUnresolved);
-                        }
-                        Some((work, close))
+                        let payment = self.palw_state_params_v2.as_ref()
+                            .and_then(|params| work.certification_subject().certified_payment(parent, params, header.daa_score))
+                            .ok_or(PrivateMoe2AwardUnresolved)?;
+                        Some((work, close, payment))
                     } else {
                         None
                     };
                     let (slot, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
-                    if let Some((mut work, close)) = certified
+                    if certified.as_ref().is_some_and(|(_, _, payment)| payment.minimum_liability_until() > slot.quote.deadline) {
+                        return Err(PrivateMoe2AwardUnresolved);
+                    }
+                    if let Some((mut work, close, _)) = certified
                         && slot.quote.plan == kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::MinerAndPanel20
                         && parent.model_market(&slot.quote.model).is_some()
                     {
