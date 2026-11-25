@@ -131,6 +131,41 @@ impl HolderBatch {
         Ok(Self { payload: release_batch_payload(rows, limits)?, commitment: batch_commitment(rows, limits)? })
     }
 
+    /// Slot-ordered public outboxes may be offline or contain stale releases.
+    /// Resolve and authenticate locally, then recheck the quorum on the live tip.
+    pub fn from_selected_outboxes(
+        native: &dyn ConsensusApi,
+        close: kaspa_consensus_core::Hash64,
+        purpose: kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose,
+        directories: &[std::path::PathBuf; 4],
+    ) -> io::Result<Option<Self>> {
+        let tip = native.get_sink();
+        let selected = native.palw_tb1_holder_round(tip, close, purpose)?;
+        let q = selected.prepared.qualification();
+        let roster = q.roster();
+        if roster.coordinates.len() != directories.len() {
+            return Err(invalid("TB1 publisher outboxes differ from native roster size"));
+        }
+        let freeze = Tb1HolderFreeze::resolve(native, close, &selected.closure, &q)?;
+        let round_ref = q.round_ref().try_into().map_err(|_| invalid("invalid TB1 round identifier"))?;
+        let mut packets = Vec::new();
+        for (slot, dir) in directories.iter().enumerate() {
+            let Ok(packet) =
+                super::worker::ReleaseOutbox::open(dir).and_then(|outbox| outbox.read(round_ref, slot as u32, selected.message_limit))
+            else {
+                continue;
+            };
+            if freeze.authenticate_release_packet(&packet, &q, selected.message_limit).is_ok_and(|r| r.view().row.holder_slot == slot)
+            {
+                packets.push(packet);
+            }
+        }
+        if packets.len() < directories.len() - roster.f {
+            return Ok(None);
+        }
+        Self::from_selected_packets(native, close, purpose, &packets).map(Some)
+    }
+
     /// Assemble a quorum from independently arriving packets. Resolve the
     /// accepted close and message budget on the publisher's own node.
     pub fn from_selected_packets(

@@ -697,3 +697,15 @@ heartbeat minerが、署名済みrelease batchの本文からcoinbaseのcommitme
 `RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks -- --test-threads=1` が24.02秒で成功。両roundとも末尾を切ったbatch、存在しないbatchのcertificate参照では自動markerが付かず、genesisから変更したpolicyではPANEL closeのfreezeが付かなかった。正常系では両certificateと異なる2つのseedが保存され、checkpoint再オープン後にも一致した。この合意fixtureは成熟済みfrontier・workをセットし、PANELのOriginalは0件である。
 
 同じ変更の4実プロセスで実際の成熟状態を測った。`tb1-short-v1 --quorum` はEXEC closeを受理し、blue score 18・DAA 8時点で全台の `getPalwSettlement` のsnapshotとreadinessが一致した。停止理由は `frontierNotCovered`、成熟workは0（必要1）、深さ0（必要1）、safe・finalizedは未成立、pruning pointはgenesisだった。成熟待ちのworkも0件なので、既存入力に対する待機だけでは進まない。再起動後の全4台でも同一結果でreleaseパケットは0件。所要163.91秒、ホスト空き最小12,967,501,824 B。実際のshare配送・集約・手数料支出からcertificateに至る4台経路、および成熟後のreorgは未検証。[選択親・状態root・成熟条件・再起動の実測](../evidence/palw/tb1-exec-close-maturity-2026-11-25.json)
+
+### 第3回・独立したholderの公開資料から手数料付きbatchを作成
+
+隔離bootstrapの常駐publisherは、`ready-fees.json` の任意フィールド `publication.outboxes` に指定した4ディレクトリをrosterのslot順に読む。相対パスは設定ファイルのディレクトリ基準。`publication.batch_outpoints` はEXEC・PANEL順で、それぞれ専用入力またはnullを指定する。publisherは各公開packetの署名・slot・freezeを自分の選択枝で検証する。4者中3者に達した場合に、現行tipのfinalityと期限を再確認して取引を作り、通常のmempool受付に渡す。手数料入力はReady・準備・他のbatchとの重複を拒否し、既存の支払者・釣銭・手数料上限検査を通る。
+
+次の短時間試験を順番に実施した。
+
+- `cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks -- --test-threads=1` が1件成功（24.31秒）。EXEC・PANEL双方で、3者の署名があれば4番目が欠落しても、別slotの署名を置いても、厳密に検証したbatchとpayloadが一致する。有効な署名が2者に減るとbatchを生成しない。両certificateの受理とDB再開を含む。このfixtureは成熟状態を設定する。
+- `cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-clock --lib palw_tb1_holder::ready_fees::tests:: -- --test-threads=1` が1件成功（0.07秒）。batchとReady・準備・他round間の重複、専用入力なし、支払者・上限を検査した。
+- `tb1-ready-fixture <新規ディレクトリ> tb1-short-v1 --quorum` の生成物で、実際のsplit取引の出力21件と、Ready 18件・準備1件・batch 2件の設定上の入力が一対一に対応することを照合した。4つの公開ディレクトリ参照も各holderの出力先と一致した。
+
+実4プロセスでの確認地点は前節のEXEC close・cold reopenまで。通常の仕事から成熟条件を満たした4台でのbatch受理、常駐publisherのcertificate投稿、PANELへの進行とreorg復帰は第3回の残件。

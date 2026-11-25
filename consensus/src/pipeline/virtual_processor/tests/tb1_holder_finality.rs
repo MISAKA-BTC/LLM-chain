@@ -643,7 +643,8 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     damaged[signature_end] ^= 1;
     let rejected = stable_panel::evidence_template(&mut node, new_miner_data(), damaged);
     let marker = |tx: &kaspa_consensus_core::tx::Transaction| {
-        kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&tx.payload).and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
+        kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&tx.payload)
+            .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
     };
     assert!(marker(&rejected.transactions[0]).is_none());
     let template = stable_panel::evidence_template(&mut node, new_miner_data(), payload);
@@ -681,10 +682,11 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         publish_holder_fixture_maturity(node, &observation_tip);
         let state = node.vp().palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
         let observation = node.vp().native_selected_branch_settlement(state).unwrap().unwrap();
-        let dir = kaspa_database::utils::get_kaspa_tempdir();
-        let outbox = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(dir.path()).unwrap();
+        let dirs = [(); 4].map(|_| kaspa_database::utils::get_kaspa_tempdir());
+        let paths = dirs.each_ref().map(|d| d.path().to_path_buf());
         let mut packets = Vec::new();
         for (slot, key) in keys.iter().enumerate().take(3).rev() {
+            let outbox = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(&paths[slot]).unwrap();
             let mut journal = Tb1ExposureJournal::resume(custody, &round.id(), &key.verification_key, slot as u32).unwrap();
             assert!(
                 journal
@@ -734,6 +736,14 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         *tampered[1].last_mut().unwrap() ^= 1;
         assert!(assemble(&tampered).is_err());
         let proposal = assemble(&packets).unwrap();
+        let collect = || HolderBatch::from_selected_outboxes(node.api().as_ref(), close.hash(), round.purpose, &paths).unwrap();
+        assert_eq!(collect().unwrap().payload, proposal.payload);
+        let fourth = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(&paths[3]).unwrap();
+        fourth.publish(&round.id(), 3, &packets[0]).unwrap();
+        assert_eq!(collect().unwrap().payload, proposal.payload);
+        let third = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(&paths[2]).unwrap();
+        third.publish(&round.id(), 2, b"damaged").unwrap();
+        assert!(collect().is_none());
         packets.reverse();
         assert_eq!(assemble(&packets).unwrap().payload, proposal.payload);
         let mut truncated = proposal.payload.clone();

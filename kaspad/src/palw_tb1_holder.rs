@@ -183,12 +183,15 @@ impl AsyncService for HolderService {
                             holder.fees.as_ref().is_some_and(|fees| {
                                 (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score)
                                     || (head.blue_score == holder.plan.ready_blue && fees.preparation.is_some())
+                                    || holder.plan.rounds.iter().enumerate().any(|(i, times)| {
+                                        fees.batch_point(i).is_some() && (times[1]..times[2]).contains(&head.daa_score)
+                                    })
                             }),
                         )
                     })
                     .await;
                 if fees_open {
-                    self.publish_ready(&mut last_fee_warning).await;
+                    self.publish_funded(&mut last_fee_warning).await;
                 }
                 let delay = if exchange_open {
                     let holder = self.holder.clone();
@@ -229,15 +232,21 @@ impl AsyncService for HolderService {
 }
 
 impl HolderService {
-    async fn publish_ready(&self, last_warning: &mut Option<Instant>) {
+    async fn publish_funded(&self, last_warning: &mut Option<Instant>) {
         let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
             if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
-                warn!("[palw-tb1-holder] Ready publication: {reason}");
+                warn!("[palw-tb1-holder] publication: {reason}");
                 *last_warning = Some(Instant::now());
             }
         };
-        let ready_rows = (0..2).flat_map(|round| (0..4).map(move |dealer| Some((round, dealer))));
-        for row in ready_rows.chain(std::iter::once(None)) {
+        #[derive(Clone, Copy)]
+        enum Duty {
+            Ready(usize, usize),
+            Preparation,
+            Batch(usize),
+        }
+        let ready_rows = (0..2).flat_map(|round| (0..4).map(move |dealer| Duty::Ready(round, dealer)));
+        for row in ready_rows.chain([Duty::Preparation, Duty::Batch(0), Duty::Batch(1)]) {
             let instance = self.manager.consensus();
             let session = instance.unguarded_session();
             let holder = self.holder.clone();
@@ -260,18 +269,22 @@ impl HolderService {
                         return Ok(None);
                     }
                     let point = match row {
-                        Some((round, dealer)) => fees.point(round, dealer),
-                        None => fees.preparation.map(|(point, _)| point),
+                        Duty::Ready(round, dealer) => fees.point(round, dealer),
+                        Duty::Batch(round) => fees.batch_point(round),
+                        Duty::Preparation => fees.preparation.map(|(point, _)| point),
                     };
                     let Some(point) = point else { return Ok(None) };
                     if flow.mining_manager().outpoint_is_spent_in_mempool(&point) {
                         return Ok(None);
                     }
                     let tx = match row {
-                        Some((round, dealer)) => fees
+                        Duty::Ready(round, dealer) => fees
                             .transaction(api, &config, plan, round, dealer, &mut duties[round], storage, outbox)?
                             .map(|tx| (tx, None)),
-                        None => fees.preparation_transaction(api, &config, plan, tip)?.map(|(tx, marker)| (tx, Some(marker))),
+                        Duty::Batch(round) => fees.batch_transaction(api, &config, round, &mut duties[round])?.map(|tx| (tx, None)),
+                        Duty::Preparation => {
+                            fees.preparation_transaction(api, &config, plan, tip)?.map(|(tx, marker)| (tx, Some(marker)))
+                        }
                     };
                     Ok::<_, io::Error>(tx.map(|tx| (tip, status.epoch, tx)))
                 })

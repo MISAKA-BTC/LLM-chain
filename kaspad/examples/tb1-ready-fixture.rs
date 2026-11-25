@@ -220,6 +220,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut points: [[Option<String>; 4]; 2] = Default::default();
         let p = palw_t12_drill_fee_float_outpoint_v1(&salt, i);
         let mut preparation = None;
+        let mut publication = None;
         if quorum {
             // Three holders per dealer and three dealers per round, with a
             // distinct spendable child of the holder's fee float for each row.
@@ -232,11 +233,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p,
                 &genesis_utxos[&p],
                 1_000_000,
-                assigned.len() + usize::from(i == 0),
+                assigned.len() + if i == 0 { 3 } else { 0 },
                 params.storage_mass_parameter,
             )?;
             split.finalize();
             if i == 0 {
+                let outboxes = [0, 1, 2, 3].map(|slot| format!("../holder-{slot}/outbox"));
+                let batches = [1, 2].map(|offset| format!("{}:{}", split.id(), assigned.len() + offset));
+                publication = Some(serde_json::json!({"outboxes":outboxes,"batch_outpoints":batches}));
                 preparation =
                     Some(serde_json::json!({"outpoint": format!("{}:{}", split.id(), assigned.len()), "dealer_masks":[7,7]}));
             }
@@ -249,7 +253,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         fs::write(
             holder.join("ready-fees.json"),
-            serde_json::to_vec(&serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation}))?,
+            serde_json::to_vec(
+                &serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation,"publication":publication}),
+            )?,
         )?;
         enroll_private_tb1_holder(&params, &holder)?;
     }

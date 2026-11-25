@@ -70,6 +70,28 @@ impl BootstrapReleaseDuty {
         if self.delivered {
             return Ok(());
         }
+        let Some(hash) = self.selected_close(native)? else { return Ok(()) };
+        let mut randomness = [0; 32];
+        SystemRandom::new().fill(&mut randomness).map_err(|_| io::Error::other("TB1 release entropy unavailable"))?;
+        let packet =
+            self.journal.sign_stored_bootstrap_release(native, hash, self.round.purpose, plan, storage_key, key, randomness)?;
+        deliver(&self.round, self.journal.slot, hash, &packet)?;
+        self.delivered = true;
+        Ok(())
+    }
+
+    /// Collect public releases using this node's selected branch and schedule.
+    pub fn publication_batch(
+        &mut self,
+        native: &dyn ConsensusApi,
+        directories: &[std::path::PathBuf; 4],
+    ) -> io::Result<Option<super::delivery::HolderBatch>> {
+        self.journal.observe_branch(native)?;
+        let Some(close) = self.selected_close(native)? else { return Ok(None) };
+        super::delivery::HolderBatch::from_selected_outboxes(native, close, self.round.purpose, directories)
+    }
+
+    fn selected_close(&mut self, native: &dyn ConsensusApi) -> io::Result<Option<Hash64>> {
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
         let head = native.get_header(tip).map_err(Tb1CustodyError::NativeRead)?;
@@ -77,7 +99,7 @@ impl BootstrapReleaseDuty {
             || head.daa_score >= self.round.deadline_exclusive_daa
             || head.blue_score < self.round.close_blue_score
         {
-            return Ok(());
+            return Ok(None);
         }
         let mut hash = match self.cursor.take() {
             Some(prior) if native.is_chain_ancestor_of(prior, tip).map_err(Tb1CustodyError::NativeRead)? => prior,
@@ -89,25 +111,12 @@ impl BootstrapReleaseDuty {
                 self.cursor = Some(hash);
                 if header.blue_score != self.round.close_blue_score {
                     self.cursor = None;
-                    return Ok(());
+                    return Ok(None);
                 }
                 if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
                     return Err(Tb1CustodyError::ViewChanged { tip }.into());
                 }
-                let mut randomness = [0; 32];
-                SystemRandom::new().fill(&mut randomness).map_err(|_| io::Error::other("TB1 release entropy unavailable"))?;
-                let packet = self.journal.sign_stored_bootstrap_release(
-                    native,
-                    hash,
-                    self.round.purpose,
-                    plan,
-                    storage_key,
-                    key,
-                    randomness,
-                )?;
-                deliver(&self.round, self.journal.slot, hash, &packet)?;
-                self.delivered = true;
-                return Ok(());
+                return Ok(Some(hash));
             }
             let parent = native.get_ghostdag_data(hash).map_err(Tb1CustodyError::NativeRead)?.selected_parent;
             if parent == hash {
@@ -116,7 +125,7 @@ impl BootstrapReleaseDuty {
             hash = parent;
         }
         self.cursor = Some(hash);
-        Ok(())
+        Ok(None)
     }
 }
 

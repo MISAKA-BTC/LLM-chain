@@ -16,6 +16,13 @@ struct Funding {
     maximum_fee_sompi: u64,
     outpoints: [[Option<String>; 4]; 2],
     preparation: Option<PreparationFunding>,
+    publication: Option<BatchFunding>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchFunding {
+    outboxes: [std::path::PathBuf; 4],
+    batch_outpoints: [Option<String>; 2],
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +32,7 @@ struct PreparationFunding {
 }
 pub(super) struct ReadyFees {
     pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
+    publication: Option<([std::path::PathBuf; 4], [Option<TransactionOutpoint>; 2])>,
     cap: u64,
     points: [[Option<TransactionOutpoint>; 4]; 2],
     payer: ml_dsa_87::MLDSA87KeyPair,
@@ -73,12 +81,24 @@ impl ReadyFees {
                 Ok((parse(&p.outpoint)?, p.dealer_masks))
             })
             .transpose()?;
+        let publication = spec
+            .publication
+            .map(|p| {
+                let [exec, panel] = p.batch_outpoints;
+                let points = [exec.as_deref().map(&mut parse).transpose()?, panel.as_deref().map(&mut parse).transpose()?];
+                if points == [None, None] || p.outboxes.iter().any(|dir| dir.as_os_str().is_empty()) {
+                    return Err(invalid("missing TB1 batch funding or outbox directory"));
+                }
+                Ok((p.outboxes.map(|dir| root.join(dir)), points))
+            })
+            .transpose()?;
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
         }
         Ok(Some(Self {
             cap: spec.maximum_fee_sompi,
             preparation,
+            publication,
             points,
             payer: ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?),
         }))
@@ -129,6 +149,24 @@ impl ReadyFees {
         let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
         let Some(packet) = duty.current_ready(native, plan, dealer as u32, storage, outbox)? else { return Ok(None) };
         self.fund_unbonded(native, config, point, &entry, packet).map(Some)
+    }
+
+    pub(super) fn batch_point(&self, round: usize) -> Option<TransactionOutpoint> {
+        self.publication.as_ref()?.1[round]
+    }
+
+    pub(super) fn batch_transaction(
+        &self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        round: usize,
+        duty: &mut BootstrapReleaseDuty,
+    ) -> io::Result<Option<Transaction>> {
+        let Some((dirs, points)) = &self.publication else { return Ok(None) };
+        let Some(point) = points[round] else { return Ok(None) };
+        let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+        let Some(batch) = duty.publication_batch(native, dirs)? else { return Ok(None) };
+        self.fund_unbonded(native, config, point, &entry, batch.payload).map(Some)
     }
 
     pub(super) fn preparation_transaction(
@@ -236,6 +274,21 @@ mod tests {
         {
             let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":rows,
                 "preparation":{"outpoint":format!("{}:{}", input.transaction_id, input.index),"dealer_masks":masks}});
+            fs::write(p.join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+            assert_eq!(ReadyFees::open(p).is_ok(), valid);
+        }
+        let unique = format!("{}:{}", point.transaction_id, point.index + 2);
+        let prep = format!("{}:{}", other.transaction_id, other.index);
+        for (batch, valid) in [
+            ([None, None], false),
+            ([rows[1][2].clone(), None], false),
+            ([None, Some(prep.clone())], false),
+            ([Some(unique.clone()), Some(unique.clone())], false),
+            ([None, Some(unique)], true),
+        ] {
+            let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":rows,
+                "preparation":{"outpoint":prep,"dealer_masks":[7,7]},
+                "publication":{"outboxes":["a","b","c","d"],"batch_outpoints":batch}});
             fs::write(p.join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
             assert_eq!(ReadyFees::open(p).is_ok(), valid);
         }
