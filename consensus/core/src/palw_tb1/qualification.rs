@@ -252,6 +252,10 @@ impl<'a> Tb1Qualification<'a> {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("TB1 published qualification: {error:?}")))
     }
 
+    pub fn dealers(&self) -> &[usize] {
+        self.dealers
+    }
+
     pub fn roster(&self) -> Tb1Roster<'_> {
         self.roster
     }

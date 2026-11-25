@@ -312,17 +312,50 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     assert!(panel_ends[3].is_none());
     assert_eq!(panel_ends[2].unwrap().end.end_anchor, end_cut.as_bytes());
     assert_ne!(panel_ends[2].unwrap().end.transcript_root, exec_ends[2].unwrap().end.transcript_root);
+    let custody = kaspa_database::utils::get_kaspa_tempdir();
+    let storage_keys = [[51; 32], [52; 32], [53; 32]];
+    for (slot, key) in keys[..3].iter().enumerate() {
+        for id in [&exec_ref, &panel_ref] {
+            Tb1ExposureJournal::provision(custody.path(), id, &key.verification_key, slot as u32).unwrap();
+        }
+    }
     let payloads = |node: &Rig, round_ref, ends: &[Option<Tb1DealerEnd>], dealer_slot: usize, wrong_key| {
         (0..3)
             .map(|holder_slot| {
-                let row = if round_ref == &panel_ref && dealer_slot == 2 {
-                    let (share, row) = holders[holder_slot].ready(node.api().as_ref(), end_cut, window, 16).unwrap().unwrap();
-                    assert_eq!(share, field(7 + 2 * (holder_slot + 1)));
-                    assert_eq!(row.end, ends[dealer_slot].unwrap().end);
-                    row
+                let round = if round_ref == &exec_ref { &exec } else { &panel };
+                let corrected = round_ref == &panel_ref && dealer_slot == 2;
+                let base = 10 + dealer_slot + holder_slot + 1;
+                let poly = [field(base), field(1)];
+                let mut local;
+                let holder = if corrected {
+                    &holders[holder_slot]
                 } else {
-                    Tb1Ready { round_ref, dealer_slot, holder_slot, signature: &[], position: 0, end: ends[dealer_slot].unwrap().end }
+                    // S(x,y) = 10 + dealer + x + y. Supply the independent
+                    // peer cross-checks for this holder before it signs Ready.
+                    local = VssHolder::new(roster, round.id(), dealer_slot as u32, holder_slot as u32, &poly, &poly).unwrap();
+                    for peer in (0..4).filter(|&peer| peer != holder_slot) {
+                        let cross = field(base + peer + 1);
+                        local.receive_cross_check(peer as u32, (cross, cross)).unwrap();
+                    }
+                    &local
                 };
+                let mut journal =
+                    Tb1ExposureJournal::resume(custody.path(), round_ref, &public[holder_slot], holder_slot as u32).unwrap();
+                let row = journal
+                    .retain_vss_ready(
+                        node.api().as_ref(),
+                        holder,
+                        round,
+                        end_cut,
+                        &plan,
+                        exchange_end.hash(),
+                        &storage_keys[holder_slot],
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.end, ends[dealer_slot].unwrap().end);
+                let expected = if corrected { 7 + 2 * (holder_slot + 1) } else { base };
+                assert_eq!(journal.recover_ready_share(&row, &storage_keys[holder_slot]).unwrap(), field(expected));
                 let slot = if wrong_key && holder_slot == 2 { 3 } else { holder_slot };
                 let message = ready_message(&row, 204).unwrap();
                 let signature = ml_dsa_65::sign(&keys[slot].signing_key, &message, READY_CONTEXT, [9; 32]).unwrap();
@@ -449,8 +482,7 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         let accepted = stable_panel::next(&mut node, 0).await;
         capture(&node, accepted.header.pruning_point).await;
     };
-    plant_frontier_with_floor(&node, observation_tip.header.blue_score, observation_tip.hash(), true);
-    place_maturing_fact(&node, &observation_tip, 10, 0);
+    publish_holder_fixture_maturity(&node, &observation_tip);
     let vp = node.vp();
     let state = vp.palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
     let observation = vp.native_selected_branch_settlement(state).unwrap().unwrap();
@@ -459,11 +491,33 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         .iter()
         .enumerate()
         .map(|(slot, key)| {
-            let shares: Vec<_> = dealers.iter().map(|&dealer| (dealer, field(10 + dealer + slot + 1))).collect();
-            let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
-            let message = exec_q.holder_release_message(&row, &key.verification_key, LIMITS.message_bytes).unwrap();
-            let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [94; 32]).unwrap();
-            DecodedRecord { holder: slot, shares, signature }
+            let mut journal = Tb1ExposureJournal::resume(custody.path(), &exec_ref, &public[slot], slot as u32).unwrap();
+            assert!(
+                journal
+                    .sign_stored_bootstrap_release(
+                        node.api().as_ref(),
+                        close.hash(),
+                        Tb1MiningPurpose::Exec,
+                        &plan,
+                        &[0; 32],
+                        key,
+                        [94; 32]
+                    )
+                    .is_err()
+            );
+            let packet = journal
+                .sign_stored_bootstrap_release(
+                    node.api().as_ref(),
+                    close.hash(),
+                    Tb1MiningPurpose::Exec,
+                    &plan,
+                    &storage_keys[slot],
+                    key,
+                    [94; 32],
+                )
+                .unwrap();
+            let freeze = Tb1HolderFreeze::resolve(node.api().as_ref(), close.hash(), &closure, &exec_q).unwrap();
+            ReleaseRecord::from_packet(&packet, freeze, &exec_q).decode()
         })
         .collect();
     let rows = views(&signed, context);

@@ -26,6 +26,7 @@ pub mod mas1_control;
 pub mod model_audit;
 pub mod publication;
 pub mod qf1;
+pub mod vss_shares;
 
 const MAGIC: &[u8; 8] = b"TB1EXP01";
 const HEADER: usize = 8 + 64 + 4;

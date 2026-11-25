@@ -30,6 +30,20 @@ impl Tb1ExposureJournal {
         let epoch = super::stable_import_epoch(native)?;
         let tip = native.get_sink();
         let round = native.palw_tb1_holder_round(tip, close, purpose)?;
+        self.sign_resolved_release_packet(native, tip, epoch, close, &round, shares, key, randomness)
+    }
+
+    pub(super) fn sign_resolved_release_packet(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: kaspa_consensus_core::Hash64,
+        epoch: u64,
+        close: kaspa_consensus_core::Hash64,
+        round: &kaspa_consensus_core::palw_tb1::publication::SelectedHolderRound,
+        shares: &[(usize, Tb1Field)],
+        key: &MLDSA65KeyPair,
+        randomness: [u8; 32],
+    ) -> io::Result<Vec<u8>> {
         let qualified = round.prepared.qualification();
         let freeze = Tb1HolderFreeze::resolve(native, close, &round.closure, &qualified)?;
         if native.get_sink() != tip || super::stable_import_epoch(native)? != epoch {

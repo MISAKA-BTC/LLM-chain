@@ -527,3 +527,24 @@ MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=
 登録済みfixtureは実時間12.46秒（試験本体12.33秒、上限100秒、空き容量下限12 GiB）。finality撤回の3プロセスfixtureも2.48秒で成功した。
 
 `cargo +1.93.0 test --locked --offline -p misaka-palw-remote --features kaspa-consensus-core/evm --lib tb1_exposure::tests -- --test-threads=1` は13件成功（4.56秒、上記と同じstack設定）。曝露後に新しいcloseを要求し、置換分岐にcloseの読取機能がなくても、先に旧anchorのfinality喪失を検知して停止し、元分岐と再起動後にも停止を保持した。
+
+### 第3回　VSS shareの保存と再開
+
+隔離bootstrapのholderは元round・roster・holder鍵・VSS各期限を照合し、選択鎖の公開transcriptと私的cross-checkから得たshareを保存してからReadyを返す。苦情に対するdealerの訂正がある場合は訂正後の値を保存する。保存鍵はholderが別途保持する32バイト。公開journalには秘密値を書かず、holder・round・dealerごとのファイルに終了ブロック・transcript rootと認証付き暗号文を記録する。現形式は1件242 Bで、ファイルシステムによる実割当量は別。未公開の一時名はdealerあたり最大1件。同期・再読込・復号・同値照合に失敗すればReadyを返さない。
+
+release時はローカルNodeの受理済みcloseから有資格dealer一覧を読み、各保存shareのVSS終了ブロックが元スケジュールの位置にありcloseの祖先であることを確認する。VSSの旧ブロック本文の再読込は不要。選択台帳、必要なヘッダー・祖先情報、holderの暗号化share・鍵・曝露journalが揃うことが前提。停止マーカーを永続化できなかった場合の再起動上の制限は従来と同じ。
+
+検証にはRust 1.93.0、locked・offline、RUST_MIN_STACK=67108864を使用した。ビルドは一度だけ行い、次のfilterを指定して各テスト実行ファイルを順次起動した。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-consensus -p misaka-palw-remote --features kaspa-consensus/evm --lib --no-run
+"$REMOTE_TEST_BINARY" tb1_exposure:: --test-threads=1
+"$CONSENSUS_TEST_BINARY" private_tb1_preparation_reads_ready_from_accepted_blocks --test-threads=1
+"$CONSENSUS_TEST_BINARY" native_withdrawal_halts_an_exposed_holder_while_its_block_is_still_selected --test-threads=1
+MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_NATIVE_REPLAY=1 "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --test-threads=1
+```
+
+- holder関連22件成功（試験本体4.49秒）。新規回帰では子プロセスでの復号、鍵・round・slot・終了ブロック・transcriptの不一致、改変・切詰め、公開前と公開直後の一時ファイルからの再開を確認した。
+- bootstrapの準備からEXEC certificateとcold reopenまで成功（試験本体6.92秒）。各3人のEXEC/PANEL Readyを元のVSS出力の保存後に生成し、PANELの苦情解決で得た訂正値を照合。EXECは再度開いた3つのjournalから有資格dealer分だけを復元し、誤鍵を拒否、元鍵での署名と通常ブロック受理に成功した。
+- 既存の3プロセスfinality撤回と登録済みEXEC/PANEL replay試験も成功した。後者のPANEL releaseは別fixtureで供給するshareを使用。常駐holderの認証私信・自動受付、PANELの保存shareからのcertificate、Pruned Nodeの全対象照合は継続対象。
+- ディスクビルド停止後の観測値は12,546,336 KiBで、12 GiB下限を36,576 KiB下回った。このビルドを容量合格に含めない。中断したビルドの未リンクobjectをRAM側へ移し、既存キャッシュと保存S3を保持。最終ビルドとfixtureを一時RAMボリュームへ移し、各fixtureは100秒上限で実行した。4回のfixture中に採取した作業ディスク空きの最小値は13,017,927,680 B。

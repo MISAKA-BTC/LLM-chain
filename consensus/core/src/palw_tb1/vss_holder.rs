@@ -45,6 +45,19 @@ impl<'a> VssHolder<'a> {
         Ok(Self { roster, round, dealer, holder, row, column, received: vec![None; n] })
     }
 
+    /// Verify that private exchange used the roster and slot of this enrollment.
+    pub fn matches_enrollment(
+        &self,
+        round: &super::freeze::Tb1MiningRound,
+        holder: u32,
+        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+    ) -> bool {
+        self.round == round.id()
+            && self.holder == holder
+            && self.roster.root().ok() == Some(round.roster_root)
+            && self.roster.holder_keys[holder as usize].as_slice() == key.as_slice()
+    }
+
     pub fn cross_check_to(&self, peer: u32) -> Option<(Tb1Field, Tb1Field)> {
         let &coordinate = self.roster.coordinates.get(peer as usize)?;
         Some((evaluate(self.row, coordinate), evaluate(self.column, coordinate)))
