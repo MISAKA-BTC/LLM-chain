@@ -85,6 +85,58 @@ impl LocalTerminalCase<'_, '_> {
 }
 
 impl BranchExecInput<'_> {
+    /// Prepare the selected seat's notice from an authenticated contradictory opening.
+    /// The case marker identifies the evidence that the Court can later adjudicate.
+    pub fn signed_panel_mismatch(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        carrier: Qf1TerminalCarrier<'_>,
+        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+        entropy: [u8; 32],
+    ) -> io::Result<(Vec<u8>, [u8; 64])> {
+        use kaspa_consensus_core::palw_tb1::{
+            panel_mismatch::{PANEL_MISMATCH_DOMAIN, encode_panel_mismatch, panel_mismatch_message},
+            panel_reply_carrier::actor_id,
+        };
+        let point = state.last_point().ok_or_else(|| invalid("missing native PANEL parent"))?;
+        if point.block != self.parent || native.get_sink() != self.parent {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let actor = actor_id(&key.verification_key);
+        let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing native PANEL draw"))?;
+        if !self.native_certificate || draw.chain != self.input.chain || draw.original != original
+            || draw.original_block != carrier.original_block || !draw.selected.contains(&actor)
+            || state.qf1_original_receipt(original) != Some((carrier.original_block, draw.deadline))
+            || !native.is_chain_ancestor_of(draw.certificate, self.parent).map_err(io::Error::other)?
+            || !matches!(carrier.relation, Qf1TerminalRelation::Stop | Qf1TerminalRelation::End | Qf1TerminalRelation::EarlyEos)
+        {
+            return Err(invalid("disclosure or signer differs from native PANEL duty"));
+        }
+        if point.daa_score >= draw.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let (body, signature) = read_published_qf1_original(native, carrier.original_block)?;
+        if self.input.verify_original_signature(&body, &signature)? != original {
+            return Err(invalid("different signed QF1 Original"));
+        }
+        self.input.verify_original_block(native, self.parent, carrier.original_block, original)?;
+        let case = self.judge_terminal_carrier(native, original, &body, carrier)?;
+        if case.outcome != TerminalOutcome::ComputationRefuted {
+            return Err(invalid("opening establishes no PANEL mismatch"));
+        }
+        let observation = Hash64::from_bytes(case.marker());
+        let marker = panel_mismatch_message(&draw, actor, carrier.relation, observation);
+        let signature = ml_dsa_65::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, entropy)
+            .map_err(|_| invalid("PANEL mismatch signing failed"))?;
+        if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok((encode_panel_mismatch(&key.verification_key, carrier.relation, observation, &signature), marker))
+    }
+
     /// Reconstruct a named terminal decision from the selected parent's own
     /// blocks. A failed challenge establishes only this individual relation.
     pub fn read_published_terminal_verdict(

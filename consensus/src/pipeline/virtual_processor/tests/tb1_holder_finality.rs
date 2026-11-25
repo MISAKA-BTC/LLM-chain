@@ -1671,6 +1671,7 @@ async fn exercise_prepared_exec_certificate(
     owner: &ml_dsa_65::MLDSA65SigningKey,
     slot: &kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     registration: &[u8],
+    inputs: &ExecInputBatch<'_>,
     replay: Option<(&ExecInputBatch<'_>, &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>)>,
     readout: Option<(&misaka_palw_tir_exec::node::TirArtifactV1, &kaspa_consensus_core::palw_qf1::ReadoutMetadata)>,
 ) {
@@ -2644,7 +2645,19 @@ async fn exercise_prepared_exec_certificate(
             let (rejected, _) = notice_template(node, outsider);
             assert!(read_marker(&rejected).is_none());
             assert!(before_notice.qf1_panel_mismatch_for_candidate(chain, original, answered.hash(), &rejected.clone().to_immutable()).is_none());
-            let (template, marker) = notice_template(node, selected[0]);
+            let disclosure = if early_eos {
+                [&0u32.to_le_bytes()[..], &token, early_path.as_flattened()].concat()
+            } else {
+                [&token[..], &stop, early_path.as_flattened(), stop_path.as_flattened()].concat()
+            };
+            let carrier = Qf1TerminalCarrier { relation, original_block, disclosure: &disclosure };
+            let api = node.api().as_ref();
+            let branch = inputs.derive_native_at_parent(api, &before_notice, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+            assert!(branch.signed_panel_mismatch(api, &before_notice, original, carrier, outsider, [99; 32]).is_err());
+            assert!(branch.signed_panel_mismatch(api, &before_notice, original,
+                Qf1TerminalCarrier { disclosure: &disclosure[1..], ..carrier }, selected[0], [99; 32]).is_err());
+            let (payload, marker) = branch.signed_panel_mismatch(api, &before_notice, original, carrier, selected[0], [99; 32]).unwrap();
+            let template = material_template(node, payload);
             assert_eq!(read_marker(&template), Some(marker));
             {
                 let checkpoint = kaspa_database::utils::get_kaspa_tempdir();
@@ -3470,6 +3483,7 @@ async fn run(stable: bool, registered: bool) {
                 &owner.signing_key,
                 &slot,
                 context,
+                &inputs,
                 (native_replay_fixture() || native_input_fault().is_some()).then(|| (&inputs, instance.as_ref().unwrap())),
                 readout.as_ref().map(|(artifact, metadata)| (*artifact, metadata)),
             )
