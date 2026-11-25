@@ -3153,14 +3153,17 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         // the header phase reached 100% reads like a rollback when it is just a new phase. The
         // header phase and this body phase each have their OWN ProgressReporter (each starting at
         // 0% over its own DAA-score window), so a body percent below the header percent is normal.
-        info!(
-            "IBD: {} missing block bodies to sync from peer {} (header sync is already complete; this is the body phase)",
-            hashes.len(),
-            self.router
-        );
-
         let low_header = consensus.async_get_header(*hashes.first().expect("hashes was non empty")).await?;
         let high_header = consensus.async_get_header(*hashes.last().expect("hashes was non empty")).await?;
+        info!(
+            "IBD: {} missing block bodies to sync from peer {} (header sync complete; first {} DAA {}, last {} DAA {})",
+            hashes.len(),
+            self.router,
+            low_header.hash,
+            low_header.daa_score,
+            high_header.hash,
+            high_header.daa_score
+        );
         let mut progress_reporter = ProgressReporter::new(low_header.daa_score, high_header.daa_score, "block bodies");
 
         let mut iter = hashes.chunks(IBD_BATCH_SIZE);

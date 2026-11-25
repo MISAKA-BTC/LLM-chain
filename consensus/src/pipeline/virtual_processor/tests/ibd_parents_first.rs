@@ -16,6 +16,7 @@
 #![allow(warnings)]
 use super::{TestContext, adr0125_config, adr0125_harness_bond, adr0125_round_block};
 use crate::consensus::test_consensus::TestConsensus;
+use crate::model::services::reachability::ReachabilityService;
 use crate::model::stores::ghostdag::GhostdagStoreReader;
 use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::BlockHash;
@@ -202,6 +203,15 @@ async fn ibd_across_a_round_lane_whose_blocks_tie_on_blue_work() {
     let mut served_sorted = served.clone();
     served_sorted.sort();
     assert_eq!(fleet_sorted, served_sorted, "only the order changed");
+
+    // A resumed peer may start on the selected chain or on a merged lane.
+    // Compare the entire suffix to the DAG ancestor predicate in both cases.
+    for low in [anchor, sink0, merging_hash, lane[2], sink] {
+        let expected: Vec<_> = served.iter().copied().filter(|hash| !vp.reachability_service.is_dag_ancestor_of(*hash, low)).collect();
+        let (actual, reached) = source.get_hashes_between(low, sink, 1 << 20).unwrap();
+        assert_eq!(reached, sink);
+        assert_eq!(actual, expected);
+    }
 
     // 1. As on testnet-12: the fleet's order fails the header phase on a lane block.
     let before = Syncee::new(&config);

@@ -130,10 +130,15 @@ impl<
             if blocks.len() + gd.mergeset_size() + if blocks.is_empty() { 0 } else { exec.len() } > max_blocks {
                 break;
             }
-            let mut segment: Vec<BlockHash> = gd
-                .consensus_ordered_mergeset(self.ghostdag_store.deref())
-                .filter(|hash| !self.reachability_service.is_dag_ancestor_of(*hash, original_low))
-                .collect();
+            let mergeset = gd.consensus_ordered_mergeset(self.ghostdag_store.deref());
+            let mut segment: Vec<BlockHash> = if low == original_low {
+                // low is on the selected chain. Each segment's selected parent is low or
+                // its descendant. The other members are in that parent's anticone, so
+                // none can be in low's past. Only low itself needs to be excluded.
+                mergeset.filter(|hash| *hash != low).collect()
+            } else {
+                mergeset.filter(|hash| !self.reachability_service.is_dag_ancestor_of(*hash, original_low)).collect()
+            };
             segment.extend(exec.into_iter().filter(|hash| !self.reachability_service.is_dag_ancestor_of(*hash, original_low)));
             blocks.extend(self.parents_first(segment));
             highest_reached = current;

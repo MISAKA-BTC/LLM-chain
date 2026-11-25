@@ -463,3 +463,19 @@ Codex単独で下表の順に進める。第8回を通常経路の接続と全�
 第1回の基準はT12の `54af90403`。既存S3の実受賞決済と3ピアreorgは `d6d48c8b0` に証跡がある。Round 16の直近fixtureではDAA 28004、UTXO 73行で停止し、cold reopen直後の選択tip・root・全UTXO行が一致した。その後の保存suffix同期が240秒でタイムアウトしたため、終端一致は未達。試験後の保存元118ファイルのSHA-256照合は成功。第2回は再起動後に再要求した範囲と既処理範囲を比較し、時間上限の延長だけで完了扱いにしない。TB1の独立パッチは `33db510de`、custody試験9件成功。5経路の通常入口と不足は本書冒頭のRFC別一覧を引き継ぐ。
 
 DAA 8602の保存台帳を維持する。第8回までの検証は保存世代と短時間fixtureを使う。公開有効化、QF1のREVIEW_HOLD解除、VPS配備は別途承認を要する。
+
+### 第2回の測定予算と再同期の開始位置
+
+短時間のRound 16 fixtureはArchival供給元1台とPruned受信側1台。各ノードの作業ツリー（管理DB、WAL、staging、spillを含む）は各30,000,000,000 B、2台と試験作業領域を合わせて60,000,000,000 B以内とする。上限の基準は `kaspa_utils::storage_budget::RECOMMENDED_STORAGE_CAP_BYTES`。共有ボリュームで実際に増やせる量は開始時空き容量から12 GiBを差し引いた量にも制約される。初期同期300秒、再起動後240秒まで。保存世代は元台帳を固定し、ローリングは最新2世代。3ピアS3については各稼働ノード30,000,000,000 B、3台計90,000,000,000 Bを同じ基準で照合する。固定台帳、ローリング世代、非ノード資料、ボリューム実空きは別計上する。これらの予算は短時間検証用で、公開運用の容量値は第8・9回の計測で判定する。
+
+Round 16では初回74,920件に対して、DAA 28004からの再接続時に要求対象とされたbodyは46,309件（28,611件減）。ヘッダは同期済みで、接続から不足body列挙の完了まで30.8秒を要した。ログには個々の要求hashがないため、件数差だけで全件の非重複までは判定できない。
+
+停止中のS3台帳を読み取り、DAA 8602、8667、8703で3ピア合計の割当量はそれぞれ33,918,947,328 B、33,860,116,480 B、35,025,559,552 Bだった。最大の単一ピアは11,781,742,592 B。停止時の3標本は上限内。compaction中の最大値、世代をまたぐ共有extentの実占有量、未決claimあたりの増加はこの測定の対象外。[各ピアの割当バイト](../evidence/palw/pruned-ibd-2026-11-25/s3-closed-peer-allocation.json)
+
+通常IBDの選択チェーン上の区間では、mergesetに対する開始点の祖先照会を省略した。各段のselected parentは開始点かその子孫で、残りのmergesetはそのparentのanticoneにあるため、開始点自身だけ除けばよい。分岐からの要求・EXEC補助列は従来の祖先検査を通す。body要求の先頭・末尾hashとDAAを既存の進捗ログに追加した。短時間試験3件が成功。対象は祖先述語との全列比較（選択枝・合流する枝・同一tip）、EXECを含むヘッダとbodyの同期、未決報酬のあるpruning pointを取り込んだノードとArchivalの発行一致。Round 16終端の再測定は未実施。
+
+再現は各テスト名 `ibd_across_a_round_lane_whose_blocks_tie_on_blue_work`、`t12_exec_v2_ibd_carries_the_anchored_lane_blocks_through_both_sync_lists`、`p2_t49_a_node_that_imports` を順に次のコマンドに渡す。
+
+```sh
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib "$test_name" -- --test-threads=1
+```
