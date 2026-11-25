@@ -879,7 +879,7 @@ async fn native_preparation(profile: PreparationFixture) {
                         if std::mem::take(&mut inject_failure) {
                             return Err(std::io::Error::other("publisher mailbox unavailable"));
                         }
-                        outbox.publish(&discovered.id(), holder_slot, packet)?;
+                        outbox.publish_signed_release(&discovered.id(), holder_slot, &key.verification_key, packet)?;
                         delivered = true;
                         Ok(())
                     });
@@ -895,6 +895,26 @@ async fn native_preparation(profile: PreparationFixture) {
                 .unwrap();
             let stored = outbox.read(&round.id(), slot as u32, node.config.params.max_block_mass as usize).unwrap();
             assert!(outbox.read(&round.id(), slot as u32, stored.len() - 1).is_err());
+            drop(duties);
+            let mut restarted = misaka_palw_remote::tb1_exposure::worker::BootstrapReleaseDuty::resume(
+                &node.config.params, plan, custody, key,
+            ).unwrap();
+            let reopened = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(&paths[slot]).unwrap();
+            let mut redelivered = false;
+            for _ in 0..8 {
+                restarted[i].poll(node.api().as_ref(), plan, key, &storage_keys[slot], |r, s, found, packet| {
+                    assert_eq!(found, close.hash());
+                    assert_ne!(packet, stored);
+                    reopened.publish_signed_release(&r.id(), s, &key.verification_key, packet)?;
+                    redelivered = true;
+                    Ok(())
+                }).unwrap();
+                if redelivered {
+                    break;
+                }
+            }
+            assert!(redelivered);
+            assert_eq!(stored, reopened.read(&round.id(), slot as u32, stored.len()).unwrap());
             packets.push(stored);
         }
         let assemble =

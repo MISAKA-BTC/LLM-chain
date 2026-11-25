@@ -115,7 +115,7 @@ impl Holder {
                 })
             });
             let release = duty.poll(native, &self.plan, &self.key, &self.storage, |round, slot, _close, packet| {
-                self.outbox.publish(&round.id(), slot, packet)
+                self.outbox.publish_signed_release(&round.id(), slot, &self.key.verification_key, packet)
             });
             // Pending finality is a normal condition on every new close.
             let error = release.and(ready).err().filter(|e| e.kind() != io::ErrorKind::WouldBlock).map(|e| e.to_string());

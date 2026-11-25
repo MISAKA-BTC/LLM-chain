@@ -184,6 +184,43 @@ impl ReleaseOutbox {
     pub fn publish(&self, round: &[u8; 64], slot: u32, packet: &[u8]) -> io::Result<()> {
         self.write(self.path(round, slot), packet)
     }
+    /// A resident holder may sign the same release again after restart. Keep the
+    /// first authenticated packet so its batch commitment survives redelivery.
+    pub fn publish_signed_release(
+        &self,
+        round: &[u8; 64],
+        slot: u32,
+        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+        packet: &[u8],
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::{
+            release_batch_carrier::decode_release_batch,
+            signatures::{RELEASE_CONTEXT, release_message},
+        };
+        let message = |bytes: &[u8]| {
+            let rows = decode_release_batch(bytes, 1, packet.len()).map_err(|_| invalid("invalid TB1 release in outbox handoff"))?;
+            let signed = rows[0].view(); // The decoder requires a nonempty batch.
+            if signed.row.context.round_ref != round || signed.row.holder_slot != slot as usize {
+                return Err(invalid("TB1 release differs from outbox round or slot"));
+            }
+            let preimage = release_message(&signed.row, packet.len()).ok_or_else(|| invalid("invalid TB1 release message"))?;
+            libcrux_ml_dsa::ml_dsa_65::verify(key, &preimage, RELEASE_CONTEXT, signed.signature)
+                .map_err(|_| invalid("invalid outbox release signature"))?;
+            Ok(preimage)
+        };
+        let outgoing = message(packet)?;
+        match self.read(round, slot, packet.len()) {
+            Ok(prior) => {
+                if message(&prior)? != outgoing {
+                    return Err(invalid("conflicting TB1 release in outbox"));
+                }
+                std::fs::File::open(&self.0)?.sync_all()
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.publish(round, slot, packet),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Preserve the first signed packet for this dealer. A randomized
     /// signature over the same Ready must not change a fee transaction on retry.
     pub fn publish_ready(
@@ -276,5 +313,45 @@ impl ReleaseOutbox {
             return Err(invalid("TB1 outbox packet size changed"));
         }
         Ok(packet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::palw_tb1::{
+        release_batch_carrier::{PublishedRelease, encode_release_batch},
+        releases::{Tb1HolderRelease, Tb1ReleaseContext},
+        signatures::{RELEASE_CONTEXT, release_message},
+    };
+    use libcrux_ml_dsa::ml_dsa_65;
+
+    #[test]
+    fn release_redelivery_preserves_the_first_signature_and_rejects_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = ml_dsa_65::generate_key_pair([17; 32]);
+        let round = [3; 64];
+        let sign = |freeze, entropy| {
+            let context = Tb1ReleaseContext { round_ref: &round, qual_root: [8; 64], freeze_id: [freeze; 64] };
+            let row = Tb1HolderRelease { context, holder_slot: 1, shares: &[] };
+            let message = release_message(&row, 4096).unwrap();
+            let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [entropy; 32]).unwrap();
+            encode_release_batch(&[PublishedRelease { row, signature: &signature }], 1, 4096).unwrap()
+        };
+        let first = sign(7, 2);
+        ReleaseOutbox::open(dir.path()).unwrap().publish_signed_release(&round, 1, &key.verification_key, &first).unwrap();
+        let outbox = ReleaseOutbox::open(dir.path()).unwrap();
+        let retry = sign(7, 3);
+        assert_ne!(first, retry);
+        outbox.publish_signed_release(&round, 1, &key.verification_key, &retry).unwrap();
+        assert!(outbox.publish_signed_release(&round, 1, &key.verification_key, &sign(9, 4)).is_err());
+        assert!(outbox.publish_signed_release(&round, 0, &key.verification_key, &first).is_err());
+        assert!(outbox.publish_signed_release(&[4; 64], 1, &key.verification_key, &first).is_err());
+        assert_eq!(outbox.read(&round, 1, first.len()).unwrap(), first);
+        let mut damaged = first;
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(outbox.path(&round, 1), &damaged).unwrap();
+        assert!(outbox.publish_signed_release(&round, 1, &key.verification_key, &retry).is_err());
+        assert_eq!(outbox.read(&round, 1, retry.len()).unwrap(), damaged);
     }
 }

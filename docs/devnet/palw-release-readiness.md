@@ -1278,3 +1278,15 @@ DAA 8602の閉鎖peer-0 consensus DBを `MISAKA_S3_COLD_CONSENSUS` に指定し�
 今回の検証では、停止済みS3各ピアのvirtual UTXO全行から選択枝を逆算し、各ヘッダのUTXO commitmentを確認した。決済直前のPALW snapshotとUTXO全行、決済ブロックのPALW・UTXO差分を同一WriteBatchで空のDBに保存し、flush・closeした。読み取り専用で開き直して親の全行を照合し、保存した差分を適用して子の全行とcommitment、PALW状態とrootを照合した。親・子とも2,259 UTXO、3ピア一致。DAA 8602・8667の全6読取りは未決済として拒否、非receiptも拒否した。元DB全ファイルの長さと更新時刻は試験前後で一致した。
 
 Rust 1.93.0のlocked/offlineビルド（kaspad、private-integration-clock、example tfo3-consumed-receipt）後、既存の `scripts/drills/check_s3_award_transition.py` にビルドしたバイナリ、停止世代ディレクトリ、RAM上の一時領域を順に渡して成功。各一時DBのSST割当は1,363,968 B。対象はDAA 8703の実決済1遷移。新規ノードのP2P同期と実媒体ピークは通算11・12本目で検証する。[3ピアの決済・UTXO照合結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-settlement-transition.json)
+
+### 通算6回目・TB1 holder再起動後の同一release配送
+
+通常holderは再開時に同じshareへ新たな乱数で署名する。従来はそのバイト列で既存のoutboxファイルを置換しており、受取側が既に組み立てたバッチと再配送後のバッチでcommitmentが変わり得た。常駐holderの配送時に、round、slot、登録鍵による署名を検査し、既存ファイルがある場合は署名対象全体の一致を確認して最初のファイルを保持する。既存ファイルが破損している場合、または異なるfreeze・shareを含む場合は配送を失敗として返す。custodyのbranch観測、停止マーカー、期限と署名資格の判定は従来の入口を通る。
+
+RAM上、Rust 1.93.0で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_certifies_pruned_panel_from_native_ready -- --test-threads=1` が1件成功（26.91秒）。EXEC・PANELそれぞれの3 holderでjournalを閉じて開き直し、再署名された異なるpacketの配送後も元の全バイトが一致した。各roundのcertificateとseedをnative stateから確認した。この試験では各roundの成熟仕事量をfixtureが供給し、holderの再開は同一プロセス内で行った。
+
+保存した同一genesisの観測を再確認した。scheduled-native-closeのEXEC closeはDAA 8、登録bondの最初の年齢適格DAAは5040。2つの試験ボリューム内の同じgenesisのresult.jsonで、観測配列に残る最大DAAは43。ホスト空きは6.9 GiB。通常4ノードの自然成熟と新規share配送は未達。第7回のFOW1から第12回の容量判定まで当初割当は6枠。TB1の自然成熟を同一試験内で実測できない場合、条件成立後に専用1枠を要し、残り7枠・通算13回目の全対象判定、14回目の総合試験を見込む。
+
+custody回帰試験の初回はRAMディスクでarchive作成中にENOSPCとなった。コンパイル出力だけをホストの一時ディレクトリに移し、試験用DBはRAM上に置いた。`cargo test --locked --offline -p misaka-palw-remote --lib tb1_exposure:: -- --test-threads=1` は15件成功（4.42秒）。異なるfreeze、異なるslot・round、既存署名破損を拒否し、既存ファイルの全バイトを保持した。Issue #129の分類、停止マーカー障害、A→B→A、子プロセスを用いる再開もこの試験群で再確認した。停止マーカーが一切永続化できなかった場合の再起動後の隔離は、引き続き独立した永続記録に依存する。
+
+常駐holderの呼出箇所を含む `cargo build --locked --offline -p kaspad --features private-integration-clock --lib` も成功した。検証終了後に今回作成したホスト上の一時ビルド領域を解放した。
