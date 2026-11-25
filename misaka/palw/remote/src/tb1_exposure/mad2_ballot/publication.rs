@@ -78,9 +78,42 @@ impl PublishedAdmissionVote {
     }
 }
 
-/// Read a witnessed quorum using the key preimages carried by the accepting
-/// block. The selected-parent authority authenticates their order and epoch.
+/// Read the verified native ballot at the work's selected parent. Older
+/// isolated networks authenticate the quorum from its original block bodies.
 pub fn read_native_qf1_work_vote(
+    native: &dyn ConsensusApi,
+    chain_id: &str,
+    genesis: Hash64,
+    work: &CertifiedQf1Work<'_>,
+    accepted: Hash64,
+) -> io::Result<PublishedAdmissionVote> {
+    let epoch = stable_import_epoch(native)?;
+    let (parent, model, disclosure) = work.registered_readout();
+    let network = palw_network_domain_v2_for(chain_id.as_bytes(), Some(genesis)).as_bytes();
+    let Some(vote) = native.palw_mad2_verified_ballot(parent, network, accepted).map_err(io::Error::other)? else {
+        return read_witnessed_qf1_work_vote(native, chain_id, genesis, work, accepted);
+    };
+    let proposal = vote.proposal;
+    if proposal.requested != ModelClass::Additional
+        || proposal.origin != ModelClass::Additional
+        || model.descriptor != proposal.descriptor
+        || native.palw_additional_qf1_kernel_contract(parent, model, disclosure).map_err(io::Error::other)? != proposal.kernel_contract
+    {
+        return Err(invalid("retained MAD2 ballot differs from registered work"));
+    }
+    if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(PublishedAdmissionVote {
+        parent,
+        anchor: vote.anchor,
+        accepted,
+        proposal,
+        decision: if vote.yes { Vote::Yes } else { Vote::No },
+    })
+}
+
+fn read_witnessed_qf1_work_vote(
     native: &dyn ConsensusApi,
     chain_id: &str,
     genesis: Hash64,

@@ -152,17 +152,39 @@ impl VirtualStateProcessor {
             })
         };
         if tag == kaspa_consensus_core::palw_tb1::mad2_quorum::TAG {
-            if let Some(authority) = parent_state()?.mad2_admission_authority()
-                && let Some(marker) = kaspa_consensus_core::palw_tb1::mad2_quorum::template_marker(
-                    &CloseHistory(self),
+            let state = parent_state()?;
+            if let Some(authority) = state.mad2_admission_authority()
+                && let Some(vote) = kaspa_consensus_core::palw_tb1::mad2_quorum::verify(
+                    |anchor| {
+                        if self.private_mad2_ballot_ledger {
+                            return state.mad2_open_proposal(anchor);
+                        }
+                        let history = CloseHistory(self);
+                        let block = history.get_block(anchor).ok()?;
+                        if anchor == authority.block
+                            || !history.is_chain_ancestor_of(authority.block, anchor).ok()?
+                            || !history.is_chain_ancestor_of(anchor, parent).ok()?
+                        {
+                            return None;
+                        }
+                        let proposal = kaspa_consensus_core::palw_tb1::mad2_proposal::opening(
+                            &block.transactions,
+                            authority,
+                            block.header.daa_score,
+                        )?;
+                        let marker = proposal.commitment(authority.block, authority.marker);
+                        history
+                            .palw_coinbase_commits_to(self.palw_network_domain_v2().as_bytes(), anchor, &marker)
+                            .ok()?
+                            .then_some(proposal)
+                    },
                     self.palw_network_domain_v2().as_bytes(),
                     authority,
-                    parent,
                     template.block.header.daa_score,
                     &template.block.transactions,
                 )
             {
-                template.miner_data.extra_data.extend_from_slice(&marker);
+                template.miner_data.extra_data.extend_from_slice(&vote.marker);
             }
             return Ok(());
         }

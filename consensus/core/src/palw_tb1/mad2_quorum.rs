@@ -2,10 +2,10 @@
 //! The selected-parent authority authenticates the keys before signature checks.
 use super::{
     mad2_authority::{AdmissionAuthorityReceipt, roster_marker},
-    mad2_proposal,
+    mad2_proposal::Proposal,
     panel_reply_carrier::PANEL_REPLY_KEY_BYTES,
 };
-use crate::{Hash64, api::ConsensusApi, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
+use crate::{Hash64, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
 use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 
@@ -46,14 +46,21 @@ impl<'a> Witness<'a> {
     }
 }
 
-pub fn template_marker(
-    native: &dyn ConsensusApi,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct VerifiedBallot {
+    pub anchor: Hash64,
+    pub proposal: Proposal,
+    pub yes: bool,
+    pub marker: [u8; 64],
+}
+
+pub fn verify(
+    opening: impl FnOnce(Hash64) -> Option<Proposal>,
     network: [u8; 64],
     authority: AdmissionAuthorityReceipt,
-    parent: Hash64,
     daa: u64,
     txs: &[Transaction],
-) -> Option<[u8; 64]> {
+) -> Option<VerifiedBallot> {
     let mut payloads =
         txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).filter_map(|tx| tx.payload.strip_prefix(TAG));
     let witness = Witness::decode(payloads.next()?)?;
@@ -68,18 +75,11 @@ pub fn template_marker(
     if decision > 1 || !rows.remainder().is_empty() || rows.len() < keys.len() - witness.f as usize || rows.len() > keys.len() {
         return None;
     }
-    let opening = native.get_block(anchor).ok()?;
-    if anchor == authority.block
-        || !native.is_chain_ancestor_of(authority.block, anchor).ok()?
-        || !native.is_chain_ancestor_of(anchor, parent).ok()?
-    {
+    let proposal = opening(anchor)?;
+    if proposal.policy != authority.policy || proposal.policy_version != authority.version || daa >= proposal.deadline_exclusive {
         return None;
     }
-    let proposal = mad2_proposal::template_marker(&opening.transactions, authority, daa.max(opening.header.daa_score))?;
-    if !native.palw_coinbase_commits_to(network, anchor, &proposal).ok()? {
-        return None;
-    }
-    let ballot = ballot(proposal, anchor, decision);
+    let ballot = ballot(proposal.commitment(authority.block, authority.marker), anchor, decision);
     let mut hash = Sha3_512::new().chain_update(QUORUM_DOMAIN).chain_update(ballot);
     let mut prior = None;
     for row in rows {
@@ -95,5 +95,5 @@ pub fn template_marker(
         hash.update(row);
         prior = Some(slot);
     }
-    Some(hash.finalize().into())
+    Some(VerifiedBallot { anchor, proposal, yes: decision == 1, marker: hash.finalize().into() })
 }

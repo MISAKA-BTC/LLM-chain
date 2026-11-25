@@ -152,14 +152,48 @@ pub(super) async fn exercise(
                 .is_none()
         );
     }
+    // A miner can supply its own commitment without using the template builder.
+    let mut forged = payload.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    let forged_block = include(node, marker, Some(forged)).await;
+    let (_, after_forgery) = node.chain.tip_state();
+    assert_eq!(after_forgery.mad2_open_proposal(anchor), Some(proposal));
+    assert!(after_forgery.mad2_verified_ballot(forged_block).is_none());
     let bytes = payload.len();
     assert!(bytes > legacy_bytes);
-    let block = stable_panel::evidence_template(node, miner, payload);
+    let block = stable_panel::evidence_template(node, miner.clone(), payload.clone());
+    let (_, pre_vote) = node.chain.tip_state();
     let block = node.take(block, "MAD2 native quorum template").await;
     await_certificate_fixture_checkpoint(node, &block.header).await;
     let accepted = block.hash();
     assert!(opened.read_qf1_work_quorum(node.api().as_ref(), &work, accepted, Vote::Yes, &rows).is_err());
+    let replay = stable_panel::evidence_template(node, miner, payload);
+    assert!(
+        kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&replay.transactions[0].payload)
+            .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
+            .is_none()
+    );
     let (_, at_quorum) = node.chain.tip_state();
+    assert!(at_quorum.mad2_open_proposal(anchor).is_none());
+    let vote_row = at_quorum.mad2_verified_ballot(accepted).unwrap();
+    assert_eq!((vote_row.anchor, vote_row.proposal, vote_row.yes, vote_row.marker), (anchor, proposal, true, marker));
+    assert!(at_quorum.mad2_verified_ballot(incomplete_block).is_none());
+    let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(accepted).unwrap();
+    let previous = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&at_quorum, &journal, &node.bundle.state).unwrap();
+    assert_eq!(previous.state_root(), pre_vote.state_root());
+    assert_eq!(previous.mad2_open_proposal(anchor), Some(proposal));
+    assert!(previous.mad2_verified_ballot(accepted).is_none());
+    use kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2;
+    for snapshot in [&previous, &at_quorum] {
+        let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(snapshot)).unwrap();
+        let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes)
+            .unwrap()
+            .into_state(&node.bundle.state, Some(snapshot.state_root()))
+            .unwrap();
+        assert_eq!(restored.state_root(), snapshot.state_root());
+        assert_eq!(restored.mad2_open_proposal(anchor), snapshot.mad2_open_proposal(anchor));
+        assert_eq!(restored.mad2_verified_ballot(accepted), snapshot.mad2_verified_ballot(accepted));
+    }
     let current = node.vp().resolve_private_moe2_award_work(&at_quorum, source, work_wire).unwrap();
     assert_eq!(current.key(), work.key());
     assert!(evidence_only.read_qf1_work_quorum(node.api().as_ref(), &current, accepted, Vote::Yes, &rows).is_err());
@@ -173,7 +207,7 @@ pub(super) async fn exercise(
         (accepted, anchor, accepted, proposal, Vote::Yes)
     );
     // Reopen a separate checkpoint and reconstruct the work from its native rows.
-    // The readback derives its roster from the block and selected-parent authority.
+    // The native readback uses the selected-parent ballot and registered work.
     let checkpoint = dir.path().join("mad2-vote-checkpoint");
     node.api().checkpoint_database(&checkpoint);
     let cold = stable_panel::reopen_checkpoint(&node.config, &checkpoint);
@@ -197,7 +231,19 @@ pub(super) async fn exercise(
     let mut batch = rocksdb::WriteBatch::default();
     vp.block_transactions_store.delete_batch(&mut batch, anchor).unwrap();
     vp.db.write(batch).unwrap();
-    assert!(read_cold().is_err());
+    assert_eq!(read_cold().unwrap(), vote);
+    assert!(read_published_qf1_work_vote(cold.as_ref(), &roster, &enrollment, &cold_work, accepted).is_err());
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.block_transactions_store.delete_batch(&mut batch, accepted).unwrap();
+    vp.db.write(batch).unwrap();
+    assert_eq!(read_native_qf1_work_vote(cold.as_ref(), &chain_id, roster.genesis, &cold_work, accepted).unwrap(), vote);
+    assert!(read_native_qf1_work_vote(cold.as_ref(), &chain_id, Hash64::default(), &cold_work, accepted).is_err());
+    assert!(read_native_qf1_work_vote(cold.as_ref(), &chain_id, roster.genesis, &cold_work, incomplete_block).is_err());
+    peer_log!(
+        "MAD2 retained vote row={} opening_row={} restored_without_three_bodies=true",
+        borsh::object_length(&vote_row).unwrap(),
+        borsh::object_length(&proposal).unwrap()
+    );
     peer_log!("MAD2 public vote bytes={bytes} proposal_bytes={}", proposal.evidence_payload().unwrap().len());
     peer_log!("MAD2 registered QF1 quorum block={accepted} descriptor={} kernel={kernel} work={}", model.descriptor, current.key());
 }

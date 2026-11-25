@@ -2525,6 +2525,19 @@ impl VirtualStateProcessor {
         {
             return Ok(Some(Qf1TerminalUpdate::AdmissionAuthority(receipt)));
         }
+        if self.private_mad2_ballot_ledger && let Some(authority) = state.mad2_admission_authority() {
+            use kaspa_consensus_core::palw_tb1::{mad2_proposal, mad2_quorum};
+            if let Some(proposal) = mad2_proposal::opening(&candidate.transactions, authority, header.daa_score)
+                && proposal.commitment(authority.block, authority.marker) == marker
+            {
+                return Ok(Some(Qf1TerminalUpdate::AdmissionOpening(proposal)));
+            }
+            if let Some(vote) = mad2_quorum::verify(|anchor| state.mad2_open_proposal(anchor), self.palw_network_domain_v2().as_bytes(), authority, header.daa_score, &candidate.transactions)
+                && vote.marker == marker
+            {
+                return Ok(Some(Qf1TerminalUpdate::AdmissionBallot(vote)));
+            }
+        }
         if state.qf1_terminal_verdict_pending(&marker, header.daa_score) {
             return Ok(Some(Qf1TerminalUpdate::Verdict { block: header.hash, marker }));
         }

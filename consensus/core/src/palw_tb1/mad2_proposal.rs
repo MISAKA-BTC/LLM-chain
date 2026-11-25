@@ -59,6 +59,10 @@ impl Proposal {
 
 /// Build a marker only for an opening within the enrolled policy and deadline.
 pub fn template_marker(txs: &[Transaction], authority: AdmissionAuthorityReceipt, daa: u64) -> Option<[u8; 64]> {
+    Some(opening(txs, authority, daa)?.commitment(authority.block, authority.marker))
+}
+
+pub fn opening(txs: &[Transaction], authority: AdmissionAuthorityReceipt, daa: u64) -> Option<Proposal> {
     let mut bodies =
         txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).filter_map(|tx| tx.payload.strip_prefix(TAG));
     let proposal: Proposal = borsh::from_slice(bodies.next()?).ok()?;
@@ -69,5 +73,5 @@ pub fn template_marker(txs: &[Transaction], authority: AdmissionAuthorityReceipt
     {
         return None;
     }
-    Some(proposal.commitment(authority.block, authority.marker))
+    Some(proposal)
 }

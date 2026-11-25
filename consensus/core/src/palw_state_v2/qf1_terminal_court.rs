@@ -15,6 +15,8 @@ use crate::palw_tb1::{
 
 use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
 
+use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::VerifiedBallot};
+
 const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
 pub(crate) const TABLE: u8 = 212;
@@ -37,6 +39,16 @@ pub struct Qf1PanelOriginal {
 
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1, wire::wire_struct};
 
+impl NativeWireScanV1 for ModelClass {
+    fn scan_native_wire_v1<R: std::io::Read>(frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        match frame.byte()? {
+            1 | 2 => Ok(NativeWireShapeV1::default()),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MAD2 model class")),
+        }
+    }
+}
+wire_struct!(Proposal; Hash64, Hash64, Hash64, ModelClass, ModelClass, Hash64, u64, u64, u64);
+wire_struct!(VerifiedBallot; Hash64, Proposal, bool, [u8; 64]);
 wire_struct!(AdmissionAuthorityReceipt; Hash64, [u8; 64], Hash64, u64);
 wire_struct!(CourtStatus; u32, bool);
 wire_struct!(Moe2ExecCloseReceipt; Hash64, Hash64, Hash64, [u8; 64]);
@@ -67,6 +79,8 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unallocated TB1 Court row key");
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
+        b'p' => Proposal::scan_native_wire_v1(frame),
+        b'q' => VerifiedBallot::scan_native_wire_v1(frame),
         b'P' => RetainedExecPanelPreparation::scan_native_wire_v1(frame),
         b'E' => Moe2ExecCloseReceipt::scan_native_wire_v1(frame),
         b'B' => PanelCertificateReceipt::scan_native_wire_v1(frame),
@@ -85,6 +99,8 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
     AdmissionAuthority(AdmissionAuthorityReceipt),
+    AdmissionOpening(Proposal),
+    AdmissionBallot(VerifiedBallot),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt),
     ExecCertificate(ExecCertificateReceipt),
@@ -137,6 +153,14 @@ fn mismatch_key(original: Hash64, relation: Qf1TerminalRelation) -> Vec<u8> {
 }
 
 impl PalwChainStateV2 {
+    pub fn mad2_open_proposal(&self, anchor: Hash64) -> Option<Proposal> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'p', &anchor.as_bytes()))
+    }
+
+    pub fn mad2_verified_ballot(&self, accepted: Hash64) -> Option<VerifiedBallot> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'q', &accepted.as_bytes()))
+    }
+
     pub fn mad2_admission_authority(&self) -> Option<AdmissionAuthorityReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, MAD2_AUTHORITY_KEY)
     }
@@ -354,6 +378,18 @@ pub(super) fn fold_terminal_court(
         return Err(mismatch("QF1 terminal Court outside the private profile"));
     }
     let (ruling, resolves, relation) = match update {
+        Qf1TerminalUpdate::AdmissionOpening(proposal) => {
+            let bytes = borsh::to_vec(&proposal).expect("fixed MAD2 proposal");
+            return builder.write_kernel_row(TABLE, key(b'p', &point.block.as_bytes()), Some(bytes));
+        }
+        Qf1TerminalUpdate::AdmissionBallot(vote) => {
+            if builder.state.mad2_open_proposal(vote.anchor) != Some(vote.proposal) {
+                return Err(mismatch("MAD2 ballot opening unavailable"));
+            }
+            builder.write_kernel_row(TABLE, key(b'p', &vote.anchor.as_bytes()), None)?;
+            let bytes = borsh::to_vec(&vote).expect("fixed MAD2 ballot");
+            return builder.write_kernel_row(TABLE, key(b'q', &point.block.as_bytes()), Some(bytes));
+        }
         Qf1TerminalUpdate::AdmissionAuthority(authority) if authority.block == point.block => {
             super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
             if builder.state.mad2_admission_authority().is_some() {

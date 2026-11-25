@@ -1454,6 +1454,26 @@ impl ConsensusApi for Consensus {
         state.mad2_admission_authority().map(Some).ok_or_else(|| "MAD2 assigned authority not enrolled".into())
     }
 
+    fn palw_mad2_verified_ballot(
+        &self, parent: BlockHash, network: [u8; 64], accepted: BlockHash,
+    ) -> Result<Option<kaspa_consensus_core::palw_tb1::mad2_quorum::VerifiedBallot>, String> {
+        let params = &self.config.params;
+        let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            params.net.to_string().as_bytes(), Some(params.genesis.hash),
+        );
+        if !params.private_mad2_ballot_ledger() { return Ok(None); }
+        if domain.as_bytes() != network {
+            return Err("MAD2 ballot outside assigned network".into());
+        }
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("MAD2 ballot requires ConsensusV2".into());
+        };
+        let (tip, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state)
+            .map_err(|e| e.to_string())?.ok_or("MAD2 selected state unavailable")?;
+        if tip != parent { return Err("MAD2 selected parent changed".into()); }
+        state.mad2_verified_ballot(accepted).map(Some).ok_or_else(|| "no retained MAD2 ballot at this parent".into())
+    }
+
     fn palw_additional_qf1_kernel_contract(
         &self,
         parent: BlockHash,

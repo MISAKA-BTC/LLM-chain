@@ -2460,7 +2460,11 @@ async fn run(stable: bool, registered: bool) {
                 let panel = native_fixture_panel_policy().0.id();
                 p.genesis = if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
                     let (bootstrap, _) = mad2_registered_qf1::enrollment();
-                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_genesis(&base, &bootstrap, panel)
+                    let mut legacy = p.clone();
+                    legacy.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_genesis(&base, &bootstrap, panel).unwrap();
+                    assert_eq!(legacy.private_mad2_plan(), Some(bootstrap.id()));
+                    assert!(!legacy.private_mad2_ballot_ledger());
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_ballot_ledger_genesis(&base, &bootstrap, panel)
                 } else {
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(&base, plan, panel)
                 }.unwrap();

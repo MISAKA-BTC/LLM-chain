@@ -461,6 +461,7 @@ pub fn palw_private_moe2_tb1_panel_genesis(
     isolated_g14_genesis(base, plan, &[TB1_PANEL_MARKER, panel_policy.as_byte_slice()].concat())
 }
 
+const MAD2_BALLOT_LEDGER_MARKER: &[u8] = b"MD2PNL2";
 const MAD2_AUTHORITY_MARKER: &[u8] = b"MD2PNL1";
 
 /// Isolated TB1 PANEL profile with one genesis-assigned MODEL_ADMISSION role.
@@ -475,10 +476,22 @@ pub fn palw_private_mad2_genesis(
     isolated_g14_genesis(base, plan.id(), &[MAD2_AUTHORITY_MARKER, panel.as_byte_slice()].concat())
 }
 
+/// The distinct genesis isolates ballot-ledger roots from existing private chains.
+pub fn palw_private_mad2_ballot_ledger_genesis(
+    base: &crate::config::genesis::GenesisBlock,
+    plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan,
+    panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    if panel == Hash64::default() || plan.isolation == Hash64::default() {
+        return Err("empty private MAD2 assignment or panel policy");
+    }
+    isolated_g14_genesis(base, plan.id(), &[MAD2_BALLOT_LEDGER_MARKER, panel.as_byte_slice()].concat())
+}
+
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
     let tail = &profile[marker..];
-    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER))?;
+    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -551,7 +564,12 @@ impl Params {
         let plan = self.private_tb1_bootstrap_plan()?;
         let payload = self.genesis.coinbase_payload;
         let end = payload.len().checked_sub(64 + PALW_G14_TEST_GENESIS_MARKER_V1.len() + 64)?;
-        payload[..end].ends_with(MAD2_AUTHORITY_MARKER).then_some(plan)
+        (payload[..end].ends_with(MAD2_AUTHORITY_MARKER) || payload[..end].ends_with(MAD2_BALLOT_LEDGER_MARKER)).then_some(plan)
+    }
+
+    pub fn private_mad2_ballot_ledger(&self) -> bool {
+        let payload = self.genesis.coinbase_payload;
+        self.private_mad2_plan().is_some() && payload[..payload.len() - 128 - PALW_G14_TEST_GENESIS_MARKER_V1.len()].ends_with(MAD2_BALLOT_LEDGER_MARKER)
     }
 
     pub fn private_tb1_panel_policy(&self) -> Option<Hash64> {
