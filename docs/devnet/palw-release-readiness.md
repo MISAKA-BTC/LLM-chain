@@ -5,7 +5,7 @@
 | 経路・SPEC | 確認した実装入口 | 拒否・保持条件 | 残る公開候補の検証 |
 |---|---|---|---|
 | TFO3・ADR-0176 | private node、PFS3受理、selected state、cold-settlement | quantumの二重使用を拒否。未認証Finalでは報酬を保持 | S3で実受賞の決済・再起動・reorgを確認。全経路接続後の公開候補総合試験が残る |
-| Pruned Node・RFC-v2 0012 | pruning processor、palw_pruning_capture_v1、row_stream_v1、PALW retention janitor、storage_capacity | pruning pointの状態を確保してから削除。保持義務が不明な資料は保持 | Round 16のTCP取込点でroot・UTXO一致。選択先端までの同期、全対象状態、実回収量・増加率と予算 |
+| Pruned Node・RFC-v2 0012 | pruning processor、palw_pruning_capture_v1、row_stream_v1、PALW retention janitor、storage_capacity | pruning pointの状態を確保してから削除。保持義務が不明な資料は保持 | Round 16のTCP取込点DAA 13798と選択先端51258でroot・全73 UTXO一致。未決Court・決済等の実データ、資料取得、容量増加率と公開運用予算は対象別に検証 |
 | TB1・RFC-0061、ADR-0229 | palw_tb1、private_tb1_close、remoteのtb1_exposure | 資格・署名・期限・finalityを検査。finality撤回後のshare公開を停止 | 隔離3プロセスの証跡あり。通常Nodeとholderの配信、再起動、EXEC/PANEL双方の端から端までの確認 |
 | FOW1・RFC-0062、ADR-0230 | TB1 EXEC登録、TIR実行、QF1 Readoutとwork carrier | 入力・seed・契約・Ticketの一致、採用basisに応じた評価条件 | 実LLM内部値から裁定・権利消費まで同一claimで追跡 |
 | QF1・RFC-0066、ADR-0234 | tir/lower、tir/exec、qf1_local、palw_qf1のCourt、qf1_terminal_court | REVIEW_HOLD。artifact、tokenizer、trace、Readoutの一致 | 資料の期限とreorg、実機評価、通常受付とFinal後の権利を隔離profileで照合。公開採掘は別途承認 |
@@ -460,9 +460,9 @@ Codex単独で下表の順に進める。第8回を通常経路の接続と全�
 | 8 | 全対象状態・容量の合否 | 同じ選択tipでPrunedとArchivalのroot・UTXO・claim/Court・保持資料・Gate C/frontier・Ticket/消費・報酬/担保・モデル/市場・native/EVMおよび各経路の状態を比較。未決、決済済み、pruning境界前後、再起動、reorg復帰を含める。行・残高・取得可能資料まで照合し、事前予算に対するピーク、物理増加/DAA、未決claimあたりの容量、回収量、世代数を記録。5経路の通常入口からの短時間試験が全件成功 |
 | 9 | 最終総合試験 | 第8回合格後に保存S3を活用して統合確認。実受賞・決済・3ピア一致・障害復旧を確認し、再現手順と制約を確定。公開候補の判定と公開有効化の承認を個別に記録 |
 
-11月26日の進捗は第4回の途中。第8回の判定まで今回を含め残り5作業単位、第9回の総合判定まで6作業単位を予定する。第2回の保存suffix終端照合と第3回の通常holder成熟・share配送は持越し。第4〜7回で使う同一claim・選択tip・保存世代の識別子を第8回の比較に引き継ぐ。第8回の前に第2・3回の残件も再検証する。実ディスクの空き6.9 GiBを観測した時点では、12 GiB下限を必要とする保存DBの実走を再開できない。この条件が続く場合、RAM上のfixture結果を物理容量予算の実測には算入しない。
+11月26日の進捗は第4回の途中。第8回の判定まで今回を含め残り5作業単位、第9回の総合判定まで6作業単位を予定する。第2回はRound 16の終端DAA 51258と切断終了まで確認済み。第3回の通常holderの自然成熟とshare配送を持ち越す。第4〜7回で使う同一claim・選択tip・保存世代の識別子を引き継ぎ、第8回で未決Courtなどを含む台帳・保持資料と物理容量予算を照合する。実ディスク空きが12 GiB下限を下回る期間は保存DBの実走を停止し、RAM上のfixture結果を物理容量予算の実測には算入しない。
 
-第1回の基準はT12の `54af90403`。既存S3の実受賞決済と3ピアreorgは `d6d48c8b0` に証跡がある。Round 16の直近fixtureではDAA 28004、UTXO 73行で停止し、cold reopen直後の選択tip・root・全UTXO行が一致した。その後の保存suffix同期が240秒でタイムアウトしたため、終端一致は未達。試験後の保存元118ファイルのSHA-256照合は成功。第2回は再起動後に再要求した範囲と既処理範囲を比較し、時間上限の延長だけで完了扱いにしない。TB1の独立パッチは `33db510de`、custody試験9件成功。5経路の通常入口と不足は本書冒頭のRFC別一覧を引き継ぐ。
+第1回の基準はT12の `54af90403`。既存S3の実受賞決済と3ピアreorgは `d6d48c8b0` に証跡がある。第1回終了時のRound 16はDAA 28004で停止し、cold reopen直後の選択tip・root・全73 UTXO行が一致した。保存元118ファイルのSHA-256照合も成功。その後の再同期範囲、終端までの検証、切断試験は下記の第2回の記録を参照。TB1の独立パッチは `33db510de`、custody試験9件成功。
 
 DAA 8602の保存台帳を維持する。第8回までの検証は保存世代と短時間fixtureを使う。公開有効化、QF1のREVIEW_HOLD解除、VPS配備は別途承認を要する。
 
@@ -1065,3 +1065,11 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 短時間試験5件が成功。新genesisで受理済みVSS・Readyから空のintakeを閉じる試験では、使い捨てDBのEXEC本文を削除してholderのpayload・通常テンプレート・PANEL closeの受理・証明書・cold reopenまで検証した（26.68秒）。署名付きOriginalを含む試験では、資料の欠落、署名と異なる資料を拒否し、正しい資料だけで期待したPANEL commitmentを受理した（23.46秒）。EXECの2つのrootが保存元と一致し、snapshotは1 bit変更を拒否。PANEL closeのdeltaの逆適用でEXEC側の行と親rootが復元された。後続の履歴照合用にその試験DBのEXEC本文を戻し、別途PANEL本文を削除して証明書・担当者抽選も検証した。v5で空のintakeとOriginalありを再実行（26.50秒、23.47秒）、旧genesisでOriginalありを再実行（23.41秒）。
 
 再現は `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_panel_close_after_exec_body_pruning -- --nocapture --test-threads=1`。非空の試験は直前節の `private_registered_tb1_pending_freeze` と同じ引数・tokenizerで、genesis選択の環境変数を `MISAKA_PRIVATE_TB1_RETAIN_EXEC_ROOTS=1` にする。成熟仕事量はfixture入力、非空試験のOriginal受付時にはEXEC本文が存在した。原本が失われた後の新規Original受付、成功Finalから独立Gate C・報酬への通常接続、自然成熟、Pruned IBD終端、物理容量予算は残件。128 Bは値の論理長で、DBの物理回収量は未測定。
+
+### Round 16の保存済みPruned・Archival台帳の全PALW状態比較（11月26日）
+
+既にP2P同期を終えた受信DBとArchival供給元をRocksDBの読取り専用モードで開いた。両DBのvirtual selected parentはDAA 51258の同一tipで、PALWの全状態と再構成した索引を比較して一致した。primary carriageの論理長は68,452 B、bond 8件、class 5件、モデル市場2件、kernel補助行5件。終端rootは `964c48a7a7f6c29d17a45972f388a451dc66db898a1897b1f0877503ce77a08d6b06dd3ce528e91163124a9ef980a88aaa5ad2d615befa134911c9627401b2c1`。
+
+両DBの直近32ブロックのjournalと適用後rootを照合し、それぞれのjournalをメモリ上で逆適用してDAA 51242まで検証した。各段の親rootは子ヘッダーのcommitmentと一致。順適用でも各段の両状態が一致し、元のtip・root・全primary carriageに復帰した。1件成功、0.40秒。終了後に供給元118ファイルが保存manifestに一致し、受信側108ファイルも試験前のSHA-256と全件一致した。
+
+再現には `MISAKA_PRIVATE_GENESIS_SUFFIX_DB` を閉鎖済みのRound 16供給元DB、`MISAKA_ROUND16_TERMINAL_DB` を終端受信側のconsensus DBに指定し、`RUST_MIN_STACK=67108864 cargo test --locked --offline -p kaspa-consensus --features evm --lib round16_cold_primary_state_and_suffix_match -- --ignored --nocapture --test-threads=1` を実行する。終端にはclaim、Court session、pending payout、MOE2決済が各0件だった。これらが存在する場合のPruned状態一致、外部資料の取得、競合枝の実選択、物理容量予算は個別の検証対象。今回の読取りでノードやS3実走は起動していない。

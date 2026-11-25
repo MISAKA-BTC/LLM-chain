@@ -311,6 +311,74 @@ fn open_private_snapshot(path: &Path) -> std::sync::Arc<kaspa_database::prelude:
     std::sync::Arc::new(kaspa_database::prelude::DB::new(inner, guard))
 }
 
+/// Audit the actual closed IBD receiver without starting either node or rewriting either DB.
+#[test]
+#[ignore = "requires distinct sealed Round 16 archival and terminal receiver consensus databases"]
+fn round16_cold_primary_state_and_suffix_match() {
+    use crate::{
+        model::stores::{
+            headers::{DbHeadersStore, HeaderStoreReader}, palw_state_v2::DbPalwStateV2Store, virtual_state::VirtualState,
+        },
+        pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration,
+    };
+    use kaspa_consensus_core::{
+        palw_mode_v2::PalwConsensusMode,
+        palw_state_v2::{PalwStateCarriageV2, apply_delta_v2, revert_delta_v2},
+    };
+    use kaspa_database::{prelude::{CachePolicy::Empty, CachedDbItem}, registry::DatabaseStorePrefixes};
+
+    let paths = ["MISAKA_PRIVATE_GENESIS_SUFFIX_DB", "MISAKA_ROUND16_TERMINAL_DB"].map(|name| {
+        std::fs::canonicalize(std::env::var_os(name).expect(name)).unwrap()
+    });
+    assert_ne!(paths[0], paths[1]);
+    let (config, _, _, _) = parts_custom(Some(FENCE), false, |params| arm_private_registration(params, true));
+    let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };
+    let dbs = paths.each_ref().map(|path| open_private_snapshot(path));
+    let headers = DbHeadersStore::new(dbs[0].clone(), Empty, Empty);
+    let sinks = dbs.each_ref().map(|db| CachedDbItem::<Arc<VirtualState>>::new(
+        db.clone(), DatabaseStorePrefixes::VirtualState.into(),
+    ).read().unwrap().ghostdag_data.selected_parent);
+    let stores = dbs.map(|db| DbPalwStateV2Store::new(db, Empty)
+        .with_uncertified_weightless(config.params.palw_uncertified_weightless)
+        .with_canonical_work_daa(config.params.palw_canonical_work_daa())
+        .with_native39_frontier_context_v1(&config.params));
+    let [(tip, mut archive), (other, mut pruned)] = stores.each_ref().map(|s| s.load_tip(&bundle.state).unwrap().unwrap());
+    assert_eq!([tip, other], sinks);
+    assert_eq!(tip, other);
+    assert_eq!(archive.last_point().unwrap().daa_score, 51258);
+    assert!(archive == pruned, "cold tip primary state or rebuilt indices differ");
+    let root = archive.state_root();
+    let primary = PalwStateCarriageV2::from_state(&archive);
+    let rows = primary.kernel_route.as_ref().map_or(0, |route| route.aux.len());
+    println!("terminal={tip} root={root} primary_bytes={} bonds={} classes={} claims={} court_sessions={} pending_payouts={} model_markets={} moe2_settlements={} kernel_aux_rows={rows}",
+        borsh::object_length(&primary).unwrap(), primary.bonds.len(), primary.classes.len(), primary.claims.len(),
+        primary.court_sessions.len(), primary.pending_payouts.len(), primary.model_markets.len(), primary.private_moe2_exec_settlements.len());
+    let mut suffix = Vec::new();
+    for _ in 0..32 {
+        let child = archive.last_point().unwrap().block;
+        let [(left_root, left), (right_root, right)] = stores.each_ref().map(|s| s.delta_of(child).unwrap());
+        assert_eq!(left_root, archive.state_root());
+        assert_eq!(right_root, left_root);
+        assert!(left == right, "journal differs at {child}");
+        archive = revert_delta_v2(&archive, &left, &bundle.state).unwrap();
+        pruned = revert_delta_v2(&pruned, &right, &bundle.state).unwrap();
+        let header = headers.get_header(child).unwrap();
+        assert_eq!(archive.state_root(), header.palw_state_root);
+        assert!(archive == pruned, "rollback states differ at {child}");
+        suffix.push((left_root, left));
+    }
+    println!("oldest_parent={} daa={}", archive.last_point().unwrap().block, archive.last_point().unwrap().daa_score);
+    for (expected, delta) in suffix.iter().rev() {
+        archive = apply_delta_v2(&archive, delta, &bundle.state).unwrap();
+        pruned = apply_delta_v2(&pruned, delta, &bundle.state).unwrap();
+        assert_eq!(archive.state_root(), *expected);
+        assert!(archive == pruned, "forward replay states differ at {}", delta.point.block);
+    }
+    assert_eq!(archive.last_point().unwrap().block, tip);
+    assert_eq!(archive.state_root(), root);
+    assert!(PalwStateCarriageV2::from_state(&archive) == primary);
+}
+
 #[test]
 #[ignore = "requires the preserved private Round 16 ConsensusV2 database"]
 fn verify_recovery_pruning_snapshot_at_selected_successor() {
