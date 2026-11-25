@@ -148,15 +148,18 @@ def data_extents(src, size):
             yield offset, size
             return
         try:
-            start = os.lseek(src.fileno(), offset, os.SEEK_DATA)
+            try:
+                start = os.lseek(src.fileno(), offset, os.SEEK_DATA)
+            except OSError as exc:
+                if exc.errno == errno.ENXIO:  # No data after this offset.
+                    return
+                raise
+            end = os.lseek(src.fileno(), start, os.SEEK_HOLE)
         except OSError as exc:
-            if exc.errno == errno.ENXIO:
-                return
-            if exc.errno in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            if exc.errno in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.ENOSYS):
                 yield offset, size
                 return
             raise
-        end = os.lseek(src.fileno(), start, os.SEEK_HOLE)
         if not offset <= start < end <= size:
             raise ValueError('snapshot source extents changed during copy')
         yield start, end

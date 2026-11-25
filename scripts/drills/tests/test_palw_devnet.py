@@ -431,6 +431,31 @@ with patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}), pa
             self.assertEqual(copied.stat().st_size, 128 << 20)
             self.assertLess(copied.stat().st_blocks * 512, 1 << 20)
 
+    def test_copy_without_extent_support_still_enforces_reserve(self):
+        import errno
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from palw_devnet_snapshot import copy_file_data
+        if not hasattr(os, 'SEEK_DATA') or not hasattr(os, 'SEEK_HOLE'):
+            self.skipTest('platform has no extent operations')
+        with tempfile.TemporaryDirectory() as tmp:
+            src, target = Path(tmp) / 'source', Path(tmp) / 'copy'
+            src.write_bytes(b'court evidence')
+            for operation in (os.SEEK_DATA, os.SEEK_HOLE):
+                def seek(fd, offset, op):
+                    if op == operation:
+                        raise OSError(errno.ENOTTY, 'unsupported extent lookup')
+                    return offset
+                with self.subTest(operation=operation), patch('palw_devnet_snapshot.os.lseek', side_effect=seek):
+                    with patch('palw_devnet_snapshot.shutil.disk_usage', return_value=SimpleNamespace(free=100)):
+                        with self.assertRaises(ValueError):
+                            copy_file_data(src, target, 100)
+                    self.assertFalse(target.exists())
+                    copy_file_data(src, target, 100)
+                    self.assertEqual(src.read_bytes(), target.read_bytes())
+                    target.unlink()
+
     def test_snapshot_copy_preserves_links_and_isolates_later_file_writes(self):
         from palw_devnet_snapshot import copy_stopped_tree, inventory
         with tempfile.TemporaryDirectory() as tmp:
