@@ -190,6 +190,29 @@ pub struct Tb1HolderFreeze {
 }
 
 impl Tb1HolderFreeze {
+    fn from_selected(
+        native: &dyn ConsensusApi,
+        close: Hash64,
+        selected: &kaspa_consensus_core::palw_tb1::publication::SelectedHolderFreeze,
+    ) -> io::Result<Self> {
+        let tip = native.get_sink();
+        let on_branch = native.is_chain_ancestor_of(close, tip);
+        if native.get_sink() != tip {
+            return Err(Tb1CustodyError::ViewChanged { tip }.into());
+        }
+        if selected.close != close || !on_branch.map_err(Error::other)? {
+            return Err(Tb1CustodyError::DifferentBranch.into());
+        }
+        let round = selected.prepared.round();
+        Ok(Self {
+            accepting_block: close,
+            qual_root: selected.prepared.qualification().root(),
+            freeze_id: selected.freeze_id,
+            release_from_daa: round.release_from_daa,
+            deadline_exclusive_daa: round.deadline_exclusive_daa,
+        })
+    }
+
     /// Resolve a published closure at the unique selected-chain score fixed by
     /// the round. The finality and tip-window checks run again just before signing.
     pub fn resolve(

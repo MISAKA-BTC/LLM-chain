@@ -29,7 +29,7 @@ impl Tb1ExposureJournal {
         self.observe_branch(native)?;
         let epoch = super::stable_import_epoch(native)?;
         let tip = native.get_sink();
-        let round = native.palw_tb1_holder_round(tip, close, purpose)?;
+        let round = native.palw_tb1_holder_freeze(tip, close, purpose)?;
         self.sign_resolved_release_packet(native, tip, epoch, close, &round, shares, key, randomness)
     }
 
@@ -39,13 +39,13 @@ impl Tb1ExposureJournal {
         tip: kaspa_consensus_core::Hash64,
         epoch: u64,
         close: kaspa_consensus_core::Hash64,
-        round: &kaspa_consensus_core::palw_tb1::publication::SelectedHolderRound,
+        round: &kaspa_consensus_core::palw_tb1::publication::SelectedHolderFreeze,
         shares: &[(usize, Tb1Field)],
         key: &MLDSA65KeyPair,
         randomness: [u8; 32],
     ) -> io::Result<Vec<u8>> {
         let qualified = round.prepared.qualification();
-        let freeze = Tb1HolderFreeze::resolve(native, close, &round.closure, &qualified)?;
+        let freeze = Tb1HolderFreeze::from_selected(native, close, round)?;
         if native.get_sink() != tip || super::stable_import_epoch(native)? != epoch {
             return Err(super::Tb1CustodyError::ViewChanged { tip }.into());
         }
@@ -140,13 +140,13 @@ impl HolderBatch {
         directories: &[std::path::PathBuf; 4],
     ) -> io::Result<Option<Self>> {
         let tip = native.get_sink();
-        let selected = native.palw_tb1_holder_round(tip, close, purpose)?;
+        let selected = native.palw_tb1_holder_freeze(tip, close, purpose)?;
         let q = selected.prepared.qualification();
         let roster = q.roster();
         if roster.coordinates.len() != directories.len() {
             return Err(invalid("TB1 publisher outboxes differ from native roster size"));
         }
-        let freeze = Tb1HolderFreeze::resolve(native, close, &selected.closure, &q)?;
+        let freeze = Tb1HolderFreeze::from_selected(native, close, &selected)?;
         let round_ref = q.round_ref().try_into().map_err(|_| invalid("invalid TB1 round identifier"))?;
         let mut packets = Vec::new();
         for (slot, dir) in directories.iter().enumerate() {
@@ -177,13 +177,13 @@ impl HolderBatch {
         use super::{AnchorState, Tb1CustodyError, publication::PublicationLimits};
         let epoch = super::stable_import_epoch(native)?;
         let tip = native.get_sink();
-        let selected = native.palw_tb1_holder_round(tip, close, purpose)?;
+        let selected = native.palw_tb1_holder_freeze(tip, close, purpose)?;
         let q = selected.prepared.qualification();
         let roster = q.roster();
         if !(roster.coordinates.len() - roster.f..=roster.coordinates.len()).contains(&packets.len()) {
             return Err(invalid("TB1 publication requires a holder quorum"));
         }
-        let freeze = Tb1HolderFreeze::resolve(native, close, &selected.closure, &q)?;
+        let freeze = Tb1HolderFreeze::from_selected(native, close, &selected)?;
         let limits = PublicationLimits::for_native_batch(selected.message_limit, &q)?;
         let mut records =
             packets.iter().map(|p| freeze.authenticate_release_packet(p, &q, limits.message_bytes)).collect::<io::Result<Vec<_>>>()?;

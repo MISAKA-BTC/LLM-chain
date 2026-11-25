@@ -151,7 +151,7 @@ impl Tb1ExposureJournal {
         self.observe_branch(native)?;
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
-        let selected = native.palw_tb1_holder_round(tip, close, purpose)?;
+        let selected = native.palw_tb1_holder_freeze(tip, close, purpose)?;
         let round = selected.prepared.round();
         let id = round.id();
         if !plan.rounds(round.chain_id)?.iter().any(|r| r.id() == id) {

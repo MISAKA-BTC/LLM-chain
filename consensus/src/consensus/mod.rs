@@ -177,6 +177,26 @@ impl Deref for Consensus {
 }
 
 impl Consensus {
+    fn read_holder_state<T>(
+        &self, tip: BlockHash, read: impl FnOnce(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2, usize) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+        use std::io::{Error, ErrorKind};
+        let PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode else {
+            return Err(Error::new(ErrorKind::Unsupported, "TB1 requires PALW ConsensusV2"));
+        };
+        let pending = || Error::new(ErrorKind::WouldBlock, "TB1 selected ledger unavailable at requested tip");
+        let (at, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state).map_err(Error::other)?.ok_or_else(pending)?;
+        if at != tip || self.get_sink() != tip {
+            return Err(pending());
+        }
+        let round = read(&state, self.config.params.max_block_mass as usize);
+        if self.get_sink() != tip {
+            return Err(pending());
+        }
+        round
+    }
+
     pub fn new(
         db: Arc<DB>,
         config: Arc<Config>,
@@ -1423,21 +1443,20 @@ impl ConsensusApi for Consensus {
         close: BlockHash,
         purpose: kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose,
     ) -> std::io::Result<kaspa_consensus_core::palw_tb1::publication::SelectedHolderRound> {
-        use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_tb1::publication::SelectedHolderRound};
-        use std::io::{Error, ErrorKind};
-        let PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode else {
-            return Err(Error::new(ErrorKind::Unsupported, "TB1 requires PALW ConsensusV2"));
-        };
-        let pending = || Error::new(ErrorKind::WouldBlock, "TB1 selected ledger unavailable at requested tip");
-        let (at, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state).map_err(Error::other)?.ok_or_else(pending)?;
-        if at != tip || self.get_sink() != tip {
-            return Err(pending());
-        }
-        let round = SelectedHolderRound::from_state(self, &state, tip, close, purpose, self.config.params.max_block_mass as usize);
-        if self.get_sink() != tip {
-            return Err(pending());
-        }
-        round
+        self.read_holder_state(tip, |state, limit| {
+            kaspa_consensus_core::palw_tb1::publication::SelectedHolderRound::from_state(self, state, tip, close, purpose, limit)
+        })
+    }
+
+    fn palw_tb1_holder_freeze(
+        &self,
+        tip: BlockHash,
+        close: BlockHash,
+        purpose: kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose,
+    ) -> std::io::Result<kaspa_consensus_core::palw_tb1::publication::SelectedHolderFreeze> {
+        self.read_holder_state(tip, |state, limit| {
+            kaspa_consensus_core::palw_tb1::publication::SelectedHolderFreeze::from_state(self, state, tip, close, purpose, limit)
+        })
     }
 
     fn palw_mad2_admission_authority(

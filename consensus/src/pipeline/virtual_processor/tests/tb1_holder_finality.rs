@@ -716,6 +716,35 @@ async fn native_preparation(with_intent: bool) {
         };
         assert!(restored.bond_budget().unwrap().claim_row(&allocation.reservation_key()).is_none());
         peer_log!("MAD2 intent accepted from native Ready: preparation={preparation} vote={accepted} close={tip} cold root={} held", restored.state_root());
+        // Advance the unmodified branch into its original release window.
+        while node.api().get_header(node.chain.sink()).unwrap().daa_score < exec.release_from_daa {
+            let next = stable_panel::next(&mut node, 0).await;
+            capture(&node, next.header.pruning_point).await;
+        }
+        let tip = node.chain.sink();
+        assert!(node.api().get_header(tip).unwrap().daa_score < exec.deadline_exclusive_daa);
+        let checkpoint = dir.path().join("release-window");
+        node.api().checkpoint_database(&checkpoint);
+        let cold = stable_panel::reopen_checkpoint(&node.config, &checkpoint);
+        let vp = cold.virtual_processor();
+        let mut prune = rocksdb::WriteBatch::default();
+        vp.block_transactions_store.delete_batch(&mut prune, close.hash()).unwrap();
+        vp.db.write(prune).unwrap();
+        assert!(cold.get_block(close.hash()).is_err());
+        let stored = cold.palw_tb1_holder_freeze(tip, close.hash(), exec.purpose).unwrap();
+        assert_eq!((stored.freeze_id, stored.prepared.qualification().root()), (receipt.freeze_id, exec_q.root()));
+        assert!(cold.palw_tb1_holder_freeze(tip, close.hash(), panel.purpose).is_err());
+        let mut journal = Tb1ExposureJournal::resume(custody.path(), &exec.id(), &keys[0].verification_key, 0).unwrap();
+        let mut sign = |native: &dyn kaspa_consensus_core::api::ConsensusApi| {
+            journal.sign_stored_bootstrap_release(native, close.hash(), exec.purpose, &plan, &storage_keys[0], &keys[0], [65; 32])
+        };
+        let hot_error = sign(node.api().as_ref()).unwrap_err();
+        let cold_error = sign(cold.as_ref()).unwrap_err();
+        assert_eq!((hot_error.kind(), hot_error.to_string()), (cold_error.kind(), cold_error.to_string()));
+        let reason = cold_error.get_ref().and_then(|e| e.downcast_ref::<misaka_palw_remote::tb1_exposure::Tb1CustodyError>()).unwrap();
+        assert!(matches!(reason, misaka_palw_remote::tb1_exposure::Tb1CustodyError::NativeUnavailable(_) | misaka_palw_remote::tb1_exposure::Tb1CustodyError::NotFinalized));
+        peer_log!("MAD2 unmodified release window daa={} settlement={:?} holder={reason:?} missing_close_body=true",
+            cold.get_header(tip).unwrap().daa_score, cold.get_native_settlement_snapshot().unwrap());
         return;
     }
     let reg_key = terms.registration_key(preparation, &rounds, &owner.verification_key, 16).unwrap();
@@ -780,6 +809,24 @@ async fn native_preparation(with_intent: bool) {
         publish_holder_fixture_maturity(node, &observation_tip);
         let state = node.vp().palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
         let observation = node.vp().native_selected_branch_settlement(state).unwrap().unwrap();
+        // Exercise the signing path with only the accepted state and headers for the close.
+        let checkpoint_dir = kaspa_database::utils::get_kaspa_tempdir();
+        let checkpoint = checkpoint_dir.path().join("missing-close-body");
+        node.api().checkpoint_database(&checkpoint);
+        let cold = stable_panel::reopen_checkpoint(&node.config, &checkpoint);
+        let vp = cold.virtual_processor();
+        let mut prune = rocksdb::WriteBatch::default();
+        vp.block_transactions_store.delete_batch(&mut prune, close.hash()).unwrap();
+        vp.db.write(prune).unwrap();
+        assert!(cold.get_block(close.hash()).is_err());
+        let frozen = cold.palw_tb1_holder_freeze(observation_tip.hash(), close.hash(), round.purpose).unwrap();
+        assert_eq!((frozen.prepared.qualification().root(), frozen.freeze_id),
+            (q.root(), closure.commitment(node.api().get_ghostdag_data(close.hash()).unwrap().selected_parent)));
+        let mut journal = Tb1ExposureJournal::resume(custody, &round.id(), &keys[0].verification_key, 0).unwrap();
+        let packet = journal.sign_stored_bootstrap_release(cold.as_ref(), close.hash(), round.purpose, plan, &storage_keys[0], &keys[0], [74; 32]).unwrap();
+        Tb1HolderFreeze::resolve(node.api().as_ref(), close.hash(), closure, q).unwrap().authenticate_release_packet(&packet, q, frozen.message_limit).unwrap();
+        drop(journal);
+        drop(cold);
         let dirs = [(); 4].map(|_| kaspa_database::utils::get_kaspa_tempdir());
         let paths = dirs.each_ref().map(|d| d.path().to_path_buf());
         let mut packets = Vec::new();

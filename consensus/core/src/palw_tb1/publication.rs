@@ -32,6 +32,57 @@ pub struct SelectedHolderRound {
     pub message_limit: usize,
 }
 
+/// Inputs needed to sign a release, recovered from the accepted state at one parent.
+pub struct SelectedHolderFreeze {
+    pub close: Hash64,
+    pub freeze_id: [u8; 64],
+    pub prepared: PreparedTb1Round,
+    pub message_limit: usize,
+}
+
+impl SelectedHolderFreeze {
+    pub fn from_state(
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        parent: Hash64,
+        close: Hash64,
+        purpose: Tb1MiningPurpose,
+        message_limit: usize,
+    ) -> io::Result<Self> {
+        let pending = || Error::new(ErrorKind::WouldBlock, "TB1 close or preparation unavailable at selected tip");
+        let (preparation, marked_parent, freeze_id) = match purpose {
+            Tb1MiningPurpose::Exec => {
+                let row = state.tb1_exec_close_receipt(close).ok_or_else(pending)?;
+                if row.block != close {
+                    return Err(invalid("TB1 EXEC close identity mismatch"));
+                }
+                (row.preparation, row.selected_parent, row.freeze_id)
+            }
+            Tb1MiningPurpose::Panel => {
+                let row = state.tb1_panel_close(close).ok_or_else(pending)?;
+                let exec = state.tb1_exec_close_receipt(row.exec_close()).ok_or_else(pending)?;
+                if row.block != close || exec.block != row.exec_close() {
+                    return Err(invalid("TB1 PANEL close identity mismatch"));
+                }
+                (exec.preparation, row.parent, row.closure().commitment(row.parent))
+            }
+            Tb1MiningPurpose::ModelAudit => return Err(invalid("expected TB1 EXEC or PANEL holder round")),
+        };
+        let (exec, panel) = state.tb1_exec_panel_preparation(preparation, parent).ok_or_else(pending)?;
+        let prepared = if purpose == Tb1MiningPurpose::Exec { exec } else { panel };
+        let round = prepared.round();
+        let header = native.get_header(close).map_err(Error::other)?;
+        if round.purpose != purpose || header.blue_score != round.close_blue_score || header.daa_score >= round.release_from_daa
+            || round.release_from_daa >= round.deadline_exclusive_daa
+            || native.get_ghostdag_data(close).map_err(Error::other)?.selected_parent != marked_parent
+            || !native.is_chain_ancestor_of(close, parent).map_err(Error::other)?
+        {
+            return Err(invalid("TB1 retained freeze differs from selected history"));
+        }
+        Ok(Self { close, freeze_id, prepared, message_limit })
+    }
+}
+
 impl SelectedHolderRound {
     pub fn from_state(
         native: &dyn ConsensusApi,
@@ -614,7 +665,7 @@ fn invalid(message: &'static str) -> Error {
 
 /// Bind the authenticated qualification to its actual close block.
 pub fn resolve_published_freeze(
-    native: &dyn ConsensusApi,
+    native: &(impl ConsensusApi + ?Sized),
     accepting_block: Hash64,
     closure: &Tb1MiningClosure,
     qualified: &Tb1Qualification<'_>,
