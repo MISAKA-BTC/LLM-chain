@@ -10,8 +10,9 @@ use kaspa_consensus_core::{
     header::Header,
     palw_prompt_ids_v1::prompt_token_ids_root_v1,
     palw_tb1::{
+        exec_close_carrier::ExecCloseCarrier,
         exec_registration::{
-            ExecRegistration, MOE2_QUOTE_DOMAIN, QF1_LOCAL_CONTEXT_DOMAIN, TIR_CONTEXT_DOMAIN, input_set_root,
+            ExecRegistration, MOE2_QUOTE_DOMAIN, QF1_LOCAL_CONTEXT_DOMAIN, SignedExecRegistration, TIR_CONTEXT_DOMAIN, input_set_root,
             registration_key as reg_key,
         },
         freeze::{Tb1MiningClosure, Tb1MiningPurpose},
@@ -182,7 +183,8 @@ struct RegisteredInput<'a> {
     terms: &'a ExecInputTerms<'a>,
     #[cfg(feature = "private-tb1-tir")]
     owner: &'a MLDSA65VerificationKey,
-    #[cfg(feature = "private-tb1-tir")]
+    signature: &'a MLDSA65Signature,
+    quote_consent: Option<&'a MLDSA87Signature>,
     funding_ref: [u8; 64],
 }
 
@@ -283,7 +285,8 @@ impl<'a> ExecInputBatch<'a> {
                 terms: row.terms,
                 #[cfg(feature = "private-tb1-tir")]
                 owner: row.owner,
-                #[cfg(feature = "private-tb1-tir")]
+                signature: row.signature,
+                quote_consent: row.quote_consent,
                 funding_ref: row.funding_ref,
             };
             if !keys.insert(key) || entries.insert(row.slot, registered).is_some() {
@@ -306,6 +309,40 @@ impl<'a> ExecInputBatch<'a> {
 
     pub fn root(&self) -> [u8; 64] {
         self.root
+    }
+
+    /// Build the lifecycle payload from the same verified registrations used for
+    /// the consumer-set root. BTreeMap iteration gives the wire's canonical slot order.
+    pub fn close_carrier(&self, policy_root: [u8; 64], max_bytes: usize) -> io::Result<(Tb1MiningClosure, Vec<u8>)> {
+        let closure = Tb1MiningClosure {
+            round: *self.rounds.exec(),
+            qual_root: self.rounds.exec_qual(),
+            consumer_set_root: self.root,
+            policy_root,
+        };
+        let mut rows = Vec::with_capacity(self.entries.len());
+        for (&slot, entry) in &self.entries {
+            if entry.terms.policy != policy_root {
+                return Err(invalid("EXEC registration does not match the close policy"));
+            }
+            rows.push(SignedExecRegistration {
+                context: &entry.context,
+                owner_signature: entry.signature,
+                slot,
+                funding_ref: entry.funding_ref,
+                quote_consent: entry.quote_consent,
+            });
+        }
+        let bytes = ExecCloseCarrier::encode(
+            &closure,
+            self.preparation,
+            Hash64::from_bytes(self.rounds.commitment()),
+            &rows,
+            rows.len(),
+            max_bytes,
+        )
+        .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("cannot encode EXEC close: {why:?}")))?;
+        Ok((closure, bytes))
     }
 
     fn check_close(&self, native: &dyn ConsensusApi, close: Hash64, closure: &Tb1MiningClosure) -> io::Result<(Arc<Header>, Hash64)> {

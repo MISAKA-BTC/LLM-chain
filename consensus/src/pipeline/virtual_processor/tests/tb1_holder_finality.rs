@@ -156,8 +156,6 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration;
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::{Tb1BootstrapPlan, verify_bootstrap_preparation},
-        exec_close_carrier::ExecCloseCarrier,
-        exec_registration::SignedExecRegistration,
         panel_close::PanelConsumerCommitment,
         panel_reply_carrier::replay_policy_id,
         publication::{BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, with_published_batch},
@@ -633,29 +631,23 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         quote_consent: None,
     };
     let inputs = ExecInputBatch::from_signed(node.api().as_ref(), preparation, &rounds, &[entry], 1, 16).unwrap();
-    let closure =
-        Tb1MiningClosure { round: exec, qual_root: exec_q.root(), consumer_set_root: inputs.root(), policy_root: terms.policy };
-    let preimage = terms.registration_preimage(preparation, &rounds, &owner.verification_key, 16).unwrap();
-    let row = SignedExecRegistration {
-        context: &preimage,
-        owner_signature: &signature,
-        slot: 7,
-        funding_ref: [23; 64],
-        quote_consent: None,
-    };
-    let payload = ExecCloseCarrier::encode(
-        &closure,
-        preparation,
-        Hash64::from_bytes(rounds.commitment()),
-        &[row],
-        1,
-        node.config.params.max_block_mass as usize,
-    )
-    .unwrap();
+    let cap = node.config.params.max_block_mass as usize;
+    let mut other_policy = terms.policy;
+    other_policy[0] ^= 1;
+    assert!(inputs.close_carrier(other_policy, cap).is_err());
+    assert!(inputs.close_carrier(terms.policy, 1).is_err());
+    let (closure, payload) = inputs.close_carrier(terms.policy, cap).unwrap();
     let freeze = closure.commitment(close_parent);
-    let mut miner = new_miner_data();
-    miner.extra_data = freeze.to_vec();
-    let template = stable_panel::evidence_template(&mut node, miner, payload);
+    let mut damaged = payload.clone();
+    let signature_end = damaged.len() - 2;
+    damaged[signature_end] ^= 1;
+    let rejected = stable_panel::evidence_template(&mut node, new_miner_data(), damaged);
+    let marker = |tx: &kaspa_consensus_core::tx::Transaction| {
+        kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&tx.payload).and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
+    };
+    assert!(marker(&rejected.transactions[0]).is_none());
+    let template = stable_panel::evidence_template(&mut node, new_miner_data(), payload);
+    assert_eq!(marker(&template.transactions[0]), Some(freeze));
     let close = node.take(template, "signed EXEC close from native preparation").await;
     capture(&node, close.header.pruning_point).await;
     let (_, closed) = node.chain.tip_state();

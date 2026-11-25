@@ -673,3 +673,9 @@ python3 scripts/drills/tb1_ready_peers.py --node "$TARGET/debug/misaka-rfc12-pri
 既存の `tb1-native-v1` は登録開始がDAA 18400で、短いfixtureでは準備取引を4台が受理しても、復元した合意状態に資格が残らなかった。この結果を受け、holderの支出とminerの準備マーカー生成にも登録開始DAAを適用した。`tb1-short-v1` は別genesisに開始DAA 1を固定する短時間試験専用設定。元の2設定と区別し、起動時の既存のV1・V2・private Rule Eの検証を通す。
 
 この設定で通常PoWの4ノードがReady 18件を受理し、準備取引（手数料327,137 sompi）をblue score 14に収録、15で受理した。全ノードの状態45,016 BのSHA-256・root・親が一致した。Rustの状態復元でEXEC・PANELの資格root、両roundのdealer集合（各0・1・2）、coinbaseと同じ準備マーカーを確認した。所要108.72秒、ホスト空き最小13,010,636,800 B、終了コードは全台0。EXEC/PANELのclose、成熟後のrelease、その状態での再起動とreorgはこの4台試験の対象外。[準備取引と復元した両資格の証跡](../evidence/palw/tb1-native-preparation-peers-2026-11-25.json)
+
+### 第3回・署名済み登録からEXEC closeを生成（11月25日）
+
+`ExecInputBatch::close_carrier` が、選択枝で検証した登録のpreimage、所有者署名、資金参照、任意の資金提供者同意をslot順に書き出し、同じ集合から導いたconsumer rootと両roundの資格に結び付ける。隔離heartbeatのminerは選択したEXEC取引と親の保存資格を照合する。closeの確定予定scoreで合意側と同じ署名・資金・期限の検査を通過したときに限り、自動で選択親に対応するfreezeをcoinbaseに入れる。受付時は実際のcoinbaseの値を検証する。
+
+`RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks -- --test-threads=1` は1件成功（23.94秒）。異なるpolicy、容量上限1バイトを生成時に拒否し、所有者署名1バイトを変更した取引にはminerがfreezeを付与しなかった。正常な取引を入れたブロックでは選択親から独立計算したfreeze・保存receiptのpreparationが一致し、deltaを戻すとclose前のstate rootに一致した。単一の合意fixtureによる結果。4実プロセスの検証端点は引き続き準備取引までで、EXEC取引の手数料支出・RPC提出からPANEL close・成熟後releaseまでの実証が残る。

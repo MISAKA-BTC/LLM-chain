@@ -63,10 +63,7 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
-    pub(super) fn set_tb1_heartbeat_preparation_marker(
-        &self,
-        template: &mut kaspa_consensus_core::block::BlockTemplate,
-    ) -> Result<(), RuleError> {
+    pub(super) fn set_tb1_heartbeat_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
         let Some(plan_id) = self.private_tb1_bootstrap_plan else { return Ok(()) };
         if !template.miner_data.extra_data.is_empty()
             || self.private_moe2_registration_from.is_none_or(|from| template.block.header.daa_score < from)
@@ -82,9 +79,60 @@ impl VirtualStateProcessor {
             &template.block.transactions,
         ) {
             Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
-            Ok(None) => (),
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => (),
+            Ok(None) => self.set_tb1_exec_close_marker(template)?,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => {
+                self.set_tb1_exec_close_marker(template)?;
+            }
             Err(_) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
+        }
+        Ok(())
+    }
+
+    fn set_tb1_exec_close_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
+        use super::processor::PalwWeighFaultV2;
+        use kaspa_consensus_core::{
+            palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1, palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        };
+        let Some(rules) = self.private_moe2_exec_rules else { return Ok(()) };
+        if !template
+            .block
+            .transactions
+            .iter()
+            .any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG))
+        {
+            return Ok(());
+        }
+        let mut preview = template.try_clone_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
+        preview.block.header.finalize();
+        let candidate = preview.into_immutable_v3().map_err(RuleError::LocalNativeCapacityUnavailable)?;
+        let Ok(closure) = ExecCloseCarrier::closure_from_block(&candidate, rules.max_block_mass as usize) else {
+            return Ok(());
+        };
+        if candidate.header.blue_score != closure.round.close_blue_score {
+            return Ok(());
+        }
+        let parent = template.selected_parent_hash;
+        let marker = closure.commitment(parent);
+        let state = self.palw_candidate_state_v2_checked(parent).map_err(|fault| {
+            RuleError::LocalNativeStateContextUnavailable(match fault {
+                PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
+                PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+            })
+        })?;
+        let point = PalwBlockContextV2 {
+            block: candidate.hash(),
+            daa_score: candidate.header.daa_score,
+            blue_score: candidate.header.blue_score,
+            subsidy: 0,
+        };
+        if self
+            .verify_private_exec_close(&point, &candidate, parent, &state, rules, Some(marker))
+            .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
+            .is_some()
+        {
+            template.miner_data.extra_data.extend_from_slice(&marker);
         }
         Ok(())
     }
@@ -270,7 +318,22 @@ impl VirtualStateProcessor {
         let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
         let txs = self.block_transactions_store.get(header.hash).map_err(|_| missing())?;
         let candidate = Block::from_arcs(header.clone(), txs);
-        let Ok(preparation) = ExecCloseCarrier::preparation_from_block(&candidate, rules.max_block_mass as usize) else {
+        let marker =
+            candidate.transactions.first().and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
+        self.verify_private_exec_close(point, &candidate, selected_parent, state, rules, marker)
+    }
+
+    fn verify_private_exec_close(
+        &self,
+        point: &PalwBlockContextV2,
+        candidate: &Block,
+        selected_parent: Hash64,
+        state: &PalwChainStateV2,
+        rules: kaspa_consensus_core::palw_tb1::moe2_exec_close::Moe2ExecCloseRules,
+        marker: Option<[u8; 64]>,
+    ) -> Result<Option<VerifiedMoe2ExecClose>, PalwLocalTransitionFaultV1> {
+        let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+        let Ok(preparation) = ExecCloseCarrier::preparation_from_block(candidate, rules.max_block_mass as usize) else {
             return Ok(None);
         };
         let Some((exec, panel)) = state.tb1_exec_panel_preparation(preparation, selected_parent) else {
@@ -285,13 +348,11 @@ impl VirtualStateProcessor {
         }
         let quote_parent = history.get_ghostdag_data(preparation).map_err(|_| missing())?.selected_parent;
         let price_state = self.restore_private_moe2_state_at(state, quote_parent).map_err(private_tb1_history_fault)?;
-        let marker =
-            candidate.transactions.first().and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
         match verify_exec_close_with_rules(
             &history,
             rules,
             point,
-            &candidate,
+            candidate,
             selected_parent,
             |_, expected| Ok(marker.as_ref() == Some(expected)),
             &rounds,
