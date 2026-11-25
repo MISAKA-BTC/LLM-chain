@@ -86,7 +86,7 @@ impl ReadoutRegistration {
         if !tail.is_empty() {
             return Err("trailing bytes in QF1 trace geometry disclosure");
         }
-        Ok(if trace_shape(terminal, &space, self.max_leaves).is_ok() {
+        Ok(if trace_shape(terminal.counts, terminal.decode_limit, &space, self.max_leaves).is_ok() {
             TerminalOutcome::ChallengeNotEstablished
         } else {
             TerminalOutcome::ComputationRefuted
@@ -210,24 +210,25 @@ pub(super) fn trace_geometry(
     space: &PalwTirStepSpaceV1,
     max_leaves: u64,
 ) -> Result<(PalwTirJobShapeV1, u32, u32, TreeRoot), &'static str> {
-    let (job, t, chunks) = trace_shape(terminal, space, max_leaves)?;
+    let (job, t, chunks) = trace_shape(terminal.counts, terminal.decode_limit, space, max_leaves)?;
     let trace = TreeRoot::from_claimed_digest(terminal.attempt, TreeKind::Trace, terminal.counts[3], terminal.roots[3].as_bytes())?;
     Ok((job, t, chunks, trace))
 }
 
-fn trace_shape(
-    terminal: &Qf1TerminalContext<'_>,
+pub(crate) fn trace_shape(
+    counts: [u64; 4],
+    decode_limit: u32,
     space: &PalwTirStepSpaceV1,
     max_leaves: u64,
 ) -> Result<(PalwTirJobShapeV1, u32, u32), &'static str> {
-    let [l, t, _, count] = terminal.counts;
+    let [l, t, _, count] = counts;
     let l = u32::try_from(l).map_err(|_| "QF1 Readout input length")?;
     let t = u32::try_from(t).map_err(|_| "QF1 Readout output length")?;
-    check_capacity(l, terminal.decode_limit)?;
+    check_capacity(l, decode_limit)?;
     let chunks = record_count(t)?;
     let job = PalwTirJobShapeV1 { prefill: l, positions: l + t - 1 };
     let expected_count = space.running_commit_tiles(&job, job.positions) + u128::from(t) + u128::from(chunks) + 3;
-    if t > terminal.decode_limit || count > max_leaves || u128::from(count) != expected_count {
+    if t > decode_limit || count > max_leaves || u128::from(count) != expected_count {
         return Err("QF1 Readout trace differs from program or registration geometry");
     }
     Ok((job, t, chunks))

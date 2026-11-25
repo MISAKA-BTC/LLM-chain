@@ -832,3 +832,17 @@ MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear "$
 MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_TB1_LOSING_TICKET=1 "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1
 MISAKA_PRIVATE_QF1_NO_DISPUTE=1 "$CONSENSUS_TEST_BINARY" private_tb1_stable_panel --ignored --nocapture --test-threads=1
 ```
+
+### 第4回の候補検査と採用basis
+
+登録EXECのwork開示を読む通常の合意処理で、Courtと同じ計算により、登録TIRのcommit tile、入力・出力長、Readout chunk数から必要なtrace葉数を求める。申告数がその値または登録上限に適合しない場合は、候補のwork key・Gate Cの認証対象を返す前に拒否する。Original自体は従来どおりCourtの反証対象として取り込める。
+
+上記と同じ登録tokenizer・小型TIR・RAM上のDBで `private_registered_tb1_pending_freeze` を3回実行した。全て `MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1` で、各行に記載した環境変数だけを追加した。
+
+| 追加設定 | 照合結果 | 実行時間 |
+|---|---|---|
+| `MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear` | 正規仕事のkeyを復元、Court期限の巻戻しとcold reopenが一致。独立Gate C認証は未成立 | 23.28秒 |
+| `MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_TB1_WORK_EXTRA_TRACE=1` | 正規実行からtrace葉数だけを1増やしTicketを再計算して所有者が署名。隔離目標を満たし、受理済みOriginalとして読み出せる状態で、仕事検査が葉数不一致を拒否 | 6.54秒 |
+| `MISAKA_PRIVATE_TB1_TRACE_GEOMETRY=extra` | 別のCourt fixtureで余分な葉を反証し、受賞を停止。裁定deltaを巻き戻すと未決状態と親rootが復元 | 5.12秒 |
+
+RFC-0067 §5（採択commit `7ad72a9e0`）では、この種の技術互換と個別claim検証を両方の採用basisに要求する。G-COLL・G-COST・G-USEの自動審査はKERNEL_AUTOの条件。BFT_DECISIONには対象と世代に一致する正規の採用YESが必要で、UNKNOWN評価はそのまま保持する。現ツリーの `palw_mas1::new_mining_allowed` は旧自動審査の述語であり、これを両経路共通の成功Final判定に使えない。現行台帳から採用basis・共通互換・停止集合を認証してFinalへ渡す接続と、その後の権利消費が残る。

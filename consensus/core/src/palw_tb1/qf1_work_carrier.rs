@@ -130,6 +130,10 @@ pub fn resolve_certified_work<'a>(
     if counts[0] != x.count() || roots[0].as_bytes() != x.digest {
         return Err(Decode("QF1 work input differs from the admitted Original"));
     }
+    // The signed roots and Ticket authenticate the claimed counts. The registered
+    // program determines how many trace leaves this job actually requires.
+    crate::palw_qf1::readout_court::trace_shape(counts, registration.decode_tokens, &space, registration.max_leaves)
+        .map_err(Decode)?;
     let shape = preflight_native_value_v1::<PalwArtifactOpeningV1>(wire, wire.len() as u64)
         .map_err(|_| Decode("invalid QF1 work inventory opening"))?;
     let _lease = reserve_native_requests_v1(shape.logical_requests_v1()).map_err(Resource)?;

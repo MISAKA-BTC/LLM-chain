@@ -1639,6 +1639,8 @@ async fn exercise_prepared_exec_certificate(
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.count()), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
+    let extra_trace = native_court_expiry() == Some(CourtExpiry::Clear)
+        && std::env::var_os("MISAKA_PRIVATE_TB1_WORK_EXTRA_TRACE").is_some();
     let mut fixture = None;
     if let Some((inputs, instance)) = replay {
         let (_, state) = node.chain.tip_state();
@@ -1664,10 +1666,17 @@ async fn exercise_prepared_exec_certificate(
                     None,
                 )
                 .unwrap();
+            let mut roots = trace.roots;
+            let mut original_ticket = trace.ticket;
+            if extra_trace {
+                let trace_root = roots[3];
+                roots[3] = TreeRoot::from_claimed_digest(correct_attempt, TreeKind::Trace, trace_root.count() + 1, trace_root.digest).unwrap();
+                original_ticket = ticket(roots.each_ref()).unwrap();
+            }
             let original = misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody {
-                counts: trace.roots.map(|root| root.count()),
-                roots: trace.roots.map(|root| Hash64::from_bytes(root.digest)),
-                ticket: trace.ticket,
+                counts: roots.map(|root| root.count()),
+                roots: roots.map(|root| Hash64::from_bytes(root.digest)),
+                ticket: original_ticket,
             };
             borsh::BorshSerialize::serialize(&original, &mut body.as_mut_slice()).unwrap();
         }
@@ -1781,7 +1790,16 @@ async fn exercise_prepared_exec_certificate(
             let job_offset = payload.len() - TAG.len() - borsh::object_length(&opening).unwrap() - 4 * input.terms().job_tokens.len();
             let transactions = stable_panel::evidence_transactions(node, [payload]);
             let wire = work_disclosure(&transactions).unwrap();
-            let work = node.vp().resolve_private_moe2_award_work(&parent, source, wire).unwrap();
+            let resolved = node.vp().resolve_private_moe2_award_work(&parent, source, wire);
+            if extra_trace {
+                assert!(matches!(
+                    resolved,
+                    Err(PrivateMoe2AwardMalformed("QF1 Readout trace differs from program or registration geometry"))
+                ));
+                peer_log!("FOW1 rejected target-meeting Original {original} with an extra signed trace leaf");
+                return;
+            }
+            let work = resolved.unwrap();
             let key = instance.computational_work_key(input.tokens(), input.terms().decode_tokens).unwrap();
             assert_eq!(work.key(), key);
             let parent_block = parent.last_point().unwrap().block;
