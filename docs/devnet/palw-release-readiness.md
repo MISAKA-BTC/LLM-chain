@@ -371,3 +371,5 @@ MISAKA_PRIVATE_GENESIS_SUFFIX_DB="$sealed_round16_db" cargo +1.93.0 test --locke
 ```
 
 30,000,000,000バイト上限の短時間fixtureで、Round 16台帳の複製からpruning point DAA 13798の履歴27,826ヘッダー枠を34.41秒で構築し、独立検証が23.76秒で成功した。100 ms間隔で観測した一時DBの最大割当は138,063,872バイト。処理後の一時世代数と未解放予約はともに0。試験前後に原本118ファイルのSHA-256が保存manifestと一致した。DB層33件、pruning履歴の単体試験33件も成功。Round 16全体のTCP同期、S3の後続決済、定常運転時の最大使用量はこの測定の対象外。
+
+同じ一時領域にはtokenizer workerが開いたまま使う名前付き資料もある。Unixの通常ファイル回収は、保存期間を過ぎたsnapshot spill専用の名前だけを対象にする。Windowsのsnapshot spillはOSの最終ハンドルcloseで消える。容量管理の短時間試験11件が成功し、期限を0にしたfixtureでもtokenizer資料が保持され、回収対象のspillだけが消えた。`cargo +1.93.0 check --locked --offline -p kaspad --lib` も成功した。

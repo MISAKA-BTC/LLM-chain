@@ -347,12 +347,19 @@ pub fn reclaim_log_archives(dir: &Path, keep: u32, mode: ReclaimMode) -> u64 {
     freed
 }
 
-/// **Abandoned temp files** in the managed temp dir: older than `horizon` (live spill files are
-/// unlinked at creation on unix, so anything visible there is left by a crash or another platform).
+/// Snapshot sessions unlink their spill at creation on Unix. A visible old
+/// spill can remain after a crash between create and unlink. Other files in
+/// the same directory can still belong to active tokenizer workers.
+#[cfg(unix)]
 pub fn reclaim_temp_dir(dir: &Path, horizon: Duration) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut freed = 0u64;
     for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !(name.starts_with("misaka-palw-snapshot-") && name.ends_with(".spill")) {
+            continue;
+        }
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         if !meta.is_file() || !meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= horizon) {
@@ -364,6 +371,13 @@ pub fn reclaim_temp_dir(dir: &Path, horizon: Duration) -> u64 {
         }
     }
     freed
+}
+
+// Windows opens spills with FILE_FLAG_DELETE_ON_CLOSE. Leave named files
+// to their owner on systems where live spills may remain visible.
+#[cfg(not(unix))]
+pub fn reclaim_temp_dir(_dir: &Path, _horizon: Duration) -> u64 {
+    0
 }
 
 /// Free bytes of the physical volume holding a path (`None` = unknown, suspends intake).
@@ -973,6 +987,20 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     const MB: u64 = 1_000_000;
+
+    #[cfg(unix)]
+    #[test]
+    fn spill_collection_preserves_named_worker_material() {
+        let root = tempdir("live-material");
+        let spill = root.join("misaka-palw-snapshot-interrupted.spill");
+        let tokenizer = root.join("misaka-rooted-tokenizer-live");
+        std::fs::write(&spill, b"abandoned").unwrap();
+        std::fs::write(&tokenizer, b"active").unwrap();
+        reclaim_temp_dir(&root, Duration::ZERO);
+        assert!(!spill.exists());
+        assert_eq!(std::fs::read(&tokenizer).unwrap(), b"active");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn tempdir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("storage-budget-{tag}-{}-{}", std::process::id(), rand::random::<u64>()));

@@ -146,22 +146,8 @@ pub fn register_basic_reclaimers(budget: &Arc<StorageBudget>, log_dir: Option<Pa
 
 /// Spill files and temp DB dirs this node leaves in the OS temp dir, older than the horizon.
 fn reclaim_os_temp_leftovers(tmp: &Path) -> u64 {
-    let mut freed = 0u64;
-    if let Ok(entries) = std::fs::read_dir(tmp) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !(name.starts_with("misaka-palw-snapshot-") && name.ends_with(".spill")) {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
-            if meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= STORAGE_TMP_HORIZON)
-                && std::fs::remove_file(entry.path()).is_ok()
-            {
-                freed = freed.saturating_add(kaspa_utils::storage_budget::allocated_bytes(&meta));
-            }
-        }
-    }
-    freed.saturating_add(kaspa_database::pruning_scratch::reclaim(&tmp.join("rusty-kaspa"), STORAGE_TMP_HORIZON))
+    reclaim_temp_dir(tmp, STORAGE_TMP_HORIZON)
+        .saturating_add(kaspa_database::pruning_scratch::reclaim(&tmp.join("rusty-kaspa"), STORAGE_TMP_HORIZON))
 }
 
 /// The bytes one log rotation needs while it writes the compressed archive next to the live file —
