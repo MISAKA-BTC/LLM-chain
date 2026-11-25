@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
         Tb1Field,
         bootstrap::Tb1BootstrapPlan,
         freeze::{Tb1MiningPurpose, Tb1MiningRound},
-        vss_holder::VssHolder,
+        vss_holder::{VssHolder, bootstrap_dealer_pair},
     },
 };
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65KeyPair, MLDSA65VerificationKey};
@@ -92,12 +92,27 @@ impl BootstrapVssLink {
 
     fn stored(&self, journal: &Tb1ExposureJournal, storage_key: &[u8; 32]) -> io::Result<Zeroizing<Vec<u8>>> {
         let (path, aad) = self.location(journal);
+        Self::read_record(
+            journal,
+            storage_key,
+            &path,
+            &aad,
+            match self.phase {
+                Phase::Dealer => 4 * 66,
+                Phase::CrossCheck => 2 * 66,
+            },
+        )
+    }
+
+    fn read_record(
+        journal: &Tb1ExposureJournal,
+        storage_key: &[u8; 32],
+        path: &std::path::Path,
+        aad: &[u8],
+        size: usize,
+    ) -> io::Result<Zeroizing<Vec<u8>>> {
         let mut file = options().open(&path)?;
         let held = file.metadata()?;
-        let size = match self.phase {
-            Phase::Dealer => 4 * 66,
-            Phase::CrossCheck => 2 * 66,
-        };
         if !held.is_file() || held.len() != (32 + size + 16) as u64 {
             return Err(invalid("incomplete VSS sequence reservation"));
         }
@@ -105,8 +120,8 @@ impl BootstrapVssLink {
         file.read_exact(&mut salt)?;
         let mut body = Zeroizing::new(vec![0; size + 16]);
         file.read_exact(&mut body)?;
-        super::vss_shares::record_key(storage_key, &salt, &aad)?
-            .open_in_place(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(&aad), &mut body)
+        super::vss_shares::record_key(storage_key, &salt, aad)?
+            .open_in_place(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(aad), &mut body)
             .map_err(|_| invalid("VSS private record authentication failed"))?;
         body.truncate(size);
         file.sync_all()?;
@@ -123,6 +138,16 @@ impl BootstrapVssLink {
     /// either recovers the published record or replaces only the staging file.
     fn reserve(&self, journal: &Tb1ExposureJournal, storage_key: &[u8; 32], body: &[u8]) -> io::Result<()> {
         let (path, aad) = self.location(journal);
+        Self::reserve_record(journal, storage_key, &path, &aad, body)
+    }
+
+    fn reserve_record(
+        journal: &Tb1ExposureJournal,
+        storage_key: &[u8; 32],
+        path: &std::path::Path,
+        aad: &[u8],
+        body: &[u8],
+    ) -> io::Result<()> {
         let mut pending = path.as_os_str().to_os_string();
         pending.push(".pending");
         let clear = || -> io::Result<()> {
@@ -132,7 +157,7 @@ impl BootstrapVssLink {
                 Err(e) => Err(e),
             }
         };
-        match self.stored(journal, storage_key) {
+        match Self::read_record(journal, storage_key, path, aad, body.len()) {
             Ok(saved) if saved.as_slice() == body => return clear(),
             Ok(_) => return Err(invalid("conflicting VSS sequence reservation")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => clear()?,
@@ -141,15 +166,15 @@ impl BootstrapVssLink {
         let mut salt = [0; 32];
         SystemRandom::new().fill(&mut salt).map_err(|_| io::Error::other("VSS entropy unavailable"))?;
         let mut sealed = Zeroizing::new(body.to_vec());
-        super::vss_shares::record_key(storage_key, &salt, &aad)?
-            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(&aad), &mut *sealed)
+        super::vss_shares::record_key(storage_key, &salt, aad)?
+            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(aad), &mut *sealed)
             .map_err(|_| invalid("VSS private record encryption failed"))?;
         let mut file = options().create_new(true).open(&pending)?;
         file.write_all(&salt)?;
         file.write_all(&sealed)?;
         file.sync_all()?;
         std::fs::hard_link(&pending, &path)?;
-        if self.stored(journal, storage_key)?.as_slice() != body {
+        if Self::read_record(journal, storage_key, path, aad, body.len())?.as_slice() != body {
             return Err(invalid("VSS sequence readback differs"));
         }
         clear()
@@ -229,6 +254,75 @@ impl BootstrapVssLink {
         }
         self.receive(stream, journal, key, storage_key, |[row, column]| holder.receive_cross_check(self.sender, (row, column)))
     }
+    fn polynomial_location(&self, journal: &Tb1ExposureJournal, key: &MLDSA65KeyPair) -> io::Result<(std::path::PathBuf, Vec<u8>)> {
+        self.enroll(journal, key, true)?;
+        if !matches!(self.phase, Phase::Dealer) || self.sender != self.dealer {
+            return Err(invalid("expected own dealer enrollment"));
+        }
+        let mut aad = b"MISAKA/private/TB1/dealer-polynomial/v1".to_vec();
+        aad.extend_from_slice(&journal.id);
+        aad.extend_from_slice(&self.dealer.to_be_bytes());
+        Ok((journal.path.with_extension("tb1-polynomial"), aad))
+    }
+
+    /// Initial setup only. Recovery reads the original polynomial and fails if
+    /// storage is missing. Never rotate a dealer secret within its round.
+    pub fn provision_dealer(&self, journal: &mut Tb1ExposureJournal, key: &MLDSA65KeyPair, storage_key: &[u8; 32]) -> io::Result<()> {
+        let (path, aad) = self.polynomial_location(journal, key)?;
+        match Self::read_record(journal, storage_key, &path, &aad, 4 * 66) {
+            Ok(saved) => return Self::reserve_record(journal, storage_key, &path, &aad, &saved),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let entropy = SystemRandom::new();
+        let mut plain = Zeroizing::new(vec![0; 4 * 66]);
+        for chunk in plain.chunks_exact_mut(66) {
+            loop {
+                entropy.fill(chunk).map_err(|_| io::Error::other("TB1 dealer entropy unavailable"))?;
+                chunk[0] &= 1;
+                if Tb1Field::from_bytes((&*chunk).try_into().unwrap()).is_some() {
+                    break;
+                }
+            }
+        }
+        Self::reserve_record(journal, storage_key, &path, &aad, &plain)
+    }
+
+    /// Recover the original polynomial, derive only the peer's pair, then
+    /// reserve and transmit it on the authenticated dealer channel.
+    pub fn send_stored_dealer_pair(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+    ) -> io::Result<()> {
+        let (row, column) = self.dealer_pair_at(journal, key, storage_key, self.recipient)?;
+        self.send_dealer_pair(stream, journal, key, storage_key, row, column)
+    }
+
+    /// Local holder input needs no network loopback.
+    pub fn local_dealer_pair(
+        &self,
+        journal: &Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+    ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
+        self.dealer_pair_at(journal, key, storage_key, self.dealer)
+    }
+
+    fn dealer_pair_at(
+        &self,
+        journal: &Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        slot: u32,
+    ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
+        let (path, aad) = self.polynomial_location(journal, key)?;
+        let bytes = Self::read_record(journal, storage_key, &path, &aad, 4 * 66)?;
+        Ok(bootstrap_dealer_pair(Self::fields(&bytes)?, Tb1BootstrapPlan::coordinates()[slot as usize]))
+    }
+
     pub fn send_dealer_pair(
         &self,
         stream: &mut (impl Read + Write),

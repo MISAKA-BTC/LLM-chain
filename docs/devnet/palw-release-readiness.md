@@ -565,3 +565,11 @@ MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=
 3. 前節のconsensus試験 `private_tb1_preparation_reads_ready_from_accepted_blocks` は成功（7.41秒）。4 holderのPANEL dealer 2について他の3 holderへの配布と12方向のcross-checkをループバックTCPで交換した。1方向で両journal再開後の再送、dealer値変更の拒否、受信記録から全actorの再構築、苦情・訂正・Ready・選択資格を検査し、既存のEXEC certificate受理とcold reopenまで到達した。鍵・多項式はfixture入力。常駐kaspadの起動時配線、全dealerと両用途の自動配信、保存shareからのPANEL certificate成立、公開profileの独立した暗号レビュー・相互運用は残件。
 
 容量管理では初回の結合ビルドを空き下限で停止した。停止済み旧fixture実行ファイル1件だけを透過圧縮し、SHA-256 `3bdfe160b9a790347501e70eadf76233ede572a759fb2d6f445d43bb74b9f71f`、論理424,137,888 B、モード・所有者・実行可否を照合して同じパスへ原子的に置換した。物理使用量424,140,800 → 148,172,800 B。これは開発用バイナリでの回収量。S3台帳やPruned Nodeの容量削減実績には算入しない。最終remote・consensus試験の作業ボリューム空き最小標本は13,106,683,904 B。
+
+### 第3回　EXEC・PANELのdealer秘密と再配布
+
+隔離bootstrapの正常系dealerは用途・round・slotごとにOSの乱数源から4つの係数を独立に生成する。521ビットの候補のうち法そのものを棄却する。f=1の二変数多項式を受信slotの座標で評価し、相手に渡すのはrow・column各2係数。dealer自身のholder入力は同じ保存多項式からローカルに導出する。
+
+初期化は暗号化された312 Bのレコードを排他journal下で作成・同期・再読込する。既存の正規レコードがあれば同じ秘密を使う。通常の再開・配布はレコードを読むだけで、消失・鍵不一致・認証失敗なら配布できない。台帳とストレージ鍵を両方失った場合、元の秘密を復元できない。過去の整合した保存世代への巻戻しはローカルの認証だけでは検出できないため、消失後に同一roundで初期化をやり直すことは復旧手順に含まない。
+
+上記3つのRust試験を同条件で再実行し、私信5件、custody 22件、native fixture 1件が成功した。正常系の5多項式（EXEC 3、PANEL 2）について各3配布・12方向のcross-check、journal再開、再初期化時の同一値、誤鍵・未初期化拒否、保存済み通信からのReadyを検査。PANELの6つ目の配布は苦情訂正を試すため既知の不整合入力を使った。native fixtureはEXEC certificateの通常受理とcold reopenまで13.8秒（起動・終了込み）。3試験中の作業ディスク空き最小観測値は13,127,262,208 B。第3回の残件は常駐holderによる通信・期限内の自動進行と、保存shareを使ったPANEL certificateまでの通常接続。

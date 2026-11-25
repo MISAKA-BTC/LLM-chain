@@ -252,6 +252,61 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     let link = |sender, recipient, phase| {
         BootstrapVssLink::new(&node.config.params, &plan, Tb1MiningPurpose::Panel, 2, sender as u32, recipient as u32, phase).unwrap()
     };
+    // Each honest dealer provisions its own independent polynomial once. All
+    // remote inputs cross authenticated streams before their actors are reopened.
+    let mut honest = std::collections::BTreeMap::new();
+    for round in [&exec, &panel] {
+        let id = round.id();
+        for dealer in dealers {
+            if id == panel_ref && dealer == 2 {
+                continue;
+            }
+            let route = |sender: usize, recipient: usize, phase| {
+                BootstrapVssLink::new(&node.config.params, &plan, round.purpose, dealer as u32, sender as u32, recipient as u32, phase)
+                    .unwrap()
+            };
+            let open = |slot: usize| Tb1ExposureJournal::resume(custody.path(), &id, &public[slot], slot as u32).unwrap();
+            let own = route(dealer, (dealer + 1) % 4, Phase::Dealer);
+            assert_eq!(
+                own.local_dealer_pair(&open(dealer), &keys[dealer], &storage_keys[dealer]).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+            own.provision_dealer(&mut open(dealer), &keys[dealer], &storage_keys[dealer]).unwrap();
+            let original = own.local_dealer_pair(&open(dealer), &keys[dealer], &storage_keys[dealer]).unwrap();
+            own.provision_dealer(&mut open(dealer), &keys[dealer], &storage_keys[dealer]).unwrap();
+            assert_eq!(original, own.local_dealer_pair(&open(dealer), &keys[dealer], &storage_keys[dealer]).unwrap());
+            assert!(own.local_dealer_pair(&open(dealer), &keys[dealer], &[0; 32]).is_err());
+            let pairs = std::array::from_fn::<_, 4, _>(|slot| {
+                if slot == dealer {
+                    return own.local_dealer_pair(&open(dealer), &keys[dealer], &storage_keys[dealer]).unwrap();
+                }
+                let link = route(dealer, slot, Phase::Dealer);
+                exchange(
+                    |s| link.send_stored_dealer_pair(s, &mut open(dealer), &keys[dealer], &storage_keys[dealer]),
+                    |s| link.receive_dealer_pair(s, &mut open(slot), &keys[slot], &storage_keys[slot]),
+                );
+                link.reopen_dealer_pair(&open(slot), &keys[slot], &storage_keys[slot]).unwrap()
+            });
+            let mut actors: Vec<_> = pairs
+                .iter()
+                .enumerate()
+                .map(|(i, (r, c))| VssHolder::new(roster, id, dealer as u32, i as u32, r, c).unwrap())
+                .collect();
+            for recipient in 0..4 {
+                for sender in (0..4).filter(|&i| i != recipient) {
+                    let (low, high) = actors.split_at_mut(sender.max(recipient));
+                    let (from, to) = if sender < recipient { (&low[sender], &mut high[0]) } else { (&high[0], &mut low[recipient]) };
+                    let link = route(sender, recipient, Phase::CrossCheck);
+                    exchange(
+                        |s| link.send_cross_check(s, &mut open(sender), &keys[sender], &storage_keys[sender], from),
+                        |s| link.receive_cross_check(s, &mut open(recipient), &keys[recipient], &storage_keys[recipient], to),
+                    );
+                }
+                assert!(actors[recipient].complaint_messages(exchange_end.hash()).unwrap().is_empty());
+            }
+            honest.insert((id, dealer), pairs);
+        }
+    }
     // S(x,y) = 7 + x + 2y; the dealer gives holder 0 an inconsistent
     // pair before later revealing the correct pair to resolve its complaints.
     let pairs = std::array::from_fn::<_, 4, _>(|holder| {
@@ -390,18 +445,27 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             .map(|holder_slot| {
                 let round = if round_ref == &exec_ref { &exec } else { &panel };
                 let corrected = round_ref == &panel_ref && dealer_slot == 2;
-                let base = 10 + dealer_slot + holder_slot + 1;
-                let poly = [field(base), field(1)];
                 let mut local;
                 let holder = if corrected {
                     &holders[holder_slot]
                 } else {
-                    // S(x,y) = 10 + dealer + x + y. Supply the independent
-                    // peer cross-checks for this holder before it signs Ready.
-                    local = VssHolder::new(roster, round.id(), dealer_slot as u32, holder_slot as u32, &poly, &poly).unwrap();
+                    let (row, col) = &honest[&(round.id(), dealer_slot)][holder_slot];
+                    local = VssHolder::new(roster, round.id(), dealer_slot as u32, holder_slot as u32, row, col).unwrap();
+                    let journal =
+                        Tb1ExposureJournal::resume(custody.path(), round_ref, &public[holder_slot], holder_slot as u32).unwrap();
                     for peer in (0..4).filter(|&peer| peer != holder_slot) {
-                        let cross = field(base + peer + 1);
-                        local.receive_cross_check(peer as u32, (cross, cross)).unwrap();
+                        BootstrapVssLink::new(
+                            &node.config.params,
+                            &plan,
+                            round.purpose,
+                            dealer_slot as u32,
+                            peer as u32,
+                            holder_slot as u32,
+                            Phase::CrossCheck,
+                        )
+                        .unwrap()
+                        .reopen_cross_check(&journal, &keys[holder_slot], &storage_keys[holder_slot], &mut local)
+                        .unwrap();
                     }
                     &local
                 };
@@ -420,8 +484,9 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
                     .unwrap()
                     .unwrap();
                 assert_eq!(row.end, ends[dealer_slot].unwrap().end);
-                let expected = if corrected { 7 + 2 * (holder_slot + 1) } else { base };
-                assert_eq!(journal.recover_ready_share(&row, &storage_keys[holder_slot]).unwrap(), field(expected));
+                let expected =
+                    if corrected { field(7 + 2 * (holder_slot + 1)) } else { honest[&(round.id(), dealer_slot)][holder_slot].0[0] };
+                assert_eq!(journal.recover_ready_share(&row, &storage_keys[holder_slot]).unwrap(), expected);
                 let slot = if wrong_key && holder_slot == 2 { 3 } else { holder_slot };
                 let message = ready_message(&row, 204).unwrap();
                 let signature = ml_dsa_65::sign(&keys[slot].signing_key, &message, READY_CONTEXT, [9; 32]).unwrap();
@@ -1129,8 +1194,13 @@ fn publish_holder_fixture_maturity(node: &Rig, tip: &Block) {
 }
 
 fn selected_holder_release(
-    node: &Rig, close: Hash64, closure: &Tb1MiningClosure, q: &Tb1Qualification<'_>,
-    key: &ml_dsa_65::MLDSA65KeyPair, slot: usize, shares: &[(usize, Tb1Field)],
+    node: &Rig,
+    close: Hash64,
+    closure: &Tb1MiningClosure,
+    q: &Tb1Qualification<'_>,
+    key: &ml_dsa_65::MLDSA65KeyPair,
+    slot: usize,
+    shares: &[(usize, Tb1Field)],
 ) -> DecodedRecord {
     let api = node.api().as_ref();
     let tip = api.get_sink();

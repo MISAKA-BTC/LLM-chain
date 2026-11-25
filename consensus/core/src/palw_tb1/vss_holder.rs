@@ -16,6 +16,12 @@ fn evaluate(poly: &[Tb1Field], coordinate: Tb1Field) -> Tb1Field {
     poly.iter().rev().fold(Tb1Field::from_bytes(&[0; 66]).unwrap(), |value, &c| value.mul_add(coordinate, c))
 }
 
+/// Specialize the bootstrap dealer's bilinear polynomial a + bx + cy + dxy
+/// at y=t (row) and x=t (column). Only the recipient sees this pair.
+pub fn bootstrap_dealer_pair([a, b, c, d]: [Tb1Field; 4], t: Tb1Field) -> ([Tb1Field; 2], [Tb1Field; 2]) {
+    ([c.mul_add(t, a), d.mul_add(t, b)], [b.mul_add(t, a), d.mul_add(t, c)])
+}
+
 /// A dealer's private row and column, and cross-checks from the other holders.
 /// Pair order follows the sender's row and column.
 pub struct VssHolder<'a> {
