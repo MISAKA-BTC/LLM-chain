@@ -2483,7 +2483,7 @@ fn palw_da_verify_provider_attempt_v1(
 ) -> bool {
     palw_da_provider_attempt_roots_v1(backend, facts).is_some_and(|mut roots| {
         roots.output_root = Some(output_root);
-        backend.verify_material(&fp_capture_view(bytes, facts.form), roots) == PalwMaterialVerdictV1::Matches
+        backend.verify_material(fp_capture_view(bytes, facts.form), roots) == PalwMaterialVerdictV1::Matches
     })
 }
 
@@ -3065,9 +3065,19 @@ fn fp_verify_material_v1(
     prompt_ids_form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
     roots: kaspa_consensus_core::palw_backend::PalwClaimRootsV1,
 ) -> kaspa_consensus_core::palw_backend::PalwMaterialVerdictV1 {
-    match kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_decode_v1(bytes, prompt_ids_form) {
-        Some(payload) => fp_verify_capture_under_job_v1(backend, &payload.material.job, &payload.capture, roots),
-        None => backend.verify_material(bytes, roots),
+    fp_checked_capture_v1(backend, bytes, prompt_ids_form, roots).0
+}
+
+/// Keep the bytes that produced the verdict under the envelope's decode rule.
+fn fp_checked_capture_v1<'a>(
+    backend: kaspa_consensus_core::palw_backend::PalwReplayOpsV1<'_>,
+    bytes: &'a [u8],
+    form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
+    roots: PalwClaimRootsV1,
+) -> (PalwMaterialVerdictV1, &'a [u8]) {
+    match kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_parts_v1(bytes, form) {
+        Some((material, capture)) => (fp_verify_capture_under_job_v1(backend, &material.job, capture, roots), capture),
+        None => (backend.verify_material(bytes, roots), bytes),
     }
 }
 
@@ -3096,11 +3106,8 @@ fn fp_verify_capture_under_job_v1(
 fn fp_capture_view(
     bytes: &[u8],
     prompt_ids_form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
-) -> std::borrow::Cow<'_, [u8]> {
-    match kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_decode_v1(bytes, prompt_ids_form) {
-        Some(payload) => std::borrow::Cow::Owned(payload.capture),
-        None => std::borrow::Cow::Borrowed(bytes),
-    }
+) -> &[u8] {
+    kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_parts_v1(bytes, prompt_ids_form).map_or(bytes, |(_, capture)| capture)
 }
 
 /// **How many carriers this panel may have unconfirmed at once.**
@@ -7967,7 +7974,7 @@ impl PalwPanelService {
         let work = ReplayWork::Attempt(job, prompt);
         let (backend, outcome) = offload(backend, move |b| work.run(b)).await?;
         let material = outcome.ok_or("the replay did not run")?.material;
-        match backend.verify_material(&fp_capture_view(&material, self.class_prompt_ids_form(class_id)), roots) {
+        match backend.verify_material(fp_capture_view(&material, self.class_prompt_ids_form(class_id)), roots) {
             PalwMaterialVerdictV1::Matches => Ok(material),
             _ => Err("the replay does not reproduce the claim's committed roots".to_string()),
         }
@@ -8088,8 +8095,8 @@ impl PalwPanelService {
     ) -> Option<kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1> {
         let disk = self.fp_retained_payload_paths(claim).into_iter().filter_map(|path| std::fs::read(path).ok());
         let form = self.class_prompt_ids_form(class_id);
-        pooled.iter().cloned().chain(disk).find_map(|bytes| {
-            let material = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_job_material_decode_v1(&bytes, form)?;
+        let decode = |bytes: &[u8]| {
+            let material = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_job_material_decode_v1(bytes, form)?;
             // **Every mode the CHAIN admits, this seat must be able to judge** (ADR-0077
             // Decision 16, P-16 seat half). This was `== PALW_FP_PRIVACY_PUBLIC_DA`, and it also
             // feeds the challenger path — so on a network that armed the `PanelDa` fence a seat
@@ -8099,7 +8106,8 @@ impl PalwPanelService {
                 && material.job.executor_bond == executor_bond.0
                 && self.fp_privacy_mode_judgeable(material.job.privacy_mode))
             .then_some(material)
-        })
+        };
+        pooled.iter().find_map(|bytes| decode(bytes)).or_else(|| disk.into_iter().find_map(|bytes| decode(&bytes)))
     }
 
     /// **The prompt a free-prompt claim's job was run over** (ADR-0074 Decision 1). For a user's
@@ -12396,13 +12404,13 @@ impl PalwPanelService {
         output_root: Hash64,
         job_pin: Option<Hash64>,
     ) -> Option<(kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1, Vec<u32>)> {
-        use kaspa_consensus_core::palw_freeprompt_v3::{palw_fp_answer_decode_v1, palw_fp_capture_decode_v1};
+        use kaspa_consensus_core::palw_freeprompt_v3::{palw_fp_answer_decode_v1, palw_fp_capture_parts_v1};
         let (material, ids) = if let Some(answer) = palw_fp_answer_decode_v1(bytes, form) {
             (answer.material, answer.output_token_ids)
         } else {
-            let packet = palw_fp_capture_decode_v1(bytes, form)?;
-            let ids = backend.fp_committed_output_ids(&packet.capture)?;
-            (packet.material, ids)
+            let (material, capture) = palw_fp_capture_parts_v1(bytes, form)?;
+            let ids = backend.fp_committed_output_ids(capture)?;
+            (material, ids)
         };
         if material.job.class_id != class || ids.is_empty() {
             return None;
@@ -16042,6 +16050,12 @@ mod fp_job_v4_material_tests {
                 ),
                 PalwMaterialVerdictV1::Matches
             );
+            let (verdict, capture) = fp_checked_capture_v1(
+                kaspa_consensus_core::palw_backend::PalwReplayOpsV1::new(&backend), &bytes, PalwPromptIdsFormV1::Flat, roots,
+            );
+            assert_eq!(verdict, PalwMaterialVerdictV1::Matches);
+            assert_eq!(capture, run.outcome.material);
+            assert_eq!(capture.as_ptr(), bytes[bytes.len() - capture.len()..].as_ptr());
             let unscoped = backend.verify_material(&run.outcome.material, roots);
             if penalized {
                 assert_ne!(unscoped, PalwMaterialVerdictV1::Matches, "the argmax cannot vouch for a penalized answer");

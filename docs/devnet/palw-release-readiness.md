@@ -1122,3 +1122,11 @@ python3 scripts/drills/check_s3_award_transition.py "${CARGO_TARGET_DIR:-target}
 DAA 8703の停止DBを3ピア分読み取り専用で開き、virtualの全UTXOからMuHashを再計算した。各出力の削除・復元時にキーと値の整合を検査しながらvirtual差分と選択枝の差分を逆適用した。決済直前と直後はともに2,259行。各集合のcommitmentは対応する選択ヘッダーに一致し、前後で異なる両方の値が3ピアで一致した。保存世代8602・8667の未決済拒否6件、8703の正常3件、receipt以外の拒否1件を66.63秒で順次確認した。元DBのファイルサイズ・更新時刻も照合した。[決済前後の行数とcommitment](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-settlement-transition.json)
 
 再現は前節と同じ `scripts/drills/check_s3_award_transition.py`。今回の照合範囲は保存S3の決済ブロックとその親。未決Courtなどを含む新規Pruned IBDと、実ディスク上の継続運用予算は第8回の判定に残る。
+
+### 第4回・Courtが裁定に使うV4 captureの選択
+
+free-promptの通常Courtは、受け取ったcaptureの受付時にはジョブ固有の復号規則を検査していたが、裁定に使うcaptureを選ぶ段階では外側のジョブを外して既定の規則で検査し直していた。正しいV4回答でも非貪欲な選択があるとここで候補から落ちる。受付と裁定が同じ検証関数を使い、裁定側はその判定に対応する元のcaptureスライスを使うよう修正した。
+
+FPC1を保存する際は既存Borsh形式のままジョブ、prompt、captureを出力先へ書く。読取りではpromptの束縛、非空、宣言長と残りバイト数の一致を確かめ、Court・seatが元のバッファを参照できる。保存形式とのバイト一致、末尾追加、切詰め、過大長の拒否、元バッファ内を参照することを検査した。ディスク使用量の削減率やプロセス全体のピークRAMは今回測定していない。
+
+短時間試験はRust 1.93.0のlocked/offlineで逐次実行。kaspadのlibフィルタ `a_v4_capture_verifies_under_its_jobs_rule` でBASE0実行結果のV3・V4を検査した（1件、0.82秒）。V4 fixtureでは既定規則が同じcaptureを不一致と判定することも確認。`served_court_answer_` は2件、`court_responder_coverage_pin::` は10件、`seat_s_tests::` は21件成功（配信回答試験の一部はseat試験と重複）。`cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib fp_material_tests:: -- --test-threads=1` は5件成功。このfixtureはV4のcapture選択までを検査する。同一FOW1 claimの成功Final・独立Gate C・権利消費と、Pruned Nodeの全対象状態・容量予算は未検証。

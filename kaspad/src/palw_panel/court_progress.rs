@@ -443,15 +443,21 @@ impl PalwPanelService {
             // its own case and a challenger closing a real fraud assemble the identical
             // object." Identical objects require identical material, and the material both
             // sides can name is the accused's.
-            let accused_capture: Option<std::borrow::Cow<'_, [u8]>> = pool_books.material.map().get(&duty.claim_id).and_then(|pool| {
-                pool.iter()
-                    .map(|b| fp_capture_view(b, self.class_prompt_ids_form(duty.class_id)))
-                    .find(|c| backend.verify_material(c, roots) == PalwMaterialVerdictV1::Matches)
+            let accused_capture = pool_books.material.map().get(&duty.claim_id).and_then(|pool| {
+                pool.iter().find_map(|bytes| {
+                    let (verdict, capture) = fp_checked_capture_v1(
+                        kaspa_consensus_core::palw_backend::PalwReplayOpsV1::new(backend.as_ref()),
+                        bytes,
+                        self.class_prompt_ids_form(duty.class_id),
+                        roots,
+                    );
+                    (verdict == PalwMaterialVerdictV1::Matches).then_some(capture)
+                })
             });
             let capture_from_own: Option<std::borrow::Cow<'_, [u8]>> = (!duty.i_am_responder)
                 .then(|| own_executions.get(&duty.claim_id).map(|v| std::borrow::Cow::Borrowed(v.as_slice())))
                 .flatten();
-            let capture = capture_from_own.or_else(|| accused_capture.as_deref().map(std::borrow::Cow::Borrowed));
+            let capture = capture_from_own.or_else(|| accused_capture.map(std::borrow::Cow::Borrowed));
             if capture.is_none() && interval_answer.is_none() {
                 request_court_material(duty.claim_id);
                 *court_stalls
@@ -535,7 +541,7 @@ impl PalwPanelService {
                     request_court_material(duty.claim_id);
                     continue;
                 };
-                let (own, accused, task_duty) = (capture.to_vec(), accused_capture.as_deref().map(|c| c.to_vec()), duty.clone());
+                let (own, accused, task_duty) = (capture.to_vec(), accused_capture.map(|c| c.to_vec()), duty.clone());
                 let built = tokio::task::spawn_blocking(move || {
                     tir_dissect::palw_tir_dissect_build_v1(
                         &tir,
@@ -691,7 +697,7 @@ impl PalwPanelService {
                 // over-cap capture is never served, and waiting on it was the backstop's win for a
                 // forger.
                 let source: Option<Vec<u8>> = if mv == AttnMove::Close {
-                    match accused_capture.as_deref() {
+                    match accused_capture {
                         Some(accused) => Some(accused.to_vec()),
                         None => {
                             request_court_material(duty.claim_id);
@@ -1019,7 +1025,7 @@ impl PalwPanelService {
                                 continue;
                             }
                         };
-                        let Some(accused) = accused_capture.as_deref().map(|c| c.to_vec()) else {
+                        let Some(accused) = accused_capture.map(|c| c.to_vec()) else {
                             *court_stalls.entry("the IR close needs the ACCUSED capture and this node holds none").or_default() += 1;
                             continue;
                         };
@@ -1073,7 +1079,7 @@ impl PalwPanelService {
                         Capture(Vec<u8>),
                         Served { held: Vec<(u32, Vec<u8>)>, prompt_ids: Vec<u32>, output_ids: Vec<u32>, work_leaves: u64 },
                     }
-                    let source = match accused_capture.as_deref() {
+                    let source = match accused_capture {
                         Some(accused) => CloseSource::Capture(accused.to_vec()),
                         None => {
                             let served = Self::close_source_from_served_intervals_v1(

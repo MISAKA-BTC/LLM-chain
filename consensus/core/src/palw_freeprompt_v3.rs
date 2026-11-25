@@ -4103,14 +4103,10 @@ pub struct PalwFpCaptureV1 {
 }
 
 pub fn palw_fp_capture_encode_v1(job: &PalwFreePromptJobV3, prompt_token_ids: &[u32], capture: &[u8]) -> Vec<u8> {
-    let body = borsh::to_vec(&PalwFpCaptureV1 {
-        material: PalwFpMaterialV1 { job: job.clone(), prompt_token_ids: prompt_token_ids.to_vec() },
-        capture: capture.to_vec(),
-    })
-    .expect("a capture payload serializes");
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&PALW_FP_CAPTURE_V1_MAGIC);
-    out.extend_from_slice(&body);
+    let mut out = PALW_FP_CAPTURE_V1_MAGIC.to_vec();
+    // The wire struct is (job, prompt ids, capture). Write each borrowed field
+    // directly so retaining a run does not require another full capture buffer.
+    borsh::BorshSerialize::serialize(&(job, prompt_token_ids, capture), &mut out).expect("a capture payload serializes");
     out
 }
 
@@ -4118,17 +4114,23 @@ pub fn palw_fp_capture_encode_v1(job: &PalwFreePromptJobV3, prompt_token_ids: &[
 /// [`palw_fp_material_decode_v1`]'s own checks (the prompt must hash to the job's and count to
 /// its length), and for an empty capture — a question with no answer is `FPM1`, not this.
 pub fn palw_fp_capture_decode_v1(bytes: &[u8], form: crate::palw_prompt_ids_v1::PalwPromptIdsFormV1) -> Option<PalwFpCaptureV1> {
-    let body = bytes.strip_prefix(&PALW_FP_CAPTURE_V1_MAGIC)?;
-    let payload: PalwFpCaptureV1 = borsh::from_slice(body).ok()?;
-    // The ids bind BEFORE the capture is looked at, which is the order ADR-0077 Decision 16 makes
-    // load-bearing under `PanelDa`: the served ids are the only tie between these bytes and the
-    // claim, so a capture read first would be a replay of a prompt nobody has shown is this
-    // claim's. Same predicate the seat calls.
-    palw_fp_prompt_ids_admit_v1(&payload.material.job, &payload.material.prompt_token_ids, form).ok()?;
-    if payload.capture.is_empty() {
+    let (material, capture) = palw_fp_capture_parts_v1(bytes, form)?;
+    Some(PalwFpCaptureV1 { material, capture: capture.to_vec() })
+}
+
+/// Read the Borsh envelope and bind the prompt while borrowing the opaque capture in place.
+pub fn palw_fp_capture_parts_v1(
+    bytes: &[u8],
+    form: crate::palw_prompt_ids_v1::PalwPromptIdsFormV1,
+) -> Option<(PalwFpMaterialV1, &[u8])> {
+    let mut body = bytes.strip_prefix(&PALW_FP_CAPTURE_V1_MAGIC)?;
+    let material = <PalwFpMaterialV1 as borsh::BorshDeserialize>::deserialize(&mut body).ok()?;
+    let (size, capture) = body.split_first_chunk::<4>()?;
+    if capture.is_empty() || u32::from_le_bytes(*size) as usize != capture.len() {
         return None;
     }
-    Some(payload)
+    palw_fp_prompt_ids_admit_v1(&material.job, &material.prompt_token_ids, form).ok()?;
+    Some((material, capture))
 }
 
 pub const PALW_FP_ANSWER_V1_MAGIC: [u8; 4] = *b"FPA1";
@@ -4199,8 +4201,8 @@ pub fn palw_fp_committed_output_ids_decode_v1(
     if let Some(answer) = palw_fp_answer_decode_v1(bytes, form) {
         return Some(answer.output_token_ids);
     }
-    let payload = palw_fp_capture_decode_v1(bytes, form)?;
-    ids_of_capture(&payload.capture).filter(|ids| !ids.is_empty())
+    let (_, capture) = palw_fp_capture_parts_v1(bytes, form)?;
+    ids_of_capture(capture).filter(|ids| !ids.is_empty())
 }
 
 /// **The privacy mode a free-prompt payload declares, read off its prefix and NOTHING else**
@@ -4244,8 +4246,8 @@ pub fn palw_fp_class_id_peek_v1(bytes: &[u8]) -> Option<Hash64> {
 /// and the answer's ids, ADR-0084) or `FPM1` (question alone). Readers that need only the job and
 /// the user's prompt take this.
 pub fn palw_fp_job_material_decode_v1(bytes: &[u8], form: crate::palw_prompt_ids_v1::PalwPromptIdsFormV1) -> Option<PalwFpMaterialV1> {
-    palw_fp_capture_decode_v1(bytes, form)
-        .map(|payload| payload.material)
+    palw_fp_capture_parts_v1(bytes, form)
+        .map(|(material, _)| material)
         .or_else(|| palw_fp_answer_decode_v1(bytes, form).map(|answer| answer.material))
         .or_else(|| palw_fp_material_decode_v1(bytes, form))
 }
@@ -4294,6 +4296,20 @@ mod fp_material_tests {
         assert_eq!(decoded.material.job, job);
         assert_eq!(decoded.material.prompt_token_ids, ids);
         assert_eq!(decoded.capture, capture);
+        assert_eq!(&bytes[4..], borsh::to_vec(&decoded).unwrap());
+
+        let form = crate::palw_prompt_ids_v1::PalwPromptIdsFormV1::Flat;
+        let (_, borrowed) = palw_fp_capture_parts_v1(&bytes, form).unwrap();
+        assert_eq!(borrowed.as_ptr(), bytes[bytes.len() - capture.len()..].as_ptr());
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        let mut bad_size = bytes.clone();
+        let size_at = bytes.len() - capture.len() - 4;
+        bad_size[size_at..size_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        for malformed in [&trailing[..], &bad_size, &bytes[..bytes.len() - 1], &bytes[..size_at + 3]] {
+            assert!(palw_fp_capture_parts_v1(malformed, form).is_none());
+            assert!(palw_fp_job_material_decode_v1(malformed, form).is_none());
+        }
 
         // The job material comes out of either spelling.
         assert_eq!(
