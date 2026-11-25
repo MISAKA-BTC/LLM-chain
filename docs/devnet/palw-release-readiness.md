@@ -689,3 +689,11 @@ python3 scripts/drills/tb1_ready_peers.py --node "$TARGET/debug/misaka-rfc12-pri
 再現は4台用コマンドに `--profile tb1-short-v1 --quorum` を指定する。公開前の残件はnative finalizedが実際にcloseを覆う枝でのshare配信、EXEC certificate、PANEL closeとcertificate、それらのreorg・復旧。今回の署名済み入力はquoteのないTIR登録で、モデル実行・受賞・決済はこの試験の検証範囲に含まれない。
 
 同じgenesisの生成器から読み出した設定値は `pruningDepth=74920`、`finalityDepth=600`、`registrationFromDaa=1`。EXECのrelease期間はDAA 25以上48未満。native finalizedは認証済みsafeの下のpruning pointを使うため、今回のblue score 18までの履歴ではcloseを覆えない。成熟試験には、対象closeを含む選択履歴、pruning pointの進行、safeを支える成熟済みの実workの3点が必要となる。上記の短時間合意fixtureも修正後に再実行し、フラットな状態rootを使う経路、署名改変拒否、delta巻戻しを含む1件が23.90秒で成功した。
+
+### 第3回・PANEL close、両certificateの生成と4台の成熟状態（11月25日）
+
+heartbeat minerが、署名済みrelease batchの本文からcoinbaseのcommitmentを生成する。PANEL closeではgenesisに固定したpolicy、受理済みEXEC certificate、準備資格、選択親の全Originalと資料割当を照合してfreezeを作る。EXEC/PANELのcertificateでは、batchの直前と候補の選択親の両方でnative settlementを取得し、署名・quorum・期限・再構成を確認した結果をcoinbaseに入れる。検証ノードは実際のcoinbaseを同じ規則と照合する。batchの収録とcertificateの受理は別々に判定する。
+
+`RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks -- --test-threads=1` が24.02秒で成功。両roundとも末尾を切ったbatch、存在しないbatchのcertificate参照では自動markerが付かず、genesisから変更したpolicyではPANEL closeのfreezeが付かなかった。正常系では両certificateと異なる2つのseedが保存され、checkpoint再オープン後にも一致した。この合意fixtureは成熟済みfrontier・workをセットし、PANELのOriginalは0件である。
+
+同じ変更の4実プロセスで実際の成熟状態を測った。`tb1-short-v1 --quorum` はEXEC closeを受理し、blue score 18・DAA 8時点で全台の `getPalwSettlement` のsnapshotとreadinessが一致した。停止理由は `frontierNotCovered`、成熟workは0（必要1）、深さ0（必要1）、safe・finalizedは未成立、pruning pointはgenesisだった。成熟待ちのworkも0件なので、既存入力に対する待機だけでは進まない。再起動後の全4台でも同一結果でreleaseパケットは0件。所要163.91秒、ホスト空き最小12,967,501,824 B。実際のshare配送・集約・手数料支出からcertificateに至る4台経路、および成熟後のreorgは未検証。[選択親・状態root・成熟条件・再起動の実測](../evidence/palw/tb1-exec-close-maturity-2026-11-25.json)

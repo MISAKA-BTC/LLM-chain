@@ -86,6 +86,13 @@ pub struct PanelCloseReceipt {
 }
 
 impl PanelCloseReceipt {
+    pub(super) fn verify_marker(self, candidate: &Block) -> io::Result<Self> {
+        if qf1_marker(candidate) != Some(self.closure.commitment(self.parent)) {
+            return Err(invalid("PANEL close differs from the branch intake and policy"));
+        }
+        Ok(self)
+    }
+
     pub fn exec_close(&self) -> Hash64 {
         self.exec_close
     }
@@ -99,6 +106,17 @@ impl PanelCloseReceipt {
 /// EXEC freeze, and the owner-resolved PANEL policy. The caller supplies the
 /// candidate's actual selected parent.
 pub fn verify_indexed_panel_close(
+    parent: Hash64,
+    state: &PalwChainStateV2,
+    candidate: &Block,
+    exec_close: Hash64,
+    exec_closure: &Tb1MiningClosure,
+    inputs: PanelCloseInputs<'_>,
+) -> io::Result<PanelCloseReceipt> {
+    indexed_panel_close(parent, state, candidate, exec_close, exec_closure, inputs)?.verify_marker(candidate)
+}
+
+pub(super) fn indexed_panel_close(
     parent: Hash64,
     state: &PalwChainStateV2,
     candidate: &Block,
@@ -150,8 +168,5 @@ pub fn verify_indexed_panel_close(
         consumer_set_root: commitment.finish(inputs.candidates)?,
         policy_root: inputs.draw_policy.as_bytes(),
     };
-    if qf1_marker(candidate) != Some(closure.commitment(parent)) {
-        return Err(invalid("PANEL close differs from the branch intake and policy"));
-    }
     Ok(PanelCloseReceipt { block: candidate.hash(), parent, exec_close, exec_certificate: certificate.certificate(), closure })
 }

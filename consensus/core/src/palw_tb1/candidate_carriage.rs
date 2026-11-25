@@ -10,7 +10,7 @@ use crate::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
 const TRANSITION_TAGS: [&[u8; 8]; 11] = [
     bootstrap::CARRIER,
     exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
-    panel_policy::TAG,
+    panel_policy::PANEL_CLOSE_TAG,
     publication::EXEC_CERTIFICATE_TAG,
     publication::PANEL_CERTIFICATE_TAG,
     qf1_original_carrier::TAG,
@@ -27,13 +27,18 @@ pub struct ConflictingTransitionCarriers;
 /// Identify whether a candidate carries a primary transition, with at most
 /// one carrier. Count reserved tags even when their payload is malformed.
 pub fn private_tb1_transition_carried(transactions: &[Transaction]) -> Result<bool, ConflictingTransitionCarriers> {
-    let mut carriers = transactions.iter().filter(|tx| {
-        tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && tx.payload.first_chunk::<8>().is_some_and(|tag| TRANSITION_TAGS.contains(&tag))
-    });
-    let carrying = carriers.next().is_some();
+    private_tb1_transition_tag(transactions).map(|tag| tag.is_some())
+}
+
+pub fn private_tb1_transition_tag(transactions: &[Transaction]) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
+    let mut carriers = transactions
+        .iter()
+        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx| tx.payload.first_chunk::<8>())
+        .filter(|tag| TRANSITION_TAGS.contains(tag));
+    let tag = carriers.next();
     if carriers.next().is_some() {
         return Err(ConflictingTransitionCarriers);
     }
-    Ok(carrying)
+    Ok(tag)
 }

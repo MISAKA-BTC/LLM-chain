@@ -736,9 +736,16 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         let proposal = assemble(&packets).unwrap();
         packets.reverse();
         assert_eq!(assemble(&packets).unwrap().payload, proposal.payload);
-        let mut miner = new_miner_data();
-        miner.extra_data = proposal.commitment.to_vec();
-        let template = stable_panel::evidence_template(node, miner, proposal.payload);
+        let mut truncated = proposal.payload.clone();
+        truncated.pop();
+        let malformed = stable_panel::evidence_template(node, new_miner_data(), truncated);
+        let coinbase_marker = |block: &kaspa_consensus_core::block::MutableBlock| {
+            kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&block.transactions[0].payload)
+                .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
+        };
+        assert!(coinbase_marker(&malformed).is_none());
+        let template = stable_panel::evidence_template(node, new_miner_data(), proposal.payload);
+        assert_eq!(coinbase_marker(&template), Some(proposal.commitment));
         let batch = node.take(template, "holder quorum on selected close").await;
         capture(node, batch.header.pruning_point).await;
         let gate = BranchPublicationGate::observe(node.api().as_ref(), close.hash(), closure, q, &observation).unwrap();
@@ -747,14 +754,18 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             gate.assemble_on_branch(node.api().as_ref(), parent, parent, parent, rows, q, LIMITS)
         })
         .unwrap();
-        let mut miner = new_miner_data();
-        miner.extra_data = marker.to_vec();
         let payload = match round.purpose {
             Tb1MiningPurpose::Exec => ExecCertificateReference { close: close.hash(), batch: parent }.encode(),
             Tb1MiningPurpose::Panel => PanelCertificateReference { close: close.hash(), batch: parent }.encode(),
             Tb1MiningPurpose::ModelAudit => unreachable!("fixture provisions only EXEC and PANEL"),
         };
-        let template = stable_panel::evidence_template(node, miner, payload);
+        let mut unknown_batch = payload.clone();
+        unknown_batch.truncate(unknown_batch.len() - 64);
+        unknown_batch.extend_from_slice(Hash64::from_u64_word(12345).as_byte_slice());
+        let rejected = stable_panel::evidence_template(node, new_miner_data(), unknown_batch);
+        assert!(coinbase_marker(&rejected).is_none());
+        let template = stable_panel::evidence_template(node, new_miner_data(), payload);
+        assert_eq!(coinbase_marker(&template), Some(marker));
         let certificate = node.take(template, "certificate for stored bootstrap shares").await;
         capture(node, certificate.header.pruning_point).await;
         (certificate, *seed.as_bytes())
@@ -779,9 +790,12 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             .unwrap(),
         policy_root: replay_policy_id(policy.seats).as_bytes(),
     };
-    let mut miner = new_miner_data();
-    miner.extra_data = cohort.commitment(parent).to_vec();
-    let template = stable_panel::evidence_template(&mut node, miner, policy.carrier(close.hash(), &[]));
+    let mut foreign_policy = policy.clone();
+    foreign_policy.seats = 1;
+    let foreign = stable_panel::evidence_template(&mut node, new_miner_data(), foreign_policy.carrier(close.hash(), &[]));
+    assert!(marker(&foreign.transactions[0]).is_none());
+    let template = stable_panel::evidence_template(&mut node, new_miner_data(), policy.carrier(close.hash(), &[]));
+    assert_eq!(marker(&template.transactions[0]), Some(cohort.commitment(parent)));
     assert_eq!(template.header.blue_score, panel.close_blue_score);
     let panel_close = node.take(template, "indexed PANEL close on bootstrap EXEC certificate").await;
     capture(&node, panel_close.header.pruning_point).await;

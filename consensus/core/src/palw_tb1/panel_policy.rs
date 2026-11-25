@@ -3,7 +3,7 @@
 //! Original. These assignments carry no claim credit or monetary debit.
 use super::{
     exec_close_carrier::ExecCloseCarrier,
-    panel_close::{PanelCloseInputs, PanelCloseReceipt, verify_indexed_panel_close},
+    panel_close::{PanelCloseInputs, PanelCloseReceipt, indexed_panel_close},
     panel_reply_carrier::{PanelReplayCut, PanelReplayDuty, actor_id, replay_policy_id},
     publication::PanelCertificateReceipt,
     release_batch_carrier::SIGNATURE_BYTES,
@@ -23,7 +23,7 @@ use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
-pub(super) const TAG: &[u8; 8] = b"TB1PNC01";
+pub const PANEL_CLOSE_TAG: &[u8; 8] = b"TB1PNC01";
 const MAX_ORIGINALS: usize = 16;
 const ASSIGNMENT_BYTES: usize = 64 + SIGNATURE_BYTES;
 pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignment/v1";
@@ -49,7 +49,7 @@ impl Tb1PanelPolicy {
 
     pub fn carrier(&self, close: Hash64, assignments: &[(Hash64, &MLDSA65Signature)]) -> Vec<u8> {
         let policy = borsh::to_vec(self).expect("fixed PANEL policy encoding");
-        let mut bytes = [TAG.as_slice(), close.as_byte_slice(), &policy].concat();
+        let mut bytes = [PANEL_CLOSE_TAG.as_slice(), close.as_byte_slice(), &policy].concat();
         for (material, signature) in assignments {
             bytes.extend_from_slice(material.as_byte_slice());
             bytes.extend_from_slice(signature.as_slice());
@@ -88,7 +88,7 @@ fn invalid(why: &'static str) -> io::Error {
 fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(Hash64, Tb1PanelPolicy, &[u8])>> {
     let mut carriers = block.transactions.iter().filter_map(|tx| {
         (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
-        tx.payload.strip_prefix(TAG)
+        tx.payload.strip_prefix(PANEL_CLOSE_TAG)
     });
     let Some(payload) = carriers.next() else { return Ok(None) };
     if carriers.next().is_some() {
@@ -117,6 +117,33 @@ fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(
 }
 
 pub fn verify_pinned_panel_close(
+    native: &dyn ConsensusApi,
+    policy_id: Hash64,
+    chain: [u8; 64],
+    parent: Hash64,
+    state: &PalwChainStateV2,
+    candidate: &Block,
+    max_bytes: usize,
+) -> io::Result<Option<PanelCloseReceipt>> {
+    pinned_panel_close(native, policy_id, chain, parent, state, candidate, max_bytes)?
+        .map(|close| close.verify_marker(candidate))
+        .transpose()
+}
+
+pub fn pinned_panel_template_marker(
+    native: &dyn ConsensusApi,
+    policy_id: Hash64,
+    chain: [u8; 64],
+    parent: Hash64,
+    state: &PalwChainStateV2,
+    candidate: &Block,
+    max_bytes: usize,
+) -> io::Result<Option<[u8; 64]>> {
+    Ok(pinned_panel_close(native, policy_id, chain, parent, state, candidate, max_bytes)?
+        .map(|close| close.closure().commitment(parent)))
+}
+
+fn pinned_panel_close(
     native: &dyn ConsensusApi,
     policy_id: Hash64,
     chain: [u8; 64],
@@ -177,7 +204,7 @@ pub fn verify_pinned_panel_close(
         return Err(invalid("QF1 PANEL EXEC body differs from its close"));
     }
     let closure = ExecCloseCarrier::closure_from_block(&origin, max_bytes).map_err(|_| invalid("invalid QF1 PANEL EXEC carrier"))?;
-    verify_indexed_panel_close(
+    indexed_panel_close(
         parent,
         state,
         candidate,

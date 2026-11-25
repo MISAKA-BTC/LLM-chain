@@ -95,8 +95,8 @@ impl PublicationLimits {
     }
 }
 
-pub(super) const EXEC_CERTIFICATE_TAG: &[u8; 8] = b"TB1CRT01";
-pub(super) const PANEL_CERTIFICATE_TAG: &[u8; 8] = b"TB1PCF01";
+pub const EXEC_CERTIFICATE_TAG: &[u8; 8] = b"TB1CRT01";
+pub const PANEL_CERTIFICATE_TAG: &[u8; 8] = b"TB1PCF01";
 
 /// Lookup data in an EXEC certificate candidate. Its coinbase carries the
 /// existing certificate commitment. The release batch's selected parent is
@@ -152,12 +152,31 @@ fn count(n: usize) -> io::Result<[u8; 4]> {
 }
 
 pub fn batch_commitment(rows: &[PublishedRelease<'_>], limits: PublicationLimits) -> io::Result<[u8; 64]> {
-    if rows.is_empty() || rows.len() > limits.records {
+    batch_digest(rows, limits.records, limits.message_bytes)
+}
+
+// Commit the wire rows as supporting evidence. Authorizing a release and accepting
+// a certificate both require their own branch, signature and quorum checks.
+pub fn release_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize) -> Option<[u8; 64]> {
+    use super::release_batch_carrier::{TAG, decode_release_batch};
+    let mut carriers = transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
+    let payload = &carriers.next()?.payload;
+    if payload.len() > max_bytes || carriers.next().is_some() {
+        return None;
+    }
+    let max_records = max_bytes / SIGNATURE_BYTES;
+    let records = decode_release_batch(payload, max_records, max_bytes).ok()?;
+    let rows: Vec<_> = records.iter().map(|record| record.view()).collect();
+    batch_digest(&rows, max_records, max_bytes).ok()
+}
+
+fn batch_digest(rows: &[PublishedRelease<'_>], max_records: usize, max_message_bytes: usize) -> io::Result<[u8; 64]> {
+    if rows.is_empty() || rows.len() > max_records {
         return Err(invalid("TB1 release batch size"));
     }
     let mut h = Sha3_512::new().chain_update(b"MISAKA/private/TB1/signed-batch/v1").chain_update(count(rows.len())?);
     for signed in rows {
-        let msg = release_message(&signed.row, limits.message_bytes).ok_or_else(|| invalid("TB1 release message exceeds bounds"))?;
+        let msg = release_message(&signed.row, max_message_bytes).ok_or_else(|| invalid("TB1 release message exceeds bounds"))?;
         h.update(count(msg.len())?);
         h.update(msg);
         h.update(signed.signature.as_slice());
@@ -499,6 +518,26 @@ impl BranchPublicationGate {
         Ok((marker, seed))
     }
 
+    /// Compute the commitment a miner can insert before sealing the candidate.
+    pub fn candidate_commitment(
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        settlement: &NativeSettlementSnapshotV1,
+        batch: Hash64,
+        candidate: &Block,
+        q: &Tb1Qualification<'_>,
+        limits: PublicationLimits,
+    ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
+        Self::check_finalized_branch(native, self.close, parent, settlement)?;
+        if batch == candidate.hash() || !native.is_chain_ancestor_of(batch, parent).map_err(Error::other)? {
+            return Err(invalid("TB1 release batch does not precede the candidate"));
+        }
+        with_published_batch(native, batch, limits, |rows| {
+            self.assemble_for_header(native, batch, &candidate.header, rows, q, limits)
+        })
+    }
+
     /// Resolve an in-flight certificate with its own header and coinbase.
     /// The native owner pins the candidate parent and its settlement snapshot.
     #[allow(clippy::too_many_arguments)]
@@ -512,10 +551,6 @@ impl BranchPublicationGate {
         q: &Tb1Qualification<'_>,
         limits: PublicationLimits,
     ) -> io::Result<VerifiedTb1Publication> {
-        Self::check_finalized_branch(native, self.close, parent, settlement)?;
-        if batch == candidate.hash() || !native.is_chain_ancestor_of(batch, parent).map_err(Error::other)? {
-            return Err(invalid("TB1 release batch does not precede the candidate"));
-        }
         let marker = candidate
             .transactions
             .first()
@@ -523,18 +558,12 @@ impl BranchPublicationGate {
             .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
             .and_then(palw_coinbase_marker)
             .ok_or_else(|| invalid("TB1 certificate candidate has no commitment"))?;
-        with_published_batch(native, batch, limits, |rows| {
-            let (expected, seed) = self.assemble_for_header(native, batch, &candidate.header, rows, q, limits)?;
-            if marker != expected {
-                return Err(invalid("TB1 certificate differs from candidate block"));
-            }
-            Ok(VerifiedTb1Publication {
-                certificate: candidate.hash(),
-                close: self.close,
-                closure: self.closure,
-                freeze_id: self.freeze_id,
-                seed,
-            })
+        let (expected, seed) = self.candidate_commitment(native, parent, settlement, batch, candidate, q, limits)?;
+        if marker != expected {
+            return Err(invalid("TB1 certificate differs from candidate block"));
+        }
+        Ok(VerifiedTb1Publication {
+            certificate: candidate.hash(), close: self.close, closure: self.closure, freeze_id: self.freeze_id, seed,
         })
     }
 

@@ -285,9 +285,23 @@ def run(binary, generator, work, metal, profile, quorum=False):
             require(committed != closed['root'] and receipt == dict(block=close['sink'], preparation=carrying['sink'],
                     freeze=signed['freeze'], committedRoot=committed),
                     'selected receipt differs from signed EXEC close')
+            close_daa = mined['header']['daaScore']
+            def settlement_at_close(client):
+                result = client.call('getPalwSettlement', dict(daaScore=close_daa))
+                snapshot, readiness = result['nativeSettlement'], result['nativeReadiness']
+                require(result['daaScore'] == close_daa and snapshot['generation'] == readiness['generation'] == final['sink']
+                        and snapshot['rulesetId'] == expected['consensusParamsId']
+                        and snapshot['policyId'] == manifests[0]['retirement']['policyId']
+                        and snapshot['retirementDaa'] == result['dnsRetiredAt'] == manifests[0]['retirement']['activationDaa']
+                        and snapshot['safe'] == readiness['safe'] and snapshot['stop'] == readiness['stop']
+                        and snapshot['finalized'] == readiness['finalized']['finalized'],
+                        'EXEC maturity reading differs from pinned tip')
+                return dict(snapshot=snapshot, readiness=readiness)
+            maturity = settlement_at_close(clients[0])
+            require(all(settlement_at_close(c) == maturity for c in clients[1:]), 'EXEC maturity disagrees across peers')
             execution = dict(transactionId=txid, fee=1_000_000, funding=preparation['transactionId'] + ':0',
                              registrationKey=signed['registrationKey'], selectedParent=close_parent['sink'],
-                             acceptingBlock=final['sink'], state=closed, receipt=receipt)
+                             acceptingBlock=final['sink'], state=closed, receipt=receipt, nativeMaturity=maturity)
         for peer in clock.peers.values():
             peer['child'].send_signal(signal.SIGINT)
         exits = [peer['child'].wait(timeout=20) for peer in clock.peers.values()]
@@ -310,6 +324,7 @@ def run(binary, generator, work, metal, profile, quorum=False):
                 with closing(wait_until(deadline, online)) as client:
                     require(agreed([client], expected)['sink'] == final['sink'], 'cold reopen selected a different sink')
                     require(pinned_carriage(client, final['sink']) == closed, 'cold reopen changed the EXEC close state')
+                    require(settlement_at_close(client) == maturity, 'cold reopen changed the EXEC maturity reading')
             require(all(not list((d / 'outbox').glob('*.tb1rel')) for d in dirs), 'early release at cold reopen')
             for peer in restart.peers.values():
                 peer['child'].send_signal(signal.SIGINT)

@@ -70,7 +70,33 @@ impl VirtualStateProcessor {
         {
             return Ok(());
         }
-        match kaspa_consensus_core::palw_tb1::bootstrap::bootstrap_template_commitment(
+        use kaspa_consensus_core::palw_tb1::{
+            bootstrap,
+            candidate_carriage::private_tb1_transition_tag,
+            exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
+            panel_policy::PANEL_CLOSE_TAG,
+            publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
+        };
+        let tag = match private_tb1_transition_tag(&template.block.transactions) {
+            Ok(Some(tag)) => tag,
+            Ok(None) => {
+                if let Some(rules) = self.private_moe2_exec_rules
+                    && let Some(marker) = kaspa_consensus_core::palw_tb1::publication::release_batch_template_marker(
+                        &template.block.transactions,
+                        rules.max_block_mass as usize,
+                    )
+                {
+                    template.miner_data.extra_data.extend_from_slice(&marker);
+                }
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
+        };
+        let tag = *tag;
+        if matches!(&tag, EXEC_CLOSE_CARRIER_TAG | PANEL_CLOSE_TAG | EXEC_CERTIFICATE_TAG | PANEL_CERTIFICATE_TAG) {
+            return self.set_tb1_publication_marker(template, &tag);
+        }
+        match bootstrap::bootstrap_template_commitment(
             &CloseHistory(self),
             plan_id,
             self.palw_network_domain_v2().as_bytes(),
@@ -79,41 +105,35 @@ impl VirtualStateProcessor {
             &template.block.transactions,
         ) {
             Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
-            Ok(None) => self.set_tb1_exec_close_marker(template)?,
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => {
-                self.set_tb1_exec_close_marker(template)?;
-            }
+            Ok(None) => (),
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => (),
             Err(_) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
         }
         Ok(())
     }
 
-    fn set_tb1_exec_close_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
+    fn set_tb1_publication_marker(
+        &self,
+        template: &mut kaspa_consensus_core::block::BlockTemplate,
+        tag: &[u8; 8],
+    ) -> Result<(), RuleError> {
         use super::processor::PalwWeighFaultV2;
-        use kaspa_consensus_core::{
-            palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1, palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
-            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-        };
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
         let Some(rules) = self.private_moe2_exec_rules else { return Ok(()) };
-        if !template
-            .block
-            .transactions
-            .iter()
-            .any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG))
-        {
-            return Ok(());
-        }
         let mut preview = template.try_clone_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
         preview.block.header.finalize();
         let candidate = preview.into_immutable_v3().map_err(RuleError::LocalNativeCapacityUnavailable)?;
-        let Ok(closure) = ExecCloseCarrier::closure_from_block(&candidate, rules.max_block_mass as usize) else {
-            return Ok(());
-        };
-        if candidate.header.blue_score != closure.round.close_blue_score {
-            return Ok(());
-        }
         let parent = template.selected_parent_hash;
-        let marker = closure.commitment(parent);
+        // Reject a malformed or mistimed EXEC carrier before restoring native state.
+        let exec_marker = if tag == kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG {
+            let Ok(closure) = ExecCloseCarrier::closure_from_block(&candidate, rules.max_block_mass as usize) else { return Ok(()) };
+            if candidate.header.blue_score != closure.round.close_blue_score {
+                return Ok(());
+            }
+            Some(closure.commitment(parent))
+        } else {
+            None
+        };
         let state = self.palw_candidate_state_v2_checked(parent).map_err(|fault| {
             RuleError::LocalNativeStateContextUnavailable(match fault {
                 PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
@@ -121,6 +141,38 @@ impl VirtualStateProcessor {
                 PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
             })
         })?;
+        use kaspa_consensus_core::palw_tb1::{
+            panel_policy::PANEL_CLOSE_TAG,
+            publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
+        };
+        if tag == EXEC_CERTIFICATE_TAG || tag == PANEL_CERTIFICATE_TAG {
+            if let Some(marker) = self
+                .tb1_certificate_template_marker(&candidate, parent, &state, rules.max_block_mass as usize)
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
+            {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
+        if tag == PANEL_CLOSE_TAG {
+            let Some(policy) = self.private_tb1_panel_policy else { return Ok(()) };
+            match kaspa_consensus_core::palw_tb1::panel_policy::pinned_panel_template_marker(
+                &CloseHistory(self),
+                policy,
+                rules.chain,
+                parent,
+                &state,
+                &candidate,
+                rules.max_block_mass as usize,
+            ) {
+                Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
+                Ok(None) => (),
+                Err(err) if err.kind() == std::io::ErrorKind::InvalidData => (),
+                Err(_) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
+            }
+            return Ok(());
+        }
+        let Some(marker) = exec_marker else { return Ok(()) };
         let point = PalwBlockContextV2 {
             block: candidate.hash(),
             daa_score: candidate.header.daa_score,
@@ -135,6 +187,52 @@ impl VirtualStateProcessor {
             template.miner_data.extra_data.extend_from_slice(&marker);
         }
         Ok(())
+    }
+
+    fn tb1_certificate_template_marker(
+        &self,
+        candidate: &Block,
+        parent: Hash64,
+        state: &PalwChainStateV2,
+        limit: usize,
+    ) -> Result<Option<[u8; 64]>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_tb1::{
+            freeze::Tb1MiningPurpose,
+            publication::{BranchPublicationGate, SelectedHolderRound},
+        };
+        let (close, batch, purpose) = if let Ok(Some(r)) = ExecCertificateReference::from_block(candidate) {
+            if state.tb1_exec_certificate(r.close).is_some() {
+                return Ok(None);
+            }
+            (r.close, r.batch, Tb1MiningPurpose::Exec)
+        } else if let Ok(Some(r)) = PanelCertificateReference::from_block(candidate) {
+            if state.tb1_panel_certificate(r.close).is_some() {
+                return Ok(None);
+            }
+            (r.close, r.batch, Tb1MiningPurpose::Panel)
+        } else {
+            return Ok(None);
+        };
+        let history = CloseHistory(self);
+        let selected = match SelectedHolderRound::from_state(&history, state, parent, close, purpose, limit) {
+            Ok(selected) => selected,
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::InvalidData) => return Ok(None),
+            Err(_) => return Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
+        };
+        let round = selected.prepared.round();
+        if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&candidate.header.daa_score) {
+            return Ok(None);
+        }
+        let q = selected.prepared.qualification();
+        let Ok(limits) = PublicationLimits::for_native_batch(limit, &q) else { return Ok(None) };
+        let Some((observation, settlement)) =
+            self.private_tb1_certificate_settlement(state, parent, close, batch, round.release_from_daa)?
+        else {
+            return Ok(None);
+        };
+        let result = BranchPublicationGate::observe(&history, close, &selected.closure, &q, &observation)
+            .and_then(|gate| gate.candidate_commitment(&history, parent, &settlement, batch, candidate, &q, limits));
+        private_tb1_evidence_result(result.map(|(marker, _)| marker))
     }
 
     pub(super) fn resolve_private_tb1_preparation(
@@ -369,9 +467,7 @@ impl VirtualStateProcessor {
     }
 }
 
-fn private_tb1_evidence_result(
-    result: std::io::Result<Qf1TerminalUpdate>,
-) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+fn private_tb1_evidence_result<T>(result: std::io::Result<T>) -> Result<Option<T>, PalwLocalTransitionFaultV1> {
     match result {
         Ok(receipt) => Ok(Some(receipt)),
         Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => Ok(None),
