@@ -576,25 +576,23 @@ pub(super) async fn release<'t>(
     if checkpoint_replay || std::env::var_os("MISAKA_PRIVATE_QF1_MISSING_REPLAY_MATERIAL").is_some() {
         node.api().checkpoint_database(&checkpoint_dir.join("before-panel-release"));
     }
-    let sig = journal.sign_release(node.api().as_ref(), gate.holder_freeze(), q, &row, 2048, key, rand::random()).unwrap();
-    let record = ReleaseRecord {
-        holder: slot,
-        shares: shares.iter().map(|(d, v)| (*d, v.to_bytes().to_vec())).collect(),
-        signature: sig.as_slice().to_vec(),
-    };
-    let records = if let Some(s) = parent {
-        send(s, &record);
-        receive::<Vec<ReleaseRecord>>(s)
+    let freeze = gate.holder_freeze();
+    let packet = journal.sign_release_packet(node.api().as_ref(), freeze, q, &shares, LIMITS.message_bytes, key, rand::random()).unwrap();
+    let packets = if let Some(s) = parent {
+        send(s, &packet);
+        receive::<Vec<Vec<u8>>>(s)
     } else {
-        let mut records = vec![record];
+        let mut packets = vec![packet];
         for (_, s) in peers.iter_mut() {
-            records.push(receive(s));
+            packets.push(receive(s));
         }
         for (_, s) in peers.iter_mut() {
-            send(s, &records);
+            send(s, &packets);
         }
-        records
+        packets
     };
+    let carrier = freeze.prepare_holder_batch(&packets, q, LIMITS).unwrap();
+    let records: Vec<_> = packets.iter().map(|packet| ReleaseRecord::from_packet(packet, freeze, q)).collect();
     let decoded: Vec<_> = records.iter().map(ReleaseRecord::decode).collect();
     let rows = views(&decoded, context);
     let batch = local_evidence_carrier(
@@ -602,8 +600,8 @@ pub(super) async fn release<'t>(
         parent,
         peers,
         0,
-        batch_commitment(&rows, LIMITS).unwrap(),
-        release_batch_payload(&rows, LIMITS).unwrap(),
+        carrier.commitment,
+        carrier.payload,
         "signed PANEL shares",
     )
     .await;

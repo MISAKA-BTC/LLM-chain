@@ -567,6 +567,16 @@ struct DecodedRecord {
 }
 
 impl ReleaseRecord {
+    fn from_packet(packet: &[u8], freeze: Tb1HolderFreeze, q: &Tb1Qualification<'_>) -> Self {
+        let record = freeze.authenticate_release_packet(packet, q, LIMITS.message_bytes).unwrap();
+        let signed = record.view();
+        Self {
+            holder: signed.row.holder_slot,
+            shares: signed.row.shares.iter().map(|(dealer, value)| (*dealer, value.to_bytes().to_vec())).collect(),
+            signature: signed.signature.as_slice().to_vec(),
+        }
+    }
+
     fn decode(&self) -> DecodedRecord {
         DecodedRecord {
             holder: self.holder,
@@ -3077,26 +3087,20 @@ async fn run(stable: bool, registered: bool) {
     assert!(Tb1HolderFreeze::resolve(api, tip.hash(), &closure, &q).is_err());
     let shares = |slot: usize| dealers.map(|d| (d, field(10 + d + slot + 1)));
     let values = shares(slot);
-    let row = Tb1HolderRelease { context, holder_slot: slot, shares: &values };
     Tb1ExposureJournal::provision(dir.path(), round_ref, &public[slot], slot as u32).unwrap();
     let mut journal = Tb1ExposureJournal::resume(dir.path(), round_ref, &public[slot], slot as u32).unwrap();
-    let sig = journal.sign_release(api, freeze, &q, &row, 2048, &keys[slot], [71; 32]).unwrap();
+    let packet = journal.sign_release_packet(api, freeze, &q, &values, LIMITS.message_bytes, &keys[slot], [71; 32]).unwrap();
     peer_log!(
         "TB1 native acceptance pid {}, slot {slot}, anchor {anchor}, sink {}, qualification {}",
         std::process::id(),
         before.generation,
         Hash64::from_bytes(q.root())
     );
-    let own_record = ReleaseRecord {
-        holder: slot,
-        shares: values.iter().map(|(d, v)| (*d, v.to_bytes().to_vec())).collect(),
-        signature: sig.as_slice().to_vec(),
-    };
     let mut peers = Vec::new();
     let mut parent_socket = None;
     let (records, batch, certificate) = if child_dir.is_some() {
         let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
-        send(&mut socket, &own_record);
+        send(&mut socket, &packet);
         let publication: Publication = receive(&mut socket);
         let batch = Block::try_from(publication.batch).unwrap();
         let certificate = Block::try_from(publication.certificate).unwrap();
@@ -3107,13 +3111,15 @@ async fn run(stable: bool, registered: bool) {
         let raw: Vec<_> = prefix.iter().chain([&work, &tip]).map(RpcRawBlock::from).collect();
         serde_json::to_writer(File::create_new(dir.path().join("blocks.json")).unwrap(), &raw).unwrap();
         peers.extend((1..3).map(|s| child_reader(dir.path(), s, stable, false)));
-        let mut records = vec![own_record];
-        records.extend(peers.iter_mut().map(|(_, s)| receive::<ReleaseRecord>(s)));
+        let mut packets = vec![packet];
+        packets.extend(peers.iter_mut().map(|(_, s)| receive::<Vec<u8>>(s)));
+        let carrier = freeze.prepare_holder_batch(&packets, &q, LIMITS).unwrap();
+        let records: Vec<_> = packets.iter().map(|packet| ReleaseRecord::from_packet(packet, freeze, &q)).collect();
         let decoded: Vec<_> = records.iter().map(ReleaseRecord::decode).collect();
         let rows = views(&decoded, context);
-        let miner = MinerData::new(card_payout_spk(4), batch_commitment(&rows, LIMITS).unwrap().to_vec());
+        let miner = MinerData::new(card_payout_spk(4), carrier.commitment.to_vec());
         let template = if stable {
-            stable_panel::evidence_template(&mut node, miner, release_batch_payload(&rows, LIMITS).unwrap())
+            stable_panel::evidence_template(&mut node, miner, carrier.payload)
         } else {
             stable_panel::carrier(&mut node, 4, miner)
         };

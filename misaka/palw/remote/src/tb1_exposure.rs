@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
 };
 
+pub mod delivery;
 pub mod exec_input;
 pub mod mas1_control;
 pub mod model_audit;

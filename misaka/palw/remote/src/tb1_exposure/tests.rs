@@ -694,3 +694,43 @@ fn sync_failure_keeps_halt_for_new_and_preexisting_markers() {
         matches!(Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0), Err(ref error) if matches!(custody_cause(error), Tb1CustodyError::Corrupt(_)))
     );
 }
+
+#[test]
+fn publisher_authenticates_transport_bytes_before_building_the_native_batch() {
+    use kaspa_consensus_core::palw_tb1::release_batch_carrier::{decode_release_batch, encode_release_batch};
+    let home = tempdir().unwrap();
+    let freeze = freeze(original());
+    let packets: Vec<_> = (0..3)
+        .map(|slot| {
+            let key = &KEYS[slot];
+            Tb1ExposureJournal::provision(home.path(), ROUND, &key.verification_key, slot as u32).unwrap();
+            let mut journal = Tb1ExposureJournal::resume(home.path(), ROUND, &key.verification_key, slot as u32).unwrap();
+            journal.sign_release_packet(&A, freeze, &QUALIFIED, &shares(slot), LIMIT, key, [17; 32]).unwrap()
+        })
+        .collect();
+    let records: Vec<_> =
+        packets.iter().map(|packet| freeze.authenticate_release_packet(packet, &QUALIFIED, LIMIT).unwrap()).collect();
+    let rows: Vec<_> = records.iter().map(|record| record.view()).collect();
+    let limits = publication::PublicationLimits { records: 3, message_bytes: LIMIT, matrix_cells: 100 };
+    let prepared = freeze.prepare_holder_batch(&packets, &QUALIFIED, limits).unwrap();
+    assert_eq!(prepared.commitment, publication::batch_commitment(&rows, limits).unwrap());
+    let batch = prepared.payload;
+    assert_eq!(batch, encode_release_batch(&rows, 3, LIMIT).unwrap());
+    assert!(freeze.prepare_holder_batch(&packets, &QUALIFIED, publication::PublicationLimits { records: 2, ..limits }).is_err());
+    let decoded = decode_release_batch(&batch, 3, LIMIT).unwrap();
+    for (slot, record) in decoded.iter().enumerate() {
+        let signed = record.view();
+        assert_eq!(signed.row.holder_slot, slot);
+        assert_eq!(signed.row.shares, shares(slot));
+        assert_eq!(encode_release_batch(&[signed], 1, LIMIT).unwrap(), packets[slot]);
+    }
+    assert!(freeze.authenticate_release_packet(&batch, &QUALIFIED, LIMIT).is_err());
+    let other = Tb1HolderFreeze { freeze_id: [0; 64], ..freeze };
+    assert!(other.authenticate_release_packet(&packets[0], &QUALIFIED, LIMIT).is_err());
+    let mut changed = packets[0].clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    assert!(freeze.authenticate_release_packet(&changed, &QUALIFIED, LIMIT).is_err());
+    assert!(freeze.prepare_holder_batch(&[packets[0].clone(), changed], &QUALIFIED, limits).is_err());
+    assert!(freeze.authenticate_release_packet(&packets[0], &QUALIFIED, 4).is_err());
+}

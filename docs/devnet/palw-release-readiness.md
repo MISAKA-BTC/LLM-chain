@@ -504,3 +504,14 @@ python3 scripts/drills/measure_s3_retained_snapshots.py "$S3_GENERATIONS"
 独立パッチ `33db510de` の停止・再試行判定をT12のholder署名経路に統合した。公開済みのRust呼出形式は `io::Result` を維持し、custody由来の停止理由をエラーに格納する。元のjournalのpath/inode検査、署名後のfinality再読込、pruning import世代検査を保持した。停止の記憶は署名、予約、観察の各入口でnative I/Oに優先する。停止マーカー同期後にもleased inodeを確認する。マーカーが一切残らない場合は別プロセスが元の予約を再署名できるため、永続化失敗時はholder・roundの独立した隔離を維持する必要がある。
 
 `RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p misaka-palw-remote --lib tb1_exposure::tests -- --test-threads=1` は12件成功。実際の署名返却、A→B→A、マーカー書込み・同期障害、journalの置換、pruning import中・世代切替、3プロセスの中断・再起動を含む。通常NodeとholderのEXEC・PANEL配信および資料の端から端までの確認は継続中。
+
+EXEC・PANELのholderは、署名したslot・round・資格root・freeze・shareを単一行の既存TB1REL01形式で渡す。受信側は資格表のholder鍵で各署名を照合し、同じ行列からブロックのpayloadとcoinbase commitmentを生成する。3プロセスfixtureでこの受渡しを通した。通常の常駐holder・Node間の配信と受付への組込みは第3回の残件。
+
+上記custodyコマンドで13件成功（4.73秒）。改変署名、別freeze、複数行packet、batch件数上限超過の拒否を含む。T12で次の短時間fixtureも成功した。EXECは選択中のブロックがfinalityを失った場合の停止まで2.32秒。PANELは登録tokenizerだけを指定しFULL経路を起動せず、実時間8.57秒（上限100秒、空き容量下限12 GiB）。いずれも隔離したfixtureの結果で、通常サービスの完了判定は保留する。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib native_withdrawal_halts_an_exposed_holder_while_its_block_is_still_selected -- --test-threads=1
+MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" "$CONSENSUS_TEST_BINARY" private_tb1_stable_panel --ignored --nocapture --test-threads=1
+```
+
+上記の環境は `RUST_MIN_STACK=67108864`。CONSENSUS_TEST_BINARYは最初のコマンドで生成したテスト実行ファイル、TOKENIZERはRFC-0066の登録tokenizer.json。
