@@ -43,7 +43,9 @@ def quorum_support(rows, dirs, rounds, end_cut):
     return groups
 
 
-def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False, maturity_schedule=False, require_claim=False, producer_prefix=None):
+def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False, maturity_schedule=False, require_claim=False, producer_prefix=None, panels=False):
+    if panels:
+        require(require_claim, 'independent panels require a producer claim fixture')
     if producer_prefix:
         require(require_claim, 'a producer replay prefix requires claim verification')
     if require_claim:
@@ -63,13 +65,18 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         initial_ms = meta['genesisMs']
     if producer:
         close = saved['execClose']
-        seed = work / 'producer.seed'
-        seat = json.loads(subprocess.check_output([
-            generator, '--prepare-producer', config, profile, resume / 'close.borsh',
-            close['receipt']['block'], close['state']['root'], seed,
-        ], timeout=45))
-        require(seat['committedRoot'] == close['receipt']['committedRoot'] and seat['freeze'] == close['receipt']['freeze']
-                and seat['fee'] not in close['reservedPublicationInputs'], 'producer seat conflicts with saved close')
+        seats = {}
+        for peer, index in [(3, 4)] + ([(0, 5), (1, 6), (2, 7)] if panels else []):
+            seed = work / f'seat-{index}.seed'
+            seat = json.loads(subprocess.check_output([
+                generator, '--prepare-producer', config, profile, resume / 'close.borsh',
+                close['receipt']['block'], close['state']['root'], str(index), seed,
+            ], timeout=45))
+            require(seat['committedRoot'] == close['receipt']['committedRoot'] and seat['freeze'] == close['receipt']['freeze']
+                    and seat['fee'] not in close['reservedPublicationInputs'], 'seat conflicts with saved close')
+            seats[peer] = seat, seed
+        for field in ('publicKey', 'bond', 'fee'):
+            require(len({seat[field] for seat, _ in seats.values()}) == len(seats), 'duplicate ' + field)
     expected = dict(genesisHash=meta['genesis'], consensusParamsId=meta['consensusParamsId'])
     node_args = ['--private-probe-salt=' + '1f' * 32, '--private-probe-tb1-dir=' + str(config),
                  '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc',
@@ -103,8 +110,9 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             args = [*node_args, '--appdir=' + str(work / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
-            if producer and i == 3:
-                args.extend(['--palw-produce', '--utxoindex', '--enable-unsynced-mining', '--palw-producer-key=' + str(seed),
+            if producer and i in seats:
+                seat, seed = seats[i]
+                args.extend(['--palw-produce' if i == 3 else '--palw-panel', '--utxoindex', '--enable-unsynced-mining', '--palw-producer-key=' + str(seed),
                              '--palw-producer-bond=' + seat['bond'], '--palw-fee-outpoint=' + seat['fee'],
                              '--palw-producer-pay-address=' + seat['address']])
             restart_args.append(args.copy())
@@ -158,7 +166,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             from tb1_exec_window import observe_producer, replay_producer_prefix
             if producer_prefix:
                 replay_producer_prefix(clock, clients, producer_prefix, saved, expected)
-            return observe_producer(clock, clients, seat, saved, expected, step, require_claim)
+            return observe_producer(clock, clients, seats[3][0], saved, expected, step, require_claim,
+                                    [seats[i][0] for i in range(3)] if panels else [])
         if resume:
             from tb1_exec_window import audit
             return audit(clock, clients, dirs, meta, saved, before, step, verifier_cut)
@@ -422,13 +431,14 @@ if __name__ == '__main__':
     parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
     parser.add_argument('--require-producer-claim', action='store_true', help='verify a new attempt claim on all four peers')
     parser.add_argument('--producer-prefix', type=Path, help='replay retained heartbeat bodies before a producer claim regression')
+    parser.add_argument('--independent-panels', action='store_true', help='run the three other peers as independently funded panel seats')
     resume_group = parser.add_mutually_exclusive_group()
     resume_group.add_argument('--resume-producer', type=Path, help='observe ordinary bonded production from a saved EXEC close')
     resume_group.add_argument('--resume-exec-window', type=Path, help='copy closed peer DBs and reuse enrolled holders to test EXEC expiry')
     args = parser.parse_args()
     source = args.resume_producer or args.resume_exec_window
     result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum,
-                 source.resolve(strict=True) if source else None, bool(args.resume_producer), args.maturity_schedule, args.require_producer_claim, args.producer_prefix)
+                 source.resolve(strict=True) if source else None, bool(args.resume_producer), args.maturity_schedule, args.require_producer_claim, args.producer_prefix, args.independent_panels)
     (args.work / 'result.json').write_text(json.dumps(result, indent=2)+'\n')
     if args.require_producer_claim:
         require(result['acceptedAttempt'] is not None, 'bounded producer run ended without a verified attempt claim')

@@ -137,7 +137,7 @@ def replay_producer_prefix(clock, clients, path, saved, expected):
     time.sleep(8)
 
 
-def observe_producer(clock, clients, seat, saved, expected, step, require_claim):
+def observe_producer(clock, clients, seat, saved, expected, step, require_claim, panels):
     from palw_devnet_reorg import agreed
     txid, index = seat['bond'].split(':')
     facts = clients[-1].call('getPalwProducerFacts', dict(classId=seat['class'], bondTransactionId=txid,
@@ -147,6 +147,21 @@ def observe_producer(clock, clients, seat, saved, expected, step, require_claim)
     entries = clients[-1].call('getUtxosByAddresses', dict(addresses=[seat['address']]))['entries']
     require(any(f"{u['outpoint']['transactionId']}:{u['outpoint']['index']}" == seat['fee'] for u in entries),
             'producer fee float missing')
+    funded_panels = []
+    for peer, panel in zip(clients, panels):
+        txid, index = panel['bond'].split(':')
+        active = peer.call('getPalwProducerFacts', dict(classId=panel['class'], bondTransactionId=txid,
+                                                       bondIndex=int(index), withBond=True))
+        status = peer.call('getPalwNodeStatus')
+        require(active['available'] and active['bondKnown'] and active['bondRegisteredPubkey'] == panel['publicKey']
+                and status['panelRunning'] and status['panelSubmitter'] and status['producerState'] == 'off',
+                'independent panel seat is not funded and running')
+        entries = peer.call('getUtxosByAddresses', dict(addresses=[panel['address']]))['entries']
+        require(any(f"{u['outpoint']['transactionId']}:{u['outpoint']['index']}" == panel['fee'] for u in entries),
+                'panel funding is unavailable')
+        funded_panels.append(dict(bond=panel['bond'], fee=panel['fee'], operator=active['bondOperatorId']))
+    if panels:
+        require(len({facts['bondOperatorId'], *(p['operator'] for p in funded_panels)}) == 4, 'overlapping operator identities')
     observations = []
     accepted = None
     source_blue = block_read(clients[0], saved['terminalSink'])['header']['blueScore']
@@ -198,10 +213,37 @@ def observe_producer(clock, clients, seat, saved, expected, step, require_claim)
         # Allow independent buckets on a stable template before the next heartbeat.
         time.sleep(12 if require_claim else 1)
     require(observations, 'no common selected view before deadline')
+    phases = []
+    if panels and accepted:
+        claim = accepted['claim']['claimId']
+        until = time.monotonic() + 90
+        for _ in range(64):
+            if time.monotonic() >= until:
+                break
+            view = agreed(clients, expected)
+            if not view:
+                time.sleep(.2)
+                continue
+            details = [json.loads(c.call('getPalwClaimDetail', dict(claimHex=claim))['viewJson']) for c in clients]
+            if any(d['tipBlock'] != view['sink'] for d in details):
+                continue
+            row = details[0]['claim']
+            require(all(d['claim'] == row for d in details), 'independent panels disagree on claim progress')
+            item = dict(tip=view['sink'], daa=details[0]['tipDaa'], phase=row['phase'], seats=row['seats'],
+                        deadline=row['phaseDeadlineDaa'], bindBackstopDaa=details[0]['bindBackstopDaa'],
+                        g14PanelSeed=details[0].get('g14PanelSeed'), reason=row['voidReason'], certification=row['securityCertification'])
+            if not phases or item['phase'] != phases[-1]['phase']:
+                phases.append(item)
+            if row['phase'] in ('voided', 'final'):
+                break
+            step(view)
+        require(phases, 'no common claim detail observed after panel startup')
+        if phases[-1] != item:
+            phases.append(item)
     for p in clock.peers.values():
         p['child'].send_signal(signal.SIGINT)
     codes = [p['child'].wait(timeout=20) for p in clock.peers.values()]
     require(codes == [0] * 4, 'producer peer shutdown failed')
     return dict(**expected, source=saved['terminalSink'], bond=seat['bond'], fee=seat['fee'], feeObserved=True,
                 facts={k: facts[k] for k in ('classId', 'chainPoint', 'pwu', 'epochBudgetBlocks', 'notReadyReason')},
-                observations=observations, acceptedAttempt=accepted, nodeExitCodes=codes)
+                observations=observations, acceptedAttempt=accepted, independentPanels=funded_panels, claimProgress=phases, nodeExitCodes=codes)

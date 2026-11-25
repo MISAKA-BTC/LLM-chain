@@ -54,11 +54,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         .ok_or("missing state commitment opening")?
         .committed_root();
     if command == "--prepare-producer" {
-        let [seed_file] = rest else { return Err("expected fresh producer seed file".into()) };
+        let (index, seed_file) = match rest {
+            [file] => (4, file),
+            [slot, file] => (slot.parse::<usize>()?, file),
+            _ => return Err("expected [seat] fresh seed file".into()),
+        };
+        if !(4..8).contains(&index) {
+            return Err("seat overlaps holder funding or lies outside the fixture roster".into());
+        }
         let close = state.tb1_exec_close_receipt(point.block).ok_or("missing retained EXEC close")?;
         let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
-        // The first four cards already pay for TB1; use the next independent seat.
-        let index = 4;
         let card = kaspa_consensus_core::config::drill::palw_t12_drill_cards_v1(&salt)
             .into_iter()
             .nth(index)
