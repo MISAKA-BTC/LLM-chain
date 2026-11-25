@@ -4,7 +4,7 @@
 use super::settlement::Moe2ExecSlot;
 use crate::{
     Hash64,
-    palw_bond_budget_v1::{PalwBudgetOriginV1, PalwBudgetVectorV1},
+    palw_bond_budget_v1::{PalwBudgetClaimRowV1, PalwBudgetOriginV1, PalwBudgetVectorV1},
     palw_state_v2::PalwChainStateV2,
     palw_tb1::exec_close_carrier::{ExecCloseCarrier, MAX_CONTEXT_BYTES},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -71,6 +71,14 @@ impl Moe2AwardReference {
     /// Resolve the reference against the selected parent's committed reservation.
     /// The reservation admits no claim or winner; Gate C remains a separate read.
     pub fn check_parent_reservation(&self, parent: &PalwChainStateV2, daa: u64) -> Result<(), &'static str> {
+        self.parent_reservation(parent, daa).map(|_| ())
+    }
+
+    pub(crate) fn parent_reservation<'s>(
+        &self,
+        parent: &'s PalwChainStateV2,
+        daa: u64,
+    ) -> Result<&'s PalwBudgetClaimRowV1, &'static str> {
         let row = parent
             .bond_budget()
             .and_then(|budget| budget.claim_row(&self.reservation))
@@ -89,7 +97,7 @@ impl Moe2AwardReference {
         {
             return Err("private MOE2 reservation is no longer available at this DAA");
         }
-        Ok(())
+        Ok(row)
     }
 
     pub fn encode(&self) -> [u8; LENGTH] {

@@ -70,7 +70,6 @@ pub struct Fow1SuccessfulFinalV1 {
     pub(super) point: PalwBlockContextV2,
     pub(super) subject: Fow1CertificationSubjectV1,
     pub(super) producer: PalwBondKeyV2,
-    pub(super) exposure: u64,
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
@@ -521,13 +520,13 @@ pub(super) fn fold_terminal_court(
             if !subject.closes_replayed_original(&builder.state, finality.parent, point.daa_score) {
                 return Err(mismatch("FOW1 Final lacks timely authenticated Court closure"));
             }
-            let trial = attempt_key(&subject.attempt);
+            let trial = attempt_key(&subject.source.attempt);
             let work = key(b'W', &subject.work.as_bytes());
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("FOW1 Final lacks the native Court"))?;
             if route.aux.contains_key(&(TABLE, trial.clone()))
                 || route.aux.contains_key(&(TABLE, work.clone()))
                 || builder.state.private_moe2_work_claim(&subject.work).is_some()
-                || builder.state.private_moe2_attempt_work(&subject.attempt).is_some()
+                || builder.state.private_moe2_attempt_work(&subject.source.attempt).is_some()
             {
                 return Err(mismatch("FOW1 Final attempt or numerical work is already attributed"));
             }

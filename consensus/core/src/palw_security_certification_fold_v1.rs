@@ -158,11 +158,17 @@ pub(super) fn commit_fow1_final_v1(
     }
     let producer = &finality.producer;
     let bond = builder.state.bonds.get(producer).ok_or(PalwStateV2Error::MissingBond(*producer))?;
-    if !matches!(bond.status, PalwBondStatusV2::Active) || finality.exposure == 0 {
-        return Err(refuse("FOW1 Final has no active producer or liability exposure"));
+    if !matches!(bond.status, PalwBondStatusV2::Active) {
+        return Err(refuse("FOW1 Final has no active producer"));
     }
+    let reserved = subject.source.parent_reservation(&builder.state, ctx.daa_score).map_err(refuse)?;
+    if reserved.model.map(|(class, _)| class) != Some(subject.class) {
+        return Err(refuse("FOW1 Final reservation differs from its registered class"));
+    }
+    let exposure = u64::try_from(reserved.liability_sompi).ok().filter(|amount| *amount > 0)
+        .ok_or_else(|| refuse("FOW1 Final reservation has no representable liability exposure"))?;
     let row = PalwClaimCertificationRowV1 {
-        claim: subject.original.as_bytes(),
+        claim: subject.source.claim.as_bytes(),
         class_id: subject.class.as_bytes(),
         producer_bond: palw_kernel_bond_id_v1(producer),
         producer_principal: bond.operator_id.as_bytes(),
@@ -175,7 +181,7 @@ pub(super) fn commit_fow1_final_v1(
         drawn_daa: 0,
         deadline_daa: 0,
         attestations: Vec::new(),
-        held_reward: finality.exposure,
+        held_reward: exposure,
         payout_payload: bond.payout_payload.as_bytes(),
         outcome: None,
     };
@@ -1578,7 +1584,7 @@ mod gc_duty_tests {
         // The fixture supplies the successful mining Final handoff. The
         // normal evaluation-only QF1 intake cannot create it.
         let finality =
-            Fow1SuccessfulFinalV1 { parent: at(11).block, point: at(final_daa), subject, producer: bond(1), exposure: 1200 };
+            Fow1SuccessfulFinalV1 { parent: at(11).block, point: at(final_daa), subject, producer: bond(1) };
         let close_final = |tb: &mut TransitionBuilder<'_>| {
             fold_terminal_court(tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(finality.clone()))
         };
@@ -1586,6 +1592,26 @@ mod gc_duty_tests {
         assert!(close_final(&mut tb).is_err(), "a receipt without PANEL approval cannot finalize");
         assert_eq!(tb.state.state_root(), before);
         tb.write_kernel_row(court_table, court_key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
+        let approved = tb.state.state_root();
+        assert!(close_final(&mut tb).is_err(), "the certified Original alone supplies no liability");
+        assert_eq!(tb.state.state_root(), approved);
+        use crate::palw_bond_budget_v1::{PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetOriginV1, PalwBudgetVectorV1};
+        let policy_budget = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+        let reserve = |class, expires_at| {
+            let mut budget = PalwBondBudgetStateV1::new(0, &policy_budget);
+            budget.reserve_liable(&policy_budget, 10_000, subject.source.reservation, bond(4), Some((class, 0)), 3,
+                PalwBudgetVectorV1 { claims: 1, reward_sompi: 1000, ..Default::default() }, 1200,
+                PalwBudgetOriginV1::Moe2ExecBound { expires_at, close: subject.source.close, slot: subject.source.slot },
+                true, &mut Vec::new()).unwrap();
+            budget
+        };
+        for (class, expiry) in [(h(9), 30), (subject.class, final_daa)] {
+            tb.state.bond_budget = Some(reserve(class, expiry));
+            let before = tb.state.state_root();
+            assert!(close_final(&mut tb).is_err());
+            assert_eq!(tb.state.state_root(), before);
+        }
+        tb.state.bond_budget = Some(reserve(subject.class, 30));
         let parent_state = tb.state.clone();
         let journal_start = tb.entries.len();
         close_final(&mut tb).unwrap();
@@ -1595,14 +1621,15 @@ mod gc_duty_tests {
         let reverted = revert_delta_v2(&tb.state, &delta, &params).unwrap();
         assert_eq!(reverted.state_root(), parent_state.state_root());
         assert!(reverted.qf1_final_work_owner(subject.work).is_none());
-        assert!(reverted.qf1_final_attempt_owner(&subject.attempt).is_none());
+        assert!(reverted.qf1_final_attempt_owner(&subject.source.attempt).is_none());
         assert!(row_of::<PalwClaimCertificationRowV1>(&reverted, &key).is_none());
         let reapplied = apply_delta_v2(&reverted, &delta, &params).unwrap();
         assert_eq!(reapplied.state_root(), committed);
-        assert_eq!(reapplied.qf1_final_attempt_owner(&subject.attempt), Some(Hash64::from_bytes(subject_id)));
+        assert_eq!(reapplied.qf1_final_attempt_owner(&subject.source.attempt), Some(Hash64::from_bytes(subject_id)));
         assert!(close_final(&mut tb).is_err(), "a repeated Final cannot commit twice");
         assert_eq!(tb.state.state_root(), committed);
         let row: PalwClaimCertificationRowV1 = row_of(&tb.state, &key).unwrap();
+        assert_eq!((row.producer_bond, row.held_reward), (palw_kernel_bond_id_v1(&bond(1)), 1200));
         assert_eq!((row.committed_daa, row.committed_span, row.anchor), (final_daa, 2, None));
         sweep_security_certification_v1(&mut tb, &at(13)).unwrap();
         assert_eq!(row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap(), row);

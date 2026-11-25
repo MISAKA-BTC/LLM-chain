@@ -988,3 +988,9 @@ coreの `fow1_` 試験2件が0.02秒で成功した。親DAA 11・期限12で候
 前節で未コミットだったFOW1の引き渡しを統合した。成功Finalを受けるfoldはCourt閉鎖と原期限を照合し、独立認証の待機行、classの件数、数値workとattemptの帰属を同じtransitionに記録する。既に帰属を持つキーへの再書込みとclass件数のoverflowを拒否する。認証済み読取りはworkとattemptの双方が同じ認証対象に属することを要求する。
 
 隔離fixtureでこのfoldが実際に書いた範囲のdeltaを逆適用し、両方の帰属行と認証待機行が消え、元のrootに戻ることを確認した。順適用でFinal直後のrootを再現した。独立抽選・投票後の認証とCourt承認消失後の撤回も成功。kaspa-consensus-core（features evm）の `palw_security_certification_fold_v1::` は6件成功（FOW1の2件を含む）。入力となる成功Final、producer、exposureはfixtureが与えている。通常ノードによるこれらの決定、ブロック単位のreorg、報酬支払は未検証。
+
+### 第4回・独立Gate Cの責任額をEXEC予約から確定（11月26日）
+
+成功Finalの入力から責任額を取り除いた。認証対象のIDに既に束縛されたOriginalの予約キー・EXEC close・slotを保持し、Finalを処理する時点の台帳で、有効・未消費・同一classの予約を要求する。認証者の担保計算にはその行の `liability_sompi` を使用する。0または既存の認証行のu64に収まらない額は拒否する。予約の読取りによる報酬消費はない。
+
+隔離fixtureで資金提供者bond 4、producer bond 1、報酬予約1,000 sompi、責任額1,200 sompiを指定し、認証行のproducerと責任額を照合した。予約なし、異なるclass、Finalと同じDAAで失効する予約は、いずれも状態rootを維持して拒否された。Gate Cの6試験、MOE2決済エンジンの4試験が成功。通常producerの選出と受取先の登録署名への照合、実際の報酬支払はこの試験の対象外。
