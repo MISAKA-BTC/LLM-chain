@@ -461,6 +461,7 @@ pub fn palw_private_moe2_tb1_panel_genesis(
     isolated_g14_genesis(base, plan, &[TB1_PANEL_MARKER, panel_policy.as_byte_slice()].concat())
 }
 
+const MAD2_EXEC_INTENT_MARKER: &[u8] = b"MD2PNL4";
 const MAD2_GENERATION_MARKER: &[u8] = b"MD2PNL3";
 const MAD2_BALLOT_LEDGER_MARKER: &[u8] = b"MD2PNL2";
 const MAD2_AUTHORITY_MARKER: &[u8] = b"MD2PNL1";
@@ -494,6 +495,15 @@ pub fn palw_private_mad2_generation_genesis(
     mad2_ledger_genesis(base, plan, panel, MAD2_GENERATION_MARKER)
 }
 
+/// Isolate the new EXEC close receipt semantics from earlier private histories.
+pub fn palw_private_mad2_exec_intent_genesis(
+    base: &crate::config::genesis::GenesisBlock,
+    plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan,
+    panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    mad2_ledger_genesis(base, plan, panel, MAD2_EXEC_INTENT_MARKER)
+}
+
 fn mad2_ledger_genesis(
     base: &crate::config::genesis::GenesisBlock, plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan, panel: Hash64, marker: &[u8],
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
@@ -506,7 +516,7 @@ fn mad2_ledger_genesis(
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
     let tail = &profile[marker..];
-    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER))?;
+    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -583,7 +593,7 @@ impl Params {
         let plan = self.private_tb1_bootstrap_plan()?;
         let payload = self.genesis.coinbase_payload;
         let end = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len())?;
-        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3)]
+        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_EXEC_INTENT_MARKER, 4)]
             .into_iter().find(|(marker, _)| payload[..end].ends_with(marker)).map(|(_, version)| (plan, version))
     }
 
@@ -593,6 +603,10 @@ impl Params {
 
     pub fn private_mad2_generations(&self) -> bool {
         self.mad2_profile().is_some_and(|(_, version)| version >= 3)
+    }
+
+    pub fn private_mad2_exec_intent(&self) -> bool {
+        self.mad2_profile().is_some_and(|(_, version)| version >= 4)
     }
 
     pub fn private_tb1_panel_policy(&self) -> Option<Hash64> {

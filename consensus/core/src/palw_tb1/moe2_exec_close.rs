@@ -15,10 +15,40 @@ use crate::{
     palw_state_proof_v1::state_root_of_pinned_header_v1,
     palw_state_v2::{Moe2ExecCloseV1, PalwBlockContextV2, PalwChainStateV2},
 };
-use std::io;
+use std::{collections::{BTreeMap, BTreeSet}, io};
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+const BALLOT_PROGRAM_TAG: &[u8; 8] = b"FOW1MP01";
+
+/// One public program per signed descriptor in this close, shared across slots.
+pub fn ballot_program_payload(
+    descriptor: Hash64,
+    layout: &crate::palw_tir_class_v1::PalwTirLayoutV1,
+    metadata: &crate::palw_qf1::ReadoutMetadata,
+) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = BALLOT_PROGRAM_TAG.to_vec();
+    bytes.extend_from_slice(descriptor.as_byte_slice());
+    super::qf1_work_carrier::write_program_disclosure(&mut bytes, layout, metadata)?;
+    Ok(bytes)
+}
+
+fn ballot_programs(block: &Block, max_entries: usize) -> io::Result<BTreeMap<Hash64, &[u8]>> {
+    use crate::{palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+    let mut programs = BTreeMap::new();
+    for payload in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx| tx.payload.strip_prefix(BALLOT_PROGRAM_TAG))
+    {
+        let (descriptor, wire) = payload.split_first_chunk().ok_or_else(|| invalid("short EXEC ballot disclosure"))?;
+        if programs.len() >= max_entries || wire.len() > MAX_PROGRAM_DISCLOSURE_BYTES
+            || programs.insert(Hash64::from_bytes(*descriptor), wire).is_some()
+        {
+            return Err(invalid("invalid EXEC ballot disclosure set"));
+        }
+    }
+    Ok(programs)
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +114,7 @@ impl VerifiedMoe2ExecClose {
         if let Some(profile) = self.first_quoted_profile {
             return Err(match profile {
                 ExecRegistrationProfile::Qf1Local { .. } => invalid("local QF1 inference cannot reserve a mining reward"),
+                ExecRegistrationProfile::Qf1BallotIntent { .. } => invalid("QF1 mining intent remains on REVIEW_HOLD"),
                 ExecRegistrationProfile::TirByte3 => invalid("TIR input has no admitted FOW1 mining profile"),
             });
         }
@@ -184,6 +215,16 @@ pub fn verify_exec_close_with_rules(
 
     let mut slots = Vec::new();
     let mut first_quoted_profile = None;
+    let intent_count = rows.values().filter(|row| matches!(row.profile, ExecRegistrationProfile::Qf1BallotIntent { .. })).count();
+    let programs = if intent_count > 0 {
+        if !config.private_mad2_exec_intent() {
+            return Err(invalid("EXEC ballot intent outside private MAD2 rules"));
+        }
+        ballot_programs(block, intent_count)?
+    } else {
+        BTreeMap::new()
+    };
+    let mut checked_intents = BTreeSet::new();
     for (slot, row) in rows {
         if row.policy.as_bytes() != closure.policy_root
             || !(row.open_daa..row.deadline_exclusive_daa).contains(&point.daa_score)
@@ -201,6 +242,18 @@ pub fn verify_exec_close_with_rules(
         check_quote_window(&quote, preparation_parent, preparation.daa_score)?;
         let class = preparation_state.class(&quote.model).ok_or_else(|| invalid("missing MOE2 registered class"))?;
         check_registered_quote(&quote, class.artifact_root, class.registered_daa)?;
+        if let ExecRegistrationProfile::Qf1BallotIntent { accepted, descriptor, .. } = row.profile
+            && checked_intents.insert((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves))
+        {
+            let program = programs.get(&descriptor).ok_or_else(|| invalid("missing EXEC ballot program"))?;
+            let model = crate::palw_qf1::readout_court::ReadoutRegistration::from_exec(&row).map_err(invalid)?;
+            for branch in [preparation_state, parent] {
+                let latest = model.latest_additional_ballot(branch, config, program).map_err(invalid)?;
+                if !latest.is_some_and(|(head, vote)| head == accepted && vote.yes) {
+                    return Err(invalid("EXEC mining intent requires the signed current YES at preparation and close"));
+                }
+            }
+        }
         slots.push(Moe2ExecSlot { registration: row.key, slot, close, close_daa: point.daa_score, quote });
         first_quoted_profile.get_or_insert(row.profile);
     }

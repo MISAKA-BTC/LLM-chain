@@ -1457,7 +1457,6 @@ impl ConsensusApi for Consensus {
     fn palw_mad2_latest_additional_ballot(
         &self, parent: BlockHash, model: &kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration, disclosure: &[u8],
     ) -> Result<Option<(BlockHash, kaspa_consensus_core::palw_tb1::mad2_quorum::VerifiedBallot)>, String> {
-        use kaspa_consensus_core::palw_tb1::mad2_proposal::{ModelClass::Additional, generation_scope};
         let params = &self.config.params;
         if !params.private_mad2_generations() { return Err("MAD2 quorum generations unavailable".into()); }
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
@@ -1466,10 +1465,7 @@ impl ConsensusApi for Consensus {
         let (tip, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state)
             .map_err(|e| e.to_string())?.ok_or("MAD2 selected state unavailable")?;
         if parent != tip { return Err("MAD2 selected parent changed".into()); }
-        let authority = state.mad2_admission_authority().ok_or("MAD2 authority unavailable")?;
-        let kernel = model.additional_kernel_contract(&state, params, disclosure)?;
-        let scope = generation_scope(model.descriptor, kernel, Additional, Additional, authority.policy, authority.version);
-        Ok(state.mad2_latest_quorum(scope))
+        model.latest_additional_ballot(&state, params, disclosure).map_err(str::to_owned)
     }
 
     fn palw_mad2_verified_ballot(

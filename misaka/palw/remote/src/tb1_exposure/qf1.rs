@@ -10,6 +10,8 @@ use std::io;
 pub enum Qf1Use<'a> {
     LocalInference(&'a Qf1Prompt),
     NewMining(&'a Qf1Prompt),
+    /// Request a private close to record intent against a specific native vote.
+    PrivateBallotIntent { prompt: &'a Qf1Prompt, accepted: Hash64 },
 }
 
 impl<'a> Qf1Use<'a> {
@@ -17,6 +19,7 @@ impl<'a> Qf1Use<'a> {
         use kaspa_consensus_core::palw_mas1::{Assessment, new_mining_allowed};
         match self {
             Self::LocalInference(prompt) => Ok(prompt),
+            Self::PrivateBallotIntent { .. } => Err(invalid("QF1 mining intent remains on REVIEW_HOLD")),
             Self::NewMining(prompt) => {
                 // No adopted activation record, theorem/evaluation results or
                 // canonical positive claim gates exist in this private reader.

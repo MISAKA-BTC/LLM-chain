@@ -79,7 +79,10 @@ impl ExecInputTerms<'_> {
         max_tokens: usize,
     ) -> io::Result<Vec<u8>> {
         let n = u32::try_from(self.job_tokens.len()).map_err(|_| invalid("TB1 job too long"))?;
-        let frame = self.qf1.map(|requested| requested.admitted()).transpose()?;
+        let frame = match self.qf1 {
+            Some(super::qf1::Qf1Use::PrivateBallotIntent { prompt, .. }) => Some(prompt),
+            mode => mode.map(|requested| requested.admitted()).transpose()?,
+        };
         let input_len = if let Some(frame) = frame {
             if self.tokenizer != frame.tokenizer
                 || self.job_tokens != frame.job_tokens()
@@ -110,7 +113,15 @@ impl ExecInputTerms<'_> {
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
         if let Some(frame) = frame {
-            c.extend_from_slice(QF1_LOCAL_CONTEXT_DOMAIN);
+            if let Some(super::qf1::Qf1Use::PrivateBallotIntent { accepted, .. }) = self.qf1 {
+                if self.moe2_quote.is_none() {
+                    return Err(invalid("QF1 ballot intent requires a signed allocation"));
+                }
+                c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::QF1_BALLOT_CONTEXT_DOMAIN);
+                c.extend_from_slice(accepted.as_byte_slice());
+            } else {
+                c.extend_from_slice(QF1_LOCAL_CONTEXT_DOMAIN);
+            }
             c.extend_from_slice(frame.instance_descriptor.as_byte_slice());
             c.extend_from_slice(&frame.source_digest);
         } else {

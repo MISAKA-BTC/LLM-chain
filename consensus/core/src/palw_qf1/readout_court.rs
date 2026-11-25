@@ -57,7 +57,7 @@ impl ReadoutRegistration {
 
     /// Extract the signed identity. The selected branch supplies its registration and policy.
     pub fn from_exec(registration: &ExecRegistration<'_>) -> Result<Self, &'static str> {
-        let ExecRegistrationProfile::Qf1Local { descriptor, .. } = registration.profile else {
+        let (ExecRegistrationProfile::Qf1Local { descriptor, .. } | ExecRegistrationProfile::Qf1BallotIntent { descriptor, .. }) = registration.profile else {
             return Err("missing QF1 Readout descriptor");
         };
         Ok(Self {
@@ -104,6 +104,23 @@ impl ReadoutRegistration {
         fence.write_value_into(&mut h);
         h.write([u8::from(params.palw_tir_fence2_active_at(daa))]);
         Ok(Hash64::from_bytes(*blake2b_simd::blake2b(&h.finalize().as_bytes()).as_array()))
+    }
+
+    /// Read the active decision from the supplied branch state, including when validating a side branch.
+    pub fn latest_additional_ballot(
+        &self,
+        state: &PalwChainStateV2,
+        params: &crate::config::params::Params,
+        disclosure: &[u8],
+    ) -> Result<Option<(Hash64, crate::palw_tb1::mad2_quorum::VerifiedBallot)>, &'static str> {
+        use crate::palw_tb1::mad2_proposal::{ModelClass::Additional, generation_scope};
+        if !params.private_mad2_generations() {
+            return Err("MAD2 quorum generations unavailable");
+        }
+        let authority = state.mad2_admission_authority().ok_or("MAD2 authority unavailable")?;
+        let kernel = self.additional_kernel_contract(state, params, disclosure)?;
+        let scope = generation_scope(self.descriptor, kernel, Additional, Additional, authority.policy, authority.version);
+        Ok(state.mad2_latest_quorum(scope))
     }
 
     pub fn judge(

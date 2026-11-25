@@ -1026,3 +1026,7 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 登録tokenizerを指定し、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1 MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=pre-draw` で `cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` を実行した。隔離genesisの4鍵のうち3鍵がYESに署名し、通常テンプレートで権限登録・提案・quorumを順に受理した。その後にEXECを準備し、所有者と資金提供者の署名を検査したslot 9で、閉鎖・releaseの前に同じ受理ブロックのYESを読んだ。選択親DBをcold reopenして同じ結果を得て、Readout開示の1ビット変更を拒否。3.42秒で成功。VSSの資格は既存fixtureの入力で、この実行は抽選前で終わる。
 
 同じ試験のballot設定 `1` は10.89秒で成功。EXEC閉鎖前の権限未登録、閉鎖後の照会拒否、古い選択親での再試行、最新世代のNOと履歴上のYESを確認した。ballot設定を外したCourt試験は23.38秒、通常のYES/NO分離試験は0.58秒で成功。現時点の所有者署名は評価用登録。採掘用の意思・採用根拠を署名に含めてclose受理時に検証する経路、報酬予約、成功Final・決済は残件。
+
+第4回・採掘意思を束縛するEXEC署名。隔離genesis `MD2PNL4` に、採用票の受理ブロックを含む専用の所有者署名preimageを追加した。資金提供者は、このpreimageの登録keyとslotから作る既存のMOE2同意に署名する。通常のEXEC close候補検査は、準備ブロックがコミットした親状態とcloseの選択親状態の両方で、追加モデルの登録、公開layout・Readout、kernel、現行policy、最新世代のYES、署名した受理ブロックを照合する。公開programは同じdescriptorのslot間で共有する。既存の隔離genesisではこの新しいcloseを採用しない。
+
+前節と同じ `pre-draw` 短時間fixtureが3.69秒で成功した。通常テンプレートで作ったclose候補を合意の候補検査関数に渡し、新しい二重署名を受理した。評価用の所有者署名、評価用の資金提供者署名、別ブロックを参照する二重署名、1ビット変更したReadout開示を拒否した。正しい候補も報酬予約への変換は `REVIEW_HOLD` で停止した。通常のYES/NO分離、従来genesisでの票の履歴、Courtの3件も成功した。今回の確認は候補検査まで。VSS・Readyから通常受理で保持された資格にこの候補をつないだブロック取込、採掘権利の確定、報酬決済は未検証。

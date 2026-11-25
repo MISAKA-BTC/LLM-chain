@@ -279,6 +279,68 @@ pub(super) async fn vote_before_preparation(
     accepted.hash()
 }
 
+pub(super) fn check_mining_intent(
+    node: &mut Rig,
+    rounds: &QualifiedExecPanel,
+    owner: &ml_dsa_65::MLDSA65KeyPair,
+    local: &SignedExecInput<'_>,
+    accepted: Hash64,
+    evidence: Vec<u8>,
+    quote_state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+) {
+    use kaspa_consensus_core::{
+        coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
+        palw_state_v2::PalwBlockContextV2,
+        palw_tb1::moe2_exec_close::verify_moe2_exec_close_candidate,
+    };
+    use misaka_palw_remote::tb1_exposure::exec_input::ExecInputTerms;
+    let (parent, state) = node.chain.tip_state();
+    let Some(Qf1Use::LocalInference(prompt)) = local.terms.qf1 else { panic!("expected evaluation input") };
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    for (ballot, mutate, expected_error) in [
+        (parent, false, Some("EXEC mining intent requires the signed current YES at preparation and close")),
+        (accepted, true, Some("QF1 Readout metadata differs from the signed descriptor")),
+        (accepted, false, None),
+    ] {
+        let terms = ExecInputTerms { qf1: Some(Qf1Use::PrivateBallotIntent { prompt, accepted: ballot }), ..*local.terms };
+        let key = terms.registration_key(parent, rounds, &owner.verification_key, 16).unwrap();
+        assert_ne!(key, local.terms.registration_key(parent, rounds, &owner.verification_key, 16).unwrap());
+        let signed = offers::Signatures::read_or_sign(None, dir.path(), owner, key, local.slot, true);
+        let entry = signed.entry(&terms, &owner.verification_key, local.slot);
+        let batch = |row| ExecInputBatch::from_signed(node.api().as_ref(), parent, rounds, &[row], 1, 16);
+        assert!(batch(SignedExecInput { signature: local.signature, ..entry }).is_err());
+        assert!(batch(SignedExecInput { quote_consent: local.quote_consent, ..entry }).is_err());
+        let (close, carrier) = batch(entry).unwrap().close_carrier(terms.policy, node.config.params.max_block_mass as usize).unwrap();
+        let mut program = evidence.clone();
+        if mutate {
+            *program.last_mut().unwrap() ^= 1;
+        }
+        let txs = stable_panel::evidence_transactions(node, [carrier, program]);
+        let mut miner = new_miner_data();
+        miner.extra_data = close.commitment(parent).to_vec();
+        let candidate = stable_panel::heartbeat_with_transactions(node, miner, txs).to_immutable();
+        let marker = coinbase_payload_extra_data(&candidate.transactions[0].payload).and_then(palw_coinbase_marker);
+        let point = PalwBlockContextV2 {
+            block: candidate.hash(),
+            daa_score: candidate.header.daa_score,
+            blue_score: candidate.header.blue_score,
+            subsidy: node.vp().coinbase_manager.calc_block_subsidy(candidate.header.daa_score),
+        };
+        let checked = verify_moe2_exec_close_candidate(
+            node.api().as_ref(), &node.config.params, &point, &candidate, parent,
+            |_, expected| Ok(marker.as_ref() == Some(expected)), rounds, &state, quote_state, 1, 16,
+        );
+        if let Some(expected) = expected_error {
+            assert_eq!(checked.err().unwrap().to_string(), expected);
+        } else {
+            let close = checked.unwrap();
+            assert_eq!(close.quoted_slots()[0].registration, key);
+            assert_eq!(close.into_mining_reservation().err().unwrap().to_string(), "QF1 mining intent remains on REVIEW_HOLD");
+        }
+    }
+    peer_log!("MAD2 dual-signed mining intent checked at EXEC close; local signatures, wrong vote and altered disclosure refused");
+}
+
 pub(super) async fn exercise(
     node: &mut Rig,
     source: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource<'_>,

@@ -2493,7 +2493,14 @@ async fn run(stable: bool, registered: bool) {
                     legacy.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_ballot_ledger_genesis(&base, &bootstrap, panel).unwrap();
                     assert!(legacy.private_mad2_ballot_ledger());
                     assert!(!legacy.private_mad2_generations());
-                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_generation_genesis(&base, &bootstrap, panel)
+                    let generations = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_generation_genesis(&base, &bootstrap, panel);
+                    if std::env::var("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").as_deref() == Ok("pre-draw") {
+                        legacy.genesis = generations.unwrap();
+                        assert!(legacy.private_mad2_generations() && !legacy.private_mad2_exec_intent());
+                        kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_exec_intent_genesis(&base, &bootstrap, panel)
+                    } else {
+                        generations
+                    }
                 } else {
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(&base, plan, panel)
                 }.unwrap();
@@ -2903,6 +2910,13 @@ async fn run(stable: bool, registered: bool) {
             *program.last_mut().unwrap() ^= 1;
             assert!(inputs.pre_draw_registration_vote(cold.as_ref(), parent, 9, &program).is_err());
             peer_log!("MAD2 signed EXEC slot accepted existing YES before close and release, including cold reopen");
+            let evidence = kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(
+                instance.as_ref().unwrap().identity().descriptor, &artifact.class().unwrap().layout, &metadata,
+            ).unwrap();
+            mad2_registered_qf1::check_mining_intent(
+                &mut node, &rounds, &owner, entries.iter().find(|entry| entry.slot == 9).unwrap(),
+                accepted, evidence, quote_anchor_state.as_ref().unwrap(),
+            );
             return;
         }
         let error = inputs.pre_draw_registration_vote(node.api().as_ref(), parent, 9, &program).unwrap_err();

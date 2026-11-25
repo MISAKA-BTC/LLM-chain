@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const REGISTRATION_DOMAIN: &[u8] = b"MISAKA/private/FOW1/input-owner/v2";
 pub const QF1_LOCAL_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/local-inference/context/v1";
+pub const QF1_BALLOT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/mining-intent/mad2/v1";
 pub const TIR_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/TIR-input/012-byte3/v2";
 pub const MOE2_QUOTE_DOMAIN: &[u8] = b"MISAKA/private/FOW1/MOE2/pre-draw-quote/v1";
 
@@ -19,6 +20,7 @@ pub const MOE2_QUOTE_DOMAIN: &[u8] = b"MISAKA/private/FOW1/MOE2/pre-draw-quote/v
 pub enum ExecRegistrationProfile {
     TirByte3,
     Qf1Local { descriptor: Hash64, source: Hash64 },
+    Qf1BallotIntent { accepted: Hash64, descriptor: Hash64, source: Hash64 },
 }
 
 /// Immutable fields authenticated by the EXEC owner. The caller still
@@ -90,6 +92,13 @@ impl<'a> ExecRegistration<'a> {
                 descriptor: Hash64::from_bytes(*take(&mut bytes)?),
                 source: Hash64::from_bytes(*take(&mut bytes)?),
             }
+        } else if let Some(rest) = bytes.strip_prefix(QF1_BALLOT_CONTEXT_DOMAIN) {
+            bytes = rest;
+            ExecRegistrationProfile::Qf1BallotIntent {
+                accepted: Hash64::from_bytes(*take(&mut bytes)?),
+                descriptor: Hash64::from_bytes(*take(&mut bytes)?),
+                source: Hash64::from_bytes(*take(&mut bytes)?),
+            }
         } else {
             bytes = bytes.strip_prefix(TIR_CONTEXT_DOMAIN).ok_or(Encoding)?;
             ExecRegistrationProfile::TirByte3
@@ -149,7 +158,8 @@ impl<'a> ExecRegistration<'a> {
             {
                 return Err(Terms);
             }
-            ExecRegistrationProfile::Qf1Local { .. }
+            ExecRegistrationProfile::Qf1BallotIntent { .. } if quote.is_none() => return Err(Terms),
+            ExecRegistrationProfile::Qf1Local { .. } | ExecRegistrationProfile::Qf1BallotIntent { .. }
                 if vocab != crate::palw_qf1::VOCAB
                     || max_positions != crate::palw_qf1::CONTEXT
                     || decode_tokens > crate::palw_qf1::MAX_NEW =>
