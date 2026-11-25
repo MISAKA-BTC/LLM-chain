@@ -1223,3 +1223,13 @@ Rust 1.93.0、locked/offline、RAM上で逐次検証。`palw_security_certificat
 RAM上でRust 1.93.0の `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` を逐次実行した。登録tokenizer、native certificate、producer consentを指定し、Court expiryを `clear`、`MISAKA_PRIVATE_TB1_RETAIN_EXEC_ROOTS=1` としたケースは1件成功（23.53秒）。正規の数値work keyを復元し、同じヘッダー・署名のまま先頭2取引を交換したOriginalとEXEC closeの双方で履歴不一致を検出した。CourtはReplayVerified、独立認証は未成立。Court expiryを `case` に変更してretain設定を外したケースは1件成功（18.80秒）。未決事件の期限時はUnverifiedだった。
 
 11月26日の再計画後の実装セッションを1本消化した。第4回の終了条件は未達。現行の隔離登録は3種とも有償の採掘予約を許さず、通常受賞側でも価格付け済みworker報酬が確定していない。TB1自然成熟・通常配送の検証と、FOW1の適格な登録から独立認証・価格付け・権利消費までの接続に追加2本を見込む。その後のQF1、MAD2、MOE2、全状態と容量の照合は各1本。再計画起点から全対象判定は通算7本目（残り6本）、合格後の総合試験は8本目（残り7本）の見積り。次のTB1試験は対象genesis、検証者年齢、pruning point、release残存期間を保存履歴から確認して選ぶ。
+
+### 再計画後2本目・保存claimを通常TB1 holder付きで再開する入口
+
+4ピアのclaim再開スクリプトはproducerとpanelを起動していたが、holderの起動引数を渡していなかった。`scripts/drills/tb1_resume_claim.py --with-holders` は登録時の4組のVSS経路と元のcustodyを使用する。genesis・rules・元のEXEC checkpoint、closeの状態root・verifier cut、保存時計を照合する。各holderの既存のEXEC/PANEL journalを確認し、起動時に各ノードで同じEXEC closeが選択枝にあることをヘッダーで検査する。共通tipごとにcloseのDAAで4台のsettlementを照合し、pruning pointと一緒に記録する。開始前からのreleaseファイルと新規ファイル名を分けて記録する。ファイル名だけではshareやcertificateの受理は判定できない。
+
+既存の `scheduled-native-close/close.borsh` を `tb1-ready-fixture --read-verifier-cut` で読み直した。EXEC closeはDAA 8、年齢条件を満たせる最初のDAAは5040、期限は200000（exclusive）。保存した実claim枝の最終観測はDAA 43。4つの登録済みloopbackポートを順に確保・解放でき、journalは各2本、releaseファイルは各0件。異なるgenesis・rules・開始checkpoint・不一致のVSS経路を拒否した。空き6.9 GiBの実媒体で `--with-holders` の再開入口は作業ディレクトリ作成前に容量下限で停止した。ノード起動、自然成熟、新規配送の観測は未実施。
+
+RAMで `cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_certifies_pruned_panel_from_native_ready -- --test-threads=1` が1件成功（26.41秒）。この短時間試験は成熟仕事量をfixtureから供給する。実成熟の再開コマンドは第3回の `tb1_resume_claim.py` に `--with-holders` を付ける。共通tip・settlement・releaseファイルを観測する150秒の枠が満了しても、自然成熟の合格を意味しない。
+
+再計画後の消化は2本。通算7本目の全対象判定まで残り5本の計画枠がある。自然成熟の実証は、同一genesisの成熟履歴と物理容量下限が揃った時点に持ち越す。この依存が未解決の間は通算7本目に全件合格できるか確定できない。
