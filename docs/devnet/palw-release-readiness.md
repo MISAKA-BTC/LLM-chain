@@ -5,7 +5,7 @@
 | 経路・SPEC | 確認した実装入口 | 拒否・保持条件 | 残る公開候補の検証 |
 |---|---|---|---|
 | TFO3・ADR-0176 | private node、PFS3受理、selected state、cold-settlement | quantumの二重使用を拒否。未認証Finalでは報酬を保持 | S3で実受賞の決済・再起動・reorgを確認。全経路接続後の公開候補総合試験が残る |
-| Pruned Node・RFC-v2 0012 | pruning processor、palw_pruning_capture_v1、row_stream_v1、PALW retention janitor、storage_capacity | pruning pointの状態を確保してから削除。保持義務が不明な資料は保持 | 全対象状態でArchivalとroot一致、新規ピアのPruned IBD、実回収量・増加率と予算 |
+| Pruned Node・RFC-v2 0012 | pruning processor、palw_pruning_capture_v1、row_stream_v1、PALW retention janitor、storage_capacity | pruning pointの状態を確保してから削除。保持義務が不明な資料は保持 | Round 16のTCP取込点でroot・UTXO一致。選択先端までの同期、全対象状態、実回収量・増加率と予算 |
 | TB1・RFC-0061、ADR-0229 | palw_tb1、private_tb1_close、remoteのtb1_exposure | 資格・署名・期限・finalityを検査。finality撤回後のshare公開を停止 | 隔離3プロセスの証跡あり。通常Nodeとholderの配信、再起動、EXEC/PANEL双方の端から端までの確認 |
 | FOW1・RFC-0062、ADR-0230 | TB1 EXEC登録、TIR実行、QF1 Readoutとwork carrier | 入力・seed・契約・Ticketの一致、採用basisに応じた評価条件 | 実LLM内部値から裁定・権利消費まで同一claimで追跡 |
 | QF1・RFC-0066、ADR-0234 | tir/lower、tir/exec、qf1_local、palw_qf1のCourt、qf1_terminal_court | REVIEW_HOLD。artifact、tokenizer、trace、Readoutの一致 | 資料の期限とreorg、実機評価、通常受付とFinal後の権利を隔離profileで照合。公開採掘は別途承認 |
@@ -429,3 +429,11 @@ DAA 8667の保存状態から既存S3を1回再開した。制限は300秒、空
 決済後の保存世代を再起動し、2ピアで6ブロックを直接延長した。別の3ピアでは2ブロックを外して同じ6ブロックを採用した。切替後のDAA 8707で、3ピアのrootは直接延長した2ピアと一致した。元の受賞・決済は共通祖先にあり、分岐前後で同じ報酬outpoint、決済frontier 8247、量子0の消費を確認した。再提出は `QuantumAlreadySpent` で拒否され、3つの停止DBで受賞ブロックのjournalを巻き戻して再適用し、全状態を復元した。実行は218.1秒。終了後、保存世代の全19,394項目がmanifestと一致した。[決済後の分岐と再適用記録](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-settled-reorg.json)
 
 再現時は上記reorgコマンドから `--pending-award` を外し、決済済み世代を指定する。使用したRocksDB presetは `private-palw`、外側の監視は300秒、空き容量下限12 GiBとした。
+
+### Pruned NodeでのRound 16取込完了と後続ブロック
+
+genesisだけを持つ受信側がTCPで全74,920ヘッダーを検証し、DAA 13798のoverlay・EVM・PALWと73件のUTXOを取得した。修正前はstaging採用後、UTXOをvirtualに適用する際に公開ビューからnative決済を再評価していた。取込中はこのビューが不完全として停止するため、検証済みのEVM latestが消え、同じ世代の完了検査で拒否されて参加は隔離された。
+
+DNS retirement後の非genesis取込では、EVM sidecarで検証・設定したlatestをUTXO適用中も保持するよう修正した。取込の完了には、選択親・UTXO位置・PALW・overlay・EVM実行とlatest・import世代の従来の照合が必要。通常の先端選択では引き続きnative決済からheadを導出する。
+
+修正後、受信側は安定状態になったDAA 13798で、Archival側と同じPALW rootと73件すべてのUTXOを返した。後続ブロック本体は最後の進捗出力が27,027件（36%）で、300秒の観測期限に達した。先端DAA 51258との一致を求める試験全体はFAILED。空き容量の最小観測値は15,189,344,256バイト。原本118ファイルを試験前後で保存manifestと照合し、関連の短時間試験9件が通過した。再現には上記のRound 16 TCPコマンドを使う。[取込前後と先端同期の観測結果](../evidence/palw/pruned-ibd-2026-11-25/round16-tcp-import.json)

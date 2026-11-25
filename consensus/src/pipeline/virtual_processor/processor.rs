@@ -1458,6 +1458,11 @@ pub(super) mod tokenizer_registration_v1;
 pub(crate) use palw_evm_asof_v2::NativeEvmAsOfFaultV2;
 pub use palw_pruning_capture_v1::PalwPruningCaptureFaultV1;
 
+enum VirtualEvmHeads {
+    DeriveFromSelection,
+    KeepImported,
+}
+
 impl VirtualStateProcessor {
     #[cfg(test)]
     pub(crate) fn set_template_time_for_test(&self, now: u64) {
@@ -2095,6 +2100,7 @@ impl VirtualStateProcessor {
             // set as-of the new sink (= the virtual block's selected parent).
             &accumulated_bond_view,
             &chain_path,
+            VirtualEvmHeads::DeriveFromSelection,
         ) {
             Ok(state) => state,
             Err(RuleError::LocalNativeCapacityUnavailable(unavailable)) => {
@@ -3696,6 +3702,7 @@ impl VirtualStateProcessor {
         // side-effect; inert until PR-16.4-b2 consumes it.
         selected_parent_bond_view: &ActiveBondView,
         chain_path: &ChainPath,
+        evm_heads: VirtualEvmHeads,
     ) -> Result<Arc<VirtualState>, RuleError> {
         let new_virtual_state = self.calculate_virtual_state(
             &virtual_read,
@@ -3705,7 +3712,7 @@ impl VirtualStateProcessor {
             accumulated_diff,
             selected_parent_bond_view,
         )?;
-        self.commit_virtual_state(virtual_read, new_virtual_state.clone(), accumulated_diff, chain_path);
+        self.commit_virtual_state(virtual_read, new_virtual_state.clone(), accumulated_diff, chain_path, evm_heads);
         Ok(new_virtual_state)
     }
 
@@ -4070,6 +4077,7 @@ impl VirtualStateProcessor {
         new_virtual_state: Arc<VirtualState>,
         accumulated_diff: &UtxoDiff,
         chain_path: &ChainPath,
+        evm_heads: VirtualEvmHeads,
     ) {
         let mut batch = WriteBatch::default();
         let mut virtual_write = RwLockUpgradableReadGuard::upgrade(virtual_read);
@@ -4100,7 +4108,9 @@ impl VirtualStateProcessor {
 
         // kaspa-pq EVM Lane v0.4 (§10 / invariant I3): a virtual change only
         // MOVES the canonical EVM head pointers — no execution happens here.
-        self.update_evm_canonical_heads(&mut batch, dns_sink);
+        if matches!(evm_heads, VirtualEvmHeads::DeriveFromSelection) {
+            self.update_evm_canonical_heads(&mut batch, dns_sink);
+        }
 
         // kaspa-pq EVM Lane v0.4 (§16 RPC / canonical-index fix): the canonical
         // `evm_number → L1 hash` map follows the selected chain (detach/attach),
@@ -6349,6 +6359,7 @@ impl VirtualStateProcessor {
             Arc::new(VirtualState::from_genesis(&self.genesis, self.ghostdag_manager.ghostdag(&[self.genesis.hash]))),
             &Default::default(),
             &Default::default(),
+            VirtualEvmHeads::DeriveFromSelection,
         );
         Ok(())
     }
@@ -6697,6 +6708,14 @@ impl VirtualStateProcessor {
             // current network (overlay dormant), so this is inert.
             &self.initial_active_bond_view(),
             &ChainPath::default(),
+            // The retired-DNS sidecar sets latest to the verified execution and
+            // clears confidence labels. Native settlement cannot derive heads
+            // from a published view while this UTXO import is incomplete.
+            if new_pruning_point != self.genesis.hash && self.dns_retired_at(new_pruning_point_header.daa_score) {
+                VirtualEvmHeads::KeepImported
+            } else {
+                VirtualEvmHeads::DeriveFromSelection
+            },
         )?;
 
         // Genesis initialization imports its pinned premine directly, without a

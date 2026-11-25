@@ -529,7 +529,8 @@ async fn round16_archival_to_genesis_node_over_tcp() {
     let target = WireNode::start(dst_factory.clone(), &pruned, dst_notifications, run.path().join("dst-addresses"), false);
     let initial_dir = dst_factory.retained_fixture_active_directory_v1();
     assert!(dst_factory.retained_fixture_active_consensus_v1().get_header(point).is_err());
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
+    // The retained suffix has 74,920 selected-chain headers after the pruning point.
+    let result = tokio::time::timeout(Duration::from_secs(300), async {
         let address = source.address.unwrap().to_string();
         while target.adaptor.connect_peer(address.clone()).await.is_err() {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -538,8 +539,28 @@ async fn round16_archival_to_genesis_node_over_tcp() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         source.announce(tip).await;
+        let mut checked_import = false;
         loop {
             let active = dst_factory.retained_fixture_active_consensus_v1();
+            if !checked_import && target.reset.0.load(Ordering::Relaxed) > 0 && active.is_pruning_utxoset_stable() {
+                let source = src_factory.retained_fixture_active_consensus_v1();
+                assert_ne!(dst_factory.retained_fixture_active_directory_v1(), initial_dir);
+                assert_eq!(active.pruning_point(), point);
+                assert!(active.is_pruning_utxoset_stable());
+                let snapshot = |node: &crate::consensus::Consensus| {
+                    let (captured, state) =
+                        node.storage.palw_state_v2_store.read().load_pruning_snapshot_retained_v1(&bundle.state).unwrap().unwrap();
+                    assert_eq!(captured, point);
+                    state.state_root()
+                };
+                let root = snapshot(&active);
+                assert_eq!(root, snapshot(&source));
+                let rows = active.get_pruning_point_utxos(point, None, 74, false).unwrap();
+                assert_eq!(rows.len(), 73);
+                assert_eq!(rows, source.get_pruning_point_utxos(point, None, 74, false).unwrap());
+                eprintln!("Round 16 TCP: imported point={point} root={root} UTXOs={}", rows.len());
+                checked_import = true;
+            }
             if active.get_sink() == tip && !target.flow.is_ibd_running() {
                 assert_eq!(active.pruning_point(), point);
                 assert!(active.is_pruning_utxoset_stable());
@@ -549,6 +570,7 @@ async fn round16_archival_to_genesis_node_over_tcp() {
                 let load = |node: &crate::consensus::Consensus| {
                     node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap().1.state_root()
                 };
+                assert!(checked_import);
                 assert_eq!(load(&active), load(&source));
                 assert_eq!(wire_rows(&active), wire_rows(&source));
                 break;
