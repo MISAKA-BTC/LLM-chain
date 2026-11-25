@@ -408,7 +408,10 @@ impl Fow1CertificationSubjectV1 {
     }
 
     pub(crate) fn with_original_producer(mut self, parent: &PalwChainStateV2, txs: &[crate::tx::Transaction]) -> Result<Self, &'static str> {
-        self.producer = crate::palw_tb1::exec_registration::original_producer(txs, parent, self.beneficiary, &self.producer_consent)?;
+        self.producer = match parent.qf1_original_producer(self.source.claim, self.original_block) {
+            Some(bond) => Some(bond),
+            None => crate::palw_tb1::exec_registration::original_producer(txs, parent, self.beneficiary, &self.producer_consent)?,
+        };
         Ok(self)
     }
 

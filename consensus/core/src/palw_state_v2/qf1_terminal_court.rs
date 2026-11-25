@@ -102,6 +102,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         b'C' => PanelCloseReceipt::scan_native_wire_v1(frame),
         b'S' => ExecCertificateReceipt::scan_native_wire_v1(frame),
         b'R' => <(Hash64, u64)>::scan_native_wire_v1(frame),
+        b'b' => PalwBondKeyV2::scan_native_wire_v1(frame),
         b'D' => PanelReplayDuty::scan_native_wire_v1(frame),
         b'A' | b'I' | b'W' => Hash64::scan_native_wire_v1(frame),
         b'O' => CourtStatus::scan_native_wire_v1(frame),
@@ -293,6 +294,14 @@ impl PalwChainStateV2 {
 
     pub fn qf1_original_receipt(&self, original: Hash64) -> Option<(Hash64, u64)> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'R', &original.as_bytes()))
+    }
+
+    /// Verified producer of the Original admitted from this exact block.
+    pub fn qf1_original_producer(&self, original: Hash64, block: Hash64) -> Option<PalwBondKeyV2> {
+        if self.qf1_original_receipt(original)?.0 != block {
+            return None;
+        }
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'b', &original.as_bytes()))
     }
 
     pub(crate) fn qf1_final_work_owner(&self, work: Hash64) -> Option<Hash64> {
@@ -510,6 +519,9 @@ pub(super) fn fold_terminal_court(
                 };
                 let bytes = borsh::to_vec(&intake).expect("fixed QF1 PANEL intake receipt");
                 builder.write_kernel_row(TABLE, intake_key, Some(bytes))?;
+            }
+            if let Some(producer) = original.producer {
+                builder.write_kernel_row(TABLE, key(b'b', &original.original.as_bytes()), Some(borsh::to_vec(&producer).expect("fixed bond")))?;
             }
             let receipt = borsh::to_vec(&(original.block, original.deadline)).expect("fixed QF1 Original receipt");
             return builder.write_kernel_row(TABLE, key(b'R', &original.original.as_bytes()), Some(receipt));

@@ -1750,6 +1750,22 @@ async fn exercise_prepared_exec_certificate(
         let (tip, state) = node.chain.tip_state();
         assert_eq!(tip, block.hash());
         assert_eq!(state.qf1_original_verification(claim), expected);
+        let producer = expected.and_then(|_| std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").map(|_| node.chain.bonds[0]));
+        assert_eq!(state.qf1_original_producer(claim, tip), producer);
+        assert!(state.qf1_original_producer(claim, close.hash()).is_none());
+        if producer.is_some() {
+            use kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2;
+            let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&state)).unwrap();
+            let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap()
+                .into_state(&node.bundle.state, Some(state.state_root())).unwrap();
+            assert_eq!(restored.qf1_original_producer(claim, tip), producer);
+            let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(tip).unwrap();
+            let previous = revert_delta_v2(&restored, &journal, &node.bundle.state).unwrap();
+            assert!(previous.qf1_original_producer(claim, tip).is_none());
+            let reapplied = apply_delta_v2(&previous, &journal, &node.bundle.state).unwrap();
+            assert_eq!(reapplied.state_root(), state.state_root());
+            assert_eq!(reapplied.qf1_original_producer(claim, tip), producer);
+        }
         let mut intake = state.qf1_panel_intake(close.hash(), tip).unwrap();
         let admitted = expected.map(|_| {
             (

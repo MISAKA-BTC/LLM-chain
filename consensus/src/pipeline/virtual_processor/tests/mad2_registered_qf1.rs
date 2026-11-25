@@ -446,6 +446,17 @@ pub(super) async fn exercise(
         borsh::object_length(&vote_row).unwrap(),
         borsh::object_length(&proposal).unwrap()
     );
+    if std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").is_some() {
+        let claim = source.reference.claim;
+        let original = cold_state.qf1_original_receipt(claim).unwrap().0;
+        let mut batch = rocksdb::WriteBatch::default();
+        vp.block_transactions_store.delete_batch(&mut batch, original).unwrap();
+        vp.db.write(batch).unwrap();
+        assert!(cold.get_block(original).is_err());
+        let (_, retained) = vp.palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
+        assert_eq!(retained.qf1_original_producer(claim, original), Some(node.chain.bonds[0]));
+        assert_eq!(retained.state_root(), at_quorum.state_root());
+    }
     use kaspa_consensus_core::palw_state_v2::Mad2Undecided;
     let mut miner = new_miner_data();
     miner.extra_data.clear();

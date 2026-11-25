@@ -1006,3 +1006,11 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 署名済み登録の受取人に対応するbondと同意署名を固定長のlifecycle payload（FOW1PR01）で運ぶ。ノードの仕事読取りが、選択親の受理記録にあるOriginalブロックの取引を調べる。該当取引が1件なら登録受取人・bond鍵・network・登録キー・slotを検証し、認証対象にproducerを保持する。成功Finalの入力から任意のproducerと署名を指定する欄を取り除いた。該当取引0件では既存の評価用仕事を復元できるが、この対象で成功Finalを確定することはできない。
 
 料金付きの3件目の取引として同意をOriginalに同梱し、通常テンプレートからブロックを受理して、Nodeが当選仕事と同じ登録のproducer bondを復元した。前掲の登録済み投票fixture（10.78秒）とCourt期限fixture（23.26秒）に環境変数 `MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` を加えた。同じバイナリで変数を外し、producer未設定の従来の評価経路も確認した（10.58秒、23.16秒）。CoreのGate C fold 6件が成功し、重複・短い署名・別slot・受取人違い・同意なしでの成功Finalを拒否した。Original本文を取得できる隔離Nodeでの確認。pruning後に同意を復元する経路、通常の採掘資格に基づく成功Final生成、実支払は未検証。
+
+### 第4回・Original本文回収後のproducer帰属（11月26日）
+
+認証済みEXEC closeからOriginalを受理する際、同意署名に成功したproducerのbond outpointだけを受理記録と同じdeltaに保存する。値は取引ID 64 Bと出力index 4 B。署名4,627 Bは追加行に含めない。読取りはclaimと収録元ブロックの双方を照合する。同意なし・不正な同意から帰属行を作らず、OriginalのCourt受付を維持する。旧状態に帰属行がない場合、仕事の読取りでは既存の本文検証を使用する。
+
+実ノードの隔離fixtureで、正しい同意を持つOriginalの帰属を期待root付きsnapshotから復元し、受理deltaの逆適用で行が消え、順適用で元のrootとbondが戻った。再度開いた試験用checkpointからOriginal本文を削除して取得不能であることを確認し、その状態でも同じbondを読めた。登録投票・Court期限fixtureは同意ありで10.84秒・23.24秒、同意なしで10.55秒・23.07秒。別提案のYES/NO試験は0.62秒。68 Bは値の論理長。空のPruned NodeのIBD、仕事全体の本文なし再構成、全対象状態の物理容量予算は別の検証を要する。
+
+この隔離fixtureのQF1登録はlocal inference用で、EXEC closeの `into_mining_reservation` は当該profileからの報酬予約を明示的に拒否する。通常の成功Finalに必要な予約を得るには、採用根拠と技術条件を検査する採掘用の登録入口が必要である。

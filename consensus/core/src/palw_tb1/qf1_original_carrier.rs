@@ -91,6 +91,7 @@ pub struct Qf1OriginalAdmission {
     pub(crate) block: Hash64,
     pub(crate) deadline: u64,
     pub(crate) panel_intake: Option<CertifiedQf1Original>,
+    pub(crate) producer: Option<crate::palw_state_v2::PalwBondKeyV2>,
 }
 
 #[derive(Clone)]
@@ -119,6 +120,7 @@ impl Qf1OriginalAdmission {
             block: block.hash(),
             deadline: registration.deadline_exclusive_daa,
             panel_intake: None,
+            producer: None,
         })
     }
 
@@ -145,10 +147,16 @@ impl Qf1OriginalAdmission {
             return Err("QF1 PANEL slot already has an Original");
         }
         let (_, registration, funding_ref, _) = authenticate_certified_original(chain, parent, source, close, block)?;
+        // Invalid or missing economic consent cannot erase the Court's
+        // evidence for an otherwise admissible Original.
+        let consent = super::exec_registration::producer_consent_message(chain, &registration.key, reference.slot);
+        let producer = super::exec_registration::original_producer(&block.transactions, parent, registration.beneficiary, &consent)
+            .ok().flatten();
         Ok(Self {
             original: source.reference.claim,
             block: block.hash(),
             deadline: registration.deadline_exclusive_daa,
+            producer,
             panel_intake: Some(CertifiedQf1Original {
                 close: source.reference.close,
                 slot: source.reference.slot,
