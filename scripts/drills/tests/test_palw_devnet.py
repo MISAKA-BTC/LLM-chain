@@ -222,6 +222,33 @@ class DevnetTests(unittest.TestCase):
             self.assertEqual(report['snapshots']['checkpoint']['other']['logicalBytes'], 5)
             self.assertIsNone(report['current']['consensusSst']['filePrivateBytes'])
 
+    def test_storage_counts_links_across_generations_and_outside_the_report(self):
+        import os
+        from unittest.mock import patch
+        from palw_devnet_storage import storage_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            generation = home.parent / '.home.snapshots/milestone'
+            generation.mkdir(parents=True)
+            shared = home / 'award'
+            shared.write_bytes(b'award')
+            os.link(shared, generation / 'award')
+            os.link(shared, home / 'alias')
+            outside = Path(tmp) / 'outside'
+            outside.write_bytes(b'keep')
+            os.link(outside, generation / 'retained')
+            with patch('palw_devnet_storage.private_extent_reader', return_value=lambda p: p.stat().st_size):
+                report = storage_report(home)
+            for group in (report['current']['other'], report['snapshots']['milestone']['other']):
+                self.assertEqual(group['scopePrivateBytes'], 0)
+            self.assertEqual(report['current']['other']['externallyLinkedFiles'], 1)
+            self.assertEqual(report['snapshots']['milestone']['other']['externallyLinkedFiles'], 2)
+            unique = report['uniqueFiles']
+            self.assertEqual((unique['files'], unique['logicalBytes'], unique['filePrivateBytes']), (2, 9, 9))
+            self.assertEqual((unique['scopePrivateBytes'], unique['externallyLinkedFiles']), (5, 1))
+
     def test_rolling_snapshots_preserve_milestones_and_last_two_generations(self):
         from palw_devnet_snapshot import snapshot, restore
         from unittest.mock import patch

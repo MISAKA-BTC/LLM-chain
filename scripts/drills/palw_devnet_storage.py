@@ -1,11 +1,13 @@
 """Read-only file and volume accounting for cold devnet homes and their snapshots."""
 import ctypes
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
 import stat
 import struct
 import sys
+from typing import Optional
 
 
 def private_extent_reader():
@@ -47,9 +49,57 @@ def category(path):
     return 'other'
 
 
-def measure_tree(root, private_size):
-    groups = {}
-    seen = set()
+def add_private(group, field, value):
+    if group[field] is not None:
+        group[field] = None if value is None else group[field] + value
+
+
+def empty_usage():
+    return dict(files=0, logicalBytes=0, allocatedBytes=0, filePrivateBytes=0, scopePrivateBytes=0, externallyLinkedFiles=0)
+
+
+@dataclass
+class LinkedFile:
+    seen: int
+    total: int
+    group: dict
+    private: Optional[int]
+
+
+class StorageScope:
+    """Charge an inode once. Its file-private extents belong to this scope only if all links are here."""
+
+    def __init__(self):
+        self.groups = {}
+        self.links = {}
+
+    def count(self, key, metadata, inode, private):
+        if inode in self.links:
+            self.links[inode].seen += 1
+            return
+        if key not in self.groups:
+            self.groups[key] = empty_usage()
+        group = self.groups[key]
+        group['files'] += 1
+        group['logicalBytes'] += metadata.st_size
+        group['allocatedBytes'] += metadata.st_blocks * 512
+        add_private(group, 'filePrivateBytes', private)
+        if metadata.st_nlink > 1:
+            self.links[inode] = LinkedFile(1, metadata.st_nlink, group, private)
+        else:
+            add_private(group, 'scopePrivateBytes', private)
+
+    def finish(self):
+        for link in self.links.values():
+            if link.seen == link.total:
+                add_private(link.group, 'scopePrivateBytes', link.private)
+            else:
+                link.group['externallyLinkedFiles'] += 1
+        return self.groups
+
+
+def measure_tree(root, private_size, combined):
+    scope = StorageScope()
 
     def fail(error):
         raise error
@@ -61,19 +111,11 @@ def measure_tree(root, private_size):
             if not stat.S_ISREG(metadata.st_mode):
                 continue
             inode = metadata.st_dev, metadata.st_ino
-            if metadata.st_nlink > 1:
-                if inode in seen:
-                    continue
-                seen.add(inode)
-            key = category(path.relative_to(root))
-            group = groups.setdefault(key, dict(files=0, logicalBytes=0, allocatedBytes=0, filePrivateBytes=0))
-            group['files'] += 1
-            group['logicalBytes'] += metadata.st_size
-            group['allocatedBytes'] += metadata.st_blocks * 512
-            if group['filePrivateBytes'] is not None:
-                private = private_size(path)
-                group['filePrivateBytes'] = None if private is None else group['filePrivateBytes'] + private
-    return groups
+            prior = combined.links.get(inode)
+            private = prior.private if prior else private_size(path)
+            scope.count(category(path.relative_to(root)), metadata, inode, private)
+            combined.count('total', metadata, inode, private)
+    return scope.finish()
 
 
 def storage_report(home):
@@ -81,10 +123,12 @@ def storage_report(home):
         raise ValueError('storage requires an existing home')
     read_private = private_extent_reader()
     store = home.parent / ('.' + home.name + '.snapshots')
+    combined = StorageScope()
+    current = measure_tree(home, read_private, combined)
     generations = {}
     if store.exists():
         for path in sorted(store.iterdir()):
             if path.is_dir() and not path.is_symlink():
-                generations[path.name] = measure_tree(path, read_private)
-    return dict(home=str(home), current=measure_tree(home, read_private), snapshots=generations,
+                generations[path.name] = measure_tree(path, read_private, combined)
+    return dict(home=str(home), current=current, snapshots=generations, uniqueFiles=combined.finish().get('total', empty_usage()),
                 volumeFreeBytes=shutil.disk_usage(home).free)

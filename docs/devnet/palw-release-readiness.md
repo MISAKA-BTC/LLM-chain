@@ -286,3 +286,11 @@ python3 scripts/drills/copy_closed_rocksdb.py "$db" "$scratch"
 ```
 
 新しいコピー経路を通る `verify_recovery_pruning_snapshot_at_selected_successor` は1.17秒で成功した。Round 16のDAA 13798でUTXO 73件、EVM commitment、クラス宣言2件、直後のヘッダーに対するPALW rootを照合した。復旧の前後で原本118ファイルのSHA-256が保存manifestに一致した。空の受信ノードへのTCP IBD完了は引き続き未確認。
+
+### 停止ホームと保存世代を合わせた容量
+
+`scripts/palw-devnet storage --home "$HOME/.local/share/misaka-tfo3-award/network-s3"` の `uniqueFiles` は、ホーム・snapshot・復元前バックアップを通じて同じdevice/inodeを一度だけ数える。各ツリーと全体の `scopePrivateBytes` は、その範囲に全ハードリンクがあるファイルの専有データ量。範囲外にもリンクがあるinodeは `externallyLinkedFiles` に数える。APFSの共有clone extentとディレクトリ管理領域は専有データ量の対象外。ファイル専有量を取得できない場合、対象ファイルを含む専有量はnullとなる。
+
+停止中のS3ホームと隣接9ディレクトリ（復元前バックアップ1件を含む）で、123,128ファイル、論理230,866,673,401バイト、inode別の割当合計231,138,308,096バイト、APFSファイル専有40,603,078,656バイトを観測した。世代間のハードリンクによる重複計上はこの台帳では0件。DAA 8602から8667の保存世代で3ピア合計のconsensus SSTは61,044,057バイト増、blobは変化なし、WALは114,599,049バイト減、全区分の論理合計は56,986,846バイト減だった。この65 DAA間の差から長期増加率は算出していない。
+
+`python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py` は27件成功。ハードリンクfixtureで、同じホーム内の別名、ホームと保存世代の共有、診断範囲外にあるリンクを区別した。
