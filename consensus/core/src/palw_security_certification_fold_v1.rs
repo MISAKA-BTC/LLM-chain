@@ -1754,7 +1754,17 @@ mod gc_duty_tests {
         for n in 2..=4 {
             let signed = vote(n);
             if drawn.draws.contains(&signed.verifier) {
+                let duties = |s: &PalwChainStateV2, n, daa| fow1_certification_duties_v1(s, &params, &bond(n), daa);
+                let owed = duties(&tb.state, n, 15);
+                assert_eq!(owed.len(), 1);
+                let duty = owed[0];
+                assert_eq!((duty.certification_id, duty.original, duty.original_block), (signed.exam, claim, h(82)));
+                assert_eq!(duty.positions as usize, drawn.draws.iter().filter(|v| **v == signed.verifier).count());
+                assert!(duties(&tb.state, 1, 15).is_empty());
+                assert!(duties(&tb.state, n, drawn.deadline_daa).is_empty());
+                assert!(duties(&reapplied, n, 15).is_empty());
                 try_attest_claim_certification_v1(&mut tb, &at(15), &bond(n), &signed).unwrap().unwrap();
+                assert!(duties(&tb.state, n, 15).is_empty());
                 assert!(try_attest_claim_certification_v1(&mut tb, &at(15), &bond(n), &signed).unwrap().is_err());
                 assert!(tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n)) > 0);
             }

@@ -1180,3 +1180,11 @@ Rust 1.93.0、locked/offline、RAM上の逐次検証。consensus-coreのフィ�
 この検査は支払候補時点の成熟を評価する。成熟の初回成立をラッチする処理、通常の採掘候補からの成功Final生成、FOW1専用のGate C担当発見・独立再実行、価格付け後の実支払が残る。既存のノード用 `palw_certification_duties_v1` が返す対象はchain claimとowning39 mining claimである。今回の成功Finalと投票はcore fixtureから渡した。
 
 再現はRust 1.93.0で `cargo test --locked --offline -p kaspa-consensus-core --lib FILTER -- --test-threads=1`。RAM上で `palw_security_certification_fold_v1::` は7件、`vesting_fold_v1::` は25件、`moe2::settlement::` は4件成功した。Final時1件・必要な後続anchorが2件のケースで、1件追加時は保留し、2件追加時は成熟し、その状態からlicenceが停止すると未ラッチの支払は保留した。Finalのdelta巻戻しで件数が消え、再適用で件数1と同一rootに戻った。wire検査は64・72バイトを受理し、63・71バイトを拒否した。`cargo build --locked --offline -p kaspa-consensus --lib` も成功。新規Pruned IBDと実支払は未検証。
+
+### 第4回・独立Gate C検証者によるFOW1担当の読取りと再実行
+
+隔離用ノードのConsensusApiに、指定した選択sinkとbondの `fow1_certification_duties_v1` を接続した。成功Finalの認証行から、現役bondに割り当てられた未投票の抽選席数、exam、元のOriginalと収録ブロック、投票期限を返す。PANEL担当と独立認証の担当は異なる抽選で決まる。読取りは期限に到達した時点で新たな仕事の開始を止める。既存の合意側の投票受理期限は従来どおり。
+
+private remoteの `BranchExecInput::replay_fow1_certification` は、native EXEC証明書、指定examの担当、署名済みOriginalと選択履歴を照合し、登録済みモデルで入力、回答、Readout、traceを再計算する。再実行結果の全件数・根・Ticket、署名済み目標、選択sink、pruning import世代、未投票の担当を確認した場合にだけ、既存のGate C署名対象を返す。PANELの返信署名を転用する処理はない。通常サービスでの継続的な担当取得・署名・配送、通常の採掘Finalから認証・支払までの実証は残る。
+
+Rust 1.93.0、locked/offline、RAM上で逐次検証。前節と同じcoreフィルタ `palw_security_certification_fold_v1::` は7件成功（0.20秒）。fixtureの成功Finalと独立抽選から、当選bondのexam、Original収録ブロック、重複抽選の席数を照合し、未抽選・非当選・期限到達・投票済みを除外した。登録tokenizer、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` が1件成功（23.56秒）。実ノードは異なるsinkとPANELのdutyを拒否し、通常のPANEL再実行を完了した。このOriginalには独立認証がなく、Gate Cの肯定票生成・送信・決済はこの試験では未検証。

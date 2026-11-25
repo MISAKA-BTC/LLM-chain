@@ -1,6 +1,7 @@
 //! Private PANEL consumers. Candidates and complete-replay duties come from
 //! the earlier native close. The dedicated certificate is the only draw input
 //! that becomes known after that close. No positive vote grants mining credit.
+use crate::tb1_exposure::stable_import_epoch;
 use super::{original::read_published_qf1_original, *};
 use kaspa_consensus_core::{
     palw_native_settlement_v1::NativeSettlementSnapshotV1,
@@ -48,17 +49,63 @@ impl BranchExecInput<'_> {
         if point.daa_score >= draw.deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let (body, owner) = read_published_qf1_original(native, draw.original_block)?;
-        if self.input.read_qf1_original_on_branch(native, self.parent, draw.original_block, &body, &owner)? != original {
-            return Err(invalid("different native PANEL Original"));
+        self.replay_accepted_original(native, draw.original_block, original, instance)?;
+        check_tip()?;
+        Ok(replay_message(&draw.duty, actor))
+    }
+
+    /// Reconstruct the independent verifier's unsigned Gate C object from its
+    /// selected draw and a fresh local execution of the signed Original.
+    pub fn replay_fow1_certification(
+        &self,
+        native: &dyn ConsensusApi,
+        verifier: kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
+        exam: [u8; 64],
+        instance: &LocalInstance<'_>,
+    ) -> io::Result<misaka_palw_kernel::model_eligibility_v1::EligibilityAttestationV1> {
+        use misaka_palw_kernel::model_eligibility_v1::{ELIGIBILITY_ATTESTATION_VERSION_V1, EligibilityAttestationV1, EligibilityVerdictV1};
+        if !self.native_certificate {
+            return Err(invalid("FOW1 certification requires a native EXEC certificate"));
+        }
+        let epoch = stable_import_epoch(native)?;
+        let moved = || io::Error::new(io::ErrorKind::WouldBlock, "FOW1 certification view changed");
+        let read = || {
+            if native.get_sink() != self.parent || stable_import_epoch(native)? != epoch {
+                return Err(moved());
+            }
+            let duties = native.fow1_certification_duties_v1(verifier, self.parent).ok_or_else(moved)?;
+            duties.into_iter().find(|d| d.certification_id == exam).ok_or_else(|| invalid("no outstanding FOW1 certification draw"))
+        };
+        let duty = read()?;
+        let body = self.replay_accepted_original(native, duty.original_block, duty.original, instance)?;
+        if !self.input.terms.threshold()?.admits_ticket_be(&body.ticket) {
+            return Err(invalid("FOW1 replay ticket misses the signed EXEC target"));
+        }
+        if read()? != duty || stable_import_epoch(native)? != epoch || native.get_sink() != self.parent {
+            return Err(moved());
+        }
+        let verifier = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&verifier);
+        let data = borsh::to_vec(&(exam, verifier, duty.original, duty.original_block, body))?;
+        Ok(EligibilityAttestationV1 {
+            version: ELIGIBILITY_ATTESTATION_VERSION_V1, network: self.input.chain, exam, verifier,
+            verdict: EligibilityVerdictV1::Reproduced, claim_mismatches: Vec::new(),
+            transcript: misaka_palw_kernel::hash::id(b"misaka-palw/fow1/gate-c-replay/v1", &data),
+        })
+    }
+
+    fn replay_accepted_original(
+        &self, native: &dyn ConsensusApi, block: Hash64, original: Hash64, instance: &LocalInstance<'_>,
+    ) -> io::Result<LocalOriginalBody> {
+        let (body, owner) = read_published_qf1_original(native, block)?;
+        if self.input.read_qf1_original_on_branch(native, self.parent, block, &body, &owner)? != original {
+            return Err(invalid("different native replay Original"));
         }
         let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
         let replay = self.input.replay_original_trace(instance, len, None).map_err(io::Error::other)?;
         if replay.body() != body {
             return Err(invalid("different replayed local QF1 Original"));
         }
-        check_tip()?;
-        Ok(replay_message(&draw.duty, actor))
+        Ok(body)
     }
 }
 

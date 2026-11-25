@@ -2406,6 +2406,11 @@ async fn exercise_prepared_exec_certificate(
             let api = node.api().as_ref();
             let limit = node.config.params.max_block_mass as usize;
             let branch = inputs.derive_native_at_parent(api, &state, close.hash(), slot.slot, limit).unwrap();
+            let verifier = node.chain.bonds[0];
+            assert_eq!(api.fow1_certification_duties_v1(verifier, branch.parent()), Some(Vec::new()));
+            assert!(api.fow1_certification_duties_v1(verifier, close.hash()).is_none());
+            assert!(branch.replay_fow1_certification(api, verifier, draw.duty, instance).is_err());
+            peer_log!("FOW1 Gate C reader rejects a stale sink and a PANEL draw at the selected Original");
             assert!(branch.replay_native_panel_message(api, &state, original, instance, &outsider.verification_key).is_err());
             assert!(branch.replay_native_panel_message(api, &reverted, original, instance, &selected[0].verification_key).is_err());
             selected

@@ -2404,6 +2404,15 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Independent FOW1 replay duties at this exact selected sink. An unavailable view returns None.
+    fn fow1_certification_duties_v1(
+        &self,
+        _me: crate::palw_state_v2::PalwBondKeyV2,
+        _sink: BlockHash,
+    ) -> Option<Vec<crate::palw_security_certification_v1::Fow1CertificationDutyV1>> {
+        None
+    }
+
     /// **Lane B: one operator bond's standing** at the tip, for the DAA the virtual's next block folds
     /// at ([`crate::palw_operator_da_v1::palw_operator_da_standing_v1`]: its collateral net of slashes,
     /// A-6's room on its free half, the DA exposure it holds) — what the node's seat reserve and its

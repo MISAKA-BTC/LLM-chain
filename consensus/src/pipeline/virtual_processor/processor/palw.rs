@@ -3294,6 +3294,24 @@ impl VirtualStateProcessor {
         Some(kaspa_consensus_core::palw_security_certification_v1::palw_certification_duties_v1(&state, state_params, me, daa))
     }
 
+    pub fn fow1_certification_duties_v1_impl(
+        &self,
+        me: &kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
+        expected_sink: BlockHash,
+    ) -> Option<Vec<kaspa_consensus_core::palw_security_certification_v1::Fow1CertificationDutyV1>> {
+        let Some(from) = self.private_moe2_registration_from else { return Some(Vec::new()) };
+        let params = self.palw_state_params_v2.as_ref()?;
+        let (sink, state) = self.palw_v2_reader_state(params).ok().flatten()?;
+        let point = state.last_point()?;
+        if sink != expected_sink || point.block != sink {
+            return None;
+        }
+        if point.daa_score < from {
+            return Some(Vec::new());
+        }
+        Some(kaspa_consensus_core::palw_security_certification_v1::fow1_certification_duties_v1(&state, params, me, point.daa_score))
+    }
+
     /// **Lane B: one operator bond's standing**, at the tip, for the DAA the virtual's next block folds
     /// at, over the second clock's raw depth there (`palw_operator_da_v1::palw_operator_da_standing_v1`).
     /// `None` with no tip state. A read: node policy, never a block rule.

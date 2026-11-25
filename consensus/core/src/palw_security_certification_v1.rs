@@ -944,6 +944,57 @@ pub fn palw_certification_grief_f64(f: f64, m: u32, k: u32, veto: u32) -> f64 {
     total
 }
 
+/// An independent Gate C draw for an accepted private FOW1 Final.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fow1CertificationDutyV1 {
+    pub certification_id: EligDigestV1,
+    pub original: Hash64,
+    pub original_block: Hash64,
+    pub drawn_daa: u64,
+    pub deadline_daa: u64,
+    pub positions: u32,
+}
+
+pub fn fow1_certification_duties_v1(
+    state: &PalwChainStateV2,
+    params: &crate::palw_state_v2::PalwStateParamsV2,
+    me: &crate::palw_state_v2::PalwBondKeyV2,
+    daa: u64,
+) -> Vec<Fow1CertificationDutyV1> {
+    if !params.rfc0018_v1().is_some_and(|mirror| mirror.gate_c_at(daa))
+        || !state.bond(me).is_some_and(|bond| matches!(bond.status, crate::palw_state_v2::PalwBondStatusV2::Active))
+    {
+        return Vec::new();
+    }
+    let Some(route) = state.kernel_route_state_v1() else { return Vec::new() };
+    let mine = crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(me);
+    let table = PALW_SECURITY_CERTIFICATION_TABLE_V1;
+    let prefix = CERTIFICATION_FOW1_PREFIX_V1;
+    let mut owed = Vec::new();
+    for ((_, key), bytes) in route.aux.range((table, vec![prefix])..(table, vec![prefix + 1])) {
+        let Ok(certification_id) = key[1..].try_into() else { continue };
+        let Ok(row) = borsh::from_slice::<PalwClaimCertificationRowV1>(bytes) else { continue };
+        let Some(positions) = owed_draw_positions(&row, &mine, daa) else { continue };
+        if daa < row.drawn_daa || !fow1_certification_final_stands_v1(state, &row, daa) {
+            continue;
+        }
+        let original = Hash64::from_bytes(row.claim);
+        let Some((original_block, _)) = state.qf1_original_receipt(original) else { continue };
+        owed.push(Fow1CertificationDutyV1 { certification_id, original, original_block, drawn_daa: row.drawn_daa,
+            deadline_daa: row.deadline_daa, positions });
+    }
+    owed.sort_by_key(|d| (d.deadline_daa, d.certification_id));
+    owed
+}
+
+fn owed_draw_positions(row: &PalwClaimCertificationRowV1, mine: &EligDigestV1, daa: u64) -> Option<u32> {
+    if row.anchor.is_none() || row.outcome.is_some() || daa >= row.deadline_daa || row.attestations.iter().any(|a| a.verifier == *mine) {
+        return None;
+    }
+    let positions = u32::try_from(row.draws.iter().filter(|d| *d == mine).count()).ok()?;
+    (positions > 0).then_some(positions)
+}
+
 /// **lane GC-DUTY: one `'S'` / `'V'` certification a drawn bond still owes** (node policy read, never a block rule).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PalwCertificationDutyV1 {
@@ -994,15 +1045,7 @@ pub fn palw_certification_duties_v1(
                 return None;
             }
             let row: PalwClaimCertificationRowV1 = borsh::from_slice(bytes).ok()?;
-            let positions = row.draws.iter().filter(|d| **d == mine).count() as u32;
-            if row.anchor.is_none()
-                || row.outcome.is_some()
-                || daa >= row.deadline_daa
-                || positions == 0
-                || row.attestations.iter().any(|a| a.verifier == mine)
-            {
-                return None;
-            }
+            let positions = owed_draw_positions(&row, &mine, daa)?;
             let claim_id = Hash64::from_bytes(row.claim);
             let facts = (!native).then(|| crate::palw_operator_da_v1::palw_operator_da_claim_facts_v1(state, &claim_id)).flatten();
             let seat_duty = (!native)
