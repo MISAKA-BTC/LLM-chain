@@ -29,7 +29,7 @@ use kaspad_lib::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
---private-probe-profile=native-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
+--private-probe-profile=native-v1|tb1-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
 protected-v3 requires --private-probe-protected-policy=ABSOLUTE_JSON: version 3, complete planning and manifest declarations,
   and tokenizer_policy_path naming an absolute Borsh TokenizerRegistrationPolicyV1. Parsed once; no capacity/price defaults.
   Their common finite activation must follow all shipped prerequisites. Native validators and real PoW remain mandatory.
@@ -48,6 +48,8 @@ Optional --private-probe-source-verifier-economics-policy=ABSOLUTE_BORSH supplie
   source-paid-v1 combines the exact paid-v4 base and this explicit source policy on every node.
   --private-probe-paid-bootstrap-source-policy=ABSOLUTE_BORSH optionally arms the distinct V6 consumer
   (u64 nonzero scheduled activation, PaidBootstrapSourcePolicyV6); all nodes must use the exact same policy.
+tb1-v1 requires --private-probe-tb1-dir=DIR containing public plan.borsh and panel.borsh.
+  Offline first enrollment: --private-probe-enroll-tb1-holder=DIR with plan.borsh, signing.seed, storage.key and outbox/.
 population-v1 additionally requires --private-probe-bonds=N (actual funded registry only).
 g14-v1 (the G14 collusion drill, scripts/drills/g14_collusion_drill.py): --private-probe-g14-at=N (0: every G14 fence from
   genesis; N > 0: testnet-12's shipped rules below N and the DAA-14,000 candidate set from N), --private-probe-g14-set=full|
@@ -147,6 +149,8 @@ fn split(args: Vec<String>) -> Result<PrivateFlags, String> {
                         | "--private-probe-kernel-paid-check"
                         | "--private-probe-kernel-replace"
                         | "--private-probe-retirement-daa"
+                        | "--private-probe-enroll-tb1-holder"
+                        | "--private-probe-tb1-dir"
                         | "--private-probe-g14-at"
                         | "--private-probe-g14-set"
                         | "--private-probe-panel-seats"
@@ -206,6 +210,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         .remove("--private-probe-retirement-daa")
         .map(|n| n.parse::<u64>().map_err(|_| "private retirement DAA must be u64".to_owned()))
         .transpose()?;
+    let enrollment = flags.values.remove("--private-probe-enroll-tb1-holder");
+    let tb1_dir = flags.values.remove("--private-probe-tb1-dir");
+    if (profile == "tb1-v1") != tb1_dir.is_some() || (profile == "tb1-v1" && retirement_daa.is_some()) {
+        return Err("tb1-v1 requires its bootstrap directory and original retirement schedule".into());
+    }
     let g14_at = flags
         .values
         .remove("--private-probe-g14-at")
@@ -414,6 +423,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
     {
         return Err("the PAV3 native custody options require paid-v3 or paid-v4 node mode".into());
     }
+    if enrollment.is_some()
+        && (profile != "tb1-v1" || flags.print || bootstrap.is_some() || paid_output.is_some() || generate.is_some())
+    {
+        return Err("TB1 enrollment requires exclusive tb1-v1 offline mode".into());
+    }
     if !flags.values.is_empty() {
         return Err("unconsumed private option".into());
     }
@@ -447,6 +461,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         _ => None,
     };
     let params = match profile.as_str() {
+        "tb1-v1" => kaspad_lib::private_integration::private_tb1_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "protected-v3" => protected_policy.as_ref().ok_or("protected policy absent")?.params_v3(&salt)?,
         "source-v1" => private_source_bootstrap_params_v1(&salt, Path::new(source_policy.as_ref().ok_or("source policy absent")?))?,
         "source-paid-v1" => private_source_bootstrap_paid_params_with_consumer_v6(
@@ -509,6 +524,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         )?;
         println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
         return Ok(());
+    }
+    if let Some(root) = enrollment {
+        return kaspad_lib::private_integration::enroll_private_tb1_holder(&config.params, Path::new(&root))
+            .map_err(|e| e.to_string());
     }
     if flags.print {
         println!("{}", serde_json::to_string_pretty(&private_probe_manifest(&config)).map_err(|e| e.to_string())?);

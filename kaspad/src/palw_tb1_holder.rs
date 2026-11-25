@@ -38,6 +38,51 @@ fn read_key(path: &Path) -> io::Result<[u8; 32]> {
     Ok(bytes)
 }
 
+fn read_plan(root: &Path) -> io::Result<Tb1BootstrapPlan> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("plan.borsh"))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > 16384 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 plan file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(16385).read_to_end(&mut bytes)?;
+    borsh::from_slice(&bytes)
+}
+
+#[cfg(feature = "private-integration-config")]
+pub fn enroll_private_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
+    use kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for;
+    use misaka_palw_remote::tb1_exposure::Tb1ExposureJournal;
+    let plan = read_plan(root)?;
+    if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
+    }
+    let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
+    read_key(&root.join("storage.key"))?;
+    ReleaseOutbox::open(&root.join("outbox"))?;
+    let slot = plan
+        .holder_keys
+        .iter()
+        .position(|k| k.as_slice() == key.verification_key.as_slice())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "signing key outside bootstrap roster"))?;
+    let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    let rounds = plan.rounds(domain.as_bytes())?;
+    // Publish both complete journals together. An existing enrollment is nonempty
+    // and cannot be replaced by a racing directory rename.
+    let destination = root.join("custody");
+    match std::fs::symlink_metadata(&destination) {
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "custody already exists")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let tmp = tempfile::tempdir_in(root)?;
+    for r in rounds {
+        Tb1ExposureJournal::provision(tmp.path(), &r.id(), &key.verification_key, slot as u32)?;
+    }
+    std::fs::rename(tmp.path(), destination)?;
+    std::fs::File::open(root)?.sync_all()
+}
+
 impl Holder {
     fn poll(&mut self, native: &dyn ConsensusApi) {
         if native.is_consensus_in_transitional_ibd_state() {
@@ -69,14 +114,7 @@ impl Holder {
         if params.private_tb1_bootstrap_plan().is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires an isolated bootstrap genesis"));
         }
-        let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("plan.borsh"))?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() > 16384 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 plan file"));
-        }
-        let mut bytes = Vec::new();
-        file.take(16385).read_to_end(&mut bytes)?;
-        let plan: Tb1BootstrapPlan = borsh::from_slice(&bytes)?;
+        let plan = read_plan(root)?;
         let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
         let storage = read_key(&root.join("storage.key"))?;
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;

@@ -1,0 +1,127 @@
+//! Explicit bootstrap configuration for the feature-only loopback probe.
+use kaspa_consensus_core::{
+    Hash64,
+    config::{
+        drill::{PalwDrillSaltV1, palw_chain_params_v1, palw_drill_network_v1},
+        params::Params,
+    },
+    palw_attempt_v2::palw_network_domain_v2_for,
+    palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis,
+    palw_tb1::{bootstrap::Tb1BootstrapPlan, panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id},
+};
+use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+
+/// Recreate the full policy from the same salt and the two genesis commitments.
+/// Network peers need only the public configuration files.
+pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64) -> Result<Params, String> {
+    let mut params = palw_chain_params_v1(palw_drill_network_v1(), Some(salt)).map_err(|e| format!("salted T12: {e}"))?;
+    // Keep the salted UTXO commitment and the complete coinbase script. The
+    // two TB1 commitments replace the generic drill miner-data label so the
+    // genesis transaction fits the ordinary coinbase payload limit.
+    params.genesis.coinbase_payload = params
+        .genesis
+        .coinbase_payload
+        .strip_suffix(b"misaka-palw-t12-drill")
+        .ok_or("TB1 requires an ordinary drill salt without another private genesis profile")?;
+    params.genesis = palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel).map_err(str::to_owned)?;
+    if params.genesis.coinbase_payload.len() > params.max_coinbase_payload_len {
+        return Err("TB1 genesis exceeds coinbase payload limit".into());
+    }
+    if params.private_tb1_bootstrap_plan() != Some(plan) || params.private_tb1_panel_policy() != Some(panel) {
+        return Err("TB1 genesis did not commit the exact plan and PANEL policy".into());
+    }
+    params.validate_palw_v1().map_err(|e| format!("TB1 configuration: {e}"))?;
+    params.validate_palw_v2().map_err(|e| e.to_string())?;
+    Ok(params)
+}
+
+fn read<T: borsh::BorshDeserialize>(path: &Path) -> Result<T, String> {
+    let file =
+        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("expected a regular TB1 configuration file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(16385).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > 16384 {
+        return Err("oversized TB1 configuration".into());
+    }
+    borsh::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+pub fn private_tb1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
+    let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
+    let params = params_for_ids(salt, plan.id(), policy.id())?;
+    let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    plan.rounds(domain.as_bytes()).map_err(|e| e.to_string())?;
+    use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey as PublicKey;
+    let provider = actor_id(&PublicKey::new(policy.material_provider));
+    let candidates = &policy.candidates;
+    if !(1..=16).contains(&policy.max_originals)
+        || !(1..=candidates.len()).contains(&(policy.seats as usize))
+        || candidates.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        || candidates.iter().any(|&(id, weight)| {
+            id == Hash64::default()
+                || id == provider
+                || weight == 0
+                || weight > kaspa_consensus_core::palw_panel_v2::PALW_DRAW_WEIGHT_MAX_MSK_V1
+        })
+        || plan.holder_keys.iter().any(|k| {
+            let id = actor_id(&PublicKey::new(*k));
+            id == provider || candidates.iter().any(|c| c.0 == id)
+        })
+    {
+        return Err("invalid TB1 PANEL population or overlapping holder/provider identity".into());
+    }
+    Ok(params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libcrux_ml_dsa::ml_dsa_65::generate_key_pair;
+
+    #[test]
+    fn peers_pin_both_files_and_first_enrollment_is_exclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let keys = [1, 2, 3, 4, 5, 6, 7, 8].map(|i| generate_key_pair([i; 32]).verification_key);
+        let mut candidates = [4, 5, 6].map(|i| (actor_id(&keys[i]), 1));
+        candidates.sort();
+        let mut policy =
+            Tb1PanelPolicy { candidates, seats: 2, material_provider: keys[7].as_slice().try_into().unwrap(), max_originals: 1 };
+        let plan = Tb1BootstrapPlan {
+            isolation: Hash64::from_u64_word(17),
+            holder_keys: [0, 1, 2, 3].map(|i| keys[i].as_slice().try_into().unwrap()),
+            exchange_blue: 1,
+            complaint_blue: 3,
+            reveal_blue: 4,
+            consistent_blue: 6,
+            ready_blue: 13,
+            rounds: [[17, 25, 48], [64, 78, 120]],
+        };
+        std::fs::write(path.join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
+        let panel_file = path.join("panel.borsh");
+        std::fs::write(&panel_file, borsh::to_vec(&policy).unwrap()).unwrap();
+        let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+        let p = private_tb1_params(&salt, path).unwrap();
+        assert_eq!(p.private_tb1_bootstrap_plan(), Some(plan.id()));
+        assert_eq!(p.private_tb1_panel_policy(), Some(policy.id()));
+        use std::os::unix::fs::PermissionsExt;
+        for (name, secret) in [("signing.seed", [1; 32]), ("storage.key", [56; 32])] {
+            let file = path.join(name);
+            std::fs::write(&file, secret).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::create_dir(path.join("outbox")).unwrap();
+        super::super::enroll_private_tb1_holder(&p, path).unwrap();
+        assert_eq!(std::fs::read_dir(path.join("custody")).unwrap().count(), 2);
+        assert_eq!(super::super::enroll_private_tb1_holder(&p, path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        policy.max_originals = 2;
+        std::fs::write(&panel_file, borsh::to_vec(&policy).unwrap()).unwrap();
+        assert_ne!(private_tb1_params(&salt, path).unwrap().genesis.hash, p.genesis.hash);
+        policy.material_provider = plan.holder_keys[0];
+        std::fs::write(&panel_file, borsh::to_vec(&policy).unwrap()).unwrap();
+        assert!(private_tb1_params(&salt, path).err().unwrap().contains("overlapping"));
+    }
+}

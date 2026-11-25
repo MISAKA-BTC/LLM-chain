@@ -593,3 +593,27 @@ publisherの `HolderBatch::from_selected_packets` は用途とcloseを受け取�
 今回のnative fixtureは各署名者にclose hashを渡さず、既存の2つのjournalを開き直してrelease dutyを起動した。PANELで実際に複数tickの親探索が発生し、初回試験は「1 tickで配達済み」という試験側の仮定で失敗。再試験は最大8 tickまで配達を観測し、配達完了を必須とした。各用途で送信失敗後の再試行と成功後の重複抑止、署名者のslot・close一致、送信箱の実ファイル再読込・過小読込上限の拒否を確認。publisherは読込結果から両certificateを成立させ、checkpoint再開後の照合も成功した。試験本体22.53秒。前節と同じ私信5件、custody 22件も成功し、この3実行中のディスク空きの最小観測値は13,124,898,816 B。
 
 `cargo +1.93.0 test --locked --offline -p kaspad --lib palw_tb1_holder:: -- --test-threads=1` は3件成功。CLIで指定したディレクトリからの正規2台帳の再開、二重起動拒否、元のplanとの不一致、秘密鍵の権限・長さ・symlink、通常T12での拒否を確認した。`cargo +1.93.0 build --locked --offline -p kaspad --bin kaspad` と実バイナリのhelpを確認。通常T12を新規RAM作業ディレクトリ・loopback設定で起動する拒否試験は、初回35秒の上限までに既存の起動時Base0検査が終わらず中断。スタック採取で検査を確認し、60秒上限の再実行では鍵やRocksDBを開く前に想定理由で終了した。正規の隔離genesisを持つ独立kaspadプロセスでの配達成功は未検証。既存のfeature限定probeはsaltに対応した特定genesisを検査しており、TB1用planとPANEL policyを固定する起動profileの接続が残る。
+
+### 第3回　隔離ノードの起動とholderの初回登録
+
+feature限定バイナリの `--private-probe-profile=tb1-v1` は、公開入力の `plan.borsh` と `panel.borsh` およびdrill saltからgenesisを導出する。T12の有効化スケジュールとcoinbaseの上限204 Bを引き継ぐ。初回のノード試験で、drillの既定ラベルに両commitmentを追記したgenesis（207 B）がUTXO初期化中に拒否された。drillラベルの領域をTB1の識別情報に使い、既存のsubsidy・script・salted UTXO commitmentを維持した。入力の検査時にも長さ制限を適用する。
+
+両journalは初回登録時に同じ一時ディレクトリに作成し、同期後にまとめて配置する。初回登録は当該鍵・roundを初めて使う場合に限る。以前に署名した可能性があり台帳や停止マーカーを失ったholderは、空のディレクトリへの再登録で再開してはならない。ローカル媒体を失うと、初回登録コマンドには以前の使用を検出する手段がない。永続化に失敗した停止の効力は既述のプロセス内保証に限られる。
+
+次の手順で公開入力のみのmanifest照合、holder登録、同一appdirからの起動と再起動を再現できる。public-dirには計画とPANEL方針、holder-dirには同じ計画・登録済みslotの秘密鍵seed・独立した保存鍵（各32 B、0600）・所有者用の空のoutboxを用意する。appdirは絶対パスで初回は空とする。
+
+```sh
+cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-config --bin misaka-rfc12-private-node
+probe=( "$BIN" --testnet --netsuffix=12 --private-probe-profile=tb1-v1
+        "--private-probe-salt=$SALT" "--private-probe-tb1-dir=$PUBLIC_DIR" )
+"${probe[@]}" --print-private-probe-profile
+"${probe[@]}" "--private-probe-enroll-tb1-holder=$HOLDER_DIR"
+"${probe[@]}" "--appdir=$APPDIR" "--palw-tb1-holder-dir=$HOLDER_DIR" --nodnsseed --outpeers=0 --disable-upnp \
+    --listen=127.0.0.1:53001 --rpclisten=127.0.0.1:53002 --nologfiles
+```
+
+saltを0x1fの32バイト反復にし、4 holder・3候補・2席の短時間fixtureを使った。別プロセスが同じmanifestを生成し、別saltで識別情報が変わった。holderの初回登録後、同じコマンドの再実行は既存台帳を理由に拒否され、両ファイルの内容が一致した。同一DBの新規起動50.2秒、再起動50.3秒でgRPCがlistenし、2本のjournalはいずれもプロセス外から排他取得できなかった。両プロセスが終了コード0で停止した後はleaseを取得できた。genesisは `e48d340100b0c5d66728faac1323a29325281493d1fc6339456449b4bd0ff6f141a884cc469817446a5cfee65beba3b3fa16caef8dc19e92ab7d6357a552ccae`。試験DBはRAMディスク上に作成し、保存S3は停止したまま保持した。4 holder間の自動VSS通信、Readyの実ブロック投稿、実際の認証・成熟条件からのreleaseとpublisher受付は第3回の残件。
+
+別のholderと重なるprovider、交換終了と苦情締切が等しい日程は、いずれもmanifest生成時に拒否した。PANELの最大Original数だけを1から2に変更するとplan IDを保持したままgenesisとconsensusParamsIdが変わり、元のappdirでの起動はDBを開く前のfingerprint照合で拒否された。
+
+`cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-config --lib private_integration::tb1_bootstrap::tests:: -- --test-threads=1` は1件成功。同じバイナリで `palw_tb1_holder::` の3件も成功した。

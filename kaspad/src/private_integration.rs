@@ -29,6 +29,9 @@ use std::{
 };
 
 mod bootstrap;
+mod tb1_bootstrap;
+pub use tb1_bootstrap::private_tb1_params;
+pub use crate::palw_tb1_holder::enroll_private_tb1_holder;
 /// The G14 collusion drill's private rulesets (`g14-v1`).
 pub mod g14_drill_factory;
 mod protected_claim_factory_v3;
@@ -336,7 +339,7 @@ pub fn private_g14_drill_params_v1(
 fn private_g14_drill_of_config_v1(config: &Config) -> Result<Option<self::g14_drill_factory::PrivateG14DrillV1>, String> {
     use self::g14_drill_factory::{PrivateG14DrillModeV1, PrivateG14DrillSetV1, private_g14_drill_v1};
     use kaspa_consensus_core::config::params::ForkActivation;
-    if config.params.palw_protected_planning_v3.is_some() {
+    if config.params.palw_protected_planning_v3.is_some() || config.params.private_tb1_bootstrap_plan().is_some() {
         return Ok(None);
     }
     let Some(at) = config.params.palw_g14_route_required_v1.filter(|f| *f != ForkActivation::never()) else { return Ok(None) };
@@ -464,6 +467,9 @@ pub fn private_probe_manifest(config: &Config) -> serde_json::Value {
             });
         }
     }
+    if let (Some(plan), Some(panel)) = (config.params.private_tb1_bootstrap_plan(), config.params.private_tb1_panel_policy()) {
+        manifest["tb1Bootstrap"] = serde_json::json!({"plan":plan.to_string(),"panelPolicy":panel.to_string()});
+    }
     // The G14 collusion drill (`g14-v1`): what is armed where, through which records. Only this profile carries the field.
     if let Ok(Some(drill)) = private_g14_drill_of_config_v1(config) {
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else {
@@ -516,6 +522,15 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
         return Err("the private probe requires its testnet-12 identity and matching Args".into());
     }
     let salt = config.palw_drill_genesis_salt.as_ref().ok_or("the private probe needs an explicit salted genesis")?;
+    let tb1 = config
+        .params
+        .private_tb1_bootstrap_plan()
+        .zip(config.params.private_tb1_panel_policy())
+        .map(|(plan, panel)| tb1_bootstrap::params_for_ids(salt, plan, panel))
+        .transpose()?;
+    if tb1.is_some() && config.private_population.is_some() {
+        return Err("TB1 bootstrap expects the salted genesis registry".into());
+    }
     let expected_genesis = match config.private_population {
         Some(profile) => {
             let expected = derive_private_population_v1(salt, profile)?;
@@ -531,7 +546,7 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
             }
             expected.params.genesis.hash
         }
-        None => palw_t12_drill_genesis_block_v1(salt).hash,
+        None => tb1.as_ref().map_or_else(|| palw_t12_drill_genesis_block_v1(salt).hash, |p| p.genesis.hash),
     };
     if config.params.genesis.hash != expected_genesis {
         return Err("the private Config does not carry the salt/profile's exact genesis".into());
@@ -567,7 +582,11 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
     // factory must not fall through to the ordinary validator, which correctly
     // refuses those private arming records. Common Args/genesis/network and
     // directory guards still run for every profile below.
-    if let Some(profile) = protected_profile {
+    if let Some(expected) = tb1 {
+        if expected.consensus_params_id() != config.params.consensus_params_id() {
+            return Err("TB1 configuration differs from exact bootstrap factory".into());
+        }
+    } else if let Some(profile) = protected_profile {
         profile.check_config_v3(config)?;
     } else if let Some(drill) = g14_drill {
         // The G14 collusion drill (`g14-v1`): the exact salted factory ruleset, validated through the test arming-record path with
