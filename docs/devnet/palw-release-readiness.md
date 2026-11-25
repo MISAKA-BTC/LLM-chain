@@ -774,3 +774,5 @@ cargo test --locked --offline -p kaspa-utils --lib storage_budget::tests::
 実claim受理後の閉鎖DB4台分とcapture、公開plan、時計、選択prefixを4,173,263 Bに圧縮した。120ファイルを原本と照合。署名seedとholderのcustodyはアーカイブの対象外。別ディレクトリにproducerのDBを復元し、採掘を停止した状態でcold起動した。元のtip、claim全行、algo 6のcarrier、出力root、captureの長さ・SHA-256が一致し、正常終了した。
 
 第3回の追加実測。上の4ピアfixtureに `--independent-panels` を加え、同一ホストの3検証ノードで別々の登録bond、operator、未使用fee UTXO、panel submitterの起動を確認した。4台がDAA 11で同一の実claimを受理し、4台とも正常終了した。閉鎖DBの複製をcold起動し、DAA 43で同じclaimがprovisional、認証pending、割当0、G14 seed未設定であることを確認した。最早anchorはDAA 31、bind backstopは611。割当、検証者の署名、決済は引き続き未検証。[実claimと再起動時のRPC記録](../evidence/palw/tb1-independent-panel-claim-2026-11-25.json)
+
+第3回のanchor調査。上の `--independent-panels` fixtureで、最早anchorのDAA 31から4つの選択親について各10秒間heartbeatを保留した。通常producerの抽選回数はそれぞれ23、23、23、22回増え、観測中に選択tipは進まなかった。4台の終了後、1台の閉鎖DBを複製してcold起動し、DAA 43のtipから実claimの受理ブロックまで64ブロックとそのmergesetをRPCで逆走査した。slot以後の25ブロックはすべてheartbeat（algo 8）。候補となるattempt（algo 6・9）は0件で、この履歴にはR-core+のpanel割当を起動するanchorが存在しない。未割当のままDAAだけを進めても、この条件を満たした検証にはならない。Gate Cの認証・報酬・成熟後のshare配送は未達。[抽選回数・cold起動後の履歴と割当](../evidence/palw/tb1-anchor-history-2026-11-25.json)

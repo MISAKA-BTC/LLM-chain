@@ -137,6 +137,35 @@ def replay_producer_prefix(clock, clients, path, saved, expected):
     time.sleep(8)
 
 
+def anchor_history(client, tip, claim):
+    """Read the selected suffix and its merges from the pinned observed tip."""
+    slot = claim['phaseDeadlineDaa']
+    parent = tip
+    seen = set()
+    counts = {}
+    attempts = []
+    for height in range(257):
+        if parent == claim['acceptedBlock']:
+            return dict(tip=tip, acceptedBlock=parent, slot=slot, selectedSuccessors=height,
+                        distinctBlocks=len(seen), algorithmsAtOrAfterSlot=counts, attemptsAtOrAfterSlot=attempts)
+        block = block_read(client, parent)
+        verbose = block['verboseData']
+        previous = verbose['selectedParentHash']
+        merged = set(verbose['mergeSetBluesHashes'] + verbose['mergeSetRedsHashes']) - {previous, parent}
+        for block_id in [parent, *sorted(merged)]:
+            if block_id in seen:
+                continue
+            seen.add(block_id)
+            header = (block if block_id == parent else block_read(client, block_id))['header']
+            if header['daaScore'] >= slot:
+                algo = header['powAlgoId']
+                counts[algo] = counts.get(algo, 0) + 1
+                if algo in (6, 9):
+                    attempts.append(dict(block=block_id, daa=header['daaScore'], algo=algo, includedBy=parent))
+        parent = previous
+    raise ValueError('accepted block not in bounded selected suffix')
+
+
 def observe_producer(clock, clients, seat, saved, expected, step, require_claim, panels):
     from palw_devnet_reorg import agreed
     txid, index = seat['bond'].split(':')
@@ -214,6 +243,8 @@ def observe_producer(clock, clients, seat, saved, expected, step, require_claim,
         time.sleep(12 if require_claim else 1)
     require(observations, 'no common selected view before deadline')
     phases = []
+    anchor_draws = []
+    history = None
     if panels and accepted:
         claim = accepted['claim']['claimId']
         until = time.monotonic() + 90
@@ -236,14 +267,37 @@ def observe_producer(clock, clients, seat, saved, expected, step, require_claim,
                 phases.append(item)
             if row['phase'] in ('voided', 'final'):
                 break
+            # Once the slot opens, leave the selected parent stable for ordinary
+            # producer draws. A heartbeat can otherwise invalidate each template.
+            slot = row['phaseDeadlineDaa']
+            if (row['phase'] == 'provisional' and slot is not None and details[0]['tipDaa'] >= slot
+                    and len(anchor_draws) < 4 and all(d['parent'] != view['sink'] for d in anchor_draws)):
+                status = clients[-1].call('getPalwNodeStatus')
+                start = time.monotonic()
+                stop = min(until, start + 10)
+                new_tip = None
+                while time.monotonic() < stop:
+                    latest = agreed(clients, expected)
+                    if latest and latest['sink'] != view['sink']:
+                        new_tip = latest['sink']
+                        break
+                    time.sleep(.2)
+                after = clients[-1].call('getPalwNodeStatus')
+                anchor_draws.append(dict(parent=view['sink'], daa=details[0]['tipDaa'], slot=slot, successor=new_tip,
+                                         seconds=round(time.monotonic() - start, 2), drawsBefore=status['draws'],
+                                         drawsAfter=after['draws'], reason=after.get('producerReason')))
+                if new_tip or time.monotonic() >= until:
+                    continue
             step(view)
         require(phases, 'no common claim detail observed after panel startup')
         if phases[-1] != item:
             phases.append(item)
+        history = anchor_history(clients[0], phases[-1]['tip'], accepted['claim'])
     for p in clock.peers.values():
         p['child'].send_signal(signal.SIGINT)
     codes = [p['child'].wait(timeout=20) for p in clock.peers.values()]
     require(codes == [0] * 4, 'producer peer shutdown failed')
     return dict(**expected, source=saved['terminalSink'], bond=seat['bond'], fee=seat['fee'], feeObserved=True,
                 facts={k: facts[k] for k in ('classId', 'chainPoint', 'pwu', 'epochBudgetBlocks', 'notReadyReason')},
-                observations=observations, acceptedAttempt=accepted, independentPanels=funded_panels, claimProgress=phases, nodeExitCodes=codes)
+                observations=observations, acceptedAttempt=accepted, independentPanels=funded_panels, claimProgress=phases,
+                anchorDraws=anchor_draws, anchorHistory=history, nodeExitCodes=codes)
