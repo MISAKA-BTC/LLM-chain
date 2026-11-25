@@ -1196,3 +1196,11 @@ Rust 1.93.0、locked/offline、RAM上で逐次検証。前節と同じcoreフィ
 この経路には署名済みbatch、closeヘッダー、受理記録・証明書と選択履歴が必要。新規Pruned Nodeによるbatchの取得、Originalの初回受付、独立Gate C肯定票の配送、同一権利の実支払は別途検証する。
 
 Rust 1.93.0、RAM上で前節の `private_registered_tb1_pending_freeze` を逐次実行。追加設定 `MISAKA_PRIVATE_TB1_RETAIN_EXEC_ROOTS=1` で1件成功（23.49秒）。PANEL close後、EXEC本文と一時root行がない状態で、29,748 Bの上限から元の登録key・attemptを復元し、29,747 Bと古いtipの読取りを拒否した。同じDBのcheckpointをcold reopenし、tip・状態root、復元したattempt・token列が一致した。追加設定を外した既存genesisでも1件成功（23.53秒）。29,748 Bは署名済みcarrierのwire長。物理ディスク回収量は未計測。
+
+### 第4回・未決済EXEC予約の価格状態を保持するpruning境界
+
+通常のpruning point更新時、隔離経済ルールの選択台帳でopenのEXEC予約を読み、各closeの準備ブロックの選択親（価格anchor）を解決する。候補のblue scoreは、最も古い価格anchorの一つ前までに制限する。同一closeの複数slotは履歴を一度だけ読む。closeの受理記録がない履歴では保存本文から予約keyに対応する登録を読み、準備ブロックとcloseの選択履歴を照合する。読取り失敗と、参照を持たないopenの旧形式予約は境界更新を保留する。
+
+予約の終了または期限処理によりopenの予約がなくなると、その予約による上限が外れる。Court・独立認証・safe frontierによる上限は引き続き個別に評価する。追加の永続行はない。
+
+Rust 1.93.0、locked/offline、RAM上で逐次検証。`palw_security_certification_fold_v1::` は7件成功（0.21秒）。3予約・2 closeのfixtureは履歴を2回読み、先に閉じた予約の上限を外し、残る予約はDAA 29で保持、30で解除した。参照不能の履歴も拒否した。前節の `private_registered_tb1_pending_freeze` は1件成功（23.77秒）。EXEC本文がないDBのcold reopen後に価格anchorのblue score 3を復元し、closeより前のtipを拒否した。このノードのQF1登録には有償予約がない。`cargo test --locked --offline -p kaspa-consensus --features evm --lib palw_v2_the_pruning_ceiling_fails_closed_on_a_tip_it_cannot_read -- --test-threads=1` は1件成功（0.30秒）。有償予約を持つPruned IBDでの実際の境界更新、物理容量ピーク、予約解除後の回収量は未検証。

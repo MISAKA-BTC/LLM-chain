@@ -1767,6 +1767,30 @@ impl PalwBondBudgetStateV1 {
         self.bonds.get(bond)
     }
 
+    /// Keep the price-anchor state and later bodies/deltas until the reservation closes.
+    /// Every slot in an EXEC close shares the same preparation.
+    pub fn exec_reservation_pruning_ceiling(
+        &self,
+        mut anchor_blue_score: impl FnMut(Hash64, u64, Hash64) -> Result<u64, &'static str>,
+    ) -> Result<Option<u64>, &'static str> {
+        let mut closes = BTreeSet::new();
+        let mut ceiling = None;
+        for (id, row) in &self.claims {
+            if !row.open {
+                continue;
+            }
+            match row.origin {
+                PalwBudgetOriginV1::Moe2ExecBound { close, slot, .. } if closes.insert(close) => {
+                    let bound = anchor_blue_score(close, slot, *id)?.saturating_sub(1);
+                    ceiling = Some(ceiling.map_or(bound, |old: u64| old.min(bound)));
+                }
+                PalwBudgetOriginV1::Moe2Exec { .. } => return Err("open legacy EXEC reservation has no bound history"),
+                _ => {}
+            }
+        }
+        Ok(ceiling)
+    }
+
     pub fn claim_row(&self, claim: &Hash64) -> Option<&PalwBudgetClaimRowV1> {
         self.claims.get(claim)
     }

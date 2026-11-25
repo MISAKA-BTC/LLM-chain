@@ -1706,6 +1706,36 @@ mod gc_duty_tests {
             assert_eq!(tb.state.state_root(), before);
         }
         tb.state.bond_budget = Some(reserve(subject.class, 30));
+        let mut outstanding = tb.state.bond_budget().unwrap().clone();
+        let read = |close, slot, reservation| {
+            assert_eq!((close, slot, reservation), (subject.source.close, subject.source.slot, subject.source.reservation));
+            Ok(5)
+        };
+        assert_eq!(outstanding.exec_reservation_pruning_ceiling(read), Ok(Some(4)));
+        assert!(outstanding.exec_reservation_pruning_ceiling(|_, _, _| Err("unavailable")).is_err());
+        let mut mixed = outstanding.clone();
+        for (n, origin) in [
+            (5, PalwBudgetOriginV1::Moe2ExecBound { expires_at: 31, close: subject.source.close, slot: 4 }),
+            (6, PalwBudgetOriginV1::Moe2ExecBound { expires_at: 32, close: h(94), slot: 1 }),
+        ] {
+            mixed.reserve_liable(&policy_budget, 10_000, h(n), bond(u64::from(n)), Some((subject.class, 0)), 3,
+                PalwBudgetVectorV1 { claims: 1, reward_sompi: 1, ..Default::default() }, 1, origin, true, &mut Vec::new()).unwrap();
+        }
+        let mut resolutions = 0;
+        assert_eq!(mixed.exec_reservation_pruning_ceiling(|close, _, _| {
+            resolutions += 1;
+            Ok(if close == h(94) { 3 } else { 5 })
+        }), Ok(Some(2)));
+        assert_eq!(resolutions, 2);
+        mixed.close(&h(6), &mut Vec::new());
+        assert_eq!(mixed.exec_reservation_pruning_ceiling(|close, _, _| {
+            assert_eq!(close, subject.source.close);
+            Ok(5)
+        }), Ok(Some(4)));
+        outstanding.release_due(29, &mut Vec::new());
+        assert_eq!(outstanding.exec_reservation_pruning_ceiling(read), Ok(Some(4)));
+        outstanding.release_due(30, &mut Vec::new());
+        assert_eq!(outstanding.exec_reservation_pruning_ceiling(|_, _, _| unreachable!()), Ok(None));
         tb.settle_anchor(11, true).unwrap();
         let parent_state = tb.state.clone();
         let absent = Fow1SuccessfulFinalV1 { subject: missing, ..finality.clone() };

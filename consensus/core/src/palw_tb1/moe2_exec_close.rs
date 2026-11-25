@@ -77,6 +77,12 @@ pub struct Moe2ExecCloseReceipt {
     pub freeze_id: [u8; 64],
 }
 
+impl Moe2ExecCloseReceipt {
+    pub fn preparation_for(&self, close: Hash64) -> Option<Hash64> {
+        (self.block == close).then_some(self.preparation)
+    }
+}
+
 /// Fixed-size opening of the accepted EXEC freeze, together with its existing preparation and receipt.
 #[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExecCloseRoots {

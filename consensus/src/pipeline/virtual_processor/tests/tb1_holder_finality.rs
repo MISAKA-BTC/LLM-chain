@@ -2307,6 +2307,13 @@ async fn exercise_prepared_exec_certificate(
                 let (tip, reopened) = cold.virtual_processor().palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
                 assert_eq!((tip, reopened.state_root()), (panel_close.hash(), retained.state_root()));
                 assert!(cold.get_block(close.hash()).is_err());
+                let preparation = reopened.tb1_exec_close_receipt(close.hash()).unwrap().preparation;
+                let price_anchor = cold.get_ghostdag_data(preparation).unwrap().selected_parent;
+                let blue = cold.get_header(price_anchor).unwrap().blue_score;
+                let vp = cold.virtual_processor();
+                assert_eq!(vp.exec_reservation_anchor_score(&reopened, tip, close.hash(), slot.slot, slot.reservation_key()), Ok(blue));
+                assert!(vp.exec_reservation_anchor_score(&reopened, preparation, close.hash(), slot.slot, slot.reservation_key()).is_err());
+                peer_log!("pruned EXEC close retains quote anchor blue score {blue}");
                 let recovered = inputs.derive_native_at_parent(cold.as_ref(), &reopened, close.hash(), slot.slot, payload.len()).unwrap();
                 assert_eq!(recovered.derived().tokens(), branch.derived().tokens());
                 assert_eq!(recovered.derived().attempt(), branch.derived().attempt());

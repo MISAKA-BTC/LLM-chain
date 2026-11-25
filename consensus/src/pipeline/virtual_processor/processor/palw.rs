@@ -1004,6 +1004,27 @@ impl VirtualStateProcessor {
         Ok(self.reachability_service.has_reachability_data(tip).then_some(tip))
     }
 
+    /// The quote is priced from the selected parent of the authenticated EXEC preparation.
+    pub(in crate::pipeline::virtual_processor) fn exec_reservation_anchor_score(
+        &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, tip: BlockHash, close: BlockHash, slot: u64, reservation: BlockHash,
+    ) -> Result<u64, &'static str> {
+        let preparation = match state.tb1_exec_close_receipt(close) {
+            Some(receipt) => receipt.preparation_for(close).ok_or("mismatched EXEC close receipt")?,
+            None => {
+                let header = self.headers_store.get_header(close).map_err(|_| "missing EXEC close header")?;
+                self.block_transactions_store.read_private_moe2_exec_slot(&header, slot, reservation)
+                    .map_err(|_| "missing bound EXEC registration")?.0
+            }
+        };
+        if !self.reachability_service.try_is_chain_ancestor_of(close, tip).map_err(|_| "unknown EXEC close history")?
+            || !self.reachability_service.try_is_chain_ancestor_of(preparation, close).map_err(|_| "unknown EXEC preparation history")?
+        {
+            return Err("EXEC reservation is outside the selected ledger");
+        }
+        let anchor = self.ghostdag_store.get_selected_parent(preparation).map_err(|_| "unknown EXEC price anchor")?;
+        self.headers_store.get_blue_score(anchor).map_err(|_| "missing EXEC price anchor score")
+    }
+
     /// Unit D, site 3: whether a proposed pruning point respects the safe frontier.
     ///
     /// History under trial is not prunable — an unresolved claim's history and an open court's
@@ -1035,6 +1056,22 @@ impl VirtualStateProcessor {
         // in block bodies, so pruning never passes the first block that served one while that claim is still convictable.
         if state.kernel_route().and_then(|route| route.served_material_pruning_ceiling_v1()).is_some_and(|c| header.blue_score > c) {
             return false;
+        }
+        if self.private_moe2_registration_from.is_some()
+            && let Some(budget) = state.bond_budget()
+        {
+            let ceiling = budget.exec_reservation_pruning_ceiling(|close, slot, reservation| {
+                let tip = state.last_point().ok_or("missing EXEC ledger tip")?.block;
+                self.exec_reservation_anchor_score(&state, tip, close, slot, reservation)
+            });
+            match ceiling {
+                Ok(Some(bound)) if header.blue_score > bound => return false,
+                Err(reason) => {
+                    warn!("PALW pruning held at candidate {candidate_point}: {reason}");
+                    return false;
+                }
+                _ => {}
+            }
         }
         let (frontier, _) = state.safe_frontier();
         // **RFC-0018 §7.7 (Gate C)**: past the fence the frontier moves only on SecurityCertified claims, so pruning must not wait for
