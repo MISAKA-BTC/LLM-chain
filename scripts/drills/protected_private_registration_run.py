@@ -1277,7 +1277,11 @@ def receipt_delivery(log_dirs, producer, receipt, peer_count):
         expected = 'submit block' if peer == producer else 'relay'
         for directory in reversed(log_dirs):
             path = directory / f'peer-{peer}.log'
-            with path.open(errors='replace') as stream:
+            try:
+                stream = path.open(errors='replace')
+            except FileNotFoundError:
+                continue
+            with stream:
                 line = next((line.rstrip() for line in stream if prefix in line), None)
             if line is not None:
                 route = line.split(prefix, 1)[1]
@@ -1318,6 +1322,7 @@ def audit_protected_receipt(clients, producer, expected, original, approval, rec
     peer_record = record.with_suffix('.peers.json')
     write_new(peer_record, peers)
     return observed, dict(receiptAudit=audit, receiptObservation=record.name,
+                          receiptValidationSha256=sha256_file(record.with_name(record.name + '.validation.json')),
                           receiptStateSink=observed['context'][0], receiptPeerStateRoots={str(i): root for i, root in enumerate(roots)},
                           receiptPeerObservations=peer_record.name, receiptFirstAcceptance=first_delivery,
                           receiptReadbackPeers=[producer, *(int(index) for index in peers)],
@@ -1970,6 +1975,53 @@ def receipt_checkpoint(checkpoint):
     return result
 
 
+def copy_receipt_audit(prior, data, checkpoint):
+    """Retain exact hashed bytes, including validation records omitted by older resumes."""
+    name = checkpoint['receiptObservation']
+    require(Path(name).name == name, 'invalid receipt observation filename')
+    observation = (prior / name).read_bytes()
+    observation_hash = hashlib.sha256(observation).hexdigest()
+    report_name, validation_name = name + '.receipt.json', name + '.validation.json'
+    expected_hash = checkpoint.get('receiptValidationSha256')
+    files = {name: observation}
+
+    def load(directory):
+        report = (directory / report_name).read_bytes()
+        validation = (directory / validation_name).read_bytes()
+        digest = hashlib.sha256(validation).hexdigest()
+        checks = json.loads(validation)
+        require(checks['observationSha256'] == observation_hash
+                and checks['receiptAuditSha256'] == hashlib.sha256(report).hexdigest()
+                and checks['contextRechecked'] is True and json.loads(report) == checkpoint['receiptAudit']
+                and (expected_hash is None or digest == expected_hash),
+                'receipt validation evidence differs from the checkpoint')
+        files.update({report_name: report, validation_name: validation})
+        return digest
+
+    if (prior / validation_name).exists() and (prior / report_name).exists():
+        expected_hash = load(prior)
+    else:
+        require(expected_hash is None and not (prior / validation_name).exists() and not (prior / report_name).exists(),
+                'incomplete receipt validation evidence')
+        # Old resumes kept the observation and embedded report. Locate the
+        # corresponding validator record among immutable runs of this home.
+        if prior.parent.name.startswith('run-'):
+            for directory in sorted(prior.parent.parent.glob('run-*/studio')):
+                candidate = directory / validation_name
+                if directory == prior or not candidate.is_file() or not (directory / report_name).is_file():
+                    continue
+                saved_observation = directory / name
+                if saved_observation.is_file() and sha256_file(saved_observation) == observation_hash:
+                    expected_hash = load(directory)
+                    break
+    for filename, payload in files.items():
+        with (data / filename).open('xb') as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return dict(checkpoint, receiptValidationSha256=expected_hash) if expected_hash else checkpoint
+
+
 def resume_receipt_settlement(config, output, checkpoint, registration, clients, step, executor_bond=None):
     previous = receipt_checkpoint(checkpoint)
     prior = checkpoint / 'studio'
@@ -1981,7 +2033,8 @@ def resume_receipt_settlement(config, output, checkpoint, registration, clients,
             'completed receipt belongs to another Studio job or chain')
     data = output / 'studio'
     data.mkdir(mode=0o700)
-    files = ['original.json', previous['receiptObservation'], previous['receiptPeerObservations']]
+    previous = copy_receipt_audit(prior, data, previous)
+    files = ['original.json', previous['receiptPeerObservations']]
     if 'receiptResubmissions' in previous:
         files.append(previous['receiptResubmissions'])
     for name in files:

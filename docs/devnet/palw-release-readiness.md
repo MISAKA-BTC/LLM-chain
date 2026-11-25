@@ -308,3 +308,9 @@ python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
 ```
 
 短時間試験100件成功。必要spanの直前・到達・通過、終了済みの拒否、重複claim、別の未確定claim、選択親の移動を含む。
+
+### 再開・reorgをまたぐTFO3受賞の監査資料
+
+DAA 8602と8667の保存世代を調べると、実受賞時のrunには観測JSON、native validatorのreport、その2ファイルのSHA-256を記録したvalidationファイルがあった。旧ランナーが決済待ちを再開したrunには後ろの2ファイルが欠けていた。再開処理は3ファイルを元のバイト列で複製し、reportとcheckpoint内の監査内容、validationに記録された2つのhashを照合する。新しいcheckpointはvalidation自身のSHA-256も保存する。新しい形式で資料が欠けるか変わっていれば再開を拒否する。旧形式で両方の付属ファイルが欠けていれば、同じ保存ホームに残る過去runから同一観測の資料を探す。見つからない旧形式は従来どおりの資料だけを引き継ぐ。
+
+両保存世代の最新checkpointから一時ディレクトリへ2回続けて資料を引き継いだ。各世代で3ファイル193,715バイト、validationのSHA-256は `71b68e63c8937a415c90cad24d131d78bf4dbf99d9a26403cc8b51230196b50d`。当時のvalidator実行ファイルのhashを照合して再実行し、同じ受賞ブロックとquantum 0のreportがcheckpointと一致した。reorg時の個別受理ログは、退避済みの旧ログが欠けていても残るログを検索する。各ピアの受理イベントが必要な条件を維持する。`python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'` は102件成功。実受賞の決済は引き続き未確認。

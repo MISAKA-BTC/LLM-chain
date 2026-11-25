@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import tempfile
@@ -8,7 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from protected_private_registration_run import (
-    ContextMoved, follow_receipt_settlement, native_attempt_opportunities, observe_admitted_studio, receipt_checkpoint, receipt_payout,
+    ContextMoved, copy_receipt_audit, receipt_delivery, follow_receipt_settlement, native_attempt_opportunities, observe_admitted_studio, receipt_checkpoint, receipt_payout,
     receipt_settlement_view, resume_receipt_settlement, settlement_attempt_due,
 )
 from protected_claim_observation import receipt_from_producer_log
@@ -136,8 +137,18 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         mock('observe_claim_progress', return_value=self.detail)
         self.observe = mock('observe', return_value=observed)
         self.receipt_log = mock('receipt_from_producer_log', return_value=(self.receipt, 4))
-        self.validator = mock('validate_receipt_observation', return_value=dict(claim=self.claim, block=self.receipt,
-                                                                               quantumIndex=4, nativeReceiptEnvelopeValidated=True))
+        self.validator = Mock(return_value=dict(claim=self.claim, block=self.receipt, quantumIndex=4,
+                                                nativeReceiptEnvelopeValidated=True))
+        def validate(*args):
+            report = self.validator(*args)
+            record = args[1]
+            payload = json.dumps(report).encode()
+            record.with_name(record.name + '.receipt.json').write_bytes(payload)
+            validation = dict(contextRechecked=True, observationSha256=hashlib.sha256(record.read_bytes()).hexdigest(),
+                              receiptAuditSha256=hashlib.sha256(payload).hexdigest())
+            record.with_name(record.name + '.validation.json').write_text(json.dumps(validation))
+            return report
+        mock('validate_receipt_observation', side_effect=validate)
         mock('receipt_peer_view', return_value=observed)
         self.payment = mock('receipt_payout', return_value=self.payout)
         self.block_read = mock('block_read', return_value=dict(header=dict(daaScore=199), verboseData=dict(isChainBlock=True)))
@@ -393,6 +404,42 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         self.assertEqual(self.payment.call_args.kwargs['previously_seen'], self.payout)
         self.assertTrue((out / 'studio/restarted-claim.json').is_file())
         self.assertTrue((out / 'studio/receipt-checkpoint.json').is_file())
+
+    def test_legacy_resume_recovers_validator_files_and_rejects_changed_evidence(self):
+        result = self.run_lifecycle()
+        name = result['receiptObservation']
+        original = self.root / 'run-1/studio'
+        legacy = self.root / 'run-2/studio'
+        for directory in (original, legacy):
+            directory.mkdir(parents=True)
+            (directory / name).write_bytes((self.data / name).read_bytes())
+        files = [name + suffix for suffix in ('.validation.json', '.receipt.json')]
+        for filename in files:
+            (original / filename).write_bytes((self.data / filename).read_bytes())
+        target = self.root / 'resume'
+        target.mkdir()
+        previous = dict(result)
+        del previous['receiptValidationSha256']
+        recovered = copy_receipt_audit(legacy, target, previous)
+        self.assertEqual(recovered, result)
+        for filename in [name, *files]:
+            self.assertEqual((target / filename).read_bytes(), (self.data / filename).read_bytes())
+        refused = self.root / 'refused'
+        refused.mkdir()
+        with self.assertRaisesRegex(ValueError, 'incomplete receipt validation'):
+            copy_receipt_audit(legacy, refused, recovered)
+        with (target / files[0]).open('ab') as stream:
+            stream.write(b' ')
+        with self.assertRaisesRegex(ValueError, 'differs from the checkpoint'):
+            copy_receipt_audit(target, refused, recovered)
+        self.assertEqual(list(refused.iterdir()), [])
+
+    def test_replacement_acceptance_can_use_new_logs_after_a_cold_restore(self):
+        logs = receipt_delivery([self.root, self.root / 'absent-clock'], 0, self.receipt, 3)
+        self.assertEqual([row['route'] for row in logs], ['submit block', 'relay', 'relay'])
+        (self.root / 'peer-2.log').unlink()
+        with self.assertRaisesRegex(ValueError, 'peer 2 has no individual native acceptance event'):
+            receipt_delivery([self.root, self.root / 'absent-clock'], 0, self.receipt, 3)
 
     def test_detached_receipt_waits_and_replaced_payout_survives_restart(self):
         self.clients[-1].call.return_value = dict(self.settled, settled=False)
