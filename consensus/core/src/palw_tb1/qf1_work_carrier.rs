@@ -70,6 +70,8 @@ pub struct CertifiedQf1Work<'a> {
     source: Moe2AwardReference,
     disclosure: &'a [u8],
     key: Hash64,
+    model: ReadoutRegistration,
+    program_disclosure_len: usize,
     certification_subject: Fow1CertificationSubjectV1,
 }
 
@@ -80,6 +82,12 @@ impl CertifiedQf1Work<'_> {
 
     pub fn certification_subject(&self) -> Fow1CertificationSubjectV1 {
         self.certification_subject
+    }
+
+    /// Selected parent, registered instance and exact public Readout preimage
+    /// authenticated while resolving this winning Original.
+    pub fn registered_readout(&self) -> (Hash64, &ReadoutRegistration, &[u8]) {
+        (self.parent, &self.model, &self.disclosure[..self.program_disclosure_len])
     }
 
     pub fn check_binding(
@@ -115,6 +123,7 @@ pub fn resolve_certified_work<'a>(
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
     let (space, binding, wire) = model.open_program(record, disclosure).map_err(Decode)?;
+    let program_disclosure_len = disclosure.len() - wire.len();
     let attempt = source.reference.attempt;
     let input = ExecInputBinding {
         tokenizer: registration.tokenizer,
@@ -159,6 +168,8 @@ pub fn resolve_certified_work<'a>(
         source: source.reference,
         disclosure,
         key,
+        model,
+        program_disclosure_len,
         certification_subject,
     })
 }

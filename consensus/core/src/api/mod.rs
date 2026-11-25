@@ -484,6 +484,16 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }
 
+    /// Resolve a private MAD2 additional-model target at this exact selected parent.
+    fn palw_additional_qf1_kernel_contract(
+        &self,
+        _parent: BlockHash,
+        _model: &crate::palw_qf1::readout_court::ReadoutRegistration,
+        _disclosure: &[u8],
+    ) -> Result<BlockHash, String> {
+        Err("registered MAD2 kernel contract unavailable".into())
+    }
+
     /// Whether an existing class and artifact at this selected parent are outside the immutable
     /// genesis registration set. A missing view cannot authorize a model-management operation.
     fn palw_non_genesis_control_target_v1(&self, _parent: BlockHash, _class: BlockHash, _artifact: BlockHash) -> Result<bool, String> {

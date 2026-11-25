@@ -64,6 +64,42 @@ impl ReadoutRegistration {
         Ok((model, record))
     }
 
+    /// Resolve the additional-model voting target against one immutable state.
+    /// The disclosure is exactly the layout and Readout metadata used by Court.
+    pub fn additional_kernel_contract(
+        &self,
+        state: &PalwChainStateV2,
+        params: &crate::config::params::Params,
+        disclosure: &[u8],
+    ) -> Result<Hash64, &'static str> {
+        use crate::palw_mode_v2::PalwConsensusMode;
+        use crate::palw_model_tier_v1::palw_model_tier_of_v1;
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("MAD2 requires ConsensusV2") };
+        let daa = state.last_point().ok_or("missing MAD2 selected parent")?.daa_score;
+        let fence = params.palw_tir_v1_fence().filter(|f| f.activation.is_active(daa)).ok_or("inactive MAD2 TIR contract")?;
+        let row = state.class(&self.class).ok_or("unknown MAD2 class")?;
+        let catalog = bundle.state.model_tier_v1.as_ref().filter(|m| m.active_at(daa)).ok_or("inactive MAD2 model catalog")?;
+        if bundle.is_genesis_model_registration(state, &params.genesis, self.class, self.artifact)?
+            || palw_model_tier_of_v1(Some(catalog), &self.class, &row.artifact_root, row.registrant_bond.is_none(), daa).is_approved()
+            || state.model_market(&self.class).is_none()
+        {
+            return Err("MAD2 additional proposal requires a registered additional model");
+        }
+        let record = state.tir_class_v1(&self.class).ok_or("missing MAD2 registered TIR")?;
+        if record.prim_set_id != fence.prim_set_id || disclosure.len() > MAX_PROGRAM_DISCLOSURE_BYTES {
+            return Err("MAD2 primitive set or Readout disclosure mismatch");
+        }
+        let (_, _, tail) = self.open_program(record, disclosure)?;
+        if !tail.is_empty() {
+            return Err("trailing MAD2 Readout disclosure");
+        }
+        let mut h = kaspa_hashes::ConsensusParamsId::new();
+        h.write(b"MISAKA/private/MAD2/QF1/kernel-contract/v1");
+        fence.write_value_into(&mut h);
+        h.write([u8::from(params.palw_tir_fence2_active_at(daa))]);
+        Ok(Hash64::from_bytes(*blake2b_simd::blake2b(&h.finalize().as_bytes()).as_array()))
+    }
+
     pub fn judge(
         &self,
         terminal: &Qf1TerminalContext<'_>,

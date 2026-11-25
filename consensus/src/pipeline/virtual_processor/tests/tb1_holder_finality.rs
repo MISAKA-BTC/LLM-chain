@@ -42,6 +42,9 @@ macro_rules! peer_log {
     }};
 }
 
+#[path = "mad2_registered_qf1.rs"]
+mod mad2_registered_qf1;
+
 #[path = "tb1_model_audit.rs"]
 mod model_audit;
 
@@ -1821,6 +1824,10 @@ async fn exercise_prepared_exec_certificate(
             use kaspa_consensus_core::palw_security_certification_v1::{
                 palw_certification_id_v1, palw_kernel_claim_certification_id_v1, palw_native_certification_id_v39,
             };
+            if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
+                mad2_registered_qf1::exercise(node, source, wire).await;
+                return;
+            }
             let subject = work.certification_subject();
             assert_ne!(*subject.id(), palw_certification_id_v1(&original));
             assert_ne!(*subject.id(), palw_kernel_claim_certification_id_v1(&original.as_bytes()));

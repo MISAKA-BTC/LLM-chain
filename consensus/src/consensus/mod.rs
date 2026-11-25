@@ -1440,6 +1440,27 @@ impl ConsensusApi for Consensus {
         round
     }
 
+    fn palw_additional_qf1_kernel_contract(
+        &self,
+        parent: BlockHash,
+        model: &kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration,
+        disclosure: &[u8],
+    ) -> Result<BlockHash, String> {
+        let params = &self.config.params;
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("MAD2 requires ConsensusV2".into());
+        };
+        let (tip, state) = self
+            .virtual_processor
+            .palw_v2_reader_state(&bundle.state)
+            .map_err(|e| e.to_string())?
+            .ok_or("MAD2 selected state unavailable")?;
+        if tip != parent {
+            return Err("MAD2 selected parent changed".into());
+        }
+        model.additional_kernel_contract(&state, params, disclosure).map_err(str::to_owned)
+    }
+
     fn palw_non_genesis_control_target_v1(&self, parent: BlockHash, class: BlockHash, artifact: BlockHash) -> Result<bool, String> {
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode
         else {

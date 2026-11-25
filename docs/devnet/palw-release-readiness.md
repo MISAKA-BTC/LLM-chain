@@ -883,3 +883,18 @@ RAM上のEVM有効fixtureで4鍵中3署名のYESとNOを別の提案で検査し
 ```
 
 このfixtureの提案digestとrosterは隔離用入力。公開用の権限割当、登録済み契約の技術互換との照合、採用履歴の正規台帳への原子的反映、FOW1の成功Final・権利消費との接続は未達。実プロセス再起動や電源断も今回の試験には含まない。
+
+### 第4回・当選Originalと登録済み追加モデルの採用票
+
+隔離設定のMAD2追加モデル投票で、投票を開始する時、署名する時、定足数を利用する時に、選択親の同じ状態から追加分類、市場、登録artifact、TIR、tokenizer、layout、Readoutを照合する。kernel契約の識別値にはTIRのprimitive集合、Court版・root、上限とfence2の適用状態を含めた。FOW1の仕事に票を対応させる読取りでは、通常の仕事検査が復元した登録情報・Readoutの開示バイトと現在の親を要求する。
+
+短時間fixtureで登録済み小型TIRを使い、正規Ticketの当選Originalの仕事を復元した。4鍵中3署名のYESが含まれた親で同じ仕事を再度読み、その追加モデルの採用票と一致した（7.19秒）。異なるartifact、改変Readout、誤ったkernel契約の提案、登録の照合を経ていない採否、古い親の仕事を拒否。採否の包含ブロックは `351cb0a58ab850c568c5f642fb80d4d89d5d3c11474cd59d096ffdd1f141038fbe3ed99f110f16dfc84b6d95b2858d977364dfc30cf13f6b979a2e78db118bc7`。初回のfixtureはpruning point保存前のテンプレート作成でHistoryUnavailableになったため、投票ブロックごとに既存の保存完了確認を入れて再実行した。
+
+同じバイナリの別fixtureでCourt期限まで進め、ReplayVerifiedの仕事に独立Gate C認証が未成立であることを確認した（23.07秒）。採用票の読取り後に採用履歴を原子的に更新する処理、現行policy・世代・停止集合から成功Finalを生成して権利を一回消費する処理、実Qwen3の検証は未達。QF1はREVIEW_HOLDを維持している。
+
+```sh
+export MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" RUST_MIN_STACK=67108864
+MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=1 "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1
+MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1
+"$CONSENSUS_TEST_BINARY" mad2_reads_yes_and_no_from_separate_native_proposals --test-threads=1
+```

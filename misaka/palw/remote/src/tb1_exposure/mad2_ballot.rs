@@ -1,6 +1,7 @@
 //! Isolated RFC-0067 ballot evidence. The trusted local profile supplies the
 //! enrollment. Reading a quorum does not activate a model or certify a claim.
 use super::{invalid, stable_import_epoch};
+use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_attempt_v2::palw_network_domain_v2_for};
 use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
@@ -107,6 +108,7 @@ pub struct OpenProposal<'a> {
     proposal: [u8; 64],
     vote_key: [u8; 64],
     deadline: u64,
+    registered: Option<(&'a ReadoutRegistration, &'a [u8], Hash64)>,
 }
 
 impl<'a> OpenProposal<'a> {
@@ -146,7 +148,44 @@ impl<'a> OpenProposal<'a> {
             .chain_update(proposal.generation.to_be_bytes())
             .finalize()
             .into();
-        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive })
+        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, registered: None })
+    }
+
+    /// Open an additional-model ballot only for the exact registered QF1
+    /// instance. Revalidate on every signing and quorum use as the tip moves.
+    pub fn read_registered_qf1(
+        native: &dyn ConsensusApi,
+        roster: &'a AdmissionRoster<'a>,
+        enrollment: &AdmissionEnrollment,
+        proposal: &Proposal,
+        anchor: Hash64,
+        model: &'a ReadoutRegistration,
+        disclosure: &'a [u8],
+    ) -> io::Result<Self> {
+        if !matches!((proposal.requested, proposal.origin), (ModelClass::Additional, ModelClass::Additional))
+            || model.descriptor != proposal.descriptor
+        {
+            return Err(invalid("MAD2 proposal differs from the additional QF1 descriptor"));
+        }
+        let tip = native.get_sink();
+        let epoch = stable_import_epoch(native)?;
+        let mut opened = Self::read(native, roster, enrollment, proposal, anchor)?;
+        opened.registered = Some((model, disclosure, proposal.kernel_contract));
+        opened.check_registered(native, tip)?;
+        if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(opened)
+    }
+
+    fn check_registered(&self, native: &dyn ConsensusApi, parent: Hash64) -> io::Result<()> {
+        if let Some((model, disclosure, expected)) = self.registered {
+            let actual = native.palw_additional_qf1_kernel_contract(parent, model, disclosure).map_err(io::Error::other)?;
+            if expected != actual {
+                return Err(invalid("MAD2 kernel contract differs from selected registration"));
+            }
+        }
+        Ok(())
     }
 
     pub fn ballot(&self, decision: Vote) -> [u8; 64] {
@@ -185,6 +224,7 @@ impl<'a> OpenProposal<'a> {
         {
             return Err(invalid("MAD2 signing slot or proposal is not current"));
         }
+        self.check_registered(native, tip)?;
         let ballot = self.ballot(decision);
         let dir = File::open(directory)?;
         crate::monetary_material::try_exclusive_lease(&dir)?;
@@ -243,6 +283,31 @@ impl<'a> OpenProposal<'a> {
         Ok(h.finalize().into())
     }
 
+    /// Match an included admission vote to the exact registered instance of a
+    /// verified FOW1 work disclosure at its selected parent.
+    pub fn read_qf1_work_quorum(
+        &self,
+        native: &dyn ConsensusApi,
+        work: &kaspa_consensus_core::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
+        accepted: Hash64,
+        vote: Vote,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vote> {
+        let (parent, model, disclosure) = work.registered_readout();
+        let Some((target, wire, _)) = self.registered else {
+            return Err(invalid("MAD2 work requires a checked QF1 proposal"));
+        };
+        if target.class != model.class
+            || target.artifact != model.artifact
+            || target.tokenizer != model.tokenizer
+            || target.descriptor != model.descriptor
+            || disclosure != wire
+        {
+            return Err(invalid("MAD2 proposal differs from the verified QF1 work registration"));
+        }
+        self.read_quorum(native, parent, accepted, vote, rows)
+    }
+
     /// Read an included vote outcome at the caller's selected parent. The
     /// owning admission transition must still check current policy, generation,
     /// model compatibility and applicable stops before granting mining effects.
@@ -258,6 +323,7 @@ impl<'a> OpenProposal<'a> {
         if native.get_sink() != parent {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        self.check_registered(native, parent)?;
         let digest = self.quorum_marker(vote, rows)?;
         if self.anchor == accepted
             || !native.is_chain_ancestor_of(self.anchor, accepted).map_err(io::Error::other)?
