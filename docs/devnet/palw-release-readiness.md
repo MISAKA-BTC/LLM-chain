@@ -1087,3 +1087,9 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 通常snapshotの宣言収集は、保存索引に行がない場合と読取り・復号に失敗した場合を区別する。疎な形式は存在しない宣言を省略できる。行の破損時は疎な形式・完全形式のどちらも生成を中止する。短時間fixtureで実RocksDBの宣言行を破損させ、両形式の失敗と行を取り除いた後の疎な形式の復帰を確認した。
 
 再現は `MISAKA_S3_SNAPSHOTS` を保存世代の親ディレクトリに設定し、`cargo test --locked --offline -p kaspa-consensus --features evm --lib s3_cold_pruning_frames_preserve_awarded_and_covering_claims -- --ignored --nocapture --test-threads=1`（1件、10.77秒）。同じビルドの `pruning_snapshot_readiness_v1` は13件成功（1.37秒）。S3の試験範囲は入力の生成・事前検査まで。保存tip recordから各ピアのvirtualへの差分適用、S3由来フレームの新規Pruned Nodeへの取込と決済判定、challenge資料の取得、ディスク物理回収量はこの試験では検証していない。
+
+### 保存S3の受賞・後続claimの保持資料（11月26日）
+
+前節と同じ短時間試験を拡張し、DAA 8602・8667・8703の各停止世代で実際の保持資料を開いた。peer-1の受賞claimのcaptureとanswer、peer-0のforeign replayが同じjob資料を指し、prompt・生成token列が一致した。保存logitsからtrace rootを、85,938件のstep leafからMerkle rootを再計算して照合。後続claimではpeer-1のBASE0資料（5,560 leaves）のexecution・traceとanswerのoutput rootを台帳に照合した。前節と同じ再現コマンドで1件成功、11.63秒。
+
+別途、保存済みの各peer-1 DBを `tfo3-consumed-receipt --cold-retention` で読み、両claimとも3世代でcaptureOwed=trueを確認した。受賞claimのGate Cは全世代でcertified、後続claimは順にpending、pending、certified。いずれもpruning pointはDAA 0。ローカル資料が実際に開ける範囲まで検証した。新規Pruned Nodeへの資料配送、pruning境界通過後の保持と物理容量の判定は残る。

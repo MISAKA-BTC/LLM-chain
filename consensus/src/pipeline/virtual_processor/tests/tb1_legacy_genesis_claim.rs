@@ -17,6 +17,9 @@ use sha2::{Digest, Sha256};
 #[path = "tb1_legacy_genesis_anchor.rs"]
 mod funded_anchor;
 
+#[path = "tb1_s3_retained_claim_material.rs"]
+mod s3_material;
+
 #[derive(Serialize, Deserialize)]
 struct WinningBlock {
     base: Hash64,
@@ -695,6 +698,10 @@ fn s3_cold_pruning_frames_preserve_awarded_and_covering_claims() {
             assert_eq!((point.block, point.daa_score), (record.block, daa));
             assert_eq!(primary.claims.len(), if daa == 8703 { 24 } else { 23 });
             assert!(primary.claims.contains_key(&award) && primary.claims.contains_key(&covering));
+            if peer == 1 {
+                s3_material::verify(&pool.join(generation).join("data/run-1795508221092963000"),
+                    award, &primary.claims[&award], covering, &primary.claims[&covering]);
+            }
             let mut auxiliary = Vec::new();
             for (id, class) in &primary.classes {
                 if let Some(row) = declarations.get_checked(*id).unwrap() {
