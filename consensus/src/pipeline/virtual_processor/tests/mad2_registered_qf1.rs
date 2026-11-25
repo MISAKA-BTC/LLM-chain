@@ -36,10 +36,12 @@ async fn include(node: &mut Rig, commitment: [u8; 64], evidence: Option<Vec<u8>>
     block.hash()
 }
 
+use kaspa_consensus_core::{acceptance_data::AcceptedTxEntry, palw_model_pause_v1::carrier::CarrierPosition};
+
 async fn include_control(
     node: &mut Rig,
     tx: kaspa_consensus_core::tx::Transaction,
-) -> (Vec<kaspa_consensus_core::tx::UtxoEntry>, u64, u64) {
+) -> (Vec<kaspa_consensus_core::tx::UtxoEntry>, u64, Hash64, AcceptedTxEntry) {
     let id = tx.id();
     let mut checked = kaspa_consensus_core::tx::MutableTransaction::from_tx(tx.clone());
     node.api().validate_mempool_transaction(&mut checked, &Default::default()).unwrap();
@@ -54,7 +56,7 @@ async fn include_control(
     let data = node.api().get_block_acceptance_data(accepting.hash()).unwrap();
     let accepted = data.iter().find(|row| row.block_hash == carrier.hash()).unwrap();
     let entry = accepted.accepted_transactions.iter().find(|entry| entry.transaction_id == id).unwrap();
-    (entries, fee, u64::from(entry.index_within_block))
+    (entries, fee, accepted.block_hash, entry.clone())
 }
 
 async fn burn_preflight(
@@ -103,7 +105,9 @@ async fn burn_preflight(
             tx.inputs[0].signature_script[7] ^= 1;
         }
         let populated = ValidatedTransaction { tx: &tx, entries, calculated_fee: fee };
-        carrier::preflight(state, &node.bundle, network, policy_id, policy, previous, daa, ordinal, &populated, remaining)
+        let position =
+            CarrierPosition::from_entry(vote_block, &AcceptedTxEntry { transaction_id: tx.id(), index_within_block: ordinal });
+        carrier::preflight(state, &node.bundle, network, policy_id, policy, previous, daa, position, &populated, remaining)
     };
     let before = state.state_root();
     let first = check(pause, &[], None, 1, 100, false).unwrap();
@@ -147,10 +151,17 @@ async fn burn_preflight(
     use kaspa_consensus_core::tx::{Transaction, TransactionInput, TransactionOutpoint, TransactionOutput};
     let pause_tx = stable_panel::evidence_transactions(node, [pause.payload(&[])]).pop().unwrap();
     let funding = pause_tx.inputs[0].previous_outpoint;
-    let (inputs, fee, ordinal) = include_control(node, pause_tx.clone()).await;
+    let (inputs, fee, source, entry) = include_control(node, pause_tx.clone()).await;
+    let position = CarrierPosition::from_entry(source, &entry);
     let start_amount = inputs[0].amount;
     let paid = ValidatedTransaction { tx: &pause_tx, entries: inputs, calculated_fee: fee };
-    let first = carrier::preflight(state, &node.bundle, network, policy_id, policy, None, daa, ordinal, &paid, fee).unwrap();
+    let first = carrier::preflight(state, &node.bundle, network, policy_id, policy, None, daa, position, &paid, fee).unwrap();
+    let same_entry = carrier::preflight(state, &node.bundle, network, policy_id, policy, None, daa, position, &paid, fee).unwrap();
+    assert_eq!(first.receipt, same_entry.receipt);
+    assert_ne!(source, vote_block);
+    let moved = CarrierPosition::from_entry(vote_block, &entry);
+    let moved = carrier::preflight(state, &node.bundle, network, policy_id, policy, None, daa, moved, &paid, fee).unwrap();
+    assert_ne!(first.receipt.operation, moved.receipt.operation);
     assert!(node.api().get_virtual_utxo_entry(funding).is_none());
     let change_out = TransactionOutpoint::new(pause_tx.id(), 0);
     let change = node.api().get_virtual_utxo_entry(change_out).unwrap();
@@ -179,9 +190,28 @@ async fn burn_preflight(
         node.config.params.storage_mass_parameter,
     );
     let (_, after_pause) = node.chain.tip_state();
-    let (inputs, resume_fee, ordinal) = include_control(node, resume_tx.clone()).await;
+    let (inputs, resume_fee, resume_source, resume_entry) = include_control(node, resume_tx.clone()).await;
     assert_eq!(inputs, vec![change]);
     let paid = ValidatedTransaction { tx: &resume_tx, entries: inputs, calculated_fee: resume_fee };
+    let position = CarrierPosition::from_entry(resume_source, &resume_entry);
+    let resume_daa = after_pause.last_point().unwrap().daa_score;
+    for (previous, at) in [(&moved.receipt, position), (&first.receipt, CarrierPosition::from_entry(source, &entry))] {
+        assert!(
+            carrier::preflight(
+                &after_pause,
+                &node.bundle,
+                network,
+                policy_id,
+                policy,
+                Some(previous),
+                resume_daa,
+                at,
+                &paid,
+                resume_fee
+            )
+            .is_err()
+        );
+    }
     let second = carrier::preflight(
         &after_pause,
         &node.bundle,
@@ -189,8 +219,8 @@ async fn burn_preflight(
         policy_id,
         policy,
         Some(&first.receipt),
-        after_pause.last_point().unwrap().daa_score,
-        ordinal,
+        resume_daa,
+        position,
         &paid,
         resume_fee,
     )

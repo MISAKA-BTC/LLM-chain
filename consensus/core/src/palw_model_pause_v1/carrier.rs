@@ -1,5 +1,5 @@
 //! Private RFC-0053 control preflight. The caller supplies the selected-prefix
-//! row, the native accepted ordinal and the fee remaining after senior charges.
+//! row, the native carrier position and the fee remaining after senior charges.
 //! A successful preflight has no ledger or coinbase effect on its own.
 use super::*;
 use crate::{
@@ -102,6 +102,21 @@ fn verify_payer(tx: &ValidatedTransaction<'_>) -> Option<()> {
     verify(key, &signature[..MLDSA87_SIGNATURE_LEN], hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87")
 }
 
+/// A transaction's position in its source block, as retained in native
+/// acceptance data. Multiple accepting tips may adopt the same source entry.
+#[derive(Clone, Copy)]
+pub struct CarrierPosition {
+    block: crate::BlockHash,
+    entry_id: crate::tx::TransactionId,
+    index: u32,
+}
+
+impl CarrierPosition {
+    pub fn from_entry(block: crate::BlockHash, entry: &crate::acceptance_data::AcceptedTxEntry) -> Self {
+        Self { block, entry_id: entry.transaction_id, index: entry.index_within_block }
+    }
+}
+
 pub fn preflight(
     state: &PalwChainStateV2,
     params: &PalwConsensusParamsV2,
@@ -110,7 +125,7 @@ pub fn preflight(
     policy: ModelPauseBurnPolicyV1,
     previous: Option<&Receipt>,
     daa: u64,
-    ordinal: u64,
+    position: CarrierPosition,
     tx: &ValidatedTransaction<'_>,
     remaining_fee: u64,
 ) -> Result<FundedControl, &'static str> {
@@ -119,6 +134,9 @@ pub fn preflight(
     }
     if !tx.tx.id_is_current() {
         return Err("stale control transaction id");
+    }
+    if tx.tx.id() != position.entry_id {
+        return Err("acceptance entry differs from control transaction");
     }
     let inputs = tx.entries.iter().try_fold(0u64, |sum, entry| sum.checked_add(entry.amount)).ok_or("input total overflow")?;
     let outputs = tx.tx.outputs.iter().try_fold(0u64, |sum, out| sum.checked_add(out.value)).ok_or("output total overflow")?;
@@ -151,10 +169,11 @@ pub fn preflight(
     }
     let operation = Hash64::from_bytes(
         Sha3_512::new()
-            .chain_update(b"MISAKA/private/model-burn/operation/v1")
+            .chain_update(b"MISAKA/private/model-burn/operation/v2")
             .chain_update(network.as_bytes())
             .chain_update(tx.tx.id().as_bytes())
-            .chain_update(ordinal.to_be_bytes())
+            .chain_update(position.block.as_bytes())
+            .chain_update(position.index.to_be_bytes())
             .finalize()
             .into(),
     );
