@@ -63,6 +63,32 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    pub(super) fn set_tb1_heartbeat_preparation_marker(
+        &self,
+        template: &mut kaspa_consensus_core::block::BlockTemplate,
+    ) -> Result<(), RuleError> {
+        let Some(plan_id) = self.private_tb1_bootstrap_plan else { return Ok(()) };
+        if !template.miner_data.extra_data.is_empty()
+            || self.private_moe2_registration_from.is_none_or(|from| template.block.header.daa_score < from)
+        {
+            return Ok(());
+        }
+        match kaspa_consensus_core::palw_tb1::bootstrap::bootstrap_template_commitment(
+            &CloseHistory(self),
+            plan_id,
+            self.palw_network_domain_v2().as_bytes(),
+            template.selected_parent_hash,
+            &template.block.header,
+            &template.block.transactions,
+        ) {
+            Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
+            Ok(None) => (),
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => (),
+            Err(_) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
+        }
+        Ok(())
+    }
+
     pub(super) fn resolve_private_tb1_preparation(
         &self,
         candidate: &Block,

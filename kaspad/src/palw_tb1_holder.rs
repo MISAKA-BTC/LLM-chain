@@ -180,7 +180,10 @@ impl AsyncService for HolderService {
                         };
                         (
                             head.blue_score < holder.plan.exchange_blue,
-                            holder.fees.is_some() && (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score),
+                            holder.fees.as_ref().is_some_and(|fees| {
+                                (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score)
+                                    || (head.blue_score == holder.plan.ready_blue && fees.preparation.is_some())
+                            }),
                         )
                     })
                     .await;
@@ -233,56 +236,76 @@ impl HolderService {
                 *last_warning = Some(Instant::now());
             }
         };
-        for round in 0..2 {
-            for dealer in 0..4 {
-                let instance = self.manager.consensus();
-                let session = instance.unguarded_session();
-                let holder = self.holder.clone();
-                let config = self.config.clone();
-                let flow = self.flow.clone();
-                let prepared = session
-                    .clone()
-                    .spawn_blocking(move |api| {
-                        let mut h = holder.lock().unwrap();
-                        let Holder { fees, plan, duties, storage, outbox, .. } = &mut *h;
-                        let Some(fees) = fees else { return Ok(None) };
-                        let tip = api.get_sink();
-                        let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
-                        if !stable || status.active.is_some() || api.is_consensus_in_transitional_ibd_state() {
-                            return Ok(None);
-                        }
-                        let Some(point) = fees.point(round, dealer) else { return Ok(None) };
-                        if flow.mining_manager().outpoint_is_spent_in_mempool(&point) {
-                            return Ok(None);
-                        }
-                        let tx = fees.transaction(api, &config, plan, round, dealer, &mut duties[round], storage, outbox)?;
-                        Ok::<_, io::Error>(tx.map(|tx| (tip, status.epoch, tx)))
-                    })
-                    .await;
-                let (tip, epoch, tx) = match prepared {
-                    Ok(Some(v)) => v,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        warn_pending(format_args!("fee preparation: {e}"));
-                        continue;
+        let ready_rows = (0..2).flat_map(|round| (0..4).map(move |dealer| Some((round, dealer))));
+        for row in ready_rows.chain(std::iter::once(None)) {
+            let instance = self.manager.consensus();
+            let session = instance.unguarded_session();
+            let holder = self.holder.clone();
+            let config = self.config.clone();
+            let flow = self.flow.clone();
+            let prepared = session
+                .clone()
+                .spawn_blocking(move |api| {
+                    let mut h = holder.lock().unwrap();
+                    let Holder { fees, plan, duties, storage, outbox, .. } = &mut *h;
+                    let Some(fees) = fees else { return Ok(None) };
+                    let tip = api.get_sink();
+                    let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
+                    if !stable
+                        || status.active.is_some()
+                        || status.utxos_started
+                        || status.utxos_imported
+                        || api.is_consensus_in_transitional_ibd_state()
+                    {
+                        return Ok(None);
                     }
-                };
-                if !session.with_consensus_api_v1(|api| {
-                    api.get_sink() == tip
-                        && api.pruning_import_status().is_ok_and(|(s, stable)| stable && s.active.is_none() && s.epoch == epoch)
-                }) {
+                    let point = match row {
+                        Some((round, dealer)) => fees.point(round, dealer),
+                        None => fees.preparation.map(|(point, _)| point),
+                    };
+                    let Some(point) = point else { return Ok(None) };
+                    if flow.mining_manager().outpoint_is_spent_in_mempool(&point) {
+                        return Ok(None);
+                    }
+                    let tx = match row {
+                        Some((round, dealer)) => fees
+                            .transaction(api, &config, plan, round, dealer, &mut duties[round], storage, outbox)?
+                            .map(|tx| (tx, None)),
+                        None => fees.preparation_transaction(api, &config, plan, tip)?.map(|(tx, marker)| (tx, Some(marker))),
+                    };
+                    Ok::<_, io::Error>(tx.map(|tx| (tip, status.epoch, tx)))
+                })
+                .await;
+            let (tip, epoch, (tx, marker)) = match prepared {
+                Ok(Some(v)) => v,
+                Ok(None) => continue,
+                Err(e) => {
+                    warn_pending(format_args!("fee preparation: {e}"));
                     continue;
                 }
-                match tokio::time::timeout(
-                    Duration::from_secs(2),
-                    self.flow.submit_rpc_transaction(&session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => warn_pending(format_args!("relay pending: {e}")),
-                    Err(_) => warn_pending(format_args!("relay timed out")),
+            };
+            if !session.with_consensus_api_v1(|api| {
+                api.get_sink() == tip
+                    && api.pruning_import_status().is_ok_and(|(s, stable)| {
+                        stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
+                    })
+            }) {
+                continue;
+            }
+            let id = tx.id();
+            match tokio::time::timeout(
+                Duration::from_secs(2),
+                self.flow.submit_rpc_transaction(&session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden),
+            )
+            .await
+            {
+                Ok(Ok(())) => {
+                    if let Some(marker) = marker {
+                        kaspa_core::info!("[palw-tb1-holder] submitted preparation {id} parent {tip} commitment {marker}");
+                    }
                 }
+                Ok(Err(e)) => warn_pending(format_args!("relay pending: {e}")),
+                Err(_) => warn_pending(format_args!("relay timed out")),
             }
         }
     }

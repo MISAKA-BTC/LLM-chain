@@ -11,20 +11,48 @@ import sys
 import time
 
 from palw_devnet_reorg import agreed, connect, heartbeat
+from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, require
 from protected_historical_clock import ProtectedHistoricalClock
 from protected_inventory_acceptance import observe_transaction
 from protected_private_registration_run import retry_retained_sink, wait_until
 
 
-def run(binary, generator, work, metal, profile):
+def quorum_support(rows, dirs, rounds, end_cut):
+    # Read the signed wire fields again from the bytes matched in each accepted
+    # block. The chosen fee inputs alone do not establish common VSS ends.
+    support = {}
+    for row in rows.values():
+        packet = (dirs[row['slot']] / 'outbox' / row['outbox']).read_bytes()
+        require(packet[:12] == b'TB1RDY01' + (64).to_bytes(4, 'big'), 'wrong Ready envelope')
+        round_id = packet[12:76].hex()
+        dealer = int.from_bytes(packet[76:80], 'big')
+        holder = int.from_bytes(packet[80:84], 'big')
+        transcript = packet[84:148].hex()
+        require(packet[148:212].hex() == end_cut and holder == row['slot'], 'Ready cites a different end or holder')
+        require(round_id in rounds and dealer < 3 and 6 < row['blueScore'] <= 13, 'Ready outside the planned set or window')
+        record = support.setdefault((round_id, dealer), dict(transcript=transcript, holders=[]))
+        require(record['transcript'] == transcript and holder not in record['holders'], 'conflicting or duplicate support')
+        record['holders'].append(holder)
+    groups = []
+    for round_id in rounds:
+        for dealer in range(3):
+            record = support.get((round_id, dealer))
+            require(record and len(record['holders']) == 3, 'insufficient distinct holders')
+            groups.append(dict(round=round_id, dealer=dealer, transcript=record['transcript'], holders=sorted(record['holders'])))
+    return groups
+
+
+def run(binary, generator, work, metal, profile, quorum=False):
     work.mkdir(mode=0o700)
     config = work / 'config'
-    meta = json.loads(subprocess.check_output([generator, config, profile], timeout=45))
+    meta = json.loads(subprocess.check_output([generator, config, profile, *(['--quorum'] if quorum else [])], timeout=45))
     expected = dict(genesisHash=meta['genesis'], consensusParamsId=meta['consensusParamsId'])
     node_args = ['--private-probe-salt=' + '1f' * 32, '--private-probe-tb1-dir=' + str(config),
                  '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc',
                  '--nologfiles', '--ram-scale=0.15', '--palw-host-memory-budget=10737418240', '--palw-host-node-count=4']
+    if quorum:
+        require(meta['registrationFromDaa'] == 1, 'quorum fixture requires tb1-short-v1 with registration at DAA 1')
     dirs = [config / f'holder-{i}' for i in range(4)]
     with ExitStack() as stack:
         clock = stack.enter_context(ProtectedHistoricalClock(work / 'clock', meta['genesis'], meta['genesisMs'],
@@ -64,9 +92,12 @@ def run(binary, generator, work, metal, profile):
         manifests = [json.loads((work / f'db-{i}/rfc12-private-probe-v1.json').read_bytes()) for i in range(4)]
         require(all(m == manifests[0] and m['genesis'] == meta['genesis'] and m['skipProofOfWork'] is False
                     and m['consensusParamsId'] == meta['consensusParamsId'] for m in manifests), 'private policy mismatch')
-        require((manifests[0]['retirement'] is not None) == (profile == 'tb1-native-v1'), 'unexpected settlement policy')
+        require((manifests[0]['retirement'] is not None) == (profile != 'tb1-v1'), 'unexpected settlement policy')
         before = agreed(clients, expected)
         require(before and before['sink'] == meta['genesis'], 'exchange must finish at genesis')
+        for split in meta.get('splits', []):
+            reply = clients[0].call('submitTransaction', dict(transaction=split['transaction'], allowOrphan=False))
+            require(reply['transactionId'] == split['id'], 'unexpected fee split transaction ID')
         if metal:
             worker = Path(__file__).with_name('tfo3-heartbeat-metal') / 'worker.py'
             gpu_log = stack.enter_context((work / 'nonce-worker.log').open('w'))
@@ -81,14 +112,21 @@ def run(binary, generator, work, metal, profile):
             retried.update(v['sink'] for v in views if any(v['sink'] != peer['sink'] for peer in views)
                            and v['sink'] != before['sink'])
             retry_retained_sink(clients, views, relay_missing=True)
-        def step(view):
-            return heartbeat(clock, clients, expected, view, on_disagreement=synchronize)
+        def step(view, transaction_id=None):
+            return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
         selected = []
         for _ in range(6):
             before = step(before)
             header = block_read(clients[0], before['sink'])['header']
             require(header['blueScore'] == len(selected)+1 and header['powAlgoId'] == 8, 'unexpected selected heartbeat')
             selected.append(before['sink'])
+        split_acceptance = {}
+        for split in meta.get('splits', []):
+            evidence = [observe_transaction(c, dict(**expected, version=1, scanFromBlock=meta['genesis'],
+                                                    transactionId=split['id']), maximum_chain_blocks=6)
+                        for c in clients]
+            require(len({e['acceptingBlock'] for e in evidence}) == 1, 'peers disagree on fee split acceptance')
+            split_acceptance[split['id']] = evidence[0]['acceptingBlock']
         def packets():
             result = {}
             for i, directory in enumerate(dirs):
@@ -109,20 +147,25 @@ def run(binary, generator, work, metal, profile):
             for i, client in enumerate(clients):
                 entries = client.call('getMempoolEntries', dict(includeOrphanPool=False, filterTransactionPool=False))['mempoolEntries']
                 local = [e for e in entries if published.get(e['transaction']['payload'], (None,))[0] == i]
-                if not local:
-                    return None
-                require(len(local) == 1, 'duplicate funded Ready for holder')
-                entry = local[0]
-                tx = entry['transaction']
-                _, name = published[tx['payload']]
-                require(name == f"{meta['rounds'][i % 2]}-{i}-{i}.tb1ready", 'wrong round, dealer or holder')
-                prev = tx['inputs'][0]['previousOutpoint']
                 points = json.loads((dirs[i] / 'ready-fees.json').read_text())['outpoints']
-                require(points[i % 2][i] == f"{prev['transactionId']}:{prev['index']}", 'foreign fee input')
-                require(len(tx['inputs']) == len(tx['outputs']) == 1 and 0 < entry['fee'] <= 1_000_000, 'unexpected fee or change')
-                rows[tx['verboseData']['transactionId']] = dict(slot=i, outbox=name, fee=entry['fee'],
-                    payloadSha256=hashlib.sha256(bytes.fromhex(tx['payload'])).hexdigest())
-            return rows if len(rows) == 4 and len({r['slot'] for r in rows.values()}) == 4 else None
+                expected_inputs = {f"{meta['rounds'][r]}-{i}-{dealer}.tb1ready": point
+                                   for r, group in enumerate(points) for dealer, point in enumerate(group) if point}
+                names = set()
+                for entry in local:
+                    tx = entry['transaction']
+                    _, name = published[tx['payload']]
+                    require(len(tx['inputs']) == len(tx['outputs']) == 1 and 0 < entry['fee'] <= 1_000_000,
+                            'unexpected Ready fee or change')
+                    prev = tx['inputs'][0]['previousOutpoint']
+                    require(name not in names and expected_inputs.get(name) == f"{prev['transactionId']}:{prev['index']}",
+                            'duplicate Ready or foreign fee input')
+                    names.add(name)
+                    rows[tx['verboseData']['transactionId']] = dict(slot=i, outbox=name, fee=entry['fee'],
+                        payloadSha256=hashlib.sha256(bytes.fromhex(tx['payload'])).hexdigest())
+                if names != expected_inputs.keys():
+                    return None
+            require(len(rows) == (18 if quorum else 4), 'wrong funded Ready count')
+            return rows
 
         try:
             rows = wait_until(time.monotonic()+30, funded)
@@ -155,12 +198,60 @@ def run(binary, generator, work, metal, profile):
                                             maximum_chain_blocks=8) for c in clients]
             require(len({e['acceptingBlock'] for e in evidence}) == 1, 'peers disagree on Ready acceptance')
             row['acceptingBlock'] = evidence[0]['acceptingBlock']
+        groups = quorum_support(rows, dirs, meta['rounds'], before['sink']) if quorum else []
+        preparation = None
+        if quorum:
+            ready_cut = final
+            blue = block_read(clients[0], ready_cut['sink'])['header']['blueScore']
+            for _ in range(blue, 13):
+                ready_cut = step(ready_cut)
+            require(block_read(clients[0], ready_cut['sink'])['header']['blueScore'] == 13, 'missed preparation parent')
+            packet = (b'TB1PRE01' + bytes([7, 7]) + (config / 'plan.borsh').read_bytes()).hex()
+            funding = json.loads((dirs[0] / 'ready-fees.json').read_text())['preparation']['outpoint']
+            def funded_preparation():
+                entries = clients[0].call('getMempoolEntries', dict(includeOrphanPool=False, filterTransactionPool=False))['mempoolEntries']
+                matches = [e for e in entries if e['transaction']['payload'] == packet]
+                if not matches:
+                    return None
+                require(len(matches) == 1, 'duplicate preparation')
+                entry = matches[0]
+                tx = entry['transaction']
+                require(len(tx['inputs']) == len(tx['outputs']) == 1 and 0 < entry['fee'] <= 1_000_000, 'unexpected preparation fee')
+                prev = tx['inputs'][0]['previousOutpoint']
+                require(f"{prev['transactionId']}:{prev['index']}" == funding, 'wrong preparation input')
+                return dict(transactionId=tx['verboseData']['transactionId'], fee=entry['fee'], parent=ready_cut['sink'])
+            preparation = wait_until(time.monotonic()+30, funded_preparation)
+            carrying = step(ready_cut, preparation['transactionId'])
+            block = block_read(clients[0], carrying['sink'], transactions=True)
+            require(block['header']['blueScore'] == 14 and any(tx['payload'] == packet for tx in block['transactions']),
+                    'preparation absent at scheduled blue score')
+            payload = bytes.fromhex(block['transactions'][0]['payload'])
+            extra = payload[19 + payload[18]:]
+            audit = f"submitted preparation {preparation['transactionId']} parent {ready_cut['sink']} commitment {extra[:64].hex()}"
+            require(len(extra) >= 64 and audit in (clock.directory / 'peer-0.log').read_text(),
+                    'coinbase commitment differs from the funded holder qualification')
+            final = step(carrying)
+            evidence = [observe_transaction(c, dict(**expected, version=1, scanFromBlock=ready_cut['sink'],
+                                                    transactionId=preparation['transactionId']), maximum_chain_blocks=2) for c in clients]
+            require(all(e['acceptingBlock'] == final['sink'] for e in evidence), 'preparation acceptance disagreement')
+            state_path = work / 'preparation.borsh'
+            with state_path.open('xb') as out:
+                states = [pinned_carriage(clients[0], final['sink'], out)]
+            states.extend(pinned_carriage(c, final['sink']) for c in clients[1:])
+            require(states[0]['parent'] == carrying['sink'] and all(state == states[0] for state in states),
+                    'peers disagree on the prepared PALW state')
+            restored = json.loads(subprocess.check_output([generator, '--read-preparation', config, profile, state_path,
+                                                           carrying['sink'], states[0]['root']], timeout=45))
+            require(restored['marker'] == extra[:64].hex() and restored['rounds'] == meta['rounds']
+                    and restored['dealers'] == [[0, 1, 2], [0, 1, 2]], 'retained qualifications differ from the preparation')
+            preparation.update(state=states[0], retained=restored)
+            preparation.update(carryingBlock=carrying['sink'], acceptingBlock=final['sink'], marker=extra[:64].hex())
         for peer in clock.peers.values():
             peer['child'].send_signal(signal.SIGINT)
         exits = [peer['child'].wait(timeout=20) for peer in clock.peers.values()]
         require(exits == [0] * 4, 'node shutdown failed')
         return dict(**expected, profile=profile, nodeExitCodes=exits, observedDivergentTips=sorted(retried), selectedThroughConsistent=selected, terminalSink=final['sink'],
-                    holderCount=4, readyPackets=len(published), transactions=rows, skipProofOfWork=manifests[0]['skipProofOfWork'])
+                    holderCount=4, feeSplits=split_acceptance, support=groups, preparation=preparation, readyPackets=len(published), transactions=rows, skipProofOfWork=manifests[0]['skipProofOfWork'])
 
 
 if __name__ == '__main__':
@@ -168,8 +259,9 @@ if __name__ == '__main__':
     for option in ('node', 'generator', 'work'):
         parser.add_argument('--'+option, type=Path, required=True)
     parser.add_argument('--metal', action='store_true', help='use the local bounded Metal nonce search')
-    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1'], default='tb1-native-v1')
+    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1'], default='tb1-native-v1')
+    parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
     args = parser.parse_args()
-    result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile)
+    result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum)
     (args.work / 'result.json').write_text(json.dumps(result, indent=2)+'\n')
     print(json.dumps(result))

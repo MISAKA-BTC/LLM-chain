@@ -40,10 +40,10 @@ def agreed(clients, expected):
     return views[0] if all(v['sink'] == views[0]['sink'] for v in views) else None
 
 
-def heartbeat(clock, clients, expected, before, *, on_disagreement=None):
+def heartbeat(clock, clients, expected, before, *, on_disagreement=None, transaction_id=None):
     permit = clock.directory / 'heartbeat-permit.json'
     with tempfile.NamedTemporaryFile(mode='w', dir=clock.directory, delete=False) as stream:
-        json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=None), stream)
+        json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=transaction_id), stream)
     os.replace(stream.name, permit)
 
     def changed():

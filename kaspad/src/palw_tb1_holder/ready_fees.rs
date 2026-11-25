@@ -15,8 +15,16 @@ use std::collections::HashSet;
 struct Funding {
     maximum_fee_sompi: u64,
     outpoints: [[Option<String>; 4]; 2],
+    preparation: Option<PreparationFunding>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreparationFunding {
+    outpoint: String,
+    dealer_masks: [u8; 2],
 }
 pub(super) struct ReadyFees {
+    pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
     cap: u64,
     points: [[Option<TransactionOutpoint>; 4]; 2],
     payer: ml_dsa_87::MLDSA87KeyPair,
@@ -44,22 +52,33 @@ impl ReadyFees {
         let spec: Funding = serde_json::from_slice(&bytes)?;
         let mut seen = HashSet::new();
         let mut points = [[None; 4]; 2];
+        let mut parse = |text: &str| {
+            let p = crate::palw_producer::parse_outpoint(text).map_err(invalid)?;
+            if !seen.insert(p) || kaspa_consensus_core::config::drill::palw_t12_public_genesis_txid_v1(&p.transaction_id) {
+                return Err(invalid("duplicate or public genesis TB1 funding"));
+            }
+            Ok(p)
+        };
         for (row, inputs) in points.iter_mut().zip(spec.outpoints) {
             for (point, text) in row.iter_mut().zip(inputs) {
-                if let Some(text) = text {
-                    let p = crate::palw_producer::parse_outpoint(&text).map_err(invalid)?;
-                    if !seen.insert(p) || kaspa_consensus_core::config::drill::palw_t12_public_genesis_txid_v1(&p.transaction_id) {
-                        return Err(invalid("duplicate or public genesis TB1 Ready funding"));
-                    }
-                    *point = Some(p);
-                }
+                *point = text.as_deref().map(&mut parse).transpose()?;
             }
         }
+        let preparation = spec
+            .preparation
+            .map(|p| {
+                if p.dealer_masks.iter().any(|mask| mask & !15 != 0 || mask.count_ones() < 3) {
+                    return Err(invalid("invalid TB1 preparation dealer masks"));
+                }
+                Ok((parse(&p.outpoint)?, p.dealer_masks))
+            })
+            .transpose()?;
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
         }
         Ok(Some(Self {
             cap: spec.maximum_fee_sompi,
+            preparation,
             points,
             payer: ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?),
         }))
@@ -109,6 +128,44 @@ impl ReadyFees {
         let Some(point) = self.points[round][dealer] else { return Ok(None) };
         let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
         let Some(packet) = duty.current_ready(native, plan, dealer as u32, storage, outbox)? else { return Ok(None) };
+        self.fund_unbonded(native, config, point, &entry, packet).map(Some)
+    }
+
+    pub(super) fn preparation_transaction(
+        &self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        plan: &Tb1BootstrapPlan,
+        tip: kaspa_consensus_core::Hash64,
+    ) -> io::Result<Option<(Transaction, kaspa_consensus_core::Hash64)>> {
+        let Some((point, masks)) = self.preparation else { return Ok(None) };
+        let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+        let head = native.get_header(tip).map_err(io::Error::other)?;
+        let daa = native.get_virtual_daa_score();
+        if head.blue_score != plan.ready_blue
+            || daa >= plan.rounds[0][1]
+            || config.params.private_moe2_registration_from().is_none_or(|from| daa < from)
+        {
+            return Ok(None);
+        }
+        let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            config.params.net.to_string().as_bytes(),
+            Some(config.params.genesis.hash),
+        );
+        let marker =
+            kaspa_consensus_core::palw_tb1::bootstrap::qualified_preparation_marker(native, plan, chain.as_bytes(), tip, masks)?;
+        let tx = self.fund_unbonded(native, config, point, &entry, plan.carrier(masks))?;
+        Ok(Some((tx, kaspa_consensus_core::Hash64::from_bytes(marker))))
+    }
+
+    fn fund_unbonded(
+        &self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        point: TransactionOutpoint,
+        entry: &UtxoEntry,
+        packet: Vec<u8>,
+    ) -> io::Result<Transaction> {
         if native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some()
             || (entry.is_coinbase
                 && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
@@ -120,7 +177,7 @@ impl ReadyFees {
         {
             return Err(invalid("TB1 Ready funding is bonded or immature"));
         }
-        self.fund(config, point, &entry, packet).map(Some)
+        self.fund(config, point, entry, packet)
     }
 }
 
@@ -174,6 +231,14 @@ mod tests {
         assert!(fees.fund(&config, point, &UtxoEntry::new(25_000_000, Default::default(), 0, false), payload.clone()).is_err());
         fees.cap = coin.amount - tx.outputs[0].value - 1;
         assert!(fees.fund(&config, point, &coin, payload).is_err());
+        let other = TransactionOutpoint::new(point.transaction_id, point.index + 1);
+        for (input, masks, valid) in [(point, [7, 7], false), (other, [7, 3], false), (other, [31, 7], false), (other, [15, 7], true)]
+        {
+            let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":rows,
+                "preparation":{"outpoint":format!("{}:{}", input.transaction_id, input.index),"dealer_masks":masks}});
+            fs::write(p.join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+            assert_eq!(ReadyFees::open(p).is_ok(), valid);
+        }
         rows[0][1] = rows[1][2].clone();
         write(&rows);
         assert!(ReadyFees::open(p).is_err());

@@ -2,10 +2,10 @@
 use super::{
     Tb1Field,
     freeze::{Tb1MiningPurpose, Tb1MiningRound},
-    qualification::{PreparedExecPanelCandidate, Tb1PublishedReadyWindow, Tb1Qualification, Tb1Roster},
+    qualification::{PreparedExecPanelCandidate, QualifiedExecPanel, Tb1PublishedReadyWindow, Tb1Qualification, Tb1Roster},
     vss_public::{VssPublicWindow, resolve_vss_end},
 };
-use crate::{Hash64, api::ConsensusApi, block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+use crate::{Hash64, api::ConsensusApi, block::Block, header::Header, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
 use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
 use sha3::{Digest, Sha3_512};
@@ -99,7 +99,36 @@ pub fn verify_bootstrap_preparation(
     parent: Hash64,
     candidate: &Block,
 ) -> io::Result<Option<PreparedExecPanelCandidate>> {
-    let mut carriers = candidate.transactions.iter().filter_map(|tx| {
+    with_published_qualifications(native, plan_id, chain, parent, &candidate.header, &candidate.transactions, |exec, eq, panel, pq| {
+        PreparedExecPanelCandidate::verify(chain, parent, candidate, exec, eq, panel, pq)
+    })
+}
+
+/// Derive the miner's preparation commitment from the same pinned transcript
+/// and selected Ready bodies used when the resulting block is accepted.
+pub fn bootstrap_template_commitment(
+    native: &dyn ConsensusApi,
+    plan_id: Hash64,
+    chain: [u8; 64],
+    parent: Hash64,
+    header: &Header,
+    transactions: &[Transaction],
+) -> io::Result<Option<[u8; 64]>> {
+    with_published_qualifications(native, plan_id, chain, parent, header, transactions, |exec, eq, panel, pq| {
+        QualifiedExecPanel::new(exec, eq, panel, pq).map(|rounds| rounds.commitment())
+    })
+}
+
+fn with_published_qualifications<T>(
+    native: &dyn ConsensusApi,
+    plan_id: Hash64,
+    chain: [u8; 64],
+    parent: Hash64,
+    header: &Header,
+    transactions: &[Transaction],
+    finish: impl FnOnce(Tb1MiningRound, &Tb1Qualification<'_>, Tb1MiningRound, &Tb1Qualification<'_>) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let mut carriers = transactions.iter().filter_map(|tx| {
         (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
         tx.payload.strip_prefix(CARRIER)
     });
@@ -113,12 +142,41 @@ pub fn verify_bootstrap_preparation(
         return Err(invalid("TB1 bootstrap plan differs from genesis"));
     }
     let [exec, panel] = plan.rounds(chain)?;
-    if candidate.header.blue_score != plan.ready_blue + 1
-        || candidate.header.daa_score >= exec.release_from_daa
-        || !candidate.header.direct_parents().contains(&parent)
+    if header.blue_score != plan.ready_blue + 1
+        || header.daa_score >= exec.release_from_daa
+        || !header.direct_parents().contains(&parent)
     {
         return Err(invalid("candidate is outside the fixed TB1 preparation position"));
     }
+    with_plan_qualifications(native, &plan, parent, *dealer_bits, [exec, panel], finish).map(Some)
+}
+
+/// Check the proposed dealer sets at the pinned Ready cut before an operator
+/// spends a fee on a preparation transaction.
+pub fn qualified_preparation_marker(
+    native: &dyn ConsensusApi,
+    plan: &Tb1BootstrapPlan,
+    chain: [u8; 64],
+    parent: Hash64,
+    dealer_bits: [u8; 2],
+) -> io::Result<[u8; 64]> {
+    if dealer_bits.iter().any(|bits| bits & !15 != 0) {
+        return Err(invalid("invalid TB1 preparation dealer set"));
+    }
+    with_plan_qualifications(native, plan, parent, dealer_bits, plan.rounds(chain)?, |exec, eq, panel, pq| {
+        QualifiedExecPanel::new(exec, eq, panel, pq).map(|rounds| rounds.commitment())
+    })
+}
+
+fn with_plan_qualifications<T>(
+    native: &dyn ConsensusApi,
+    plan: &Tb1BootstrapPlan,
+    parent: Hash64,
+    dealer_bits: [u8; 2],
+    [exec, panel]: [Tb1MiningRound; 2],
+    finish: impl FnOnce(Tb1MiningRound, &Tb1Qualification<'_>, Tb1MiningRound, &Tb1Qualification<'_>) -> io::Result<T>,
+) -> io::Result<T> {
+    let plan_id = plan.id();
     let mut header = native.get_header(parent).map_err(io::Error::other)?;
     if header.blue_score != plan.ready_blue {
         return Err(invalid("TB1 selected parent is outside the fixed Ready position"));
@@ -182,5 +240,5 @@ pub fn verify_bootstrap_preparation(
         MAX_READY,
         MAX_SPAN,
     )?;
-    PreparedExecPanelCandidate::verify(chain, parent, candidate, exec, &exec_q, panel, &panel_q).map(Some)
+    finish(exec, &exec_q, panel, &panel_q)
 }

@@ -661,3 +661,15 @@ python3 scripts/drills/tb1_ready_peers.py --node "$TARGET/debug/misaka-rfc12-pri
 4台でVSS交換を各60件完了し、EXEC・PANELの署名済みReadyが各holderのoutboxに8件、計32件揃った。各holderの専用入力で1件ずつ、計4件をそれぞれ通常mempoolで確認した。各手数料は271,525 sompi。静止中の採掘ノードでは30秒待っても4件が揃わない場合があり、試験は各送信元での受付を確認してから選択ブロックを進める。同一DAAでH2が告知を抑制した場合は、保持済みの直後の子ブロックだけを通常RPCで再提示する。
 
 成功した実行では4件すべてがblue score 7の同一ブロックに入り、署名済みbytesと一致した。次のブロックで4台すべてのRPCが同じ4件の受理を返し、4プロセスは終了コード0で停止した。資格を満たす数のReady、準備commitment、両roundのclose、native finality到達後のrelease、そこでの再起動・reorgは第3回の残件。[4件のtxid・手数料・収録ブロック・受理ブロック](../evidence/palw/tb1-funded-ready-peers-2026-11-25.json)
+
+### 第3回・両roundの資格に必要なReadyと準備ブロック
+
+4台の署名者が各自のfee floatを通常のnative送金で分割した。EXECとPANELそれぞれで、dealer 0・1・2について異なる3 holderが署名したReadyを1件ずつ通常mempoolに提出した。4台で受理を確認した18件はblue score 7に5件、8に11件、9に2件。各dealerの3署名にあるtranscript rootと終了ブロックが一致し、手数料の総額は4,887,450 sompiだった。4プロセスの終了コードは0、所要102.23秒、ホストの観測最小空きは12,976,336,896 B。[取引別の収録先と受理ブロック、6組の署名者とtranscript](../evidence/palw/tb1-quorum-ready-peers-2026-11-25.json)
+
+準備の手数料を負担するholderは、`ready-fees.json` の任意の `preparation` に `{"outpoint":"txid:index","dealer_masks":[7,7]}` を指定する。順にEXEC、PANELのdealer集合を表し、bit 0はdealer 0。準備専用UTXOは各Readyの入力から独立させる。holderはReady期間が閉じた選択親で両方の資格を計算し、入力の所有権、手数料上限、釣銭を検査して準備取引を提出する。隔離profileのheartbeat minerは、選択した取引に含まれるgenesis固定のplanと親の履歴から同じcommitmentを計算し、空のminer extra dataへ格納する。再現は前節の4台コマンドのprofileを `--profile tb1-short-v1` に変更し、`--quorum` を追加する。
+
+`cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks -- --test-threads=1` は64 MiB stackで1件成功（23.73秒）。独立に計算した資格と自動生成したcoinbase、および受付後の両roundの資格rootを照合した。異なるdealer集合を指定した場合は、明示的にmarkerを渡しても準備が成立せず、空のminer dataからもmarkerを生成しなかった。次のEXEC closeで使う `ExecCloseCarrier::encode` の呼出元は現時点では合意fixture内にあり、署名済み登録からの常駐経路が残る。
+
+既存の `tb1-native-v1` は登録開始がDAA 18400で、短いfixtureでは準備取引を4台が受理しても、復元した合意状態に資格が残らなかった。この結果を受け、holderの支出とminerの準備マーカー生成にも登録開始DAAを適用した。`tb1-short-v1` は別genesisに開始DAA 1を固定する短時間試験専用設定。元の2設定と区別し、起動時の既存のV1・V2・private Rule Eの検証を通す。
+
+この設定で通常PoWの4ノードがReady 18件を受理し、準備取引（手数料327,137 sompi）をblue score 14に収録、15で受理した。全ノードの状態45,016 BのSHA-256・root・親が一致した。Rustの状態復元でEXEC・PANELの資格root、両roundのdealer集合（各0・1・2）、coinbaseと同じ準備マーカーを確認した。所要108.72秒、ホスト空き最小13,010,636,800 B、終了コードは全台0。EXEC/PANELのclose、成熟後のrelease、その状態での再起動とreorgはこの4台試験の対象外。[準備取引と復元した両資格の証跡](../evidence/palw/tb1-native-preparation-peers-2026-11-25.json)

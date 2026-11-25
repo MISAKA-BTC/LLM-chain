@@ -11,9 +11,28 @@ use kaspa_consensus_core::{
 };
 use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tb1Profile {
+    Legacy,
+    Native,
+    Short,
+}
+
+impl Tb1Profile {
+    pub(super) fn of_params(params: &Params) -> Self {
+        if params.palw_dns_retirement.is_none() {
+            Self::Legacy
+        } else if params.private_moe2_registration_from() == Some(1) {
+            Self::Short
+        } else {
+            Self::Native
+        }
+    }
+}
+
 /// Recreate the full policy from the same salt and the two genesis commitments.
 /// Network peers need only the public configuration files.
-pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64, native_settlement: bool) -> Result<Params, String> {
+pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64, profile: Tb1Profile) -> Result<Params, String> {
     let mut params = palw_chain_params_v1(palw_drill_network_v1(), Some(salt)).map_err(|e| format!("salted T12: {e}"))?;
     // Keep the salted UTXO commitment and the complete coinbase script. The
     // two TB1 commitments replace the generic drill miner-data label so the
@@ -23,10 +42,14 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         .coinbase_payload
         .strip_suffix(b"misaka-palw-t12-drill")
         .ok_or("TB1 requires an ordinary drill salt without another private genesis profile")?;
-    if native_settlement {
+    if profile != Tb1Profile::Legacy {
         // Commit the choice of native-settlement rules into the genesis as well
         // as the consensus fingerprint. The original enrollment cannot reopen here.
-        params.genesis.coinbase_payload = Box::leak([params.genesis.coinbase_payload, b"TB1NAT1"].concat().into_boxed_slice());
+        params.genesis.coinbase_payload = Box::leak(
+            [params.genesis.coinbase_payload, if profile == Tb1Profile::Short { b"TB1SHT1" } else { b"TB1NAT1" }]
+                .concat()
+                .into_boxed_slice(),
+        );
     }
     params.genesis = palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel).map_err(str::to_owned)?;
     if params.genesis.coinbase_payload.len() > params.max_coinbase_payload_len {
@@ -35,9 +58,31 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
     if params.private_tb1_bootstrap_plan() != Some(plan) || params.private_tb1_panel_policy() != Some(panel) {
         return Err("TB1 genesis did not commit the exact plan and PANEL policy".into());
     }
+    if profile == Tb1Profile::Short {
+        use kaspa_consensus_core::config::params::{
+            ForkActivation, PALW_T12_FULL_BOND_BUDGET_ENTRY, PALW_T12_FULL_GATE_C_ENTRY, PALW_T12_FULL_MODEL_TIER_ENTRY,
+            PALW_T12_FULL_PROBABILISTIC_CONSTRAINTS_ENTRY, PALW_T12_G14_GATE_C_ATTESTOR_LIABILITY_ENTRY, PALW_T12_G14_MODEL_BOND_ALLOCATION_ENTRY,
+        };
+        let first = Some(ForkActivation::new(1));
+        params.palw_model_market = Some(ForkActivation::new(params.palw_model_evm.map_or(1, |f| f.daa_score().min(1))));
+        params.palw_reorg_strict_economic_win = Some(ForkActivation::new(0));
+        for fence in [
+            PALW_T12_FULL_BOND_BUDGET_ENTRY,
+            PALW_T12_FULL_PROBABILISTIC_CONSTRAINTS_ENTRY,
+            PALW_T12_G14_MODEL_BOND_ALLOCATION_ENTRY,
+            PALW_T12_FULL_MODEL_TIER_ENTRY,
+            PALW_T12_FULL_GATE_C_ENTRY,
+            PALW_T12_G14_GATE_C_ATTESTOR_LIABILITY_ENTRY,
+        ] {
+            (fence.set)(&mut params, first);
+        }
+        if params.private_moe2_registration_from() != Some(1) {
+            return Err("short TB1 schedule requires the private registration rules at DAA 1".into());
+        }
+    }
     params.validate_palw_v1().map_err(|e| format!("TB1 configuration: {e}"))?;
     params.validate_palw_v2().map_err(|e| e.to_string())?;
-    if native_settlement {
+    if profile != Tb1Profile::Legacy {
         params = super::with_native_settlement_policy(params);
         params.validate_palw_v2_private_rule_e_v1().map_err(|e| e.to_string())?;
     }
@@ -58,17 +103,21 @@ fn read<T: borsh::BorshDeserialize>(path: &Path) -> Result<T, String> {
     borsh::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 pub fn private_tb1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
-    bootstrap_params(salt, directory, false)
+    bootstrap_params(salt, directory, Tb1Profile::Legacy)
 }
 
 pub fn private_tb1_native_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
-    bootstrap_params(salt, directory, true)
+    bootstrap_params(salt, directory, Tb1Profile::Native)
 }
 
-fn bootstrap_params(salt: &PalwDrillSaltV1, directory: &Path, native_settlement: bool) -> Result<Params, String> {
+pub fn private_tb1_short_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    bootstrap_params(salt, directory, Tb1Profile::Short)
+}
+
+fn bootstrap_params(salt: &PalwDrillSaltV1, directory: &Path, profile: Tb1Profile) -> Result<Params, String> {
     let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
     let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
-    let params = params_for_ids(salt, plan.id(), policy.id(), native_settlement)?;
+    let params = params_for_ids(salt, plan.id(), policy.id(), profile)?;
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     plan.rounds(domain.as_bytes()).map_err(|e| e.to_string())?;
     use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey as PublicKey;
@@ -123,6 +172,16 @@ mod tests {
         let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
         let p = private_tb1_params(&salt, path).unwrap();
         let native = private_tb1_native_params(&salt, path).unwrap();
+        let short = private_tb1_short_params(&salt, path).unwrap();
+        assert_eq!(short.private_moe2_registration_from(), Some(1));
+        for older in [&native, &p] {
+            assert!(older.private_moe2_registration_from().unwrap() > 1);
+            assert_ne!(short.genesis.hash, older.genesis.hash);
+            assert_ne!(short.consensus_params_id(), older.consensus_params_id());
+            assert_eq!(short.genesis.utxo_commitment, older.genesis.utxo_commitment);
+            assert_eq!(short.private_tb1_bootstrap_plan(), older.private_tb1_bootstrap_plan());
+            assert_eq!(short.private_tb1_panel_policy(), older.private_tb1_panel_policy());
+        }
         assert_ne!(native.genesis.hash, p.genesis.hash);
         assert_ne!(native.consensus_params_id(), p.consensus_params_id());
         assert!(p.palw_dns_retirement.is_none());

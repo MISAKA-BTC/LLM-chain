@@ -30,7 +30,7 @@ use std::{
 
 mod bootstrap;
 mod tb1_bootstrap;
-pub use tb1_bootstrap::{private_tb1_native_params, private_tb1_params};
+pub use tb1_bootstrap::{private_tb1_native_params, private_tb1_params, private_tb1_short_params};
 pub use crate::palw_tb1_holder::enroll_private_tb1_holder;
 /// The G14 collusion drill's private rulesets (`g14-v1`).
 pub mod g14_drill_factory;
@@ -533,7 +533,7 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
         .params
         .private_tb1_bootstrap_plan()
         .zip(config.params.private_tb1_panel_policy())
-        .map(|(plan, panel)| tb1_bootstrap::params_for_ids(salt, plan, panel, config.params.palw_dns_retirement.is_some()))
+        .map(|(plan, panel)| tb1_bootstrap::params_for_ids(salt, plan, panel, tb1_bootstrap::Tb1Profile::of_params(&config.params)))
         .transpose()?;
     if tb1.is_some() && config.private_population.is_some() {
         return Err("TB1 bootstrap expects the salted genesis registry".into());

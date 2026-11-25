@@ -318,6 +318,7 @@ impl VirtualStateProcessor {
         // re-serialisation below keeps it, or the beat would commit a UTXO state for blocks it does not name. Read only past the fence:
         // below it (and where it is not armed) the miner data is exactly the template's, a trailer in a miner's tag being its bytes.
         let exec_v2 = self.palw_exec_v2_active_at(template.block.header.daa_score);
+        self.set_tb1_heartbeat_preparation_marker(&mut template)?;
         template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let coinbase = &mut template.block.transactions[0];
         let miner_data = match kaspa_consensus_core::palw_exec_v2_anchor::palw_exec_v2_anchor_split(&coinbase.payload)
