@@ -113,7 +113,6 @@ impl Tb1HolderFreeze {
         qualified: &Tb1Qualification<'_>,
         limits: super::publication::PublicationLimits,
     ) -> io::Result<HolderBatch> {
-        use super::publication::{batch_commitment, release_batch_payload};
         if packets.is_empty() || packets.len() > limits.records {
             return Err(invalid("TB1 release batch size"));
         }
@@ -122,6 +121,56 @@ impl Tb1HolderFreeze {
             .map(|bytes| self.authenticate_release_packet(bytes, qualified, limits.message_bytes))
             .collect::<io::Result<Vec<_>>>()?;
         let rows: Vec<_> = releases.iter().map(RetainedRelease::view).collect();
-        Ok(HolderBatch { payload: release_batch_payload(&rows, limits)?, commitment: batch_commitment(&rows, limits)? })
+        HolderBatch::encode(&rows, limits)
+    }
+}
+
+impl HolderBatch {
+    fn encode(rows: &[PublishedRelease<'_>], limits: super::publication::PublicationLimits) -> io::Result<Self> {
+        use super::publication::{batch_commitment, release_batch_payload};
+        Ok(Self { payload: release_batch_payload(rows, limits)?, commitment: batch_commitment(rows, limits)? })
+    }
+
+    /// Assemble a quorum from independently arriving packets. Resolve the
+    /// accepted close and message budget on the publisher's own node.
+    pub fn from_selected_packets(
+        native: &dyn ConsensusApi,
+        close: kaspa_consensus_core::Hash64,
+        purpose: kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose,
+        packets: &[Vec<u8>],
+    ) -> io::Result<Self> {
+        use super::{AnchorState, Tb1CustodyError, publication::PublicationLimits};
+        let epoch = super::stable_import_epoch(native)?;
+        let tip = native.get_sink();
+        let selected = native.palw_tb1_holder_round(tip, close, purpose)?;
+        let q = selected.prepared.qualification();
+        let roster = q.roster();
+        if !(roster.coordinates.len() - roster.f..=roster.coordinates.len()).contains(&packets.len()) {
+            return Err(invalid("TB1 publication requires a holder quorum"));
+        }
+        let freeze = Tb1HolderFreeze::resolve(native, close, &selected.closure, &q)?;
+        let limits = PublicationLimits::for_native_batch(selected.message_limit, &q)?;
+        let mut records =
+            packets.iter().map(|p| freeze.authenticate_release_packet(p, &q, limits.message_bytes)).collect::<io::Result<Vec<_>>>()?;
+        records.sort_unstable_by_key(|r| r.view().row.holder_slot);
+        let rows: Vec<_> = records.iter().map(RetainedRelease::view).collect();
+        if rows.windows(2).any(|p| p[0].row.holder_slot == p[1].row.holder_slot) {
+            return Err(invalid("duplicate TB1 holder in publication quorum"));
+        }
+        let batch = Self::encode(&rows, limits)?;
+        if batch.payload.len() > selected.message_limit {
+            return Err(invalid("TB1 quorum carrier exceeds native byte budget"));
+        }
+        let (state, daa, generation) = super::custody_anchor_state(native, close, epoch)?;
+        if generation != tip {
+            return Err(Tb1CustodyError::ViewChanged { tip }.into());
+        }
+        freeze.check_window(daa)?;
+        match state {
+            AnchorState::Finalized => (),
+            AnchorState::Detached => return Err(Tb1CustodyError::DifferentBranch.into()),
+            AnchorState::Pending => return Err(Tb1CustodyError::NotFinalized.into()),
+        }
+        Ok(batch)
     }
 }

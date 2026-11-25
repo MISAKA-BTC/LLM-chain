@@ -158,13 +158,16 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         bootstrap::{Tb1BootstrapPlan, verify_bootstrap_preparation},
         exec_close_carrier::ExecCloseCarrier,
         exec_registration::SignedExecRegistration,
-        publication::{BranchPublicationGate, ExecCertificateReference},
+        panel_close::PanelConsumerCommitment,
+        panel_reply_carrier::replay_policy_id,
+        publication::{BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, with_published_batch},
         qualification::Tb1PublishedReadyWindow,
         ready_carrier::encode_ready,
         vss_holder::VssHolder,
         vss_public::{VSS_PUBLIC_CONTEXT, VssBroadcast, VssPublicWindow, resolve_vss_end, vss_broadcast_message},
     };
-    use kaspa_consensus_core::{palw_g14_gates_v1::palw_private_moe2_tb1_genesis, palw_state_v2::revert_delta_v2};
+    use kaspa_consensus_core::{palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis, palw_state_v2::revert_delta_v2};
+    use misaka_palw_remote::tb1_exposure::delivery::HolderBatch;
 
     let keys = [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]));
     let public = keys.each_ref().map(|key| key.verification_key.clone());
@@ -176,12 +179,15 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         reveal_blue: 4,
         consistent_blue: 6,
         ready_blue: 13,
-        rounds: [[17, 25, 48], [38, 50, 65]],
+        // Leave room for the EXEC close to reach the pruning boundary and
+        // for its two publication blocks before the PANEL close score.
+        rounds: [[17, 25, 48], [64, 78, 120]],
     };
+    let policy = native_fixture_panel_policy().0;
     let mut parts = parts_custom(Some(FENCE), false, |p| {
         let base = p.genesis.clone();
         arm_private_registration(p, false);
-        p.genesis = palw_private_moe2_tb1_genesis(&base, plan.id()).unwrap();
+        p.genesis = palw_private_moe2_tb1_panel_genesis(&base, plan.id(), policy.id()).unwrap();
     });
     parts.0.params.blockrate.finality_depth = 1;
     parts.0.params.blockrate.pruning_depth = 12;
@@ -551,7 +557,7 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     }
     let (close_parent, before_close) = node.chain.tip_state();
     let mut terms = exec_input::terms(preparation);
-    terms.deadline_exclusive_daa = 70;
+    terms.deadline_exclusive_daa = 145;
     let rounds = QualifiedExecPanel::new(
         stored_exec.round(),
         &stored_exec.qualification(),
@@ -602,73 +608,119 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(close.hash()).unwrap();
     assert_eq!(revert_delta_v2(&closed, &delta, &node.bundle.state).unwrap().state_root(), before_close.state_root());
 
-    let observation_tip = loop {
-        let tip = node.api().get_block(node.chain.sink()).unwrap();
-        if tip.header.daa_score >= exec.release_from_daa
-            && node.api().is_chain_ancestor_of(close.hash(), tip.header.pruning_point).unwrap()
-        {
-            break tip;
-        }
-        assert!(tip.header.daa_score + 2 < exec.deadline_exclusive_daa);
-        let accepted = stable_panel::next(&mut node, 0).await;
-        capture(&node, accepted.header.pruning_point).await;
-    };
-    publish_holder_fixture_maturity(&node, &observation_tip);
-    let vp = node.vp();
-    let state = vp.palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
-    let observation = vp.native_selected_branch_settlement(state).unwrap().unwrap();
-    let context = Tb1ReleaseContext { round_ref: &exec_ref, qual_root: exec_q.root(), freeze_id: freeze };
-    let signed: Vec<_> = keys[..3]
-        .iter()
-        .enumerate()
-        .map(|(slot, key)| {
-            let mut journal = Tb1ExposureJournal::resume(custody.path(), &exec_ref, &public[slot], slot as u32).unwrap();
+    async fn certify(
+        node: &mut Rig,
+        close: &Block,
+        closure: &Tb1MiningClosure,
+        q: &Tb1Qualification<'_>,
+        plan: &Tb1BootstrapPlan,
+        custody: &std::path::Path,
+        keys: &[ml_dsa_65::MLDSA65KeyPair],
+        storage_keys: &[[u8; 32]],
+    ) -> (Block, [u8; 32]) {
+        let round = closure.round;
+        let observation_tip = loop {
+            let tip = node.api().get_block(node.chain.sink()).unwrap();
+            if tip.header.daa_score >= round.release_from_daa
+                && node.api().is_chain_ancestor_of(close.hash(), tip.header.pruning_point).unwrap()
+            {
+                break tip;
+            }
+            assert!(tip.header.daa_score + 2 < round.deadline_exclusive_daa);
+            let accepted = stable_panel::next(node, 0).await;
+            capture(node, accepted.header.pruning_point).await;
+        };
+        publish_holder_fixture_maturity(node, &observation_tip);
+        let state = node.vp().palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
+        let observation = node.vp().native_selected_branch_settlement(state).unwrap().unwrap();
+        let mut packets = Vec::new();
+        for (slot, key) in keys.iter().enumerate().take(3).rev() {
+            let mut journal = Tb1ExposureJournal::resume(custody, &round.id(), &key.verification_key, slot as u32).unwrap();
             assert!(
+                journal
+                    .sign_stored_bootstrap_release(node.api().as_ref(), close.hash(), round.purpose, plan, &[0; 32], key, [94; 32])
+                    .is_err()
+            );
+            packets.push(
                 journal
                     .sign_stored_bootstrap_release(
                         node.api().as_ref(),
                         close.hash(),
-                        Tb1MiningPurpose::Exec,
-                        &plan,
-                        &[0; 32],
+                        round.purpose,
+                        plan,
+                        &storage_keys[slot],
                         key,
-                        [94; 32]
+                        [94; 32],
                     )
-                    .is_err()
+                    .unwrap(),
             );
-            let packet = journal
-                .sign_stored_bootstrap_release(
-                    node.api().as_ref(),
-                    close.hash(),
-                    Tb1MiningPurpose::Exec,
-                    &plan,
-                    &storage_keys[slot],
-                    key,
-                    [94; 32],
-                )
-                .unwrap();
-            let freeze = Tb1HolderFreeze::resolve(node.api().as_ref(), close.hash(), &closure, &exec_q).unwrap();
-            ReleaseRecord::from_packet(&packet, freeze, &exec_q).decode()
+        }
+        let assemble =
+            |packets: &[Vec<u8>]| HolderBatch::from_selected_packets(node.api().as_ref(), close.hash(), round.purpose, packets);
+        assert!(assemble(&packets[..2]).is_err());
+        assert!(assemble(&[packets[0].clone(), packets[0].clone(), packets[2].clone()]).is_err());
+        let mut tampered = packets.clone();
+        *tampered[1].last_mut().unwrap() ^= 1;
+        assert!(assemble(&tampered).is_err());
+        let proposal = assemble(&packets).unwrap();
+        packets.reverse();
+        assert_eq!(assemble(&packets).unwrap().payload, proposal.payload);
+        let mut miner = new_miner_data();
+        miner.extra_data = proposal.commitment.to_vec();
+        let template = stable_panel::evidence_template(node, miner, proposal.payload);
+        let batch = node.take(template, "holder quorum on selected close").await;
+        capture(node, batch.header.pruning_point).await;
+        let gate = BranchPublicationGate::observe(node.api().as_ref(), close.hash(), closure, q, &observation).unwrap();
+        let parent = batch.hash();
+        let (marker, seed) = with_published_batch(node.api().as_ref(), parent, LIMITS, |rows| {
+            gate.assemble_on_branch(node.api().as_ref(), parent, parent, parent, rows, q, LIMITS)
         })
-        .collect();
-    let rows = views(&signed, context);
-    let mut miner = new_miner_data();
-    miner.extra_data = batch_commitment(&rows, LIMITS).unwrap().to_vec();
-    let template = stable_panel::evidence_template(&mut node, miner, release_batch_payload(&rows, LIMITS).unwrap());
-    let batch = node.take(template, "signed releases for native EXEC close").await;
-    capture(&node, batch.header.pruning_point).await;
-    let gate = BranchPublicationGate::observe(node.api().as_ref(), close.hash(), &closure, &exec_q, &observation).unwrap();
-    let (marker, seed) =
-        gate.assemble_on_branch(node.api().as_ref(), batch.hash(), batch.hash(), batch.hash(), &rows, &exec_q, LIMITS).unwrap();
-    let mut miner = new_miner_data();
-    miner.extra_data = marker.to_vec();
-    let reference = ExecCertificateReference { close: close.hash(), batch: batch.hash() };
-    let template = stable_panel::evidence_template(&mut node, miner, reference.encode());
-    let certificate = node.take(template, "native EXEC certificate").await;
-    capture(&node, certificate.header.pruning_point).await;
+        .unwrap();
+        let mut miner = new_miner_data();
+        miner.extra_data = marker.to_vec();
+        let payload = match round.purpose {
+            Tb1MiningPurpose::Exec => ExecCertificateReference { close: close.hash(), batch: parent }.encode(),
+            Tb1MiningPurpose::Panel => PanelCertificateReference { close: close.hash(), batch: parent }.encode(),
+            Tb1MiningPurpose::ModelAudit => unreachable!("fixture provisions only EXEC and PANEL"),
+        };
+        let template = stable_panel::evidence_template(node, miner, payload);
+        let certificate = node.take(template, "certificate for stored bootstrap shares").await;
+        capture(node, certificate.header.pruning_point).await;
+        (certificate, *seed.as_bytes())
+    }
+    let (certificate, seed) = certify(&mut node, &close, &closure, &exec_q, &plan, custody.path(), &keys, &storage_keys).await;
     let (_, certified) = node.chain.tip_state();
-    let receipt = certified.tb1_exec_certificate(close.hash()).expect("ordinary acceptance recorded the EXEC seed");
-    assert_eq!((receipt.certificate(), receipt.seed), (certificate.hash(), *seed.as_bytes()));
+    let receipt = certified.tb1_exec_certificate(close.hash()).unwrap();
+    assert_eq!((receipt.certificate(), receipt.seed), (certificate.hash(), seed));
+
+    while node.api().get_header(node.chain.sink()).unwrap().blue_score + 1 < panel.close_blue_score {
+        let accepted = stable_panel::next(&mut node, 0).await;
+        capture(&node, accepted.header.pruning_point).await;
+    }
+    let (parent, state) = node.chain.tip_state();
+    assert!(state.qf1_panel_intake(close.hash(), parent).unwrap().next().is_none());
+    let cohort = Tb1MiningClosure {
+        round: panel,
+        qual_root: panel_q.root(),
+        consumer_set_root: PanelConsumerCommitment::new(&closure.consumer_set_root, close.hash(), certificate.hash(), &seed, 0)
+            .unwrap()
+            .finish(&policy.candidates)
+            .unwrap(),
+        policy_root: replay_policy_id(policy.seats).as_bytes(),
+    };
+    let mut miner = new_miner_data();
+    miner.extra_data = cohort.commitment(parent).to_vec();
+    let template = stable_panel::evidence_template(&mut node, miner, policy.carrier(close.hash(), &[]));
+    assert_eq!(template.header.blue_score, panel.close_blue_score);
+    let panel_close = node.take(template, "indexed PANEL close on bootstrap EXEC certificate").await;
+    capture(&node, panel_close.header.pruning_point).await;
+    assert!(node.chain.tip_state().1.tb1_panel_close(panel_close.hash()).is_some());
+    let (panel_certificate, panel_seed) =
+        certify(&mut node, &panel_close, &cohort, &panel_q, &plan, custody.path(), &keys, &storage_keys).await;
+    let (_, certified) = node.chain.tip_state();
+    let retained = certified.tb1_panel_certificate(panel_close.hash()).unwrap();
+    assert_eq!((retained.certificate(), retained.seed), (panel_certificate.hash(), panel_seed));
+    assert_ne!(seed, panel_seed);
 
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let path = dir.path().join("native-tb1-bootstrap");
@@ -676,14 +728,16 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     let cold = stable_panel::reopen_checkpoint(&node.config, &path);
     let (tip, restored) =
         cold.virtual_processor().palw_state_v2_store.read().load_tip_retained_v1(&node.bundle.state).unwrap().unwrap();
-    assert_eq!((tip, restored.state_root()), (certificate.hash(), certified.state_root()));
+    assert_eq!((tip, restored.state_root()), (panel_certificate.hash(), certified.state_root()));
     let (restored_exec, restored_panel) = restored.tb1_exec_panel_preparation(preparation, tip).unwrap();
     assert_eq!(restored_exec.qualification().root(), exec_q.root());
     assert_eq!(restored_panel.qualification().root(), panel_q.root());
     let restored_close = restored.tb1_exec_close_receipt(close.hash()).unwrap();
     assert_eq!((restored_close.preparation, restored_close.freeze_id), (preparation, freeze));
     let restored_seed = restored.tb1_exec_certificate(close.hash()).unwrap();
-    assert_eq!((restored_seed.certificate(), restored_seed.seed), (certificate.hash(), *seed.as_bytes()));
+    assert_eq!((restored_seed.certificate(), restored_seed.seed), (certificate.hash(), seed));
+    let restored_panel_seed = restored.tb1_panel_certificate(panel_close.hash()).unwrap();
+    assert_eq!((restored_panel_seed.certificate(), restored_panel_seed.seed), (panel_certificate.hash(), panel_seed));
 }
 
 const QF1_TEST_TOKENIZER: &str =

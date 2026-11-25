@@ -573,3 +573,11 @@ MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=
 初期化は暗号化された312 Bのレコードを排他journal下で作成・同期・再読込する。既存の正規レコードがあれば同じ秘密を使う。通常の再開・配布はレコードを読むだけで、消失・鍵不一致・認証失敗なら配布できない。台帳とストレージ鍵を両方失った場合、元の秘密を復元できない。過去の整合した保存世代への巻戻しはローカルの認証だけでは検出できないため、消失後に同一roundで初期化をやり直すことは復旧手順に含まない。
 
 上記3つのRust試験を同条件で再実行し、私信5件、custody 22件、native fixture 1件が成功した。正常系の5多項式（EXEC 3、PANEL 2）について各3配布・12方向のcross-check、journal再開、再初期化時の同一値、誤鍵・未初期化拒否、保存済み通信からのReadyを検査。PANELの6つ目の配布は苦情訂正を試すため既知の不整合入力を使った。native fixtureはEXEC certificateの通常受理とcold reopenまで13.8秒（起動・終了込み）。3試験中の作業ディスク空き最小観測値は13,127,262,208 B。第3回の残件は常駐holderによる通信・期限内の自動進行と、保存shareを使ったPANEL certificateまでの通常接続。
+
+### 第3回　保存shareからEXEC・PANELの公開用batchを組み立てる
+
+publisherの `HolderBatch::from_selected_packets` は用途とcloseを受け取り、自分のNodeの選択tipから準備済みround、資格、元のfreeze、ブロックの容量制限を取得する。holderごとの署名を確認し、slot順でpayloadとcoinbase commitmentを作る。同一slotの重複や定足数不足を拒否する。返却前にpruning importの世代、選択tip、finality、元のDAA期限を再確認する。モデル監査roundはこのEXEC/PANEL受付の対象外。
+
+初回のfixture実行ではEXEC certificateを受理した直後の次ブロックがblue score 54に達しており、旧予定値38のPANEL closeを作れなかった。隔離genesisにcommitするfixture日程をPANEL close blue 64、release DAA 78、排他的期限120に更新し、登録の排他的期限を145とした。EXECの日程と合意の期限検査は従来どおり。検証では既存RFC-0012 rigの試験用認証frontier・成熟work入力を使う。実運用での認証・成熟の成立はこのfixtureでは検証できない。また、このbootstrapではPANEL対象Originalが0件であり、実案件への割当や決済の検証は別途必要。
+
+前節と同じlocked/offlineビルド後の再実行で、私信5件・custody 22件・native fixture 1件が成功した。native fixtureでは両用途につき3 holderが保存済みshareから署名し、publisherは不足・同一slot重複・署名改変を拒否、逆順受信でも同じbatchを生成した。Nodeは各batchの実ブロック本文からcertificateを構成・受理した。RocksDB checkpointの再オープン後に両用途のcertificate hash・seed、準備済み資格と状態rootが一致した。native fixtureは起動・終了込み26.27秒、3試験中の作業ディスクの空き最小観測値13,120,724,992 B。第3回の残件は常駐プロセスの起動、round通知からの期限内自動通信・受付、fixtureの成熟入力に依存しない起動からの確認。
