@@ -3050,7 +3050,7 @@ where
 /// What `close_source_from_served_intervals_v1` answers when it cannot hand back a source.
 enum CloseFromServedV1 {
     Missing(Vec<u32>),
-    NotThisLane,
+    RequestMaterial,
     Refused(String),
 }
 
@@ -12186,44 +12186,35 @@ impl PalwPanelService {
     /// **ADR-0085 Decision 3: what the served intervals give a close, or what is missing.**
     /// `Ok((held, prompt ids, output ids, work leaves))` when the interval owning `leaf` is held
     /// WITH an annex naming the leaf (and the interval before it, when there is one);
-    /// `Missing(intervals)` names what to ask for; `NotThisLane` says the pull is the path (an
-    /// attempt-lane claim, or a class that cannot place a leaf); `Refused` is a reason to log.
+    /// `Missing(intervals)` names what to ask for; `RequestMaterial` says the pull is the path (an
+    /// attempt-lane claim, a missing bound answer, or a class that cannot place a leaf); `Refused` is a reason to log.
     fn close_source_from_served_intervals_v1(
-        &self,
         backend: &dyn kaspa_consensus_core::palw_backend::PalwExecutionBackendV1,
+        form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
         claim: &Hash64,
-        fp_job: Option<&kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1>,
-        pooled: &[Vec<u8>],
+        answer: Option<&(kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1, Vec<u32>)>,
         openings: &HashMap<(Hash64, u32), Vec<Vec<u8>>>,
         leaf: u64,
     ) -> Result<(Vec<(u32, Vec<u8>)>, Vec<u32>, Vec<u32>, u64), CloseFromServedV1> {
-        use kaspa_consensus_core::palw_freeprompt_v3::{palw_fp_committed_output_ids_decode_v1, palw_fp_job_material_decode_v1};
         use misaka_palw_base0::fp_interval::{Base0FpIntervalOpeningV4, base0_fp_interval_close_annex_any_v1};
-        let Some(job) = fp_job else { return Err(CloseFromServedV1::NotThisLane) };
+        let Some((job, output_ids)) = answer else {
+            return Err(CloseFromServedV1::RequestMaterial);
+        };
         let Some(prompt_ids) = Self::fp_prompt_for_job(
             kaspa_consensus_core::palw_backend::PalwExecutionOpsV1::new(backend),
             job,
-            self.class_prompt_ids_form(job.job.class_id),
+            form,
         ) else {
             return Err(CloseFromServedV1::Refused("a canonical claim whose material is not its own prompt".to_string()));
-        };
-        // The answer's ids, off the same payloads the seat reads them from (ADR-0084 Decision 1).
-        let disk = self.fp_retained_payload_paths(claim).into_iter().filter_map(|path| std::fs::read(path).ok());
-        let form = self.class_prompt_ids_form(job.job.class_id);
-        let Some(output_ids) = pooled.iter().cloned().chain(disk).find_map(|bytes| {
-            palw_fp_job_material_decode_v1(&bytes, form)?;
-            palw_fp_committed_output_ids_decode_v1(&bytes, |capture| backend.fp_committed_output_ids(capture), form)
-        }) else {
-            return Err(CloseFromServedV1::Refused("no served answer carries this claim's ids".to_string()));
         };
         // **The context is the run's, so the interval that owns the disputed leaf is the one that
         // exists** (ADR-0084 Decision 4, ADR-0074 Decision 7). Built at the job's ceiling this
         // located the leaf in a geometry an early-stopping claim never had; the ids are fetched
         // first now because the executed count is their length.
         let Some(ctx) = backend.fp_job_context_for_executed_v1(&job.job, output_ids.len().min(u32::MAX as usize) as u32) else {
-            return Err(CloseFromServedV1::NotThisLane);
+            return Err(CloseFromServedV1::RequestMaterial);
         };
-        let Some(wanted) = backend.fp_interval_of_leaf_v1(&ctx, leaf) else { return Err(CloseFromServedV1::NotThisLane) };
+        let Some(wanted) = backend.fp_interval_of_leaf_v1(&ctx, leaf) else { return Err(CloseFromServedV1::RequestMaterial) };
         let primary = openings.get(&(*claim, wanted)).into_iter().flatten().find(|bytes| {
             base0_fp_interval_close_annex_any_v1(bytes).is_some_and(|annex| annex.disputed.iter().any(|d| d.leaf_index == leaf))
         });
@@ -12268,7 +12259,7 @@ impl PalwPanelService {
             held.push((wanted - 1, prev.clone()));
         }
         held.extend(served_block);
-        Ok((held, prompt_ids, output_ids, work_leaves))
+        Ok((held, prompt_ids, output_ids.clone(), work_leaves))
     }
 
     /// ADR-0085 Decision 4: remember a fault this seat found, for the challenger's half. A leaf
@@ -12371,39 +12362,59 @@ impl PalwPanelService {
         duty: &kaspa_consensus_core::palw_producer_v2::PalwSeatDutyV2,
         pooled: &[Vec<u8>],
     ) -> Option<(kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1, Vec<u32>)> {
-        use kaspa_consensus_core::palw_freeprompt_v3::{palw_fp_committed_output_ids_decode_v1, palw_fp_job_material_decode_v1};
-        let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| std::fs::read(path).ok());
-        let form = self.class_prompt_ids_form(duty.class_id);
-        pooled.iter().cloned().chain(disk).find_map(|bytes| {
-            let material = palw_fp_job_material_decode_v1(&bytes, form)?;
-            let ids = palw_fp_committed_output_ids_decode_v1(&bytes, |capture| backend.fp_committed_output_ids(capture), form)?;
-            // **The context is built from the ANSWER's own length, and the chain says whether that
-            // was right** (ADR-0084 Decision 1, ADR-0074 Decision 7).
-            //
-            // `fp_output_root_v1` builds it at the job's CEILING. That is the producer's question,
-            // not the run's answer: a claim that stopped early (`EndOfGeneration`, chain-legal by
-            // `validate_stateless_v3`) committed its root under a context carrying the EXECUTED
-            // count, so the ceiling context reproduces nothing and the seat rejected every honest
-            // early-stopping claim's ids — which took the whole ADR-0077 D8 interval lane with it,
-            // because the arm that calls this is gated on its `Some`. The commitment's own
-            // invariant is `output_token_ids.len() == decode_tokens_executed`, so the length IS
-            // the count, and comparing the rebuilt root against `duty.output_root` is the chain
-            // confirming it. Nothing here is believed: a wrong length gives a wrong root.
-            let ctx = backend.fp_job_context_for_executed_v1(&material.job, ids.len().min(u32::MAX as usize) as u32)?;
-            let recomputed = backend.output_root_for_context_v1(&ctx, &ids)?;
-            if recomputed != duty.output_root {
-                warn!(
-                    "[{PALW_PANEL}] claim {}: a served answer's ids recompute output root {recomputed} and the claim committed {} — \
-                     not this claim's answer, refused before any replay (ADR-0084)",
-                    duty.claim_id, duty.output_root
-                );
-                return None;
+        self.fp_answer_for_claim_v1(backend, duty.claim_id, duty.class_id, duty.output_root, duty.fp_job_pin_v1(), pooled)
+    }
+
+    fn fp_answer_for_claim_v1(
+        &self,
+        backend: &dyn kaspa_consensus_core::palw_backend::PalwExecutionBackendV1,
+        claim: Hash64,
+        class: Hash64,
+        output_root: Hash64,
+        job_pin: Option<Hash64>,
+        pooled: &[Vec<u8>],
+    ) -> Option<(kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1, Vec<u32>)> {
+        let form = self.class_prompt_ids_form(class);
+        let check = |bytes: &[u8]| {
+            let answer = Self::fp_bound_answer_v1(backend, bytes, form, class, output_root, job_pin)?;
+            if bytes.starts_with(&kaspa_consensus_core::palw_freeprompt_v3::PALW_FP_ANSWER_V1_MAGIC) {
+                self.persist_foreign_answer(&claim, bytes);
             }
-            if kaspa_consensus_core::palw_freeprompt_v3::palw_fp_answer_decode_v1(&bytes, form).is_some() {
-                self.persist_foreign_answer(&duty.claim_id, &bytes);
-            }
-            Some((material, ids))
+            Some(answer)
+        };
+        pooled.iter().find_map(|bytes| check(bytes)).or_else(|| {
+            let [capture, answer, foreign_capture, foreign_answer, _replay] = self.fp_retained_payload_paths(&claim);
+            [answer, foreign_answer, capture, foreign_capture].into_iter().find_map(|path| check(&std::fs::read(path).ok()?))
         })
+    }
+
+    fn fp_bound_answer_v1(
+        backend: &dyn kaspa_consensus_core::palw_backend::PalwExecutionBackendV1,
+        bytes: &[u8],
+        form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
+        class: Hash64,
+        output_root: Hash64,
+        job_pin: Option<Hash64>,
+    ) -> Option<(kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1, Vec<u32>)> {
+        use kaspa_consensus_core::palw_freeprompt_v3::{palw_fp_answer_decode_v1, palw_fp_capture_decode_v1};
+        let (material, ids) = if let Some(answer) = palw_fp_answer_decode_v1(bytes, form) {
+            (answer.material, answer.output_token_ids)
+        } else {
+            let packet = palw_fp_capture_decode_v1(bytes, form)?;
+            let ids = backend.fp_committed_output_ids(&packet.capture)?;
+            (packet.material, ids)
+        };
+        if material.job.class_id != class || ids.is_empty() {
+            return None;
+        }
+        // Early-stopping runs commit under the executed count.
+        let ctx = backend.fp_job_context_for_executed_v1(&material.job, ids.len().try_into().ok()?)?;
+        if job_pin.is_some_and(|pin| kaspa_consensus_core::palw_fp_execution_v3::palw_fp_job_pin_of_context_v1(&ctx) != pin)
+            || backend.output_root_for_context_v1(&ctx, &ids)? != output_root
+        {
+            return None;
+        }
+        Some((material, ids))
     }
 
     fn fp_retained_replay_path(&self, claim: &Hash64) -> PathBuf {

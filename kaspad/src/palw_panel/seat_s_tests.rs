@@ -914,9 +914,10 @@ fn n5_the_material_wait_is_capped_past_seat_r_and_never_fires_while_replaying() 
         let before = &block[..*at];
         let resume_wait = before.rfind("PalwSeatResumeStepV1::Waiting => break 'verdict None,");
         let replay_wait = before.rfind("(PalwSeatReplayStepV1::Waiting, _) => break 'verdict None,");
+        let fp_replay_wait = before.rfind("(PalwSeatReplayStepV1::Waiting, _, _) => break 'verdict None,");
         // The tensor claim's pass (RFC-0003) matches on its one step alone, not on a `(step, bytes)` pair.
         let tensor_wait = before.rfind_code("PalwSeatReplayStepV1::Waiting => break 'verdict None,");
-        assert!(resume_wait.or(replay_wait).or(tensor_wait).is_some(), "wait {n}: a Waiting arm precedes it");
+        assert!(resume_wait.or(replay_wait).or(fp_replay_wait).or(tensor_wait).is_some(), "wait {n}: a Waiting arm precedes it");
     }
     assert_eq!(block.matches("PalwSeatResumeStepV1::Waiting => break 'verdict None,").count(), 2);
     // A resuming seat that was served — an opening authenticated as the claim's, or on the FP lane
@@ -926,7 +927,8 @@ fn n5_the_material_wait_is_capped_past_seat_r_and_never_fires_while_replaying() 
         let served = block[..at].rfind("PalwSeatResumeStepV1::Starved { served: true, .. } => break 'verdict None,").expect("before");
         assert!(at - served < 200, "the served arm is the unserved one's neighbour");
     }
-    assert_eq!(block.matches("(PalwSeatReplayStepV1::Waiting, _) => break 'verdict None,").count(), 2);
+    assert_eq!(block.matches("(PalwSeatReplayStepV1::Waiting, _) => break 'verdict None,").count(), 1);
+    assert_eq!(block.matches("(PalwSeatReplayStepV1::Waiting, _, _) => break 'verdict None,").count(), 1);
     // And the licence landing on an unserved claim is P2-6's seam.
     assert!(palw_seat_unserved_licence_v1(Some(&PalwClaimPhaseV2::ReceiptLicensed { licensed_daa: 9 })));
     assert!(palw_seat_unserved_licence_v1(Some(&PalwClaimPhaseV2::Final { final_daa: 9 })));
@@ -1090,4 +1092,52 @@ fn below_seat_r_the_seat_s_paths_are_what_they_were() {
     let key = palw_seat_s4_candidate_key_v1(h(1), h(2), 5, 1, b"x");
     assert_ne!(key, palw_seat_s4_candidate_key_v1(h(1), h(2), 5, 2, b"x"), "a segment's own task");
     assert_ne!(key.1, h(2), "never a whole-job replay's key");
+}
+
+#[test]
+fn served_court_answer_selects_the_committed_early_stopping_job() {
+    use kaspa_consensus_core::{palw_fp_execution_v3::palw_fp_job_pin_of_context_v1, palw_freeprompt_v3::palw_fp_answer_encode_v1};
+    let backend = floor_backend();
+    let (job, prompt) = floor_fp_job(&backend);
+    let ids = [4, 2];
+    let ctx = backend.fp_job_context_for_executed_v1(&job, 2).unwrap();
+    let root = backend.output_root_for_context_v1(&ctx, &ids).unwrap();
+    let pin = palw_fp_job_pin_of_context_v1(&ctx);
+    let valid = palw_fp_answer_encode_v1(&job, &prompt, &ids);
+    let mut other = job.clone();
+    other.job_nonce[0] ^= 1;
+    let candidates = [
+        palw_fp_answer_encode_v1(&other, &prompt, &ids),
+        palw_fp_answer_encode_v1(&job, &prompt, &[2, 4]),
+        palw_fp_answer_encode_v1(&job, &prompt, &[4]),
+        valid.clone(),
+    ];
+    let read = |bytes: &[u8], pin| {
+        super::PalwPanelService::fp_bound_answer_v1(&backend, bytes, backend.prompt_ids_form(), job.class_id, root, pin)
+    };
+    for pin in [None, Some(pin)] {
+        assert!(candidates[..3].iter().all(|bytes| read(bytes, pin).is_none()));
+        let (material, answer) = candidates.iter().find_map(|bytes| read(bytes, pin)).unwrap();
+        assert_eq!(material.job, job);
+        assert_eq!(answer, ids);
+    }
+    assert!(read(&valid, Some(h(123))).is_none());
+
+    let execution_prompt: Vec<usize> = prompt.iter().map(|&id| id as usize).collect();
+    let run = backend.execute_free_prompt(&job, &execution_prompt).unwrap();
+    let captured = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_encode_v1(&job, &prompt, &run.outcome.material);
+    let generated = backend.fp_committed_output_ids(&run.outcome.material).unwrap();
+    let ctx = backend.fp_job_context_for_executed_v1(&job, run.facts.decode_tokens_executed).unwrap();
+    let checked = |root| {
+        super::PalwPanelService::fp_bound_answer_v1(
+            &backend,
+            &captured,
+            backend.prompt_ids_form(),
+            job.class_id,
+            root,
+            Some(palw_fp_job_pin_of_context_v1(&ctx)),
+        )
+    };
+    assert_eq!(checked(run.outcome.output_root).unwrap().1, generated);
+    assert!(checked(h(456)).is_none());
 }

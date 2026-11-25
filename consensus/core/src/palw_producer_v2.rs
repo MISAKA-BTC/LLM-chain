@@ -1599,6 +1599,8 @@ pub fn palw_held_pursuit_seeds_v1(state: &PalwChainStateV2, mine: &[PalwBondKeyV
                 session_deadline_daa: u64::MAX,
                 trace_root: claim.trace_root,
                 execution_root: claim.execution_root,
+                output_root: claim.output_root,
+                job_identity: claim.job_identity,
                 free_prompt: matches!(claim.source, crate::palw_state_v2::PalwClaimSourceV2::FreePrompt { .. }),
                 fused_class: true,
                 dissection: None,
@@ -1666,6 +1668,8 @@ pub struct PalwCourtDutyV2 {
     pub session_deadline_daa: u64,
     pub trace_root: Hash64,
     pub execution_root: Hash64,
+    pub output_root: Hash64,
+    pub job_identity: Hash64,
     /// The disputed claim is a free-prompt commitment (ADR-0073 Decision 1b). Its anchor is not
     /// derived from the accepted block — the user set the question — but read as
     /// `fp_job_id_v3(job)` off the claim's job material, and the prover is handed the user's
@@ -1739,6 +1743,8 @@ pub fn palw_court_duties_v2(state: &PalwChainStateV2, mine: &[PalwBondKeyV2]) ->
             session_deadline_daa: session.deadline_daa,
             trace_root: claim.trace_root,
             execution_root: claim.execution_root,
+            output_root: claim.output_root,
+            job_identity: claim.job_identity,
             free_prompt: matches!(claim.source, crate::palw_state_v2::PalwClaimSourceV2::FreePrompt { .. }),
             fused_class: crate::palw_state_v2::court_session_class_is_fused_v2(state, session),
             dissection: session.dissection.clone(),

@@ -2127,9 +2127,7 @@ impl PalwHeldHostV1 for PalwPanelHeldHostV1<'_> {
             work_leaves,
             form: panel.class_prompt_ids_form(duty.class_id),
             lane,
-            // `None`, as every court re-make reads it (`PalwCourtDutyV2` carries no identity): the
-            // claim's execution root commits its job's context, so no other job's capture reproduces
-            // it (`verify_material`).
+            // Reconstruct the disputed step evidence against its execution and trace roots.
             job_pin: None,
         };
         // Every copy this node may hold: the pool's first, then its own retention and `foreign/`.
@@ -2236,6 +2234,8 @@ mod tests {
             session_deadline_daa: 4_000,
             trace_root: h(8),
             execution_root: h(9),
+            output_root: h(10),
+            job_identity: Hash64::default(),
             free_prompt: false,
             fused_class: true,
             dissection: None,

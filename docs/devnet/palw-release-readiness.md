@@ -1093,3 +1093,11 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 前節と同じ短時間試験を拡張し、DAA 8602・8667・8703の各停止世代で実際の保持資料を開いた。peer-1の受賞claimのcaptureとanswer、peer-0のforeign replayが同じjob資料を指し、prompt・生成token列が一致した。保存logitsからtrace rootを、85,938件のstep leafからMerkle rootを再計算して照合。後続claimではpeer-1のBASE0資料（5,560 leaves）のexecution・traceとanswerのoutput rootを台帳に照合した。前節と同じ再現コマンドで1件成功、11.63秒。
 
 別途、保存済みの各peer-1 DBを `tfo3-consumed-receipt --cold-retention` で読み、両claimとも3世代でcaptureOwed=trueを確認した。受賞claimのGate Cは全世代でcertified、後続claimは順にpending、pending、certified。いずれもpruning pointはDAA 0。ローカル資料が実際に開ける範囲まで検証した。新規Pruned Nodeへの資料配送、pruning境界通過後の保持と物理容量の判定は残る。
+
+### 第4回・全captureを持たないCourtで使う回答の照合（11月26日）
+
+kaspadのfree-prompt区間経路では、回答のjob資料を復号できるだけで、そのtoken列を別途選んだjobと組み合わせていた。選択台帳のCourt dutyにclaimのoutput rootとjob identityを渡し、seatとCourtで共通の照合を行う。FPA1の回答またはFPC1のcaptureから得たtoken列の実行長でjob contextを構成し、class、output root、記録済みのjob pinを照合する。台帳にpinがない旧claimでもoutput rootを検査する。Courtは照合できた回答からpromptとanchorを取り、区間と対象leafを選ぶ。区間終端で全captureがない場合も必要な資料を要求できる。取得には既存の署名付き要求と25 DAAの再要求間隔を使う。
+
+短時間fixtureで別job、同じ長さで内容が異なる回答、長さ違い、別pinを拒否し、その後の正しい早期停止回答を採用した。BASE0の実行済みcaptureでもoutput rootの一致と不一致を検査。A16の小型モデルでは回答に対応する区間資料を開き、leaf 0の反証が全capture経路と等しかった（0.18秒）。既存seatの待機検査はFP側の現在の3要素の分岐とattempt側の2要素の分岐をそれぞれ検査するよう修正。seat試験21件（12.23秒）、Court配線の検査10件（2.05秒）、別のTIRモデルを受理・Final・裁定まで歩かせる既存fixture 1件（60.00秒）が成功した。
+
+再現は `cargo +1.93.0 test --locked --offline -p kaspad --lib served_court_answer_ -- --test-threads=1`。回帰試験のフィルターは `seat_s_tests::`、`court_responder_coverage_pin::`、`an_ir_class_walks_to_active_on_testnet_12`。A16の照合では取得済みの区間をメモリに供給した。実P2Pでの要求・再配送、同一FOW1 claimの成功Final・独立Gate C・決済、Pruned Nodeの物理容量予算はこの検証の対象外。

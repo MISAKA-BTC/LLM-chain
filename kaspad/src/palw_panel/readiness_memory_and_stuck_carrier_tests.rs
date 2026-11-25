@@ -845,3 +845,55 @@ fn the_tick_opens_a_stuck_carriers_slot_to_every_site_through_one_door() {
             .contains_code("carrier_chain.set_inflight(MAX_INFLIGHT_CARRIERS);\n                        held = true;")
     );
 }
+
+#[test]
+fn served_court_answer_opens_the_same_step_as_the_a16_capture() {
+    use kaspa_consensus_core::{palw_fp_execution_v3::palw_fp_job_pin_of_context_v1, palw_freeprompt_v3::palw_fp_answer_encode_v1};
+    let (backend, class) = a16_fixture();
+    let (mut job, prompt) = super::seat_s_tests::floor_fp_job(&super::seat_s_tests::floor_backend());
+    let form = backend.prompt_ids_form();
+    job.prompt_token_ids_hash = kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_commitment_v1(form, &prompt).unwrap();
+    job.class_id = class;
+    job.max_context_tokens = backend.profile().n_ctx;
+    let input: Vec<usize> = prompt.iter().map(|&id| id as usize).collect();
+    let run = backend.execute_free_prompt(&job, &input).unwrap();
+    let capture = &run.outcome.material;
+    let ids = backend.fp_committed_output_ids(capture).unwrap();
+    let ctx = backend.fp_job_context_for_executed_v1(&job, run.facts.decode_tokens_executed).unwrap();
+    let pin = Some(palw_fp_job_pin_of_context_v1(&ctx));
+    let answer = PalwPanelService::fp_bound_answer_v1(
+        &backend,
+        &palw_fp_answer_encode_v1(&job, &prompt, &ids),
+        form,
+        class,
+        run.outcome.output_root,
+        pin,
+    );
+    let claim = Hash64::from_u64_word(181);
+    let leaf = 0;
+    let index = backend.fp_interval_of_leaf_v1(&ctx, leaf).unwrap();
+    let gather = |answer, openings: &HashMap<_, _>| {
+        PalwPanelService::close_source_from_served_intervals_v1(&backend, form, &claim, answer, openings, leaf)
+    };
+    let mut openings = HashMap::new();
+    assert!(matches!(gather(None, &openings), Err(CloseFromServedV1::RequestMaterial)));
+    assert!(matches!(gather(answer.as_ref(), &openings), Err(CloseFromServedV1::Missing(v)) if v == [index]));
+    let opening = backend.open_fp_interval_with_close(capture, index, &prompt, &[leaf]).unwrap();
+    openings.insert((claim, index), vec![opening]);
+    if let Err(CloseFromServedV1::Missing(requests)) = gather(answer.as_ref(), &openings) {
+        assert_eq!(requests.len(), 1);
+        let block = backend.open_fp_block_leaves(capture, index, 0, &prompt).unwrap();
+        openings.insert((claim, requests[0]), vec![block]);
+    }
+    let (held, prompt, ids, work) = gather(answer.as_ref(), &openings).ok().expect("the served close source");
+    let roots = PalwClaimRootsV1 {
+        execution_root: run.outcome.execution_root,
+        trace_root: run.facts.full_logits_trace_root,
+        anchor: ctx.job_id,
+        attempt_draw: None,
+        output_root: Some(run.outcome.output_root),
+        job_pin: pin,
+    };
+    let served = backend.refutation_from_served_intervals(&held, roots, &prompt, &ids, work, leaf).unwrap();
+    assert_eq!(served, backend.refutation_for_free_prompt_index(capture, leaf, &prompt).unwrap());
+}

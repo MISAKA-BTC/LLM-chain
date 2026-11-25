@@ -890,6 +890,8 @@ mod tests {
             session_deadline_daa: rung + 3_000,
             trace_root: h(0x7A),
             execution_root: h(0xE7),
+            output_root: h(0xE8),
+            job_identity: Hash64::default(),
             free_prompt: false,
             fused_class: true,
             dissection: None,

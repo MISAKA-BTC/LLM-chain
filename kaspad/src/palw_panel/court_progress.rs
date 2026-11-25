@@ -81,6 +81,12 @@ impl PalwPanelService {
         // rather than awaited inline: the request borrows `self.flow_context` while the loop
         // still holds a borrow of `materials` (audit3 S-01).
         let mut pull_for_close: Vec<Hash64> = Vec::new();
+        let mut request_court_material = |claim: Hash64| {
+            if requested.get(&claim).is_none_or(|at| current_daa >= at.saturating_add(25)) {
+                requested.insert(claim, current_daa);
+                pull_for_close.push(claim);
+            }
+        };
         // ADR-0085 Decision 3: the intervals a close needs and this node does not hold, asked after the loop.
         let mut intervals_for_close: Vec<(Hash64, Vec<u32>)> = Vec::new();
         let court_duties = session.palw_court_duties_v2(vec![bond_key]);
@@ -215,9 +221,21 @@ impl PalwPanelService {
             // (ADR-0073 Decision 1b/1c). Both come off the claim's JOB material — the question
             // the user fixed on chain — never off the block, which asked none. `None` for an
             // attempt, whose anchor the block derives as before.
+            let job_pin = (duty.free_prompt && duty.job_identity != Hash64::default()).then_some(duty.job_identity);
+            let pooled = pool_books.material.map().get(&duty.claim_id).map(Vec::as_slice).unwrap_or(&[]);
+            let interval_answer = if duty.free_prompt && duty.terminal_index.is_some() && !duty.fused_class {
+                self.fp_answer_for_claim_v1(backend.as_ref(), duty.claim_id, duty.class_id, duty.output_root, job_pin, pooled)
+                    .filter(|(m, _)| m.job.executor_bond == duty.executor_bond.0 && self.fp_privacy_mode_judgeable(m.job.privacy_mode))
+            } else {
+                None
+            };
             let fp_job = if duty.free_prompt {
-                let pooled = pool_books.material.map().get(&duty.claim_id).map(|v| v.as_slice()).unwrap_or(&[]);
-                let Some(job) = self.fp_job_material_for_claim(&duty.claim_id, duty.class_id, &duty.executor_bond, pooled) else {
+                let Some(job) = interval_answer
+                    .as_ref()
+                    .map(|(material, _)| material.clone())
+                    .or_else(|| self.fp_job_material_for_claim(&duty.claim_id, duty.class_id, &duty.executor_bond, pooled))
+                else {
+                    request_court_material(duty.claim_id);
                     *court_stalls.entry("a free-prompt session whose job material this node has not heard").or_default() += 1;
                     continue;
                 };
@@ -251,9 +269,8 @@ impl PalwPanelService {
                     )
                     .unwrap_or_default(),
             };
-            // `output_root: None`: a court duty names the claim's two roots and no output root
-            // (`PalwCourtDutyV2`), and the court selects the step leg's evidence — the answer is
-            // not what it adjudicates here, and no family's `verify_material` reads it (SEAT-S2).
+            // A full capture can witness a disputed step even when a separate output commitment is wrong.
+            // The interval path consumes a served answer and must authenticate its ids before replay.
             let roots = PalwClaimRootsV1 {
                 execution_root: duty.execution_root,
                 trace_root: duty.trace_root,
@@ -434,7 +451,9 @@ impl PalwPanelService {
             let capture_from_own: Option<std::borrow::Cow<'_, [u8]>> = (!duty.i_am_responder)
                 .then(|| own_executions.get(&duty.claim_id).map(|v| std::borrow::Cow::Borrowed(v.as_slice())))
                 .flatten();
-            let Some(capture) = capture_from_own.or_else(|| accused_capture.as_deref().map(std::borrow::Cow::Borrowed)) else {
+            let capture = capture_from_own.or_else(|| accused_capture.as_deref().map(std::borrow::Cow::Borrowed));
+            if capture.is_none() && interval_answer.is_none() {
+                request_court_material(duty.claim_id);
                 *court_stalls
                     .entry(if pool_books.material.map().contains_key(&duty.claim_id) {
                         // Held material, and none of it reproduces the claim's roots — a
@@ -447,7 +466,7 @@ impl PalwPanelService {
                     .or_default() += 1;
                 trace!("[{PALW_PANEL}] session {} needs a move but this node holds no matching capture", duty.session_id);
                 continue;
-            };
+            }
             // ---- RFC-0002 F7: an IR class's history dissection ---------------------------------
             //
             // At a dissected leaf of an IR class the responder owes the IR root claim, then a round
@@ -511,6 +530,10 @@ impl PalwPanelService {
                     }
                 } else {
                     None
+                };
+                let Some(capture) = capture.as_deref() else {
+                    request_court_material(duty.claim_id);
+                    continue;
                 };
                 let (own, accused, task_duty) = (capture.to_vec(), accused_capture.as_deref().map(|c| c.to_vec()), duty.clone());
                 let built = tokio::task::spawn_blocking(move || {
@@ -671,10 +694,7 @@ impl PalwPanelService {
                     match accused_capture.as_deref() {
                         Some(accused) => Some(accused.to_vec()),
                         None => {
-                            if requested.get(&duty.claim_id).is_none_or(|at| current_daa >= at.saturating_add(25)) {
-                                requested.insert(duty.claim_id, current_daa);
-                                pull_for_close.push(duty.claim_id);
-                            }
+                            request_court_material(duty.claim_id);
                             if accused_filing.is_none() {
                                 *court_stalls
                                     .entry("the dissection's bottom needs the accused's capture or its filing — pulling, reading the chain")
@@ -685,7 +705,7 @@ impl PalwPanelService {
                         }
                     }
                 } else {
-                    Some(capture.to_vec())
+                    capture.as_deref().map(<[u8]>::to_vec)
                 };
                 let evidence = match attn_evidence.get(&key) {
                     Some(held) => held.clone(),
@@ -912,7 +932,7 @@ impl PalwPanelService {
                         *court_stalls.entry("the interval has no midpoint to disclose").or_default() += 1;
                         continue;
                     };
-                    let Some(mid_state) = backend.bisect_prefix_state(&capture, midpoint) else {
+                    let Some(mid_state) = capture.as_deref().and_then(|bytes| backend.bisect_prefix_state(bytes, midpoint)) else {
                         // Two different facts wearing one message (audit3 H4). "This capture
                         // has no state at that index" is a bad capture; "this FAMILY has no
                         // rung move at all" is a class whose disputes can never be decided by
@@ -948,7 +968,7 @@ impl PalwPanelService {
                         *court_stalls.entry("no disclosure to post a verdict about").or_default() += 1;
                         continue;
                     };
-                    let Some(ours) = backend.bisect_prefix_state(&capture, disclosed.0) else {
+                    let Some(ours) = capture.as_deref().and_then(|bytes| backend.bisect_prefix_state(bytes, disclosed.0)) else {
                         *court_stalls.entry("the backend cannot state its prefix at the disclosed index").or_default() += 1;
                         continue;
                     };
@@ -1056,11 +1076,11 @@ impl PalwPanelService {
                     let source = match accused_capture.as_deref() {
                         Some(accused) => CloseSource::Capture(accused.to_vec()),
                         None => {
-                            let served = self.close_source_from_served_intervals_v1(
+                            let served = Self::close_source_from_served_intervals_v1(
                                 backend.as_ref(),
+                                self.class_prompt_ids_form(duty.class_id),
                                 &duty.claim_id,
-                                fp_job.as_ref(),
-                                pool_books.material.map().get(&duty.claim_id).map(|v| v.as_slice()).unwrap_or(&[]),
+                                interval_answer.as_ref(),
                                 pool_books.intervals.map(),
                                 index,
                             );
@@ -1086,16 +1106,13 @@ impl PalwPanelService {
                                     *court_stalls.entry("waiting for the interval's close annex").or_default() += 1;
                                     continue;
                                 }
-                                Err(CloseFromServedV1::NotThisLane) => {
+                                Err(CloseFromServedV1::RequestMaterial) => {
                                     // **And ASK for it.** The pull lived only in the receipt-duty
                                     // loop, so a challenger that never needed the accused's bytes
                                     // to open its case — it compares roots, not material — had no
                                     // way to obtain them for the close. Same 25-DAA throttle and
                                     // the same solicited-answer registration the receipt path uses.
-                                    if requested.get(&duty.claim_id).is_none_or(|at| current_daa >= at.saturating_add(25)) {
-                                        requested.insert(duty.claim_id, current_daa);
-                                        pull_for_close.push(duty.claim_id);
-                                    }
+                                    request_court_material(duty.claim_id);
                                     *court_stalls
                                         .entry("the close needs the ACCUSED capture and this node holds none — pulling")
                                         .or_default() += 1;

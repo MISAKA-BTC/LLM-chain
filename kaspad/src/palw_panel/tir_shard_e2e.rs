@@ -819,6 +819,8 @@ fn partial_court_duty_v1(
         session_deadline_daa: 1_000,
         trace_root: seat.trace_root,
         execution_root: seat.execution_root,
+        output_root: seat.output_root,
+        job_identity: seat.job_identity,
         free_prompt: false,
         fused_class: true,
         dissection: None,
