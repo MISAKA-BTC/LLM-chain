@@ -1181,7 +1181,53 @@ pub(super) async fn check_exec_settlement_rewind(
     let reversed = revert_delta_v2(&recovered, &retained_delta, params).unwrap();
     assert_eq!(reversed.state_root(), restored.state_root());
     assert!(reversed.private_moe2_attempt_work(&attempt).is_none());
-    assert_eq!(apply_delta_v2(&reversed, &retained_delta, params).unwrap().state_root(), retained_child.state_root(),);
+    let reapplied = apply_delta_v2(&reversed, &retained_delta, params).unwrap();
+    assert_eq!(reapplied.state_root(), retained_child.state_root());
+    #[cfg(feature = "evm")]
+    {
+        use kaspa_consensus_core::evm::{EVM_CHAIN_ID, model_market::MISAKA_MODEL_AMM_PRECOMPILE};
+        use kaspa_evm::sim::{EthCall, EthCallEnv, simulate_call};
+
+        let model = quote.model.as_byte_slice();
+        let call = EthCall {
+            to: Some(MISAKA_MODEL_AMM_PRECOMPILE),
+            data: kaspa_evm::model_market::calldata(
+                "market(bytes32,bytes32)",
+                &[model[..32].try_into().unwrap(), model[32..].try_into().unwrap()],
+            ),
+            ..Default::default()
+        };
+        let read = |state: &PalwChainStateV2| {
+            let point = state.last_point().unwrap();
+            let fences = config.palw_evm_market_fences_at(point.daa_score);
+            let view = vp.palw_evm_view_with_market_gate_v1(state, params, point.block, point.daa_score);
+            let mut env =
+                EthCallEnv { chain_id: EVM_CHAIN_ID, palw_view: Some(Arc::new(view)), market_fences: fences, ..Default::default() };
+            if !fences.evm_active {
+                let dormant = simulate_call(&Default::default(), &env, &call).unwrap();
+                assert!(dormant.success && dormant.output.is_empty());
+                // Inspect the same state's ABI in a private read simulation.
+                env.market_fences.evm_active = true;
+            }
+            assert!(env.market_fences.market_active);
+            let result = simulate_call(&Default::default(), &env, &call).unwrap();
+            assert!(result.success);
+            assert_eq!(result.output.len(), if fences.virtual_v1_from.is_some() { 12 * 32 } else { 11 * 32 });
+            let row = state.model_market(&quote.model).unwrap();
+            for (word, native) in
+                [(1, row.msk_reserve), (2, row.position_units), (3, row.sold_units), (9, row.buyback_sompi), (10, row.retired_units)]
+            {
+                assert_eq!(kaspa_evm::model_market::abi::read_u64(&result.output, word), Some(native));
+            }
+            result.output
+        };
+        let before = read(&restored);
+        let after = read(&retained_child);
+        assert_ne!(before, after);
+        assert_eq!(read(&recovered), after);
+        assert_eq!(read(&reversed), before);
+        assert_eq!(read(&reapplied), after);
+    }
     assert!(matches!(
         revert_delta_v2(&recovered, &award_delta, params),
         Err(PalwStateV2Error::DeltaMismatch("private MOE2 attempt missing from its journal"))

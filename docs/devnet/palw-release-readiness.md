@@ -1319,6 +1319,12 @@ Rust 1.93.0、locked/offline、devのkaspa-consensusとkaspa-consensus-coreの�
 | 14 | 実媒体で初期同期・定常・compaction・snapshot世代交代のピークと増加率を測定し、各台30 GB、2台と作業領域計60 GB、空き下限12 GiBを判定 |
 | 15 | 1〜14の終了条件が揃った場合のみ、保存S3実受賞を使う総合試験 |
 
+第9回終了時点から数えると、全通常経路の接続に3回（第10〜12回）、Pruned Nodeの全状態一致までに4回、実媒体の容量判定までに5回を割り当てる。以下の持越しも各回の終了条件に含める。
+
+- 第10回でMOE2のnative会計とEVMで読める市場残高を照合し、第12回でFOW1の価格付け後worker報酬を使って通常の受賞ブロックを受理する。登録上限を実支払額に転用しない。
+- 第11回はTB1の自然成熟と配送に加えてQF1の未接続の通知・資料経路を、第12回はMAD2のkernel自動採用・fork指定とclaim効果判定を閉じる。第12回の合否は5機能すべての通常入口・受理・台帳効果を確認して決める。
+- 第12回までにTFO3の保存S3実受賞から未決済分の受取先・金額・消費済み権利も照合する。第13回の比較では同一tipの状態ごとの件数とcommitmentを残す。第14回で物理使用量を採れるかは事前に確認する。第10回開始時の作業ボリュームの空きは4.6 GiBで、空き下限12 GiBを既に下回る。この媒体で容量負荷を開始しない。
+
 同一genesisの成熟履歴と容量試験用媒体が条件になる。欠けている場合は該当行に観測値と未達理由を残し、当初の割当と実績を比較できるようにする。
 
 ### 通算8回目・QF1の資料要求と応答
@@ -1369,3 +1375,19 @@ done
 第9回に割り当てた登録・採用票・burn・世代・残高の短時間照合を満たした。MAD2の公開完成にはkernel自動採用、BFT fork指定の原子的な経済処理、各claim効果直前の停止照合などが残る。今回の試験は全claim効果の網羅、Pruned P2P IBD、実媒体予算を対象にしていない。
 
 同じ設定で `cargo test --locked --offline -p kaspa-consensus-core --features evm --lib model_pause_v1_ -- --test-threads=1` も2件成功（0.06秒）。登録範囲、catalog指定モデルの免除、解除権限、古い世代の拒否を確認した。
+
+### 第10回・保存したMOE2会計状態からのEVM市場読取り
+
+登録・予約・会計を扱う3プロセスfixtureに、同じmodel IDでAMMの `market(bytes32,bytes32)` を実行する回帰検査を追加した。決済前・決済後、carriage再読取り、delta巻戻し、再適用の5点で、real reserve、curve在庫、売却済み数量、買戻し累計、retired数量をnative行と比較する。復元・巻戻し時にはABI応答全体も比較する。
+
+隔離チェーンの対象DAAではmodel EVMが休止していた。通常設定で呼ぶと成功・出力0バイトになる。読取りシミュレーションでだけmodel EVMを有効にし、同じ状態に対するABI値を検査する。仕事IDとworker releaseは既存の会計fixtureから渡している。通常の受賞候補は `utxo_validation.rs` で価格付け後の報酬とvesting条件を確定するまで `PrivateMoe2AwardUnresolved`。実受賞からの支払と一回消費の合格は第12回のFOW1接続に依存する。
+
+再現コマンド（第9回と同じRust・RocksDB・stack設定）。
+
+```sh
+cargo +1.93.0 --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
+  --config 'profile.dev.package.kaspa-consensus.opt-level=0' test --locked --offline \
+  -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1
+```
+
+親プロセスの試験は1件成功（3.42秒）、登録履歴を再生する2ピアの試験は各1.40秒で成功。通常設定の出力に352バイトを期待した途中版は0バイトで失敗したため、上記の休止時と有効時の両方を検査した。第10回終了時点で第14回まで残り4枠。通常決済、全対象IBD一致、物理容量予算は未達。
