@@ -1508,3 +1508,19 @@ scripts/palw-devnet storage --home "$HOME/.local/share/misaka-tfo3-award/network
 | 受信DB再オープン | 14 | — | — | 36 |
 
 最初に試した深いBからの復帰は供給側でDominanceViolationとなった。経済的に同点の枝の浅いreorg上限2 DAAを適用したまま、上限内の枝で往復させた。既存のRustテスト registered_market_pruned_node_catches_up_over_tcp を拡張し、4回成功（1.90–1.96秒）。private_moe2_three_process_registration と only_the_configured_header_only_genesis_matches_the_window も各1件成功。未決Court・Gate C、未消費Ticket・未決済報酬を伴う参加と往復、および実媒体容量はこの試験の対象外。
+
+### 残作業のセッション配分（第14回終了時の再計画）
+
+第12〜14回の未達分を含め、通常経路・全対象状態・実媒体予算の判定に追加6枠、全合格後の最終総合試験に別途1枠を予定する。各枠はCodex単独で順次実施する。番号は工数見積りであり、完了は右欄の結果で判定する。
+
+| 回 | 作業 | 完了を判定する証跡 |
+|---|---|---|
+| 15 | TB1成熟・配送 | 同一genesisの履歴から通常入口で期限を迎え、配送・再試行・停止を照合 |
+| 16 | QF1・MAD2 | 既存のholdを保持した隔離環境で、通常の資料取得・通知・kernel採用からclaim効果と拒否条件を確認 |
+| 17 | FOW1 | 適格な独立登録、draw、有料配送、成功Final、価格確定を同一仕事で追跡 |
+| 18 | MOE2と決済 | 第17回の仕事で通常の受賞・支払・権利の一回消費、reorg後の復元を照合 |
+| 19 | Pruned全状態 | 対象状態を列挙し、それぞれ非空の台帳・資料でP2P同期、reorg往復、再起動後のArchivalとの一致を確認 |
+| 20 | 実媒体容量 | 12 GiB以上の空きがある媒体で短時間fixtureを使い、IBD・compaction・世代交代のピークと保存資料を予算に照合 |
+| 21 | 最終総合試験 | 上記全項目合格かつ試験開始条件充足後にのみ実施し、結果を記録 |
+
+第15回には同一genesisの成熟履歴または短時間での正規履歴生成、第17回には仕様に適合する有償採掘profile、第20回には実媒体空きが必要。条件未充足なら該当項目は未達として残し、独立項目は順番に進める。新しい長時間試験・公開有効化・QF1のhold解除・VPS配備はこの配分に含まない。
