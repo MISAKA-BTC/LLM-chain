@@ -98,21 +98,25 @@ fn certification_progress(
     })))
 }
 
-fn frontier_attempt(state: &PalwChainStateV2, params: &PalwStateParamsV2) -> Option<serde_json::Value> {
+fn frontier_attempt_ids<'a>(state: &'a PalwChainStateV2, params: &'a PalwStateParamsV2) -> impl Iterator<Item = Hash64> + 'a {
     let (blue_score, block) = state.safe_frontier();
-    state.claims_iter().find_map(|(id, claim)| {
-        let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { return None };
-        if claim.accepted_block != block
-            || claim.accepted_blue_score != blue_score
-            || !matches!(claim.source, PalwClaimSourceV2::Attempt)
-            || !kaspa_consensus_core::palw_rfc0018_v1::palw_gate_c_advances_frontier_v1(params, state, id, claim)
-        {
-            return None;
-        }
-        let certified_daa = kaspa_consensus_core::palw_security_certification_v1::palw_claim_certified_daa_v1(state, id);
-        Some(json!({"block":block,"claim":id,"blueScore":blue_score,"acceptedDaa":claim.accepted_daa,
-                    "finalDaa":final_daa,"certifiedDaa":certified_daa}))
+    state.claims_iter().filter_map(move |(id, claim)| {
+        (matches!(claim.phase, PalwClaimPhaseV2::Final { .. })
+            && claim.accepted_block == block
+            && claim.accepted_blue_score == blue_score
+            && matches!(claim.source, PalwClaimSourceV2::Attempt)
+            && kaspa_consensus_core::palw_rfc0018_v1::palw_gate_c_advances_frontier_v1(params, state, id, claim))
+        .then_some(*id)
     })
+}
+
+fn frontier_attempt(state: &PalwChainStateV2, params: &PalwStateParamsV2) -> Option<serde_json::Value> {
+    let id = frontier_attempt_ids(state, params).next()?;
+    let claim = state.claim(&id)?;
+    let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { return None };
+    let certified_daa = kaspa_consensus_core::palw_security_certification_v1::palw_claim_certified_daa_v1(state, &id);
+    Some(json!({"block":claim.accepted_block,"claim":id,"blueScore":claim.accepted_blue_score,"acceptedDaa":claim.accepted_daa,
+                "finalDaa":final_daa,"certifiedDaa":certified_daa}))
 }
 
 fn worker_carve(
@@ -231,6 +235,7 @@ enum ColdRead {
     SignedDraw,
     Settlement(u64),
     AwardSettlement(Hash64),
+    AwardTransition(Hash64),
     Retention(Hash64),
     StorageWindow(usize),
     FrontierPath,
@@ -367,6 +372,12 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
                 "captureOwed": kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(&applied, &params, id, point.daa_score)
             })
         );
+        return Ok(());
+    }
+    if let ColdRead::AwardTransition(receipt) = mode {
+        let (selected, walk) = award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, applied)?;
+        let report = award_settlement::transition(db, &store, &headers, &params, &bundle.state, selected, receipt)?;
+        println!("{}", json!({"journalWalk":walk, "transition":report}));
         return Ok(());
     }
     if matches!(mode, ColdRead::Settlement(_) | ColdRead::AwardSettlement(_)) {
@@ -640,12 +651,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         let id = claim.to_str().ok_or("invalid claim ID")?.parse()?;
         return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::Retention(id));
     }
-    if args.first().is_some_and(|arg| arg == "--cold-award-settlement") {
+    if args.first().is_some_and(|arg| arg == "--cold-award-settlement" || arg == "--cold-award-transition") {
         let [_, db, policy, salt, receipt] = args.as_slice() else { return Err("expected DB POLICY SALT RECEIPT_BLOCK".into()) };
-        return replay_cold_journal(
-            &[db.clone(), policy.clone(), salt.clone()],
-            ColdRead::AwardSettlement(receipt.to_str().ok_or("invalid receipt hash")?.parse()?),
-        );
+        let receipt = receipt.to_str().ok_or("invalid receipt hash")?.parse()?;
+        let mode =
+            if args[0] == "--cold-award-transition" { ColdRead::AwardTransition(receipt) } else { ColdRead::AwardSettlement(receipt) };
+        return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], mode);
     }
     if args.first().is_some_and(|arg| arg == "--cold-settlement") {
         let [_, db, policy, salt, accepted] = args.as_slice() else { return Err("expected DB POLICY SALT UTXO_ACCEPTED_DAA".into()) };

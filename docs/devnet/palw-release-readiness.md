@@ -1101,3 +1101,18 @@ kaspadのfree-prompt区間経路では、回答のjob資料を復号できるだ
 短時間fixtureで別job、同じ長さで内容が異なる回答、長さ違い、別pinを拒否し、その後の正しい早期停止回答を採用した。BASE0の実行済みcaptureでもoutput rootの一致と不一致を検査。A16の小型モデルでは回答に対応する区間資料を開き、leaf 0の反証が全capture経路と等しかった（0.18秒）。既存seatの待機検査はFP側の現在の3要素の分岐とattempt側の2要素の分岐をそれぞれ検査するよう修正。seat試験21件（12.23秒）、Court配線の検査10件（2.05秒）、別のTIRモデルを受理・Final・裁定まで歩かせる既存fixture 1件（60.00秒）が成功した。
 
 再現は `cargo +1.93.0 test --locked --offline -p kaspad --lib served_court_answer_ -- --test-threads=1`。回帰試験のフィルターは `seat_s_tests::`、`court_responder_coverage_pin::`、`an_ir_class_walks_to_active_on_testnet_12`。A16の照合では取得済みの区間をメモリに供給した。実P2Pでの要求・再配送、同一FOW1 claimの成功Final・独立Gate C・決済、Pruned Nodeの物理容量予算はこの検証の対象外。
+
+### 保存S3の決済をまたぐ1ブロックをPruned用snapshotから復元（11月26日）
+
+実受賞の決済が切り替わった親と子は、ともにDAA 8703だった。親のブロックは `2c76bf28…`、子は `9c4b4324…`。親のfrontierは7866で、DAA 7867受付の報酬は未決済。子で後続claimのGate Cがpendingからcertified、frontierが8247、決済depthが0から1になった。3ピアすべてで子のヘッダーは巻き戻した親のstate rootにコミットしていた。受賞の署名、selected chain上の支払・受付、virtual UTXOの320,084,650,080 sompiを原本DBで照合し、親と子の両方で同じ受賞quantum 0が消費済みであることを確認した。
+
+各ピアで親のPALW状態と子のdeltaだけを空の一時RocksDBに保存した。writerを閉じ、read-onlyで開き直し、tip行が存在しない状態で通常のpruning snapshot読取りとjournal順適用を実行。復元した親・子のPALW全状態がそれぞれ原本の逆適用結果・決済済みの選択状態と一致した。親のprimary carriageは6,530,741 B、deltaは24,624 B（いずれもBorsh長）。private-palw設定でflush後のSST割当は3ピアとも1,175,552 B。測定先はRAMディスクで、対象はこのsnapshot・deltaと同時に書く索引だけ。ノード全体の物理容量予算は別途測定する。
+
+DAA 8602・8667の2世代×3ピアでは同じ診断が未決済を返して終了し、受賞の代わりに支払受付ブロックを渡すと拒否した。保存DBの各ファイル名・サイズ・mtimeは試験前後で一致。原本には書き込んでいない。UTXO集合を一時DBに転送する試験、実際のpruning pointで新規ノードが参加するP2P IBD、競合枝の選択はこのfixtureの対象外。[親子のroot、署名済みreceiptの識別子、ピア別の実測](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-settlement-transition.json)
+
+再現は次の2コマンド。`S3_SNAPSHOTS` は保存世代の親、`SCRATCH` は短時間fixture用の既存一時ディレクトリを指定する。
+
+```sh
+cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --example tfo3-consumed-receipt
+python3 scripts/drills/check_s3_award_transition.py "${CARGO_TARGET_DIR:-target}/debug/examples/tfo3-consumed-receipt" "$S3_SNAPSHOTS" "$SCRATCH"
+```
