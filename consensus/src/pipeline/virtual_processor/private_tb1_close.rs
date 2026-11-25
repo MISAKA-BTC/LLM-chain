@@ -23,7 +23,7 @@ use kaspa_consensus_core::{
         moe2_exec_close::{VerifiedMoe2ExecClose, verify_exec_close_with_rules},
         publication::{
             ExecCertificateReference, PanelCertificateReference, PublicationLimits, verify_prepared_exec_certificate,
-            verify_prepared_panel_certificate,
+            verify_retained_panel_certificate,
         },
         qualification::QualifiedExecPanel,
     },
@@ -271,7 +271,7 @@ impl VirtualStateProcessor {
     ) -> Result<Option<[u8; 64]>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_tb1::{
             freeze::Tb1MiningPurpose,
-            publication::{BranchPublicationGate, SelectedHolderRound},
+            publication::{BranchPublicationGate, SelectedHolderFreeze},
         };
         let (close, batch, purpose) = if let Ok(Some(r)) = ExecCertificateReference::from_block(candidate) {
             if state.tb1_exec_certificate(r.close).is_some() {
@@ -287,7 +287,7 @@ impl VirtualStateProcessor {
             return Ok(None);
         };
         let history = CloseHistory(self);
-        let selected = match SelectedHolderRound::from_state(&history, state, parent, close, purpose, limit) {
+        let selected = match SelectedHolderFreeze::from_state(&history, state, parent, close, purpose, limit) {
             Ok(selected) => selected,
             Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::InvalidData) => return Ok(None),
             Err(_) => return Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
@@ -303,8 +303,8 @@ impl VirtualStateProcessor {
         else {
             return Ok(None);
         };
-        let result = BranchPublicationGate::observe(&history, close, &selected.closure, &q, &observation)
-            .and_then(|gate| gate.candidate_commitment(&history, parent, &settlement, batch, candidate, &q, limits));
+        let result = BranchPublicationGate::observe_retained(&history, state, parent, close, purpose, limit, &observation)
+            .and_then(|(gate, _)| gate.candidate_commitment(&history, parent, &settlement, batch, candidate, &q, limits));
         private_tb1_evidence_result(result.map(|(marker, _)| marker))
     }
 
@@ -409,11 +409,12 @@ impl VirtualStateProcessor {
             return Ok(None);
         };
         private_tb1_evidence_result(
-            verify_prepared_panel_certificate(
+            verify_retained_panel_certificate(
                 &CloseHistory(self),
                 parent,
-                &close,
-                &q,
+                state,
+                reference.close,
+                close_limit,
                 &observation,
                 &settlement,
                 reference.batch,

@@ -1047,3 +1047,7 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 前節の `private_mad2_intent_from_native_ready` が16.70秒で成功。成熟を注入していない通常分岐を元のrelease窓のDAA 35まで進め、cold checkpointのclose取引本文だけを取り除いた。保存台帳から同じfreeze・資格を読み、別purposeを拒否した。元のノード、本文を欠くノードともに `FrontierNotCovered`、frontier・finalizedなし、unique work 0。署名時の理由はともに `NativeUnavailable("native finalized head unavailable")` で、shareは公開されなかった。
 
 `private_tb1_preparation_reads_ready_from_accepted_blocks` は26.46秒で成功。この既存fixtureは成熟済みの決済状態を用意する。別checkpointでclose本文が取得不能でもEXEC・PANEL両方の保存shareから署名を返し、元ノードで資格とfreezeを使い各packetを認証した。この陽性試験は独立Gate Cからの自然な成熟を実証しない。本文欠落の再現は隔離コピーで行った。Pruned IBD全体、証明書候補を検査する側の履歴依存、物理容量予算は別途検証する。
+
+第4回・証明書を受理する側の履歴依存。通常テンプレートと合意の証明書検査が、選択台帳のclose記録と準備資格からfreezeを復元する。署名済みrelease batch本文、元の観測点と候補親でのfinality、期限、certificate markerを照合する。PANEL用の受理記録では元のconsumer set・policy・資格とfreezeを照合する情報も保持する。今回の変更による新しい台帳行はない。
+
+`cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks -- --nocapture --test-threads=1` が26.62秒で成功。隔離DBで同じ成熟条件のままEXEC close本文を除去し、未知batchの拒否、正規batchの通常テンプレート生成、証明書ブロックの通常受理、証明書hashとseedの一致を確認した。PANELも本文欠落時の未知batch拒否と正規テンプレート生成に成功した。PANEL受理後のduty抽選は人口・資料割当をclose本文から読むため、この試験ではPANEL本文を受理前に戻した。旧MAD2履歴10.81秒、Court経路23.37秒の回帰試験も成功した。成熟したworkは既存fixtureのメモリ入力で、別DBへのcold reopenでは引き継がれない。自然なGate C成熟、PANEL本文欠落下でのduty生成、全体のPruned IBDは未検証。

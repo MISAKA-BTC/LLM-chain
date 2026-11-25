@@ -929,13 +929,36 @@ async fn native_preparation(with_intent: bool) {
         unknown_batch.extend_from_slice(Hash64::from_u64_word(12345).as_byte_slice());
         let bad_tx = stable_panel::evidence_transactions(node, [unknown_batch]);
         assert!(!preflight(node, &bad_tx[0]));
-        let rejected = stable_panel::heartbeat_with_transactions(node, new_miner_data(), bad_tx);
+        let rejected = stable_panel::heartbeat_with_transactions(node, new_miner_data(), bad_tx.clone());
         assert!(coinbase_marker(&rejected).is_none());
         let tx = stable_panel::evidence_transactions(node, [reference]);
         assert!(preflight(node, &tx[0]));
+        // Keep the same observed maturity for both reads. This fixture supplies its
+        // work fact in memory, so reopening a DB would also change the settlement input.
+        let mut prune = rocksdb::WriteBatch::default();
+        node.vp().block_transactions_store.delete_batch(&mut prune, close.hash()).unwrap();
+        node.vp().db.write(prune).unwrap();
+        assert!(node.api().get_block(close.hash()).is_err());
+        assert!(!preflight(node, &bad_tx[0]));
+        assert!(preflight(node, &tx[0]));
         let template = stable_panel::heartbeat_with_transactions(node, new_miner_data(), tx);
         assert_eq!(coinbase_marker(&template), Some(marker));
+        let restore_body = |node: &Rig| {
+            let mut restore = rocksdb::WriteBatch::default();
+            node.vp().block_transactions_store.insert_batch(&mut restore, close.hash(), close.transactions.clone()).unwrap();
+            node.vp().db.write(restore).unwrap();
+        };
+        if round.purpose == Tb1MiningPurpose::Panel {
+            // Assignment and population preimages for the subsequent duty draw still live in the PANEL body.
+            restore_body(node);
+        }
         let certificate = node.take(template, "certificate for stored bootstrap shares").await;
+        if round.purpose == Tb1MiningPurpose::Exec {
+            assert!(node.api().get_block(close.hash()).is_err());
+            let receipt = node.chain.tip_state().1.tb1_exec_certificate(close.hash()).unwrap();
+            assert_eq!((receipt.certificate(), receipt.seed), (certificate.hash(), *seed.as_bytes()));
+            restore_body(node);
+        }
         capture(node, certificate.header.pruning_point).await;
         drop(duties);
         let mut reopened =

@@ -295,7 +295,7 @@ pub struct BranchPublicationGate {
     close: Hash64,
     chain: [u8; 64],
     round: [u8; 64],
-    closure: Tb1MiningClosure,
+    panel_closure: Option<Tb1MiningClosure>,
     qual_root: [u8; 64],
     freeze_id: [u8; 64],
     release_from_daa: u64,
@@ -310,7 +310,7 @@ pub struct BranchPublicationGate {
 pub struct VerifiedTb1Publication {
     certificate: Hash64,
     close: Hash64,
-    closure: Tb1MiningClosure,
+    panel_closure: Option<Tb1MiningClosure>,
     freeze_id: [u8; 64],
     seed: Tb1BeaconSeed,
 }
@@ -350,26 +350,13 @@ pub fn verify_prepared_exec_certificate(
     candidate: &Block,
     limits: PublicationLimits,
 ) -> io::Result<ExecCertificateReceipt> {
-    let receipt = parent_state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing native TB1 EXEC close"))?;
-    let (exec, _) = parent_state
-        .tb1_exec_panel_preparation(receipt.preparation, parent)
-        .ok_or_else(|| invalid("missing native TB1 EXEC preparation"))?;
-    let origin = native.get_block(close).map_err(Error::other)?;
-    if origin.hash() != close {
-        return Err(invalid("TB1 EXEC close body differs from native receipt"));
-    }
-    let closure = ExecCloseCarrier::closure_from_block(&origin, close_limit).map_err(|_| invalid("invalid TB1 EXEC close carrier"))?;
-    let q = exec.qualification();
-    let gate = BranchPublicationGate::observe(native, close, &closure, &q, observation)?;
-    if gate.freeze_id != receipt.freeze_id {
-        return Err(invalid("TB1 EXEC certificate differs from native close"));
-    }
-    let publication = gate.verify_published_candidate(native, parent, settlement, batch, candidate, &q, limits)?;
+    let (gate, prepared) = BranchPublicationGate::observe_retained(native, parent_state, parent, close, Tb1MiningPurpose::Exec, close_limit, observation)?;
+    let publication = gate.verify_published_candidate(native, parent, settlement, batch, candidate, &prepared.qualification(), limits)?;
     Ok(ExecCertificateReceipt {
         certificate: publication.certificate,
         parent,
         close,
-        freeze_id: receipt.freeze_id,
+        freeze_id: publication.freeze_id,
         seed: *publication.seed.as_bytes(),
     })
 }
@@ -421,6 +408,20 @@ pub fn verify_prepared_panel_certificate(
     })
 }
 
+/// Validate a PANEL certificate from the selected parent's accepted close and qualification.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_retained_panel_certificate(
+    native: &dyn ConsensusApi, parent: Hash64, state: &PalwChainStateV2, close: Hash64, close_limit: usize,
+    observation: &NativeSettlementSnapshotV1, settlement: &NativeSettlementSnapshotV1, batch: Hash64, candidate: &Block,
+    limits: PublicationLimits,
+) -> io::Result<PanelCertificateReceipt> {
+    let (gate, prepared) = BranchPublicationGate::observe_retained(native, state, parent, close, Tb1MiningPurpose::Panel, close_limit, observation)?;
+    let publication = gate.verify_published_candidate(native, parent, settlement, batch, candidate, &prepared.qualification(), limits)?;
+    Ok(PanelCertificateReceipt {
+        certificate: publication.certificate, parent, close, freeze_id: publication.freeze_id, seed: *publication.seed.as_bytes(),
+    })
+}
+
 impl VerifiedTb1Publication {
     pub fn seed(&self) -> Tb1BeaconSeed {
         self.seed
@@ -432,12 +433,12 @@ impl VerifiedTb1Publication {
         closure: &Tb1MiningClosure,
         freeze_id: [u8; 64],
     ) -> io::Result<(Hash64, Tb1BeaconSeed)> {
-        if self.closure.round.purpose != Tb1MiningPurpose::Panel
-            || self.close != close
-            || self.closure.round.id() != closure.round.id()
-            || self.closure.qual_root != closure.qual_root
-            || self.closure.consumer_set_root != closure.consumer_set_root
-            || self.closure.policy_root != closure.policy_root
+        let Some(verified) = self.panel_closure else { return Err(invalid("expected a PANEL certificate")); };
+        if self.close != close
+            || verified.round.id() != closure.round.id()
+            || verified.qual_root != closure.qual_root
+            || verified.consumer_set_root != closure.consumer_set_root
+            || verified.policy_root != closure.policy_root
             || self.freeze_id != freeze_id
         {
             return Err(invalid("TB1 certificate belongs to another PANEL freeze"));
@@ -456,12 +457,38 @@ impl BranchPublicationGate {
         qualified: &Tb1Qualification<'_>,
         settlement: &NativeSettlementSnapshotV1,
     ) -> io::Result<Self> {
+        let freeze_id = resolve_published_freeze(native, close, closure, qualified)?;
+        Self::observe_freeze(native, close, &closure.round, qualified.root(), freeze_id,
+            (closure.round.purpose == Tb1MiningPurpose::Panel).then_some(*closure), settlement)
+    }
+
+    /// Resolve the freeze from the accepted branch state before applying the original finality and timing checks.
+    pub fn observe_retained(
+        native: &dyn ConsensusApi, state: &PalwChainStateV2, parent: Hash64, close: Hash64, purpose: Tb1MiningPurpose,
+        close_limit: usize, settlement: &NativeSettlementSnapshotV1,
+    ) -> io::Result<(Self, PreparedTb1Round)> {
+        let selected = SelectedHolderFreeze::from_state(native, state, parent, close, purpose, close_limit)?;
+        let panel = if purpose == Tb1MiningPurpose::Panel {
+            let receipt = state.tb1_panel_close(close).ok_or_else(|| invalid("missing native PANEL close"))?;
+            let closure = *receipt.closure();
+            if closure.round.id() != selected.prepared.round().id() || closure.qual_root != selected.prepared.qualification().root() {
+                return Err(invalid("TB1 PANEL close differs from its retained qualification"));
+            }
+            Some(closure)
+        } else { None };
+        let gate = Self::observe_freeze(native, close, &selected.prepared.round(), selected.prepared.qualification().root(),
+            selected.freeze_id, panel, settlement)?;
+        Ok((gate, selected.prepared))
+    }
+
+    fn observe_freeze(
+        native: &dyn ConsensusApi, close: Hash64, round: &super::freeze::Tb1MiningRound, qual_root: [u8; 64], freeze_id: [u8; 64],
+        panel_closure: Option<Tb1MiningClosure>, settlement: &NativeSettlementSnapshotV1,
+    ) -> io::Result<Self> {
         let stable_block = settlement.generation;
         Self::check_finalized_branch(native, close, stable_block, settlement)?;
-        let freeze_id = resolve_published_freeze(native, close, closure, qualified)?;
         let header = native.get_header(close).map_err(Error::other)?;
         let stable = native.get_header(stable_block).map_err(Error::other)?;
-        let round = &closure.round;
         if stable.daa_score >= round.deadline_exclusive_daa {
             return Err(Error::new(ErrorKind::TimedOut, "TB1 original release deadline elapsed"));
         }
@@ -469,8 +496,8 @@ impl BranchPublicationGate {
             close,
             chain: round.chain_id,
             round: round.id(),
-            closure: *closure,
-            qual_root: qualified.root(),
+            panel_closure,
+            qual_root,
             freeze_id,
             release_from_daa: round.release_from_daa,
             deadline_exclusive_daa: round.deadline_exclusive_daa,
@@ -614,7 +641,7 @@ impl BranchPublicationGate {
             return Err(invalid("TB1 certificate differs from candidate block"));
         }
         Ok(VerifiedTb1Publication {
-            certificate: candidate.hash(), close: self.close, closure: self.closure, freeze_id: self.freeze_id, seed,
+            certificate: candidate.hash(), close: self.close, panel_closure: self.panel_closure, freeze_id: self.freeze_id, seed,
         })
     }
 
