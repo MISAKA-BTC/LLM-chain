@@ -1232,8 +1232,7 @@ holder 0は元のブロック列を再読込し、認証後12,516ブロック目
 
 ```sh
 tar -xf "$p/qf1-arithmetic-holder-0.tar.zst" -C "$out"
-zstd -dc "$p/qf1-arithmetic-release-window-blocks.jsonl.zst" > "$out/combined.jsonl"
-cat "$out/extension.jsonl" >> "$out/combined.jsonl"
+test ! -s "$out/extension.jsonl" && ln -s "$(cd "$p" && pwd)/qf1-arithmetic-release-window-blocks.jsonl.zst" "$out/combined.jsonl.zst"
 python3 -B "$p/check_fresh_holder_release.py" "$out" --arithmetic --holder 0 --openssl "$(brew --prefix openssl@3)/bin/openssl" | cmp - "$p/qf1-arithmetic-holder-0.json"
 ```
 

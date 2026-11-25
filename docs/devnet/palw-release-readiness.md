@@ -805,3 +805,17 @@ Rust 1.93.0と既存の依存ビルドを使い、RAM上で現作業ツリーの
 保存したQwen3の3ピアログ2件を `check_real_lifecycle.py` で再照合した。各記録内で試行、署名対象のOriginal、4根、Ticket、Panel、End Courtを追跡し、保存済みJSONとの全項目一致を確認した。各試行は入力111 token、出力9 token、trace 2,086,566葉。正しいReadoutのOriginalでは承認が収録され、Endの異議は棄却された。改変したReadoutのOriginalもTicket目標を満たしたが、承認は収録されずEndで計算が反証された。これらは過去の実行記録の再検査であり、変更後の候補が同一claimでFinal・Gate C・権利消費まで進んだ証跡はまだない。G-COLL・G-COST・G-USEの公開条件も別途判定する。[照合したOriginal・Ticket・裁定と元ログのSHA-256](../evidence/palw/fow1-signed-readout-recheck-2026-11-25.json)
 
 `cargo +1.93.0 check --locked --offline -p misaka-palw-remote --features private-tb1-tir --lib` は最終版で成功。`cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --test qf1_work_disclosure` は1件成功。開示全体の上限判定を調整した後、最終ソースからencoder・reader・定数を取り出し、同じ回帰試験1件を再実行して成功した。変更した2件のconsensus fixtureの実行は未検証。
+
+### 第4回の保存DBからのPanel復元と適格性評価
+
+EVM有効の現行consensus試験バイナリで、保存した3ピア分のDBをRAM上の複製から1ピアずつ開き直した。各ピアで同じOriginal、PANEL qualification・seed、抽選2席の承認署名、受付commitment、期限DAA 60の選択tipが一致した。別の複製で受付資料の予約IDを変更するとintake rootの照合で拒否され、署名の末尾1 bitを反転すると署名検査で拒否された。再現には `recovered-panel-intake-databases.tar.zst` を展開して下記を使う。新しい開示を含む候補の投稿・Final・権利消費は未検証。[保存DBと復元値](../evidence/palw/fow1-retained-assessment-2026-11-25.json)
+
+```sh
+for peer in 0 1 2; do
+  MISAKA_PRIVATE_COLD_PANEL_DIR="$out/peers/$peer" MISAKA_PRIVATE_COLD_PANEL_SEED=1 MISAKA_PRIVATE_COLD_PANEL_INTAKE=1 RUST_MIN_STACK=67108864 "$CONSENSUS_TEST_BINARY" private_read_cold_panel_receipt --ignored --test-threads=1 || exit 1
+done
+```
+
+G-COSTでは固定4入力・2経路・順序を逆転した2回の記録と、同一仕事の6 Ticketの記録を、それぞれ登録tokenizer・事前計画・元ログから再照合した。G-USEではRound 15の算術提出の2問に対する回答・Readout・Ticket・2台の再実行記録を照合した。3件のレポートはいずれも保存済みJSONとバイト一致した。算術履歴の照合は圧縮アーカイブから直接読み、展開コピー105,687,544 Bを省ける。切り詰め、余分な行、異なる延長、正しいフレームの後ろの破損を拒否した。これは監査用コピーの容量で、Pruned Nodeの実測は第8回で扱う。[元資料と再現手順](../evidence/palw/mas1-qf1-native-2026-11-21/README.md)
+
+G-COLLはQF1に適用できる規則が未確定。G-COSTは費用閾値・誤差範囲が未採択でUNKNOWN。G-USEは提出2問の正答までを確認し、Round 16の選出Panelによる評価はpending。QF1はREVIEW_HOLDを維持する。
