@@ -350,6 +350,7 @@ impl VirtualStateProcessor {
         let price_state = self.restore_private_moe2_state_at(state, quote_parent).map_err(private_tb1_history_fault)?;
         match verify_exec_close_with_rules(
             &history,
+            &self.native_redemption_params_v33,
             rules,
             point,
             candidate,

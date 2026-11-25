@@ -10,6 +10,7 @@ use crate::{
     config::params::Params,
     header::Header,
     palw_attempt_v2::palw_network_domain_v2_for,
+    palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
     palw_model_market_v1::moe2::settlement::{Moe2ExecSlot, Moe2PreDrawQuote},
     palw_state_proof_v1::state_root_of_pinned_header_v1,
     palw_state_v2::{Moe2ExecCloseV1, PalwBlockContextV2, PalwChainStateV2},
@@ -110,6 +111,7 @@ pub fn verify_moe2_exec_close_candidate(
     let rules = Moe2ExecCloseRules::from_params(config).ok_or_else(|| invalid("MOE2 private budget unavailable"))?;
     verify_exec_close_with_rules(
         native,
+        config,
         rules,
         point,
         block,
@@ -126,6 +128,7 @@ pub fn verify_moe2_exec_close_candidate(
 #[allow(clippy::too_many_arguments)]
 pub fn verify_exec_close_with_rules(
     native: &dyn ConsensusApi,
+    config: &Params,
     rules: Moe2ExecCloseRules,
     point: &PalwBlockContextV2,
     block: &Block,
@@ -141,7 +144,7 @@ pub fn verify_exec_close_with_rules(
     if block.hash() != close || (block.header.daa_score, block.header.blue_score) != (point.daa_score, point.blue_score) {
         return Err(invalid("MOE2 reservation differs from close position"));
     }
-    let private_from = check_close_parent_with_rules(rules, &block.header, close, selected_parent, parent, rounds)?;
+    let private_from = check_close_parent_with_rules(config, rules, &block.header, close, selected_parent, parent, rounds)?;
     let byte_cap = usize::try_from(rules.max_block_mass).map_err(|_| invalid("EXEC carrier budget overflow"))?;
     let evidence_error = |why| io::Error::new(io::ErrorKind::InvalidData, format!("invalid EXEC close carrier: {why:?}"));
     let carrier = ExecCloseCarrier::from_block(block, max_records, byte_cap).map_err(evidence_error)?;
@@ -169,7 +172,7 @@ pub fn verify_exec_close_with_rules(
     let preparation_parent = native.get_ghostdag_data(carrier.preparation).map_err(io::Error::other)?.selected_parent;
     let preparation_root = state_root_of_pinned_header_v1(&preparation, carrier.preparation).map_err(io::Error::other)?;
     if preparation_state.last_point().map(|p| p.block) != Some(preparation_parent)
-        || preparation_state.state_root() != preparation_root
+        || !commits_to_state(config, preparation_state, preparation_root)
     {
         return Err(invalid("MOE2 preparation state differs from its committed parent"));
     }
@@ -217,6 +220,12 @@ pub fn verify_exec_close_with_rules(
     })
 }
 
+// Use the form selected at the committed state's own DAA, including across a
+// fence between preparation and close. A missing required leaf cannot open a header.
+fn commits_to_state(config: &Params, state: &PalwChainStateV2, root: Hash64) -> bool {
+    PalwCommittedOpeningV2::of(state, config).is_some_and(|opening| opening.committed_root() == root)
+}
+
 pub fn check_close_parent(
     config: &Params,
     header: &Header,
@@ -226,10 +235,11 @@ pub fn check_close_parent(
     rounds: &QualifiedExecPanel,
 ) -> io::Result<u64> {
     let rules = Moe2ExecCloseRules::from_params(config).ok_or_else(|| invalid("MOE2 private budget unavailable"))?;
-    check_close_parent_with_rules(rules, header, close, selected_parent, state, rounds)
+    check_close_parent_with_rules(config, rules, header, close, selected_parent, state, rounds)
 }
 
 fn check_close_parent_with_rules(
+    config: &Params,
     rules: Moe2ExecCloseRules,
     header: &Header,
     close: Hash64,
@@ -240,7 +250,7 @@ fn check_close_parent_with_rules(
     if rules.chain != rounds.exec().chain_id
         || header.daa_score < rules.private_from
         || state.last_point().map(|p| p.block) != Some(selected_parent)
-        || state.state_root() != state_root_of_pinned_header_v1(header, close).map_err(io::Error::other)?
+        || !commits_to_state(config, state, state_root_of_pinned_header_v1(header, close).map_err(io::Error::other)?)
     {
         return Err(invalid("MOE2 capacity requires the original network and close parent state"));
     }

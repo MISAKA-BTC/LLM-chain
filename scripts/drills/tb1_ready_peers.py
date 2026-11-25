@@ -66,6 +66,7 @@ def run(binary, generator, work, metal, profile, quorum=False):
         ports = [s.getsockname()[1] for s in sockets]
         addresses = [f'127.0.0.1:{port}' for port in ports[:4]]
         clients = []
+        restart_args = []
         for i, directory in enumerate(dirs):
             (directory / 'vss-peers.json').write_text(json.dumps(addresses))
             for sock in sockets[i::4]:
@@ -73,6 +74,7 @@ def run(binary, generator, work, metal, profile, quorum=False):
             args = [*node_args, '--appdir=' + str(work / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
+            restart_args.append(args.copy())
             permit = clock.directory / 'heartbeat-permit.json' if i == 0 else None
             if permit:
                 args.append('--palw-heartbeat-miner-address=' + meta['pay'])
@@ -199,6 +201,7 @@ def run(binary, generator, work, metal, profile, quorum=False):
             require(len({e['acceptingBlock'] for e in evidence}) == 1, 'peers disagree on Ready acceptance')
             row['acceptingBlock'] = evidence[0]['acceptingBlock']
         groups = quorum_support(rows, dirs, meta['rounds'], before['sink']) if quorum else []
+        execution = None
         preparation = None
         if quorum:
             ready_cut = final
@@ -242,16 +245,80 @@ def run(binary, generator, work, metal, profile, quorum=False):
                     'peers disagree on the prepared PALW state')
             restored = json.loads(subprocess.check_output([generator, '--read-preparation', config, profile, state_path,
                                                            carrying['sink'], states[0]['root']], timeout=45))
+            require(restored['committedRoot'] == block_read(clients[0], final['sink'])['header']['palwStateRoot']
+                    and restored['committedRoot'] != states[0]['root'], 'preparation state does not open the Rule E header')
             require(restored['marker'] == extra[:64].hex() and restored['rounds'] == meta['rounds']
                     and restored['dealers'] == [[0, 1, 2], [0, 1, 2]], 'retained qualifications differ from the preparation')
             preparation.update(state=states[0], retained=restored)
             preparation.update(carryingBlock=carrying['sink'], acceptingBlock=final['sink'], marker=extra[:64].hex())
+            change_tx, = [tx for tx in block['transactions'] if tx['verboseData']['transactionId'] == preparation['transactionId']]
+            change, = change_tx['outputs']
+            accepting_daa = block_read(clients[0], final['sink'])['header']['daaScore']
+            close_parent = step(final)
+            require(block_read(clients[0], close_parent['sink'])['header']['blueScore'] == 16, 'missed EXEC close parent')
+            signed = json.loads(subprocess.check_output([generator, '--build-close', config, profile, state_path,
+                carrying['sink'], states[0]['root'], close_parent['sink'], preparation['transactionId'],
+                json.dumps(change), str(accepting_daa)], timeout=45))
+            txid, tx = signed['transactionId'], signed['transaction']
+            require(tx['inputs'][0]['previousOutpoint'] == dict(transactionId=preparation['transactionId'], index=0)
+                    and change['value'] - tx['outputs'][0]['value'] == 1_000_000, 'wrong EXEC close funding')
+            reply = clients[0].call('submitTransaction', dict(transaction=tx, allowOrphan=False))
+            require(reply['transactionId'] == txid, 'unexpected EXEC close transaction ID')
+            close = step(close_parent, txid)
+            mined = block_read(clients[0], close['sink'], transactions=True)
+            require(mined['header']['blueScore'] == 17 and any(t['verboseData']['transactionId'] == txid and
+                    t['payload'] == tx['payload'] for t in mined['transactions']), 'EXEC close absent at scheduled score')
+            cb = bytes.fromhex(mined['transactions'][0]['payload'])
+            require(cb[19 + cb[18]:][:64].hex() == signed['freeze'], 'EXEC freeze differs from registration')
+            final = step(close)
+            evidence = [observe_transaction(c, dict(**expected, version=1, scanFromBlock=close_parent['sink'],
+                transactionId=txid), maximum_chain_blocks=2) for c in clients]
+            require(all(e['acceptingBlock'] == final['sink'] for e in evidence), 'EXEC close acceptance disagreement')
+            path = work / 'close.borsh'
+            with path.open('xb') as stream:
+                closed = pinned_carriage(clients[0], final['sink'], stream)
+            require(closed['parent'] == close['sink'] and all(pinned_carriage(c, final['sink']) == closed for c in clients[1:]),
+                    'EXEC close post-state disagreement')
+            receipt = json.loads(subprocess.check_output([generator, '--read-close', config, profile, path, close['sink'],
+                                                         closed['root']], timeout=45))
+            committed = block_read(clients[0], final['sink'])['header']['palwStateRoot']
+            require(committed != closed['root'] and receipt == dict(block=close['sink'], preparation=carrying['sink'],
+                    freeze=signed['freeze'], committedRoot=committed),
+                    'selected receipt differs from signed EXEC close')
+            execution = dict(transactionId=txid, fee=1_000_000, funding=preparation['transactionId'] + ':0',
+                             registrationKey=signed['registrationKey'], selectedParent=close_parent['sink'],
+                             acceptingBlock=final['sink'], state=closed, receipt=receipt)
         for peer in clock.peers.values():
             peer['child'].send_signal(signal.SIGINT)
         exits = [peer['child'].wait(timeout=20) for peer in clock.peers.values()]
         require(exits == [0] * 4, 'node shutdown failed')
+        if execution:
+            # Reopen the same DBs and custody directories at the last observed
+            # time. No peer has a mining permit or a configured heartbeat miner.
+            for client in clients:
+                client.close()
+            restart = stack.enter_context(ProtectedHistoricalClock(work / 'reopen-clock', meta['genesis'], meta['genesisMs'],
+                                                                   clock.current, profile=profile))
+            for i, args in enumerate(restart_args):
+                restart.start_peer(f'peer-{i}', binary, args)
+            restart.seal(timeout=60)
+            deadline = time.monotonic() + 150
+            for client_port in ports[12:]:
+                def online():
+                    restart._alive()
+                    return connect(client_port)
+                with closing(wait_until(deadline, online)) as client:
+                    require(agreed([client], expected)['sink'] == final['sink'], 'cold reopen selected a different sink')
+                    require(pinned_carriage(client, final['sink']) == closed, 'cold reopen changed the EXEC close state')
+            require(all(not list((d / 'outbox').glob('*.tb1rel')) for d in dirs), 'early release at cold reopen')
+            for peer in restart.peers.values():
+                peer['child'].send_signal(signal.SIGINT)
+            codes = [peer['child'].wait(timeout=20) for peer in restart.peers.values()]
+            require(codes == [0] * 4, 'cold reopen shutdown failed')
+            execution['coldReopen'] = dict(verifiedPeers=4, sink=final['sink'], stateSha256=closed['sha256'],
+                                           releasePackets=0, nodeExitCodes=codes)
         return dict(**expected, profile=profile, nodeExitCodes=exits, observedDivergentTips=sorted(retried), selectedThroughConsistent=selected, terminalSink=final['sink'],
-                    holderCount=4, feeSplits=split_acceptance, support=groups, preparation=preparation, readyPackets=len(published), transactions=rows, skipProofOfWork=manifests[0]['skipProofOfWork'])
+                    holderCount=4, feeSplits=split_acceptance, support=groups, preparation=preparation, execClose=execution, readyPackets=len(published), transactions=rows, skipProofOfWork=manifests[0]['skipProofOfWork'])
 
 
 if __name__ == '__main__':

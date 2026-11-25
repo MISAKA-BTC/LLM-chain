@@ -1234,6 +1234,23 @@ impl ValidatorKey {
         )
     }
 
+    /// Pay for a TB1 EXEC close using the payer's UTXO and return its change.
+    /// The node verifies the registrations and freeze against the selected branch.
+    pub fn build_tb1_exec_close_tx(
+        &self,
+        payload: Vec<u8>,
+        funding_outpoint: TransactionOutpoint,
+        funding: &UtxoEntry,
+        fee: u64,
+        max_block_mass: usize,
+    ) -> Result<Transaction, String> {
+        kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::decode(&payload, usize::from(u16::MAX), max_block_mass)
+            .map_err(|why| format!("invalid TB1 EXEC close payload: {why:?}"))?;
+        self.build_funded_overlay_tx(
+            kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, payload, funding_outpoint, funding, fee, false,
+        )
+    }
+
     /// Fund an already signed BCT1 control on the PALW lifecycle subnetwork.
     pub fn build_palw_batch_court_tx(
         &self,

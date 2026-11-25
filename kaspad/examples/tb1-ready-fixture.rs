@@ -6,7 +6,9 @@ use kaspa_consensus_core::{
     },
     palw_tb1::{bootstrap::Tb1BootstrapPlan, panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id},
 };
-use kaspad_lib::private_integration::{enroll_private_tb1_holder, private_tb1_native_params, private_tb1_params, private_tb1_short_params};
+use kaspad_lib::private_integration::{
+    enroll_private_tb1_holder, private_tb1_native_params, private_tb1_params, private_tb1_short_params,
+};
 use std::{
     fs,
     io::{Read, Write},
@@ -27,31 +29,59 @@ fn fixture_params(
     }
 }
 
-fn read_preparation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_mode_v2::PalwConsensusMode, palw_state_v2::PalwStateCarriageV2, palw_tb1::qualification::QualifiedExecPanel,
     };
-    let [config, profile, path, block, root] = args else { return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into()) };
+    let [config, profile, path, block, root, rest @ ..] = args else {
+        return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
+    };
     let params = fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), profile)?;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing PALW V2 state".into()) };
     let mut bytes = Vec::new();
     fs::File::open(path)?.take((64 << 20) + 1).read_to_end(&mut bytes)?;
     if bytes.len() > 64 << 20 {
-        return Err("oversize preparation carriage".into());
+        return Err("oversize TB1 state carriage".into());
     }
     let carriage: PalwStateCarriageV2 = borsh::from_slice(&bytes)?;
-    let point = carriage.last_point.ok_or("missing preparation point")?;
+    let point = carriage.last_point.ok_or("missing TB1 state point")?;
     if point.block != block.parse::<Hash64>()? {
-        return Err("preparation state names another block".into());
+        return Err("TB1 state names another block".into());
     }
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let state = carriage.into_state_v3(&bundle.state, Some(root.parse()?), weightless, params.palw_canonical_work_daa())?;
+    let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(&state, &params)
+        .ok_or("missing state commitment opening")?
+        .committed_root();
+    if command == "--read-close" {
+        let close = state.tb1_exec_close_receipt(point.block).ok_or("missing retained EXEC close")?;
+        println!(
+            "{}",
+            serde_json::json!({"committedRoot":committed.to_string(), "block":point.block.to_string(), "preparation":close.preparation.to_string(),
+            "freeze":Hash64::from_bytes(close.freeze_id).to_string()})
+        );
+        return Ok(());
+    }
     let (exec, panel) = state.tb1_exec_panel_preparation(point.block, point.block).ok_or("no retained TB1 preparation")?;
     let (eq, pq) = (exec.qualification(), panel.qualification());
     let rounds = QualifiedExecPanel::new(exec.round(), &eq, panel.round(), &pq)?;
+    if command == "--build-close" {
+        let [parent, funding_tx, output, accepting_daa] = rest else {
+            return Err("expected close parent and preparation change txid/output/accepting DAA".into());
+        };
+        return build_close(
+            &params,
+            point.block,
+            &rounds,
+            parent.parse()?,
+            funding_tx.parse()?,
+            serde_json::from_str(output)?,
+            accepting_daa.parse()?,
+        );
+    }
     println!(
         "{}",
-        serde_json::json!({"marker":Hash64::from_bytes(rounds.commitment()).to_string(),
+        serde_json::json!({"committedRoot":committed.to_string(),"marker":Hash64::from_bytes(rounds.commitment()).to_string(),
         "rounds":[Hash64::from_bytes(exec.round().id()).to_string(),Hash64::from_bytes(panel.round().id()).to_string()],
         "qualificationRoots":[Hash64::from_bytes(eq.root()).to_string(),Hash64::from_bytes(pq.root()).to_string()],
         "dealers":[eq.dealers(),pq.dealers()]})
@@ -59,9 +89,93 @@ fn read_preparation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// One signed TIR registration, funded from the actual preparation transaction's change.
+fn build_close(
+    params: &kaspa_consensus_core::config::params::Params,
+    preparation: Hash64,
+    rounds: &kaspa_consensus_core::palw_tb1::qualification::QualifiedExecPanel,
+    parent: Hash64,
+    funding_tx: Hash64,
+    output: kaspa_rpc_core::RpcTransactionOutput,
+    accepting_daa: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{
+        palw_tb1::{
+            exec_close_carrier::ExecCloseCarrier,
+            exec_registration::{SignedExecRegistration, input_set_root},
+            freeze::Tb1MiningClosure,
+        },
+        tx::TransactionOutpoint,
+    };
+    use libcrux_ml_dsa::ml_dsa_65;
+    use misaka_palw_remote::tb1_exposure::exec_input::{ExecInputTerms, REGISTRATION_DOMAIN};
+    const MODEL_ROOT: &str = "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4";
+    const CLASS_ID: &str = "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625";
+    const TOKENIZER: &str = "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2";
+
+    let mut target = [0; 33];
+    target[1] = 0x80; // Private strict 256-bit ticket threshold. This test issues no ticket.
+    let terms = ExecInputTerms {
+        qf1: None,
+        registration_anchor: preparation,
+        candidate_set: [18; 64],
+        beneficiary: [19; 64],
+        model_root: MODEL_ROOT.parse().unwrap(),
+        class_id: CLASS_ID.parse().unwrap(),
+        tokenizer: TOKENIZER.parse().unwrap(),
+        job_tokens: &[42, 108, 17],
+        vocab: 49152,
+        max_positions: 8192,
+        decode_tokens: 1,
+        max_leaves: 400_000,
+        nonce: [20; 32],
+        policy: [17; 64],
+        difficulty: [21; 64],
+        target,
+        accounting: [22; 64],
+        moe2_quote: None,
+        open_daa: 0,
+        deadline_exclusive_daa: 145,
+    };
+    let owner = ml_dsa_65::generate_key_pair([82; 32]);
+    let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, 16)?;
+    let key = kaspa_consensus_core::palw_tb1::exec_registration::registration_key(&context);
+    let signature = ml_dsa_65::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, [83; 32]).map_err(|_| "owner signature")?;
+    let funding_ref = funding_tx.as_bytes();
+    let row = SignedExecRegistration { context: &context, owner_signature: &signature, slot: 7, funding_ref, quote_consent: None };
+    let root = input_set_root(preparation, rounds.commitment(), &[(7, (key, funding_ref))].into()).map_err(|_| "input root")?;
+    let closure =
+        Tb1MiningClosure { round: *rounds.exec(), qual_root: rounds.exec_qual(), consumer_set_root: root, policy_root: terms.policy };
+    let cap = params.max_block_mass as usize;
+    let payload = ExecCloseCarrier::encode(&closure, preparation, Hash64::from_bytes(rounds.commitment()), &[row], 1, cap)
+        .map_err(|_| "encode signed EXEC close")?;
+    let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+    let payer = PalwDrillKeyV1::derive(&salt, PalwDrillKeyRoleV1::Bond, 0);
+    if output.script_public_key != kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payer.payload) {
+        return Err("preparation change does not belong to the fixture payer".into());
+    }
+    let funding = kaspa_consensus_core::tx::UtxoEntry::new(output.value, output.script_public_key, accepting_daa, false);
+    let mut tx = kaspa_pq_validator_core::ValidatorKey::from_seed(payer.seed).build_tb1_exec_close_tx(
+        payload,
+        TransactionOutpoint::new(funding_tx, 0),
+        &funding,
+        1_000_000,
+        cap,
+    )?;
+    tx.finalize();
+    println!(
+        "{}",
+        serde_json::json!({"transaction":kaspa_rpc_core::RpcTransaction::from(&tx),"transactionId":tx.id().to_string(),
+        "freeze":Hash64::from_bytes(closure.commitment(parent)).to_string(),"registrationKey":Hash64::from_bytes(key).to_string()})
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().nth(1).as_deref() == Some("--read-preparation") {
-        return read_preparation(&std::env::args().skip(2).collect::<Vec<_>>());
+    if let Some(command) =
+        std::env::args().nth(1).filter(|c| matches!(c.as_str(), "--read-preparation" | "--build-close" | "--read-close"))
+    {
+        return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
     let path = std::env::args_os().nth(1).ok_or("usage: tb1-ready-fixture NEW_DIRECTORY")?;
     let path = Path::new(&path);
@@ -147,7 +261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let heartbeat = PalwDrillKeyV1::derive(&salt, PalwDrillKeyRoleV1::Heartbeat, 0);
     println!(
         "{}",
-        serde_json::json!({"genesis":params.genesis.hash.to_string(), "genesisMs":params.genesis.timestamp, "registrationFromDaa":params.private_moe2_registration_from(),"splits":splits, "rounds":rounds,
+        serde_json::json!({"genesis":params.genesis.hash.to_string(), "genesisMs":params.genesis.timestamp,"pruningDepth":params.pruning_depth(),"finalityDepth":params.finality_depth(),"registrationFromDaa":params.private_moe2_registration_from(),"splits":splits, "rounds":rounds,
         "consensusParamsId": params.consensus_params_id().to_string(), "pay":heartbeat.address(kaspa_addresses::Prefix::Testnet).to_string()})
     );
     Ok(())

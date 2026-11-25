@@ -679,3 +679,13 @@ python3 scripts/drills/tb1_ready_peers.py --node "$TARGET/debug/misaka-rfc12-pri
 `ExecInputBatch::close_carrier` が、選択枝で検証した登録のpreimage、所有者署名、資金参照、任意の資金提供者同意をslot順に書き出し、同じ集合から導いたconsumer rootと両roundの資格に結び付ける。隔離heartbeatのminerは選択したEXEC取引と親の保存資格を照合する。closeの確定予定scoreで合意側と同じ署名・資金・期限の検査を通過したときに限り、自動で選択親に対応するfreezeをcoinbaseに入れる。受付時は実際のcoinbaseの値を検証する。
 
 `RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks -- --test-threads=1` は1件成功（23.94秒）。異なるpolicy、容量上限1バイトを生成時に拒否し、所有者署名1バイトを変更した取引にはminerがfreezeを付与しなかった。正常な取引を入れたブロックでは選択親から独立計算したfreeze・保存receiptのpreparationが一致し、deltaを戻すとclose前のstate rootに一致した。単一の合意fixtureによる結果。4実プロセスの検証端点は引き続き準備取引までで、EXEC取引の手数料支出・RPC提出からPANEL close・成熟後releaseまでの実証が残る。
+
+### 第3回・4ノードのEXEC closeと再起動（11月25日）
+
+`tb1-short-v1 --quorum` の4台試験を延長した。登録所有者が準備の両資格に結び付けたTIR入力1件に署名し、準備取引の実際の釣銭を別のUTXO署名で支出した。最初の試験は1,000,000 sompiの手数料付き取引がblue score 17に収録されても、coinbaseのfreezeが一致せず不合格。close検証が、準備親とclose親の内側の状態rootを直接ヘッダーと比較していた。Rule Eのヘッダーはfork-choice leafを含むcommitmentを記録する。両状態をそれぞれのDAAの規則で開き直し、同じ検証をminerのテンプレートと合意受付に適用した。
+
+修正後は登録に結び付くfreezeが17で一致し、18で4台が同じ取引を受理。全台のclose後の状態45,346 Bが一致し、復元したreceiptが準備ブロックとfreezeを指した。4プロセスを終了して同じDB・custodyを再オープンし、採掘停止のまま全台でtipと状態を再照合した。再起動前後の全8終了コードは0、release期間前のoutboxのreleaseは0件。所要165.86秒、ホスト空き最小12,980,371,456 B。保存carriageに別ブロックを指定した場合と、内側のrootに代えてヘッダーcommitmentを指定した場合はいずれも復元を拒否した。[取引・準備とcloseのroot・受理・再起動の証跡](../evidence/palw/tb1-native-exec-close-peers-2026-11-25.json)
+
+再現は4台用コマンドに `--profile tb1-short-v1 --quorum` を指定する。公開前の残件はnative finalizedが実際にcloseを覆う枝でのshare配信、EXEC certificate、PANEL closeとcertificate、それらのreorg・復旧。今回の署名済み入力はquoteのないTIR登録で、モデル実行・受賞・決済はこの試験の検証範囲に含まれない。
+
+同じgenesisの生成器から読み出した設定値は `pruningDepth=74920`、`finalityDepth=600`、`registrationFromDaa=1`。EXECのrelease期間はDAA 25以上48未満。native finalizedは認証済みsafeの下のpruning pointを使うため、今回のblue score 18までの履歴ではcloseを覆えない。成熟試験には、対象closeを含む選択履歴、pruning pointの進行、safeを支える成熟済みの実workの3点が必要となる。上記の短時間合意fixtureも修正後に再実行し、フラットな状態rootを使う経路、署名改変拒否、delta巻戻しを含む1件が23.90秒で成功した。
