@@ -1073,3 +1073,17 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 両DBの直近32ブロックのjournalと適用後rootを照合し、それぞれのjournalをメモリ上で逆適用してDAA 51242まで検証した。各段の親rootは子ヘッダーのcommitmentと一致。順適用でも各段の両状態が一致し、元のtip・root・全primary carriageに復帰した。1件成功、0.40秒。終了後に供給元118ファイルが保存manifestに一致し、受信側108ファイルも試験前のSHA-256と全件一致した。
 
 再現には `MISAKA_PRIVATE_GENESIS_SUFFIX_DB` を閉鎖済みのRound 16供給元DB、`MISAKA_ROUND16_TERMINAL_DB` を終端受信側のconsensus DBに指定し、`RUST_MIN_STACK=67108864 cargo test --locked --offline -p kaspa-consensus --features evm --lib round16_cold_primary_state_and_suffix_match -- --ignored --nocapture --test-threads=1` を実行する。終端にはclaim、Court session、pending payout、MOE2決済が各0件だった。これらが存在する場合のPruned状態一致、外部資料の取得、競合枝の実選択、物理容量予算は個別の検証対象。今回の読取りでノードやS3実走は起動していない。
+
+### 保存S3のclaimを含むsnapshot入力と宣言読取り障害（11月26日）
+
+受賞UTXOを受理したDAA 7867を追跡している3保存世代で、停止DBからPALWの永続化済みtip recordと当時のクラス宣言を読み、Pruned IBDのnative snapshot入力を組み立てた。各世代の3ピアで、保存ブロック・journalに記録したroot・フレーム全バイトが一致した。受賞claimと後続claimをIDで確認し、宣言2件のクラス・artifact・登録DAA・内容を照合。通常のnative snapshot preflightは全9入力を受理し、各入力の末尾を1バイト切ると拒否した。
+
+| 保存DAA | claim数 | 宣言数 | nativeフレーム長 |
+|---|---:|---:|---:|
+| 8602 | 23 | 2 | 6,530,308 B |
+| 8667 | 23 | 2 | 6,530,382 B |
+| 8703 | 24 | 2 | 6,540,938 B |
+
+通常snapshotの宣言収集は、保存索引に行がない場合と読取り・復号に失敗した場合を区別する。疎な形式は存在しない宣言を省略できる。行の破損時は疎な形式・完全形式のどちらも生成を中止する。短時間fixtureで実RocksDBの宣言行を破損させ、両形式の失敗と行を取り除いた後の疎な形式の復帰を確認した。
+
+再現は `MISAKA_S3_SNAPSHOTS` を保存世代の親ディレクトリに設定し、`cargo test --locked --offline -p kaspa-consensus --features evm --lib s3_cold_pruning_frames_preserve_awarded_and_covering_claims -- --ignored --nocapture --test-threads=1`（1件、10.77秒）。同じビルドの `pruning_snapshot_readiness_v1` は13件成功（1.37秒）。S3の試験範囲は入力の生成・事前検査まで。保存tip recordから各ピアのvirtualへの差分適用、S3由来フレームの新規Pruned Nodeへの取込と決済判定、challenge資料の取得、ディスク物理回収量はこの試験では検証していない。

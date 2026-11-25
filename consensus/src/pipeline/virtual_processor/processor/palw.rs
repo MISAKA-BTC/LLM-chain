@@ -3966,7 +3966,7 @@ impl VirtualStateProcessor {
             if self.palw_snapshot_builtin_class_v1(*id, class, snapshot.class_semantics.get(id))? {
                 continue;
             }
-            let Some(record) = store.get(*id) else {
+            let Some(record) = store.get_checked(*id).map_err(|why| format!("snapshot class {id} declaration read failed: {why}"))? else {
                 if complete {
                     return Err(format!("snapshot class {id} has no declaration index row"));
                 }

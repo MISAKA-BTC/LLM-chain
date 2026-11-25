@@ -667,3 +667,58 @@ fn export_genesis_claim_suffix() {
         winning.claim, base, point.block, end_daa, point.state_root, count
     );
 }
+
+/// Check the actual durable snapshot frames, before any journal walk to virtual.
+#[test]
+#[ignore = "requires the sealed S3 DAA 8602, 8667 and 8703 generations"]
+fn s3_cold_pruning_frames_preserve_awarded_and_covering_claims() {
+    use crate::model::stores::{palw_class_carriage::DbPalwClassCarriageStore, palw_state_v2::DbPalwStateV2Store};
+    use kaspa_consensus_core::{palw_class_sync_v1::validate_class_declaration_v1,
+        palw_native_resource_v1::preflight_native_snapshot_v1, palw_state_v2::PalwStateCarriageV2};
+    use kaspa_database::prelude::CachePolicy::Empty;
+
+    let pool = std::path::PathBuf::from(std::env::var_os("MISAKA_S3_SNAPSHOTS").unwrap());
+    let award: Hash64 = "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448".parse().unwrap();
+    let covering: Hash64 = "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e".parse().unwrap();
+    for (generation, daa) in [("ef7c7a37e92c440fa3ef4f487455f1b8", 8602), ("72e6a8b458184ee6ab3b67ac939f918b", 8667),
+                               ("bda15b77344d4277b7a1a63c690da3a1", 8703)] {
+        let mut baseline = None;
+        for peer in 0..3 {
+            let path = pool.join(generation).join(format!("data/run-1795508221092963000/peer-{peer}/misaka-testnet-12/datadir/consensus/consensus-001"));
+            let db = open_private_snapshot(&path);
+            let store = DbPalwStateV2Store::new(db.clone(), Empty);
+            let declarations = DbPalwClassCarriageStore::new(db, Empty);
+            let record = store.tip_record().unwrap().unwrap();
+            assert_eq!(store.state_root_of(record.block).unwrap(), record.state_root);
+            let primary: PalwStateCarriageV2 = borsh::from_slice(&record.carriage_borsh).unwrap();
+            let point = primary.last_point.unwrap();
+            assert_eq!((point.block, point.daa_score), (record.block, daa));
+            assert_eq!(primary.claims.len(), if daa == 8703 { 24 } else { 23 });
+            assert!(primary.claims.contains_key(&award) && primary.claims.contains_key(&covering));
+            let mut auxiliary = Vec::new();
+            for (id, class) in &primary.classes {
+                if let Some(row) = declarations.get_checked(*id).unwrap() {
+                    assert_eq!((row.registered_daa, row.artifact_root), (class.registered_daa, class.artifact_root));
+                    validate_class_declaration_v1(*id, class, primary.class_semantics.get(id), &row.carriage).unwrap();
+                    auxiliary.push((*id, row.carriage.clone()));
+                }
+            }
+            assert_eq!(auxiliary.len(), 2, "both saved declarations must be available");
+            let mut frame = Vec::new();
+            frame.extend_from_slice(&1u16.to_le_bytes());
+            frame.extend_from_slice(&(record.carriage_borsh.len() as u64).to_le_bytes());
+            frame.extend_from_slice(&record.carriage_borsh);
+            borsh::BorshSerialize::serialize(&auxiliary, &mut frame).unwrap();
+            preflight_native_snapshot_v1(frame.as_slice(), frame.len() as u64).unwrap();
+            assert!(preflight_native_snapshot_v1(&frame[..frame.len() - 1], frame.len() as u64 - 1).is_err());
+            println!("S3 generation={daa} peer={peer} anchor_daa={} root={} claims={} declarations={} frame_bytes={}", point.daa_score,
+                record.state_root, primary.claims.len(), auxiliary.len(), frame.len());
+            let observed = (point.block, record.state_root, frame);
+            if let Some(first) = &baseline {
+                assert!(first == &observed, "peer {peer} differs from peer 0 at generation {daa}");
+            } else {
+                baseline = Some(observed);
+            }
+        }
+    }
+}

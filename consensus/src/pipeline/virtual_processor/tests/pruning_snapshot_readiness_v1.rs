@@ -533,3 +533,27 @@ async fn pruning_snapshot_checked_reader_preserves_absence_corruption_and_recove
     let inactive = TestContext::new(TestConsensus::new(&config));
     assert!(inactive.consensus.try_pruning_point_palw_state_shared_v1(inactive.consensus.get_sink()).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn pruning_snapshot_declaration_read_fault_aborts_sparse_and_complete_export() {
+    let ctx = context();
+    let vp = ctx.consensus.virtual_processor();
+    let point = ctx.consensus.params().genesis.hash;
+    vp.capture_pruning_point_palw_state(point).unwrap();
+    let captured = ctx.consensus.try_pruning_point_palw_state_shared_v1(point).unwrap().unwrap();
+    let mut snapshot = (**captured).clone();
+    let id = BlockHash::from_u64_word(30219);
+    let class = snapshot.classes.values().next().unwrap().clone();
+    snapshot.classes.clear();
+    snapshot.classes.insert(id, class);
+    let read = |complete| ctx.consensus.palw_class_carriages_for_snapshot_v1(&snapshot, complete);
+    assert!(read(false).unwrap().is_empty());
+    assert!(read(true).unwrap_err().contains("no declaration index row"));
+    let key = DbKey::new(&Vec::<u8>::from(DatabaseStorePrefixes::PalwClassCarriages), id);
+    vp.db.put(&key, [0xff]).unwrap();
+    for complete in [false, true] {
+        assert!(read(complete).unwrap_err().contains("declaration read failed"));
+    }
+    vp.db.delete(&key).unwrap();
+    assert!(read(false).unwrap().is_empty());
+}

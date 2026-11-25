@@ -39,7 +39,7 @@
 
 use std::sync::Arc;
 
-use kaspa_database::prelude::{BatchDbWriter, CachePolicy, CachedDbAccess, CachedDbItem, DB, DirectDbWriter, StoreError, StoreResult};
+use kaspa_database::prelude::{BatchDbWriter, CachePolicy, CachedDbAccess, CachedDbItem, DB, DirectDbWriter, StoreError, StoreResult, StoreResultExt};
 use kaspa_database::registry::DatabaseStorePrefixes;
 use kaspa_hashes::Hash64;
 use kaspa_utils::mem_size::MemSizeEstimator;
@@ -111,6 +111,11 @@ impl DbPalwClassCarriageStore {
     /// The declaration the chain accepted for `class_id`, if this node saw it.
     pub fn get(&self, class_id: Hash64) -> Option<Arc<PalwClassCarriageRecord>> {
         self.access.read(class_id).ok()
+    }
+
+    /// A missing declaration can be omitted in sparse snapshots. A failed read cannot.
+    pub fn get_checked(&self, class_id: Hash64) -> StoreResult<Option<Arc<PalwClassCarriageRecord>>> {
+        self.access.read(class_id).optional()
     }
 
     /// Record an accepted registration's declaration. Idempotent for one class id by the module
