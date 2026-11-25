@@ -769,15 +769,35 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             Tb1MiningPurpose::Panel => PanelCertificateReference { close: close.hash(), batch: parent }.encode(),
             Tb1MiningPurpose::ModelAudit => unreachable!("fixture provisions only EXEC and PANEL"),
         };
+        let mut duties =
+            misaka_palw_remote::tb1_exposure::worker::BootstrapReleaseDuty::resume(&node.config.params, plan, custody, &keys[3])
+                .unwrap();
+        let duty = &mut duties[usize::from(round.purpose == Tb1MiningPurpose::Panel)];
+        let input = batch.transactions[1].inputs[0].previous_outpoint;
+        let reference = (0..16).find_map(|_| duty.certificate_reference(node.api().as_ref(), input).unwrap()).unwrap();
+        assert_eq!(reference, payload);
+        let preflight = |node: &Rig, tx: &kaspa_consensus_core::tx::Transaction| {
+            misaka_palw_remote::tb1_exposure::worker::certificate::certificate_ready(node.api().as_ref(), parent, tx).unwrap()
+        };
         let mut unknown_batch = payload.clone();
         unknown_batch.truncate(unknown_batch.len() - 64);
         unknown_batch.extend_from_slice(Hash64::from_u64_word(12345).as_byte_slice());
-        let rejected = stable_panel::evidence_template(node, new_miner_data(), unknown_batch);
+        let bad_tx = stable_panel::evidence_transactions(node, [unknown_batch]);
+        assert!(!preflight(node, &bad_tx[0]));
+        let rejected = stable_panel::heartbeat_with_transactions(node, new_miner_data(), bad_tx);
         assert!(coinbase_marker(&rejected).is_none());
-        let template = stable_panel::evidence_template(node, new_miner_data(), payload);
+        let tx = stable_panel::evidence_transactions(node, [reference]);
+        assert!(preflight(node, &tx[0]));
+        let template = stable_panel::heartbeat_with_transactions(node, new_miner_data(), tx);
         assert_eq!(coinbase_marker(&template), Some(marker));
         let certificate = node.take(template, "certificate for stored bootstrap shares").await;
         capture(node, certificate.header.pruning_point).await;
+        drop(duties);
+        let mut reopened =
+            misaka_palw_remote::tb1_exposure::worker::BootstrapReleaseDuty::resume(&node.config.params, plan, custody, &keys[3])
+                .unwrap();
+        let duty = &mut reopened[usize::from(round.purpose == Tb1MiningPurpose::Panel)];
+        assert_eq!((0..16).find_map(|_| duty.certificate_reference(node.api().as_ref(), input).unwrap()), Some(payload));
         (certificate, *seed.as_bytes())
     }
     let (certificate, seed) = certify(&mut node, &close, &closure, &exec_q, &plan, custody.path(), &keys, &storage_keys).await;

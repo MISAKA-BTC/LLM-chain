@@ -244,9 +244,10 @@ impl HolderService {
             Ready(usize, usize),
             Preparation,
             Batch(usize),
+            Certificate(usize),
         }
         let ready_rows = (0..2).flat_map(|round| (0..4).map(move |dealer| Duty::Ready(round, dealer)));
-        for row in ready_rows.chain([Duty::Preparation, Duty::Batch(0), Duty::Batch(1)]) {
+        for row in ready_rows.chain([Duty::Preparation, Duty::Batch(0), Duty::Batch(1), Duty::Certificate(0), Duty::Certificate(1)]) {
             let instance = self.manager.consensus();
             let session = instance.unguarded_session();
             let holder = self.holder.clone();
@@ -271,6 +272,7 @@ impl HolderService {
                     let point = match row {
                         Duty::Ready(round, dealer) => fees.point(round, dealer),
                         Duty::Batch(round) => fees.batch_point(round),
+                        Duty::Certificate(round) => fees.certificate_point(round),
                         Duty::Preparation => fees.preparation.map(|(point, _)| point),
                     };
                     let Some(point) = point else { return Ok(None) };
@@ -282,6 +284,9 @@ impl HolderService {
                             .transaction(api, &config, plan, round, dealer, &mut duties[round], storage, outbox)?
                             .map(|tx| (tx, None)),
                         Duty::Batch(round) => fees.batch_transaction(api, &config, round, &mut duties[round])?.map(|tx| (tx, None)),
+                        Duty::Certificate(round) => {
+                            fees.certificate_transaction(api, &config, round, tip, &mut duties[round])?.map(|tx| (tx, None))
+                        }
                         Duty::Preparation => {
                             fees.preparation_transaction(api, &config, plan, tip)?.map(|(tx, marker)| (tx, Some(marker)))
                         }

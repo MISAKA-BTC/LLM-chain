@@ -233,14 +233,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p,
                 &genesis_utxos[&p],
                 1_000_000,
-                assigned.len() + if i == 0 { 3 } else { 0 },
+                assigned.len() + if i == 0 { 5 } else { 0 },
                 params.storage_mass_parameter,
             )?;
             split.finalize();
             if i == 0 {
                 let outboxes = [0, 1, 2, 3].map(|slot| format!("../holder-{slot}/outbox"));
                 let batches = [1, 2].map(|offset| format!("{}:{}", split.id(), assigned.len() + offset));
-                publication = Some(serde_json::json!({"outboxes":outboxes,"batch_outpoints":batches}));
+                let certificates = [3, 4].map(|offset| format!("{}:{}", split.id(), assigned.len() + offset));
+                publication =
+                    Some(serde_json::json!({"outboxes":outboxes,"batch_outpoints":batches,"certificate_outpoints":certificates}));
                 preparation =
                     Some(serde_json::json!({"outpoint": format!("{}:{}", split.id(), assigned.len()), "dealer_masks":[7,7]}));
             }

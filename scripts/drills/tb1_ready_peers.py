@@ -299,7 +299,27 @@ def run(binary, generator, work, metal, profile, quorum=False):
                 return dict(snapshot=snapshot, readiness=readiness)
             maturity = settlement_at_close(clients[0])
             require(all(settlement_at_close(c) == maturity for c in clients[1:]), 'EXEC maturity disagrees across peers')
-            execution = dict(transactionId=txid, fee=1_000_000, funding=preparation['transactionId'] + ':0',
+            fee_config = json.loads((dirs[0] / 'ready-fees.json').read_text())['publication']
+            reserved = fee_config['batch_outpoints'] + fee_config['certificate_outpoints']
+            require(len(set(reserved)) == 4, 'batch and certificate fees must have distinct inputs')
+            def no_publication_spend(transactions):
+                spends = {f"{point['transactionId']}:{point['index']}"
+                          for transaction in transactions for tx_input in transaction['inputs']
+                          for point in [tx_input['previousOutpoint']]}
+                require(spends.isdisjoint(reserved), 'publication fee spent before close matured')
+            def check_pool(client):
+                entries = client.call('getMempoolEntries', dict(includeOrphanPool=True, filterTransactionPool=False))['mempoolEntries']
+                no_publication_spend(e['transaction'] for e in entries)
+            at = final['sink']
+            for height in range(18, 0, -1):
+                block = block_read(clients[0], at, transactions=True)
+                require(block['header']['blueScore'] == height, 'unexpected selected prefix in fee audit')
+                no_publication_spend(block['transactions'])
+                at = block['verboseData']['selectedParentHash']
+            require(at == meta['genesis'], 'incomplete pre-maturity fee audit')
+            for client in clients:
+                check_pool(client)
+            execution = dict(reservedPublicationInputs=reserved, transactionId=txid, fee=1_000_000, funding=preparation['transactionId'] + ':0',
                              registrationKey=signed['registrationKey'], selectedParent=close_parent['sink'],
                              acceptingBlock=final['sink'], state=closed, receipt=receipt, nativeMaturity=maturity)
         for peer in clock.peers.values():
@@ -325,6 +345,7 @@ def run(binary, generator, work, metal, profile, quorum=False):
                     require(agreed([client], expected)['sink'] == final['sink'], 'cold reopen selected a different sink')
                     require(pinned_carriage(client, final['sink']) == closed, 'cold reopen changed the EXEC close state')
                     require(settlement_at_close(client) == maturity, 'cold reopen changed the EXEC maturity reading')
+                    check_pool(client)
             require(all(not list((d / 'outbox').glob('*.tb1rel')) for d in dirs), 'early release at cold reopen')
             for peer in restart.peers.values():
                 peer['child'].send_signal(signal.SIGINT)

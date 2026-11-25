@@ -23,6 +23,13 @@ struct Funding {
 struct BatchFunding {
     outboxes: [std::path::PathBuf; 4],
     batch_outpoints: [Option<String>; 2],
+    #[serde(default)]
+    certificate_outpoints: [Option<String>; 2],
+}
+struct Publication {
+    dirs: [std::path::PathBuf; 4],
+    batch: [Option<TransactionOutpoint>; 2],
+    certificate: [Option<TransactionOutpoint>; 2],
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +39,7 @@ struct PreparationFunding {
 }
 pub(super) struct ReadyFees {
     pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
-    publication: Option<([std::path::PathBuf; 4], [Option<TransactionOutpoint>; 2])>,
+    publication: Option<Publication>,
     cap: u64,
     points: [[Option<TransactionOutpoint>; 4]; 2],
     payer: ml_dsa_87::MLDSA87KeyPair,
@@ -89,7 +96,12 @@ impl ReadyFees {
                 if points == [None, None] || p.outboxes.iter().any(|dir| dir.as_os_str().is_empty()) {
                     return Err(invalid("missing TB1 batch funding or outbox directory"));
                 }
-                Ok((p.outboxes.map(|dir| root.join(dir)), points))
+                let [exec, panel] = p.certificate_outpoints;
+                let certificate = [exec.as_deref().map(&mut parse).transpose()?, panel.as_deref().map(&mut parse).transpose()?];
+                if (0..2).any(|i| certificate[i].is_some() && points[i].is_none()) {
+                    return Err(invalid("TB1 certificate requires its round's batch funding"));
+                }
+                Ok(Publication { dirs: p.outboxes.map(|dir| root.join(dir)), batch: points, certificate })
             })
             .transpose()?;
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
@@ -152,7 +164,7 @@ impl ReadyFees {
     }
 
     pub(super) fn batch_point(&self, round: usize) -> Option<TransactionOutpoint> {
-        self.publication.as_ref()?.1[round]
+        self.publication.as_ref()?.batch[round]
     }
 
     pub(super) fn batch_transaction(
@@ -162,11 +174,33 @@ impl ReadyFees {
         round: usize,
         duty: &mut BootstrapReleaseDuty,
     ) -> io::Result<Option<Transaction>> {
-        let Some((dirs, points)) = &self.publication else { return Ok(None) };
-        let Some(point) = points[round] else { return Ok(None) };
+        let Some(publication) = &self.publication else { return Ok(None) };
+        let Some(point) = publication.batch[round] else { return Ok(None) };
         let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
-        let Some(batch) = duty.publication_batch(native, dirs)? else { return Ok(None) };
+        let Some(batch) = duty.publication_batch(native, &publication.dirs)? else { return Ok(None) };
         self.fund_unbonded(native, config, point, &entry, batch.payload).map(Some)
+    }
+
+    pub(super) fn certificate_point(&self, round: usize) -> Option<TransactionOutpoint> {
+        self.publication.as_ref()?.certificate[round]
+    }
+
+    pub(super) fn certificate_transaction(
+        &self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        round: usize,
+        tip: kaspa_consensus_core::Hash64,
+        duty: &mut BootstrapReleaseDuty,
+    ) -> io::Result<Option<Transaction>> {
+        let (Some(batch), Some(point)) = (self.batch_point(round), self.certificate_point(round)) else { return Ok(None) };
+        if native.get_virtual_utxo_entry(batch).is_some() {
+            return Ok(None);
+        }
+        let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+        let Some(reference) = duty.certificate_reference(native, batch)? else { return Ok(None) };
+        let tx = self.fund_unbonded(native, config, point, &entry, reference)?;
+        Ok(misaka_palw_remote::tb1_exposure::worker::certificate::certificate_ready(native, tip, &tx)?.then_some(tx))
     }
 
     pub(super) fn preparation_transaction(
@@ -289,6 +323,21 @@ mod tests {
             let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":rows,
                 "preparation":{"outpoint":prep,"dealer_masks":[7,7]},
                 "publication":{"outboxes":["a","b","c","d"],"batch_outpoints":batch}});
+            fs::write(p.join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+            assert_eq!(ReadyFees::open(p).is_ok(), valid);
+        }
+        let batch = format!("{}:{}", point.transaction_id, point.index + 2);
+        let certificate = format!("{}:{}", point.transaction_id, point.index + 3);
+        for (certificates, valid) in [
+            ([Some(batch.clone()), None], false),
+            ([Some(prep.clone()), None], false),
+            ([rows[1][2].clone(), None], false),
+            ([None, Some(certificate.clone())], false),
+            ([Some(certificate), None], true),
+        ] {
+            let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":rows,
+                "preparation":{"outpoint":prep,"dealer_masks":[7,7]},
+                "publication":{"outboxes":["a","b","c","d"],"batch_outpoints":[batch,null],"certificate_outpoints":certificates}});
             fs::write(p.join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
             assert_eq!(ReadyFees::open(p).is_ok(), valid);
         }

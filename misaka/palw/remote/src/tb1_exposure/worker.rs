@@ -11,6 +11,7 @@ use libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{io, path::Path};
 
+pub mod certificate;
 mod ready;
 
 pub struct BootstrapReleaseDuty {
@@ -19,6 +20,7 @@ pub struct BootstrapReleaseDuty {
     journal: Tb1ExposureJournal,
     // Continue a bounded parent walk across ticks when starting far from the close.
     cursor: Option<Hash64>,
+    batch_cursor: Option<Hash64>,
     delivered: bool,
 }
 
@@ -36,7 +38,7 @@ impl BootstrapReleaseDuty {
         let [exec, panel] = plan.rounds(domain.as_bytes())?;
         let open = |round: Tb1MiningRound| -> io::Result<Self> {
             let journal = Tb1ExposureJournal::resume(directory, &round.id(), &key.verification_key, slot as u32)?;
-            Ok(Self { round, journal, ready_ends: [None; 4], cursor: None, delivered: false })
+            Ok(Self { round, journal, ready_ends: [None; 4], cursor: None, batch_cursor: None, delivered: false })
         };
         Ok([open(exec)?, open(panel)?])
     }

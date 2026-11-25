@@ -709,3 +709,13 @@ heartbeat minerが、署名済みrelease batchの本文からcoinbaseのcommitme
 - `tb1-ready-fixture <新規ディレクトリ> tb1-short-v1 --quorum` の生成物で、実際のsplit取引の出力21件と、Ready 18件・準備1件・batch 2件の設定上の入力が一対一に対応することを照合した。4つの公開ディレクトリ参照も各holderの出力先と一致した。
 
 実4プロセスでの確認地点は前節のEXEC close・cold reopenまで。通常の仕事から成熟条件を満たした4台でのbatch受理、常駐publisherのcertificate投稿、PANELへの進行とreorg復帰は第3回の残件。
+
+### 第3回・常駐publisherからのEXEC・PANEL certificate投稿
+
+`publication.certificate_outpoints` にEXEC・PANEL順で任意の手数料入力を指定する。各certificateには同じroundのbatch入力が必要。同一UTXOの重複指定を設定読込時に拒否する。常駐publisherはローカルの選択枝を1回64ブロック以内で遡り、再起動時もそのround専用の入力を使ったbatchを特定する。sinkではbatchの釣銭、後続ブロックがある場合は選択された子のacceptance dataを確認する。支払者が署名したcertificate取引を同じ親の通常のheartbeatテンプレートに通し、取引の収録とcoinbase commitmentを確認した上で、既存のmempool投稿経路に渡す。採掘側は元のbatch直前と候補親の両時点で選択枝の成熟を検証する。
+
+前節と同じRust試験2件を再実行した。native fixtureは24.21秒、手数料設定試験は0.07秒で成功。EXEC・PANEL双方で、未登録batchの参照を拒否し、正しい参照からcertificateを受理した。holderのleaseを閉じて再開後、同じ専用入力から選択枝の受理記録を使って元の参照を復元できた。native fixtureの成熟は設定値による。
+
+`scripts/drills/tb1_ready_peers.py --node <private-node> --generator <tb1-ready-fixture> --work <新規ディレクトリ> --metal --quorum --profile tb1-short-v1` が163.09秒で成功した。実4ノードがReady 18件・準備・EXEC closeを受理した。blue 18までの選択枝18ブロックと停止前・再開後の全4台のmempoolで、batch・certificate用の4入力の消費は0件。4台の選択tip・状態・成熟判定が再起動後も一致した。ホスト実空き最小値は12,965,171,200 B。[4台の検証記録](../evidence/palw/tb1-certificate-fees-2026-11-25.json)
+
+この実プロセス試験の終点はrelease窓の手前で、成熟仕事は0、finalized headは未成立。通常の仕事で成熟・pruning境界がcloseに到達した後の手数料付きbatchとcertificateの実受理、PANEL closeの常駐投稿、reorg復帰が次の確認対象。
