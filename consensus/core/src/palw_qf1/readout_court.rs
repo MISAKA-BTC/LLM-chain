@@ -46,22 +46,27 @@ impl ReadoutRegistration {
         parent: &'a PalwChainStateV2,
         registration: &ExecRegistration<'_>,
     ) -> Result<(Self, &'a PalwTirClassRecordV1), &'static str> {
+        let model = Self::from_exec(registration)?;
+        let record = parent.tir_class_v1(&model.class).ok_or("unregistered QF1 TIR class")?;
+        let artifact = parent.class(&model.class).ok_or("missing QF1 model registration")?.artifact_root;
+        if artifact != model.artifact {
+            return Err("QF1 Readout model differs from the native registration");
+        }
+        Ok((model, record))
+    }
+
+    /// Extract the signed identity. The selected branch supplies its registration and policy.
+    pub fn from_exec(registration: &ExecRegistration<'_>) -> Result<Self, &'static str> {
         let ExecRegistrationProfile::Qf1Local { descriptor, .. } = registration.profile else {
             return Err("missing QF1 Readout descriptor");
         };
-        let record = parent.tir_class_v1(&registration.class_id).ok_or("unregistered QF1 TIR class")?;
-        let artifact = parent.class(&registration.class_id).ok_or("missing QF1 model registration")?.artifact_root;
-        if artifact != registration.model_root {
-            return Err("QF1 Readout model differs from the native registration");
-        }
-        let model = Self {
+        Ok(Self {
             class: registration.class_id,
-            artifact,
+            artifact: registration.model_root,
             tokenizer: registration.tokenizer,
             descriptor,
             max_leaves: registration.max_leaves,
-        };
-        Ok((model, record))
+        })
     }
 
     /// Resolve the additional-model voting target against one immutable state.

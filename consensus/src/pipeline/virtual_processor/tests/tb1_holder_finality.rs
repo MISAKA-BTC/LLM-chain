@@ -1850,7 +1850,8 @@ async fn exercise_prepared_exec_certificate(
                 palw_certification_id_v1, palw_kernel_claim_certification_id_v1, palw_native_certification_id_v39,
             };
             if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
-                mad2_registered_qf1::exercise(node, source, wire).await;
+                let signature = ml_dsa_65::sign(owner, &slot.registration, REGISTRATION_DOMAIN, [97; 32]).unwrap();
+                mad2_registered_qf1::exercise(node, source, wire, registration, &signature).await;
                 return;
             }
             let subject = work.certification_subject();

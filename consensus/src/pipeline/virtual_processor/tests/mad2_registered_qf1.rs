@@ -2,7 +2,7 @@ use super::*;
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{
     AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_latest_qf1_work_vote,
-    read_native_qf1_work_vote, read_published_qf1_work_vote,
+    read_exec_registration_vote, read_native_qf1_work_vote, read_published_qf1_work_vote,
 };
 
 pub(super) fn enrollment() -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
@@ -237,12 +237,16 @@ pub(super) async fn exercise(
     node: &mut Rig,
     source: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource<'_>,
     work_wire: &[u8],
+    context: &[u8],
+    signature: &ml_dsa_65::MLDSA65Signature,
 ) {
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let (tip, state) = node.chain.tip_state();
     let work = node.vp().resolve_private_moe2_award_work(&state, source, work_wire).unwrap();
     let (parent, model, wire) = work.registered_readout();
     assert_eq!(parent, tip);
+    let wire_copy = wire.to_vec();
+    let wire = wire_copy.as_slice();
     let kernel = node.api().palw_additional_qf1_kernel_contract(tip, model, wire).unwrap();
     assert!(node.api().palw_additional_qf1_kernel_contract(node.config.params.genesis.hash, model, wire).is_err());
     assert!(
@@ -279,6 +283,11 @@ pub(super) async fn exercise(
     let authority = enrolled_block.hash();
     let receipt = node.api().palw_mad2_admission_authority(authority).unwrap().unwrap();
     assert_eq!((receipt.block, receipt.marker, receipt.policy, receipt.version), (authority, digest, Hash64::from_u64_word(2), 1));
+    let lookup = |parent, sig| read_exec_registration_vote(node.api().as_ref(), parent, context, sig, wire);
+    assert!(lookup(authority, signature).unwrap().is_none());
+    assert_eq!(lookup(tip, signature).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    let wrong_signature = ml_dsa_65::MLDSA65Signature::new([0; 3309]);
+    assert!(lookup(authority, &wrong_signature).is_err());
     let (_, enrolled) = node.chain.tip_state();
     let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(authority).unwrap();
     let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&enrolled, &journal, &node.bundle.state).unwrap();
@@ -421,6 +430,10 @@ pub(super) async fn exercise(
     let vote = read_cold().unwrap();
     assert_eq!(read_latest_qf1_work_vote(cold.as_ref(), &cold_work).unwrap(), Some(read_cold().unwrap()));
     assert_eq!(vote, verified);
+    assert_eq!(read_exec_registration_vote(cold.as_ref(), accepted, context, signature, wire).unwrap(), Some(verified));
+    assert!(read_exec_registration_vote(cold.as_ref(), accepted, &context[1..], signature, wire).is_err());
+    assert!(read_exec_registration_vote(cold.as_ref(), accepted, context, signature, &changed_wire).is_err());
+
     let mut batch = rocksdb::WriteBatch::default();
     vp.block_transactions_store.delete_batch(&mut batch, authority).unwrap();
     vp.db.write(batch).unwrap();
@@ -548,6 +561,7 @@ pub(super) async fn exercise(
         let work = node.vp().resolve_private_moe2_award_work(&after, source, work_wire).unwrap();
         let latest = read_latest_qf1_work_vote(node.api().as_ref(), &work).unwrap().unwrap();
         assert_eq!((latest.accepted(), latest.proposal().generation, latest.decision()), (latest_block, 2, Vote::No));
+        assert_eq!(read_exec_registration_vote(node.api().as_ref(), block.hash(), context, signature, wire).unwrap(), Some(latest));
         let historical = read_native_qf1_work_vote(node.api().as_ref(), &chain_id, roster.genesis, &work, block.hash()).unwrap();
         assert_eq!((historical.proposal().generation, historical.decision()), (generation, decision));
         assert_eq!(after.mad2_verified_ballot(accepted), Some(vote_row));

@@ -2,7 +2,7 @@
 //! enrollment from selected-parent state. Legacy profiles use local enrollment.
 mod publication;
 pub use publication::{
-    PublishedAdmissionVote, read_assigned_qf1_work_vote, read_latest_qf1_work_vote, read_native_qf1_work_vote,
+    PublishedAdmissionVote, read_assigned_qf1_work_vote, read_exec_registration_vote, read_latest_qf1_work_vote, read_native_qf1_work_vote,
     read_published_qf1_work_vote,
 };
 

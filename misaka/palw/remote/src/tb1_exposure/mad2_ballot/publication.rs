@@ -84,13 +84,37 @@ pub fn read_latest_qf1_work_vote(
     native: &dyn ConsensusApi,
     work: &CertifiedQf1Work<'_>,
 ) -> io::Result<Option<PublishedAdmissionVote>> {
-    let epoch = stable_import_epoch(native)?;
     let (parent, model, disclosure) = work.registered_readout();
-    let head = native.palw_mad2_latest_additional_ballot(parent, model, disclosure).map_err(io::Error::other)?;
+    latest_vote(native, parent, model, disclosure)
+}
+
+/// Look up the branch decision before a draw, using the registration owner's
+/// signed model identity. A YES alone grants no claim or reservation rights.
+pub fn read_exec_registration_vote(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    context: &[u8],
+    signature: &MLDSA65Signature,
+    disclosure: &[u8],
+) -> io::Result<Option<PublishedAdmissionVote>> {
+    use kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration;
+    let (registration, _) = ExecRegistration::verify(context, signature).map_err(|_| invalid("invalid signed EXEC registration"))?;
+    let model = ReadoutRegistration::from_exec(&registration).map_err(invalid)?;
+    latest_vote(native, parent, &model, disclosure)
+}
+
+fn latest_vote(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    model: &ReadoutRegistration,
+    disclosure: &[u8],
+) -> io::Result<Option<PublishedAdmissionVote>> {
+    let epoch = stable_import_epoch(native)?;
+    let head = native.palw_mad2_latest_additional_ballot(parent, model, disclosure);
     if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(head.map(|(accepted, vote)| PublishedAdmissionVote {
+    Ok(head.map_err(io::Error::other)?.map(|(accepted, vote)| PublishedAdmissionVote {
         parent,
         accepted,
         proposal: vote.proposal,
