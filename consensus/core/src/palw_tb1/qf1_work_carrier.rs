@@ -22,6 +22,34 @@ pub const TAG: &[u8; 8] = b"TB1QFW01";
 const MAX_DISCLOSURE_BYTES: usize =
     MAX_PROGRAM_DISCLOSURE_BYTES + 4 * CONTEXT as usize + crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES;
 
+/// Encode the existing lifecycle payload from the registered model's public preimages.
+pub fn disclosure_payload(
+    layout: &crate::palw_tir_class_v1::PalwTirLayoutV1,
+    metadata: &crate::palw_qf1::ReadoutMetadata,
+    job: &[u32],
+    opening: &PalwArtifactOpeningV1,
+) -> Result<Vec<u8>, &'static str> {
+    use borsh::BorshSerialize;
+    let layout_len = borsh::object_length(layout).map_err(|_| "invalid QF1 layout encoding")?;
+    if layout_len > u16::MAX as usize || job.len() > CONTEXT as usize {
+        return Err("oversize QF1 work preimage");
+    }
+    let mut payload = TAG.to_vec();
+    let encode = |_| "QF1 work disclosure encoding failed";
+    (layout_len as u32).serialize(&mut payload).map_err(encode)?;
+    layout.serialize(&mut payload).map_err(encode)?;
+    metadata.serialize(&mut payload).map_err(encode)?;
+    for token in job {
+        payload.extend_from_slice(&token.to_le_bytes());
+    }
+    let opening_len = borsh::object_length(opening).map_err(|_| "invalid QF1 inventory encoding")?;
+    if opening_len > (TAG.len() + MAX_DISCLOSURE_BYTES).saturating_sub(payload.len()) {
+        return Err("oversize QF1 work disclosure");
+    }
+    opening.serialize(&mut payload).map_err(encode)?;
+    Ok(payload)
+}
+
 /// Read only metadata carried by this award candidate.
 pub fn work_disclosure(transactions: &[Transaction]) -> Result<&[u8], &'static str> {
     let mut carriers = transactions

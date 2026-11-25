@@ -1761,7 +1761,7 @@ async fn exercise_prepared_exec_certificate(
             assert!(matches!(check, Err(PrivateMoe2AwardMalformed("QF1 Original Ticket misses the frozen EXEC target"))));
         } else {
             check.unwrap();
-            use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, work_disclosure};
+            use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, disclosure_payload, work_disclosure};
             use misaka_palw_tir_exec::node::TirParamOpenerV1;
             let (artifact, metadata) = readout.expect("registered work metadata");
             let (inputs, instance) = replay.expect("certified EXEC inputs");
@@ -1775,16 +1775,10 @@ async fn exercise_prepared_exec_certificate(
                 )
                 .unwrap();
             let input = branch.derived();
-            let layout = borsh::to_vec(&artifact.class().unwrap().layout).unwrap();
-            let mut payload = TAG.to_vec();
-            payload.extend_from_slice(&(layout.len() as u32).to_le_bytes());
-            payload.extend_from_slice(&layout);
-            payload.extend_from_slice(&borsh::to_vec(metadata).unwrap());
-            let job_offset = payload.len() - TAG.len();
-            for token in input.terms().job_tokens {
-                payload.extend_from_slice(&token.to_le_bytes());
-            }
-            payload.extend_from_slice(&borsh::to_vec(&artifact.param_opening(0).unwrap()).unwrap());
+            let class = artifact.class().unwrap();
+            let opening = artifact.param_opening(0).unwrap();
+            let payload = disclosure_payload(&class.layout, metadata, input.terms().job_tokens, &opening).unwrap();
+            let job_offset = payload.len() - TAG.len() - borsh::object_length(&opening).unwrap() - 4 * input.terms().job_tokens.len();
             let transactions = stable_panel::evidence_transactions(node, [payload]);
             let wire = work_disclosure(&transactions).unwrap();
             let work = node.vp().resolve_private_moe2_award_work(&parent, source, wire).unwrap();

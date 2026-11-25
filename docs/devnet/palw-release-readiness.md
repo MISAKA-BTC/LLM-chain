@@ -797,3 +797,11 @@ python3 scripts/drills/tb1_resume_claim.py --node "$NODE" --generator "$GENERATO
 Rust 1.93.0と既存の依存ビルドを使い、RAM上で現作業ツリーのkaspadライブラリ、通常のkaspad実行ファイル、ライブラリ全体のテストバイナリを再コンパイル・リンクした。private-integration-clockを含む構成でkaspadのhelp正常終了。保持・回答優先順位・不一致の反証25件と、TB1 holderの再起動・VSS等5件が成功した。4ノード実走は再開していない。
 
 実claimの照合を再現するには、直前の再実行用アーカイブを展開し、今回の実測JSONの `answerHex` をバイナリに戻したファイルを `--replay-attempt` のCAPTUREの次に渡す。
+
+### 第4回 FOW1の仕事識別とReadout裁定
+
+第3回の成熟・share配送を未達として記録し、ホストの12 GiB下限で4ノード試験を止めた状態から、第4回の独立して実行できる接続作業に着手した。従来はnativeの受理側だけが `TB1QFW01` を解釈し、候補側では試験コードが手順を複製していた。private remoteの `read_panel_approved_qf1_publication` で、選択親、受理済みOriginal、目標Ticket、Panel承認、登録class・tokenizer・Readout descriptor、通常inventory openingを既存の検査に通し、そのEXEC登録のjob tokenから開示payloadを返す。候補の送信・Final・決済はこのAPIの範囲外。
+
+保存したQwen3の3ピアログ2件を `check_real_lifecycle.py` で再照合した。各記録内で試行、署名対象のOriginal、4根、Ticket、Panel、End Courtを追跡し、保存済みJSONとの全項目一致を確認した。各試行は入力111 token、出力9 token、trace 2,086,566葉。正しいReadoutのOriginalでは承認が収録され、Endの異議は棄却された。改変したReadoutのOriginalもTicket目標を満たしたが、承認は収録されずEndで計算が反証された。これらは過去の実行記録の再検査であり、変更後の候補が同一claimでFinal・Gate C・権利消費まで進んだ証跡はまだない。G-COLL・G-COST・G-USEの公開条件も別途判定する。[照合したOriginal・Ticket・裁定と元ログのSHA-256](../evidence/palw/fow1-signed-readout-recheck-2026-11-25.json)
+
+`cargo +1.93.0 check --locked --offline -p misaka-palw-remote --features private-tb1-tir --lib` は最終版で成功。`cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --test qf1_work_disclosure` は1件成功。開示全体の上限判定を調整した後、最終ソースからencoder・reader・定数を取り出し、同じ回帰試験1件を再実行して成功した。変更した2件のconsensus fixtureの実行は未検証。

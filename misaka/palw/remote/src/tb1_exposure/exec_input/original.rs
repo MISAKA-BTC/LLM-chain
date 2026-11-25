@@ -184,6 +184,27 @@ impl BranchExecInput<'_> {
         })
     }
 
+    /// Bind the publication payload to a target-meeting, Panel-approved Original
+    /// on this parent, using the job from its signed EXEC registration.
+    pub fn read_panel_approved_qf1_publication(
+        &self,
+        native: &dyn ConsensusApi,
+        approval: PublishedPanelApproval,
+        class: &PalwTirClassV1,
+        readout: &ReadoutMetadata,
+        opening: &PalwArtifactOpeningV1,
+    ) -> io::Result<(PanelApprovedQf1Execution, Vec<u8>)> {
+        let approved = self.read_panel_approved_qf1_execution_with_metadata(native, approval, class, readout, opening)?;
+        let payload = kaspa_consensus_core::palw_tb1::qf1_work_carrier::disclosure_payload(
+            &class.layout,
+            readout,
+            self.derived().terms().job_tokens,
+            opening,
+        )
+        .map_err(invalid)?;
+        Ok((approved, payload))
+    }
+
     fn read_approved_qf1(
         &self,
         native: &dyn ConsensusApi,

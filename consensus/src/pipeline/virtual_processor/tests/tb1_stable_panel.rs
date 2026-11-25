@@ -941,9 +941,13 @@ pub(super) async fn release<'t>(
                 let metadata = super::prediction::readout_metadata(final_norm, b"unit scale");
                 let opening = artifact.param_opening(0).unwrap();
                 let read = |class, metadata, opening| {
-                    branch_input.read_panel_approved_qf1_execution_with_metadata(&branch, archived, class, metadata, opening)
+                    branch_input.read_panel_approved_qf1_publication(&branch, archived, class, metadata, opening)
                 };
-                let model_free = read(&class, &metadata, &opening).unwrap();
+                let (model_free, payload) = read(&class, &metadata, &opening).unwrap();
+                let expected = kaspa_consensus_core::palw_tb1::qf1_work_carrier::disclosure_payload(
+                    &class.layout, &metadata, input.terms().job_tokens, &opening,
+                ).unwrap();
+                assert_eq!(payload, expected);
                 assert_eq!(model_free.approval(), archived);
                 assert_eq!(model_free.execution().work(), execution.work());
                 assert_eq!(model_free.execution().attempt(), execution.attempt());
@@ -967,7 +971,7 @@ pub(super) async fn release<'t>(
                 assert!(read(&class, &metadata, &changed).is_err());
                 assert!(
                     earlier_input
-                        .read_panel_approved_qf1_execution_with_metadata(&branch, archived, &class, &metadata, &opening)
+                        .read_panel_approved_qf1_publication(&branch, archived, &class, &metadata, &opening)
                         .is_err()
                 );
                 peer_log!("QF1 public metadata work key pid={} key={}", std::process::id(), model_free.execution().work());
