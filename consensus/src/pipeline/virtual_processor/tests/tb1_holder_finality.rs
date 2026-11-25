@@ -2498,11 +2498,15 @@ async fn exercise_prepared_exec_certificate(
         let approval_template = |node: &mut Rig, replies| {
             let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
             let txs = stable_panel::evidence_transactions(node, [encode_panel_replies(replies), reference.encode().to_vec()]);
-            let mut miner = new_miner_data();
-            miner.extra_data = marker.to_vec();
-            stable_panel::heartbeat_with_transactions(node, miner, txs)
+            stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
         };
-        let rejected = approval_template(node, &substituted).to_immutable();
+        let read_marker = |block: &kaspa_consensus_core::block::MutableBlock| {
+            kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&block.transactions[0].payload)
+                .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
+        };
+        let rejected = approval_template(node, &substituted);
+        assert!(read_marker(&rejected).is_none());
+        let rejected = rejected.to_immutable();
         assert!(state.qf1_panel_reply_for_candidate(chain, original, panel_cert.hash(), &rejected).is_none());
         if native_court_expiry() == Some(CourtExpiry::Clear) {
             let request_key = &selected[0].verification_key;
@@ -2521,6 +2525,7 @@ async fn exercise_prepared_exec_certificate(
             peer_log!("TB1 native rejected PANEL approval mixed with material request");
         }
         let template = approval_template(node, &replies);
+        assert_eq!(read_marker(&template), Some(marker));
         let approval = node.take(template, "PANEL replay approval").await;
         await_certificate_fixture_checkpoint(node, &approval.header).await;
         assert_eq!(node.chain.tip_state().1.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
@@ -2555,10 +2560,6 @@ async fn exercise_prepared_exec_certificate(
         let material_template = |node: &mut Rig, payload: Vec<u8>| {
             let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
             stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
-        };
-        let read_marker = |block: &kaspa_consensus_core::block::MutableBlock| {
-            kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&block.transactions[0].payload)
-                .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
         };
         let payload = encode_material_request(request_key, stop_index, &signature);
         let template = material_template(node, payload);
@@ -2627,13 +2628,37 @@ async fn exercise_prepared_exec_certificate(
                 let payload = encode_panel_mismatch(&key.verification_key, relation, observation, &signature);
                 let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
                 let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
-                let mut miner = new_miner_data();
-                miner.extra_data = marker.to_vec();
-                stable_panel::heartbeat_with_transactions(node, miner, txs)
+                (stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs), marker)
             };
-            let rejected = notice_template(node, outsider).to_immutable();
-            assert!(before_notice.qf1_panel_mismatch_for_candidate(chain, original, answered.hash(), &rejected).is_none());
-            let template = notice_template(node, selected[0]);
+            let (rejected, _) = notice_template(node, outsider);
+            assert!(read_marker(&rejected).is_none());
+            assert!(before_notice.qf1_panel_mismatch_for_candidate(chain, original, answered.hash(), &rejected.clone().to_immutable()).is_none());
+            let (template, marker) = notice_template(node, selected[0]);
+            assert_eq!(read_marker(&template), Some(marker));
+            {
+                let checkpoint = kaspa_database::utils::get_kaspa_tempdir();
+                let path = checkpoint.path().join("panel-notice");
+                node.api().checkpoint_database(&path);
+                let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+                let vp = cold.virtual_processor();
+                let mut prune = rocksdb::WriteBatch::default();
+                for block in [original_block, panel_cert.hash()] {
+                    vp.block_transactions_store.delete_batch(&mut prune, block).unwrap();
+                }
+                vp.db.write(prune).unwrap();
+                let (tip, cold_parent) = vp.palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
+                assert_eq!((tip, cold_parent.state_root()), (answered.hash(), before_notice.state_root()));
+                let mut unmarked = template.clone();
+                unmarked.transactions[0] = rejected.transactions[0].clone();
+                let unmarked = unmarked.to_immutable();
+                assert_eq!(cold_parent.qf1_panel_mismatch_marker(chain, original, tip, &unmarked), Some(marker));
+                let mut other_chain = chain;
+                other_chain[0] ^= 1;
+                assert!(cold_parent.qf1_panel_mismatch_marker(other_chain, original, tip, &unmarked).is_none());
+                assert!(cold_parent.qf1_panel_mismatch_marker(chain, original, panel_cert.hash(), &unmarked).is_none());
+                assert!(cold_parent.qf1_panel_mismatch_for_candidate(chain, original, tip, &unmarked).is_none());
+                assert!(cold_parent.qf1_panel_mismatch_for_candidate(chain, original, tip, &template.clone().to_immutable()).is_some());
+            }
             let notice = node.take(template, "selected PANEL mismatch notice").await;
             await_certificate_fixture_checkpoint(node, &notice.header).await;
             let (_, held) = node.chain.tip_state();

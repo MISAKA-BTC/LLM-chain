@@ -1391,3 +1391,27 @@ cargo +1.93.0 --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
 ```
 
 親プロセスの試験は1件成功（3.42秒）、登録履歴を再生する2ピアの試験は各1.40秒で成功。通常設定の出力に352バイトを期待した途中版は0バイトで失敗したため、上記の休止時と有効時の両方を検査した。第10回終了時点で第14回まで残り4枠。通常決済、全対象IBD一致、物理容量予算は未達。
+
+### 第11回・QF1のPANEL承認と不一致通知のテンプレート
+
+隔離profileのテンプレートは、選択親に保存したPANEL抽選からOriginal、network、対象の席、期限を照合する。承認では抽選順の全席の署名、不一致通知では選択席の署名、対象relationと観測digestを確認してcoinbase markerを生成する。ブロック受理時には同じ署名検査に加えて、実際のcoinbaseが計算値をcommitしていることを要求する。不一致通知はCourtの判定まで支払を保留する。
+
+TB1の自然成熟に使える履歴を再調査した。既存の2試験ボリューム、S3保存領域、MISAKA-testnet作業ディレクトリ、T12引継ぎ領域の `result.json` 77件中、対象EXECとgenesis・rulesが一致したものは10件。DAA観測列がある9件の最大値は43、選択枝の最初のbond年齢適格DAAは5040。新規の長時間採掘は起動していない。
+
+第8回と同じtokenizer、Rust 1.93.0、locked/offline、evm、stack設定で次の2モードを順に実行した。
+
+```sh
+export MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1
+for mode in notice clear; do
+  MISAKA_PRIVATE_TB1_COURT_EXPIRY="$mode" cargo +1.93.0 \
+    --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
+    --config 'profile.dev.package.kaspa-consensus.opt-level=0' \
+    test --locked --offline -p kaspa-consensus --features evm --lib \
+    private_registered_tb1_pending_freeze -- --ignored --test-threads=1 || exit 1
+done
+```
+
+- noticeは1件成功（18.77秒）。選外署名にはmarkerが付かず、選択席の通知は通常テンプレートから受理され、DAA 61でUnverified。通知直前のチェックポイントを再オープンし、OriginalとPANEL証明書の本文を除去しても保存したdrawで検証できた。別network・旧親を拒否し、正しい署名でもcoinbase markerが欠ければ通知として受理しなかった。通知のdeltaを戻すと保留フラグと前状態rootが復元された。
+- clearは1件成功（23.27秒）。選外署名を含む承認を拒否し、全席の正しい承認を通常テンプレートから受理した。DAA 61でReplayVerified、独立FOW1認証は未成立。
+
+今回の接続範囲は署名済み取引から採掘・受理・Court期限まで。常駐PANELによる不一致証拠の自動作成・提出、TB1の同一genesis自然成熟、第13回の新規P2P IBDと第14回の実媒体予算は未達。公開有効化とQF1 REVIEW_HOLD解除は承認待ち。

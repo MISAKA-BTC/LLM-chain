@@ -109,7 +109,9 @@ impl VirtualStateProcessor {
         }
         if matches!(
             &tag,
-            REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::mad2_proposal::TAG
+            REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
+                | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
+                | kaspa_consensus_core::palw_tb1::mad2_proposal::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_quorum::TAG
                 | EXEC_CLOSE_CARRIER_TAG
                 | PANEL_CLOSE_TAG
@@ -220,14 +222,20 @@ impl VirtualStateProcessor {
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
         use kaspa_consensus_core::palw_tb1::panel_material::{REQUEST_TAG, REPLY_TAG};
-        if matches!(tag, REQUEST_TAG | REPLY_TAG) {
-            if self.private_tb1_panel_policy.is_none() { return Ok(()); }
+        use kaspa_consensus_core::palw_tb1::panel_mismatch::TAG as MISMATCH_TAG;
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG as APPROVAL_TAG;
+        if matches!(tag, REQUEST_TAG | REPLY_TAG | MISMATCH_TAG | APPROVAL_TAG) {
+            if tag != APPROVAL_TAG && self.private_tb1_panel_policy.is_none() { return Ok(()); }
             let Ok(reference) = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
                 candidate.transactions.iter(),
             ) else { return Ok(()) };
             let marker = if tag == REQUEST_TAG {
                 self.prepare_qf1_material_request(&state, parent, &candidate, reference, None)
                     .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?.map(|(_, marker)| marker)
+            } else if tag == APPROVAL_TAG {
+                state.qf1_panel_reply_marker(self.palw_network_domain_v2().as_bytes(), reference.claim, parent, &candidate)
+            } else if tag == MISMATCH_TAG {
+                state.qf1_panel_mismatch_marker(self.palw_network_domain_v2().as_bytes(), reference.claim, parent, &candidate)
             } else {
                 state.qf1_material_reply_marker(reference.claim, parent, &candidate)
             };

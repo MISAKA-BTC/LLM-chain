@@ -18,7 +18,7 @@ use super::{
     freeze::Tb1MiningClosure, publication::VerifiedTb1Publication, qf1_original_carrier::qf1_marker, releases::Tb1BeaconSeed,
 };
 
-pub(super) const TAG: &[u8; 8] = b"TB1RPL01";
+pub const TAG: &[u8; 8] = b"TB1RPL01";
 pub const PANEL_REPLY_KEY_BYTES: usize = 1952;
 pub const PANEL_REPLY_SIGNATURE_BYTES: usize = 3309;
 const REPLY_BYTES: usize = PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES;
@@ -215,6 +215,21 @@ impl PanelReplayDuty {
 
     /// Verify a body against the draw already stored by its selected parent.
     pub fn verify_bound_replies(&self, selected_parent: Hash64, candidate: &Block) -> io::Result<PublishedPanelApproval> {
+        if qf1_marker(candidate) != Some(self.signed_reply_marker(candidate)?) {
+            return Err(invalid("local PANEL replies outside committed branch"));
+        }
+        Ok(PublishedPanelApproval {
+            original: self.original,
+            original_block: self.original_block,
+            accepting_block: candidate.hash(),
+            selected_parent,
+            deadline: self.deadline,
+            certificate: self.certificate,
+            duty: self.duty,
+        })
+    }
+
+    pub(crate) fn signed_reply_marker(&self, candidate: &Block) -> io::Result<[u8; 64]> {
         if candidate.header.daa_score >= self.deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -228,18 +243,7 @@ impl PanelReplayDuty {
             })
             .collect();
         let rows: Vec<_> = replies.iter().map(|(key, signature)| (key, signature)).collect();
-        if qf1_marker(candidate) != Some(panel_reply_commitment(&self.duty, &self.selected, &rows)?) {
-            return Err(invalid("local PANEL replies outside committed branch"));
-        }
-        Ok(PublishedPanelApproval {
-            original: self.original,
-            original_block: self.original_block,
-            accepting_block: candidate.hash(),
-            selected_parent,
-            deadline: self.deadline,
-            certificate: self.certificate,
-            duty: self.duty,
-        })
+        panel_reply_commitment(&self.duty, &self.selected, &rows)
     }
 }
 

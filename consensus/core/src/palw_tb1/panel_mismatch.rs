@@ -11,7 +11,7 @@ use crate::{Hash64, block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-pub(super) const TAG: &[u8; 8] = b"TB1MIS01";
+pub const TAG: &[u8; 8] = b"TB1MIS01";
 pub const PANEL_MISMATCH_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/panel-mismatch/v1";
 
 pub fn panel_mismatch_message(duty: &PanelReplayDuty, actor: Hash64, relation: Qf1TerminalRelation, observation: Hash64) -> [u8; 64] {
@@ -50,6 +50,15 @@ pub struct PublishedPanelMismatch {
 
 impl PublishedPanelMismatch {
     pub fn verify(duty: &PanelReplayDuty, parent: Hash64, candidate: &Block) -> Option<Self> {
+        let (relation, message) = Self::signed_notice(duty, parent, candidate)?;
+        (qf1_marker(candidate) == Some(message)).then(|| Self {
+            block: candidate.hash(), parent, original: duty.original, deadline: duty.deadline, relation,
+        })
+    }
+
+    pub(crate) fn signed_notice(
+        duty: &PanelReplayDuty, parent: Hash64, candidate: &Block,
+    ) -> Option<(Qf1TerminalRelation, [u8; 64])> {
         if candidate.header.daa_score >= duty.deadline || !candidate.header.direct_parents().contains(&parent) {
             return None;
         }
@@ -74,9 +83,9 @@ impl PublishedPanelMismatch {
             return None;
         }
         let message = panel_mismatch_message(duty, actor, relation, observation);
-        if qf1_marker(candidate) != Some(message) || !signatures::verify(&key, signature, &message, PANEL_MISMATCH_DOMAIN) {
+        if !signatures::verify(&key, signature, &message, PANEL_MISMATCH_DOMAIN) {
             return None;
         }
-        Some(Self { block: candidate.hash(), parent, original: duty.original, deadline: duty.deadline, relation })
+        Some((relation, message))
     }
 }

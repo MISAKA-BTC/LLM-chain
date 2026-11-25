@@ -273,14 +273,13 @@ impl PalwChainStateV2 {
         selected_parent: Hash64,
         candidate: &crate::block::Block,
     ) -> Option<PublishedPanelApproval> {
-        if self.last_point()?.block != selected_parent {
-            return None;
-        }
-        let duty = self.qf1_panel_draw(original)?;
-        if duty.original != original || duty.chain != chain {
-            return None;
-        }
-        duty.verify_bound_replies(selected_parent, candidate).ok()
+        self.qf1_bound_panel_draw(chain, original, selected_parent)?.verify_bound_replies(selected_parent, candidate).ok()
+    }
+
+    pub fn qf1_panel_reply_marker(
+        &self, chain: [u8; 64], original: Hash64, parent: Hash64, candidate: &crate::block::Block,
+    ) -> Option<[u8; 64]> {
+        self.qf1_bound_panel_draw(chain, original, parent)?.signed_reply_marker(candidate).ok()
     }
 
     /// Block that carried the verified PANEL replies for this Original.
@@ -448,14 +447,23 @@ impl PalwChainStateV2 {
         parent: Hash64,
         candidate: &crate::block::Block,
     ) -> Option<PublishedPanelMismatch> {
+        let draw = self.qf1_bound_panel_draw(chain, original, parent)?;
+        PublishedPanelMismatch::verify(&draw, parent, candidate)
+    }
+
+    pub fn qf1_panel_mismatch_marker(
+        &self, chain: [u8; 64], original: Hash64, parent: Hash64, candidate: &crate::block::Block,
+    ) -> Option<[u8; 64]> {
+        let draw = self.qf1_bound_panel_draw(chain, original, parent)?;
+        PublishedPanelMismatch::signed_notice(&draw, parent, candidate).map(|(_, message)| message)
+    }
+
+    fn qf1_bound_panel_draw(&self, chain: [u8; 64], original: Hash64, parent: Hash64) -> Option<PanelReplayDuty> {
         if self.last_point()?.block != parent {
             return None;
         }
         let draw = self.qf1_panel_draw(original)?;
-        if draw.original != original || draw.chain != chain {
-            return None;
-        }
-        PublishedPanelMismatch::verify(&draw, parent, candidate)
+        (draw.original == original && draw.chain == chain).then_some(draw)
     }
 
     fn qf1_court_status(&self, original: Hash64) -> CourtStatus {
