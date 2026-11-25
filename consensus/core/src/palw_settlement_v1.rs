@@ -23,6 +23,8 @@ use kaspa_hashes::ZERO_HASH64;
 /// score (ADR-0127 Decision 3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PalwSettlementV1 {
+    /// Selected block of the state used for this reading. Genesis has no applied point yet.
+    pub sink_block: Option<crate::BlockHash>,
     /// The DAA score of the chain block the state stands at — the point this answer is true at.
     pub sink_daa: u64,
     /// The safe frontier stands at or past the asked DAA score, so everything the selected chain
@@ -48,6 +50,12 @@ pub struct PalwSettlementV1 {
     /// **RFC-0018 §7.2**: Gate C is in force at the sink — every `depth`/`settled` above rests on SecurityCertified claims, a
     /// PREMISE-BASED certification (the honest fraction of drawn verifier stake is at least the threshold), not an unconditional proof.
     pub gate_c_in_force: bool,
+}
+
+impl PalwSettlementV1 {
+    pub fn at_selected_sink(&self, sink: crate::BlockHash, daa: u64, genesis: crate::BlockHash) -> bool {
+        self.sink_daa == daa && self.sink_block.unwrap_or(genesis) == sink
+    }
 }
 
 /// **The settlement read** (ADR-0127 Decision 3) — `state` is the sink's, `params` the rules it was
@@ -116,6 +124,7 @@ pub fn palw_settlement_v1(
     let retirement = params.claim_retirement_daa();
     let depth_is_lower_bound = retirement > 0 && state.retired_safe_weight() > 0 && sink_daa > daa_score.saturating_add(retirement);
     Some(PalwSettlementV1 {
+        sink_block: state.last_point().map(|point| point.block),
         sink_daa,
         settled: has_frontier && safe_frontier_daa >= daa_score,
         depth,
@@ -268,6 +277,29 @@ mod tests {
         assert!(matches!(s.claim(&ids[1]).unwrap().phase, PalwClaimPhaseV2::Final { .. }));
         assert!(matches!(s.claim(&ids[2]).unwrap().phase, PalwClaimPhaseV2::Provisional));
         (s, ids)
+    }
+
+    #[test]
+    fn settlement_names_the_selected_state_even_at_equal_daa() {
+        let p = params();
+        let genesis = PalwChainStateV2::genesis();
+        let genesis_block = Hash64::from_u64_word(999);
+        let empty = read(&genesis, &p, None, 0);
+        assert!(empty.at_selected_sink(genesis_block, 0, genesis_block));
+        assert!(!empty.at_selected_sink(at(1, 0).block, 0, genesis_block));
+
+        let (parent, _) = two_final_one_pending(&p);
+        let left = step(&parent, &p, at(8, 126), &[], None);
+        let right = step(&parent, &p, at(9, 126), &[], None);
+        for (state, sibling) in [(&left, &right), (&right, &left)] {
+            let settled = read(state, &p, None, 101);
+            let tip = state.last_point().unwrap();
+            let other = sibling.last_point().unwrap();
+            assert!(settled.settled);
+            assert!(settled.at_selected_sink(tip.block, tip.daa_score, genesis_block));
+            assert!(!settled.at_selected_sink(other.block, other.daa_score, genesis_block));
+            assert!(!settled.at_selected_sink(tip.block, tip.daa_score + 1, genesis_block));
+        }
     }
 
     /// **A chain with no `Final` claim has no frontier, and nothing on it is settled** — however many

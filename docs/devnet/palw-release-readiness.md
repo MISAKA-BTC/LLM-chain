@@ -340,3 +340,20 @@ cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib a_sidecar_shortfa
 ```
 
 P2P flowsのlib試験は211件成功、1件ignored（35.25秒）。既存のconsensus試験バイナリで `rfc12_process_kill_matrix_preserves_import_epoch_money_and_publication` を再実行し、8か所の中断・再起動で旧epochの書込み拒否、再取得後のUTXO・金額・公開状態を確認した（4.61秒）。
+
+### TFO3決済照会で使う選択ブロック
+
+通常の `getPalwSettlement` は、照会時のsinkとPALW状態を取得したブロックのhash・DAAを両方照合する。以前は読取前後のsink・pruning point・import世代を照合していたが、間で取得したPALW状態そのものにはDAAの比較しかなかった。分岐先が同じDAAの場合でも食い違いを検出して再照会を求める。適用済みブロックがまだない状態は、そのネットワークのgenesisでのみ使用する。
+
+DNS retirement前の `available` はPALW frontierのDAAを特定できたか、retirement後はnative snapshotを取得できたかを返す。後者でsafe blockが指定され、そのヘッダーを読めない場合はRPCエラーを返す。保存台帳の `--cold-award-settlement` も決済RPCと同じブロック照合を使う。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib palw_settlement_v1::tests -- --test-threads=1
+cargo +1.93.0 test --locked --offline -p kaspa-rpc-service --lib palw_settlement_read_tests -- --test-threads=1
+cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --example tfo3-consumed-receipt
+"$reader" --cold-award-settlement "$db" "$policy" "$salt" "$receipt_block"
+```
+
+保存2世代×3ピアで選択ブロック、state root、巻戻し件数と実受賞のoutpoint・金額が[保存時の証跡](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-award-settlement.json)と一致した。各ピアの選択先端DAAは8602世代で8602・8601・8602、8667世代で全て8667。全6件で320,084,650,080 sompiの報酬の受付DAAは7867、frontierは7866、未決済だった。
+
+決済の短時間試験9件とRPCの試験2件が成功した。決済fixtureでは共通の親から同じDAAの子を2つfoldし、双方で自分のhashによる照会が通り、相手のhashによる照会が拒否された。実受賞の決済後reorgと後続Gate C成立の実証は未達。

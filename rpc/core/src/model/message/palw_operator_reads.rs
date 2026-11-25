@@ -1104,8 +1104,6 @@ impl Deserializer for GetPalwSettlementRequest {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetPalwSettlementResponse {
-    /// The node keeps PALW V2 state and can date its safe frontier. When false, every field but
-    /// `daa_score` and `sink_daa` is a default and says nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_retired_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1115,6 +1113,8 @@ pub struct GetPalwSettlementResponse {
     /// Absent before the retirement fence, on a node that keeps no evaluation, and when the sink moved between the two reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_readiness: Option<kaspa_consensus_core::palw_native_readiness_v1::NativeSafeReadinessV1>,
+    /// The authority in force at the sink supplied a settlement reading: the dated PALW frontier
+    /// before DNS retirement, or the native snapshot from the retirement fence onward.
     pub available: bool,
     /// The DAA score of the chain block the answer stands at.
     pub sink_daa: u64,

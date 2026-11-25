@@ -2146,11 +2146,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let sink_daa = session.async_get_header(sink).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
         let dns_retired_at =
             self.config.params.palw_dns_retirement.filter(|r| r.activation.is_active(sink_daa)).map(|r| r.activation.daa_score());
-        let native_settlement = session.async_get_native_settlement_snapshot().await.map_err(|e| RpcError::General(e.to_string()))?;
+        let native_settlement = if dns_retired_at.is_some() {
+            session.async_get_native_settlement_snapshot().await.map_err(|e| RpcError::General(e.to_string()))?
+        } else {
+            None
+        };
         // RFC-0012 D1: pair validated local readings only when their shared certificate statements agree.
         // A pruning context change at the same sink can change readiness before a new snapshot is published.
-        let native_readiness = match (&native_settlement, dns_retired_at) {
-            (Some(snapshot), Some(_)) => session
+        let native_readiness = match &native_settlement {
+            Some(snapshot) => session
                 .async_get_native_safe_readiness()
                 .await
                 .map_err(|e| RpcError::General(e.to_string()))?
@@ -2159,16 +2163,16 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         };
         // DAA alone cannot identify the last effect within an equal-DAA group. Only a strictly
         // older DAA is certified through this compatibility API; exact heads are in native_settlement.
-        let native_settled = if dns_retired_at.is_some() {
-            match native_settlement.as_ref().and_then(|s| s.safe) {
-                Some(safe) => session.async_get_header(safe).await.ok().is_some_and(|h| h.daa_score > request.daa_score),
-                None => false,
+        let native_settled = match native_settlement.as_ref().and_then(|s| s.safe) {
+            Some(safe) => {
+                session.async_get_header(safe).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score > request.daa_score
             }
-        } else {
-            false
+            None => false,
         };
-        let response = if let Some(settlement) = session.async_palw_settlement_v1(request.daa_score).await {
-            if settlement.sink_daa != sink_daa {
+        let settlement = session.async_palw_settlement_v1(request.daa_score).await;
+        let available = if dns_retired_at.is_some() { native_settlement.is_some() } else { settlement.is_some() };
+        let response = if let Some(settlement) = settlement {
+            if !settlement.at_selected_sink(sink, sink_daa, self.config.params.genesis.hash) {
                 return Err(RpcError::General("settlement sink changed during the read; retry".into()));
             }
             let depth = if dns_retired_at.is_some() { native_settlement.as_ref().map_or(0, |s| s.depth) } else { settlement.depth };
@@ -2176,7 +2180,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 dns_retired_at,
                 native_settlement,
                 native_readiness,
-                available: true,
+                available,
                 sink_daa,
                 daa_score: request.daa_score,
                 settled: if dns_retired_at.is_some() { native_settled } else { settlement.settled },
@@ -2193,7 +2197,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             }
         } else {
             GetPalwSettlementResponse {
-                available: native_settlement.is_some(),
+                available,
                 settled: native_settled,
                 depth: native_settlement.as_ref().map_or(0, |s| s.depth),
                 sink_daa,

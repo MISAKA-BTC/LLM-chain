@@ -388,6 +388,9 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
         let frontier_daa = if frontier == Hash64::default() { None } else { Some(headers.get_header(frontier)?.daa_score) };
         let settlement = kaspa_consensus_core::palw_settlement_v1::palw_settlement_v1(&applied, &bundle.state, frontier_daa, accepted)
             .ok_or("cannot date settlement frontier")?;
+        if !settlement.at_selected_sink(point.block, headers.get_daa_score(point.block)?, params.genesis.hash) {
+            return Err("settlement does not match the audited block and DAA".into());
+        }
         let mut attempts = Vec::new();
         for (id, claim) in applied.claims_iter() {
             if claim.accepted_daa < accepted || !matches!(claim.source, PalwClaimSourceV2::Attempt) {
