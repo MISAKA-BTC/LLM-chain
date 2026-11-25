@@ -898,3 +898,11 @@ MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MI
 MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1
 "$CONSENSUS_TEST_BINARY" mad2_reads_yes_and_no_from_separate_native_proposals --test-threads=1
 ```
+
+### 第4回・採用の提案本文と署名をブロックから再検証
+
+隔離MAD2の投票では、開票ブロックに提案本文、採否の包含ブロックに開票anchor・YES/NO・slot順の署名を、手数料付きのlifecycle transactionで収録した。受信側は指定した採否ブロックから開票ブロックをたどり、両方の本文、coinbase commitment、選択親、登録済みQF1契約、期限、定足数を照合する。rosterの鍵と権限起点は隔離設定から与える。
+
+前節と同じ3コマンドを実行した。採用票fixtureは7.48秒、Court期限fixtureは23.18秒、別提案のYES/NOとreorgは0.64秒で成功。提案payloadは290 B、4鍵中3署名の採否payloadは10,012 B。これは取引のpayload長であり、ブロック全体やRocksDBの物理増加量は別途測定が必要。採否ブロックは `643fa891b0a9e4144da947e5be27a207cd5ef2e320f47476d794ab859d7149c0f9ec3b3edbeb4d54f68eb3e67d4bb26d9ed02b39d1648d6ccbab02658e1f23b8`。
+
+同じcoinbase commitmentを置いて署名本文の末尾を1 B欠落させた別ブロックを、投票の読取りで拒否。正常な採否ブロックのRocksDBチェックポイントを開き直すと、state rootが一致し、同じ当選仕事・提案・採否を復元した。復元側に渡したのは権限設定、採否ブロックhash、Originalの参照と仕事開示で、投票者の署名配列や提案構造体は渡していない。その試験コピーだけで開票ブロック本文を欠落させると再読取りは失敗した。pruning境界を越えて採用状態を復元するための台帳への反映とPruned IBDでの検証は未達。

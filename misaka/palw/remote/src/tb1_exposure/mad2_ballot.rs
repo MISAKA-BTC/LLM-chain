@@ -1,5 +1,8 @@
 //! Isolated RFC-0067 ballot evidence. The trusted local profile supplies the
 //! enrollment. Reading a quorum does not activate a model or certify a claim.
+mod publication;
+pub use publication::{PublishedAdmissionVote, read_published_qf1_work_vote};
+
 use super::{invalid, stable_import_epoch};
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_attempt_v2::palw_network_domain_v2_for};
@@ -45,7 +48,8 @@ impl AdmissionRoster<'_> {
 
 /// A newly proposed fork model and an existing additional model seeking fork
 /// designation have different origins. Neither origin confers genesis privileges.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum ModelClass {
     Additional = 1,
@@ -59,7 +63,7 @@ pub enum Vote {
     Yes = 1,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct Proposal {
     pub id: Hash64,
     pub descriptor: Hash64,

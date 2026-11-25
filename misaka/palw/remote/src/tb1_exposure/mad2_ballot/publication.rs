@@ -1,0 +1,127 @@
+//! Body evidence for the isolated MAD2 enrollment. The coinbase commitments
+//! and their domain-separated signature meanings are unchanged.
+use super::*;
+use kaspa_consensus_core::{block::Block, palw_tb1::qf1_work_carrier::CertifiedQf1Work, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+
+const PROPOSAL: &[u8; 8] = b"MAD2PR01";
+const QUORUM: &[u8; 8] = b"MAD2QC01";
+const SIGNATURE_BYTES: usize = 3309; // ML-DSA-65
+const ROW_BYTES: usize = 4 + SIGNATURE_BYTES;
+
+fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
+    let mut carriers = block
+        .transactions
+        .iter()
+        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx| tx.payload.strip_prefix(tag));
+    let body = carriers.next().ok_or_else(|| invalid("missing MAD2 body evidence"))?;
+    if carriers.next().is_some() {
+        return Err(invalid("multiple MAD2 evidence carriers"));
+    }
+    Ok(body)
+}
+
+impl Proposal {
+    pub fn evidence_payload(&self) -> io::Result<Vec<u8>> {
+        use borsh::BorshSerialize;
+        let mut payload = PROPOSAL.to_vec();
+        self.serialize(&mut payload)?;
+        Ok(payload)
+    }
+}
+
+impl OpenProposal<'_> {
+    /// Producer-side coinbase marker and corresponding lifecycle payload.
+    pub fn quorum_publication(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<([u8; 64], Vec<u8>)> {
+        let marker = self.quorum_marker(vote, rows)?;
+        let mut payload = QUORUM.to_vec();
+        payload.extend_from_slice(self.anchor.as_byte_slice());
+        payload.push(vote as u8);
+        for row in rows {
+            payload.extend_from_slice(&row.slot.to_be_bytes());
+            payload.extend_from_slice(row.signature.as_slice());
+        }
+        Ok((marker, payload))
+    }
+}
+
+/// A verified historical vote for the supplied work at one parent. Current
+/// policy, generation, active stops and the decision to grant effects belong
+/// to the admission transition.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PublishedAdmissionVote {
+    parent: Hash64,
+    anchor: Hash64,
+    accepted: Hash64,
+    proposal: Proposal,
+    decision: Vote,
+}
+
+impl PublishedAdmissionVote {
+    pub fn parent(&self) -> Hash64 {
+        self.parent
+    }
+    pub fn anchor(&self) -> Hash64 {
+        self.anchor
+    }
+    pub fn accepted(&self) -> Hash64 {
+        self.accepted
+    }
+    pub fn proposal(&self) -> &Proposal {
+        &self.proposal
+    }
+    pub fn decision(&self) -> Vote {
+        self.decision
+    }
+}
+
+pub fn read_published_qf1_work_vote(
+    native: &dyn ConsensusApi,
+    roster: &AdmissionRoster<'_>,
+    enrollment: &AdmissionEnrollment,
+    work: &CertifiedQf1Work<'_>,
+    accepted: Hash64,
+) -> io::Result<PublishedAdmissionVote> {
+    let epoch = stable_import_epoch(native)?;
+    let (parent, model, disclosure) = work.registered_readout();
+    if native.get_sink() != parent {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    if !native.is_chain_ancestor_of(accepted, parent).map_err(io::Error::other)? {
+        return Err(invalid("MAD2 acceptance outside selected history"));
+    }
+    let block = native.get_block(accepted).map_err(io::Error::other)?;
+    let (anchor, body) = evidence(&block, QUORUM)?.split_first_chunk().ok_or_else(|| invalid("short MAD2 quorum anchor"))?;
+    let anchor = Hash64::from_bytes(*anchor);
+    let (decision, sigs) = body.split_first().ok_or_else(|| invalid("missing MAD2 decision"))?;
+    let decision = match decision {
+        0 => Vote::No,
+        1 => Vote::Yes,
+        _ => return Err(invalid("invalid MAD2 decision")),
+    };
+    if anchor == accepted || !native.is_chain_ancestor_of(anchor, accepted).map_err(io::Error::other)? {
+        return Err(invalid("MAD2 proposal outside accepted history"));
+    }
+    let opening = native.get_block(anchor).map_err(io::Error::other)?;
+    let proposal: Proposal = borsh::from_slice(evidence(&opening, PROPOSAL)?)?;
+    let opened = OpenProposal::read_registered_qf1(native, roster, enrollment, &proposal, anchor, model, disclosure)?;
+    let chunks = sigs.chunks_exact(ROW_BYTES);
+    if !chunks.remainder().is_empty()
+        || chunks.len() < roster.keys.len() - roster.fault_budget as usize
+        || chunks.len() > roster.keys.len()
+    {
+        return Err(invalid("invalid MAD2 signature payload length"));
+    }
+    let signatures = chunks
+        .map(|row| {
+            let (slot, signature) = row.split_first_chunk().expect("fixed MAD2 row");
+            (u32::from_be_bytes(*slot), MLDSA65Signature::new(signature.try_into().expect("fixed ML-DSA-65 signature")))
+        })
+        .collect::<Vec<_>>();
+    let rows = signatures.iter().map(|(slot, signature)| AdmissionSignature { slot: *slot, signature }).collect::<Vec<_>>();
+    opened.read_qf1_work_quorum(native, work, accepted, decision, &rows)?;
+    if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(PublishedAdmissionVote { parent, anchor, accepted, proposal, decision })
+}
