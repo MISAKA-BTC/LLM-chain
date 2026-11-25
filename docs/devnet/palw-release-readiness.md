@@ -261,3 +261,11 @@ MOE2単体8件が成功した。隔離3プロセスの登録・決済・reorg fi
 cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib palw_model_market_v1::moe2
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture
 ```
+
+### TFO3の後続attemptで使う配分照会
+
+通常RPCの `model-allocation` は、配分を計算したPALW状態の `tipBlock` と、通常producerと同じ候補DAA・会計関数で求めたbase modelのブロック枠判定を返す。この判定は返却するモデル一覧の件数に依存しない。private決済ランナーは、照会の前後で選択親とvirtual DAAが安定し、応答が指定親を指す場合に待機枠を消費する。旧RPCでモデル一覧が省略された場合は、個別照会の親・候補DAA・base modelを照合する。旧ノードの応答に親hashがない場合は前後のDAG照合を使う。配分が不足した場合は待機枠を保持し、同じDAAの別の親や更新された候補DAAで再照会できる。epoch境界の比較には配分照会の候補DAAを使う。
+
+`python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'` は100件成功。選択親とvirtual DAAそれぞれの移動、個別照会の親・DAA・モデルの不一致、epoch最終DAAでの不足、同一DAAの別親での枠回復を検査した。DAA 8602・8667の保存世代をそれぞれ3ピアで `--cold-award-settlement` により再照合し、同じ受賞outpoint、受付7867、frontier 7866、未決済を確認した。待機枠のfixtureは後続attemptの実受理を実証するものではない。
+
+同じビルドで `palw_state_v2::tests::bond_budget_fold_v1::` の34件が0.11秒で成功した。devnet管理26件も成功。保存世代の `--cold-lead-room` を再実行し、候補DAA 8603、8604、8668の残量と判定が各3ピアで上表と一致した。

@@ -244,7 +244,7 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
         offer = native_attempt_opportunities(config, self.data, 'settlement-attempt', needs_admission=True)
         rpc = Mock()
-        rpc.call.return_value = dict(sink=self.sink)
+        rpc.call.return_value = dict(sink=self.sink, virtualDaaScore=7560)
         model = dict(model=self.sink, availableBlockUnits=999999)
         view = dict(baseAttemptBudgetModel=self.sink, models=[model], nextAllocationEpochDaa=8000, nowDaa=7560, blockUnitsPerBlock=1000000)
         with patch('protected_private_registration_run.native_view', return_value=view):
@@ -254,6 +254,79 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
             model['availableBlockUnits'] += 1
             offer(rpc, self.sink, 7561)
         self.assertEqual(json.loads((self.data/'settlement-attempt-1.json').read_text())['daa'], 7561)
+
+    def test_moving_allocation_quote_does_not_consume_an_opportunity(self):
+        config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
+        offer = native_attempt_opportunities(config, self.data, 'settlement-attempt', needs_admission=True)
+        rpc = Mock()
+        dag = dict(sink=self.sink, virtualDaaScore=8668)
+        view = dict(baseAttemptBudgetModel=self.sink, models=[dict(model=self.sink, availableBlockUnits=1321240)],
+                    nextAllocationEpochDaa=9000, nowDaa=8668, blockUnitsPerBlock=1000000)
+        with patch('protected_private_registration_run.native_view', return_value=view):
+            for moved in (dict(dag, sink='ff' * 64), dict(dag, virtualDaaScore=8669)):
+                rpc.call.side_effect = [dag, moved]
+                with self.assertRaises(ContextMoved):
+                    offer(rpc, self.sink, 8667)
+                self.assertFalse(list(self.data.glob('settlement-attempt-*.json')))
+            rpc.call.side_effect = None
+            rpc.call.return_value = dag
+            offer(rpc, self.sink, 8667)
+        self.assertTrue((self.data / 'settlement-attempt-1.json').is_file())
+
+    def test_native_block_room_decision_is_independent_of_pagination(self):
+        config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
+        offer = native_attempt_opportunities(config, self.data, 'settlement-attempt', needs_admission=True)
+        rpc = Mock()
+        rpc.call.return_value = dict(sink=self.sink, virtualDaaScore=8603)
+        page = dict(tipBlock=self.sink, models=[], truncated=True, baseAttemptHasBlockRoom=False)
+        with patch('protected_private_registration_run.native_view', return_value=page) as read:
+            offer(rpc, self.sink, 8602)
+            self.assertFalse(list(self.data.glob('settlement-attempt-*.json')))
+            rpc.call.return_value['virtualDaaScore'] = 8604
+            page['baseAttemptHasBlockRoom'] = True
+            offer(rpc, self.sink, 8602)
+            self.assertEqual(read.call_count, 2)
+        record = json.loads((self.data / 'settlement-attempt-1.json').read_bytes())
+        self.assertEqual(record['virtualDaaScore'], 8604)
+        self.assertIs(record['baseAttemptHasBlockRoom'], True)
+
+    def test_paginated_allocation_reads_must_quote_the_same_parent(self):
+        config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
+        offer = native_attempt_opportunities(config, self.data, 'settlement-attempt', needs_admission=True)
+        rpc = Mock()
+        rpc.call.return_value = dict(sink=self.sink, virtualDaaScore=8668)
+        page = dict(tipBlock=self.sink, baseAttemptBudgetModel=self.sink, truncated=True, models=[],
+                    nextAllocationEpochDaa=9000, nowDaa=8668, blockUnitsPerBlock=1000000)
+        row = dict(page, models=[dict(model=self.sink, availableBlockUnits=1321240)])
+        other = 'ff' * 64
+        for replies in ([dict(page, tipBlock=other)], [page, dict(row, tipBlock=other)],
+                        [page, dict(row, nowDaa=8669)], [page, dict(row, baseAttemptBudgetModel=other)]):
+            with patch('protected_private_registration_run.native_view', side_effect=replies):
+                with self.assertRaises(ContextMoved):
+                    offer(rpc, self.sink, 8667)
+        wrong = dict(row, models=[dict(model=other, availableBlockUnits=1321240)])
+        with patch('protected_private_registration_run.native_view', side_effect=[page, wrong]):
+            with self.assertRaisesRegex(ValueError, 'requested base model'):
+                offer(rpc, self.sink, 8667)
+        with patch('protected_private_registration_run.native_view', side_effect=[page, row]):
+            offer(rpc, self.sink, 8667)
+        self.assertTrue((self.data / 'settlement-attempt-1.json').is_file())
+
+    def test_underfunded_parent_can_be_replaced_at_the_same_daa(self):
+        config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
+        offer = native_attempt_opportunities(config, self.data, 'settlement-attempt', needs_admission=True)
+        rpc = Mock()
+        view = dict(baseAttemptBudgetModel=self.sink, models=[dict(model=self.sink, availableBlockUnits=998548)],
+                    nextAllocationEpochDaa=8604, nowDaa=8603, blockUnitsPerBlock=1000000)
+        sibling = 'ff' * 64
+        with patch('protected_private_registration_run.native_view', return_value=view):
+            rpc.call.return_value = dict(sink=self.sink, virtualDaaScore=8603)
+            offer(rpc, self.sink, 8602)
+            self.assertFalse(list(self.data.glob('settlement-attempt-*.json')))
+            rpc.call.return_value = dict(sink=sibling, virtualDaaScore=8603)
+            view['models'][0]['availableBlockUnits'] = 1000000
+            offer(rpc, sibling, 8602)
+        self.assertEqual(json.loads((self.data / 'settlement-attempt-1.json').read_bytes())['parent'], sibling)
 
     def test_native_producer_parent_opportunities_are_bounded_and_private(self):
         self.assertIsNone(native_attempt_opportunities({}, self.data, 'test-anchor'))

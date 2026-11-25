@@ -69,8 +69,11 @@ fn allocation_view_reports_only_models_and_their_remaining_block_units() {
     state.bond_budget = Some(budget);
     let view = |model| crate::palw_user_status_v1::palw_model_allocation_json_v1(&state, &params, model, 101);
     let rows = view(None).unwrap();
+    assert_eq!(rows["baseAttemptHasBlockRoom"], true);
     assert_eq!(rows["modelCount"], 1);
     assert_eq!(rows["nextAllocationEpochDaa"], boundary);
+    assert_eq!(rows["tipBlock"], state.last_point().unwrap().block.to_string());
+    assert_eq!(rows["tipBlock"], view(Some(&model)).unwrap()["tipBlock"]);
     assert_eq!(rows["baseAttemptBudgetModel"], model.to_string());
     assert_eq!(rows["models"][0]["availableBlockUnits"], PALW_BUDGET_BLOCK_UNIT_V1);
     assert_eq!(rows["models"], view(Some(&model)).unwrap()["models"]);
@@ -82,6 +85,10 @@ fn allocation_view_reports_only_models_and_their_remaining_block_units() {
     assert_eq!(check_lead(&state, 101), Ok(()));
     state.bond_budget.as_mut().unwrap().reserve_model_blocks_v1(&model, PALW_BUDGET_BLOCK_UNIT_V1, &mut Vec::new());
     assert_eq!(check_lead(&state, 101), Err(PalwBudgetRefusalV1::ModelBlockOpportunity));
+    assert_eq!(
+        crate::palw_user_status_v1::palw_model_allocation_json_v1(&state, &params, None, 101).unwrap()["baseAttemptHasBlockRoom"],
+        false
+    );
     assert_eq!(check_lead(&state, 102), Ok(()));
     state.bond_budget.as_mut().unwrap().reserve_model_blocks_v1(&model, (boundary - 100) * PALW_BUDGET_BLOCK_UNIT_V1, &mut Vec::new());
     assert_eq!(check_lead(&state, boundary - 1), Err(PalwBudgetRefusalV1::ModelBlockOpportunity));

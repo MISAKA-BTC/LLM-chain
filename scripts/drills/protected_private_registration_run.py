@@ -1377,6 +1377,32 @@ def independent_replay_record(logs, claim, executor):
     return None
 
 
+def base_attempt_has_block_room(rpc, parent):
+    allocation = native_view(rpc, 'model-allocation')
+    if allocation.get('tipBlock', parent) != parent:
+        raise ContextMoved('allocation view names another selected parent')
+    if 'baseAttemptHasBlockRoom' in allocation:
+        return allocation['baseAttemptHasBlockRoom']
+
+    # Older nodes expose model rows instead of the producer’s preflight decision.
+    base = allocation.get('baseAttemptBudgetModel')
+    row = next((r for r in allocation['models'] if r['model'] == base), None)
+    if base and row is None and allocation['truncated']:
+        single = native_view(rpc, 'model-allocation', base, optional=True)
+        if single:
+            if (single.get('tipBlock', parent) != parent or single['baseAttemptBudgetModel'] != base
+                    or single['nowDaa'] != allocation['nowDaa']):
+                raise ContextMoved('base model allocation changed during lookup')
+            require(len(single['models']) == 1 and single['models'][0]['model'] == base,
+                    'keyed allocation response differs from the requested base model')
+            row = single['models'][0]
+    room = row.get('availableBlockUnits') if row else None
+    boundary = allocation.get('nextAllocationEpochDaa')
+    if room is None or boundary is None or allocation['nowDaa'] >= boundary:
+        return None
+    return room >= allocation['blockUnitsPerBlock']
+
+
 def native_attempt_opportunities(config, data, prefix, *, needs_admission=False):
     """Give the ordinary producer a stable parent when the next step requires a new attempt."""
     salt = config.get('registration', {}).get('salt', '')
@@ -1388,21 +1414,18 @@ def native_attempt_opportunities(config, data, prefix, *, needs_admission=False)
         nonlocal count, next_daa
         if count >= 6 or daa < next_daa:
             return
+        allocation_stamp = {}
         if needs_admission:
-            allocation = native_view(rpc, 'model-allocation')
-            base = allocation.get('baseAttemptBudgetModel')
-            row = next((r for r in allocation['models'] if r['model'] == base), None)
-            if base and row is None and allocation['truncated']:
-                single = native_view(rpc, 'model-allocation', base, optional=True)
-                row = single['models'][0] if single and single['models'] else None
-            room = row.get('availableBlockUnits') if row else None
-            boundary = allocation.get('nextAllocationEpochDaa')
-            if (room is not None and boundary is not None and max(daa, allocation['nowDaa']) + 1 < boundary
-                    and room < allocation['blockUnitsPerBlock']):
-                if rpc.call('getBlockDagInfo')['sink'] != parent:
-                    raise ContextMoved('allocation quote moved off the offered attempt parent')
-                next_daa = daa + 1
+            before = rpc.call('getBlockDagInfo')
+            if before['sink'] != parent:
+                raise ContextMoved('allocation quote moved off the offered attempt parent')
+            has_room = base_attempt_has_block_room(rpc, parent)
+            after = rpc.call('getBlockDagInfo')
+            if after['sink'] != parent or after['virtualDaaScore'] != before['virtualDaaScore']:
+                raise ContextMoved('allocation quote moved off the offered attempt parent')
+            if has_room is False:
                 return
+            allocation_stamp = dict(virtualDaaScore=after['virtualDaaScore'], baseAttemptHasBlockRoom=has_room)
         count += 1
         next_daa = daa + 32
         began = time.monotonic()
@@ -1413,7 +1436,7 @@ def native_attempt_opportunities(config, data, prefix, *, needs_admission=False)
                 break
             time.sleep(min(.25, remaining))
         write_new(data / f'{prefix}-{count}.json',
-                  dict(parent=parent, daa=daa, elapsedSeconds=time.monotonic() - began))
+                  dict(parent=parent, daa=daa, elapsedSeconds=time.monotonic() - began, **allocation_stamp))
         if rpc.call('getBlockDagInfo')['sink'] != parent:
             raise ContextMoved('ordinary producer advanced the selected parent')
 

@@ -497,6 +497,11 @@ pub fn palw_model_allocation_json_v1(
         let current = model(true);
         (current == model(false)).then_some(current)
     });
+    let base_attempt_has_block_room = base_model.map(|id| {
+        engine.zip(params.bond_budget()).is_none_or(|(budget, mirror)| {
+            budget.check_model_block_room_v1(mirror, &id, now, crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1).is_ok()
+        })
+    });
     let model_json = |id: &Hash64, row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         let tier = crate::palw_model_tier_v1::palw_model_tier_of_model_v1(state, params, id, now);
         json!({
@@ -539,6 +544,8 @@ pub fn palw_model_allocation_json_v1(
             "epoch": epoch.map(|e| json!({
                 "index": e.index, "startDaa": e.start_daa, "sumA": e.sum_a.to_string(), "accruedSompi": e.accrued_sompi,
             })),
+            "tipBlock": state.last_point().map(|point| point.block.to_string()),
+            "baseAttemptHasBlockRoom": base_attempt_has_block_room,
             "baseAttemptBudgetModel": base_model.map(|id| id.to_string()),
             "blockUnitsPerBlock": crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1,
             "nextAllocationEpochDaa": epoch.zip(policy).and_then(|(e, p)| e.start_daa.checked_add(p.epoch_daa)),
