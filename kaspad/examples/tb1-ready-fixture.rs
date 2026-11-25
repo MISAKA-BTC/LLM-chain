@@ -243,7 +243,63 @@ fn describe(
     )
 }
 
+/// Replay a previously accepted native floor attempt using only its selected header
+/// to derive the job. The retained capture is consulted after execution.
+fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{
+        palw_attempt_v2::{attempt_id_v2, palw_attempt_job_v1, palw_network_domain_v2_for, palw_nonce_bucket_v1},
+        palw_backend::PalwExecutionBackendV1,
+        palw_mode_v2::PalwConsensusMode,
+    };
+    let [config, block_path, block_id, claim_id, capture] = args else {
+        return Err("expected CONFIG RPC_BLOCK BLOCK_ID CLAIM_ID CAPTURE".into());
+    };
+    let params = fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), "tb1-short-v1")?;
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing native policy".into()) };
+    let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_reader(fs::File::open(block_path)?.take(4 << 20))?;
+    let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
+    let header = &block.header;
+    if header.hash != block_id.parse()? || kaspa_consensus_core::hashing::header::hash(header) != header.hash
+        || header.pow_algo_id != kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_COMMITTED_V2 {
+        return Err("unexpected accepted header".into());
+    }
+    let env = kaspa_consensus_core::palw_attempt_material_v3::native_attempt_base_v3(&header.palw_commitment)?;
+    env.validate_signature_v2(kaspa_consensus_core::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1)?;
+    let a = env.attempt;
+    let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    if attempt_id_v2(&a) != claim_id.parse()? || a.class_id != bundle.base_class_id || a.network_domain != domain {
+        return Err("unexpected claim, class or genesis domain".into());
+    }
+    let class = misaka_palw_base0::classes::resolve_class_v1(&bundle.court, a.class_id, a.artifact_root, &[])?;
+    let backend = misaka_palw_base0::backend::Base0Backend::new(class)
+        .with_step_ladder_cap(bundle.court.max_step_leaf_count()).with_prompt_ids_form(params.palw_prompt_ids_form_v1());
+    let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
+    if a.challenge != kaspa_consensus_core::palw_attempt_v2::challenge_v2(domain, pre_pow, header.timestamp, header.nonce, a.class_id, &a.executor_bond) {
+        return Err("attempt challenge differs from accepted header".into());
+    }
+    let anchor = backend.job_anchor_v1(domain, pre_pow, a.class_id, &a.executor_bond, palw_nonce_bucket_v1(header.nonce))
+        .ok_or("missing job anchor")?;
+    let (job, prompt) = backend.job_for_anchor(anchor)?;
+    let run = backend.execute(&palw_attempt_job_v1(job, params.palw_prefill_draw_active_at(header.daa_score)), &prompt)?;
+    if (run.trace_root, run.output_root, run.execution_root, run.trace_manifest_root, run.trace_chunk_count)
+        != (a.trace_root, a.output_root, a.execution_root, a.trace_manifest_root, a.trace_chunk_count) {
+        return Err("replayed roots or chunk count differ from signed attempt".into());
+    }
+    let mut stored = Vec::new();
+    fs::File::open(capture)?.take(run.material.len() as u64 + 1).read_to_end(&mut stored)?;
+    if stored != run.material {
+        return Err("replayed material differs from retained capture".into());
+    }
+    println!("{}", serde_json::json!({"claim":claim_id,"block":block_id,"acceptedDaa":header.daa_score,"anchor":anchor.to_string(),
+        "traceRoot":a.trace_root.to_string(),"outputRoot":a.output_root.to_string(),"executionRoot":a.execution_root.to_string(),
+        "manifestRoot":a.trace_manifest_root.to_string(),"chunks":a.trace_chunk_count,"matchedBytes":stored.len()}));
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--replay-attempt") {
+        return replay_attempt(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     if std::env::args().nth(1).as_deref() == Some("--describe") {
         let args = std::env::args().skip(2).collect::<Vec<_>>();
         let [config, profile] = args.as_slice() else { return Err("expected CONFIG PROFILE".into()) };

@@ -776,3 +776,12 @@ cargo test --locked --offline -p kaspa-utils --lib storage_budget::tests::
 第3回の追加実測。上の4ピアfixtureに `--independent-panels` を加え、同一ホストの3検証ノードで別々の登録bond、operator、未使用fee UTXO、panel submitterの起動を確認した。4台がDAA 11で同一の実claimを受理し、4台とも正常終了した。閉鎖DBの複製をcold起動し、DAA 43で同じclaimがprovisional、認証pending、割当0、G14 seed未設定であることを確認した。最早anchorはDAA 31、bind backstopは611。割当、検証者の署名、決済は引き続き未検証。[実claimと再起動時のRPC記録](../evidence/palw/tb1-independent-panel-claim-2026-11-25.json)
 
 第3回のanchor調査。上の `--independent-panels` fixtureで、最早anchorのDAA 31から4つの選択親について各10秒間heartbeatを保留した。通常producerの抽選回数はそれぞれ23、23、23、22回増え、観測中に選択tipは進まなかった。4台の終了後、1台の閉鎖DBを複製してcold起動し、DAA 43のtipから実claimの受理ブロックまで64ブロックとそのmergesetをRPCで逆走査した。slot以後の25ブロックはすべてheartbeat（algo 8）。候補となるattempt（algo 6・9）は0件で、この履歴にはR-core+のpanel割当を起動するanchorが存在しない。未割当のままDAAだけを進めても、この条件を満たした検証にはならない。Gate Cの認証・報酬・成熟後のshare配送は未達。[抽選回数・cold起動後の履歴と割当](../evidence/palw/tb1-anchor-history-2026-11-25.json)
+
+第3回の実claim再実行。前項のDAA 43の閉鎖DBを4台分複製し、同じbondでproducer・panelを起動した。150秒の観測中に338回抽選し、新規受賞0、共通tipはDAA 43、claimはprovisional・認証pending。4台とも正常終了した。受理ブロックのRPC写しからヘッダhashを再計算し、元のclaim ID、署名、challenge、genesis domainを検査した。ヘッダのnonceとpre-PoW hashから仕事を独立に復元してBASE0を実行し、署名済みのtrace・output・execution・manifestの4根とchunk数がすべて一致、再生成した資料は保存済み1,599,245 Bと一致した。資料の末尾1 bit変更、ヘッダ時刻変更、別claim IDの3ケースを拒否。Gate Cの検証者承認、決済、TB1のshare配送は未達。[4台の結果・再実行・拒否理由・保存入力のSHA-256](../evidence/palw/tb1-native-attempt-replay-2026-11-25.json)
+
+再現手順。四台を再開する場合、SOURCEは直前の `--independent-panels` 試験の閉鎖ディレクトリ、CLOSEは同じgenesisのEXEC close、FRESHは新規作業先。単独再実行の2入力は `~/.local/share/misaka-tb1-fixtures/replay-8abe70c93edb5ebe.tar.gz` に保存した。BLOCK_ID・CLAIM_IDは上の実測JSONのreplay.blockとreplay.claimを指定する。
+
+```sh
+python3 scripts/drills/tb1_resume_claim.py --node "$NODE" --generator "$GENERATOR" --close "$CLOSE" --source "$SOURCE" --work "$FRESH"
+"$GENERATOR" --replay-attempt "$CLOSE/config" "$INPUT/accepted-block.json" "$BLOCK_ID" "$CLAIM_ID" "$INPUT/accepted.material"
+```
