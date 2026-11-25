@@ -44,8 +44,9 @@ pub(super) async fn exercise(
     let auth_marker = authority.marker(4).unwrap();
     let auth_block = accept(env, remote, 0, auth_marker).await;
     let enrollment = StopEnrollment { accepting_block: auth_block.hash(), authorized_marker: auth_marker, max_roster: 4 };
+    let rule_wide = std::env::var_os("MISAKA_TEST_MAS1_RULE_STOP").is_some();
     let case = StopCase {
-        scope: StopScope::ArtifactProfile,
+        scope: if rule_wide { StopScope::RuleVersion } else { StopScope::ArtifactProfile },
         descriptor: MiningDescriptor {
             artifact: artifact.as_bytes(),
             program: class_id.as_bytes(),
@@ -61,9 +62,10 @@ pub(super) async fn exercise(
         deadline_exclusive_daa: 100,
     };
     let origin = accept(env, remote, 1, case.marker(auth_block.hash(), &auth_marker)).await;
-    let opened = OpenStopCase::read(env.chain.ctx.consensus.as_ref(), &authority, &enrollment, &case, origin.hash()).unwrap();
-    let other = StopCase { scope: StopScope::RuleVersion, ..case };
-    assert!(OpenStopCase::read(env.chain.ctx.consensus.as_ref(), &authority, &enrollment, &other, origin.hash()).is_err());
+    let opened =
+        OpenStopCase::read(env.chain.ctx.consensus.as_ref(), &authority, &enrollment, &case, class_id, origin.hash()).unwrap();
+    let other = StopCase { scope: if rule_wide { StopScope::ArtifactProfile } else { StopScope::RuleVersion }, ..case };
+    assert!(OpenStopCase::read(env.chain.ctx.consensus.as_ref(), &authority, &enrollment, &other, class_id, origin.hash()).is_err());
     let sigs: Vec<_> = if let Some(r) = remote {
         r.signatures.iter().map(|s| ml_dsa_65::MLDSA65Signature::new(s.as_slice().try_into().unwrap())).collect()
     } else {
@@ -77,15 +79,33 @@ pub(super) async fn exercise(
         StopSignature { slot: 2, signature: &sigs[2] },
     ];
     assert!(opened.certificate_marker(&duplicates).is_err());
-    assert!(opened.read_stop(env.chain.ctx.consensus.as_ref(), origin.hash(), &rows, &case.descriptor).is_err());
+    assert!(opened.read_stop(env.chain.ctx.consensus.as_ref(), origin.hash(), &rows, class_id, &case.descriptor).is_err());
     let block = accept(env, remote, 2, opened.certificate_marker(&rows).unwrap()).await;
-    let stop = opened.read_stop(env.chain.ctx.consensus.as_ref(), block.hash(), &rows, &case.descriptor).unwrap();
-    assert_eq!(stop, StopReason::BftSafetyStop);
+    let stop = opened.read_stop(env.chain.ctx.consensus.as_ref(), block.hash(), &rows, class_id, &case.descriptor).unwrap();
+    assert_eq!(stop, if rule_wide { StopReason::RuleDisabled } else { StopReason::BftSafetyStop });
     let unrelated = MiningDescriptor { artifact: [0; 64], ..case.descriptor };
-    assert!(opened.read_stop(env.chain.ctx.consensus.as_ref(), block.hash(), &rows, &unrelated).is_err());
+    assert!(opened.read_stop(env.chain.ctx.consensus.as_ref(), block.hash(), &rows, class_id, &unrelated).is_err());
     let assessment = Assessment::default();
     assert_eq!(assessment.decision(), Admission::ReviewHold);
     assert!(!new_mining_allowed(false, assessment.decision(), &assessment, &[stop], true));
+    let genesis_class = env.bundle.state.base_class_id();
+    let (_, selected) = env.chain.tip_state();
+    let genesis_root = selected.class(&genesis_class).unwrap().artifact_root;
+    let genesis_target = MiningDescriptor { artifact: genesis_root.as_bytes(), ..case.descriptor };
+    let native = env.chain.ctx.consensus.as_ref();
+    let genesis_case = StopCase { descriptor: genesis_target, ..case };
+    assert!(
+        OpenStopCase::read(native, &authority, &enrollment, &genesis_case, genesis_class, origin.hash())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("genesis")
+    );
+    assert!(!native.palw_non_genesis_control_target_v1(native.get_sink(), genesis_class, genesis_root).unwrap());
+    assert!(native.palw_non_genesis_control_target_v1(native.get_sink(), class_id, genesis_root).is_err());
+    assert!(
+        opened.read_stop(native, block.hash(), &rows, genesis_class, &genesis_target).unwrap_err().to_string().contains("genesis")
+    );
     let (_, state) = env.chain.tip_state();
     assert!(state.model_market(&class_id).is_some());
     println!(
@@ -99,7 +119,7 @@ pub(super) async fn exercise(
     for b in fork {
         arrive(&env.chain, b.clone(), "branch without MAS1 registration or control").await;
     }
-    assert!(opened.read_stop(env.chain.ctx.consensus.as_ref(), block.hash(), &rows, &case.descriptor).is_err());
+    assert!(opened.read_stop(env.chain.ctx.consensus.as_ref(), block.hash(), &rows, class_id, &case.descriptor).is_err());
     println!("MAS1 pid={} detached_stop_rejected=true", std::process::id());
     ControlReplay {
         blocks: [auth_block, origin, block].iter().map(RpcRawBlock::from).collect(),

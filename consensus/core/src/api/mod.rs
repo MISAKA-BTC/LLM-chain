@@ -474,6 +474,12 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Whether an existing class and artifact at this selected parent are outside the immutable
+    /// genesis registration set. A missing view cannot authorize a model-management operation.
+    fn palw_non_genesis_control_target_v1(&self, _parent: BlockHash, _class: BlockHash, _artifact: BlockHash) -> Result<bool, String> {
+        Err("model-control target unavailable".into())
+    }
+
     /// Local pre-execution context for a new PALW Attempt. The selected parent,
     /// candidate clock, committed native state and required bootstrap history
     /// must belong to one stable import generation. No remote input supplies it.

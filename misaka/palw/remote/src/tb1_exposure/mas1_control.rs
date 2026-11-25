@@ -131,20 +131,30 @@ pub struct OpenStopCase<'a> {
     descriptor: MiningDescriptor,
 }
 
+fn require_managed_class(native: &dyn ConsensusApi, tip: Hash64, class: Hash64, descriptor: &MiningDescriptor) -> io::Result<()> {
+    if !native.palw_non_genesis_control_target_v1(tip, class, Hash64::from_bytes(descriptor.artifact)).map_err(io::Error::other)? {
+        return Err(invalid("MODEL_STOP cannot target a genesis registration"));
+    }
+    Ok(())
+}
+
 impl<'a> OpenStopCase<'a> {
     pub fn read(
         native: &dyn ConsensusApi,
         authority: &'a StopAuthority<'a>,
         enrollment: &StopEnrollment,
         case: &StopCase,
+        case_class: Hash64,
         origin: Hash64,
     ) -> io::Result<Self> {
+        let epoch = super::stable_import_epoch(native)?;
         let tip = native.get_sink();
         let authority_block = enrollment.accepting_block;
         let auth = authority.marker(enrollment.max_roster)?;
         if auth != enrollment.authorized_marker {
             return Err(invalid("unassigned MODEL_STOP authority"));
         }
+        require_managed_class(native, tip, case_class, &case.descriptor)?;
         let marker = case.marker(authority_block, &auth);
         if origin == authority_block
             || !native.is_chain_ancestor_of(authority_block, origin).map_err(io::Error::other)?
@@ -155,7 +165,7 @@ impl<'a> OpenStopCase<'a> {
         {
             return Err(invalid("MAS1 case is outside its native authority or window"));
         }
-        if native.get_sink() != tip {
+        if native.get_sink() != tip || super::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let body = Sha3_512::new().chain_update(SIGN_DOMAIN).chain_update(origin.as_bytes()).chain_update(marker).finalize().into();
@@ -196,9 +206,12 @@ impl<'a> OpenStopCase<'a> {
         native: &dyn ConsensusApi,
         accepted: Hash64,
         rows: &[StopSignature<'_>],
+        target_class: Hash64,
         target: &MiningDescriptor,
     ) -> io::Result<StopReason> {
+        let epoch = super::stable_import_epoch(native)?;
         let tip = native.get_sink();
+        require_managed_class(native, tip, target_class, target)?;
         if accepted == self.origin
             || !native.is_chain_ancestor_of(self.origin, accepted).map_err(io::Error::other)?
             || !native.is_chain_ancestor_of(accepted, tip).map_err(io::Error::other)?
@@ -209,7 +222,7 @@ impl<'a> OpenStopCase<'a> {
         {
             return Err(invalid("MAS1 stop not included in selected native history within its deadline"));
         }
-        if native.get_sink() != tip {
+        if native.get_sink() != tip || super::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let subject = &self.descriptor;

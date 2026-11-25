@@ -9,7 +9,7 @@
 | TB1・RFC-0061、ADR-0229 | palw_tb1、private_tb1_close、remoteのtb1_exposure | 資格・署名・期限・finalityを検査。finality撤回後のshare公開を停止 | 隔離3プロセスの証跡あり。通常Nodeとholderの配信、再起動、EXEC/PANEL双方の端から端までの確認 |
 | FOW1・RFC-0062、ADR-0230 | TB1 EXEC登録、TIR実行、QF1 Readoutとwork carrier | 入力・seed・契約・Ticketの一致、採用basisに応じた評価条件 | 実LLM内部値から裁定・権利消費まで同一claimで追跡 |
 | QF1・RFC-0066、ADR-0234 | tir/lower、tir/exec、qf1_local、palw_qf1のCourt、qf1_terminal_court | REVIEW_HOLD。artifact、tokenizer、trace、Readoutの一致 | 資料の期限とreorg、実機評価、通常受付とFinal後の権利を隔離profileで照合。公開採掘は別途承認 |
-| MAD2・RFC-0067、ADR-0235 | 既存のMAS1 controlとmodel audit。T12の基準commitにはMAD2の規範が未収載 | 元genesisの管理操作を拒否。追加モデルの停止が承認に優先。BFT票をclaim認証に流用しない | kernel自動・BFT YES/NOの二経路、共通技術条件、原子的fork指定、停止集合・履歴を通常処理で検証 |
+| MAD2・RFC-0067、ADR-0235 | 非公開MAS1の案件受付・停止適用で、nativeのgenesis登録と選択台帳のclass・artifactを照合 | 元genesisの管理操作を拒否。追加モデルの停止が承認に優先。BFT票をclaim認証に流用しない | kernel自動・BFT YES/NOの二経路、共通技術条件、原子的fork指定、停止集合・履歴を通常処理で検証 |
 | MOE2・RFC-0064、ADR-0232 | palw_model_market_v1/moe2、private_moe2_settlement、remoteのexec_input/moe2 | 永久LPの移転・償還を拒否。過去cohortの資産・責任を保持 | 通常quoteとnative/EVM残高、同じ受賞権利の一回消費、支払と市場更新の原子性 |
 
 ## 保存台帳の基準
@@ -314,3 +314,14 @@ python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
 DAA 8602と8667の保存世代を調べると、実受賞時のrunには観測JSON、native validatorのreport、その2ファイルのSHA-256を記録したvalidationファイルがあった。旧ランナーが決済待ちを再開したrunには後ろの2ファイルが欠けていた。再開処理は3ファイルを元のバイト列で複製し、reportとcheckpoint内の監査内容、validationに記録された2つのhashを照合する。新しいcheckpointはvalidation自身のSHA-256も保存する。新しい形式で資料が欠けるか変わっていれば再開を拒否する。旧形式で両方の付属ファイルが欠けていれば、同じ保存ホームに残る過去runから同一観測の資料を探す。見つからない旧形式は従来どおりの資料だけを引き継ぐ。
 
 両保存世代の最新checkpointから一時ディレクトリへ2回続けて資料を引き継いだ。各世代で3ファイル193,715バイト、validationのSHA-256は `71b68e63c8937a415c90cad24d131d78bf4dbf99d9a26403cc8b51230196b50d`。当時のvalidator実行ファイルのhashを照合して再実行し、同じ受賞ブロックとquantum 0のreportがcheckpointと一致した。reorg時の個別受理ログは、退避済みの旧ログが欠けていても残るログを検索する。各ピアの受理イベントが必要な条件を維持する。`python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'` は102件成功。実受賞の決済は引き続き未確認。
+
+### MODEL_STOPの適用先と元genesisの保護
+
+非公開MAS1の案件受付と停止適用は、それぞれ対象classを指定してnativeの選択親でartifact rootを照合する。登録が見つからない場合、親またはrootが異なる場合は拒否する。ノードに固定されたgenesis登録（従来形式・TIR形式）にそのclass IDがあれば、BFTの管理対象から除く。停止の署名と包含を検査する間は、選択親とpruning import世代の安定も確認する。これらはローカルな適用条件で、既存の署名本文・wire IDは共通。
+
+隔離3プロセスでartifact/profile停止を2.34秒、共有rule停止を2.29秒で検証した。各ピアで正規登録された追加モデルに4席中3署名の停止を適用でき、市場を保持した。元genesisへの案件と停止適用、追加classにgenesisのartifactを渡した組合せ、reorgで外れた停止recordは拒否された。これは既存のMODEL_STOPを通じた保護の確認。MAD2のYES/NO採用、再審・解除、通常ネットワークでの有効化は未達。
+
+```sh
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture
+MISAKA_TEST_MAS1_RULE_STOP=1 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture
+```
