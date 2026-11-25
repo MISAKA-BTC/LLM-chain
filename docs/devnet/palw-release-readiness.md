@@ -498,3 +498,9 @@ python3 scripts/drills/measure_s3_retained_snapshots.py "$S3_GENERATIONS"
 ```
 
 第2回の残件を保存済みDAA 51258で再検証した。終端root・UTXO一致を確認した受信側から実TCPで履歴を要求し、供給側が履歴キャッシュのロックを保持して読み取りを開始した時点で切断した。切断から全flow・manager所有権の解放まで38.66秒、試験成功。元の10秒では足りなかった終了条件を再現し、90秒の供給側終了枠内で両ノードを閉じた。供給元118ファイルのハッシュも再照合した。再現は上の計測コマンドのphaseに `disconnect` と新しいログパスを指定する。第2回の短時間fixtureに対する終了条件は達成。全仕様の状態一致と公開運用予算は第8・9回で判定する。
+
+### 第3回 TB1 custody
+
+独立パッチ `33db510de` の停止・再試行判定をT12のholder署名経路に統合した。公開済みのRust呼出形式は `io::Result` を維持し、custody由来の停止理由をエラーに格納する。元のjournalのpath/inode検査、署名後のfinality再読込、pruning import世代検査を保持した。停止の記憶は署名、予約、観察の各入口でnative I/Oに優先する。停止マーカー同期後にもleased inodeを確認する。マーカーが一切残らない場合は別プロセスが元の予約を再署名できるため、永続化失敗時はholder・roundの独立した隔離を維持する必要がある。
+
+`RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p misaka-palw-remote --lib tb1_exposure::tests -- --test-threads=1` は12件成功。実際の署名返却、A→B→A、マーカー書込み・同期障害、journalの置換、pruning import中・世代切替、3プロセスの中断・再起動を含む。通常NodeとholderのEXEC・PANEL配信および資料の端から端までの確認は継続中。

@@ -5,8 +5,11 @@
 //! the accepting block on every reservation. The private close block commits to the
 //! round, fixed consumer set, policy and qualification at the scheduled score.
 use crate::monetary_material::try_exclusive_lease;
-use kaspa_consensus_core::palw_tb1::{qualification::Tb1Qualification, releases::Tb1HolderRelease};
-use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_native_settlement_v1::SettlementStopV1};
+use kaspa_consensus_core::errors::pruning::PruningImportError;
+use kaspa_consensus_core::palw_tb1::{Tb1PolynomialError, qualification::Tb1Qualification, releases::Tb1HolderRelease};
+use kaspa_consensus_core::{
+    Hash64, api::ConsensusApi, errors::consensus::ConsensusError, palw_native_settlement_v1::SettlementStopV1,
+};
 use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{
@@ -14,6 +17,7 @@ use std::{
     io::{self, Error, ErrorKind, Read, Seek, SeekFrom, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub mod exec_input;
@@ -27,14 +31,120 @@ const HEADER: usize = 8 + 64 + 4;
 const BODY: usize = 4 * 64 + 2 * 8; // accepting block, roots, signing message digest, original DAA window
 const RECORD: usize = BODY + 64;
 
+/// Failures encountered while opening or reserving durable TB1 holder custody.
+#[derive(Debug, thiserror::Error)]
+pub enum Tb1CustodyError {
+    #[error("TB1 exposed round halted after native reorg")]
+    Halted,
+    #[error("TB1 exposed round halted; marker durability unconfirmed: {0}")]
+    HaltPersistenceFailed(#[source] Arc<io::Error>),
+    #[error("TB1 custody is corrupt: {0}")]
+    Corrupt(&'static str),
+    #[error("TB1 enrollment differs from custody")]
+    EnrollmentMismatch,
+    #[error("TB1 exposure record checksum mismatch")]
+    ChecksumMismatch,
+    #[error("TB1 custody is leased by another holder process")]
+    JournalInUse,
+    #[error("TB1 RoundRef is empty or oversized")]
+    InvalidRound,
+    #[error("TB1 freeze has not reached the native finalized head")]
+    NotFinalized,
+    #[error("TB1 close is outside selected history")]
+    DifferentBranch,
+    #[error("native tip precedes the original TB1 release window")]
+    BeforeWindow,
+    #[error("TB1 original release deadline elapsed")]
+    DeadlineElapsed,
+    #[error("TB1 round already reserved for a different exposure")]
+    Conflict,
+    #[error("TB1 release rejected: {0:?}")]
+    InvalidRelease(Tb1PolynomialError),
+    #[error("TB1 release differs from holder enrollment")]
+    ReleaseEnrollmentMismatch,
+    #[error("{0}")]
+    NativeUnavailable(&'static str),
+    #[error("selected native state unavailable during pruning import")]
+    ImportInProgress,
+    #[error("native view changed during TB1 read ({tip})")]
+    ViewChanged { tip: Hash64 },
+    #[error("native custody read failed: {0}")]
+    NativeRead(#[source] ConsensusError),
+    #[error("TB1 custody could not read pruning import status: {0}")]
+    ImportRead(#[source] PruningImportError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tb1CustodyAction {
+    WaitForFinality,
+    WaitForWindow,
+    WaitForLease,
+    ReadNewView,
+    RestoreNativeData,
+    EndRound,
+    RejectInput,
+    KeepHalted,
+    InspectStorage,
+}
+
+impl Tb1CustodyError {
+    pub fn action(&self) -> Tb1CustodyAction {
+        use Tb1CustodyAction::*;
+        match self {
+            Self::NotFinalized => WaitForFinality,
+            Self::BeforeWindow => WaitForWindow,
+            Self::JournalInUse => WaitForLease,
+            Self::ImportInProgress | Self::ViewChanged { .. } => ReadNewView,
+            Self::NativeUnavailable(_) | Self::NativeRead(_) | Self::ImportRead(_) => RestoreNativeData,
+            Self::DeadlineElapsed => EndRound,
+            Self::Halted | Self::HaltPersistenceFailed(_) => KeepHalted,
+            Self::Corrupt(_) | Self::ChecksumMismatch | Self::Io(_) => InspectStorage,
+            Self::DifferentBranch
+            | Self::EnrollmentMismatch
+            | Self::InvalidRound
+            | Self::Conflict
+            | Self::InvalidRelease(_)
+            | Self::ReleaseEnrollmentMismatch => RejectInput,
+        }
+    }
+}
+
+// The adjoining publication API uses io::Result. Preserve its existing error kinds.
+impl From<Tb1CustodyError> for io::Error {
+    fn from(error: Tb1CustodyError) -> Self {
+        let kind = match error {
+            Tb1CustodyError::Io(source) => return source,
+            Tb1CustodyError::NativeUnavailable(_) | Tb1CustodyError::NotFinalized | Tb1CustodyError::ViewChanged { .. } => {
+                ErrorKind::WouldBlock
+            }
+            Tb1CustodyError::BeforeWindow | Tb1CustodyError::JournalInUse | Tb1CustodyError::ImportInProgress => ErrorKind::WouldBlock,
+            Tb1CustodyError::DeadlineElapsed => ErrorKind::TimedOut,
+            Tb1CustodyError::NativeRead(_) | Tb1CustodyError::ImportRead(_) => ErrorKind::Other,
+            Tb1CustodyError::Halted
+            | Tb1CustodyError::HaltPersistenceFailed(_)
+            | Tb1CustodyError::Corrupt(_)
+            | Tb1CustodyError::EnrollmentMismatch
+            | Tb1CustodyError::ChecksumMismatch
+            | Tb1CustodyError::InvalidRound
+            | Tb1CustodyError::DifferentBranch
+            | Tb1CustodyError::Conflict
+            | Tb1CustodyError::InvalidRelease(_)
+            | Tb1CustodyError::ReleaseEnrollmentMismatch => ErrorKind::InvalidData,
+        };
+        Self::new(kind, error)
+    }
+}
+
 fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidData, message)
 }
 
-fn binding(round: &[u8], key: &MLDSA65VerificationKey) -> io::Result<[u8; 64]> {
-    let length = u32::try_from(round.len()).map_err(|_| invalid("oversized TB1 RoundRef"))?;
+fn binding(round: &[u8], key: &MLDSA65VerificationKey) -> Result<[u8; 64], Tb1CustodyError> {
+    let length = u32::try_from(round.len()).map_err(|_| Tb1CustodyError::InvalidRound)?;
     if length == 0 {
-        return Err(invalid("empty TB1 RoundRef"));
+        return Err(Tb1CustodyError::InvalidRound);
     }
     Ok(Sha3_512::new()
         .chain_update(b"MISAKA/private/TB1/holder-journal/v1")
@@ -87,10 +197,10 @@ impl Tb1HolderFreeze {
         let freeze = Self::resolve_in_branch(native, accepting_block, closure, qualified)?;
         let selected = native.is_chain_ancestor_of(accepting_block, tip).map_err(Error::other)?;
         if native.get_sink() != tip {
-            return Err(Error::new(ErrorKind::WouldBlock, "TB1 close view moved"));
+            return Err(Tb1CustodyError::ViewChanged { tip }.into());
         }
         if !selected {
-            return Err(invalid("TB1 close is outside selected history"));
+            return Err(Tb1CustodyError::DifferentBranch.into());
         }
         Ok(freeze)
     }
@@ -115,28 +225,28 @@ impl Tb1HolderFreeze {
         })
     }
 
-    fn check_deadline(self, daa: u64) -> io::Result<()> {
+    fn check_deadline(self, daa: u64) -> Result<(), Tb1CustodyError> {
         if daa >= self.deadline_exclusive_daa {
-            return Err(Error::new(ErrorKind::TimedOut, "TB1 original release deadline elapsed"));
+            return Err(Tb1CustodyError::DeadlineElapsed);
         }
         Ok(())
     }
 
     // Finality may still be unavailable at expiry. A coherent selected tip
     // supplies the deadline clock without granting permission to release.
-    fn check_tip_deadline(self, native: &dyn ConsensusApi) -> io::Result<()> {
+    fn check_tip_deadline(self, native: &dyn ConsensusApi) -> Result<(), Tb1CustodyError> {
         let tip = native.get_sink();
-        let daa = native.get_header(tip).map_err(Error::other)?.daa_score;
+        let daa = native.get_header(tip).map_err(Tb1CustodyError::NativeRead)?.daa_score;
         if native.get_sink() != tip {
-            return Err(ErrorKind::WouldBlock.into());
+            return Err(Tb1CustodyError::ViewChanged { tip });
         }
         self.check_deadline(daa)
     }
 
-    fn check_window(self, daa: u64) -> io::Result<()> {
+    fn check_window(self, daa: u64) -> Result<(), Tb1CustodyError> {
         self.check_deadline(daa)?;
         if daa < self.release_from_daa {
-            return Err(invalid("native tip outside original TB1 release window"));
+            return Err(Tb1CustodyError::BeforeWindow);
         }
         Ok(())
     }
@@ -150,19 +260,23 @@ enum AnchorState {
 
 // Snapshot generation names the selected sink. Missing native data gives no
 // verdict; it cannot establish either stability or a deep reorg.
-fn anchor_state(native: &dyn ConsensusApi, anchor: Hash64) -> io::Result<(AnchorState, u64, Hash64)> {
+fn anchor_state(native: &dyn ConsensusApi, anchor: Hash64) -> Result<(AnchorState, u64, Hash64), Tb1CustodyError> {
     let snapshot = native
         .get_native_settlement_snapshot()
-        .map_err(Error::other)?
-        .ok_or_else(|| Error::new(ErrorKind::WouldBlock, "native settlement unavailable"))?;
+        .map_err(Tb1CustodyError::NativeRead)?
+        .ok_or_else(|| Tb1CustodyError::NativeUnavailable("native settlement unavailable"))?;
     let sink = snapshot.generation;
     if native.get_sink() != sink {
-        return Err(Error::new(ErrorKind::WouldBlock, "native settlement generation moved"));
+        return Err(Tb1CustodyError::ViewChanged { tip: sink });
     }
-    let state = if !native.is_chain_ancestor_of(anchor, sink).map_err(Error::other)? {
+    let state = if !native.is_chain_ancestor_of(anchor, sink).map_err(Tb1CustodyError::NativeRead)? {
         AnchorState::Detached
     } else if let Some(head) = snapshot.finalized {
-        if native.is_chain_ancestor_of(anchor, head).map_err(Error::other)? { AnchorState::Finalized } else { AnchorState::Pending }
+        if native.is_chain_ancestor_of(anchor, head).map_err(Tb1CustodyError::NativeRead)? {
+            AnchorState::Finalized
+        } else {
+            AnchorState::Pending
+        }
     } else if snapshot.stop == Some(SettlementStopV1::FinalizedConflict) {
         AnchorState::Pending
     } else {
@@ -170,46 +284,56 @@ fn anchor_state(native: &dyn ConsensusApi, anchor: Hash64) -> io::Result<(Anchor
         // that finalized it. Distinguish a named withdrawal from missing data.
         let prior = native
             .get_native_safe_readiness()
-            .map_err(Error::other)?
+            .map_err(Tb1CustodyError::NativeRead)?
             .filter(|r| r.generation == sink && r.stop == snapshot.stop)
             .and_then(|r| r.finalized.withdrawn_from)
-            .ok_or_else(|| Error::new(ErrorKind::WouldBlock, "native finalized head unavailable"))?;
-        if !native.is_chain_ancestor_of(anchor, prior).map_err(Error::other)? {
-            return Err(Error::new(ErrorKind::WouldBlock, "native withdrawal does not identify this freeze"));
+            .ok_or_else(|| Tb1CustodyError::NativeUnavailable("native finalized head unavailable"))?;
+        if !native.is_chain_ancestor_of(anchor, prior).map_err(Tb1CustodyError::NativeRead)? {
+            return Err(Tb1CustodyError::NativeUnavailable("native withdrawal does not identify this freeze"));
         }
         AnchorState::Pending
     };
-    let sink_daa = native.get_header(sink).map_err(Error::other)?.daa_score;
-    if native.get_native_settlement_snapshot().map_err(Error::other)?.as_ref() != Some(&snapshot) || native.get_sink() != sink {
-        return Err(Error::new(ErrorKind::WouldBlock, "native settlement changed during custody read"));
+    let sink_daa = native.get_header(sink).map_err(Tb1CustodyError::NativeRead)?.daa_score;
+    if native.get_native_settlement_snapshot().map_err(Tb1CustodyError::NativeRead)?.as_ref() != Some(&snapshot)
+        || native.get_sink() != sink
+    {
+        return Err(Tb1CustodyError::ViewChanged { tip: sink });
     }
     Ok((state, sink_daa, sink))
 }
 
 // A pruning import can replace local state without changing the selected hash.
 // A transient view must neither authorize a release nor permanently halt custody.
-fn stable_import_epoch(native: &dyn ConsensusApi) -> io::Result<u64> {
-    let (session, stable) = native.pruning_import_status().map_err(Error::other)?;
+fn stable_import_epoch(native: &dyn ConsensusApi) -> Result<u64, Tb1CustodyError> {
+    let (session, stable) = native.pruning_import_status().map_err(Tb1CustodyError::ImportRead)?;
     if !stable || session.active.is_some() || session.utxos_started || session.utxos_imported {
-        return Err(Error::new(ErrorKind::WouldBlock, "selected native state unavailable during pruning import"));
+        return Err(Tb1CustodyError::ImportInProgress);
     }
     Ok(session.epoch)
 }
 
-fn custody_anchor_state(native: &dyn ConsensusApi, anchor: Hash64, epoch: u64) -> io::Result<(AnchorState, u64, Hash64)> {
+fn custody_anchor_state(native: &dyn ConsensusApi, anchor: Hash64, epoch: u64) -> Result<(AnchorState, u64, Hash64), Tb1CustodyError> {
     if stable_import_epoch(native)? != epoch {
-        return Err(Error::new(ErrorKind::WouldBlock, "TB1 custody import epoch changed"));
+        return Err(Tb1CustodyError::ViewChanged { tip: native.get_sink() });
     }
     let view = anchor_state(native, anchor)?;
     if stable_import_epoch(native)? != epoch {
-        return Err(Error::new(ErrorKind::WouldBlock, "TB1 custody import epoch changed"));
+        return Err(Tb1CustodyError::ViewChanged { tip: native.get_sink() });
     }
     Ok(view)
 }
 
 /// Per holder key and RoundRef. Slot, qualification and freeze cannot select
 /// a different journal file. Only a digest of the private shares is retained.
+///
+/// Once a withdrawal is observed this handle stays halted. Cross-process
+/// recovery requires the marker to survive. If its persistence fails and no
+/// bytes survive, a reopened journal cannot distinguish a return to the
+/// original branch from uninterrupted finality. Keep this holder/round
+/// quarantined across close, restart and restore using independent durable
+/// state in that case. A partial marker makes the journal unreadable.
 pub struct Tb1ExposureJournal {
+    halt: Option<Result<(), Arc<io::Error>>>,
     file: File,
     path: PathBuf,
     directory: File,
@@ -227,7 +351,8 @@ impl Tb1ExposureJournal {
         let mut file = options().create_new(true).open(location(dir, &id))?;
         file.write_all(&header(&id, slot))?;
         file.sync_all()?;
-        directory.sync_all()
+        directory.sync_all()?;
+        Ok(())
     }
 
     pub fn resume(dir: &Path, round: &[u8], key: &MLDSA65VerificationKey, slot: u32) -> io::Result<Self> {
@@ -235,10 +360,11 @@ impl Tb1ExposureJournal {
         let path = std::path::absolute(location(dir, &id))?;
         let file = options().open(&path)?;
         if !file.metadata()?.is_file() {
-            return Err(invalid("TB1 custody is not a regular file"));
+            return Err(Tb1CustodyError::Corrupt("TB1 custody is not a regular file").into());
         }
-        try_exclusive_lease(&file)?;
-        let mut journal = Self { file, path, directory: File::open(dir)?, id, key: key.clone(), slot };
+        try_exclusive_lease(&file)
+            .map_err(|error| if error.kind() == ErrorKind::WouldBlock { Tb1CustodyError::JournalInUse } else { error.into() })?;
+        let mut journal = Self { halt: None, file, path, directory: File::open(dir)?, id, key: key.clone(), slot };
         journal.read_record()?;
         Ok(journal)
     }
@@ -252,40 +378,79 @@ impl Tb1ExposureJournal {
         Ok(())
     }
 
-    fn read_record(&mut self) -> io::Result<Option<[u8; BODY]>> {
+    fn check_halt(&self) -> Result<(), Tb1CustodyError> {
+        match &self.halt {
+            Some(Ok(())) => Err(Tb1CustodyError::Halted),
+            Some(Err(source)) => Err(Tb1CustodyError::HaltPersistenceFailed(source.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn read_record(&mut self) -> Result<Option<[u8; BODY]>, Tb1CustodyError> {
+        self.check_halt()?;
         self.check_journal_path()?;
         self.file.rewind()?;
         let mut stored_header = [0; HEADER];
-        self.file.read_exact(&mut stored_header)?;
+        self.file.read_exact(&mut stored_header).map_err(|error| {
+            if error.kind() == ErrorKind::UnexpectedEof {
+                Tb1CustodyError::Corrupt("incomplete TB1 enrollment header")
+            } else {
+                error.into()
+            }
+        })?;
+        if &stored_header[..MAGIC.len()] != MAGIC {
+            return Err(Tb1CustodyError::Corrupt("invalid TB1 custody header"));
+        }
         if stored_header != header(&self.id, self.slot) {
-            return Err(invalid("TB1 enrollment differs from custody"));
+            return Err(Tb1CustodyError::EnrollmentMismatch);
         }
         let size = self.file.metadata()?.len();
         if size == HEADER as u64 {
             return Ok(None);
         }
         if size != (HEADER + RECORD) as u64 && size != (HEADER + RECORD + 64) as u64 {
-            return Err(invalid("incomplete or oversized TB1 exposure record"));
+            return Err(Tb1CustodyError::Corrupt("incomplete or oversized TB1 exposure record"));
         }
         let mut body = [0; BODY];
         let mut checksum = [0; 64];
         self.file.read_exact(&mut body)?;
         self.file.read_exact(&mut checksum)?;
         if Self::checksum(&stored_header, &body) != checksum {
-            return Err(invalid("TB1 exposure record checksum mismatch"));
+            return Err(Tb1CustodyError::ChecksumMismatch);
         }
         if size > (HEADER + RECORD) as u64 {
             let mut abort = [0; 64];
             self.file.read_exact(&mut abort)?;
             if abort != Self::abort_marker(&checksum) {
-                return Err(invalid("invalid TB1 exposure abort record"));
+                return Err(Tb1CustodyError::Corrupt("invalid TB1 exposure abort record"));
             }
             // The writer may have failed after the append and before a sync.
-            self.file.sync_all()?;
-            self.directory.sync_all()?;
-            return Err(invalid("TB1 exposed round halted after native reorg"));
+            return Err(self.halt_round(None));
         }
         Ok(Some(body))
+    }
+
+    // Latch before any fallible I/O. Even an unsuccessful first append must
+    // prevent both observation and reservation from consulting branch A again.
+    fn halt_round(&mut self, append: Option<[u8; 64]>) -> Tb1CustodyError {
+        self.halt = Some(Ok(()));
+        let mut persist = || -> io::Result<()> {
+            if let Some(marker) = append {
+                self.file.seek(SeekFrom::End(0))?;
+                self.file.write_all(&marker)?;
+            }
+            self.file.sync_all()?;
+            self.directory.sync_all()?;
+            self.check_journal_path()
+        };
+        match persist() {
+            Ok(()) => Tb1CustodyError::Halted,
+            Err(error) => {
+                let source = Arc::new(error);
+                self.halt = Some(Err(source.clone()));
+                Tb1CustodyError::HaltPersistenceFailed(source)
+            }
+        }
     }
 
     fn checksum(header: &[u8; HEADER], body: &[u8; BODY]) -> [u8; 64] {
@@ -297,8 +462,8 @@ impl Tb1ExposureJournal {
     }
 
     /// Observe the recorded accepting block even if the replacement branch
-    /// has no release to send. Once detached, an exposed round stays halted
-    /// across an A-B-A reorg and process restart.
+    /// has no release to send. Observed finality loss halts this handle. A
+    /// durable abort marker carries the halt across restart and branch return.
     pub fn observe_branch(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
         if let Some(body) = self.read_record()? {
             self.check_exposed(native, &body, stable_import_epoch(native)?)?;
@@ -306,18 +471,14 @@ impl Tb1ExposureJournal {
         Ok(())
     }
 
-    fn check_exposed(&mut self, native: &dyn ConsensusApi, body: &[u8; BODY], epoch: u64) -> io::Result<u64> {
+    fn check_exposed(&mut self, native: &dyn ConsensusApi, body: &[u8; BODY], epoch: u64) -> Result<u64, Tb1CustodyError> {
         let anchor = Hash64::from_bytes(body[..64].try_into().expect("fixed anchor width"));
         let (state, daa, _) = custody_anchor_state(native, anchor, epoch)?;
         match state {
             AnchorState::Finalized => Ok(daa),
             AnchorState::Pending | AnchorState::Detached => {
                 let checksum = Self::checksum(&header(&self.id, self.slot), body);
-                self.file.seek(SeekFrom::End(0))?;
-                self.file.write_all(&Self::abort_marker(&checksum))?;
-                self.file.sync_all()?;
-                self.directory.sync_all()?;
-                Err(invalid("TB1 exposed round halted after native reorg"))
+                Err(self.halt_round(Some(Self::abort_marker(&checksum))))
             }
         }
     }
@@ -335,6 +496,7 @@ impl Tb1ExposureJournal {
         randomness: [u8; 32],
     ) -> io::Result<MLDSA65Signature> {
         use kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT;
+        self.check_halt()?;
         if key.verification_key.as_slice() != self.key.as_slice() {
             return Err(invalid("TB1 signing key differs from holder enrollment"));
         }
@@ -361,7 +523,8 @@ impl Tb1ExposureJournal {
         row: &Tb1HolderRelease<'_>,
         byte_limit: usize,
     ) -> io::Result<Vec<u8>> {
-        self.reserve_at_epoch(native, freeze, qualified, row, byte_limit, stable_import_epoch(native)?)
+        self.check_halt()?;
+        Ok(self.reserve_at_epoch(native, freeze, qualified, row, byte_limit, stable_import_epoch(native)?)?)
     }
 
     fn reserve_at_epoch(
@@ -372,21 +535,19 @@ impl Tb1ExposureJournal {
         row: &Tb1HolderRelease<'_>,
         byte_limit: usize,
         epoch: u64,
-    ) -> io::Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, Tb1CustodyError> {
         let previous = self.read_record()?;
         if let Some(saved) = &previous {
             let daa = self.check_exposed(native, saved, epoch)?;
             freeze.check_window(daa)?;
         }
-        let message = qualified
-            .holder_release_message(row, &self.key, byte_limit)
-            .map_err(|_| invalid("TB1 release differs from qualification, signing key or size limit"))?;
+        let message = qualified.holder_release_message(row, &self.key, byte_limit).map_err(Tb1CustodyError::InvalidRelease)?;
         if row.context.qual_root != freeze.qual_root
             || row.context.freeze_id != freeze.freeze_id
             || row.holder_slot != self.slot as usize
             || binding(row.context.round_ref, &self.key)? != self.id
         {
-            return Err(invalid("TB1 release differs from holder enrollment"));
+            return Err(Tb1CustodyError::ReleaseEnrollmentMismatch);
         }
         let mut body = [0; BODY];
         body[..64].copy_from_slice(freeze.accepting_block.as_byte_slice());
@@ -396,14 +557,14 @@ impl Tb1ExposureJournal {
         body[256..264].copy_from_slice(&freeze.release_from_daa.to_be_bytes());
         body[264..].copy_from_slice(&freeze.deadline_exclusive_daa.to_be_bytes());
         match previous {
-            Some(previous) if previous != body => return Err(invalid("TB1 round already reserved for a different exposure")),
+            Some(previous) if previous != body => return Err(Tb1CustodyError::Conflict),
             Some(_) => {}
             None => {
                 freeze.check_tip_deadline(native)?;
                 let (state, daa, _) = custody_anchor_state(native, freeze.accepting_block, epoch)?;
                 freeze.check_window(daa)?;
                 if !matches!(state, AnchorState::Finalized) {
-                    return Err(Error::new(ErrorKind::WouldBlock, "TB1 freeze has not reached the native finalized head"));
+                    return Err(Tb1CustodyError::NotFinalized);
                 }
                 let checksum = Self::checksum(&header(&self.id, self.slot), &body);
                 self.file.seek(SeekFrom::End(0))?;

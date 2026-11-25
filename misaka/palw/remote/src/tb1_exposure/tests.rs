@@ -246,7 +246,12 @@ fn custody_process() {
     let shares = shares(slot);
     let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
     let dir = Path::new(&dir);
-    let mut journal = Tb1ExposureJournal::resume(dir, ROUND, &PUBLIC[slot], slot as u32).unwrap();
+    let resumed = Tb1ExposureJournal::resume(dir, ROUND, &PUBLIC[slot], slot as u32);
+    if mode == "expect-halted" {
+        assert!(matches!(resumed.err().as_ref().map(custody_cause), Some(Tb1CustodyError::Halted)));
+        return;
+    }
+    let mut journal = resumed.unwrap();
     match mode.as_str() {
         "kill-before-signature" => {
             journal.reserve_signing_message(&A, freeze(context), &qualified(), &row, LIMIT).unwrap();
@@ -447,11 +452,13 @@ fn observed_finality_loss_halts_across_branch_return_and_restart() {
     let mut journal = Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0).unwrap();
     assert!(journal.reserve_signing_message(&pending, freeze(original()), &q, &row, LIMIT).is_err());
     assert!(journal.reserve_signing_message(&B, freeze(original()), &q, &row, LIMIT).is_err());
-    for closed in [
-        Tb1HolderFreeze { release_from_daa: 20, ..freeze(original()) },
-        Tb1HolderFreeze { deadline_exclusive_daa: 19, ..freeze(original()) },
+    for (window, action, kind) in [
+        (Tb1HolderFreeze { release_from_daa: 20, ..freeze(original()) }, Tb1CustodyAction::WaitForWindow, ErrorKind::WouldBlock),
+        (Tb1HolderFreeze { deadline_exclusive_daa: 19, ..freeze(original()) }, Tb1CustodyAction::EndRound, ErrorKind::TimedOut),
     ] {
-        assert!(journal.reserve_signing_message(&A, closed, &q, &row, LIMIT).is_err());
+        let error = journal.reserve_signing_message(&A, window, &q, &row, LIMIT).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(custody_cause(&error).action(), action);
     }
     assert!(journal.read_record().unwrap().is_none());
     journal.reserve_signing_message(&A, freeze(original()), &q, &row, LIMIT).unwrap();
@@ -574,4 +581,116 @@ fn pruning_import_withholds_release_and_preserves_reserved_round() {
     assert_eq!(journal.observe_branch(&transitioning).unwrap_err().kind(), ErrorKind::WouldBlock);
     drop(journal);
     assert!(sign(&mut resume(), &replaced).is_ok());
+}
+
+fn custody_cause(error: &io::Error) -> &Tb1CustodyError {
+    error.get_ref().unwrap().downcast_ref::<Tb1CustodyError>().unwrap()
+}
+
+#[test]
+fn custody_errors_keep_their_action_and_transport_kind() {
+    use ErrorKind::*;
+    use Tb1CustodyAction::*;
+    use Tb1CustodyError as E;
+    for (error, action, kind) in [
+        (E::BeforeWindow, WaitForWindow, WouldBlock),
+        (E::ImportInProgress, ReadNewView, WouldBlock),
+        (
+            E::ImportRead(PruningImportError::PruningPointImportContextUnavailable(block(3), "unavailable".into())),
+            RestoreNativeData,
+            Other,
+        ),
+        (E::NotFinalized, WaitForFinality, WouldBlock),
+        (E::JournalInUse, WaitForLease, WouldBlock),
+        (E::ViewChanged { tip: block(3) }, ReadNewView, WouldBlock),
+        (E::NativeUnavailable("missing"), RestoreNativeData, WouldBlock),
+        (E::NativeRead(ConsensusError::HeaderNotFound(block(3))), RestoreNativeData, Other),
+        (E::DeadlineElapsed, EndRound, TimedOut),
+        (E::Halted, KeepHalted, InvalidData),
+        (E::HaltPersistenceFailed(Arc::new(Error::from(PermissionDenied))), KeepHalted, InvalidData),
+        (E::Corrupt("header"), InspectStorage, InvalidData),
+        (E::ChecksumMismatch, InspectStorage, InvalidData),
+        (E::DifferentBranch, RejectInput, InvalidData),
+        (E::EnrollmentMismatch, RejectInput, InvalidData),
+        (E::InvalidRound, RejectInput, InvalidData),
+        (E::Conflict, RejectInput, InvalidData),
+        (E::InvalidRelease(Tb1PolynomialError::ReleaseTiming), RejectInput, InvalidData),
+        (E::ReleaseEnrollmentMismatch, RejectInput, InvalidData),
+    ] {
+        assert_eq!(error.action(), action);
+        let converted = io::Error::from(error);
+        assert_eq!(converted.kind(), kind);
+        assert_eq!(converted.get_ref().unwrap().downcast_ref::<E>().unwrap().action(), action);
+    }
+    let raw = E::Io(Error::from_raw_os_error(libc::ENOSPC));
+    assert_eq!(raw.action(), InspectStorage);
+    assert_eq!(io::Error::from(raw).raw_os_error(), Some(libc::ENOSPC));
+}
+
+#[test]
+fn failed_abort_append_halts_on_branch_return_even_with_no_marker() {
+    let dir = tempdir().unwrap();
+    let key = &PUBLIC[0];
+    let row = Tb1HolderRelease { context: original(), holder_slot: 0, shares: &shares(0) };
+    Tb1ExposureJournal::provision(dir.path(), ROUND, key, 0).unwrap();
+    let mut journal = Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0).unwrap();
+    journal.reserve_signing_message(&A, freeze(original()), &QUALIFIED, &row, LIMIT).unwrap();
+    let path = location(dir.path(), &journal.id);
+    // Keep the original leased descriptor alive while forcing write_all to fail.
+    let lease = std::mem::replace(&mut journal.file, File::open(path).unwrap());
+    let pending = Branch { tip: 3, finalized: Some(1) };
+    for error in [
+        journal.observe_branch(&pending).unwrap_err(),
+        journal.observe_branch(&A).unwrap_err(),
+        journal.sign_release(&A, freeze(original()), &QUALIFIED, &row, LIMIT, &KEYS[0], [9; 32]).err().expect("signing halted"),
+    ] {
+        let error = custody_cause(&error);
+        assert_eq!(error.action(), Tb1CustodyAction::KeepHalted);
+        assert!(matches!(error, Tb1CustodyError::HaltPersistenceFailed(source) if source.raw_os_error() == Some(libc::EBADF)));
+    }
+    assert_eq!(lease.metadata().unwrap().len(), (HEADER + RECORD) as u64);
+    drop(journal);
+    drop(lease);
+    // Explicit guarantee boundary: a new process sees only the old reservation.
+    child(dir.path(), 0, "sign-original");
+}
+
+#[test]
+fn sync_failure_keeps_halt_for_new_and_preexisting_markers() {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let dir = tempdir().unwrap();
+    let key = &PUBLIC[0];
+    let row = Tb1HolderRelease { context: original(), holder_slot: 0, shares: &shares(0) };
+    Tb1ExposureJournal::provision(dir.path(), ROUND, key, 0).unwrap();
+    let mut journal = Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0).unwrap();
+    journal.reserve_signing_message(&A, freeze(original()), &QUALIFIED, &row, LIMIT).unwrap();
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    journal.directory = File::from(OwnedFd::from(socket));
+    let expected = journal.directory.sync_all().unwrap_err().raw_os_error().unwrap();
+    let check = |error: Tb1CustodyError| {
+        assert_eq!(error.action(), Tb1CustodyAction::KeepHalted);
+        assert!(matches!(error, Tb1CustodyError::HaltPersistenceFailed(source) if source.raw_os_error() == Some(expected)));
+    };
+    check(journal.observe_branch(&B).unwrap_err().downcast::<Tb1CustodyError>().unwrap());
+    check(
+        journal
+            .sign_release(&A, freeze(original()), &QUALIFIED, &row, LIMIT, &KEYS[0], [9; 32])
+            .err()
+            .expect("signing halted")
+            .downcast::<Tb1CustodyError>()
+            .unwrap(),
+    );
+    assert_eq!(journal.file.metadata().unwrap().len(), (HEADER + RECORD + 64) as u64);
+    // Reconstruct the state just before resume calls read_record, retaining the failing descriptor.
+    let mut reopening = Tb1ExposureJournal { halt: None, ..journal };
+    check(reopening.read_record().unwrap_err());
+    check(reopening.observe_branch(&A).unwrap_err().downcast::<Tb1CustodyError>().unwrap());
+    let path = location(dir.path(), &reopening.id);
+    drop(reopening);
+    child(dir.path(), 0, "expect-halted");
+    // Model a crash that leaves only a prefix of the marker.
+    OpenOptions::new().write(true).open(path).unwrap().set_len((HEADER + RECORD + 1) as u64).unwrap();
+    assert!(
+        matches!(Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0), Err(ref error) if matches!(custody_cause(error), Tb1CustodyError::Corrupt(_)))
+    );
 }
