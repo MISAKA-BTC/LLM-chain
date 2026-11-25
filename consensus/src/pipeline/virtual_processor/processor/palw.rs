@@ -1043,26 +1043,24 @@ impl VirtualStateProcessor {
         // never above. Below the fence (every shipped network) the frontier rule, unchanged.
         let gate_c =
             state_params.rfc0018_v1().is_some_and(|mirror| mirror.gate_c_at(state.last_point().map_or(0, |point| point.daa_score)));
-        if gate_c {
-            // Two bounds, both independent of whether anything certifies: the progress ceiling (open claims, courts, undecided
-            // certifications) and the ROLLBACK bound — the lowest frontier a still-open conviction window could move the frontier
-            // back to (§7.5a/§7.7). Pruning never passes a point that may become the frontier again.
-            let progress = kaspa_consensus_core::palw_security_certification_v1::palw_pruning_progress_ceiling_v1(&state);
-            let rollback = kaspa_consensus_core::palw_security_certification_v1::palw_frontier_rollback_bound_v1(&state, state_params);
-            return match (progress, rollback) {
-                (None, None) => true,
-                (a, b) => header.blue_score <= a.into_iter().chain(b).min().unwrap_or(u64::MAX),
+        let claim_local = state_params.claim_local_settlement_active_at(state.last_point().map_or(0, |point| point.daa_score));
+        if gate_c || claim_local {
+            let progress = match kaspa_consensus_core::palw_security_certification_v1::checked_pruning_progress_ceiling_v1(&state, state_params) {
+                Ok(progress) => progress,
+                Err(reason) => {
+                    warn!("PALW pruning held at candidate {candidate_point}: {reason}");
+                    return false;
+                }
             };
+            if progress.is_some_and(|ceiling| header.blue_score > ceiling) {
+                return false;
+            }
         }
-        // **RFC-0023 stage 2 (`palw_claim_local_settlement_v1`)**: the frontier is now the claim-local IRREVERSIBLE frontier and may
-        // stand above an unrelated unresolved claim. Pruning keeps the conservative progress bound as well (below the oldest open claim
-        // and undecided certification), so A's block history stays until A resolves; the checkpoint row additionally carries A's
-        // liability material through the pruning-point carriage. Below the fence: the frontier rule, unchanged.
-        if state_params.claim_local_settlement_active_at(state.last_point().map_or(0, |point| point.daa_score))
-            && kaspa_consensus_core::palw_security_certification_v1::palw_pruning_progress_ceiling_v1(&state)
-                .is_some_and(|ceiling| header.blue_score > ceiling)
-        {
-            return false;
+        // Gate C also preserves the lowest frontier a conviction could restore.
+        // Below Gate C the ordinary frontier still applies after the claim-local check.
+        if gate_c {
+            return kaspa_consensus_core::palw_security_certification_v1::palw_frontier_rollback_bound_v1(&state, state_params)
+                .is_none_or(|ceiling| header.blue_score <= ceiling);
         }
         kaspa_consensus_core::palw_fork_authority_v2::pruning_point_allowed_v2(header.blue_score, frontier)
     }

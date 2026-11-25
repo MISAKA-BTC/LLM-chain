@@ -761,21 +761,46 @@ pub fn palw_consensus_credit_anchor_v1(governs: bool, certified: bool, source: &
 /// certification is still undecided (its prosecution window and draws still read its history). `None`: nothing holds history, the
 /// caller's own bound (the chain point) applies.
 pub fn palw_pruning_progress_ceiling_v1(state: &PalwChainStateV2) -> Option<u64> {
-    let oldest_unresolved = state.unresolved_first_blue_score_v1();
-    let pending_certification = state.kernel_route_state_v1().and_then(|route| {
-        route
-            .aux
-            .range((PALW_SECURITY_CERTIFICATION_TABLE_V1, Vec::new())..(PALW_SECURITY_CERTIFICATION_TABLE_V1 + 1, Vec::new()))
-            .filter(|((_, key), _)| key.first() == Some(&CERTIFICATION_CLAIM_PREFIX_V1))
-            .filter_map(|(_, bytes)| borsh::from_slice::<PalwClaimCertificationRowV1>(bytes).ok())
-            .filter(|row| row.outcome.is_none())
-            .filter_map(|row| state.claim(&Hash64::from_bytes(row.claim)).map(|claim| claim.accepted_blue_score))
-            .min()
-    });
-    match (oldest_unresolved, pending_certification) {
-        (None, None) => None,
-        (a, b) => Some(a.into_iter().chain(b).min().unwrap_or(0).saturating_sub(1)),
+    chain_certification_pruning_ceiling(state).unwrap_or(Some(0))
+}
+
+/// A missing claim behind an undecided row, or an unreadable or miskeyed
+/// certification, leaves its retention obligation unknown. Do not advance pruning.
+pub fn checked_pruning_progress_ceiling_v1(
+    state: &PalwChainStateV2,
+    params: &crate::palw_state_v2::PalwStateParamsV2,
+) -> Result<Option<u64>, &'static str> {
+    let ceiling = chain_certification_pruning_ceiling(state)?;
+    let route = state.kernel_route_state_v1();
+    for (id, claim) in state.claims_iter() {
+        if matches!(claim.phase, PalwClaimPhaseV2::Final { .. }) && crate::palw_rfc0018_v1::palw_gate_c_governs_v1(params, claim) {
+            let key = certification_claim_key_v1(&palw_certification_id_v1(id));
+            if route.is_none_or(|route| !route.aux.contains_key(&(PALW_SECURITY_CERTIFICATION_TABLE_V1, key))) {
+                return Err("governed Final lacks its Gate C row");
+            }
+        }
     }
+    Ok(ceiling)
+}
+
+fn chain_certification_pruning_ceiling(state: &PalwChainStateV2) -> Result<Option<u64>, &'static str> {
+    let mut earliest = state.unresolved_first_blue_score_v1();
+    if let Some(route) = state.kernel_route_state_v1() {
+        let table = PALW_SECURITY_CERTIFICATION_TABLE_V1;
+        let prefix = CERTIFICATION_CLAIM_PREFIX_V1;
+        for ((_, key), bytes) in route.aux.range((table, vec![prefix])..(table, vec![prefix + 1])) {
+            let row: PalwClaimCertificationRowV1 = borsh::from_slice(bytes).map_err(|_| "unreadable Gate C claim row")?;
+            let id = Hash64::from_bytes(row.claim);
+            if key[1..] != palw_certification_id_v1(&id) {
+                return Err("Gate C row key differs from claim");
+            }
+            if row.outcome.is_none() {
+                let score = state.claim(&id).ok_or("undecided Gate C claim absent")?.accepted_blue_score;
+                earliest = Some(earliest.map_or(score, |old| old.min(score)));
+            }
+        }
+    }
+    Ok(earliest.map(|score| score.saturating_sub(1)))
 }
 
 // ---- analysis (the residual assumption, reported; never a gate) ----------------------------------------------------------------

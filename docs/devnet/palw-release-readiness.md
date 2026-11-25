@@ -1138,3 +1138,11 @@ FPC1を保存する際は既存Borsh形式のままジョブ、prompt、capture�
 独立抽選と投票を行うcore fixtureから、決済foldと同じCourt判定を呼ぶ。親で未決・支払時だけ認証済み、逆に支払時に未決、認証対象欠落、資金提供者への受取人差替え、同じbondの受取payload変更、Court承認撤回直後を検査する。成功Finalの入力はfixtureが与える。通常ノードのaward marker検査は価格復元後も `PrivateMoe2AwardUnresolved` で終了する。通常の支払計画の導出とブロック受理、当該FOW1の実支払は引き続き未達。
 
 再現は `cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib palw_security_certification_fold_v1:: -- --test-threads=1`（6件成功、0.08秒）。同じコマンドでフィルタを `moe2::settlement::` にした独立の決済回帰試験は4件成功、0.01秒。両試験を順次実行した。
+
+### Gate Cの認証履歴が読めない場合のpruning境界
+
+RFC-0018のchain claim用認証行（S）を復号できない場合、従来の境界計算はその行を読み飛ばしていた。未決認証から参照されたclaimが消失した場合も同じだった。Pruned Nodeは認証行のkeyをclaim IDから再計算し、値と照合する。未決行から参照するclaimが存在し、Gate Cの適用を受けるFinalには対応する認証行が存在することも確認する。いずれかが不明なら候補pruning pointを拒否し、理由をログに記録する。健全な状態では、未解決claimと未決認証の最古の受理blue scoreから従来の上限を求める。
+
+`cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib pruning_progress -- --test-threads=1` は2件成功（0.27秒）。切詰め、別claimの決定済み行への差替え、未決行の参照先消失、適用対象Finalの認証行消失を検査した。正規の行を戻すと元の境界を再計算でき、決定後はその認証による保持が終了した。適用前のFinalは認証行を要求しない。
+
+停止済みS3を `tfo3-consumed-receipt --cold-retention "$DB" "$POLICY" "$SALT" "$COVERING_CLAIM"` で読んだ。DAA 8602・8667では対象claimのGate Cはpendingで、pruning上限はどちらもblue score 16529。DAA 8703ではcertifiedとなり、上限は16840だった。この上限は台帳全体の保持義務から計算する。各世代の3ピアでblock・状態root・上限が一致し、全9 DBで実際のpruning pointはDAA 0、captureは保持対象だった。逐次照合は55.99秒。読取前後で各DB直下のファイル名・サイズ・更新時刻が一致した。新規Pruned IBDと物理ピーク容量の検証は残る。

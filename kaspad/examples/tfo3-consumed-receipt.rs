@@ -366,6 +366,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
                 "openDaSessions": applied.da_sessions_of(&id).count(),
                 "pruningPoint": pruning_point, "pruningPointIndex": pruning_index,
                 "pruningPointDaa": headers.get_header(pruning_point)?.daa_score,
+                "pruningProgressCeilingBlueScore": kaspa_consensus_core::palw_security_certification_v1::checked_pruning_progress_ceiling_v1(&applied, &bundle.state)?,
                 "retentionRoot": pruning.retention_period_root()?, "retentionCheckpoint": pruning.retention_checkpoint()?,
                 "gateC": row.map(|row| kaspa_consensus_core::palw_security_certification_v1::palw_claim_certification_status_v1(
                     &applied, &bundle.state, &id, row)),

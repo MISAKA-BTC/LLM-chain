@@ -285,3 +285,34 @@ fn rfc18_t0_residual_assumption_and_pruning_progress_are_reported() {
     let ceiling = palw_pruning_progress_ceiling_v1(&s.adversary);
     assert!(ceiling.is_some_and(|c| c < FORK_BLUE + 1), "an undecided certification's claim history is not pruned");
 }
+
+#[test]
+fn pruning_progress_holds_unknown_certification_until_the_row_is_restored() {
+    let params = armed_params();
+    let mut state = PalwChainStateV2::genesis();
+    let (id, claim) = claim(key(0x40, 0), 1, PalwClaimPhaseV2::Final { final_daa: FENCE + 10 });
+    let expected = Some(claim.accepted_blue_score - 1);
+    let table = PALW_SECURITY_CERTIFICATION_TABLE_V1;
+    let key = certification_claim_key_v1(&palw_certification_id_v1(&id));
+    let pending = row(&id, None, 1000);
+    assert_eq!(checked_pruning_progress_ceiling_v1(&state, &params), Ok(None));
+    state.set_kernel_aux_row_for_tests(table, key.clone(), Some(pending.clone()));
+    assert!(checked_pruning_progress_ceiling_v1(&state, &params).is_err());
+    state.set_false_valid_rows_for_tests(id, Some(claim), None, None, 0);
+    assert_eq!(checked_pruning_progress_ceiling_v1(&state, &params), Ok(expected));
+    let mut truncated = pending.clone();
+    truncated.pop();
+    for bad in [truncated, row(&Hash64::default(), Some(PalwCertificationOutcomeV1::Expired), 0)] {
+        state.set_kernel_aux_row_for_tests(table, key.clone(), Some(bad));
+        assert!(checked_pruning_progress_ceiling_v1(&state, &params).is_err());
+        assert_eq!(palw_pruning_progress_ceiling_v1(&state), Some(0));
+    }
+    state.set_kernel_aux_row_for_tests(table, key.clone(), Some(pending));
+    assert_eq!(checked_pruning_progress_ceiling_v1(&state, &params), Ok(expected));
+    state.set_kernel_aux_row_for_tests(table, key.clone(), Some(row(&id, Some(PalwCertificationOutcomeV1::Certified), 0)));
+    assert_eq!(checked_pruning_progress_ceiling_v1(&state, &params), Ok(None));
+    state.set_kernel_aux_row_for_tests(table, key, None);
+    assert!(checked_pruning_progress_ceiling_v1(&state, &params).is_err());
+    let before_gate_c = params.with_rfc0018_v1(None);
+    assert_eq!(checked_pruning_progress_ceiling_v1(&state, &before_gate_c), Ok(None));
+}
