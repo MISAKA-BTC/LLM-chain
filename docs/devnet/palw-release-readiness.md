@@ -819,3 +819,16 @@ done
 G-COSTでは固定4入力・2経路・順序を逆転した2回の記録と、同一仕事の6 Ticketの記録を、それぞれ登録tokenizer・事前計画・元ログから再照合した。G-USEではRound 15の算術提出の2問に対する回答・Readout・Ticket・2台の再実行記録を照合した。3件のレポートはいずれも保存済みJSONとバイト一致した。算術履歴の照合は圧縮アーカイブから直接読み、展開コピー105,687,544 Bを省ける。切り詰め、余分な行、異なる延長、正しいフレームの後ろの破損を拒否した。これは監査用コピーの容量で、Pruned Nodeの実測は第8回で扱う。[元資料と再現手順](../evidence/palw/mas1-qf1-native-2026-11-21/README.md)
 
 G-COLLはQF1に適用できる規則が未確定。G-COSTは費用閾値・誤差範囲が未採択でUNKNOWN。G-USEは提出2問の正答までを確認し、Round 16の選出Panelによる評価はpending。QF1はREVIEW_HOLDを維持する。
+
+### 第4回の通常合意fixtureでの開示・Court期限
+
+前節のEVM有効テストバイナリで、登録済みEXECとPANELを通る短時間fixtureをRAM上で順次実行した。目標を満たすTicketと落選Ticketを別々のOriginalで確認し、それぞれ23.11秒と23.00秒で成功。どちらも選出席が再実行し、署名を受理した後、DAA 61でCourtが `ReplayVerified` となった。期限ブロックのdeltaを戻すと `Pending` と親rootが復元され、DBを開き直すと期限時のrootと結果が一致した。当選側の数値work keyは通常の開示読取りで復元でき、改変したjobとinventoryを拒否した。Gate C有効下で同じ当選Originalの独立認証は未成立だった。[両Original・受付ブロック・期限ブロック](../evidence/palw/fow1-native-court-and-publication-2026-11-25.json)
+
+別の3プロセスfixtureで `read_panel_approved_qf1_publication` を実行し、同じ選択親のPanel承認と署名済み登録から3者が同一work keyを復元した。class・Readout・inventory openingの変更と承認より古い親を拒否。親プロセスの試験は11.35秒で成功した。これらは短い成熟条件と小型TIRを使う隔離fixtureで、実Qwenの採掘Final・権利消費は未達。現作業ツリーでは `Qf1TerminalUpdate::SuccessFinal` を構築するのはテストだけであり、採掘適格性を選択親の状態で検査して成功Finalを生成する通常入口が残る。Court期限とGate Cの間をこの入口で接続する必要がある。
+
+```sh
+export MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" RUST_MIN_STACK=67108864
+MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1
+MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_TB1_LOSING_TICKET=1 "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1
+MISAKA_PRIVATE_QF1_NO_DISPUTE=1 "$CONSENSUS_TEST_BINARY" private_tb1_stable_panel --ignored --nocapture --test-threads=1
+```
