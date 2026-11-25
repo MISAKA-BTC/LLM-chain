@@ -42,7 +42,9 @@ pub fn private_transition_tag(
         .iter()
         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
         .filter_map(|tx| tx.payload.first_chunk::<8>())
-        .filter(|tag| TRANSITION_TAGS.contains(tag) || (mad2_assigned && **tag == *super::mad2_authority::TAG));
+        .filter(|tag| {
+            TRANSITION_TAGS.contains(tag) || (mad2_assigned && [super::mad2_authority::TAG, super::mad2_proposal::TAG].contains(tag))
+        });
     let tag = carriers.next();
     if carriers.next().is_some() {
         return Err(ConflictingTransitionCarriers);

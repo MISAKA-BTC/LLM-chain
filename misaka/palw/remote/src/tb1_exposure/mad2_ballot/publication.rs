@@ -3,7 +3,7 @@
 use super::*;
 use kaspa_consensus_core::{block::Block, palw_tb1::qf1_work_carrier::CertifiedQf1Work, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 
-const PROPOSAL: &[u8; 8] = b"MAD2PR01";
+use kaspa_consensus_core::palw_tb1::mad2_proposal::TAG as PROPOSAL;
 const QUORUM: &[u8; 8] = b"MAD2QC01";
 const SIGNATURE_BYTES: usize = 3309; // ML-DSA-65
 const ROW_BYTES: usize = 4 + SIGNATURE_BYTES;
@@ -19,15 +19,6 @@ fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
         return Err(invalid("multiple MAD2 evidence carriers"));
     }
     Ok(body)
-}
-
-impl Proposal {
-    pub fn evidence_payload(&self) -> io::Result<Vec<u8>> {
-        use borsh::BorshSerialize;
-        let mut payload = PROPOSAL.to_vec();
-        self.serialize(&mut payload)?;
-        Ok(payload)
-    }
 }
 
 impl OpenProposal<'_> {

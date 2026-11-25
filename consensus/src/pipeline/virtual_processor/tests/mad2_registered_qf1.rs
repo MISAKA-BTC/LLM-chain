@@ -105,7 +105,21 @@ pub(super) async fn exercise(
     let wrong = Proposal { kernel_contract: Hash64::default(), ..proposal };
     let wrong_anchor = include(node, wrong.commitment(authority, digest), Some(wrong.evidence_payload().unwrap())).await;
     assert!(OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &enrollment, &wrong, wrong_anchor, model, wire).is_err());
-    let anchor = include(node, proposal.commitment(authority, digest), Some(proposal.evidence_payload().unwrap())).await;
+    let mut miner = new_miner_data();
+    miner.extra_data.clear();
+    for payload in
+        [wrong_policy.evidence_payload().unwrap(), Proposal { deadline_exclusive: 0, ..proposal }.evidence_payload().unwrap()]
+    {
+        let block = stable_panel::evidence_template(node, miner.clone(), payload);
+        let marker = kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&block.transactions[0].payload)
+            .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker);
+        assert!(marker.is_none());
+    }
+    let txs = stable_panel::evidence_transactions(node, [proposal.evidence_payload().unwrap()]);
+    let opening = stable_panel::heartbeat_with_transactions(node, miner, txs);
+    let opening = node.take(opening, "assigned MAD2 proposal template").await;
+    await_certificate_fixture_checkpoint(node, &opening.header).await;
+    let anchor = opening.hash();
     let evidence_only = OpenProposal::read(node.api().as_ref(), &roster, &enrollment, &proposal, anchor).unwrap();
     let opened = OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &enrollment, &proposal, anchor, model, wire).unwrap();
     let sigs = keys[..3]
@@ -151,8 +165,11 @@ pub(super) async fn exercise(
     vp.block_transactions_store.delete_batch(&mut batch, authority).unwrap();
     vp.db.write(batch).unwrap();
     assert_eq!(read_cold().unwrap(), vote);
-    peer_log!("MAD2 cold authority receipt={} enrollment_payload={payload_bytes} genesis_payload={} missing_authority_body_verified=true",
-        borsh::object_length(&receipt).unwrap(), node.config.params.genesis.coinbase_payload.len());
+    peer_log!(
+        "MAD2 cold authority receipt={} enrollment_payload={payload_bytes} genesis_payload={} missing_authority_body_verified=true",
+        borsh::object_length(&receipt).unwrap(),
+        node.config.params.genesis.coinbase_payload.len()
+    );
     let mut batch = rocksdb::WriteBatch::default();
     vp.block_transactions_store.delete_batch(&mut batch, anchor).unwrap();
     vp.db.write(batch).unwrap();

@@ -45,53 +45,13 @@ impl AdmissionRoster<'_> {
     }
 }
 
-/// A newly proposed fork model and an existing additional model seeking fork
-/// designation have different origins. Neither origin confers genesis privileges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-#[borsh(use_discriminant = true)]
-#[repr(u8)]
-pub enum ModelClass {
-    Additional = 1,
-    ForkDesignated = 2,
-}
+pub use kaspa_consensus_core::palw_tb1::mad2_proposal::{ModelClass, Proposal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Vote {
     No = 0,
     Yes = 1,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct Proposal {
-    pub id: Hash64,
-    pub descriptor: Hash64,
-    pub kernel_contract: Hash64,
-    pub requested: ModelClass,
-    pub origin: ModelClass,
-    pub policy: Hash64,
-    pub policy_version: u64,
-    pub generation: u64,
-    pub deadline_exclusive: u64,
-}
-
-impl Proposal {
-    pub fn commitment(&self, enrollment_block: Hash64, roster: [u8; 64]) -> [u8; 64] {
-        Sha3_512::new()
-            .chain_update(b"MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v1")
-            .chain_update(enrollment_block.as_bytes())
-            .chain_update(roster)
-            .chain_update(self.id.as_bytes())
-            .chain_update(self.descriptor.as_bytes())
-            .chain_update(self.kernel_contract.as_bytes())
-            .chain_update([self.requested as u8, self.origin as u8])
-            .chain_update(self.policy.as_bytes())
-            .chain_update(self.policy_version.to_be_bytes())
-            .chain_update(self.generation.to_be_bytes())
-            .chain_update(self.deadline_exclusive.to_be_bytes())
-            .finalize()
-            .into()
-    }
 }
 
 pub struct AdmissionSignature<'a> {

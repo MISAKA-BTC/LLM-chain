@@ -73,8 +73,8 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::palw_tb1::{
             bootstrap,
             candidate_carriage::private_transition_tag,
-            mad2_authority,
             exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
+            mad2_authority,
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
@@ -97,14 +97,23 @@ impl VirtualStateProcessor {
         if &tag == mad2_authority::TAG {
             if let Some(plan_id) = self.private_mad2_plan
                 && let Some((marker, _, _)) = mad2_authority::assigned_enrollment(
-                    &template.block.transactions, plan_id, self.palw_network_domain_v2().as_bytes(),
+                    &template.block.transactions,
+                    plan_id,
+                    self.palw_network_domain_v2().as_bytes(),
                 )
             {
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }
             return Ok(());
         }
-        if matches!(&tag, EXEC_CLOSE_CARRIER_TAG | PANEL_CLOSE_TAG | EXEC_CERTIFICATE_TAG | PANEL_CERTIFICATE_TAG) {
+        if matches!(
+            &tag,
+            kaspa_consensus_core::palw_tb1::mad2_proposal::TAG
+                | EXEC_CLOSE_CARRIER_TAG
+                | PANEL_CLOSE_TAG
+                | EXEC_CERTIFICATE_TAG
+                | PANEL_CERTIFICATE_TAG
+        ) {
             return self.set_tb1_publication_marker(template, &tag);
         }
         match bootstrap::bootstrap_template_commitment(
@@ -131,10 +140,31 @@ impl VirtualStateProcessor {
         use super::processor::PalwWeighFaultV2;
         use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
         let Some(rules) = self.private_moe2_exec_rules else { return Ok(()) };
+        let parent = template.selected_parent_hash;
+        let parent_state = || {
+            self.palw_candidate_state_v2_checked(parent).map_err(|fault| {
+                RuleError::LocalNativeStateContextUnavailable(match fault {
+                    PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
+                    PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                    PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+                })
+            })
+        };
+        if tag == kaspa_consensus_core::palw_tb1::mad2_proposal::TAG {
+            if let Some(authority) = parent_state()?.mad2_admission_authority()
+                && let Some(marker) = kaspa_consensus_core::palw_tb1::mad2_proposal::template_marker(
+                    &template.block.transactions,
+                    authority,
+                    template.block.header.daa_score,
+                )
+            {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         let mut preview = template.try_clone_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
         preview.block.header.finalize();
         let candidate = preview.into_immutable_v3().map_err(RuleError::LocalNativeCapacityUnavailable)?;
-        let parent = template.selected_parent_hash;
         // Reject a malformed or mistimed EXEC carrier before restoring native state.
         let exec_marker = if tag == kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG {
             let Ok(closure) = ExecCloseCarrier::closure_from_block(&candidate, rules.max_block_mass as usize) else { return Ok(()) };
@@ -145,13 +175,7 @@ impl VirtualStateProcessor {
         } else {
             None
         };
-        let state = self.palw_candidate_state_v2_checked(parent).map_err(|fault| {
-            RuleError::LocalNativeStateContextUnavailable(match fault {
-                PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
-                PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-                PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
-            })
-        })?;
+        let state = parent_state()?;
         use kaspa_consensus_core::palw_tb1::{
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
