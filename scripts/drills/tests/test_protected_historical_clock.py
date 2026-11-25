@@ -14,7 +14,8 @@ from protected_historical_clock import ClockBarrierError, ProtectedHistoricalClo
 PEER = r'''
 import json, os, sys, time
 path = next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--private-probe-clock-file='))
-assert '--private-probe-profile=protected-v3' in sys.argv
+expected_profile = 'tb1-v1' if '--expect-tb1' in sys.argv else 'protected-v3'
+assert '--private-probe-profile=' + expected_profile in sys.argv
 assert os.environ['KASPA_TEST_CLOCK_ISOLATED'] == '1'
 mode = next((arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--mode=')), 'normal')
 if mode == 'permit':
@@ -60,6 +61,14 @@ class ClockTests(unittest.TestCase):
     def tearDown(self):
         self.clock.close()
         self.temp.cleanup()
+
+    def test_tb1_profile_and_unknown_profile(self):
+        with self.assertRaises(ValueError):
+            ProtectedHistoricalClock(self.root / 'bad', 'b9' * 64, self.initial, self.initial, profile='native-v1')
+        with ProtectedHistoricalClock(self.root / 'tb1', 'b9' * 64, self.initial, self.initial, profile='tb1-v1') as clock:
+            clock.start_peer('holder', self.exe, ['--expect-tb1'])
+            self.assertTrue(clock.seal(timeout=2)['clockAcknowledged'])
+            self.assertTrue(clock.advance_to(self.initial + 100, timeout=2)['clockAcknowledged'])
 
     def test_all_owned_peers_acknowledge_each_step_and_close(self):
         peers = [self.clock.start_peer('A', self.exe, []),

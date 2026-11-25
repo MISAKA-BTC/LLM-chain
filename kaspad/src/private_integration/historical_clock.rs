@@ -65,9 +65,13 @@ impl PrivateHistoricalClockV1 {
         // Both checks precede clock activation: no caller can use this helper
         // on public genesis, an override, a PoW-skipping node or remote peers.
         validate_private_probe(args, config)?;
-        PrivateProtectedClaimProfileV3::of_params(&config.params)?
-            .ok_or("historical clock requires protected-v3")?
-            .check_config_v3(config)?;
+        // validate_private_probe reconstructs the TB1 profile from the salt
+        // and both genesis commitments and compares the full consensus ID.
+        if config.params.private_tb1_bootstrap_plan().zip(config.params.private_tb1_panel_policy()).is_none() {
+            PrivateProtectedClaimProfileV3::of_params(&config.params)?
+                .ok_or("historical clock requires protected-v3 or a TB1 profile")?
+                .check_config_v3(config)?;
+        }
         if std::env::var("KASPA_TEST_CLOCK_ISOLATED").as_deref() != Ok("1") || kaspa_core::time::test_clock::active() {
             return Err("historical clock requires an exclusive isolated process scope".into());
         }

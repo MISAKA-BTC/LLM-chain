@@ -29,13 +29,13 @@ use kaspad_lib::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
---private-probe-profile=native-v1|tb1-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
+--private-probe-profile=native-v1|tb1-v1|tb1-native-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
 protected-v3 requires --private-probe-protected-policy=ABSOLUTE_JSON: version 3, complete planning and manifest declarations,
   and tokenizer_policy_path naming an absolute Borsh TokenizerRegistrationPolicyV1. Parsed once; no capacity/price defaults.
   Their common finite activation must follow all shipped prerequisites. Native validators and real PoW remain mandatory.
   A salt starting with the ASCII bytes MISAKA/P200/V1/ selects a fresh isolated lifecycle genesis.
   This variant requires private-integration-clock and activates protected registration at DAA 200.
-Optional isolated historical time (--features private-integration-clock, protected-v3 node mode only):
+Optional isolated historical time (--features private-integration-clock, protected-v3 or a TB1 node mode only):
   --private-probe-clock-file=ABSOLUTE_JSON and KASPA_TEST_CLOCK_ISOLATED=1.
   File: {\"version\":1,\"genesis\":\"EXACT_HASH\",\"timestampMs\":INTEGER}. All isolated peers share it.
   Atomic file updates may advance at most one heartbeat interval, never past real wall time.
@@ -48,7 +48,8 @@ Optional --private-probe-source-verifier-economics-policy=ABSOLUTE_BORSH supplie
   source-paid-v1 combines the exact paid-v4 base and this explicit source policy on every node.
   --private-probe-paid-bootstrap-source-policy=ABSOLUTE_BORSH optionally arms the distinct V6 consumer
   (u64 nonzero scheduled activation, PaidBootstrapSourcePolicyV6); all nodes must use the exact same policy.
-tb1-v1 requires --private-probe-tb1-dir=DIR containing public plan.borsh and panel.borsh.
+tb1-v1 and tb1-native-v1 require --private-probe-tb1-dir=DIR containing public plan.borsh and panel.borsh.
+  tb1-native-v1 binds a separate genesis and uses the isolated native-v1 settlement policy at DAA 1.
   Offline first enrollment: --private-probe-enroll-tb1-holder=DIR with plan.borsh, signing.seed, storage.key and outbox/.
 population-v1 additionally requires --private-probe-bonds=N (actual funded registry only).
 g14-v1 (the G14 collusion drill, scripts/drills/g14_collusion_drill.py): --private-probe-g14-at=N (0: every G14 fence from
@@ -212,8 +213,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         .transpose()?;
     let enrollment = flags.values.remove("--private-probe-enroll-tb1-holder");
     let tb1_dir = flags.values.remove("--private-probe-tb1-dir");
-    if (profile == "tb1-v1") != tb1_dir.is_some() || (profile == "tb1-v1" && retirement_daa.is_some()) {
-        return Err("tb1-v1 requires its bootstrap directory and original retirement schedule".into());
+    let tb1_profile = matches!(profile.as_str(), "tb1-v1" | "tb1-native-v1");
+    if tb1_profile != tb1_dir.is_some() || (tb1_profile && retirement_daa.is_some()) {
+        return Err("TB1 profiles require their bootstrap directory and fixed retirement schedule".into());
     }
     let g14_at = flags
         .values
@@ -424,22 +426,23 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         return Err("the PAV3 native custody options require paid-v3 or paid-v4 node mode".into());
     }
     if enrollment.is_some()
-        && (profile != "tb1-v1" || flags.print || bootstrap.is_some() || paid_output.is_some() || generate.is_some())
+        && (!tb1_profile || flags.print || bootstrap.is_some() || paid_output.is_some() || generate.is_some())
     {
-        return Err("TB1 enrollment requires exclusive tb1-v1 offline mode".into());
+        return Err("TB1 enrollment requires exclusive offline TB1 profile mode".into());
     }
     if !flags.values.is_empty() {
         return Err("unconsumed private option".into());
     }
     if clock_file.is_some()
         && (!cfg!(feature = "private-integration-clock")
-            || profile != "protected-v3"
+            || (profile != "protected-v3" && !tb1_profile)
+            || enrollment.is_some()
             || flags.print
             || bootstrap.is_some()
             || paid_output.is_some()
             || generate.is_some())
     {
-        return Err("historical clock requires the explicit private-integration-clock feature and protected-v3 node mode".into());
+        return Err("historical clock requires the explicit private-integration-clock feature and protected-v3 or a TB1 node mode".into());
     }
     if usize::from(flags.print) + usize::from(bootstrap.is_some()) + usize::from(paid_output.is_some()) > 1
         || paid_request.is_some() != paid_output.is_some()
@@ -461,6 +464,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         _ => None,
     };
     let params = match profile.as_str() {
+        "tb1-native-v1" => kaspad_lib::private_integration::private_tb1_native_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "tb1-v1" => kaspad_lib::private_integration::private_tb1_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "protected-v3" => protected_policy.as_ref().ok_or("protected policy absent")?.params_v3(&salt)?,
         "source-v1" => private_source_bootstrap_params_v1(&salt, Path::new(source_policy.as_ref().ok_or("source policy absent")?))?,

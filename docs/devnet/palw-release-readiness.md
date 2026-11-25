@@ -646,3 +646,18 @@ cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-c
 `private_tb1_preparation_reads_ready_from_accepted_blocks` は23.52秒で成功した。正直なdealerのEXEC・PANELで、1 dealerの資料欠落、outbox書込先の拒否、再試行、再起動後の署名bytes一致、改変拒否、選択ブロックの資格・certificateを照合した。苦情訂正用のPANEL dealer 1名は既存の不整合入力を使用。ブロック組立は既存の短時間fixtureの手数料入力と時計を使う。別試験で所有鍵・専用入力・実手数料上限・釣銭を確認した。4常駐プロセスでの手数料付きReadyのmempool受付から実ブロック選出・成熟・releaseまでを通す試験は未完了。
 
 4-holder TCP試験で接続中の `setsockopt` がmacOSのEINVALを返し、通信が中断する事象を再現した。socketをnonblockingにして絶対締切まで `poll` で読み書きを待つように修正。修正後はholder 5件が6.33秒、私信5件が0.50秒で成功した。隔離設定1件とcustody 22件も成功。再現用の試験フィルタは前節の2本に加え、`misaka-palw-tb1-channel --lib` の全件、`misaka-palw-remote --lib tb1_exposure::`、`kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks`。全件をlocked/offline、1 test thread、64 MiB stackで実行した。
+
+### 第3回・TB1の4台での有料Ready検証（11月25日）
+
+既存の `tb1-v1` にはreleaseが参照するnative settlement policyがない。隔離用の `tb1-native-v1` は同じ手数料用UTXO、plan・panelのcommitmentを維持し、別のgenesisと合意fingerprintでRule E、ヘッダーcommitmentとnative settlementをDAA 1に設定する。genesisに紐づけて4 holderを新規enrollする。両profileの識別・登録試験1件と履歴時計の試験9件が成功した。
+
+再現は空の作業先で次の順に実行する。`TARGET` はbuild先、`FRESH` はまだ存在しないディレクトリ。Metalを使ったmacOSでの試験で、4台の通常ノードがPoWを検証する。
+
+```sh
+CARGO_TARGET_DIR="$TARGET" cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture
+python3 scripts/drills/tb1_ready_peers.py --node "$TARGET/debug/misaka-rfc12-private-node" --generator "$TARGET/debug/examples/tb1-ready-fixture" --work "$FRESH" --profile tb1-native-v1 --metal
+```
+
+4台でVSS交換を各60件完了し、EXEC・PANELの署名済みReadyが各holderのoutboxに8件、計32件揃った。各holderの専用入力で1件ずつ、計4件をそれぞれ通常mempoolで確認した。各手数料は271,525 sompi。静止中の採掘ノードでは30秒待っても4件が揃わない場合があり、試験は各送信元での受付を確認してから選択ブロックを進める。同一DAAでH2が告知を抑制した場合は、保持済みの直後の子ブロックだけを通常RPCで再提示する。
+
+成功した実行では4件すべてがblue score 7の同一ブロックに入り、署名済みbytesと一致した。次のブロックで4台すべてのRPCが同じ4件の受理を返し、4プロセスは終了コード0で停止した。資格を満たす数のReady、準備commitment、両roundのclose、native finality到達後のrelease、そこでの再起動・reorgは第3回の残件。[4件のtxid・手数料・収録ブロック・受理ブロック](../evidence/palw/tb1-funded-ready-peers-2026-11-25.json)

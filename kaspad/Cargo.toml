@@ -159,3 +159,7 @@ required-features = ["private-integration-clock"]
 [[example]]
 name = "tfo3-archive-suffix"
 required-features = ["private-integration-clock"]
+
+[[example]]
+name = "tb1-ready-fixture"
+required-features = ["private-integration-clock"]

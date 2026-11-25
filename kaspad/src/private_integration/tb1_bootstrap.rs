@@ -13,7 +13,7 @@ use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 /// Recreate the full policy from the same salt and the two genesis commitments.
 /// Network peers need only the public configuration files.
-pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64) -> Result<Params, String> {
+pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64, native_settlement: bool) -> Result<Params, String> {
     let mut params = palw_chain_params_v1(palw_drill_network_v1(), Some(salt)).map_err(|e| format!("salted T12: {e}"))?;
     // Keep the salted UTXO commitment and the complete coinbase script. The
     // two TB1 commitments replace the generic drill miner-data label so the
@@ -23,6 +23,11 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         .coinbase_payload
         .strip_suffix(b"misaka-palw-t12-drill")
         .ok_or("TB1 requires an ordinary drill salt without another private genesis profile")?;
+    if native_settlement {
+        // Commit the choice of native-settlement rules into the genesis as well
+        // as the consensus fingerprint. The original enrollment cannot reopen here.
+        params.genesis.coinbase_payload = Box::leak([params.genesis.coinbase_payload, b"TB1NAT1"].concat().into_boxed_slice());
+    }
     params.genesis = palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel).map_err(str::to_owned)?;
     if params.genesis.coinbase_payload.len() > params.max_coinbase_payload_len {
         return Err("TB1 genesis exceeds coinbase payload limit".into());
@@ -32,6 +37,10 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
     }
     params.validate_palw_v1().map_err(|e| format!("TB1 configuration: {e}"))?;
     params.validate_palw_v2().map_err(|e| e.to_string())?;
+    if native_settlement {
+        params = super::with_native_settlement_policy(params);
+        params.validate_palw_v2_private_rule_e_v1().map_err(|e| e.to_string())?;
+    }
     Ok(params)
 }
 
@@ -49,9 +58,17 @@ fn read<T: borsh::BorshDeserialize>(path: &Path) -> Result<T, String> {
     borsh::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 pub fn private_tb1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    bootstrap_params(salt, directory, false)
+}
+
+pub fn private_tb1_native_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    bootstrap_params(salt, directory, true)
+}
+
+fn bootstrap_params(salt: &PalwDrillSaltV1, directory: &Path, native_settlement: bool) -> Result<Params, String> {
     let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
     let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
-    let params = params_for_ids(salt, plan.id(), policy.id())?;
+    let params = params_for_ids(salt, plan.id(), policy.id(), native_settlement)?;
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     plan.rounds(domain.as_bytes()).map_err(|e| e.to_string())?;
     use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey as PublicKey;
@@ -105,6 +122,14 @@ mod tests {
         std::fs::write(&panel_file, borsh::to_vec(&policy).unwrap()).unwrap();
         let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
         let p = private_tb1_params(&salt, path).unwrap();
+        let native = private_tb1_native_params(&salt, path).unwrap();
+        assert_ne!(native.genesis.hash, p.genesis.hash);
+        assert_ne!(native.consensus_params_id(), p.consensus_params_id());
+        assert!(p.palw_dns_retirement.is_none());
+        assert_eq!(native.palw_dns_retirement.unwrap().activation.daa_score(), 1);
+        assert_eq!(native.genesis.utxo_commitment, p.genesis.utxo_commitment);
+        assert_eq!(native.private_tb1_bootstrap_plan(), Some(plan.id()));
+        assert_eq!(native.private_tb1_panel_policy(), Some(policy.id()));
         assert_eq!(p.private_tb1_bootstrap_plan(), Some(plan.id()));
         assert_eq!(p.private_tb1_panel_policy(), Some(policy.id()));
         let enroll = |dir: &Path, seed, storage| {

@@ -30,7 +30,7 @@ use std::{
 
 mod bootstrap;
 mod tb1_bootstrap;
-pub use tb1_bootstrap::private_tb1_params;
+pub use tb1_bootstrap::{private_tb1_native_params, private_tb1_params};
 pub use crate::palw_tb1_holder::enroll_private_tb1_holder;
 /// The G14 collusion drill's private rulesets (`g14-v1`).
 pub mod g14_drill_factory;
@@ -149,8 +149,16 @@ pub const PRIVATE_PROBE_MARKER_V1: &str = "rfc12-private-probe-v1.json";
 /// Exact private native-settlement dependency bundle. The factory retains real
 /// Rule E and its header commitment; only release-arming refusals are excepted.
 pub fn private_native_settlement_params_v1(
-    mut params: kaspa_consensus_core::config::params::Params,
+    params: kaspa_consensus_core::config::params::Params,
 ) -> Result<kaspa_consensus_core::config::params::Params, String> {
+    let params = with_native_settlement_policy(params);
+    validate_private_native_relations(&params)?;
+    Ok(params)
+}
+
+fn with_native_settlement_policy(
+    mut params: kaspa_consensus_core::config::params::Params,
+) -> kaspa_consensus_core::config::params::Params {
     use kaspa_consensus_core::{
         config::params::ForkActivation,
         palw_native_settlement_v1::{PalwDnsRetirementV1, PalwSettlementPolicyV1},
@@ -167,8 +175,7 @@ pub fn private_native_settlement_params_v1(
         },
         legacy_evidence_horizon_daa: 5,
     });
-    validate_private_native_relations(&params)?;
-    Ok(params)
+    params
 }
 
 /// The smallest later retirement height a private profile accepts: DAA 1 stays the original profile, so a later
@@ -526,7 +533,7 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
         .params
         .private_tb1_bootstrap_plan()
         .zip(config.params.private_tb1_panel_policy())
-        .map(|(plan, panel)| tb1_bootstrap::params_for_ids(salt, plan, panel))
+        .map(|(plan, panel)| tb1_bootstrap::params_for_ids(salt, plan, panel, config.params.palw_dns_retirement.is_some()))
         .transpose()?;
     if tb1.is_some() && config.private_population.is_some() {
         return Err("TB1 bootstrap expects the salted genesis registry".into());

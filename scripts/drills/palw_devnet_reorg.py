@@ -40,7 +40,7 @@ def agreed(clients, expected):
     return views[0] if all(v['sink'] == views[0]['sink'] for v in views) else None
 
 
-def heartbeat(clock, clients, expected, before):
+def heartbeat(clock, clients, expected, before, *, on_disagreement=None):
     permit = clock.directory / 'heartbeat-permit.json'
     with tempfile.NamedTemporaryFile(mode='w', dir=clock.directory, delete=False) as stream:
         json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=None), stream)
@@ -51,6 +51,8 @@ def heartbeat(clock, clients, expected, before):
         view = agreed(clients, expected)
         if view and view['sink'] != before['sink']:
             return view
+        if view is None and on_disagreement is not None:
+            on_disagreement()
         acknowledge_requested_slot(clock, before)
         return None
 

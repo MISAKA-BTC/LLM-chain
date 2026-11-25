@@ -40,7 +40,10 @@ class ClockBarrierError(RuntimeError):
 
 
 class ProtectedHistoricalClock:
-    def __init__(self, directory, genesis, genesis_ms, initial_ms):
+    def __init__(self, directory, genesis, genesis_ms, initial_ms, *, profile="protected-v3"):
+        if profile not in ("protected-v3", "tb1-v1", "tb1-native-v1"):
+            raise ValueError("historical observation requires a supported private node profile")
+        self.profile = profile
         directory = Path(directory)
         if not directory.is_absolute() or not re.fullmatch(r"[0-9a-f]{128}", genesis):
             raise ValueError("an absolute fresh directory and exact Hash64 genesis are required")
@@ -68,7 +71,7 @@ class ProtectedHistoricalClock:
             if os.path.exists(name):
                 os.unlink(name)
 
-    def start_peer(self, name, executable, arguments, *, heartbeat_permit=None):
+    def start_peer(self, name, executable, arguments, *, heartbeat_permit=None, heartbeat_nonce_dir=None):
         """Launch and retain the actual Popen handle; never attach by PID alone.
 
         The native entry point independently checks exact private policy,
@@ -84,8 +87,8 @@ class ProtectedHistoricalClock:
         forbidden = ('--private-probe-profile', '--private-probe-clock-file',
                      '--private-probe-export-bootstrap', '--print-private-probe-profile', '--help', '-h')
         if any(arg.split('=', 1)[0] in forbidden for arg in arguments):
-            raise ValueError('node mode, protected profile and clock are owned by the controller')
-        argv = [str(executable), '--private-probe-profile=protected-v3',
+            raise ValueError('node mode, private profile and clock are owned by the controller')
+        argv = [str(executable), '--private-probe-profile=' + self.profile,
                 '--private-probe-clock-file=' + str(self.path), *arguments]
         path = self.directory / (name + '.log')
         env = {**os.environ, 'KASPA_TEST_CLOCK_ISOLATED': '1'}
@@ -95,6 +98,11 @@ class ProtectedHistoricalClock:
             if heartbeat_permit.parent != self.directory:
                 raise ValueError('heartbeat permit must belong to this clock')
             env['MISAKA_PRIVATE_HEARTBEAT_PERMIT'] = str(heartbeat_permit)
+        if heartbeat_nonce_dir is not None:
+            heartbeat_nonce_dir = Path(heartbeat_nonce_dir)
+            if heartbeat_permit is None or not heartbeat_nonce_dir.is_absolute() or not heartbeat_nonce_dir.is_dir():
+                raise ValueError('nonce search needs a permit and an existing absolute work directory')
+            env['MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR'] = str(heartbeat_nonce_dir)
         # The native clock writes stderr in parts. Combining file descriptors can splice
         # an unrelated stdout readiness log between requested_ms and observed_ms.
         clock_log = self.directory / (name + '.stderr.log')
