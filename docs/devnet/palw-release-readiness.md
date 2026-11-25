@@ -1233,3 +1233,11 @@ RAM上でRust 1.93.0の `cargo test --locked --offline -p kaspa-consensus --feat
 RAMで `cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_certifies_pruned_panel_from_native_ready -- --test-threads=1` が1件成功（26.41秒）。この短時間試験は成熟仕事量をfixtureから供給する。実成熟の再開コマンドは第3回の `tb1_resume_claim.py` に `--with-holders` を付ける。共通tip・settlement・releaseファイルを観測する150秒の枠が満了しても、自然成熟の合格を意味しない。
 
 再計画後の消化は2本。通算7本目の全対象判定まで残り5本の計画枠がある。自然成熟の実証は、同一genesisの成熟履歴と物理容量下限が揃った時点に持ち越す。この依存が未解決の間は通算7本目に全件合格できるか確定できない。
+
+### 再計画後3本目・通常Gate Cのattempt再実行と枝の変更
+
+通常ノードのGate Cワーカーは、再実行終了時にnative routingのclaim・import世代・宣言を読み直していたが、その照合に失敗しても計算結果で投票を判定していた。照合失敗時はUnjudgedに戻し、期限に余裕があれば30 DAA後に再実行できる。終了済みのworker結果を再試行時の同じclaim・jobに流用しない。実行中に抽選行が置換された場合はその事実を完了まで覚え、A→B→Aでも元のworker結果を捨てる。通常の期限直前のUnavailable判定は既存規則に従う。
+
+Rust 1.93.0で `cargo test --locked --offline -p kaspad --features private-integration-clock --lib palw_cert_duty::tests:: -- --test-threads=1` をRAM上で実行し、8件成功（0.99秒）。参照先の照合失敗、計算結果の破棄、再試行の境界、新しく照合できた結果の採用、同一DAAの抽選行往復を検査した。これはchain claimの通常Gate Cワーカーの検証。FOW1専用drawの常駐取得・投票配送、採掘適格な登録からの成功Final・価格付け・権利消費は未達。
+
+Issue #129の単独commit `33db510de` のパッチを配布用に出力し、一時Git indexで基点 `f839ef0dc` に適用した。変更後のtreeは `6a2dbaa69ee820e663123ce17cbaaa61fdfd9a3c` で単独commitと一致した。変更はTB1 custodyとその回帰試験の2ファイル。再計画後は3セッション消化。通算7本目まで4枠が残るが、自然成熟・有償の成功Final・全容量予算の合格は確定していない。

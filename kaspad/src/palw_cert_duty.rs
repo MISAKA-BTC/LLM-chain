@@ -92,6 +92,7 @@ pub(super) struct PalwCertDutyV1 {
     queued: BTreeMap<Hash64, u64>,
     pub(super) replays: PalwSeatReplaysV1,
     replaying: Option<(Hash64, PalwSeatReplayKeyV1)>,
+    replay_replaced: bool,
     routing_owner: Option<Arc<kaspa_consensus_core::palw_reader_router_v2::PalwNativeRoutingClaimAuthorityV2>>,
     /// The free-prompt row whose SEAT-R pass is in progress (one at a time, in the same slot).
     fp_active: Option<Hash64>,
@@ -132,6 +133,7 @@ impl PalwCertDutyV1 {
             queued: BTreeMap::new(),
             replays,
             replaying: None,
+            replay_replaced: false,
             routing_owner: None,
             fp_active: None,
         }
@@ -141,6 +143,9 @@ impl PalwCertDutyV1 {
         let previous: BTreeMap<_, _> = self.owed.iter().map(|d| (d.claim_id, d)).collect();
         let unchanged: std::collections::BTreeSet<_> =
             owed.iter().filter(|d| previous.get(&d.claim_id) == Some(d)).map(|d| d.claim_id).collect();
+        if self.replaying.is_some_and(|(claim, _)| !unchanged.contains(&claim)) {
+            self.replay_replaced = true;
+        }
         self.verdicts.retain(|claim, _| unchanged.contains(claim));
         self.queued.retain(|claim, _| unchanged.contains(claim));
         self.replays.retain_live(|claim| unchanged.contains(claim));
@@ -149,6 +154,44 @@ impl PalwCertDutyV1 {
         }
         self.owed = owed;
         self.read_at = Some(at);
+    }
+
+    fn finish_attempt_replay(
+        &mut self,
+        claim: Hash64,
+        key: PalwSeatReplayKeyV1,
+        current_daa: u64,
+        authority: Result<(), String>,
+        result: PalwSeatReplayResultV1,
+    ) {
+        // A retry must poll the new worker, even when its (claim, job) key is unchanged.
+        self.replays.done.remove(&key);
+        if self.replay_replaced {
+            return;
+        }
+        let result = authority
+            .inspect_err(|why| warn!("[{PALW_PANEL}] claim {claim}: Gate C replay native routing context changed: {why}"))
+            .and(result);
+        if let Some(job) = self.owed.iter().find(|d| d.claim_id == claim).and_then(|d| d.job.as_ref()) {
+            let verdict = match super::palw_operator_da::palw_operator_da_verdict_v1(&result, job) {
+                Some(super::palw_operator_da::PalwOperatorDaVerdictV1::Reproduces) => {
+                    PalwCertDutyVerdictV1::Reproduced { execution_root: job.execution_root }
+                }
+                Some(super::palw_operator_da::PalwOperatorDaVerdictV1::Refuted) => {
+                    error!(
+                        "[{PALW_PANEL}] claim {claim}: this drawn verifier's replay does NOT reproduce the claim (claimed execution {}) — \
+                         attesting NotReproducible (GC-DUTY)",
+                        job.execution_root
+                    );
+                    PalwCertDutyVerdictV1::NotReproducible
+                }
+                other => {
+                    warn!("[{PALW_PANEL}] claim {claim}: Gate C replay came to no verdict ({other:?}); retried (GC-DUTY)");
+                    PalwCertDutyVerdictV1::Unjudged { retry_at: current_daa.saturating_add(PALW_CERT_DUTY_RETRY_DAA_V1) }
+                }
+            };
+            self.verdicts.insert(claim, verdict);
+        }
     }
 
     /// The next row to replay: a replayable chain claim not yet judged here (or whose retry is due), outside the last margin.
@@ -234,33 +277,15 @@ impl PalwPanelService {
         if let Some((claim, key)) = duty.replaying {
             match duty.replays.poll(&key, current_daa).await {
                 PalwSeatReplayPollV1::Running => {}
-                PalwSeatReplayPollV1::Absent => duty.replaying = None,
+                PalwSeatReplayPollV1::Absent => {
+                    duty.replaying = None;
+                    duty.routing_owner = None;
+                }
                 PalwSeatReplayPollV1::Done { result, .. } => {
                     duty.replaying = None;
                     let routing_owner = duty.routing_owner.take();
-                    if let Err(why) = self.refresh_native_routing_replay_v2(session, routing_owner.as_ref()) {
-                        warn!("[{PALW_PANEL}] claim {claim}: Gate C replay native routing context changed: {why}");
-                    }
-                    if let Some(job) = duty.owed.iter().find(|d| d.claim_id == claim).and_then(|d| d.job.clone()) {
-                        let verdict = match super::palw_operator_da::palw_operator_da_verdict_v1(&result, &job) {
-                            Some(super::palw_operator_da::PalwOperatorDaVerdictV1::Reproduces) => {
-                                PalwCertDutyVerdictV1::Reproduced { execution_root: job.execution_root }
-                            }
-                            Some(super::palw_operator_da::PalwOperatorDaVerdictV1::Refuted) => {
-                                error!(
-                                    "[{PALW_PANEL}] claim {claim}: this drawn verifier's replay does NOT reproduce the claim (claimed execution {}) — \
-                                     attesting NotReproducible (GC-DUTY)",
-                                    job.execution_root
-                                );
-                                PalwCertDutyVerdictV1::NotReproducible
-                            }
-                            other => {
-                                warn!("[{PALW_PANEL}] claim {claim}: Gate C replay came to no verdict ({other:?}); retried (GC-DUTY)");
-                                PalwCertDutyVerdictV1::Unjudged { retry_at: current_daa.saturating_add(PALW_CERT_DUTY_RETRY_DAA_V1) }
-                            }
-                        };
-                        duty.verdicts.insert(claim, verdict);
-                    }
+                    let authority = self.refresh_native_routing_replay_v2(session, routing_owner.as_ref());
+                    duty.finish_attempt_replay(claim, key, current_daa, authority, result);
                 }
             }
         }
@@ -439,6 +464,7 @@ impl PalwPanelService {
             d.positions, d.deadline_daa
         );
         duty.replays.start(key, class_id, heavy, current_daa, Some(reserved), backend, move |b| b.execute_for_verdict(&ctx, &prompt));
+        duty.replay_replaced = false;
         duty.replaying = Some((claim, key));
         duty.routing_owner = routing_owner;
     }
@@ -558,6 +584,38 @@ pub(super) mod tests {
     fn owed(free_prompt: bool, held_to_final: bool) -> PalwCertificationDutyV1 {
         let j = job(free_prompt, held_to_final);
         PalwCertificationDutyV1 { seat_duty: Some(seat_duty(&j)), job: Some(j), ..duty(1_000) }
+    }
+
+    #[test]
+    fn replaced_draw_and_stale_routing_cannot_attest_cached_attempt_roots() {
+        use kaspa_consensus_core::palw_backend::PalwReplayRootsV1;
+        let d = owed(false, false);
+        let j = d.job.as_ref().unwrap();
+        let key = (d.claim_id, j.accepted_block);
+        let roots = PalwReplayRootsV1 {
+            execution_root: j.execution_root,
+            trace_root: j.trace_root,
+            work_leaves: None,
+            output_root: Some(j.output_root),
+        };
+        let mut book = PalwCertDutyV1::new();
+        book.refresh(vec![d.clone()], (key.1, 100));
+        book.replaying = Some((key.0, key));
+        book.replays.done.insert(
+            key,
+            PalwSeatReplayDoneV1 { result: PalwSeatTaskOutV1::Replay(Ok(roots.clone())), started_daa: 90, finished_daa: 100 },
+        );
+        book.finish_attempt_replay(key.0, key, 100, Err("import changed".into()), Ok(roots.clone()));
+        assert!(!book.replays.done.contains_key(&key));
+        assert_eq!(book.verdicts[&key.0], PalwCertDutyVerdictV1::Unjudged { retry_at: 130 });
+        assert!(book.next_replay(129, false).is_none());
+        assert!(book.next_replay(130, false).is_some());
+        book.finish_attempt_replay(key.0, key, 130, Ok(()), Ok(roots.clone()));
+        assert_eq!(book.verdicts[&key.0], PalwCertDutyVerdictV1::Reproduced { execution_root: roots.execution_root });
+        book.refresh(vec![PalwCertificationDutyV1 { positions: 1, ..d.clone() }], (Hash64::default(), 100));
+        book.refresh(vec![d], (key.1, 100));
+        book.finish_attempt_replay(key.0, key, 130, Ok(()), Ok(roots));
+        assert!(!book.verdicts.contains_key(&key.0));
     }
 
     /// Every chain-claim type has a replay seam: LegacyPanelAttempt and LegacyFusedLeaf (an Attempt of a fused class, held to `Final`)
