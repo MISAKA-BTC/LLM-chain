@@ -2472,6 +2472,10 @@ async fn exercise_prepared_exec_certificate(
             assert_eq!(api.fow1_certification_duties_v1(verifier, branch.parent()), Some(Vec::new()));
             assert!(api.fow1_certification_duties_v1(verifier, close.hash()).is_none());
             assert!(branch.replay_fow1_certification(api, verifier, draw.duty, instance).is_err());
+            let key = TestConsensus::palw_v2_registry_keypair(0);
+            assert_eq!(api.palw_bond_of_pubkey_v2(key.verification_key.as_slice()).unwrap().0, verifier);
+            assert!(matches!(inputs.signed_fow1_certification(api, &state, draw.duty, limit, instance, key, [23; 32]),
+                Err(why) if why.to_string() == "no outstanding FOW1 certification draw"));
             peer_log!("FOW1 Gate C reader rejects a stale sink and a PANEL draw at the selected Original");
             assert!(branch.replay_native_panel_message(api, &state, original, instance, &outsider.verification_key).is_err());
             assert!(branch.replay_native_panel_message(api, &reverted, original, instance, &selected[0].verification_key).is_err());

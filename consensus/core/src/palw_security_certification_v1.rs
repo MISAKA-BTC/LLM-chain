@@ -950,6 +950,7 @@ pub struct Fow1CertificationDutyV1 {
     pub certification_id: EligDigestV1,
     pub original: Hash64,
     pub original_block: Hash64,
+    pub anchor: (u64, EligDigestV1),
     pub drawn_daa: u64,
     pub deadline_daa: u64,
     pub positions: u32,
@@ -980,7 +981,8 @@ pub fn fow1_certification_duties_v1(
         }
         let original = Hash64::from_bytes(row.claim);
         let Some((original_block, _)) = state.qf1_original_receipt(original) else { continue };
-        owed.push(Fow1CertificationDutyV1 { certification_id, original, original_block, drawn_daa: row.drawn_daa,
+        let Some(anchor) = row.anchor else { continue };
+        owed.push(Fow1CertificationDutyV1 { certification_id, original, original_block, anchor, drawn_daa: row.drawn_daa,
             deadline_daa: row.deadline_daa, positions });
     }
     owed.sort_by_key(|d| (d.deadline_daa, d.certification_id));

@@ -1290,3 +1290,17 @@ RAM上、Rust 1.93.0で `cargo test --locked --offline -p kaspa-consensus --feat
 custody回帰試験の初回はRAMディスクでarchive作成中にENOSPCとなった。コンパイル出力だけをホストの一時ディレクトリに移し、試験用DBはRAM上に置いた。`cargo test --locked --offline -p misaka-palw-remote --lib tb1_exposure:: -- --test-threads=1` は15件成功（4.42秒）。異なるfreeze、異なるslot・round、既存署名破損を拒否し、既存ファイルの全バイトを保持した。Issue #129の分類、停止マーカー障害、A→B→A、子プロセスを用いる再開もこの試験群で再確認した。停止マーカーが一切永続化できなかった場合の再起動後の隔離は、引き続き独立した永続記録に依存する。
 
 常駐holderの呼出箇所を含む `cargo build --locked --offline -p kaspad --features private-integration-clock --lib` も成功した。検証終了後に今回作成したホスト上の一時ビルド領域を解放した。
+
+### 通算7回目・FOW1独立検証者の署名とclaim単位の不一致票
+
+private-tb1-tirの `ExecInputBatch::signed_fow1_certification` は、検証鍵から選択台帳のactive bondを引き、指定examに対する独立Gate Cの担当を取得する。担当のOriginal収録ブロックを認証し、その取引のclose・slotからnative EXEC certificateに対応する入力を復元する。署名済みOriginalと登録instanceを照合して完全再実行し、ML-DSA-87で通常のinner 75に署名する。署名返却前にbond、選択tip、import世代、担当を再確認する。担当の比較にはdrawのanchor spanとexecution keyを含めた。
+
+完全再実行できた場合、4つのroot・件数・Ticketのいずれかが主張と異なれば、署名対象のclaim_mismatchesに対象index 0を入れる。合意foldでは不一致席となり、肯定票の担保をロックしない。資料や登録instanceの読取りに失敗した場合は署名を生成できない。通常PANELの承認には従来どおり全項目の一致が必要。
+
+Rust 1.93.0、locked/offline、devのkaspa-consensusとkaspa-consensus-coreの最適化0、RUST_MIN_STACK=67108864で逐次実行。
+
+- `cargo test -p kaspa-consensus-core --features evm --lib fow1_committed_final -- --test-threads=1` は1件成功（0.08秒）。既存のFinal fixtureから独立drawのanchor、正票と不一致票の担保・席数の違い、重複拒否を検査した。
+- `cargo test -p misaka-palw-remote --features private-tb1-tir,kaspa-consensus-core/evm --lib signed_fow1_ballots -- --test-threads=1` は1件成功（0.08秒）。一致・不一致の完了結果を与えて署名・検証し、別networkでの検証を拒否した。通常のlifecycle取引を組み立て、payloadから同じ署名済みobjectを取り出した。fee入力の署名・mempool送信はこの試験の対象外。
+- 登録済みtokenizer（SHA-256 `aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4`）を `MISAKA_PRIVATE_QF1_TOKENIZER` に指定し、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_NATIVE_REPLAY=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` で `cargo test -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1` が1件成功（23.47秒）。native bondの検索、旧sinkとPANELのdrawを使った独立署名の拒否、PANEL側の通常再実行、期限61のReplayVerified、そのOriginalで独立認証が欠けるため支払を拒否したことを確認した。
+
+通算7回目のFOW1完了条件は持ち越す。常駐 `cert_duty_tick_v1` からFOW1専用drawに対応する登録instanceを取得し、署名objectの手数料を支払って配送する部分が未接続。`into_mining_reservation` の現行3登録は有償予約を作れず、実仕事から成功Final、独立draw、価格付け、権利消費までを通した証跡は得られていない。次は第8回のQF1。第12回判定まで当初配分は5枠で、TB1自然成熟とFOW1有償経路がそれぞれ専用枠を要すれば残り7枠・通算14回目が全対象判定の見積り。最終総合試験は全項目合格後に行う。

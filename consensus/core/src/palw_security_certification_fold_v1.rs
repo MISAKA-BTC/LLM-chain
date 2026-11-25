@@ -1790,6 +1790,14 @@ mod gc_duty_tests {
                 let duty = owed[0];
                 assert_eq!((duty.certification_id, duty.original, duty.original_block), (signed.exam, claim, h(82)));
                 assert_eq!(duty.positions as usize, drawn.draws.iter().filter(|v| **v == signed.verifier).count());
+                assert_eq!(Some(duty.anchor), drawn.anchor);
+                let mut dissent = signed.clone();
+                dissent.claim_mismatches = vec![0];
+                let mut dissent_state = TransitionBuilder::new(&tb.state, &params, false, false, false, false, &extras);
+                try_attest_claim_certification_v1(&mut dissent_state, &at(15), &bond(n), &dissent).unwrap().unwrap();
+                let dissent_row: PalwClaimCertificationRowV1 = row_of(&dissent_state.state, &key).unwrap();
+                assert_eq!(dissent_row.positive_positions(), row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().positive_positions());
+                assert_eq!(dissent_state.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n)), 0);
                 assert!(duties(&tb.state, 1, 15).is_empty());
                 assert!(duties(&tb.state, n, drawn.deadline_daa).is_empty());
                 assert!(duties(&reapplied, n, 15).is_empty());

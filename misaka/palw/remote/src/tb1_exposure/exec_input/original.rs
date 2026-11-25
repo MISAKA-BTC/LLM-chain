@@ -466,3 +466,17 @@ impl DerivedExecInput<'_> {
         Ok(())
     }
 }
+
+impl BranchExecInput<'_> {
+    pub(super) fn replay_accepted_original(
+        &self, native: &dyn ConsensusApi, block: Hash64, original: Hash64, instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+    ) -> io::Result<(LocalOriginalBody, LocalOriginalBody)> {
+        let (body, owner) = read_published_qf1_original(native, block)?;
+        if self.input.read_qf1_original_on_branch(native, self.parent, block, &body, &owner)? != original {
+            return Err(invalid("different native replay Original"));
+        }
+        let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
+        let replay = self.input.replay_original_trace(instance, len, None).map_err(io::Error::other)?;
+        Ok((body, replay.body()))
+    }
+}
