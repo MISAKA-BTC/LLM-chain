@@ -468,15 +468,31 @@ impl DerivedExecInput<'_> {
 }
 
 impl BranchExecInput<'_> {
-    pub(super) fn replay_accepted_original(
+    /// Independently determine Stop before rebuilding the trace. The producer's
+    /// signed length is part of the comparison, including when it is wrong.
+    pub fn replay_accepted_original(
         &self, native: &dyn ConsensusApi, block: Hash64, original: Hash64, instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<(LocalOriginalBody, LocalOriginalBody)> {
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let check_view = || {
+            if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "QF1 replay parent changed"));
+            }
+            Ok(())
+        };
+        check_view()?;
         let (body, owner) = read_published_qf1_original(native, block)?;
         if self.input.read_qf1_original_on_branch(native, self.parent, block, &body, &owner)? != original {
             return Err(invalid("different native replay Original"));
         }
-        let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
-        let replay = self.input.replay_original_trace(instance, len, None).map_err(io::Error::other)?;
-        Ok((body, replay.body()))
+        let input = &self.input;
+        input.check_qf1_instance_binding(instance).map_err(io::Error::other)?;
+        let declared = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
+        let trace = instance.replay_attestation_trace(
+            &input.tokens, input.terms.decode_tokens, input.terms.max_leaves, Hash64::from_bytes(input.registration_key),
+            input.attempt, input.context_digest, declared,
+        ).map_err(io::Error::other)?;
+        check_view()?;
+        Ok((body, LocalOriginalBody::from_trace(&trace)))
     }
 }

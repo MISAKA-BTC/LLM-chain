@@ -151,7 +151,7 @@ impl LocalInstance<'_> {
         let requests = {
             let state = prefill(None)?;
             let discover =
-                |o: &ArchivedOriginal| o.request(self.drive(&o.prompt, limit, cap, o.context, o.attempt, None, Some(&state))?);
+                |o: &ArchivedOriginal| o.request(self.drive(&o.prompt, limit, cap, o.context, o.attempt, None, Some(&state), None)?);
             [discover(first)?, discover(second)?]
         };
         let begin = |o: &ArchivedOriginal, request| Trace::begin(self, &o.prompt, limit, cap, o.attempt, request);
@@ -159,7 +159,7 @@ impl LocalInstance<'_> {
         let state = prefill(Some(&mut traces))?;
         for (original, mut trace) in pair.into_iter().zip(traces) {
             let answer =
-                self.drive(&original.prompt, limit, cap, original.context, original.attempt, Some(&mut trace), Some(&state))?;
+                self.drive(&original.prompt, limit, cap, original.context, original.attempt, Some(&mut trace), Some(&state), None)?;
             original.compare(trace.finish(answer)?)?;
         }
         Ok(prefix)

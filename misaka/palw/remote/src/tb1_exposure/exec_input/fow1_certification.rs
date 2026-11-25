@@ -68,6 +68,21 @@ impl ExecInputBatch<'_> {
         key: &MLDSA87KeyPair,
         randomness: [u8; 32],
     ) -> io::Result<PalwConsensusObjectV2> {
+        self.signed_fow1_certification_with_resolver(native, parent_state, exam, max_close_bytes, |_| Ok(instance), key, randomness)
+    }
+
+    /// Look up the held instance only after resolving the verifier's own draw,
+    /// Original and certified EXEC slot. Recheck the returned instance before execution.
+    pub fn signed_fow1_certification_with_resolver<'model, 'artifact: 'model>(
+        &self,
+        native: &dyn ConsensusApi,
+        parent_state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        exam: [u8; 64],
+        max_close_bytes: usize,
+        resolve: impl FnOnce(misaka_palw_tir_exec::node::qf1::Identity) -> io::Result<&'model LocalInstance<'artifact>>,
+        key: &MLDSA87KeyPair,
+        randomness: [u8; 32],
+    ) -> io::Result<PalwConsensusObjectV2> {
         let active = || native.palw_bond_of_pubkey_v2(key.verification_key.as_slice());
         let Some((signer, PalwBondStatusV2::Active)) = active() else {
             return Err(invalid("FOW1 verifier lacks an active enrolled bond"));
@@ -91,6 +106,8 @@ impl ExecInputBatch<'_> {
             return Err(invalid("FOW1 draw differs from the accepted Original"));
         }
         let branch = self.derive_native_at_parent(native, parent_state, source.close, source.slot, max_close_bytes)?;
+        let expected = branch.derived().registered_qf1_identity().map_err(io::Error::other)?;
+        let instance = resolve(expected)?;
         branch.finish_fow1_replay(native, signer, exam, instance, |observed, attestation| {
             if observed != &duty {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "FOW1 signing draw changed"));
@@ -169,14 +186,24 @@ mod certification_tests {
         let mut different = claimed.clone();
         different.roots[3] = h(8);
         let mut transcripts = Vec::new();
+        let payer = kaspa_pq_validator_core::ValidatorKey::from_seed([42; 32]);
+        let change = crate::bundle::funding_spk_of_pubkey_v1(payer.public_key());
+        let funding = kaspa_consensus_core::tx::UtxoEntry::new(10_000_000, change.clone(), 1, false);
+        let fee = kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI;
         for result in [&claimed, &different] {
             let vote = completed_fow1_attestation(h(1).as_bytes(), signer, &duty, &claimed, result).unwrap();
             vote.validate().unwrap();
             assert_eq!(vote.claim_mismatches, if result == &claimed { vec![] } else { vec![0] });
             transcripts.push(vote.transcript);
             let object = sign_fow1_attestation(vote.clone(), signer, &key, [12; 32]).unwrap();
-            let change = kaspa_consensus_core::tx::ScriptPublicKey::new(0, Default::default());
-            let tx = crate::bundle::carrier_body_v1(&object, TransactionOutpoint::new(h(10), 0), 20, 1, &change, vec![]).unwrap();
+            let tx = payer.build_palw_lifecycle_tx(&object, TransactionOutpoint::new(h(10), 0), &funding, fee).unwrap();
+            crate::relay::carrier_funding_signature_valid(&tx, &funding).unwrap();
+            assert_eq!(tx.outputs.len(), 1);
+            assert_eq!((tx.outputs[0].value, &tx.outputs[0].script_public_key), (funding.amount - fee, &change));
+            let mut repriced = tx.clone();
+            repriced.outputs[0].value -= 1;
+            repriced.finalize();
+            assert!(crate::relay::carrier_funding_signature_valid(&repriced, &funding).is_err());
             let extracted = kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_objects_from_accepted_txs_v2(&[tx]);
             assert!(extracted.skipped.is_empty());
             assert_eq!(extracted.objects.len(), 1);

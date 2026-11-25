@@ -798,15 +798,19 @@ impl DerivedExecInput<'_> {
     }
 
     fn check_qf1_instance_binding(&self, instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>) -> Result<(), String> {
-        let terms = self.terms;
-        let frame = terms.qf1.ok_or("signed EXEC input has no QF1 frame")?.admitted().map_err(|e| e.to_string())?;
-        let id = instance.identity();
-        if (id.descriptor, id.inventory, id.class, id.tokenizer)
-            != (frame.instance_descriptor, terms.model_root, terms.class_id, terms.tokenizer)
-        {
+        if self.registered_qf1_identity()? != instance.identity() {
             return Err("local QF1 instance differs from owner-signed registration".into());
         }
         Ok(())
+    }
+
+    /// Identity needed to open the exact held instance for this authenticated registration.
+    pub fn registered_qf1_identity(&self) -> Result<misaka_palw_tir_exec::node::qf1::Identity, String> {
+        let terms = self.terms;
+        let frame = terms.qf1.ok_or("signed EXEC input has no QF1 frame")?.admitted().map_err(|e| e.to_string())?;
+        Ok(misaka_palw_tir_exec::node::qf1::Identity {
+            descriptor: frame.instance_descriptor, inventory: terms.model_root, class: terms.class_id, tokenizer: terms.tokenizer,
+        })
     }
 
     /// Derive the work identity for these authenticated EXEC inputs. The

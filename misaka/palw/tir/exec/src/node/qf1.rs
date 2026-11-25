@@ -33,6 +33,7 @@ pub struct Identity {
     pub tokenizer: Hash64,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct LocalAnswer {
     pub tokens: Vec<u32>,
     pub stop: Stop,
@@ -117,7 +118,7 @@ impl<'a> LocalInstance<'a> {
     /// Non-paying replay from an empty KV history. The context supplies the
     /// pre-registered leaf budget and this attempt's local memory attribution.
     pub fn replay(&self, prompt: &[u32], limit: u32, max_leaves: u64, job: Hash64, seed: [u8; 32]) -> Result<LocalAnswer, String> {
-        self.drive(prompt, limit, max_leaves, job, seed, None, None)
+        self.drive(prompt, limit, max_leaves, job, seed, None, None, None)
     }
 
     pub fn replay_trace(
@@ -130,8 +131,28 @@ impl<'a> LocalInstance<'a> {
         request: TraceRequest,
     ) -> Result<LocalTrace, String> {
         let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
-        let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None)?;
+        let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None, None)?;
         trace.finish(answer)
+    }
+
+    /// Replay a complete attestation subject. The declared length is only a
+    /// streaming geometry hint. A wrong hint requires one extra trace pass.
+    pub fn replay_attestation_trace(
+        &self, prompt: &[u32], limit: u32, max_leaves: u64, job: Hash64, seed: [u8; 32], context_digest: Hash64, declared: u32,
+    ) -> Result<LocalTrace, String> {
+        let request = TraceRequest { context_digest, answer_len: declared, open: None };
+        let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
+        let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None, Some(declared))?;
+        let actual = u32::try_from(answer.tokens.len()).map_err(|_| "QF1 answer length")?;
+        if actual == declared {
+            return trace.finish(answer);
+        }
+        drop(trace);
+        let replay = self.replay_trace(prompt, limit, max_leaves, job, seed, TraceRequest { answer_len: actual, ..request })?;
+        if answer != replay.answer {
+            return Err("QF1 numerical replay changed while rebuilding trace".into());
+        }
+        Ok(replay)
     }
 
     /// Construct the Original with one numerical execution. Stop fixes the
@@ -149,7 +170,7 @@ impl<'a> LocalInstance<'a> {
         let request = TraceRequest { context_digest, answer_len: limit, open };
         let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
         trace.buffer_until_stop();
-        let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None)?;
+        let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None, None)?;
         trace.finish(answer)
     }
 
@@ -162,6 +183,7 @@ impl<'a> LocalInstance<'a> {
         seed: [u8; 32],
         mut trace: Option<&mut Trace>,
         verified_prefix: Option<&misaka_palw_tir::RunState>,
+        length_hint: Option<u32>,
     ) -> Result<LocalAnswer, String> {
         self.artifact.check_weights_unmodified()?;
         let len = u32::try_from(prompt.len()).map_err(|_| "QF1 input length")?;
@@ -243,7 +265,13 @@ impl<'a> LocalInstance<'a> {
                 trace.decision(tokens.len() as u32, exec.pos() - 1, token, max, self.readout.argmax().1)?;
             }
             tokens.push(token);
-            if palw_qf1::is_eos(token) || tokens.len() == limit as usize {
+            let stopped = palw_qf1::is_eos(token) || tokens.len() == limit as usize;
+            // On the first disagreement stop collecting this incorrectly sized
+            // tree. Numerical execution and its registered limit stay intact.
+            if length_hint.is_some_and(|hint| (tokens.len() == hint as usize) != stopped) {
+                trace = None;
+            }
+            if stopped {
                 break;
             }
         }

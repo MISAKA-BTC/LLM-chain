@@ -1903,6 +1903,9 @@ async fn exercise_prepared_exec_certificate(
     borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
     let extra_trace = native_court_expiry() == Some(CourtExpiry::Clear)
         && std::env::var_os("MISAKA_PRIVATE_TB1_WORK_EXTRA_TRACE").is_some();
+    let wrong_length = native_court_expiry() == Some(CourtExpiry::Clear)
+        && std::env::var_os("MISAKA_PRIVATE_FOW1_WRONG_LENGTH").is_some();
+    let mut independently_produced = None;
     let mut fixture = None;
     if let Some((inputs, instance)) = replay {
         let (_, state) = node.chain.tip_state();
@@ -1930,6 +1933,22 @@ async fn exercise_prepared_exec_certificate(
                 .unwrap();
             let mut roots = trace.roots;
             let mut original_ticket = trace.ticket;
+            if wrong_length {
+                use misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody;
+                independently_produced = Some(LocalOriginalBody {
+                    counts: roots.map(|root| root.count()), roots: roots.map(|root| Hash64::from_bytes(root.digest)), ticket: trace.ticket,
+                });
+                let count = match std::env::var("MISAKA_PRIVATE_FOW1_WRONG_LENGTH").unwrap().as_str() {
+                    "short" => roots[1].count().checked_sub(1).filter(|n| *n > 0).unwrap(),
+                    "long" => roots[1].count() + 1,
+                    mode => panic!("unknown FOW1 length fixture {mode}"),
+                };
+                assert!(count <= u64::from(input.terms().decode_tokens));
+                roots[1] = TreeRoot::from_claimed_digest(correct_attempt, TreeKind::Answer, count, roots[1].digest).unwrap();
+                let n = instance.trace_leaf_count(input.tokens().len() as u32, count as u32, input.terms().max_leaves).unwrap();
+                roots[3] = TreeRoot::from_claimed_digest(correct_attempt, TreeKind::Trace, n, roots[3].digest).unwrap();
+                original_ticket = ticket(roots.each_ref()).unwrap();
+            }
             if extra_trace {
                 let trace_root = roots[3];
                 roots[3] = TreeRoot::from_claimed_digest(correct_attempt, TreeKind::Trace, trace_root.count() + 1, trace_root.digest).unwrap();
@@ -2044,6 +2063,18 @@ async fn exercise_prepared_exec_certificate(
     }
     let original_block = node.chain.sink();
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
+    if let Some(expected) = independently_produced {
+        let (_, parent) = node.chain.tip_state();
+        let branch = inputs.derive_native_at_parent(node.api().as_ref(), &parent, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+        let instance = replay.unwrap().1;
+        assert_eq!(branch.derived().registered_qf1_identity().unwrap(), instance.identity());
+        let (claimed, actual) = branch.replay_accepted_original(node.api().as_ref(), original_block, original, instance).unwrap();
+        assert_ne!(claimed.counts[1], actual.counts[1]);
+        assert_eq!(actual, expected);
+        assert!(parent.qf1_panel_approval_block(original).is_none());
+        peer_log!("FOW1 independent replay found actual answer length {} against signed {}", actual.counts[1], claimed.counts[1]);
+        return;
+    }
     let mut fow1_subject = None;
     if native_court_expiry() == Some(CourtExpiry::Clear) {
         use kaspa_consensus_core::errors::block::RuleError::PrivateMoe2AwardMalformed;
@@ -2486,7 +2517,8 @@ async fn exercise_prepared_exec_certificate(
             assert!(branch.replay_fow1_certification(api, verifier, draw.duty, instance).is_err());
             let key = TestConsensus::palw_v2_registry_keypair(0);
             assert_eq!(api.palw_bond_of_pubkey_v2(key.verification_key.as_slice()).unwrap().0, verifier);
-            assert!(matches!(inputs.signed_fow1_certification(api, &state, draw.duty, limit, instance, key, [23; 32]),
+            assert!(matches!(inputs.signed_fow1_certification_with_resolver(api, &state, draw.duty, limit,
+                |_| panic!("a PANEL draw must not open Gate C model material"), key, [23; 32]),
                 Err(why) if why.to_string() == "no outstanding FOW1 certification draw"));
             peer_log!("FOW1 Gate C reader rejects a stale sink and a PANEL draw at the selected Original");
             assert!(branch.replay_native_panel_message(api, &state, original, instance, &outsider.verification_key).is_err());
