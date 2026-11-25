@@ -4,7 +4,7 @@ use std::{error::Error, fs, time::Instant};
 
 type JournalSample = Vec<(Box<[u8]>, Box<[u8]>)>;
 
-fn saved_court_rows() -> Result<JournalSample, Box<dyn Error>> {
+fn saved_court_rows(count: usize) -> Result<JournalSample, Box<dyn Error>> {
     let source = std::env::var_os("MISAKA_S3_COLD_CONSENSUS").ok_or("missing S3 consensus directory")?;
     let archive = DB::open_for_read_only(&Options::default(), source, false)?;
     let prefix = [u8::from(DatabaseStorePrefixes::PalwStateV2Deltas)];
@@ -17,18 +17,18 @@ fn saved_court_rows() -> Result<JournalSample, Box<dyn Error>> {
         if value.len() > 8 << 20 {
             sample.push((key, value));
         }
-        if sample.len() == 16 {
+        if sample.len() == count {
             break;
         }
     }
-    assert_eq!(sample.len(), 16, "cold database has insufficient large Court journals");
+    assert_eq!(sample.len(), count, "cold database has insufficient large Court journals");
     Ok(sample)
 }
 
 #[test]
 #[ignore = "requires a stopped S3 consensus database after the second Studio admission"]
 fn compressed_court_journals_reopen_with_identical_values() -> Result<(), Box<dyn Error>> {
-    let sample = saved_court_rows()?;
+    let sample = saved_court_rows(16)?;
     let temp = tempfile::tempdir()?;
     let mut sizes = Vec::new();
     for preset in [RocksDbPreset::Hdd, RocksDbPreset::PrivatePalw] {
@@ -98,7 +98,7 @@ fn compressed_court_journals_reopen_with_identical_values() -> Result<(), Box<dy
 #[ignore = "requires the stopped S3 consensus database"]
 fn capped_pruned_cold_tables_reopen_on_the_default_preset() -> Result<(), Box<dyn Error>> {
     use kaspa_database::prelude::StorageDbBounds;
-    let sample = saved_court_rows()?;
+    let sample = saved_court_rows(16)?;
     let mut sizes = Vec::new();
     for bounds in [StorageDbBounds::CONSENSUS, StorageDbBounds::PRUNED_PALW] {
         let temp = tempfile::tempdir()?;
@@ -133,5 +133,70 @@ fn capped_pruned_cold_tables_reopen_on_the_default_preset() -> Result<(), Box<dy
         sizes.push(allocated);
     }
     assert!(sizes[1] < sizes[0]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a stopped S3 consensus database; writes only to temporary databases"]
+fn durable_court_wal_reopens_after_writer_exit() -> Result<(), Box<dyn Error>> {
+    use kaspa_database::prelude::StorageDbBounds;
+    const CHILD: &str = "MISAKA_TEST_COURT_WAL_CHILD";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let sample = saved_court_rows(2)?;
+        let mut opts = Options::default();
+        let mode = std::env::var("MISAKA_TEST_COURT_WAL_MODE")?;
+        match mode.as_str() {
+            "private" => RocksDbPreset::PrivatePalw.apply_to_options(&mut opts, 2, 64 << 20, None),
+            "pruned" => StorageDbBounds::PRUNED_PALW.apply_to_options(&mut opts),
+            "plain" => StorageDbBounds::CONSENSUS.apply_to_options(&mut opts),
+            _ => return Err("unexpected writer mode".into()),
+        }
+        opts.create_if_missing(true);
+        opts.set_error_if_exists(true);
+        let db = DB::open(&opts, path)?;
+        let mut batch = rocksdb::WriteBatch::default();
+        for (key, value) in &sample {
+            batch.put(key, value);
+        }
+        db.write(batch)?;
+        db.flush_wal(true)?;
+        // Skip RocksDB's destructor; recovery on open must replay the synced log.
+        std::process::exit(31);
+    }
+
+    let sample = saved_court_rows(2)?;
+    let mut sizes = Vec::new();
+    for mode in ["plain", "pruned", "private"] {
+        let temp = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "durable_court_wal_reopens_after_writer_exit", "--ignored"])
+            .env(CHILD, temp.path())
+            .env("MISAKA_TEST_COURT_WAL_MODE", mode)
+            .status()?;
+        assert_eq!(status.code(), Some(31));
+        let mut logical = 0;
+        let mut allocated = 0;
+        for file in fs::read_dir(temp.path())? {
+            let file = file?;
+            let path = file.path();
+            assert!(!path.extension().is_some_and(|ext| ext == "sst" || ext == "blob"), "expected WAL-only recovery");
+            if path.extension().is_some_and(|ext| ext == "log") {
+                logical += file.metadata()?.len();
+                allocated += kaspa_utils::storage_budget::disk_usage(&path);
+            }
+        }
+        assert!(logical > 0 && allocated > 0);
+        let mut opts = Options::default();
+        if mode == "plain" {
+            StorageDbBounds::PRUNED_PALW.apply_to_options(&mut opts);
+        }
+        let db = DB::open(&opts, temp.path())?;
+        for (key, value) in &sample {
+            assert!(db.get_pinned(key)?.as_deref() == Some(value.as_ref()), "recovered Court row differs");
+        }
+        println!("{mode} WAL logical={logical} allocated={allocated}, recovered {} exact rows", sample.len());
+        sizes.push((logical, allocated));
+    }
+    assert!(sizes[1..].iter().all(|&(logical, allocated)| logical < sizes[0].0 && allocated < sizes[0].1));
     Ok(())
 }

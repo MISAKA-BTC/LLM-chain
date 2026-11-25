@@ -1241,3 +1241,19 @@ RAMで `cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm 
 Rust 1.93.0で `cargo test --locked --offline -p kaspad --features private-integration-clock --lib palw_cert_duty::tests:: -- --test-threads=1` をRAM上で実行し、8件成功（0.99秒）。参照先の照合失敗、計算結果の破棄、再試行の境界、新しく照合できた結果の採用、同一DAAの抽選行往復を検査した。これはchain claimの通常Gate Cワーカーの検証。FOW1専用drawの常駐取得・投票配送、採掘適格な登録からの成功Final・価格付け・権利消費は未達。
 
 Issue #129の単独commit `33db510de` のパッチを配布用に出力し、一時Git indexで基点 `f839ef0dc` に適用した。変更後のtreeは `6a2dbaa69ee820e663123ce17cbaaa61fdfd9a3c` で単独commitと一致した。変更はTB1 custodyとその回帰試験の2ファイル。再計画後は3セッション消化。通算7本目まで4枠が残るが、自然成熟・有償の成功Final・全容量予算の合格は確定していない。
+
+### 再計画後4本目・保存S3のWAL増加とCourt行のクラッシュ復旧
+
+DAA 8602・8667・8703の停止世代を既存の `palw_devnet_storage.measure_tree` で再計測した。DAA 8667→8703で3ピアの通常ファイルの割当は合計1,165,443,072 B増えた（各終点の差は32,373,419 B/DAA）。WALが738,643,968 B、consensus SSTが424,648,704 B増え、blobは15,431,081,984 Bで一定だった。先行する8602→8667ではWALが114,589,696 B減り、通常ファイル全体も58,830,848 B減った。36 DAAの増加を長期増加率には外挿できない。各世代の割当は共有extentを含み得る。[3世代のファイル種別と区間差](../evidence/palw/pruned-ibd-2026-11-25/s3-closed-peer-allocation.json)
+
+RocksDBのnative Zstandard WAL圧縮を容量制限付き・default presetのPALW V2 Pruned consensus DBと隔離用private-palw presetに接続した。DAA 8602の保存Court delta 2行を同じWriteBatchに入れ、RAM上の新規DBに書き、WAL同期直後に子プロセスをDBの終了処理を通さず終了させた。各DBにSSTとblobがないことを確認。非圧縮WALは容量制限付きPruned設定で、圧縮WALはデフォルト設定で再起動し、全key・valueが元データに一致した。
+
+| 新規WALの設定 | 論理長（B） | 割当（B） |
+|---|---:|---:|
+| 圧縮なし | 24,835,492 | 24,838,144 |
+| 容量制限付きPruned | 9,287,079 | 9,289,728 |
+| private-palw | 9,287,079 | 9,289,728 |
+
+2行のfixtureでWAL割当を62.6%削減。16行の既存fixtureはbottommost SST割当152,129,536 B→22,609,920 B、旧blobのcompaction後はDB割当71,872,512 B→22,765,568 Bで再読取り一致。前節までの第8回で必要な全ノードのピークと継続的な物理増加量、混合負荷でのCPUと書込みレイテンシは未計測。
+
+DAA 8602の閉鎖peer-0 consensus DBを `MISAKA_S3_COLD_CONSENSUS` に指定し、RAM上で `cargo +1.93.0 test --locked --offline -p kaspa-database --test private_palw_journal -- --ignored --nocapture --test-threads=1` が3件成功（56.87秒）。クラッシュ復旧の単独再実行も成功（4.34秒）、`--lib storage_bounds::tests::` は2件成功。保存元の164ファイルのSHA-256を固定manifestと照合した。再計画後4本を消化。通算7本目まで3枠が残り、5経路の通常接続・全状態と容量の合否は未確定。

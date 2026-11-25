@@ -78,6 +78,7 @@ impl RocksDbPreset {
             Self::PrivatePalw => {
                 self.apply_default(opts, parallelism, mem_budget, cache_budget.or(Some(DEFAULT_PRESET_CONSENSUS_BLOCK_CACHE_BYTES)));
                 opts.set_write_buffer_size(128 << 20);
+                opts.set_wal_compression_type(rocksdb::DBCompressionType::Zstd);
                 opts.set_compression_per_level(&[]);
                 opts.set_compression_type(rocksdb::DBCompressionType::Zstd);
                 opts.set_compression_options(-14, 12, 0, 0);

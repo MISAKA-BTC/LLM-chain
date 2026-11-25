@@ -6,8 +6,8 @@
 //! its inputs are deleted, the MANIFEST may grow to 1 GiB, and up to 1000 info logs (`LOG.old.*`)
 //! are kept per database — one per restart, forever. Under a byte cap each of those is unaccounted
 //! peak space. These bounds are applied ONLY when the node runs with `--storage-cap-bytes`
-//! (`None` otherwise, so an uncapped node opens every DB exactly as before). They change no on-disk
-//! format: SST, WAL and MANIFEST files written under them are read by an unbounded node unchanged.
+//! (`None` otherwise, so an uncapped node opens every DB exactly as before). The bundled RocksDB reader can recover
+//! both compressed and plain WALs, including when reopened under a different preset.
 use rocksdb::Options;
 
 /// The knobs, per database class.
@@ -34,6 +34,8 @@ pub struct StorageDbBounds {
     /// Background jobs (flushes + compactions): bounds how many compactions hold transient output
     /// at once. Overrides the parallelism the preset derived from the core count.
     pub max_background_jobs: i32,
+    /// Compress new write-ahead logs containing PALW delta images.
+    pub compress_wal: bool,
     /// Optional compression level for long-lived SSTs after compaction.
     pub bottommost_zstd_level: Option<i32>,
 }
@@ -51,12 +53,13 @@ impl StorageDbBounds {
         max_log_file_size: 32 << 20,
         bytes_per_sync: 1 << 20,
         max_background_jobs: 4,
+        compress_wal: false,
         bottommost_zstd_level: None,
     };
 
     /// Capped PALW consensus DB on the default preset. Large CourtService before/after
-    /// images compress well at level 12. Apply the cost to cold tables only.
-    pub const PRUNED_PALW: Self = Self { bottommost_zstd_level: Some(12), ..Self::CONSENSUS };
+    /// images use native WAL compression; level 12 is reserved for cold tables.
+    pub const PRUNED_PALW: Self = Self { compress_wal: true, bottommost_zstd_level: Some(12), ..Self::CONSENSUS };
 
     /// The small databases (meta, utxo index, address manager).
     pub const SMALL: StorageDbBounds = StorageDbBounds {
@@ -70,6 +73,7 @@ impl StorageDbBounds {
         max_log_file_size: 8 << 20,
         bytes_per_sync: 1 << 20,
         max_background_jobs: 2,
+        compress_wal: false,
         bottommost_zstd_level: None,
     };
 
@@ -97,6 +101,9 @@ impl StorageDbBounds {
         opts.set_bytes_per_sync(self.bytes_per_sync);
         opts.set_wal_bytes_per_sync(self.bytes_per_sync);
         opts.set_max_background_jobs(self.max_background_jobs);
+        if self.compress_wal {
+            opts.set_wal_compression_type(rocksdb::DBCompressionType::Zstd);
+        }
         if let Some(level) = self.bottommost_zstd_level {
             opts.set_bottommost_compression_type(rocksdb::DBCompressionType::Zstd);
             opts.set_bottommost_compression_options(-14, level, 0, 0, true);
