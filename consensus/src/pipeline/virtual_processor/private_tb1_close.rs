@@ -75,6 +75,7 @@ impl VirtualStateProcessor {
             candidate_carriage::private_transition_tag,
             exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
             mad2_authority,
+            panel_material::{REQUEST_TAG, REPLY_TAG},
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
@@ -108,7 +109,7 @@ impl VirtualStateProcessor {
         }
         if matches!(
             &tag,
-            kaspa_consensus_core::palw_tb1::mad2_proposal::TAG
+            REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::mad2_proposal::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_quorum::TAG
                 | EXEC_CLOSE_CARRIER_TAG
                 | PANEL_CLOSE_TAG
@@ -218,6 +219,23 @@ impl VirtualStateProcessor {
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
+        use kaspa_consensus_core::palw_tb1::panel_material::{REQUEST_TAG, REPLY_TAG};
+        if matches!(tag, REQUEST_TAG | REPLY_TAG) {
+            if self.private_tb1_panel_policy.is_none() { return Ok(()); }
+            let Ok(reference) = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
+                candidate.transactions.iter(),
+            ) else { return Ok(()) };
+            let marker = if tag == REQUEST_TAG {
+                self.prepare_qf1_material_request(&state, parent, &candidate, reference, None)
+                    .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?.map(|(_, marker)| marker)
+            } else {
+                state.qf1_material_reply_marker(reference.claim, parent, &candidate)
+            };
+            if let Some(marker) = marker {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         if tag == EXEC_CERTIFICATE_TAG || tag == PANEL_CERTIFICATE_TAG {
             if let Some(marker) = self
                 .tb1_certificate_template_marker(&candidate, parent, &state, rules.max_block_mass as usize)

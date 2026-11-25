@@ -1304,3 +1304,40 @@ Rust 1.93.0、locked/offline、devのkaspa-consensusとkaspa-consensus-coreの�
 - 登録済みtokenizer（SHA-256 `aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4`）を `MISAKA_PRIVATE_QF1_TOKENIZER` に指定し、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_NATIVE_REPLAY=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` で `cargo test -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1` が1件成功（23.47秒）。native bondの検索、旧sinkとPANELのdrawを使った独立署名の拒否、PANEL側の通常再実行、期限61のReplayVerified、そのOriginalで独立認証が欠けるため支払を拒否したことを確認した。
 
 通算7回目のFOW1完了条件は持ち越す。常駐 `cert_duty_tick_v1` からFOW1専用drawに対応する登録instanceを取得し、署名objectの手数料を支払って配送する部分が未接続。`into_mining_reservation` の現行3登録は有償予約を作れず、実仕事から成功Final、独立draw、価格付け、権利消費までを通した証跡は得られていない。次は第8回のQF1。第12回判定まで当初配分は5枠で、TB1自然成熟とFOW1有償経路がそれぞれ専用枠を要すれば残り7枠・通算14回目が全対象判定の見積り。最終総合試験は全項目合格後に行う。
+
+### 第8回時点の残り枠を固定する
+
+第8回終了から **残り6セッション、通算14回目に全対象を判定** する計画とする。第6・7回で持ち越した実証を全状態比較の前に配置する。第15回は全対象合格を条件とする最終総合試験。各回をCodex単独で順番に実施し、証跡を得た項目だけを合格にする。
+
+| 通算 | 終了時に照合する証跡 |
+|---|---|
+| 9 | MAD2の通常登録・採用票・burn停止と解除、再起動・reorg後の世代と残高 |
+| 10 | MOE2の通常決済、native/EVM双方の一回消費、失敗・巻戻し。別作業のMOE2修正との重複を先に照合 |
+| 11 | TB1の同一genesisでの自然成熟、通常holder配送、再起動と枝変更時のrelease |
+| 12 | FOW1の有償適格登録、常駐検証者による独立Gate C票の手数料付き配送、同じ仕事の成功Final・価格付け・支払・権利消費 |
+| 13 | 新規Pruned NodeのP2P IBD。第11回として前掲した全対象を同一tipのArchivalと比較し、pruning境界、再起動、reorg後も照合。QF1の全所有者の期限と資料回収を含む |
+| 14 | 実媒体で初期同期・定常・compaction・snapshot世代交代のピークと増加率を測定し、各台30 GB、2台と作業領域計60 GB、空き下限12 GiBを判定 |
+| 15 | 1〜14の終了条件が揃った場合のみ、保存S3実受賞を使う総合試験 |
+
+同一genesisの成熟履歴と容量試験用媒体が条件になる。欠けている場合は該当行に観測値と未達理由を残し、当初の割当と実績を比較できるようにする。
+
+### 通算8回目・QF1の資料要求と応答
+
+隔離設定の標準採掘テンプレートが、選択PANELの署名済み資料要求と、要求対象のMerkle openingを含む応答からcoinbase markerを導出する。要求時はOriginalのヘッダ・取引Merkle rootを照合する。応答は保存済みの要求、期限、index、件数、rootを使う。採掘時と受入時に同じ署名・openingの検査を使い、受入時はcoinbaseの値も照合する。
+
+第7回と同じRust・tokenizer・stack設定で、以下を逐次実行した。各実行前に `MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1` を設定した。
+
+```sh
+for mode in notice material; do
+  MISAKA_PRIVATE_TB1_COURT_EXPIRY="$mode" cargo +1.93.0 \
+    --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
+    --config 'profile.dev.package.kaspa-consensus.opt-level=0' \
+    test --locked --offline -p kaspa-consensus --features evm --lib \
+    private_registered_tb1_pending_freeze -- --ignored --test-threads=1 || exit 1
+done
+```
+
+- noticeは1件成功（18.68秒）。手動markerを与えずに要求・応答を採掘し、不正なopeningにmarkerが付かないことを確認した。要求直後に再オープンしたRocksDBチェックポイントからOriginal本文を取り除いても、tipとPALW rootが一致し、正しい応答だけが通った。応答のdeltaを戻すと要求待ちのrootと保留が復元された。続く不一致通知が未解決のため、DAA 61でUnverifiedになった。
+- materialは1件成功（18.23秒）。応答を出さずに同じ期限を迎えるとUnverifiedになった。
+
+資料要求と応答は短時間の隔離コンセンサス経路で確認した。不一致通知のfixtureは従来の手動markerを使う。delta巻戻しとチェックポイント上の本文除去までを検証した。実ノードの枝切替、全所有者の期限後に起きる自動回収、実媒体で解放された物理バイト数は未検証であり、第13・14回の合否に含める。

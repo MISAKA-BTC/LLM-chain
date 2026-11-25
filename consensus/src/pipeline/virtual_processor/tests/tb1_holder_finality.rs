@@ -2552,14 +2552,17 @@ async fn exercise_prepared_exec_certificate(
         let marker = material_request_message(&draw, actor, stop_index);
         let signature = ml_dsa_65::sign(&selected[0].signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [100; 32]).unwrap();
         let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
-        let material_template = |node: &mut Rig, payload: Vec<u8>, marker: [u8; 64]| {
+        let material_template = |node: &mut Rig, payload: Vec<u8>| {
             let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
-            let mut miner = new_miner_data();
-            miner.extra_data = marker.to_vec();
-            stable_panel::heartbeat_with_transactions(node, miner, txs)
+            stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
+        };
+        let read_marker = |block: &kaspa_consensus_core::block::MutableBlock| {
+            kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&block.transactions[0].payload)
+                .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
         };
         let payload = encode_material_request(request_key, stop_index, &signature);
-        let template = material_template(node, payload, marker);
+        let template = material_template(node, payload);
+        assert_eq!(read_marker(&template), Some(marker));
         let request = node.take(template, "selected PANEL request for the Stop opening").await;
         await_certificate_fixture_checkpoint(node, &request.header).await;
         let (_, missing) = node.chain.tip_state();
@@ -2577,12 +2580,33 @@ async fn exercise_prepared_exec_certificate(
         let mut wrong_stop = stop;
         wrong_stop[0] ^= 1;
         let reply = encode_material_reply(actor, &wrong_stop, &stop_path).unwrap();
-        let marker = material_reply_marker(original, request.hash(), &reply);
-        let wrong = material_template(node, reply, marker).to_immutable();
+        let wrong = material_template(node, reply);
+        assert!(read_marker(&wrong).is_none());
+        let wrong = wrong.to_immutable();
         assert!(missing.qf1_material_reply_for_candidate(original, request.hash(), &wrong).is_none());
         let reply = encode_material_reply(actor, &stop, &stop_path).unwrap();
         let marker = material_reply_marker(original, request.hash(), &reply);
-        let template = material_template(node, reply, marker);
+        let template = material_template(node, reply);
+        assert_eq!(read_marker(&template), Some(marker));
+        {
+            // Isolate body removal from the live dispute and its other archive owners.
+            let checkpoint = kaspa_database::utils::get_kaspa_tempdir();
+            let path = checkpoint.path().join("pending-panel-material");
+            node.api().checkpoint_database(&path);
+            let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+            let vp = cold.virtual_processor();
+            let mut prune = rocksdb::WriteBatch::default();
+            vp.block_transactions_store.delete_batch(&mut prune, original_block).unwrap();
+            vp.db.write(prune).unwrap();
+            assert!(cold.get_block(original_block).is_err());
+            let (tip, reopened) = vp.palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
+            assert_eq!((tip, reopened.state_root()), (request.hash(), missing.state_root()));
+            assert!(reopened.qf1_terminal_blocks_award(original));
+            let candidate = template.clone().to_immutable();
+            assert_eq!(reopened.qf1_material_reply_marker(original, tip, &candidate), Some(marker));
+            assert!(reopened.qf1_material_reply_for_candidate(original, tip, &candidate).is_some());
+            assert!(reopened.qf1_material_reply_for_candidate(original, tip, &wrong).is_none());
+        }
         let answered = node.take(template, "authenticated Stop opening answers the material request").await;
         await_certificate_fixture_checkpoint(node, &answered.header).await;
         let (_, answered_state) = node.chain.tip_state();

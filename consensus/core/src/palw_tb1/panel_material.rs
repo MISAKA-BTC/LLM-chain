@@ -16,8 +16,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-pub(super) const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
-pub(super) const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
+pub const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
+pub const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
 const MAX_TRACE_RECORD_BYTES: usize = 4096;
 pub const MATERIAL_REQUEST_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/material-request/v1";
 
@@ -59,6 +59,11 @@ pub struct VerifiedMaterialRequest {
 
 impl VerifiedMaterialRequest {
     pub fn verify(duty: &PanelReplayDuty, parent: Hash64, candidate: &Block) -> Option<Self> {
+        let (request, marker) = Self::for_template(duty, parent, candidate)?;
+        (qf1_marker(candidate) == Some(marker)).then_some(request)
+    }
+
+    pub fn for_template(duty: &PanelReplayDuty, parent: Hash64, candidate: &Block) -> Option<(Self, [u8; 64])> {
         if candidate.header.daa_score >= duty.deadline || !candidate.header.direct_parents().contains(&parent) {
             return None;
         }
@@ -71,10 +76,10 @@ impl VerifiedMaterialRequest {
             return None;
         }
         let message = material_request_message(duty, actor, index);
-        if qf1_marker(candidate) != Some(message) || !signatures::verify(&key, signature, &message, MATERIAL_REQUEST_DOMAIN) {
+        if !signatures::verify(&key, signature, &message, MATERIAL_REQUEST_DOMAIN) {
             return None;
         }
-        Some(Self {
+        Some((Self {
             block: candidate.hash(),
             parent,
             original: duty.original,
@@ -82,7 +87,7 @@ impl VerifiedMaterialRequest {
             actor,
             index,
             deadline: duty.deadline,
-        })
+        }, message))
     }
 
     pub fn actor(&self) -> Hash64 {
@@ -182,6 +187,13 @@ pub(crate) fn verify_material_reply(
     parent: Hash64,
     candidate: &Block,
 ) -> Option<MaterialCaseAnswered> {
+    let (answer, marker) = checked_material_reply(original, actor, case, parent, candidate)?;
+    (qf1_marker(candidate) == Some(marker)).then_some(answer)
+}
+
+pub(crate) fn checked_material_reply(
+    original: Hash64, actor: Hash64, case: &PanelMaterialCase, parent: Hash64, candidate: &Block,
+) -> Option<(MaterialCaseAnswered, [u8; 64])> {
     if !case.pending || candidate.header.daa_score >= case.deadline || !candidate.header.direct_parents().contains(&parent) {
         return None;
     }
@@ -203,8 +215,8 @@ pub(crate) fn verify_material_reply(
     }
     let siblings: Vec<[u8; 64]> = path.chunks_exact(64).map(|hash| hash.try_into().unwrap()).collect();
     let marker = material_reply_marker(original, case.request, &[REPLY_TAG.as_slice(), bytes].concat());
-    if qf1_marker(candidate) != Some(marker) || !root.verify_opening(case.index, record, &siblings) {
+    if !root.verify_opening(case.index, record, &siblings) {
         return None;
     }
-    Some(MaterialCaseAnswered { block: candidate.hash(), parent, original, actor, request: case.request })
+    Some((MaterialCaseAnswered { block: candidate.hash(), parent, original, actor, request: case.request }, marker))
 }

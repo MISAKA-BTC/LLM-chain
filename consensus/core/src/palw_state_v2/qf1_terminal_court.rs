@@ -408,18 +408,28 @@ impl PalwChainStateV2 {
             .any(|(_, bytes)| borsh::from_slice::<PanelMaterialCase>(bytes).map_or(true, |case| case.pending))
     }
 
+    pub fn qf1_material_reply_marker(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<[u8; 64]> {
+        let (actor, case) = self.material_reply_case(original, parent, candidate)?;
+        crate::palw_tb1::panel_material::checked_material_reply(original, actor, &case, parent, candidate).map(|(_, marker)| marker)
+    }
+
     pub fn qf1_material_reply_for_candidate(
         &self,
         original: Hash64,
         parent: Hash64,
         candidate: &crate::block::Block,
     ) -> Option<MaterialCaseAnswered> {
+        let (actor, case) = self.material_reply_case(original, parent, candidate)?;
+        verify_material_reply(original, actor, &case, parent, candidate)
+    }
+
+    fn material_reply_case(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<(Hash64, PanelMaterialCase)> {
         if self.last_point()?.block != parent {
             return None;
         }
         let actor = material_reply_actor(candidate)?;
         let case = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, actor))?;
-        verify_material_reply(original, actor, &case, parent, candidate)
+        Some((actor, case))
     }
 
     pub fn qf1_panel_mismatch_pending(&self, original: Hash64, relation: Qf1TerminalRelation) -> bool {

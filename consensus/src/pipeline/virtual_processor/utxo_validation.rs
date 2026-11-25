@@ -2509,7 +2509,6 @@ impl VirtualStateProcessor {
             coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
             palw_state_v2::Qf1TerminalUpdate,
             palw_tb1::{
-                panel_material::VerifiedMaterialRequest,
                 qf1_original_carrier::Qf1OriginalAdmission,
                 qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRuling},
             },
@@ -2571,16 +2570,8 @@ impl VirtualStateProcessor {
             if let Some(answer) = state.qf1_material_reply_for_candidate(original, selected_parent, &candidate) {
                 return Ok(Some(Qf1TerminalUpdate::MaterialAnswered(answer)));
             }
-            if let Some(draw) = state.qf1_panel_draw(original)
-                && draw.chain == chain
-                && draw.original == original
-                && let Some(request) = VerifiedMaterialRequest::verify(&draw, selected_parent, &candidate)
-                && !state.qf1_material_request_exists(original, request.actor())
-            {
-                let header = self.headers_store.get_header(draw.original_block).map_err(missing)?;
-                let body = self.block_transactions_store.get(draw.original_block).map_err(missing)?;
-                let original = Block::from_arcs(header, body);
-                return Ok(request.bind_original(&original, source.reference).map(Qf1TerminalUpdate::MaterialOpened));
+            if let Some((request, _)) = self.prepare_qf1_material_request(state, selected_parent, &candidate, source.reference, Some(marker))? {
+                return Ok(Some(Qf1TerminalUpdate::MaterialOpened(request)));
             }
         }
         if self.private_tb1_panel_policy.is_some()
@@ -2664,6 +2655,35 @@ impl VirtualStateProcessor {
                 Qf1TerminalUpdate::Open(ruling)
             }
         }))
+    }
+
+    pub(super) fn prepare_qf1_material_request(
+        &self,
+        state: &PalwChainStateV2,
+        parent: BlockHash,
+        candidate: &kaspa_consensus_core::block::Block,
+        reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        expected_marker: Option<[u8; 64]>,
+    ) -> Result<Option<(kaspa_consensus_core::palw_tb1::panel_material::MaterialCaseOpened, [u8; 64])>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1, palw_tb1::panel_material::VerifiedMaterialRequest};
+        let Some(draw) = state.qf1_panel_draw(reference.claim) else { return Ok(None) };
+        if state.last_point().map(|point| point.block) != Some(parent)
+            || draw.chain != self.palw_network_domain_v2().as_bytes() || draw.original != reference.claim {
+            return Ok(None);
+        }
+        let Some((request, marker)) = VerifiedMaterialRequest::for_template(&draw, parent, candidate) else { return Ok(None) };
+        if expected_marker.is_some_and(|expected| expected != marker) || state.qf1_material_request_exists(reference.claim, request.actor()) {
+            return Ok(None);
+        }
+        let missing = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+        let header = self.headers_store.get_header(draw.original_block).map_err(missing)?;
+        let body = self.block_transactions_store.get(draw.original_block).map_err(missing)?;
+        let original = kaspa_consensus_core::block::Block::from_arcs(header, body);
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&original, draw.original_block).map_err(|e| match e {
+            NativeDecodeErrorV1::Resource(why) => PalwLocalTransitionFaultV1::Resource(why),
+            NativeDecodeErrorV1::Decode(()) => PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
+        })?;
+        Ok(request.bind_original(&original, reference).map(|case| (case, marker)))
     }
 
     fn private_qf1_award_sources(
