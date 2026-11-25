@@ -61,6 +61,54 @@ fn registration_config() -> (Config, PalwConsensusParamsV2, Premine, Premine) {
     (config, bundle, premine, floats)
 }
 
+/// Build a closed archival checkpoint from a signed registration, with the
+/// registration already on the selected chain below the advertised pruning point.
+pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
+    path: &std::path::Path,
+) -> (Config, PalwConsensusParamsV2, Premine, Premine, Hash64) {
+    let (mut cfg, bundle, premine, floats) = registration_config();
+    cfg.is_archival = true;
+    cfg.params.blockrate.finality_depth = 8;
+    cfg.params.blockrate.pruning_depth = 16;
+    kaspa_core::log::try_init_logger("info");
+    let mut mined = mine_registration_on(Env::over((cfg, bundle, premine, floats)), &case("moe-top2-shared"), 2).await;
+    let registration = mined.blocks[2].header.daa_score;
+    let step = mined.env.config.params.target_time_per_block();
+    // The pruning processor captures snapshots asynchronously after virtual acceptance.
+    // Allow it to publish each boundary before building the next template.
+    for _ in 0..96 {
+        let block = mined.env.chain.heartbeat(step, vec![]).await;
+        let tc = &mined.env.chain.ctx.consensus;
+        let advertised = block.header.pruning_point;
+        if advertised == mined.env.config.params.genesis.hash || !tc.virtual_processor().palw_pruning_point_allowed_v2(advertised) {
+            continue;
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let point = tc.pruning_point();
+                if tc.is_chain_ancestor_of(advertised, point).unwrap() && tc.pruning_point_palw_state_shared_v1(point).is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("pruning processor captures the advertised prefix");
+        if tc.get_header(advertised).unwrap().daa_score > registration {
+            break;
+        }
+    }
+    let env = mined.env;
+    let tc = &env.chain.ctx.consensus;
+    let point = tc.pruning_point();
+    assert!(tc.get_header(point).unwrap().daa_score > env.chain.daa_of(mined.blocks[2].hash()));
+    let snapshot = tc.pruning_point_palw_state_shared_v1(point).expect("servable post-registration point");
+    assert!(snapshot.model_markets.contains_key(&mined.class_id));
+    assert!(snapshot.tir_classes.contains_key(&mined.class_id));
+    tc.checkpoint_database(path);
+    (env.config, env.bundle, env.premine, env.floats, mined.class_id)
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RegistrationReplay {
     class_id: Hash64,

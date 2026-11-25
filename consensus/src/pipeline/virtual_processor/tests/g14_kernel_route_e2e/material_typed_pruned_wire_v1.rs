@@ -815,3 +815,146 @@ fn round16_build_validate_pruning_history_with_storage_cap() {
     assert!(peak > 0);
     eprintln!("Round 16: sampled peak scratch allocation {peak} bytes");
 }
+
+/// Start the receiving Factory with only its genesis allocation. Publish the
+/// source tip over TCP and read both databases independently after convergence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registered_market_pruned_node_catches_up_over_tcp() {
+    use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::market_wire_source;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let setup = |role: &str| {
+        let root = dir.path().join(role);
+        std::fs::create_dir(&root).unwrap();
+        let management =
+            ConnBuilder::default().with_files_limit(20).with_db_path(dir.path().join(format!("{role}-management"))).build().unwrap();
+        let db = reserve_existing_entry_v1(management.clone(), &root);
+        (management, root, db)
+    };
+    let (source_management, source_root, source_path) = setup("archive");
+    let (mut cfg, bundle, premine, floats, class) = market_wire_source(&source_path).await;
+    let genesis = cfg.params.genesis.hash;
+    let (target_management, target_root, target_path) = setup("pruned");
+    let (source_tx, _source_rx) = async_channel::unbounded();
+    let (target_tx, _target_rx) = async_channel::unbounded();
+    let source_notifications = Arc::new(ConsensusNotificationRoot::new(source_tx));
+    let target_notifications = Arc::new(ConsensusNotificationRoot::new(target_tx));
+    let params = cfg.params.consensus_params_id().to_string();
+    let (tip, point, timestamp) = {
+        let db = ConnBuilder::default().with_files_limit(20).with_db_path(source_path).with_create_if_missing(false).build().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let mut cold = cfg.clone();
+        cold.process_genesis = false;
+        let archive = TestConsensus::with_db(db, &cold, tx);
+        let tip = archive.get_sink();
+        (tip, archive.pruning_point(), archive.get_header(tip).unwrap().timestamp)
+    };
+    let source_factory = Factory::retained_wire_fixture_v1(
+        source_management,
+        &cfg,
+        source_root,
+        source_notifications.clone(),
+        &premine,
+        genesis,
+        &params,
+        FixtureClockV1::new(timestamp),
+    );
+    let source = WireNode::start(source_factory.clone(), &cfg, source_notifications, dir.path().join("src-addresses"), true);
+    cfg.is_archival = false;
+    {
+        let db = ConnBuilder::default().with_files_limit(20).with_db_path(target_path).build().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let seed = t12_genesis_chain_on(TestConsensus::with_db(db, &cfg, tx), &cfg, &bundle, &premine, &floats);
+        assert_eq!(seed.sink(), genesis);
+        assert!(seed.ctx.consensus.get_header(point).is_err());
+    }
+    let clock = FixtureClockV1::new(timestamp);
+    let target_factory = Factory::retained_wire_fixture_v1(
+        target_management,
+        &cfg,
+        target_root.clone(),
+        target_notifications.clone(),
+        &premine,
+        genesis,
+        &params,
+        clock.clone(),
+    );
+    let target = WireNode::start(target_factory.clone(), &cfg, target_notifications, dir.path().join("dst-addresses"), false);
+    let address = source.address.unwrap().to_string();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while target.adaptor.connect_peer(address.clone()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        while !source.flow.hub().has_peers() || !target.flow.hub().has_peers() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        source.announce(tip).await;
+        loop {
+            let active = target_factory.retained_fixture_active_consensus_v1();
+            if active.get_sink() == tip
+                && active.pruning_point() == point
+                && active.is_pruning_utxoset_stable()
+                && !target.flow.is_ibd_running()
+            {
+                break;
+            }
+            assert!(target.flow.hub().has_peers(), "peer disconnected during market IBD at {}", active.get_sink());
+            drop(active);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("fresh node must reach the advertised tip over TCP");
+    assert!(clock.staging_created() > 0 && target.reset.0.load(Ordering::Relaxed) > 0, "the receiver must adopt a staging consensus");
+    let compare = |peer: &Factory| {
+        let a = source_factory.retained_fixture_active_consensus_v1();
+        let b = peer.retained_fixture_active_consensus_v1();
+        let (sa, left) = a.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
+        let (sb, right) = b.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
+        assert_eq!((sa, sb), (tip, tip));
+        assert!(left.model_market(&class).is_some() && left.tir_class_v1(&class).is_some());
+        let archived = a.pruning_point_palw_state_shared_v1(point).expect("archival snapshot");
+        let imported = b.pruning_point_palw_state_shared_v1(point).expect("pruned snapshot");
+        assert!(archived.model_markets.contains_key(&class) && archived.tir_classes.contains_key(&class));
+        assert!(**archived == **imported, "pruning boundary carriage differs");
+        assert_eq!(a.palw_tir_class_record_v1(class), b.palw_tir_class_record_v1(class));
+        assert!(left == right, "archival and pruned primary rows or derived indices diverged");
+        let rows = wire_rows(&a);
+        assert!(!rows.is_empty());
+        assert_eq!(rows, wire_rows(&b));
+        eprintln!(
+            "market TCP tip={tip} daa={} point={point} pp_daa={} root={} utxos={} staging={}",
+            a.get_header(tip).unwrap().daa_score,
+            a.get_header(point).unwrap().daa_score,
+            left.state_root(),
+            rows.len(),
+            clock.staging_created()
+        );
+    };
+    compare(&target_factory);
+    let directory = target_factory.retained_fixture_active_directory_v1();
+    target.stop().await;
+    drop(target_factory);
+    let management = ConnBuilder::default()
+        .with_files_limit(20)
+        .with_db_path(dir.path().join("pruned-management"))
+        .with_create_if_missing(false)
+        .build()
+        .unwrap();
+    let (tx, _rx) = async_channel::unbounded();
+    let cold = Factory::retained_wire_fixture_v1(
+        management,
+        &cfg,
+        target_root,
+        Arc::new(ConsensusNotificationRoot::new(tx)),
+        &premine,
+        genesis,
+        &params,
+        FixtureClockV1::new(timestamp),
+    );
+    let manager = ConsensusManager::new(cold.clone()).unwrap();
+    assert_eq!(cold.retained_fixture_active_directory_v1(), directory);
+    compare(&cold);
+    drop(manager);
+    drop(cold);
+    source.stop().await;
+}

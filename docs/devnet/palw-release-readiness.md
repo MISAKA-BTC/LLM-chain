@@ -1454,3 +1454,23 @@ PY
 ```
 
 第11回と同じRust 1.93.0、locked/offline、evm、単一テストスレッドを使用。consensusの `private_registered_tb1_pending_freeze`（native certificate=1、Court=clear、registered ballot=burn、ignoredを指定）は1件成功（8.20秒）。実支払済み停止下で見積りと予算要求がModelBurnPausedを返し、既存仕事IDとOriginal行を保持。解除枝・停止枝・解除枝で見積りの回復と再拒否を確認した。`private_moe2_three_process_registration` は1件成功（3.24秒）。consensus-coreの `model_pause_v1_` は2件成功（0.06秒）、`fow1_committed_final_uses_independent_draw_votes` は1件成功（0.07秒）。最後は独立drawと裁定期限の単体fixtureで、有償登録からの成功Finalは未検証。停止中の新規Original・成功Final・支払の各拒否を個別に通す負例も未検証。
+
+### 第13回　登録済み市場を含むpruning pointからのP2P参加
+
+第12回の基点は `9c88c7ebc`。短時間の隔離試験で追加モデルの登録取引を署名・受理し、登録と市場が存在する位置を過ぎるまでArchivalを進めた。送受信で同一のgenesisと試験用finality depth 8、pruning depth 16を使用。受信ノードに与える初期状態はgenesisの構成とその初期UTXOのみ。供給元からTCPで先端を通知する。
+
+修正前は受信側がヘッダー証明を検証し、staging上にpruning pointを設定した後、trusted block 9件の処理中に `wrong block version: got 0 but expected 1` で切断した。DAA windowに含まれる当該ネットワークのgenesisはversion 0であり、通常の後続ヘッダーのversion規則を満たさない。短い履歴を持つ登録済み市場を同期に使ったことで、Round 16終端の状態一致だけでは見えなかった失敗を再現した。
+
+再現コマンドはリポジトリルートで次を実行する。トークナイザー・外部の保存DBは不要。
+
+```sh
+export RUST_MIN_STACK=67108864
+cargo +1.93.0 --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
+  --config 'profile.dev.package.kaspa-consensus.opt-level=0' \
+  test --locked --offline -p kaspa-consensus --features evm --lib \
+  registered_market_pruned_node_catches_up_over_tcp -- --test-threads=1 --nocapture
+```
+
+修正後、trusted block処理で照合するgenesisは、ローカル設定から再構成した全ヘッダーフィールドが一致し、取引・EVM payloadとも空のものに限る。TCP試験は2回成功（0.98秒、0.91秒）。DAA 3のpruning pointに登録モデル・TIR・MOE2市場の行があり、stagingの生成・採用を確認した。DAA 11で全PALW状態と派生index、全35 UTXO、pruning pointの全carriage、TIR登録情報が一致。受信側の接続とワーカーを閉じ、管理DBが選んだconsensusを再オープンして同じ比較に成功した。初回の終端rootは `53dc6fcfe99aa6990f02956fd8a48739443818f549e33dc668b4ac3b1bd21560a6a520b644a3358af27a6cf5c291760f9c1027d24f7ac332a4a9e6eb53a6e517`。
+
+同じconsensusテストバイナリで `only_the_configured_header_only_genesis_matches_the_window` と `t12_a_moved_pruning_point_s_proof_builds_validates_and_applies_at_225` が各1件成功。前者は完全なgenesisブロック、余分なEVM payload、旧ハッシュに含まれないヘッダーフィールドの差を除外する。未決Court・Gate C、未消費Ticket、未決済報酬、TB1/FOW1/QF1/MAD2固有の非空状態を持つP2P参加、および当該受信ノードでのreorg往復は引き続き未検証。この試験の一時DBはRAM上に置いた。

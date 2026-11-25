@@ -152,7 +152,7 @@ impl From<&CompressedParents> for Vec<Vec<BlockHash>> {
 }
 
 /// @category Consensus
-#[derive(Clone, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Header {
     /// Cached hash

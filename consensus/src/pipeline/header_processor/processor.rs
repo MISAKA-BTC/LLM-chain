@@ -32,6 +32,7 @@ use itertools::Itertools;
 use kaspa_consensus_core::BlockHash;
 use kaspa_consensus_core::{
     BlockHashSet, BlockLevel,
+    block::Block,
     blockhash::{BlockHashes, ORIGIN},
     blockstatus::BlockStatus::{self, StatusHeaderOnly, StatusInvalid},
     config::genesis::GenesisBlock,
@@ -400,7 +401,7 @@ impl HeaderProcessor {
                 self.counters.hdr_timed_counts.fetch_add(1, Ordering::Relaxed);
             }
             BlockTask::Trusted { .. } => {
-                let ctx = self.validate_trusted_header(header)?;
+                let ctx = self.validate_trusted_header(task.block())?;
                 self.commit_trusted_header(ctx, header);
             }
         }
@@ -462,8 +463,16 @@ impl HeaderProcessor {
     }
 
     // Runs partial header validation for trusted blocks (currently validates only header-in-isolation and computes GHOSTDAG).
-    fn validate_trusted_header(&self, header: &Arc<Header>) -> BlockProcessResult<HeaderProcessingContext> {
-        let block_level = self.validate_header_in_isolation(header)?;
+    fn validate_trusted_header(&self, block: &Block) -> BlockProcessResult<HeaderProcessingContext> {
+        let header = &block.header;
+        // A near-genesis pruning proof also supplies genesis in its DAA window.
+        // Staging already has its proof header, but still needs its trusted status.
+        // Legacy header hashes omit some fields, so compare the complete local header.
+        let block_level = if is_genesis_window_header(block, &self.genesis) {
+            self.max_block_level
+        } else {
+            self.validate_header_in_isolation(header)?
+        };
         let mut ctx = self.build_processing_context(header, block_level);
         self.ghostdag(&mut ctx);
         Ok(ctx)
@@ -679,5 +688,31 @@ impl HeaderProcessor {
         self.db.write(batch).unwrap();
         drop(hst_write);
         drop(relations_write);
+    }
+}
+
+fn is_genesis_window_header(block: &Block, genesis: &GenesisBlock) -> bool {
+    block.hash() == genesis.hash && block.is_header_only() && block.evm_payload.is_empty() && *block.header == Header::from(genesis)
+}
+
+#[cfg(test)]
+mod genesis_window_tests {
+    use super::*;
+    use kaspa_consensus_core::config::genesis::PALW_T12_GENESIS;
+
+    #[test]
+    fn only_the_configured_header_only_genesis_matches_the_window() {
+        let genesis = &PALW_T12_GENESIS;
+        let canonical = Header::from(genesis);
+        assert!(is_genesis_window_header(&Block::new(canonical.clone(), vec![]), genesis));
+        assert!(!is_genesis_window_header(&Block::from(genesis), genesis));
+        let mut with_payload = Block::new(canonical.clone(), vec![]);
+        Arc::make_mut(&mut with_payload.evm_payload).transactions.push(vec![1]);
+        assert!(!is_genesis_window_header(&with_payload, genesis));
+        let mut altered = canonical;
+        altered.evm_commitment_root = kaspa_hashes::Hash64::from_u64_word(1);
+        altered.finalize();
+        assert_eq!(altered.hash, genesis.hash);
+        assert!(!is_genesis_window_header(&Block::new(altered, vec![]), genesis));
     }
 }
