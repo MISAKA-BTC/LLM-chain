@@ -841,36 +841,57 @@ pub fn disk_usage(path: &Path) -> u64 {
     total
 }
 
-/// Free bytes of the volume holding `path` — the deepest mount point that contains it.
-pub fn volume_free_bytes(path: &Path) -> Option<u64> {
+/// Available and total bytes on the filesystem where a write to this path will land.
+/// A not-yet-created directory inherits its closest existing parent's filesystem.
+pub fn volume_space(path: &Path) -> Option<(u64, u64)> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut probe = path.to_path_buf();
-        while !probe.exists() {
-            match probe.parent() {
-                Some(parent) if parent != probe => probe = parent.to_path_buf(),
-                _ => break,
+        let mut path = std::path::absolute(path).ok()?;
+        loop {
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.pop() => (),
+                Err(_) => return None,
             }
         }
-        let probe = probe.canonicalize().unwrap_or(probe);
-        let disks = sysinfo::Disks::new_with_refreshed_list();
-        let mut best: Option<(usize, u64)> = None;
-        for disk in disks.list() {
-            let mount = disk.mount_point();
-            if probe.starts_with(mount) {
-                let len = mount.as_os_str().len();
-                if best.is_none_or(|(l, _)| len > l) {
-                    best = Some((len, disk.available_space()));
-                }
+        let probe = path.canonicalize().ok()?;
+        #[cfg(unix)]
+        {
+            use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+            let path = CString::new(probe.as_os_str().as_bytes()).ok()?;
+            let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+            // SAFETY: path is NUL-terminated and stat points to writable storage.
+            if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+                return None;
             }
+            // SAFETY: successful statvfs initialized the structure.
+            let stat = unsafe { stat.assume_init() };
+            let unit = stat.f_frsize as u64;
+            if unit == 0 {
+                return None;
+            }
+            Some(((stat.f_bavail as u64).checked_mul(unit)?, (stat.f_blocks as u64).checked_mul(unit)?))
         }
-        best.map(|(_, free)| free)
+        #[cfg(not(unix))]
+        {
+            let disks = sysinfo::Disks::new_with_refreshed_list();
+            disks
+                .list()
+                .iter()
+                .filter(|d| probe.starts_with(d.mount_point()))
+                .max_by_key(|d| d.mount_point().as_os_str().len())
+                .map(|d| (d.available_space(), d.total_space()))
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = path;
         None
     }
+}
+
+pub fn volume_free_bytes(path: &Path) -> Option<u64> {
+    volume_space(path).map(|(free, _)| free)
 }
 
 /// A held reservation; released on drop.
@@ -987,6 +1008,24 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     const MB: u64 = 1_000_000;
+
+    #[cfg(unix)]
+    #[test]
+    fn volume_probe_resolves_future_directory_and_fails_closed_on_broken_links() {
+        let root = tempdir("volume-probe");
+        let (_, total) = volume_space(&root).unwrap();
+        assert!(total > 0);
+        let link = root.join("target");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert_eq!(volume_space(&link.join("future/capture")).unwrap().1, total);
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), &link).unwrap();
+        assert!(volume_space(&link.join("future/capture")).is_none());
+        let file = root.join("file");
+        std::fs::write(&file, b"existing").unwrap();
+        assert!(volume_space(&file.join("capture")).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]

@@ -1247,6 +1247,23 @@ impl PalwProducerService {
         Ok(storage)
     }
 
+    fn attempt_retention_hold(&self) -> Option<String> {
+        if let Some(budget) = kaspa_utils::storage_budget::global() {
+            return budget.is_paused().then(|| "retention storage budget paused".to_owned());
+        }
+        let Some((free, total)) = crate::palw_retention::volume_space_v1(&self.config.retention_dir) else {
+            return Some("cannot measure the retention volume before starting work".to_owned());
+        };
+        // Every winning attempt must write a non-empty capture. Recheck its
+        // exact encoded size immediately before publication.
+        (!unbudgeted_attempt_storage_available(free, total, 1)).then(|| {
+            format!(
+                "attempt retention requires more than {} free bytes on the capture volume",
+                crate::palw_retention::retention_reserve_bytes_v1(total)
+            )
+        })
+    }
+
     fn verification_key(&self) -> Vec<u8> {
         self.keypair.as_ref().map(|kp| kp.verification_key.as_ref().to_vec()).unwrap_or_default()
     }
@@ -1514,9 +1531,8 @@ impl PalwProducerService {
                     }
                 }
             }
-            // Registry holds constrain new attempts. Mature receipt and redemption
-            // rights were evaluated above against their own claim and bond rules.
-            if let Some(detail) = self.registry_holds_class(&session, facts.daa_score) {
+            // Existing receipt and redemption rights were evaluated above.
+            if let Some(detail) = self.registry_holds_class(&session, facts.daa_score).or_else(|| self.attempt_retention_hold()) {
                 self.flow_context.update_palw_runtime(|r| r.set_producer("holding", &detail));
                 let stale = last_hold_at.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(300));
                 if last_hold.as_deref() != Some(detail.as_str()) || stale {

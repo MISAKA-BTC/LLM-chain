@@ -4970,6 +4970,7 @@ dependencies = [
  "futures-util",
  "ipnet",
  "itertools 0.13.0",
+ "libc",
  "log",
  "mac_address",
  "num_cpus",

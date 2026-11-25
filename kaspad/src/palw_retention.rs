@@ -619,29 +619,7 @@ fn capture_kind(path: &Path) -> RetainedKindV1 {
     }
 }
 
-/// The free and total bytes of the volume holding `path` — the deepest mount point that contains it.
-pub(crate) fn volume_space_v1(path: &Path) -> Option<(u64, u64)> {
-    let mut probe = path.to_path_buf();
-    while !probe.exists() {
-        match probe.parent() {
-            Some(parent) if parent != probe => probe = parent.to_path_buf(),
-            _ => break,
-        }
-    }
-    let probe = probe.canonicalize().unwrap_or(probe);
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    let mut best: Option<(usize, u64, u64)> = None;
-    for disk in disks.list() {
-        let mount = disk.mount_point();
-        if probe.starts_with(mount) {
-            let len = mount.as_os_str().len();
-            if best.is_none_or(|(best_len, _, _)| len > best_len) {
-                best = Some((len, disk.available_space(), disk.total_space()));
-            }
-        }
-    }
-    best.map(|(_, available, total)| (available, total))
-}
+pub(crate) use kaspa_utils::storage_budget::volume_space as volume_space_v1;
 
 /// **The service.** Registered by the daemon on every ConsensusV2 node, whatever else it runs.
 pub struct PalwRetentionJanitor {

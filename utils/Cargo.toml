@@ -34,6 +34,9 @@ triggered.workspace = true
 uuid.workspace = true
 wasm-bindgen.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mac_address.workspace = true
 rlimit.workspace = true
