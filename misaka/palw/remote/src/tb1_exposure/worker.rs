@@ -1,0 +1,151 @@
+//! Resident release duty for already-enrolled, private bootstrap holders.
+use super::{Tb1CustodyError, Tb1ExposureJournal, invalid, stable_import_epoch};
+use kaspa_consensus_core::{
+    Hash64,
+    api::ConsensusApi,
+    config::params::Params,
+    palw_attempt_v2::palw_network_domain_v2_for,
+    palw_tb1::{bootstrap::Tb1BootstrapPlan, freeze::Tb1MiningRound},
+};
+use libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair;
+use ring::rand::{SecureRandom, SystemRandom};
+use std::{io, path::Path};
+
+pub struct BootstrapReleaseDuty {
+    round: Tb1MiningRound,
+    journal: Tb1ExposureJournal,
+    // Continue a bounded parent walk across ticks when starting far from the close.
+    cursor: Option<Hash64>,
+    delivered: bool,
+}
+
+impl BootstrapReleaseDuty {
+    pub fn resume(params: &Params, plan: &Tb1BootstrapPlan, directory: &Path, key: &MLDSA65KeyPair) -> io::Result<[Self; 2]> {
+        if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
+            return Err(invalid("TB1 worker plan differs from isolated node genesis"));
+        }
+        let slot = plan
+            .holder_keys
+            .iter()
+            .position(|k| k.as_slice() == key.verification_key.as_slice())
+            .ok_or_else(|| invalid("TB1 worker key outside bootstrap roster"))?;
+        let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let [exec, panel] = plan.rounds(domain.as_bytes())?;
+        let open = |round: Tb1MiningRound| -> io::Result<Self> {
+            let journal = Tb1ExposureJournal::resume(directory, &round.id(), &key.verification_key, slot as u32)?;
+            Ok(Self { round, journal, cursor: None, delivered: false })
+        };
+        Ok([open(exec)?, open(panel)?])
+    }
+
+    /// The callback acknowledges only after durable delivery. Branch observation
+    /// continues after delivery and expiry so observed finality withdrawal still
+    /// latches the exclusively leased journal.
+    pub fn poll(
+        &mut self,
+        native: &dyn ConsensusApi,
+        plan: &Tb1BootstrapPlan,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        deliver: impl FnOnce(&Tb1MiningRound, u32, Hash64, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.journal.observe_branch(native)?;
+        if self.delivered {
+            return Ok(());
+        }
+        let epoch = stable_import_epoch(native)?;
+        let tip = native.get_sink();
+        let head = native.get_header(tip).map_err(Tb1CustodyError::NativeRead)?;
+        if head.daa_score < self.round.release_from_daa
+            || head.daa_score >= self.round.deadline_exclusive_daa
+            || head.blue_score < self.round.close_blue_score
+        {
+            return Ok(());
+        }
+        let mut hash = match self.cursor.take() {
+            Some(prior) if native.is_chain_ancestor_of(prior, tip).map_err(Tb1CustodyError::NativeRead)? => prior,
+            _ => tip,
+        };
+        for _ in 0..64 {
+            let header = native.get_header(hash).map_err(Tb1CustodyError::NativeRead)?;
+            if header.blue_score <= self.round.close_blue_score {
+                self.cursor = Some(hash);
+                if header.blue_score != self.round.close_blue_score {
+                    self.cursor = None;
+                    return Ok(());
+                }
+                if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
+                    return Err(Tb1CustodyError::ViewChanged { tip }.into());
+                }
+                let mut randomness = [0; 32];
+                SystemRandom::new().fill(&mut randomness).map_err(|_| io::Error::other("TB1 release entropy unavailable"))?;
+                let packet = self.journal.sign_stored_bootstrap_release(
+                    native,
+                    hash,
+                    self.round.purpose,
+                    plan,
+                    storage_key,
+                    key,
+                    randomness,
+                )?;
+                deliver(&self.round, self.journal.slot, hash, &packet)?;
+                self.delivered = true;
+                return Ok(());
+            }
+            let parent = native.get_ghostdag_data(hash).map_err(Tb1CustodyError::NativeRead)?.selected_parent;
+            if parent == hash {
+                return Err(invalid("TB1 selected-parent walk stalled"));
+            }
+            hash = parent;
+        }
+        self.cursor = Some(hash);
+        Ok(())
+    }
+}
+
+/// Local handoff between a leased holder and a publisher. Packets are still
+/// authenticated by the publisher against its own selected branch.
+pub struct ReleaseOutbox(std::path::PathBuf);
+impl ReleaseOutbox {
+    pub fn open(directory: &Path) -> io::Result<Self> {
+        let path = directory.canonicalize()?;
+        if !path.is_dir() {
+            return Err(invalid("TB1 outbox must be a directory"));
+        }
+        Ok(Self(path))
+    }
+    fn path(&self, round: &[u8; 64], slot: u32) -> std::path::PathBuf {
+        self.0.join(format!("{}-{slot}.tb1rel", faster_hex::hex_string(round)))
+    }
+    /// The holder's journal lease serializes publications of this round/slot.
+    pub fn publish(&self, round: &[u8; 64], slot: u32, packet: &[u8]) -> io::Result<()> {
+        use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+        let path = self.path(round, slot);
+        let pending = path.with_extension("pending");
+        match fs::remove_file(&pending) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let mut staged = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&pending)?;
+        staged.write_all(packet)?;
+        staged.sync_all()?;
+        fs::rename(pending, path)?;
+        fs::File::open(&self.0)?.sync_all()
+    }
+    pub fn read(&self, round: &[u8; 64], slot: u32, max_bytes: usize) -> io::Result<Vec<u8>> {
+        use std::{io::Read, os::unix::fs::OpenOptionsExt};
+        let file =
+            std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.path(round, slot))?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > max_bytes as u64 {
+            return Err(invalid("invalid TB1 outbox packet size"));
+        }
+        let mut packet = Vec::new();
+        file.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut packet)?;
+        if packet.len() as u64 != meta.len() {
+            return Err(invalid("TB1 outbox packet size changed"));
+        }
+        Ok(packet)
+    }
+}

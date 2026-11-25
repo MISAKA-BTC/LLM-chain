@@ -28,6 +28,7 @@ pub mod publication;
 pub mod qf1;
 pub mod vss_link;
 pub mod vss_shares;
+pub mod worker;
 
 const MAGIC: &[u8; 8] = b"TB1EXP01";
 const HEADER: usize = 8 + 64 + 4;

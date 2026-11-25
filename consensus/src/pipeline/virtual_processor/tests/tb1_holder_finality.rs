@@ -633,6 +633,8 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         publish_holder_fixture_maturity(node, &observation_tip);
         let state = node.vp().palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
         let observation = node.vp().native_selected_branch_settlement(state).unwrap().unwrap();
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let outbox = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(dir.path()).unwrap();
         let mut packets = Vec::new();
         for (slot, key) in keys.iter().enumerate().take(3).rev() {
             let mut journal = Tb1ExposureJournal::resume(custody, &round.id(), &key.verification_key, slot as u32).unwrap();
@@ -641,19 +643,40 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
                     .sign_stored_bootstrap_release(node.api().as_ref(), close.hash(), round.purpose, plan, &[0; 32], key, [94; 32])
                     .is_err()
             );
-            packets.push(
-                journal
-                    .sign_stored_bootstrap_release(
-                        node.api().as_ref(),
-                        close.hash(),
-                        round.purpose,
-                        plan,
-                        &storage_keys[slot],
-                        key,
-                        [94; 32],
-                    )
-                    .unwrap(),
-            );
+            drop(journal);
+            let mut duties =
+                misaka_palw_remote::tb1_exposure::worker::BootstrapReleaseDuty::resume(&node.config.params, plan, custody, key)
+                    .unwrap();
+            let i = usize::from(round.purpose == Tb1MiningPurpose::Panel);
+            let duty = &mut duties[i];
+            let mut delivered = false;
+            let mut inject_failure = slot == 0;
+            // A tick does bounded work. In particular, starting the service
+            // late can require several ticks before the first delivery attempt.
+            for _ in 0..8 {
+                let result =
+                    duty.poll(node.api().as_ref(), plan, key, &storage_keys[slot], |discovered, holder_slot, found, packet| {
+                        assert_eq!((discovered.id(), found, holder_slot), (round.id(), close.hash(), slot as u32));
+                        if std::mem::take(&mut inject_failure) {
+                            return Err(std::io::Error::other("publisher mailbox unavailable"));
+                        }
+                        outbox.publish(&discovered.id(), holder_slot, packet)?;
+                        delivered = true;
+                        Ok(())
+                    });
+                if let Err(error) = result {
+                    assert_eq!(error.to_string(), "publisher mailbox unavailable");
+                }
+                if delivered {
+                    break;
+                }
+            }
+            assert!(delivered);
+            duty.poll(node.api().as_ref(), plan, key, &storage_keys[slot], |_, _, _, _| panic!("duplicate acknowledged delivery"))
+                .unwrap();
+            let stored = outbox.read(&round.id(), slot as u32, node.config.params.max_block_mass as usize).unwrap();
+            assert!(outbox.read(&round.id(), slot as u32, stored.len() - 1).is_err());
+            packets.push(stored);
         }
         let assemble =
             |packets: &[Vec<u8>]| HolderBatch::from_selected_packets(node.api().as_ref(), close.hash(), round.purpose, packets);

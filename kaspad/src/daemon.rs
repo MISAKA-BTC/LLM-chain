@@ -698,6 +698,10 @@ pub(crate) fn create_core_with_runtime_inner(
             .build(),
     });
 
+    let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
+        crate::palw_tb1_holder::Holder::open(&config.params, std::path::Path::new(dir))
+            .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
+    });
     let app_dir = get_app_dir_from_args(args);
     let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
     // ADR-0152 §8.2 (P2-12): the app-directory guard again, before any database opens — for an
@@ -2020,6 +2024,9 @@ Do you confirm? (y/n)";
 
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
+    if let Some(holder) = tb1_holder {
+        async_runtime.register(Arc::new(holder.service(consensus_manager.clone())));
+    }
     async_runtime.register(tick_service);
     async_runtime.register(notify_service);
     if let Some(index_service) = index_service {

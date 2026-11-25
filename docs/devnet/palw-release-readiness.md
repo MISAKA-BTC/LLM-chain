@@ -581,3 +581,15 @@ publisherの `HolderBatch::from_selected_packets` は用途とcloseを受け取�
 初回のfixture実行ではEXEC certificateを受理した直後の次ブロックがblue score 54に達しており、旧予定値38のPANEL closeを作れなかった。隔離genesisにcommitするfixture日程をPANEL close blue 64、release DAA 78、排他的期限120に更新し、登録の排他的期限を145とした。EXECの日程と合意の期限検査は従来どおり。検証では既存RFC-0012 rigの試験用認証frontier・成熟work入力を使う。実運用での認証・成熟の成立はこのfixtureでは検証できない。また、このbootstrapではPANEL対象Originalが0件であり、実案件への割当や決済の検証は別途必要。
 
 前節と同じlocked/offlineビルド後の再実行で、私信5件・custody 22件・native fixture 1件が成功した。native fixtureでは両用途につき3 holderが保存済みshareから署名し、publisherは不足・同一slot重複・署名改変を拒否、逆順受信でも同じbatchを生成した。Nodeは各batchの実ブロック本文からcertificateを構成・受理した。RocksDB checkpointの再オープン後に両用途のcertificate hash・seed、準備済み資格と状態rootが一致した。native fixtureは起動・終了込み26.27秒、3試験中の作業ディスクの空き最小観測値13,120,724,992 B。第3回の残件は常駐プロセスの起動、round通知からの期限内自動通信・受付、fixtureの成熟入力に依存しない起動からの確認。
+
+### 第3回　kaspadのbootstrap release holder
+
+`--palw-tb1-holder-dir=<directory>` は隔離genesisに固定したbootstrap planと、そのholderの既存のEXEC/PANEL台帳を読み込む。設定ディレクトリに `plan.borsh`（Tb1BootstrapPlanのBorsh）、`signing.seed`（登録鍵を生成した32 B）、`storage.key`（保存shareの独立した32 B鍵）、既存の `custody/`、書込み可能な `outbox/` を置く。鍵ファイルは所有者のみがアクセスできる通常ファイル。台帳は各roundの初回登録とReady/share保存を済ませたものを使う。両journalの排他leaseはworkerの生存期間中保持する。送信箱は単一holder所有とし、publisherに渡すのはそこに出る署名済みpacketだけとする。
+
+サービスは実行中Nodeのconsensus sessionを取得し、500 msごとに選択tipを調べる。移行中IBDでは発行を待つ。各回の親探索は最大64ブロックで、次回はcursorの選択枝所属を再検査する。予定のblue scoreを飛び越えた枝から代理closeを取らない。署名前のbranch観測、資格・finality・期限検査と永続的な露出予約は既存custodyに従う。送信箱では一時ファイルに書き、file sync・rename・directory syncが成功してから配達済みとする。受信するpublisherは `ReleaseOutbox::read` で容量制限を適用し、`HolderBatch::from_selected_packets` で独立に検証する。再起動後の再配布は元のround・slotの同じファイル名を使う。署名乱数は配布試行ごとに新しく、署名のバイト一致を再送判定に使わない。
+
+これはrelease段階の常駐処理である。VSS配信とReady自動投稿、別ホストのpublisherまでの転送、実運用の認証frontier・成熟を使った試験は別の終了条件。ポーリング間で発生して戻ったreorgの観測も保証しない。停止マーカーの永続化に失敗した後のプロセス再起動は既述の隔離・復旧制約に従う。
+
+今回のnative fixtureは各署名者にclose hashを渡さず、既存の2つのjournalを開き直してrelease dutyを起動した。PANELで実際に複数tickの親探索が発生し、初回試験は「1 tickで配達済み」という試験側の仮定で失敗。再試験は最大8 tickまで配達を観測し、配達完了を必須とした。各用途で送信失敗後の再試行と成功後の重複抑止、署名者のslot・close一致、送信箱の実ファイル再読込・過小読込上限の拒否を確認。publisherは読込結果から両certificateを成立させ、checkpoint再開後の照合も成功した。試験本体22.53秒。前節と同じ私信5件、custody 22件も成功し、この3実行中のディスク空きの最小観測値は13,124,898,816 B。
+
+`cargo +1.93.0 test --locked --offline -p kaspad --lib palw_tb1_holder:: -- --test-threads=1` は3件成功。CLIで指定したディレクトリからの正規2台帳の再開、二重起動拒否、元のplanとの不一致、秘密鍵の権限・長さ・symlink、通常T12での拒否を確認した。`cargo +1.93.0 build --locked --offline -p kaspad --bin kaspad` と実バイナリのhelpを確認。通常T12を新規RAM作業ディレクトリ・loopback設定で起動する拒否試験は、初回35秒の上限までに既存の起動時Base0検査が終わらず中断。スタック採取で検査を確認し、60秒上限の再実行では鍵やRocksDBを開く前に想定理由で終了した。正規の隔離genesisを持つ独立kaspadプロセスでの配達成功は未検証。既存のfeature限定probeはsaltに対応した特定genesisを検査しており、TB1用planとPANEL policyを固定する起動profileの接続が残る。

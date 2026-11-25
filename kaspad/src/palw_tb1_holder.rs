@@ -1,0 +1,196 @@
+//! Isolated bootstrap holder. An explicit directory selects the enrolled
+//! identity and the plan pinned by this node's genesis.
+use kaspa_consensus_core::{api::ConsensusApi, config::params::Params, palw_tb1::bootstrap::Tb1BootstrapPlan};
+use kaspa_consensusmanager::ConsensusManager;
+use kaspa_core::{
+    task::service::{AsyncService, AsyncServiceFuture},
+    warn,
+};
+use kaspa_utils::triggers::SingleTrigger;
+use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair};
+use misaka_palw_remote::tb1_exposure::worker::{BootstrapReleaseDuty, ReleaseOutbox};
+use std::{
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+pub(super) struct Holder {
+    duties: [BootstrapReleaseDuty; 2],
+    key: MLDSA65KeyPair,
+    storage: [u8; 32],
+    plan: Tb1BootstrapPlan,
+    outbox: ReleaseOutbox,
+    errors: [Option<String>; 2],
+}
+
+fn read_key(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != 32 || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 key must be a private 32-byte regular file"));
+    }
+    let mut bytes = [0; 32];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+impl Holder {
+    fn poll(&mut self, native: &dyn ConsensusApi) {
+        if native.is_consensus_in_transitional_ibd_state() {
+            return;
+        }
+        for (i, duty) in self.duties.iter_mut().enumerate() {
+            let result = duty.poll(native, &self.plan, &self.key, &self.storage, |round, slot, _close, packet| {
+                self.outbox.publish(&round.id(), slot, packet)
+            });
+            // Pending finality is a normal condition on every new close.
+            let error = result.err().filter(|e| e.kind() != io::ErrorKind::WouldBlock).map(|e| e.to_string());
+            if self.errors[i] != error {
+                if let Some(reason) = &error {
+                    warn!("[palw-tb1-holder] round {i}: {reason}");
+                }
+                self.errors[i] = error;
+            }
+        }
+    }
+}
+
+pub(super) struct HolderService {
+    manager: Arc<ConsensusManager>,
+    holder: Arc<Mutex<Holder>>,
+    shutdown: SingleTrigger,
+}
+impl Holder {
+    pub(super) fn open(params: &Params, root: &Path) -> io::Result<Self> {
+        if params.private_tb1_bootstrap_plan().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires an isolated bootstrap genesis"));
+        }
+        let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("plan.borsh"))?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > 16384 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 plan file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(16385).read_to_end(&mut bytes)?;
+        let plan: Tb1BootstrapPlan = borsh::from_slice(&bytes)?;
+        let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
+        let storage = read_key(&root.join("storage.key"))?;
+        let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
+        let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
+        Ok(Self { duties, key, storage, plan, outbox, errors: [None, None] })
+    }
+    pub(super) fn service(self, manager: Arc<ConsensusManager>) -> HolderService {
+        HolderService { manager, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
+    }
+}
+impl AsyncService for HolderService {
+    fn ident(self: Arc<Self>) -> &'static str {
+        "palw-tb1-holder"
+    }
+    fn start(self: Arc<Self>) -> AsyncServiceFuture {
+        Box::pin(async move {
+            loop {
+                let instance = self.manager.consensus();
+                let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
+                let holder = self.holder.clone();
+                session.spawn_blocking(move |api| holder.lock().unwrap().poll(api)).await;
+                tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>()}
+            }
+            Ok(())
+        })
+    }
+    fn signal_exit(self: Arc<Self>) {
+        self.shutdown.trigger.trigger();
+    }
+    fn stop(self: Arc<Self>) -> AsyncServiceFuture {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::network::{NetworkId, NetworkType};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn shipped_genesis_refuses_worker_before_opening_keys() {
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let directory = tempfile::tempdir().unwrap();
+        let error = Holder::open(&params, directory.path()).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn configured_holder_reopens_both_enrollments_for_the_pinned_genesis() {
+        use kaspa_consensus_core::{
+            Hash64,
+            config::params::{ForkActivation, PALW_T12_G14_MODEL_TIER_ENTRY},
+            palw_attempt_v2::palw_network_domain_v2_for,
+            palw_g14_gates_v1::palw_private_moe2_tb1_genesis,
+        };
+        use misaka_palw_remote::tb1_exposure::Tb1ExposureJournal;
+        let salt = kaspa_consensus_core::config::drill::PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+        let mut params = kaspa_consensus_core::config::params::palw_t12_drill_params_v1(&salt);
+        params.palw_model_market = Some(ForkActivation::new(1));
+        (PALW_T12_G14_MODEL_TIER_ENTRY.set)(&mut params, Some(ForkActivation::new(1)));
+        let keys = [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]));
+        let mut plan = Tb1BootstrapPlan {
+            isolation: Hash64::from_u64_word(64),
+            holder_keys: keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap()),
+            exchange_blue: 1,
+            complaint_blue: 3,
+            reveal_blue: 4,
+            consistent_blue: 6,
+            ready_blue: 13,
+            rounds: [[17, 25, 48], [64, 78, 120]],
+        };
+        params.genesis = palw_private_moe2_tb1_genesis(&params.genesis, plan.id()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let args = crate::args::Args::parse(["kaspad".to_string(), format!("--palw-tb1-holder-dir={}", root.display())]).unwrap();
+        let dir = Path::new(args.palw_tb1_holder_dir.as_ref().unwrap());
+        std::fs::create_dir(dir.join("custody")).unwrap();
+        std::fs::create_dir(dir.join("outbox")).unwrap();
+        for (name, bytes) in [("signing.seed", [1; 32]), ("storage.key", [56; 32])] {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::write(dir.join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(Holder::open(&params, dir).err().unwrap().kind(), io::ErrorKind::NotFound);
+        let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        for round in plan.rounds(domain.as_bytes()).unwrap() {
+            Tb1ExposureJournal::provision(&dir.join("custody"), &round.id(), &keys[0].verification_key, 0).unwrap();
+        }
+        let active = Holder::open(&params, dir).unwrap();
+        assert_eq!(Holder::open(&params, dir).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        drop(active);
+        drop(Holder::open(&params, dir).unwrap());
+        plan.ready_blue += 1;
+        std::fs::write(dir.join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(Holder::open(&params, dir).err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn holder_loads_only_private_fixed_width_key_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("key");
+        let link = directory.path().join("linked-key");
+        std::fs::write(&key, [7; 32]).unwrap();
+        let permissions = |mode| std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+        permissions(0o600);
+        assert_eq!(read_key(&key).unwrap(), [7; 32]);
+        symlink(&key, &link).unwrap();
+        assert!(read_key(&link).is_err());
+        permissions(0o644);
+        assert!(read_key(&key).is_err());
+        permissions(0o600);
+        std::fs::write(&key, [7; 31]).unwrap();
+        assert!(read_key(&key).is_err());
+    }
+}

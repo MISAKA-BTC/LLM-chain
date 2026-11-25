@@ -261,6 +261,8 @@ pub struct Args {
     pub palw_kernel_register_class_dry_run: bool,
     /// **Lane KNODE**: the producer also writes each demand answer here as a `.palwresp` file (`--palw-kernel-export-dir`).
     pub palw_kernel_export_dir: Option<String>,
+    /// Enrolled private bootstrap holder configuration and release outbox.
+    pub palw_tb1_holder_dir: Option<String>,
     /// **Lane KNODE**: a relay carries the `.palwresp` answers in this directory for open demands (`--palw-kernel-relay-dir`).
     pub palw_kernel_relay_dir: Option<String>,
     /// **Lane KNODE, DRILL ONLY**: kernel-route injections (`--palw-drill-kernel-inject`, repeatable; needs a drill salt).
@@ -1021,6 +1023,7 @@ impl Default for Args {
             palw_kernel_register_class: None,
             palw_kernel_register_class_dry_run: false,
             palw_kernel_export_dir: None,
+            palw_tb1_holder_dir: None,
             palw_kernel_relay_dir: None,
             palw_drill_kernel_inject: Vec::new(),
             palw_drill_kernel_flood: 0,
@@ -3359,6 +3362,9 @@ pub fn cli() -> Command {
                 .help("PALW (lane ROLES): with --palw-kernel-register-class, only log the class id, root and bond; submit nothing."),
         )
         .arg(
+            Arg::new("palw-tb1-holder-dir").long("palw-tb1-holder-dir").require_equals(true).value_parser(clap::value_parser!(String)).help("Run the enrolled release holder for this isolated TB1 bootstrap plan."),
+        )
+        .arg(
             Arg::new("palw-kernel-export-dir")
                 .long("palw-kernel-export-dir")
                 .env("KASPAD_PALW_KERNEL_EXPORT_DIR")
@@ -4262,6 +4268,7 @@ impl Args {
             palw_kernel_post_job: m.get_one::<String>("palw-kernel-post-job").cloned().or(defaults.palw_kernel_post_job),
             palw_kernel_register_class: m.get_one::<String>("palw-kernel-register-class").cloned(),
             palw_kernel_register_class_dry_run: m.get_flag("palw-kernel-register-class-dry-run"),
+            palw_tb1_holder_dir: m.get_one::<String>("palw-tb1-holder-dir").cloned().or(defaults.palw_tb1_holder_dir),
             palw_kernel_export_dir: m.get_one::<String>("palw-kernel-export-dir").cloned().or(defaults.palw_kernel_export_dir),
             palw_kernel_relay_dir: m.get_one::<String>("palw-kernel-relay-dir").cloned().or(defaults.palw_kernel_relay_dir),
             palw_drill_kernel_inject: m
