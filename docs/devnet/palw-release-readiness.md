@@ -617,3 +617,22 @@ saltを0x1fの32バイト反復にし、4 holder・3候補・2席の短時間fix
 別のholderと重なるprovider、交換終了と苦情締切が等しい日程は、いずれもmanifest生成時に拒否した。PANELの最大Original数だけを1から2に変更するとplan IDを保持したままgenesisとconsensusParamsIdが変わり、元のappdirでの起動はDBを開く前のfingerprint照合で拒否された。
 
 `cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-config --lib private_integration::tb1_bootstrap::tests:: -- --test-threads=1` は1件成功。同じバイナリで `palw_tb1_holder::` の3件も成功した。
+
+### 第3回　初回登録と常駐holder間のVSS交換
+
+隔離ノードの初回登録で、EXECとPANELの各journalと同じ一時ディレクトリに、そのround固有のdealer多項式を暗号化して用意する。両roundの同期が成功してからcustodyを配置する。既存の登録に対する再登録は拒否する。多項式を紛失したholderは、そのroundで新しい多項式を生成して継続できない。
+
+4つのholderの各設定ディレクトリに同じ `vss-peers.json` を置くと常駐サービスが交換を行う。値はgenesisに固定したholderのslot順に並べた、異なるloopbackアドレスとポートのJSON配列（例 `["127.0.0.1:53100","127.0.0.1:53101","127.0.0.1:53102","127.0.0.1:53103"]`）。このファイルを省略した既存のrelease holderは以前の起動形式を維持する。
+
+各holderは選択tipが交換終了のblue scoreに達する前、かつIBD移行中でないときに交換を開始する。接続待ちと認証はconsensus sessionを返却した後に行う。各接続では片方のdealer pair、またはあるdealerに関する2者間のcross-checkを1件運ぶ。接続を開始するのは小さいslotで、秘密の送信方向は元の署名対象に従う。受信側が認証済みの値を暗号化して同期した後に受領を通知する。再起動後の再配送では元の予約と照合する。全交換の完了はReadyや合意上の資格を成立させない。
+
+2つの通常登録で両roundの暗号化多項式の再オープン、異なる保存鍵、二重登録拒否、紛失時の再生成拒否を確認した。別の4-holder fixtureではholderを個別に開き、実TCPで2 round × 4 dealerのペアを合計24件、cross-checkを96件配送した。全台帳を開き直し、各dealer・各holderについて保存済みの全cross-checkを復元し、honest fixtureの苦情が0件であることを照合した。次の2つのフィルタを別々に実行し、1件と4件が成功した。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-config --lib private_integration::tb1_bootstrap::tests:: -- --test-threads=1
+cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder:: -- --test-threads=1
+```
+
+4つの独立した隔離ノードはすべて同じ公開plan・PANEL manifestを検証し、各holderは独立の鍵・custody・DBを使用した。最初のホストメモリ割当6 GiBは、1台1.5 GiBとなり既存の2 GiB下限で起動を拒否された。4台合計10 GiBを割り当てて順に起動し、最後のRPC起動後4.65秒で全員が60件ずつ完了した。slot 0の正常停止・再起動後に4.91秒で再配送を確認。全240保存ファイルの内容は前後で一致し、全プロセスは終了コード0で停止した。この試験は採掘を行わないgenesisでの私信交換で、Readyの実ブロック投稿とその先のreleaseは対象外。
+
+遅く起動するholderがいる間、未接続と未受信のエラーが交互に発生し、slot 2のログが起動時出力を含めて1,314行になった。交換失敗の警告を1 holderあたり30秒に1件へ制限し、失敗後と配送完了後のポーリング間隔を100 msにした。変更後の実バイナリで同じ4台のDB・台帳をcold reopenし、最後のRPC起動後6.98秒で再配送が完了。全240ファイルのSHA-256が元の値と一致した。起動待ち中のslot 0の交換警告は2件、ほかの3台は0件。実ディスクの観測最小空きは12,987,084,800 B。これは隔離fixtureの実行時の値で、第8回のPruned容量判定は未実施。[4プロセスの検証結果](../evidence/palw/tb1-four-holder-vss-2026-11-25.json)

@@ -38,6 +38,20 @@ impl BootstrapReleaseDuty {
         Ok([open(exec)?, open(panel)?])
     }
 
+    /// Use the same exclusively leased round for VSS distribution and later
+    /// release. Both transfer directions check the locally enrolled identity.
+    pub fn transfer_vss(
+        &mut self,
+        link: &super::vss_link::BootstrapVssLink,
+        stream: &mut (impl io::Read + io::Write),
+        plan: &Tb1BootstrapPlan,
+        params: &Params,
+        key: &MLDSA65KeyPair,
+        storage: &[u8; 32],
+    ) -> io::Result<()> {
+        link.transfer_bootstrap(stream, &mut self.journal, plan, params, key, storage)
+    }
+
     /// The callback acknowledges only after durable delivery. Branch observation
     /// continues after delivery and expiry so observed finality withdrawal still
     /// latches the exclusively leased journal.

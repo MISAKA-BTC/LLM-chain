@@ -15,10 +15,15 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+mod vss_exchange;
+use vss_exchange::VssExchange;
+
 pub(super) struct Holder {
+    exchange: Option<VssExchange>,
+    last_exchange_warning: Option<Instant>,
     duties: [BootstrapReleaseDuty; 2],
     key: MLDSA65KeyPair,
     storage: [u8; 32],
@@ -52,13 +57,16 @@ fn read_plan(root: &Path) -> io::Result<Tb1BootstrapPlan> {
 #[cfg(feature = "private-integration-config")]
 pub fn enroll_private_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
     use kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for;
-    use misaka_palw_remote::tb1_exposure::Tb1ExposureJournal;
+    use misaka_palw_remote::tb1_exposure::{
+        Tb1ExposureJournal,
+        vss_link::{BootstrapVssLink, Phase},
+    };
     let plan = read_plan(root)?;
     if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
     }
     let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
-    read_key(&root.join("storage.key"))?;
+    let storage = read_key(&root.join("storage.key"))?;
     ReleaseOutbox::open(&root.join("outbox"))?;
     let slot = plan
         .holder_keys
@@ -76,8 +84,15 @@ pub fn enroll_private_tb1_holder(params: &Params, root: &Path) -> io::Result<()>
         Err(e) => return Err(e),
     }
     let tmp = tempfile::tempdir_in(root)?;
-    for r in rounds {
-        Tb1ExposureJournal::provision(tmp.path(), &r.id(), &key.verification_key, slot as u32)?;
+    let recipient = (slot + 1) % plan.holder_keys.len();
+    let slot = slot as u32;
+    for round in rounds {
+        Tb1ExposureJournal::provision(tmp.path(), &round.id(), &key.verification_key, slot)?;
+        let mut journal = Tb1ExposureJournal::resume(tmp.path(), &round.id(), &key.verification_key, slot)?;
+        // The polynomial belongs to the dealer and round. Every outgoing
+        // dealer link derives its recipient's pair from this same record.
+        let dealer = BootstrapVssLink::new(params, &plan, round.purpose, slot, slot, recipient as u32, Phase::Dealer)?;
+        dealer.provision_dealer(&mut journal, &key, &storage)?;
     }
     std::fs::rename(tmp.path(), destination)?;
     std::fs::File::open(root)?.sync_all()
@@ -119,7 +134,8 @@ impl Holder {
         let storage = read_key(&root.join("storage.key"))?;
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
-        Ok(Self { duties, key, storage, plan, outbox, errors: [None, None] })
+        let exchange = VssExchange::open(root, params, &plan, &key)?;
+        Ok(Self { duties, key, storage, plan, outbox, exchange, last_exchange_warning: None, errors: [None, None] })
     }
     pub(super) fn service(self, manager: Arc<ConsensusManager>) -> HolderService {
         HolderService { manager, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
@@ -135,8 +151,41 @@ impl AsyncService for HolderService {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
                 let holder = self.holder.clone();
-                session.spawn_blocking(move |api| holder.lock().unwrap().poll(api)).await;
-                tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>()}
+                let exchange_open = session
+                    .spawn_blocking(move |api| {
+                        let mut holder = holder.lock().unwrap();
+                        holder.poll(api);
+                        holder.exchange.is_some()
+                            && !api.is_consensus_in_transitional_ibd_state()
+                            && api.get_header(api.get_sink()).is_ok_and(|h| h.blue_score < holder.plan.exchange_blue)
+                    })
+                    .await;
+                let delay = if exchange_open {
+                    let holder = self.holder.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let mut holder = holder.lock().unwrap();
+                        let Holder { duties, key, storage, plan, exchange, last_exchange_warning, .. } = &mut *holder;
+                        let exchange = exchange.as_mut().unwrap();
+                        if let Err(e) = exchange.tick(plan, duties, key, storage) {
+                            // A missing peer and its missing dealer records can alternate on
+                            // every tick. Bound log growth while that peer is offline.
+                            if last_exchange_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+                                warn!("[palw-tb1-holder] VSS exchange: {e}");
+                                *last_exchange_warning = Some(Instant::now());
+                            }
+                            Duration::from_millis(100)
+                        } else if exchange.complete() {
+                            Duration::from_millis(100)
+                        } else {
+                            Duration::from_millis(25)
+                        }
+                    })
+                    .await
+                    .unwrap()
+                } else {
+                    Duration::from_millis(500)
+                };
+                tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(delay)=>()}
             }
             Ok(())
         })

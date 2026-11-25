@@ -67,6 +67,47 @@ impl BootstrapVssLink {
         Ok(Self { round, dealer, sender, recipient, phase, sender_key: key(sender)?, recipient_key: key(recipient)?, record })
     }
 
+    /// Route a worker exchange from its leased identity. Rebuild the private
+    /// holder input from the durable dealer record for each cross-check.
+    pub(super) fn transfer_bootstrap(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        plan: &Tb1BootstrapPlan,
+        params: &Params,
+        key: &MLDSA65KeyPair,
+        storage: &[u8; 32],
+    ) -> io::Result<()> {
+        let slot = journal.slot;
+        let sending = slot == self.sender;
+        self.enroll(journal, key, sending)?;
+        if matches!(self.phase, Phase::Dealer) {
+            return if sending {
+                self.send_stored_dealer_pair(stream, journal, key, storage)
+            } else {
+                self.receive_dealer_pair(stream, journal, key, storage).map(|_| ())
+            };
+        }
+        // A dealer holds its own polynomial; every other holder has a
+        // receipt of the authenticated pair addressed to that holder.
+        let peer = if slot == self.dealer { (slot + 1) % plan.holder_keys.len() as u32 } else { slot };
+        let pair_link = Self::new(params, plan, self.round.purpose, self.dealer, self.dealer, peer, Phase::Dealer)?;
+        let (row, column) = if slot == self.dealer {
+            pair_link.local_dealer_pair(journal, key, storage)?
+        } else {
+            pair_link.reopen_dealer_pair(journal, key, storage)?
+        };
+        let coordinates = Tb1BootstrapPlan::coordinates();
+        let keys = plan.holder_keys.map(MLDSA65VerificationKey::new);
+        let roster = kaspa_consensus_core::palw_tb1::qualification::Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+        let mut holder = VssHolder::new(roster, self.round.id(), self.dealer, slot, &row, &column)?;
+        if sending {
+            self.send_cross_check(stream, journal, key, storage, &holder)
+        } else {
+            self.receive_cross_check(stream, journal, key, storage, &mut holder)
+        }
+    }
+
     fn enroll(&self, journal: &Tb1ExposureJournal, local: &MLDSA65KeyPair, sending: bool) -> io::Result<()> {
         journal.check_halt()?;
         journal.check_journal_path()?;
