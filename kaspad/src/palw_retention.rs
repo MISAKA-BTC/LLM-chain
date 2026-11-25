@@ -96,18 +96,35 @@ pub(crate) enum RetainedPublication {
 /// Publish complete bytes from a private staging name in the same directory.
 /// Callers retain their claim pin for the full write and publication.
 pub(crate) fn publish_retained_file(path: &Path, bytes: &[u8], mode: RetainedPublication) -> std::io::Result<bool> {
+    publish_retained_file_with_reservation(path, bytes, mode, |size| {
+        kaspa_utils::storage_budget::reserve_global(kaspa_utils::storage_budget::StorageCategory::PalwRetained, size)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    })
+}
+
+fn publish_retained_file_with_reservation<T>(
+    path: &Path,
+    bytes: &[u8],
+    mode: RetainedPublication,
+    reserve_foreign: impl FnOnce(u64) -> std::io::Result<T>,
+) -> std::io::Result<bool> {
     use std::io::{Error, ErrorKind, Write};
     let dir = path.parent().ok_or_else(|| Error::other("retention directory absent"))?;
     let name = path.file_name().ok_or_else(|| Error::other("retention filename absent"))?;
     let existing = || std::fs::symlink_metadata(path).map(|meta| meta.is_file());
-    if matches!(mode, RetainedPublication::KeepExisting) {
+    // The producer and replay writers cover replacement staging at their call sites.
+    // A foreign capture or answer needs new space only on its first publication.
+    let _reservation = if matches!(mode, RetainedPublication::KeepExisting) {
         match existing() {
             Ok(true) => return Ok(false),
             Ok(false) => return Err(Error::new(ErrorKind::AlreadyExists, "retained path is not a regular file")),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-    }
+        Some(reserve_foreign(bytes.len() as u64)?)
+    } else {
+        None
+    };
     std::fs::create_dir_all(dir)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(name).suffix(".partial");
@@ -1057,6 +1074,23 @@ mod tests {
         let (doomed, _) = retention_prune_plan_v1(&claims, |_| None, 60 * MIN, 0, u64::MAX);
         assert_eq!(prune_retained_claims_v1(&claims, doomed, |_| Ok(false)).0, 2);
         assert!(!material.exists() && !replay.exists());
+    }
+
+    #[test]
+    fn foreign_retention_refusal_precedes_staging_and_keeps_existing_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("foreign/claim.material");
+        let refuse = |size| -> std::io::Result<()> {
+            assert_eq!(size, 8);
+            Err(std::io::Error::other("retention capacity exhausted"))
+        };
+        let put = || publish_retained_file_with_reservation(&path, b"verified", RetainedPublication::KeepExisting, refuse);
+        assert_eq!(put().unwrap_err().to_string(), "retention capacity exhausted");
+        assert!(!path.parent().unwrap().exists());
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"original").unwrap();
+        assert!(!put().unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
     }
 
     #[test]

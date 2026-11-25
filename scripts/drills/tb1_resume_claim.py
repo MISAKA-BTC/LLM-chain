@@ -31,7 +31,21 @@ def restore_peer(source, target):
         shutil.copytree(source / net / 'palw-retention', target / net / 'palw-retention')
 
 
-def run(node, generator, close, source, work):
+def retained_peer_files(work, claim, capture):
+    files = []
+    for i in range(4):
+        directory = work / f'db-{i}/misaka-testnet-12/palw-retention'
+        for location in (Path('.'), Path('foreign')):
+            for suffix in ('.material', '.answer'):
+                relative = location / (claim + suffix)
+                local = directory / relative
+                if local.is_file():
+                    files.append(dict(peer=i, file=str(relative), size=local.stat().st_size,
+                                      exactProducerCapture=local.read_bytes() == capture if suffix == '.material' else None))
+    return files
+
+
+def run(node, generator, close, source, work, producer_peer=3):
     saved = json.loads((source / 'result.json').read_bytes())
     require(saved['nodeExitCodes'] == [0] * 4, 'source peers did not close cleanly')
     accepted = saved['acceptedAttempt']
@@ -40,6 +54,8 @@ def run(node, generator, close, source, work):
     meta = json.loads(subprocess.check_output([generator, '--describe', config, 'tb1-short-v1'], timeout=45))
     expected = dict(genesisHash=meta['genesis'], consensusParamsId=meta['consensusParamsId'])
     require(all(saved[k] == v for k, v in expected.items()), 'source rules mismatch')
+    require(shutil.disk_usage(work.parent).free > 512 << 20 and shutil.disk_usage(Path.home()).free >= 12 << 30,
+            'fixture storage floor before copying')
     work.mkdir(mode=0o700)
     close_row = json.loads((close / 'result.json').read_bytes())['execClose']
     current = json.loads((source / 'clock/clock.json').read_bytes())['timestampMs']
@@ -64,9 +80,13 @@ def run(node, generator, close, source, work):
             args = ['--private-probe-salt=' + '1f' * 32, '--private-probe-tb1-dir=' + str(config), '--appdir=' + str(db),
                     '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc',
                     '--nologfiles', '--ram-scale=0.15', '--palw-host-memory-budget=10737418240', '--palw-host-node-count=4',
-                    '--utxoindex', '--enable-unsynced-mining', '--palw-produce' if i == 3 else '--palw-panel',
+                    '--utxoindex', '--enable-unsynced-mining',
                     '--palw-producer-key=' + str(seed), '--palw-producer-bond=' + seat['bond'],
                     '--palw-fee-outpoint=' + seat['fee'], '--palw-producer-pay-address=' + seat['address']]
+            if i != 3:
+                args.append('--palw-panel')
+            if i == producer_peer:
+                args.append('--palw-produce')
             args.extend(f'--{key}=127.0.0.1:{port}' for key, port in zip(('listen','rpclisten','rpclisten-json'), ports[i::4]))
             clock.start_peer(f'peer-{i}', node, args)
         clock.seal(timeout=60)
@@ -92,12 +112,15 @@ def run(node, generator, close, source, work):
                             'claim disagreement on common tip')
                     h = block_read(clients[0], view['sink'])['header']
                     observed.append(dict(tip=view['sink'], daa=h['daaScore'], algo=h['powAlgoId'], claim=claim))
-                    if claim['phase'] != 'provisional':
+                    if claim['phase'] in ('voided', 'final'):
                         break
             time.sleep(.4)
         require(observed, 'no common claim observation after restart')
         history = anchor_history(clients[0], observed[-1]['tip'], row)
-        status = clients[-1].call('getPalwNodeStatus')
+        statuses = [client.call('getPalwNodeStatus') for client in clients]
+        panel_states = [client.call('getPalwPanelAssignments', dict(claimId=row['claimId'], seatId=''))
+                        for client in clients]
+        status = statuses[producer_peer]
         for peer in clock.peers.values():
             peer['child'].send_signal(signal.SIGINT)
         exits = [p['child'].wait(timeout=20) for p in clock.peers.values()]
@@ -106,7 +129,10 @@ def run(node, generator, close, source, work):
                                                  row['acceptedBlock'], row['claimId'], capture], timeout=30))
     require(replay['matchedBytes'] == accepted['retainedBytes'] and replay['outputRoot'] == accepted['outputRoot'],
             'replay differs from original four-peer acceptance')
-    return dict(**expected, claimId=row['claimId'], observations=observed, history=history, replay=replay,
+    files = retained_peer_files(work, row['claimId'], capture.read_bytes())
+    return dict(**expected, producerPeer=producer_peer, retainedFiles=files,
+                peers=[{k: s[k] for k in ('producerBond','draws','producedBlocks','networkLost','panelRunning')} for s in statuses],
+                panelAssignments=panel_states, claimId=row['claimId'], observations=observed, history=history, replay=replay,
                 producer={k: status[k] for k in ('draws','producedBlocks','producerReason')}, nodeExitCodes=exits)
 
 
@@ -114,6 +140,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ('node','generator','close','source','work'):
         parser.add_argument('--' + flag, required=True, type=Path)
+    parser.add_argument('--producer-peer', type=int, choices=range(4), default=3,
+                        help='run one producer on the chosen funded node, keeping panels on peers 0 through 2')
     args = parser.parse_args()
     result = run(**vars(args))
     (args.work / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

@@ -785,3 +785,9 @@ cargo test --locked --offline -p kaspa-utils --lib storage_budget::tests::
 python3 scripts/drills/tb1_resume_claim.py --node "$NODE" --generator "$GENERATOR" --close "$CLOSE" --source "$SOURCE" --work "$FRESH"
 "$GENERATOR" --replay-attempt "$CLOSE/config" "$INPUT/accepted-block.json" "$BLOCK_ID" "$CLAIM_ID" "$INPUT/accepted.material"
 ```
+
+第3回の資料保持。DAA 43で閉鎖した4台の `palw-retention/` と `foreign/` を実claim IDで照合した。producerだけにcapture 1,599,245 Bとanswer 112 Bが残り、検証3台の該当ファイルは0件だった。未割当時のディスク検査からは、メモリ上のgossip到着有無は判定できない。通常のpanelは到着資料を有界のメモリプールで受け、dutyで検査した資料を保持する。[ピア別ファイル](../evidence/palw/tb1-peer-retained-files-2026-11-25.json)
+
+他ノードの検証済みcapture・answerの初回保存は、共有容量予算が設定されているとき `PalwRetained` の予約を取得し、stagingから公開まで保持する。既存の通常ファイルは容量予約なしで再利用する。変更した実装を既存依存ライブラリとRAM上で単独コンパイルし、予約拒否時のstaging未作成・既存コピー保持と、8書き手が競合しても完全な1コピーのみ残ることの2試験が成功した。kaspad全体の再ビルドと実ノードでの新規foreign保存は未検証。
+
+追加の4ノード試験はホスト空きが12 GiB未満になり中止した。試験後の空きは約11.2 GiBで、4プロセスの終了を確認した。再開fixtureは複製前にも下限を検査し、作業先を作らずに拒否することを確認した。次回は `--producer-peer` で同じ4台のうち別の登録bondを1件選択できる。成熟したEXEC/PANELと報酬決済は引き続き未証明。

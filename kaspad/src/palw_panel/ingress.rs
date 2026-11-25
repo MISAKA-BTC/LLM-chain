@@ -15,19 +15,8 @@ impl PalwPanelService {
         while let Ok(event) = inbox.try_recv() {
             match event {
                 PalwGossipEvent::Material { claim, bytes } => {
-                    // **Persisted the moment it arrives, before any verdict.** The bytes are
-                    // self-authenticating (every reader verifies against the claim's committed
-                    // roots), and the producer that broadcast them may be gone by the time a
-                    // panel — or a court — needs them: five outside floor producers stopped
-                    // their nodes on 2026-08-28 and every in-flight claim of theirs defaulted,
-                    // because the only durable copies were the producers' own. One surviving
-                    // copy anywhere in the fleet now serves the whole network via the pull.
-                    // **Nothing is written to disk here** (audit M2-2). This ran for EVERY
-                    // gossiped material — no check that the claim exists on chain, that this
-                    // node is seated on it, that the bytes verify, or that a bonded party sent
-                    // them — with a 72-hour mtime sweep as the only bound, on the same volume
-                    // as the consensus database. Retention now happens where the bytes have
-                    // been proven to be the claim's, in the duty loop below.
+                    // Gossip enters the bounded in-memory pool. The duty loop
+                    // retains foreign material after checking it against the claim.
                     pool_books.material.admit(claim, bytes);
                     // And the whole-pool ceiling, enforced HERE — a bound checked on the next
                     // tick is a bound the sender outruns (audit3 S-02).
