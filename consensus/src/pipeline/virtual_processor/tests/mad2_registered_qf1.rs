@@ -36,6 +36,94 @@ async fn include(node: &mut Rig, commitment: [u8; 64], evidence: Option<Vec<u8>>
     block.hash()
 }
 
+fn burn_preflight(
+    node: &Rig,
+    model: &ReadoutRegistration,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    vote_block: Hash64,
+) {
+    use kaspa_consensus_core::{
+        palw_model_pause_v1::{
+            ModelPauseActionV1, ModelPauseBurnPolicyV1, ModelPauseIntentV1,
+            carrier::{self, Control, Receipt},
+        },
+        tx::ValidatedTransaction,
+    };
+    use std::num::NonZeroU64;
+    let chain = node.config.params.net.to_string();
+    let network = Hash64::from_bytes(
+        kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(chain.as_bytes(), Some(node.config.params.genesis.hash))
+            .as_bytes(),
+    );
+    let policy_id = state.mad2_admission_authority().unwrap().policy;
+    let policy = ModelPauseBurnPolicyV1::new(NonZeroU64::new(10).unwrap(), NonZeroU64::new(20).unwrap()).unwrap();
+    let daa = state.last_point().unwrap().daa_score;
+    let pause = Control {
+        network,
+        policy: policy_id,
+        intent: ModelPauseIntentV1 {
+            class: model.class,
+            artifact_root: model.artifact,
+            expected_generation: 0,
+            action: ModelPauseActionV1::Pause,
+        },
+        predecessor: carrier::initial_predecessor(network, model.class),
+        burn: 10,
+        maximum_burn: 20,
+        deadline_exclusive: daa + 10,
+    };
+    let check = |body: Control, signature: &[u8], previous: Option<&Receipt>, ordinal, remaining, corrupt| {
+        let mut tx = stable_panel::evidence_transactions(node, [body.payload(signature)]).pop().unwrap();
+        let mut checked = kaspa_consensus_core::tx::MutableTransaction::from_tx(tx.clone());
+        node.api().validate_mempool_transaction(&mut checked, &Default::default()).unwrap();
+        let fee = checked.calculated_fee.unwrap();
+        let entries = checked.entries.into_iter().collect::<Option<Vec<_>>>().unwrap();
+        if corrupt {
+            tx.inputs[0].signature_script[7] ^= 1;
+        }
+        let populated = ValidatedTransaction { tx: &tx, entries, calculated_fee: fee };
+        carrier::preflight(state, &node.bundle, network, policy_id, policy, previous, daa, ordinal, &populated, remaining)
+    };
+    let before = state.state_root();
+    let first = check(pause, &[], None, 1, 100, false).unwrap();
+    assert_eq!((first.receipt.paused(), first.receipt.generation(), first.charge, first.collectible), (true, 1, 10, 90));
+    assert!(check(pause, &[], None, 1, 9, false).is_err());
+    assert!(check(pause, &[], None, 1, 100, true).is_err());
+    assert!(check(Control { burn: 9, ..pause }, &[], None, 1, 100, false).is_err());
+    assert!(check(Control { maximum_burn: 9, ..pause }, &[], None, 1, 100, false).is_err());
+    assert!(check(Control { network: Hash64::default(), ..pause }, &[], None, 1, 100, false).is_err());
+    assert!(check(Control { deadline_exclusive: daa, ..pause }, &[], None, 1, 100, false).is_err());
+    assert!(check(pause, &[], Some(&first.receipt), 2, 100, false).is_err());
+    let resume = Control {
+        predecessor: first.receipt.operation,
+        burn: 20,
+        intent: ModelPauseIntentV1 { expected_generation: 1, action: ModelPauseActionV1::Resume, ..pause.intent },
+        ..pause
+    };
+    let owner = state.class(&model.class).unwrap().registrant_bond.unwrap();
+    let owner_key = &state.bond(&owner).unwrap().pubkey;
+    let card = (0..8).find(|i| TestConsensus::palw_v2_registry_keypair(*i).verification_key.as_ref() == owner_key.as_slice()).unwrap();
+    let sign = |card| {
+        libcrux_ml_dsa::ml_dsa_87::sign(
+            &TestConsensus::palw_v2_registry_keypair(card).signing_key,
+            &resume.resume_message(),
+            carrier::RESUME_DOMAIN,
+            [99; 32],
+        )
+        .unwrap()
+    };
+    let owner_sig = sign(card);
+    let foreign_sig = sign((card + 1) % 8);
+    assert!(check(resume, foreign_sig.as_ref(), Some(&first.receipt), 2, 100, false).is_err());
+    let other_branch = check(pause, &[], None, 5, 100, false).unwrap();
+    assert!(check(resume, owner_sig.as_ref(), Some(&other_branch.receipt), 2, 100, false).is_err());
+    let resumed = check(resume, owner_sig.as_ref(), Some(&first.receipt), 2, 100, false).unwrap();
+    assert_eq!((resumed.receipt.paused(), resumed.receipt.generation(), resumed.charge, resumed.collectible), (false, 2, 20, 80));
+    assert_eq!(state.state_root(), before);
+    assert!(state.model_market(&model.class).is_some() && state.mad2_verified_ballot(vote_block).is_some());
+    peer_log!("MAD2 native-funded burn preflight pause=10 resume=20 owner and predecessor checked");
+}
+
 pub(super) async fn exercise(
     node: &mut Rig,
     source: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource<'_>,
@@ -175,6 +263,7 @@ pub(super) async fn exercise(
     );
     let (_, at_quorum) = node.chain.tip_state();
     assert!(at_quorum.mad2_open_proposal(anchor).is_none());
+    burn_preflight(node, model, &at_quorum, accepted);
     let vote_row = at_quorum.mad2_verified_ballot(accepted).unwrap();
     assert_eq!(at_quorum.mad2_latest_quorum(proposal.generation_scope()), Some((accepted, vote_row)));
     for other in [wrong_policy, wrong, Proposal { requested: ModelClass::ForkDesignated, ..proposal }] {

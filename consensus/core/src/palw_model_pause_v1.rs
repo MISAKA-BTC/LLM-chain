@@ -1,6 +1,8 @@
 //! Pure model burn-pause planning for an exact on-chain class registration.
 //! A plan has no signature, funded-carrier or native write authority.
 
+pub mod carrier;
+
 use std::num::NonZeroU64;
 
 use crate::{
@@ -12,14 +14,14 @@ use crate::{
     palw_state_v2::{PalwBondKeyV2, PalwChainStateV2, PalwConsensusObjectV2},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, borsh::BorshSerialize, borsh::BorshDeserialize, PartialEq, Eq)]
 pub(crate) enum ModelPauseModeV1 {
     Active,
     Paused,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModelPauseActionV1 {
+#[derive(Clone, Copy, Debug, borsh::BorshSerialize, borsh::BorshDeserialize, PartialEq, Eq)]
+pub enum ModelPauseActionV1 {
     Pause,
     Resume,
 }
@@ -27,15 +29,15 @@ pub(crate) enum ModelPauseActionV1 {
 /// Scope and compare-and-set generation to bind in any future carrier.
 /// The action also fixes the expected mode: Pause requires Active, and
 /// Resume requires Paused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ModelPauseIntentV1 {
+#[derive(Clone, Copy, Debug, borsh::BorshSerialize, borsh::BorshDeserialize, PartialEq, Eq)]
+pub struct ModelPauseIntentV1 {
     pub class: Hash64,
     pub artifact_root: Hash64,
     pub expected_generation: u64,
     pub action: ModelPauseActionV1,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, borsh::BorshSerialize, borsh::BorshDeserialize, PartialEq, Eq)]
 pub(crate) struct ModelPauseStateV1 {
     class: Hash64,
     artifact_root: Hash64,
@@ -44,13 +46,13 @@ pub(crate) struct ModelPauseStateV1 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ModelPauseBurnPolicyV1 {
+pub struct ModelPauseBurnPolicyV1 {
     pause: NonZeroU64,
     resume: NonZeroU64,
 }
 
 impl ModelPauseBurnPolicyV1 {
-    pub(crate) fn new(pause: NonZeroU64, resume: NonZeroU64) -> Result<Self, ModelPauseRefusalV1> {
+    pub fn new(pause: NonZeroU64, resume: NonZeroU64) -> Result<Self, ModelPauseRefusalV1> {
         if pause.get() > MAX_SOMPI || resume.get() > MAX_SOMPI {
             return Err(ModelPauseRefusalV1::BurnExceedsMoneyBound);
         }
@@ -59,7 +61,7 @@ impl ModelPauseBurnPolicyV1 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModelPauseRefusalV1 {
+pub enum ModelPauseRefusalV1 {
     UnknownClass,
     ClassNotYetRegistered,
     ExemptModel,
