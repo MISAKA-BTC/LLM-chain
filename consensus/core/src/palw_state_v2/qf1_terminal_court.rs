@@ -152,9 +152,26 @@ fn mismatch_key(original: Hash64, relation: Qf1TerminalRelation) -> Vec<u8> {
     key
 }
 
+/// Undecided proposal history at this state's selected point. A vote consumes
+/// the proposal row. Expiry preserves the opening terms for audit and rollback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mad2Undecided {
+    Pending(Proposal),
+    Expired(Proposal),
+}
+
 impl PalwChainStateV2 {
+    pub fn mad2_undecided(&self, anchor: Hash64) -> Option<Mad2Undecided> {
+        let proposal: Proposal = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'p', &anchor.as_bytes()))?;
+        let daa = self.last_point()?.daa_score;
+        Some(if daa < proposal.deadline_exclusive { Mad2Undecided::Pending(proposal) } else { Mad2Undecided::Expired(proposal) })
+    }
+
     pub fn mad2_open_proposal(&self, anchor: Hash64) -> Option<Proposal> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'p', &anchor.as_bytes()))
+        match self.mad2_undecided(anchor)? {
+            Mad2Undecided::Pending(proposal) => Some(proposal),
+            Mad2Undecided::Expired(_) => None,
+        }
     }
 
     pub fn mad2_verified_ballot(&self, accepted: Hash64) -> Option<VerifiedBallot> {

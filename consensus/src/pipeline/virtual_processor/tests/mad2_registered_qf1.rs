@@ -244,6 +244,62 @@ pub(super) async fn exercise(
         borsh::object_length(&vote_row).unwrap(),
         borsh::object_length(&proposal).unwrap()
     );
+    use kaspa_consensus_core::palw_state_v2::Mad2Undecided;
+    let mut miner = new_miner_data();
+    miner.extra_data.clear();
+    let preview = stable_panel::heartbeat(node, miner.clone());
+    let expiring = Proposal { id: accepted, deadline_exclusive: preview.header.daa_score + 1, ..proposal };
+    let block = stable_panel::evidence_template(node, miner.clone(), expiring.evidence_payload().unwrap());
+    let block = node.take(block, "MAD2 last open DAA").await;
+    await_certificate_fixture_checkpoint(node, &block.header).await;
+    let expiring_anchor = block.hash();
+    let (_, live) = node.chain.tip_state();
+    assert_eq!(live.mad2_undecided(expiring_anchor), Some(Mad2Undecided::Pending(expiring)));
+    let open = OpenProposal::read(node.api().as_ref(), &roster, &enrollment, &expiring, expiring_anchor).unwrap();
+    let sigs = keys[..3]
+        .iter()
+        .enumerate()
+        .map(|(slot, key)| open.sign_vote(node.api().as_ref(), dir.path(), slot as u32, key, Vote::Yes, [77; 32]).unwrap())
+        .collect::<Vec<_>>();
+    let rows =
+        sigs.iter().enumerate().map(|(slot, signature)| AdmissionSignature { slot: slot as u32, signature }).collect::<Vec<_>>();
+    let payload = open.assigned_quorum_payload(Vote::Yes, &rows).unwrap();
+    let marker = open.quorum_marker(Vote::Yes, &rows).unwrap();
+    // Multiple consecutive heartbeat blocks can share one DAA score.
+    for _ in 0..16 {
+        let next = stable_panel::heartbeat(node, miner.clone());
+        if next.header.daa_score >= expiring.deadline_exclusive {
+            break;
+        }
+        let next = node.take(next, "MAD2 before exclusive deadline").await;
+        await_certificate_fixture_checkpoint(node, &next.header).await;
+    }
+    let (_, before_expiry) = node.chain.tip_state();
+    assert_eq!(before_expiry.mad2_undecided(expiring_anchor), Some(Mad2Undecided::Pending(expiring)));
+    let late = stable_panel::evidence_template(node, miner, payload.clone());
+    assert_eq!(late.header.daa_score, expiring.deadline_exclusive);
+    assert!(
+        kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&late.transactions[0].payload)
+            .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
+            .is_none()
+    );
+    let late_block = include(node, marker, Some(payload)).await;
+    let (_, expired) = node.chain.tip_state();
+    assert_eq!(expired.last_point().unwrap().daa_score, expiring.deadline_exclusive);
+    assert_eq!(expired.mad2_undecided(expiring_anchor), Some(Mad2Undecided::Expired(expiring)));
+    assert!(expired.mad2_open_proposal(expiring_anchor).is_none());
+    assert!(expired.mad2_verified_ballot(late_block).is_none());
+    assert!(open.sign_vote(node.api().as_ref(), dir.path(), 3, &keys[3], Vote::No, [78; 32]).is_err());
+    assert_eq!(expired.mad2_verified_ballot(accepted), Some(vote_row));
+    let snapshot_bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&expired)).unwrap();
+    let snapshot =
+        borsh::from_slice::<PalwStateCarriageV2>(&snapshot_bytes).unwrap().into_state(&node.bundle.state, Some(expired.state_root())).unwrap();
+    assert_eq!(snapshot.mad2_undecided(expiring_anchor), Some(Mad2Undecided::Expired(expiring)));
+    let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(late_block).unwrap();
+    let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&expired, &delta, &node.bundle.state).unwrap();
+    assert_eq!(restored.state_root(), before_expiry.state_root());
+    assert_eq!(restored.mad2_undecided(expiring_anchor), Some(Mad2Undecided::Pending(expiring)));
+    peer_log!("MAD2 undecided expiry at DAA {} restored from snapshot and reversed", expiring.deadline_exclusive);
     peer_log!("MAD2 public vote bytes={bytes} proposal_bytes={}", proposal.evidence_payload().unwrap().len());
     peer_log!("MAD2 registered QF1 quorum block={accepted} descriptor={} kernel={kernel} work={}", model.descriptor, current.key());
 }
