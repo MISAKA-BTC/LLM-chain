@@ -4,7 +4,7 @@
 
 | 経路・SPEC | 確認した実装入口 | 拒否・保持条件 | 残る公開候補の検証 |
 |---|---|---|---|
-| TFO3・ADR-0176 | private node、PFS3受理、selected state、cold-settlement | quantumの二重使用を拒否。未認証Finalでは報酬を保持 | 同じ受賞UTXOについて独立Gate C、frontier通過、決済後再起動・reorg |
+| TFO3・ADR-0176 | private node、PFS3受理、selected state、cold-settlement | quantumの二重使用を拒否。未認証Finalでは報酬を保持 | S3で実受賞の決済・再起動・reorgを確認。全経路接続後の公開候補総合試験が残る |
 | Pruned Node・RFC-v2 0012 | pruning processor、palw_pruning_capture_v1、row_stream_v1、PALW retention janitor、storage_capacity | pruning pointの状態を確保してから削除。保持義務が不明な資料は保持 | 全対象状態でArchivalとroot一致、新規ピアのPruned IBD、実回収量・増加率と予算 |
 | TB1・RFC-0061、ADR-0229 | palw_tb1、private_tb1_close、remoteのtb1_exposure | 資格・署名・期限・finalityを検査。finality撤回後のshare公開を停止 | 隔離3プロセスの証跡あり。通常Nodeとholderの配信、再起動、EXEC/PANEL双方の端から端までの確認 |
 | FOW1・RFC-0062、ADR-0230 | TB1 EXEC登録、TIR実行、QF1 Readoutとwork carrier | 入力・seed・契約・Ticketの一致、採用basisに応じた評価条件 | 実LLM内部値から裁定・権利消費まで同一claimで追跡 |
@@ -417,3 +417,15 @@ python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
 ```
 
 古い受賞状態をRPCで再取得した試行は、分岐切替後に6秒の接続用timeoutで終了した。接続後は保存設定の処理用timeoutを使用する。完走時は保存監査から2つのcarriageの長さとSHA-256を照合して読み込み、選択状態と受賞の検証を実行した。試験後に保存原本19,264項目をmanifestと再照合した。関連短時間試験107件とdevnet管理試験27件が成功した。
+
+### S3実受賞の決済（DAA 8703）
+
+DAA 8667の保存状態から既存S3を1回再開した。制限は300秒、空き容量下限は12 GiB。追加のStudio推論は0件。通常のproducerでモデル割当の余裕を確認した親を12.52秒保持し、生成したattemptがDAA 8667で選択履歴に収録された。3ピアの停止DBで生成ブロック、受理ブロック、claim、deltaを確認した。
+
+受付DAA 8247の後続claimは、DAA 8527でFinalとGate Cのcommitに達していた。新しいattemptでanchor spanが8402から8667に進み、必要値8403を超えた。DAA 8667で75枠を抽選し、4件のattestationが44枠を承認した。閾値は41枠で、選択台帳の認証結果はDAA 8703でCertified。safe frontierが7866から8247に進み、元の受賞UTXO（受付7867、320,084,650,080 sompi）は未使用のまま決済済みとなった。
+
+3ピアは同じ選択先端で同じ決済応答を返し、ランナーは正常終了した。決済済み世代は `bda15b77344d4277b7a1a63c690da3a1`。その3つの停止DBでroot、受賞outpoint、金額、後続attempt、Gate Cとfrontierを再照合した。DAA 8602・8667の保存世代も保持している。[実走と保存DBの照合結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-settled-8703.json)
+
+決済後の保存世代を再起動し、2ピアで6ブロックを直接延長した。別の3ピアでは2ブロックを外して同じ6ブロックを採用した。切替後のDAA 8707で、3ピアのrootは直接延長した2ピアと一致した。元の受賞・決済は共通祖先にあり、分岐前後で同じ報酬outpoint、決済frontier 8247、量子0の消費を確認した。再提出は `QuantumAlreadySpent` で拒否され、3つの停止DBで受賞ブロックのjournalを巻き戻して再適用し、全状態を復元した。実行は218.1秒。終了後、保存世代の全19,394項目がmanifestと一致した。[決済後の分岐と再適用記録](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-settled-reorg.json)
+
+再現時は上記reorgコマンドから `--pending-award` を外し、決済済み世代を指定する。使用したRocksDB presetは `private-palw`、外側の監視は300秒、空き容量下限12 GiBとした。
