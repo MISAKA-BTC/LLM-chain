@@ -74,7 +74,17 @@
     "quantum": 0,
     "sink": "9c4b43244541bfd732c1fb13e34a11bc9cf73f4036e5747b32a3d9288e008c47bcf3420252dc854f5b40c945a1f0382f0e542cd0ea98de59aa5921b3daa31f92",
     "snapshotPrimaryBytes": 6530741,
-    "stepsFromSink": 1
+    "stepsFromSink": 1,
+    "utxos": {
+      "after": {
+        "commitment": "1e56b5cf050e3eb242ca15795ff02312f482411cf3c3a2c77e901ad7b76b82bdc2c46b2b30cc910129b7dd2bc25bfd7021066ca1cf013fb1f8a9cc0b56dce387",
+        "rows": 2259
+      },
+      "before": {
+        "commitment": "c02b03dfe2746631bea200207dfd1957e6c43d644bd1e6128bc1e31cc644dac3591fa238b2e4bc5b47877d001ac1df3a87a497d4281d99ffb6dfe961f886644d",
+        "rows": 2259
+      }
+    }
   },
   "allocatedScratchSstBytesByPeer": [
     1175552,

@@ -128,7 +128,7 @@ pub(super) fn read(
 }
 
 /// Find the most recent unpaid -> settled edge on this receipt's selected suffix.
-/// Both sides are PALW journal states; the UTXO lookup belongs only to the live virtual image.
+/// Tie both PALW journal states and their past UTXO sets to the selected headers.
 pub(super) fn transition(
     db: Arc<DB>,
     store: &kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store,
@@ -156,7 +156,7 @@ pub(super) fn transition(
     envelope.validate_stateless_v3(domain, super::pre_pow_hash_64(&header), header.timestamp, header.nonce)?;
     envelope.validate_signature_v3(super::palw_staged_verify_mldsa87_v1)?;
     let spend = &envelope.spend;
-    let ghosts = DbGhostdagStore::new(db, 0, Empty, Empty);
+    let ghosts = DbGhostdagStore::new(db.clone(), 0, Empty, Empty);
     let inspect = |s: &super::PalwChainStateV2| -> Result<_, Box<dyn Error>> {
         let point = s.last_point().ok_or("missing selected point")?;
         if params.palw_dns_retired_at(point.daa_score) || point.daa_score < accepted {
@@ -217,7 +217,8 @@ pub(super) fn transition(
             if old_status != "pending" || new_status != "certified" {
                 return Err("settlement edge is not the covering attempt's certification".into());
             }
-            return Ok(json!({"sink":sink,"stepsFromSink":steps,"award":award,"acceptedDaa":accepted,
+            let utxos = award_utxos::check(db, headers, &ghosts, sink, point.block, parent_block)?;
+            return Ok(json!({"utxos":utxos,"sink":sink,"stepsFromSink":steps,"award":award,"acceptedDaa":accepted,
                 "claim":spend.claim_id,"quantum":spend.quantum_index,"coveringClaim":covering,"childCommitmentToParent":header.palw_state_root,
                 "allocatedScratchSstBytes":allocated_sst_bytes,"snapshotPrimaryBytes":borsh::object_length(&super::PalwStateCarriageV2::from_state(&parent))?,"deltaBytes":borsh::object_length(&delta)?,
                 "before":{"block":parent_block,"daa":before.sink_daa,"root":parent.state_root(),"frontierDaa":before.safe_frontier_daa,
@@ -287,3 +288,6 @@ fn reopen_and_replay(
     }
     Ok((replay, allocated))
 }
+
+#[path = "award_utxos.rs"]
+mod award_utxos;

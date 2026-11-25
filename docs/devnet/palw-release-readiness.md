@@ -1116,3 +1116,9 @@ DAA 8602・8667の2世代×3ピアでは同じ診断が未決済を返して終�
 cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --example tfo3-consumed-receipt
 python3 scripts/drills/check_s3_award_transition.py "${CARGO_TARGET_DIR:-target}/debug/examples/tfo3-consumed-receipt" "$S3_SNAPSHOTS" "$SCRATCH"
 ```
+
+### 保存S3の決済前後における全UTXOの照合
+
+DAA 8703の停止DBを3ピア分読み取り専用で開き、virtualの全UTXOからMuHashを再計算した。各出力の削除・復元時にキーと値の整合を検査しながらvirtual差分と選択枝の差分を逆適用した。決済直前と直後はともに2,259行。各集合のcommitmentは対応する選択ヘッダーに一致し、前後で異なる両方の値が3ピアで一致した。保存世代8602・8667の未決済拒否6件、8703の正常3件、receipt以外の拒否1件を66.63秒で順次確認した。元DBのファイルサイズ・更新時刻も照合した。[決済前後の行数とcommitment](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-settlement-transition.json)
+
+再現は前節と同じ `scripts/drills/check_s3_award_transition.py`。今回の照合範囲は保存S3の決済ブロックとその親。未決Courtなどを含む新規Pruned IBDと、実ディスク上の継続運用予算は第8回の判定に残る。
