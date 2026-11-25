@@ -199,7 +199,8 @@ pub(super) fn transition(
         }
         let before = inspect(&parent)?;
         if !before.settled {
-            let (replay, allocated_sst_bytes) = reopen_and_replay(params, rules, &parent, &delta, root)?;
+            let utxos = award_utxos::check(db, headers, &ghosts, sink, point.block, parent_block)?;
+            let (replay, allocated_sst_bytes) = reopen_and_replay(params, rules, &parent, &delta, root, &utxos)?;
             let after = inspect(&replay)?;
             if replay != state || !after.settled {
                 return Err("snapshot plus journal did not restore settlement".into());
@@ -217,14 +218,15 @@ pub(super) fn transition(
             if old_status != "pending" || new_status != "certified" {
                 return Err("settlement edge is not the covering attempt's certification".into());
             }
-            let utxos = award_utxos::check(db, headers, &ghosts, sink, point.block, parent_block)?;
-            return Ok(json!({"utxos":utxos,"sink":sink,"stepsFromSink":steps,"award":award,"acceptedDaa":accepted,
+            return Ok(
+                json!({"utxos":utxos.summary,"coldUtxoRowsCompared":true,"sink":sink,"stepsFromSink":steps,"award":award,"acceptedDaa":accepted,
                 "claim":spend.claim_id,"quantum":spend.quantum_index,"coveringClaim":covering,"childCommitmentToParent":header.palw_state_root,
                 "allocatedScratchSstBytes":allocated_sst_bytes,"snapshotPrimaryBytes":borsh::object_length(&super::PalwStateCarriageV2::from_state(&parent))?,"deltaBytes":borsh::object_length(&delta)?,
                 "before":{"block":parent_block,"daa":before.sink_daa,"root":parent.state_root(),"frontierDaa":before.safe_frontier_daa,
                     "coveringGateC":old_status,"depth":before.depth,"settled":before.settled,"anchor":super::frontier_attempt(&parent,rules)},
                 "after":{"block":point.block,"daa":after.sink_daa,"root":replay.state_root(),"frontierDaa":after.safe_frontier_daa,
-                    "coveringGateC":new_status,"depth":after.depth,"settled":after.settled,"anchor":super::frontier_attempt(&replay,rules)}}));
+                    "coveringGateC":new_status,"depth":after.depth,"settled":after.settled,"anchor":super::frontier_attempt(&replay,rules)}}),
+            );
         }
         state = parent;
     }
@@ -239,6 +241,7 @@ fn reopen_and_replay(
     parent: &super::PalwChainStateV2,
     delta: &kaspa_consensus_core::palw_state_v2::PalwStateDeltaV2,
     root: Hash64,
+    utxos: &award_utxos::SettlementUtxos,
 ) -> Result<(super::PalwChainStateV2, u64), Box<dyn Error>> {
     use kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store;
     let point = parent.last_point().ok_or("snapshot has no selected point")?.block;
@@ -260,6 +263,7 @@ fn reopen_and_replay(
         let mut batch = rocksdb::WriteBatch::default();
         let _snapshot = writer.set_pruning_snapshot_batch_tracked_v1(&mut batch, point, parent)?;
         let _journal = writer.insert_delta_batch_tracked_v1(&mut batch, delta.point.block, root, delta)?;
+        utxos.write(db.clone(), &mut batch, delta.point.block)?;
         db.write(batch)?;
         db.flush()?;
     }
@@ -277,7 +281,9 @@ fn reopen_and_replay(
     let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
     opts.create_if_missing(false);
     let db = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&opts, dir.path(), false)?;
-    let reader = store(Arc::new(DB::new(db, guard)));
+    let db = Arc::new(DB::new(db, guard));
+    utxos.verify(db.clone(), delta.point.block)?;
+    let reader = store(db);
     let (at, recovered) = reader.load_pruning_snapshot(rules)?.ok_or("cold pruning snapshot missing")?;
     if at != point || recovered != *parent || reader.tip_record()?.is_some() {
         return Err("standalone pruning snapshot failed cold recovery".into());

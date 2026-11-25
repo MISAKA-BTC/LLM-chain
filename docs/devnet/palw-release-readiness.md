@@ -1257,3 +1257,24 @@ RocksDBのnative Zstandard WAL圧縮を容量制限付き・default presetのPAL
 2行のfixtureでWAL割当を62.6%削減。16行の既存fixtureはbottommost SST割当152,129,536 B→22,609,920 B、旧blobのcompaction後はDB割当71,872,512 B→22,765,568 Bで再読取り一致。前節までの第8回で必要な全ノードのピークと継続的な物理増加量、混合負荷でのCPUと書込みレイテンシは未計測。
 
 DAA 8602の閉鎖peer-0 consensus DBを `MISAKA_S3_COLD_CONSENSUS` に指定し、RAM上で `cargo +1.93.0 test --locked --offline -p kaspa-database --test private_palw_journal -- --ignored --nocapture --test-threads=1` が3件成功（56.87秒）。クラッシュ復旧の単独再実行も成功（4.34秒）、`--lib storage_bounds::tests::` は2件成功。保存元の164ファイルのSHA-256を固定manifestと照合した。再計画後4本を消化。通算7本目まで3枠が残り、5経路の通常接続・全状態と容量の合否は未確定。
+
+### 再計画後5本目からの実施順序（11月26日）
+
+通常5経路とPruned全状態・容量の合格目標を、今回終了後 **残り7セッション、再計画起点から通算12本目** に更新する。従来の通算7本目という見積りは、TB1の自然成熟とFOW1の有償登録からの独立認証・決済が持ち越され、残り2枠では各経路の接続と容量実測を収められないため改める。前掲「回・担当範囲・終了条件」表の全項目を引き継ぎ、Codex単独で次の順に進める。
+
+| 通算 | 通常入口からの完了条件 |
+|---|---|
+| 6 | TB1。適合する保存履歴で成熟したEXEC/PANELからholderのshare配送、再起動と枝変更後のrelease・停止理由を照合する。 |
+| 7 | FOW1。採掘適格な署名済み登録からOriginal、独立Gate Cの担当取得・投票、成功Final、価格付け、支払と一回消費を同じ仕事で追跡する。 |
+| 8 | QF1。隔離設定の通常受付から反証期限までの資料供給、回収、reorg時の保持・復元を検査する。公開REVIEW_HOLDを維持する。 |
+| 9 | MAD2。登録、採用票、burn停止、権限者による解除を選択台帳で追い、再起動・reorg後に世代と残高を照合する。 |
+| 10 | MOE2。別作業の差分を照合し、通常決済でnative/EVMの両側に同じ権利を一度だけ反映し、失敗・二重消費・巻戻しを検証する。 |
+| 11 | 新規Pruned Nodeを正規P2P IBDで同一tipへ同期し、PALW root、全UTXO、未決claim・Court資料・Gate C・Ticket・消費済み権利・未決済報酬・担保・モデル・市場・native/EVM残高と5経路固有の行をArchivalと比較する。pruning境界の前後、reorg・再起動でも照合する。 |
+| 12 | 実媒体で初期同期、定常時、pruning・compaction、snapshot世代更新の割当ピーク、B/DAA、未決claim当たりの量、回収量を記録する。既定の各台30 GB・2台と作業領域計60 GB・空き下限12 GiBで判定する。 |
+| 13 | 通算12本目までの全項目合格後に、保存S3実受賞を含む最終総合試験を実施する。公開・VPS配備は別途承認。 |
+
+各セッション終了時にcommit、実行コマンド、合否、残り本数を記録する。通常入口の成功をfixtureで代用した項目、実媒体不足、同一genesisの成熟履歴不足は未達として明記し、その時点で追加工数を再見積りする。12本目は到達目標であり、媒体空きや成熟履歴が揃う日は未確定。
+
+今回の検証では、停止済みS3各ピアのvirtual UTXO全行から選択枝を逆算し、各ヘッダのUTXO commitmentを確認した。決済直前のPALW snapshotとUTXO全行、決済ブロックのPALW・UTXO差分を同一WriteBatchで空のDBに保存し、flush・closeした。読み取り専用で開き直して親の全行を照合し、保存した差分を適用して子の全行とcommitment、PALW状態とrootを照合した。親・子とも2,259 UTXO、3ピア一致。DAA 8602・8667の全6読取りは未決済として拒否、非receiptも拒否した。元DB全ファイルの長さと更新時刻は試験前後で一致した。
+
+Rust 1.93.0のlocked/offlineビルド（kaspad、private-integration-clock、example tfo3-consumed-receipt）後、既存の `scripts/drills/check_s3_award_transition.py` にビルドしたバイナリ、停止世代ディレクトリ、RAM上の一時領域を順に渡して成功。各一時DBのSST割当は1,363,968 B。対象はDAA 8703の実決済1遷移。新規ノードのP2P同期と実媒体ピークは通算11・12本目で検証する。[3ピアの決済・UTXO照合結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-settlement-transition.json)

@@ -50,7 +50,7 @@ def check(binary, snapshots, scratch):
     if any(ledger(row) != ledger(rows[0]) for row in rows):
         raise ValueError('peers disagree on the selected settlement transition')
     before, after = edge['before'], edge['after']
-    if not (edge['claim'] == receipt['claim'] and edge['quantum'] == 0
+    if not (edge['coldUtxoRowsCompared'] is True and edge['claim'] == receipt['claim'] and edge['quantum'] == 0
             and edge['coveringClaim'] == after['anchor']['claim'] == receipt['coveringClaim']
             and edge['award']['outpoint'] == receipt['workerOutpoint'] and edge['award']['valueSompi'] == receipt['payoutSompi']
             and edge['award']['unspent'] and edge['acceptedDaa'] == 7867
