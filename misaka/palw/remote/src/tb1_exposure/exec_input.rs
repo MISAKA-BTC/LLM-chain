@@ -311,6 +311,37 @@ impl<'a> ExecInputBatch<'a> {
         self.root
     }
 
+    /// Resolve the latest additional-model ballot for an authenticated slot before EXEC closes or releases.
+    /// The original preparation and registration anchor must still be on the
+    /// selected branch. A ballot is evidence for admission, not a reward grant.
+    pub fn pre_draw_registration_vote(
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        slot: u64,
+        disclosure: &[u8],
+    ) -> io::Result<Option<super::mad2_ballot::PublishedAdmissionVote>> {
+        let entry = self.entries.get(&slot).ok_or_else(|| invalid("unknown EXEC registration slot"))?;
+        let epoch = super::stable_import_epoch(native)?;
+        let anchor = entry.terms.registration_anchor;
+        // Batch construction verified the immutable preparation -> anchor link and signatures.
+        let vote = (|| {
+            let header = native.get_header(parent).map_err(io::Error::other)?;
+            let exec = self.rounds.exec();
+            if header.blue_score >= exec.close_blue_score || header.daa_score >= exec.release_from_daa {
+                return Err(invalid("EXEC registration window closed"));
+            }
+            if !native.is_chain_ancestor_of(anchor, parent).map_err(io::Error::other)? {
+                return Err(invalid("EXEC registration anchor outside selected history"));
+            }
+            super::mad2_ballot::read_exec_registration_vote(native, parent, &entry.context, entry.signature, disclosure)
+        })();
+        if native.get_sink() != parent || super::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        vote
+    }
+
     /// Build the lifecycle payload from the same verified registrations used for
     /// the consumer-set root. BTreeMap iteration gives the wire's canonical slot order.
     pub fn close_carrier(&self, policy_root: [u8; 64], max_bytes: usize) -> io::Result<(Tb1MiningClosure, Vec<u8>)> {

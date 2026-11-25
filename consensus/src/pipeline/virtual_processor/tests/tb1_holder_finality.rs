@@ -1851,7 +1851,7 @@ async fn exercise_prepared_exec_certificate(
             };
             if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
                 let signature = ml_dsa_65::sign(owner, &slot.registration, REGISTRATION_DOMAIN, [97; 32]).unwrap();
-                mad2_registered_qf1::exercise(node, source, wire, registration, &signature).await;
+                mad2_registered_qf1::exercise(node, source, wire, registration, &signature, inputs, slot.slot).await;
                 return;
             }
             let subject = work.certification_subject();
@@ -2515,6 +2515,7 @@ async fn run(stable: bool, registered: bool) {
     if stable {
         stable_panel::arm(&mut node);
     }
+    let mut early_vote = None;
     let mut registered_quote = None;
     let mut quote_anchor_state = None;
     let registration = if registered {
@@ -2577,6 +2578,22 @@ async fn run(stable: bool, registered: bool) {
             node.chain.daa_of(fold),
             node.api().get_header(fold).unwrap().blue_score
         );
+        if std::env::var("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").as_deref() == Ok("pre-draw") {
+            let (artifact, norm) = exercise.as_ref().unwrap();
+            let mut program = Vec::new();
+            kaspa_consensus_core::palw_tb1::qf1_work_carrier::write_program_disclosure(
+                &mut program, &artifact.class().unwrap().layout, &prediction::readout_metadata(*norm, b"unit scale"),
+            ).unwrap();
+            let model = kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration {
+                class: class_id,
+                artifact: inventory,
+                tokenizer: native.tokenizer_id,
+                descriptor: instance.as_ref().unwrap().identity().descriptor,
+                max_leaves: exec_input::terms(fold).max_leaves,
+            };
+            early_vote = Some(mad2_registered_qf1::vote_before_preparation(&mut node, dir.path(), &model, &program).await);
+        }
+        let (_, state) = node.chain.tip_state();
         registered_quote = Some(super::super::g14_registration_e2e::private_moe2::moe2_reservation::registration_quote(
             &state,
             class_id,
@@ -2630,7 +2647,7 @@ async fn run(stable: bool, registered: bool) {
     assert!(QualifiedExecPanel::new(round, &q, panel, &q).is_err());
     assert!(QualifiedExecPanel::new(round, &panel_q, panel, &q).is_err());
     let rounds = QualifiedExecPanel::new(round, &q, panel, &panel_q).unwrap();
-    let preparation_parent = registered.then(|| node.chain.tip_state());
+    let preparation_parent = (registered && early_vote.is_none()).then(|| node.chain.tip_state());
     let preparation = if let Some(path) = &child_dir {
         let raw: RpcRawBlock = serde_json::from_reader(File::open(path.join("preparation.json")).unwrap()).unwrap();
         let block = Block::try_from(raw).unwrap();
@@ -2868,6 +2885,30 @@ async fn run(stable: bool, registered: bool) {
         entries.push(entry);
     }
     let inputs = ExecInputBatch::from_signed(node.api().as_ref(), parent, &rounds, &entries, 4, 16).unwrap();
+    if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
+        let (artifact, norm) = exercise.as_ref().unwrap();
+        let metadata = prediction::readout_metadata(*norm, b"unit scale");
+        let mut program = Vec::new();
+        kaspa_consensus_core::palw_tb1::qf1_work_carrier::write_program_disclosure(&mut program, &artifact.class().unwrap().layout, &metadata)
+            .unwrap();
+        if let Some(accepted) = early_vote {
+            let vote = inputs.pre_draw_registration_vote(node.api().as_ref(), parent, 9, &program).unwrap().unwrap();
+            assert_eq!((vote.accepted(), vote.decision()), (accepted, misaka_palw_remote::tb1_exposure::mad2_ballot::Vote::Yes));
+            let header = node.api().get_header(parent).unwrap();
+            assert!(header.blue_score < round.close_blue_score && header.daa_score < round.release_from_daa);
+            let checkpoint = dir.path().join("pre-draw-vote");
+            node.api().checkpoint_database(&checkpoint);
+            let cold = stable_panel::reopen_checkpoint(&node.config, &checkpoint);
+            assert_eq!(inputs.pre_draw_registration_vote(cold.as_ref(), parent, 9, &program).unwrap(), Some(vote));
+            *program.last_mut().unwrap() ^= 1;
+            assert!(inputs.pre_draw_registration_vote(cold.as_ref(), parent, 9, &program).is_err());
+            peer_log!("MAD2 signed EXEC slot accepted existing YES before close and release, including cold reopen");
+            return;
+        }
+        let error = inputs.pre_draw_registration_vote(node.api().as_ref(), parent, 9, &program).unwrap_err();
+        assert_eq!(error.to_string(), "MAD2 authority unavailable");
+        peer_log!("MAD2 pre-draw registration checked before EXEC close without an enrolled authority");
+    }
     let closure = Tb1MiningClosure { round, qual_root: q.root(), consumer_set_root: inputs.root(), policy_root: terms.policy };
 
     let freeze_id = closure.commitment(parent);

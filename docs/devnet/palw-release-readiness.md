@@ -1020,3 +1020,9 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 第4回・署名済みEXEC登録からの採用票照合。remoteの `read_exec_registration_vote` は当選後のworkを要求せず、所有者署名を検査して登録のclass・artifact・tokenizer・Readout descriptorから現在の選択親に対応する追加モデルの採用票を読む。抽選後の照合と同じnative状態を使う。未決では票なし、対象親が変わった場合は再試行。採用票の読取りだけでは採掘登録・報酬予約は成立しない。
 
 既存の短時間 `private_registered_tb1_pending_freeze` を登録tokenizer・native certificate・producer consentで実行。登録済みballotを使う設定で1件成功（10.76秒）。同じ署名済み登録で未決、cold reopenした第1世代YES、第2世代NOを照合し、誤署名・壊れた登録・改変した開示を拒否した。Court側の設定でも1件成功（23.26秒）。fixtureは既存登録を再利用しており、新しい採掘用登録からの当選・予約・成功Finalは未検証。
+
+第4回・EXEC閉鎖前の採用票。認証済み入力batchの `pre_draw_registration_vote` は所有者が署名したslotから登録anchorとモデルを取り出し、選択親の履歴と読取中のpruning import世代を照合する。親がEXEC closeのblue scoreかrelease DAAに達したら閉鎖済みとして拒否する。公開layoutとReadout metadataはEXEC準備前にエンコードでき、仕事の開示payloadも同じエンコーダを使う。
+
+登録tokenizerを指定し、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1 MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=pre-draw` で `cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` を実行した。隔離genesisの4鍵のうち3鍵がYESに署名し、通常テンプレートで権限登録・提案・quorumを順に受理した。その後にEXECを準備し、所有者と資金提供者の署名を検査したslot 9で、閉鎖・releaseの前に同じ受理ブロックのYESを読んだ。選択親DBをcold reopenして同じ結果を得て、Readout開示の1ビット変更を拒否。3.42秒で成功。VSSの資格は既存fixtureの入力で、この実行は抽選前で終わる。
+
+同じ試験のballot設定 `1` は10.89秒で成功。EXEC閉鎖前の権限未登録、閉鎖後の照会拒否、古い選択親での再試行、最新世代のNOと履歴上のYESを確認した。ballot設定を外したCourt試験は23.38秒、通常のYES/NO分離試験は0.58秒で成功。現時点の所有者署名は評価用登録。採掘用の意思・採用根拠を署名に含めてclose受理時に検証する経路、報酬予約、成功Final・決済は残件。

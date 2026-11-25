@@ -233,12 +233,60 @@ async fn burn_preflight(
     peer_log!("MAD2 native-funded burn preflight pause=10 resume=20 owner and predecessor checked");
 }
 
+/// Enroll and decide through accepted blocks before the holder fixture fixes its EXEC schedule.
+pub(super) async fn vote_before_preparation(
+    node: &mut Rig,
+    dir: &Path,
+    model: &ReadoutRegistration,
+    program: &[u8],
+) -> Hash64 {
+    let keys = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
+    let public = keys.iter().map(|key| key.verification_key.clone()).collect::<Vec<_>>();
+    let chain = node.config.params.net.to_string();
+    let roster = AdmissionRoster { chain_id: &chain, genesis: node.config.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
+    let mut miner = new_miner_data();
+    miner.extra_data.clear();
+    let include_payload = |node: &mut Rig, payload| stable_panel::evidence_template(node, miner.clone(), payload);
+    let candidate = include_payload(node, enrollment().1);
+    let enrolled = node.take(candidate, "MAD2 enrollment before EXEC preparation").await;
+    await_certificate_fixture_checkpoint(node, &enrolled.header).await;
+    let authority = node.api().palw_mad2_admission_authority(enrolled.hash()).unwrap().unwrap();
+    let assigned = AdmissionEnrollment { accepting_block: authority.block, authorized_marker: authority.marker, max_roster: keys.len() };
+    let proposal = Proposal {
+        id: enrolled.hash(),
+        descriptor: model.descriptor,
+        kernel_contract: node.api().palw_additional_qf1_kernel_contract(enrolled.hash(), model, program).unwrap(),
+        origin: ModelClass::Additional,
+        requested: ModelClass::Additional,
+        policy: authority.policy,
+        policy_version: authority.version,
+        generation: 1,
+        deadline_exclusive: enrolled.header.daa_score + 20,
+    };
+    let candidate = include_payload(node, proposal.evidence_payload().unwrap());
+    let opening = node.take(candidate, "MAD2 proposal before EXEC preparation").await;
+    await_certificate_fixture_checkpoint(node, &opening.header).await;
+    let opened = OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &assigned, &proposal, opening.hash(), model, program).unwrap();
+    let signatures = keys[..3]
+        .iter()
+        .enumerate()
+        .map(|(i, key)| opened.sign_vote(node.api().as_ref(), dir, i as u32, key, Vote::Yes, [87; 32]).unwrap())
+        .collect::<Vec<_>>();
+    let rows = signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+    let candidate = include_payload(node, opened.assigned_quorum_payload(Vote::Yes, &rows).unwrap());
+    let accepted = node.take(candidate, "MAD2 quorum before EXEC preparation").await;
+    await_certificate_fixture_checkpoint(node, &accepted.header).await;
+    accepted.hash()
+}
+
 pub(super) async fn exercise(
     node: &mut Rig,
     source: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource<'_>,
     work_wire: &[u8],
     context: &[u8],
     signature: &ml_dsa_65::MLDSA65Signature,
+    inputs: &misaka_palw_remote::tb1_exposure::exec_input::ExecInputBatch<'_>,
+    slot: u64,
 ) {
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let (tip, state) = node.chain.tip_state();
@@ -285,6 +333,12 @@ pub(super) async fn exercise(
     assert_eq!((receipt.block, receipt.marker, receipt.policy, receipt.version), (authority, digest, Hash64::from_u64_word(2), 1));
     let lookup = |parent, sig| read_exec_registration_vote(node.api().as_ref(), parent, context, sig, wire);
     assert!(lookup(authority, signature).unwrap().is_none());
+    assert_eq!(
+        inputs.pre_draw_registration_vote(node.api().as_ref(), authority, slot, wire).unwrap_err().to_string(),
+        "EXEC registration window closed"
+    );
+    assert!(inputs.pre_draw_registration_vote(node.api().as_ref(), authority, u64::MAX, wire).is_err());
+    assert_eq!(inputs.pre_draw_registration_vote(node.api().as_ref(), tip, slot, wire).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(lookup(tip, signature).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     let wrong_signature = ml_dsa_65::MLDSA65Signature::new([0; 3309]);
     assert!(lookup(authority, &wrong_signature).is_err());
@@ -429,6 +483,10 @@ pub(super) async fn exercise(
     let read_cold = || read_native_qf1_work_vote(cold.as_ref(), &chain_id, roster.genesis, &cold_work, accepted);
     let vote = read_cold().unwrap();
     assert_eq!(read_latest_qf1_work_vote(cold.as_ref(), &cold_work).unwrap(), Some(read_cold().unwrap()));
+    assert_eq!(
+        inputs.pre_draw_registration_vote(cold.as_ref(), accepted, slot, wire).unwrap_err().to_string(),
+        "EXEC registration window closed"
+    );
     assert_eq!(vote, verified);
     assert_eq!(read_exec_registration_vote(cold.as_ref(), accepted, context, signature, wire).unwrap(), Some(verified));
     assert!(read_exec_registration_vote(cold.as_ref(), accepted, &context[1..], signature, wire).is_err());
