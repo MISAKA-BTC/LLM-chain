@@ -1,7 +1,7 @@
 //! Isolated RFC-0067 ballot evidence. The assigned profile authenticates the
 //! enrollment from selected-parent state. Legacy profiles use local enrollment.
 mod publication;
-pub use publication::{PublishedAdmissionVote, read_assigned_qf1_work_vote, read_published_qf1_work_vote};
+pub use publication::{PublishedAdmissionVote, read_assigned_qf1_work_vote, read_native_qf1_work_vote, read_published_qf1_work_vote};
 
 use super::{invalid, stable_import_epoch};
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
@@ -10,7 +10,7 @@ use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65V
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
-pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/ballot/v1";
+pub use kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN;
 
 pub struct AdmissionRoster<'a> {
     pub chain_id: &'a str,
@@ -158,13 +158,7 @@ impl<'a> OpenProposal<'a> {
     }
 
     pub fn ballot(&self, decision: Vote) -> [u8; 64] {
-        Sha3_512::new()
-            .chain_update(SIGN_DOMAIN)
-            .chain_update(self.proposal)
-            .chain_update(self.anchor.as_bytes())
-            .chain_update([decision as u8])
-            .finalize()
-            .into()
+        kaspa_consensus_core::palw_tb1::mad2_quorum::ballot(self.proposal, self.anchor, decision as u8)
     }
 
     /// Reserve the exact ballot outside chain undo before returning its signature.
@@ -237,7 +231,7 @@ impl<'a> OpenProposal<'a> {
             return Err(invalid("MAD2 admission quorum"));
         }
         let ballot = self.ballot(vote);
-        let mut h = Sha3_512::new().chain_update(b"MISAKA/private/MAD2/MODEL_ADMISSION/quorum/v1").chain_update(ballot);
+        let mut h = Sha3_512::new().chain_update(kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN).chain_update(ballot);
         let mut prior = None;
         for row in rows {
             let key = self.roster.keys.get(row.slot as usize).ok_or_else(|| invalid("unknown MAD2 admission slot"))?;

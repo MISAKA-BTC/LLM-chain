@@ -109,6 +109,7 @@ impl VirtualStateProcessor {
         if matches!(
             &tag,
             kaspa_consensus_core::palw_tb1::mad2_proposal::TAG
+                | kaspa_consensus_core::palw_tb1::mad2_quorum::TAG
                 | EXEC_CLOSE_CARRIER_TAG
                 | PANEL_CLOSE_TAG
                 | EXEC_CERTIFICATE_TAG
@@ -150,6 +151,21 @@ impl VirtualStateProcessor {
                 })
             })
         };
+        if tag == kaspa_consensus_core::palw_tb1::mad2_quorum::TAG {
+            if let Some(authority) = parent_state()?.mad2_admission_authority()
+                && let Some(marker) = kaspa_consensus_core::palw_tb1::mad2_quorum::template_marker(
+                    &CloseHistory(self),
+                    self.palw_network_domain_v2().as_bytes(),
+                    authority,
+                    parent,
+                    template.block.header.daa_score,
+                    &template.block.transactions,
+                )
+            {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         if tag == kaspa_consensus_core::palw_tb1::mad2_proposal::TAG {
             if let Some(authority) = parent_state()?.mad2_admission_authority()
                 && let Some(marker) = kaspa_consensus_core::palw_tb1::mad2_proposal::template_marker(

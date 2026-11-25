@@ -4,7 +4,7 @@ use super::*;
 use kaspa_consensus_core::{block::Block, palw_tb1::qf1_work_carrier::CertifiedQf1Work, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 
 use kaspa_consensus_core::palw_tb1::mad2_proposal::TAG as PROPOSAL;
-const QUORUM: &[u8; 8] = b"MAD2QC01";
+use kaspa_consensus_core::palw_tb1::mad2_quorum::{self, LEGACY_TAG as QUORUM};
 const SIGNATURE_BYTES: usize = 3309; // ML-DSA-65
 const ROW_BYTES: usize = 4 + SIGNATURE_BYTES;
 
@@ -22,6 +22,18 @@ fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
 }
 
 impl OpenProposal<'_> {
+    pub fn assigned_quorum_payload(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<Vec<u8>> {
+        let (_, legacy) = self.quorum_publication(vote, rows)?;
+        let mut payload = mad2_quorum::TAG.to_vec();
+        payload.extend_from_slice(&self.roster.epoch.to_be_bytes());
+        payload.extend_from_slice(&self.roster.fault_budget.to_be_bytes());
+        for key in self.roster.keys {
+            payload.extend_from_slice(key.as_slice());
+        }
+        payload.extend_from_slice(&legacy[QUORUM.len()..]);
+        Ok(payload)
+    }
+
     /// Producer-side coinbase marker and corresponding lifecycle payload.
     pub fn quorum_publication(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<([u8; 64], Vec<u8>)> {
         let marker = self.quorum_marker(vote, rows)?;
@@ -66,6 +78,28 @@ impl PublishedAdmissionVote {
     }
 }
 
+/// Read a witnessed quorum using the key preimages carried by the accepting
+/// block. The selected-parent authority authenticates their order and epoch.
+pub fn read_native_qf1_work_vote(
+    native: &dyn ConsensusApi,
+    chain_id: &str,
+    genesis: Hash64,
+    work: &CertifiedQf1Work<'_>,
+    accepted: Hash64,
+) -> io::Result<PublishedAdmissionVote> {
+    use kaspa_consensus_core::palw_tb1::panel_reply_carrier::PANEL_REPLY_KEY_BYTES;
+    let block = native.get_block(accepted).map_err(io::Error::other)?;
+    let witness =
+        mad2_quorum::Witness::decode(evidence(&block, mad2_quorum::TAG)?).ok_or_else(|| invalid("invalid MAD2 roster witness"))?;
+    let keys = witness
+        .keys
+        .chunks_exact(PANEL_REPLY_KEY_BYTES)
+        .map(|key| MLDSA65VerificationKey::new(key.try_into().expect("fixed ML-DSA-65 key")))
+        .collect::<Vec<_>>();
+    let roster = AdmissionRoster { chain_id, genesis, epoch: witness.epoch, keys: &keys, fault_budget: witness.f };
+    read_assigned_qf1_work_vote(native, &roster, work, accepted)
+}
+
 /// Read a vote using the enrollment selected by the private genesis assignment.
 /// The caller supplies public key preimages, not an authority block or marker.
 pub fn read_assigned_qf1_work_vote(
@@ -98,7 +132,30 @@ pub fn read_published_qf1_work_vote(
         return Err(invalid("MAD2 acceptance outside selected history"));
     }
     let block = native.get_block(accepted).map_err(io::Error::other)?;
-    let (anchor, body) = evidence(&block, QUORUM)?.split_first_chunk().ok_or_else(|| invalid("short MAD2 quorum anchor"))?;
+    let assigned = block
+        .transactions
+        .iter()
+        .any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(mad2_quorum::TAG));
+    let quorum = if assigned {
+        if native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?.is_none() {
+            return Err(invalid("witnessed quorum requires a native MAD2 authority"));
+        }
+        if block.transactions.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(QUORUM)) {
+            return Err(invalid("mixed MAD2 quorum encodings"));
+        }
+        let witness =
+            mad2_quorum::Witness::decode(evidence(&block, mad2_quorum::TAG)?).ok_or_else(|| invalid("invalid MAD2 roster witness"))?;
+        if witness.epoch != roster.epoch
+            || witness.f != roster.fault_budget
+            || !witness.keys.iter().copied().eq(roster.keys.iter().flat_map(|key| key.as_slice().iter().copied()))
+        {
+            return Err(invalid("MAD2 witness differs from assigned keys"));
+        }
+        witness.quorum
+    } else {
+        evidence(&block, QUORUM)?
+    };
+    let (anchor, body) = quorum.split_first_chunk().ok_or_else(|| invalid("short MAD2 quorum anchor"))?;
     let anchor = Hash64::from_bytes(*anchor);
     let (decision, sigs) = body.split_first().ok_or_else(|| invalid("missing MAD2 decision"))?;
     let decision = match decision {

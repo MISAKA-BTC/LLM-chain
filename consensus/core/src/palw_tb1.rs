@@ -8,6 +8,7 @@ pub mod exec_registration;
 pub mod freeze;
 pub mod mad2_authority;
 pub mod mad2_proposal;
+pub mod mad2_quorum;
 pub mod moe2_exec_close;
 pub mod panel_close;
 pub mod panel_material;

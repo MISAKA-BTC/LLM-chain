@@ -1,7 +1,7 @@
 use super::*;
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{
-    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_assigned_qf1_work_vote,
+    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_native_qf1_work_vote,
     read_published_qf1_work_vote,
 };
 
@@ -129,11 +129,35 @@ pub(super) async fn exercise(
         .collect::<Vec<_>>();
     let rows = sigs.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
     let (marker, payload) = opened.quorum_publication(Vote::Yes, &rows).unwrap();
-    let bytes = payload.len();
+    let legacy_bytes = payload.len();
     let mut incomplete = payload.clone();
     incomplete.pop();
     let incomplete_block = include(node, marker, Some(incomplete)).await;
-    let accepted = include(node, marker, Some(payload)).await;
+    let payload = opened.assigned_quorum_payload(Vote::Yes, &rows).unwrap();
+    let mut miner = new_miner_data();
+    miner.extra_data.clear();
+    let decision_offset = payload.len() - legacy_bytes + 8 + 64;
+    let corruptions = [20, decision_offset, payload.len() - 1].map(|offset| {
+        let mut corrupt = payload.clone();
+        corrupt[offset] ^= 1;
+        corrupt
+    });
+    let mut minority = payload.clone();
+    minority.truncate(minority.len() - 4 - sigs[0].as_slice().len());
+    for corrupt in corruptions.into_iter().chain([minority]) {
+        let block = stable_panel::evidence_template(node, miner.clone(), corrupt);
+        assert!(
+            kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&block.transactions[0].payload)
+                .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker)
+                .is_none()
+        );
+    }
+    let bytes = payload.len();
+    assert!(bytes > legacy_bytes);
+    let block = stable_panel::evidence_template(node, miner, payload);
+    let block = node.take(block, "MAD2 native quorum template").await;
+    await_certificate_fixture_checkpoint(node, &block.header).await;
+    let accepted = block.hash();
     assert!(opened.read_qf1_work_quorum(node.api().as_ref(), &work, accepted, Vote::Yes, &rows).is_err());
     let (_, at_quorum) = node.chain.tip_state();
     let current = node.vp().resolve_private_moe2_award_work(&at_quorum, source, work_wire).unwrap();
@@ -149,7 +173,7 @@ pub(super) async fn exercise(
         (accepted, anchor, accepted, proposal, Vote::Yes)
     );
     // Reopen a separate checkpoint and reconstruct the work from its native rows.
-    // The readback gets the roster trust anchor, but no proposal or signature rows.
+    // The readback derives its roster from the block and selected-parent authority.
     let checkpoint = dir.path().join("mad2-vote-checkpoint");
     node.api().checkpoint_database(&checkpoint);
     let cold = stable_panel::reopen_checkpoint(&node.config, &checkpoint);
@@ -158,7 +182,7 @@ pub(super) async fn exercise(
     assert_eq!(cold_tip, accepted);
     assert_eq!(cold_state.state_root(), at_quorum.state_root());
     let cold_work = vp.resolve_private_moe2_award_work(&cold_state, source, work_wire).unwrap();
-    let read_cold = || read_assigned_qf1_work_vote(cold.as_ref(), &roster, &cold_work, accepted);
+    let read_cold = || read_native_qf1_work_vote(cold.as_ref(), &chain_id, roster.genesis, &cold_work, accepted);
     let vote = read_cold().unwrap();
     assert_eq!(vote, verified);
     let mut batch = rocksdb::WriteBatch::default();
