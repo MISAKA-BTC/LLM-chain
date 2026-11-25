@@ -104,8 +104,12 @@ impl BootstrapReleaseDuty {
             if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
                 return Err(Tb1CustodyError::ViewChanged { tip }.into());
             }
-            deliver(&round.id(), slot, dealer, &packet)?;
-            *sent = Some(end);
+            match deliver(&round.id(), slot, dealer, &packet) {
+                Ok(()) => *sent = Some(end),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
         }
         first_error.map_or(Ok(()), Err)
     }

@@ -539,10 +539,21 @@ async fn native_preparation(profile: PreparationFixture) {
                                 &node.config.params,
                                 &keys[holder_slot],
                                 &storage_keys[holder_slot],
-                                |_, _, _, _| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture write failure")),
+                                |r, s, d, p| {
+                                    if d == 0 {
+                                        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture write failure"));
+                                    }
+                                    outbox.publish_ready(r, s, d, &public[holder_slot], p)
+                                },
                             )
                             .unwrap_err();
                         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+                        assert_eq!(outbox.read_ready(round_ref, 0, 0, 8192).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                        let other = outbox.read_ready(round_ref, 0, 1, 8192).unwrap();
+                        assert_eq!(
+                            duty.current_ready(node.api().as_ref(), &plan, 1, &storage_keys[0], &outbox).unwrap(),
+                            Some(other)
+                        );
                     }
                     let poll = |duty: &mut BootstrapReleaseDuty| {
                         duty.poll_ready(

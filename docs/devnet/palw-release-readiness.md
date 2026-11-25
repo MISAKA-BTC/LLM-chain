@@ -1524,3 +1524,11 @@ scripts/palw-devnet storage --home "$HOME/.local/share/misaka-tfo3-award/network
 | 21 | 最終総合試験 | 上記全項目合格かつ試験開始条件充足後にのみ実施し、結果を記録 |
 
 第15回には同一genesisの成熟履歴または短時間での正規履歴生成、第17回には仕様に適合する有償採掘profile、第20回には実媒体空きが必要。条件未充足なら該当項目は未達として残し、独立項目は順番に進める。新しい長時間試験・公開有効化・QF1のhold解除・VPS配備はこの配分に含まない。
+
+### 第15回　TB1のReady配送障害と成熟履歴
+
+通常holderのReady配送で、あるdealerのoutbox書き込みが失敗すると、同じtick内で後続dealerをすべて飛ばしていた。失敗したdealerを未配送のまま保持し、ほかのdealerについては通常のcustody・選択枝検査を経て配送するよう修正した。呼出元には最初のエラーを返す。
+
+private_tb1_certifies_pruned_panel_from_native_ready が26.64秒で成功。EXECとPANELのholder 0でdealer 0の配送にPermissionDeniedを注入し、同じtickでdealer 1の署名済みReadyが通常の読戻し検査を通り、dealer 0のファイルが存在しないことを確認した。障害解除後にdealer 0を配送し、custody再オープン後にも最初の署名済みpacketと一致した。native_withdrawal_halts_an_exposed_holder_while_its_block_is_still_selected も子プロセスを含め2.50秒で成功。Rust 1.93.0、locked/offline、kaspa-consensusのevm構成で実行した。
+
+保存したscheduled-native-closeのverifierCutはDAA 8、bond年齢の初回適格DAA 5040、EXEC期限200000。2つのTB1試験領域・S3保存領域・両作業ツリーのresult.jsonを再照合し、genesisとconsensusParamsIdが一致した10件中、DAA観測列を持つ9件の最大値は43だった。今回の証跡はReady配送の再試行とfinality撤回時の停止まで。成熟仕事量は短時間fixtureから供給しており、同一genesisで自然成熟したEXEC/PANELの4台配送は持ち越す。第16回は計画どおりQF1・MAD2。
