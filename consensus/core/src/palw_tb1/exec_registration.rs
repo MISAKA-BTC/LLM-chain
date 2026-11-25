@@ -219,6 +219,41 @@ pub fn producer_consent_message(chain: &[u8; 64], registration: &[u8; 64], slot:
         .chain_update(registration).chain_update(slot.to_be_bytes()).finalize().into()
 }
 
+const PRODUCER_TAG: &[u8; 8] = b"FOW1PR01";
+
+/// Optional lifecycle payload in the admitted Original's own block.
+pub fn producer_consent_payload(bond: &crate::palw_state_v2::PalwBondKeyV2, signature: &MLDSA87Signature) -> Vec<u8> {
+    let mut payload = PRODUCER_TAG.to_vec();
+    borsh::to_writer(&mut payload, bond).expect("fixed producer bond outpoint");
+    payload.extend_from_slice(signature.as_ref());
+    payload
+}
+
+pub(crate) fn original_producer(
+    txs: &[crate::tx::Transaction],
+    parent: &crate::palw_state_v2::PalwChainStateV2,
+    beneficiary: Hash64,
+    message: &[u8; 64],
+) -> Result<Option<crate::palw_state_v2::PalwBondKeyV2>, &'static str> {
+    use borsh::BorshDeserialize;
+    use crate::palw_state_v2::PalwBondKeyV2;
+    let mut carriers = txs.iter().filter(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx| tx.payload.strip_prefix(PRODUCER_TAG));
+    let Some(mut wire) = carriers.next() else { return Ok(None) };
+    if carriers.next().is_some() {
+        return Err("duplicate FOW1 producer consent");
+    }
+    let key = PalwBondKeyV2::deserialize(&mut wire).map_err(|_| "invalid FOW1 producer outpoint")?;
+    let signature = MLDSA87Signature::new(wire.try_into().map_err(|_| "invalid FOW1 producer signature length")?);
+    let bond = parent.bond(&key).ok_or("unknown FOW1 producer bond")?;
+    if bonded_beneficiary(&key, bond.payout_payload) != beneficiary {
+        return Err("FOW1 Original producer differs from registered beneficiary");
+    }
+    let public = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().map_err(|_| "invalid FOW1 producer key")?);
+    ml_dsa_87::verify(&public, message, PRODUCER_CONSENT_DOMAIN, &signature).map_err(|_| "invalid FOW1 Original producer consent")?;
+    Ok(Some(key))
+}
+
 pub fn verify_quote_consent(
     key: [u8; 64],
     slot: u64,

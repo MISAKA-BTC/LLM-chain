@@ -368,7 +368,8 @@ pub struct Fow1CertificationSubjectV1 {
     id: EligDigestV1,
     original_block: Hash64,
     pub(crate) beneficiary: Hash64,
-    pub(crate) producer_consent: [u8; 64],
+    producer_consent: [u8; 64],
+    producer: Option<crate::palw_state_v2::PalwBondKeyV2>,
     pub(crate) source: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     pub(crate) class: Hash64,
     pub(crate) original_deadline: u64,
@@ -403,7 +404,16 @@ impl Fow1CertificationSubjectV1 {
             ],
         );
         let producer_consent = crate::palw_tb1::exec_registration::producer_consent_message(chain, registration, source.slot);
-        Self { id, original_block, source, class, beneficiary, producer_consent, original_deadline, work }
+        Self { id, original_block, source, class, beneficiary, producer_consent, producer: None, original_deadline, work }
+    }
+
+    pub(crate) fn with_original_producer(mut self, parent: &PalwChainStateV2, txs: &[crate::tx::Transaction]) -> Result<Self, &'static str> {
+        self.producer = crate::palw_tb1::exec_registration::original_producer(txs, parent, self.beneficiary, &self.producer_consent)?;
+        Ok(self)
+    }
+
+    pub fn producer(&self) -> Option<crate::palw_state_v2::PalwBondKeyV2> {
+        self.producer
     }
 
     pub fn id(&self) -> &EligDigestV1 {

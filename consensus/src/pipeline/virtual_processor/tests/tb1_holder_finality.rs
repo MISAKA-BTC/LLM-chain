@@ -1715,7 +1715,14 @@ async fn exercise_prepared_exec_certificate(
         .unwrap();
         let reference = Moe2AwardReference::for_slot(claim, attempt, slot);
         let original = Qf1OriginalCarrier { body, signature: signature.as_slice().try_into().unwrap() };
-        let payloads = [original.encode(), reference.encode_with_registration(registration).unwrap()];
+        let mut payloads = vec![original.encode(), reference.encode_with_registration(registration).unwrap()];
+        if std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").is_some() {
+            use kaspa_consensus_core::palw_tb1::exec_registration::{PRODUCER_CONSENT_DOMAIN, producer_consent_message, producer_consent_payload};
+            let card = TestConsensus::palw_v2_registry_keypair(0);
+            let sig = libcrux_ml_dsa::ml_dsa_87::sign(&card.signing_key, &producer_consent_message(&chain, &slot.registration, slot.slot),
+                PRODUCER_CONSENT_DOMAIN, [76; 32]).unwrap();
+            payloads.push(producer_consent_payload(&node.chain.bonds[0], &sig));
+        }
         let txs = stable_panel::evidence_transactions(node, payloads);
         let txids: Vec<_> = txs.iter().map(|tx| tx.id()).collect();
         let mut miner = new_miner_data();
@@ -1803,6 +1810,8 @@ async fn exercise_prepared_exec_certificate(
                 return;
             }
             let work = resolved.unwrap();
+            let producer = std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").map(|_| node.chain.bonds[0]);
+            assert_eq!(work.certification_subject().producer(), producer);
             let key = instance.computational_work_key(input.tokens(), input.terms().decode_tokens).unwrap();
             assert_eq!(work.key(), key);
             let parent_block = parent.last_point().unwrap().block;
@@ -2783,6 +2792,13 @@ async fn run(stable: bool, registered: bool) {
     let qf1_terms = qf1.as_ref().map(|prompt| misaka_palw_remote::tb1_exposure::exec_input::ExecInputTerms {
         qf1: Some(Qf1Use::LocalInference(prompt)),
         moe2_quote: registered_quote,
+        beneficiary: if std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").is_some() {
+            let producer = node.chain.bonds[0];
+            let payout = node.chain.tip_state().1.bond(&producer).unwrap().payout_payload;
+            kaspa_consensus_core::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout).as_bytes()
+        } else {
+            terms.beneficiary
+        },
         tokenizer: QF1_TEST_TOKENIZER.parse().unwrap(),
         job_tokens: prompt.job_tokens(),
         vocab: 151936,

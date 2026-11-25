@@ -119,6 +119,7 @@ pub fn resolve_certified_work<'a>(
         return Err(Decode("invalid QF1 work disclosure carriage"));
     }
     let original_block = original.hash();
+    let original_transactions = &original.transactions;
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
@@ -163,7 +164,7 @@ pub fn resolve_certified_work<'a>(
         registration.class_id,
         key,
         registration.deadline_exclusive_daa,
-    );
+    ).with_original_producer(parent, original_transactions).map_err(Decode)?;
     Ok(CertifiedQf1Work {
         parent: parent.last_point().ok_or(Decode("missing QF1 work parent"))?.block,
         source: source.reference,

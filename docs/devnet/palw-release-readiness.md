@@ -1000,3 +1000,9 @@ coreの `fow1_` 試験2件が0.02秒で成功した。親DAA 11・期限12で候
 隔離用のbond付き成功Finalでは、EXEC登録のbeneficiaryにproducerのnative bond IDと台帳上の受取payloadのcommitmentを入れる。EXEC ownerが署名した登録からその値を認証対象へ引き継ぐ。Finalのfoldでは、提示された有効なbondとその受取先からcommitmentを再計算し、そのbondの登録済みML-DSA-87鍵による同意署名も検証する。署名対象は専用domain、network/genesis、EXEC登録キー、割当slotを束縛する。登録キーとslotが決まれば抽選結果に先立ち署名できる。
 
 Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 1の正しい署名を受け、bond 4への入替えと、同じproducerが別slotについて作った署名を拒否した。拒否後のstate rootも元の値と一致した。MOE2決済エンジン4試験も成功。fixtureがbondと同意署名を引き渡しており、実ノードでの配布、通常候補からの成功Final生成、実支払は未検証。既存の評価用登録をそのまま支払資格とは扱わない。
+
+### 第4回・受理済みOriginalのブロックからproducer同意を読む（11月26日）
+
+署名済み登録の受取人に対応するbondと同意署名を固定長のlifecycle payload（FOW1PR01）で運ぶ。ノードの仕事読取りが、選択親の受理記録にあるOriginalブロックの取引を調べる。該当取引が1件なら登録受取人・bond鍵・network・登録キー・slotを検証し、認証対象にproducerを保持する。成功Finalの入力から任意のproducerと署名を指定する欄を取り除いた。該当取引0件では既存の評価用仕事を復元できるが、この対象で成功Finalを確定することはできない。
+
+料金付きの3件目の取引として同意をOriginalに同梱し、通常テンプレートからブロックを受理して、Nodeが当選仕事と同じ登録のproducer bondを復元した。前掲の登録済み投票fixture（10.78秒）とCourt期限fixture（23.26秒）に環境変数 `MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` を加えた。同じバイナリで変数を外し、producer未設定の従来の評価経路も確認した（10.58秒、23.16秒）。CoreのGate C fold 6件が成功し、重複・短い署名・別slot・受取人違い・同意なしでの成功Finalを拒否した。Original本文を取得できる隔離Nodeでの確認。pruning後に同意を復元する経路、通常の採掘資格に基づく成功Final生成、実支払は未検証。

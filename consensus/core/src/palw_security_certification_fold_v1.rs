@@ -156,19 +156,15 @@ pub(super) fn commit_fow1_final_v1(
     if row_of::<PalwClaimCertificationRowV1>(&builder.state, &key).is_some() {
         return Err(refuse("FOW1 certification already committed"));
     }
-    let producer = &finality.producer;
+    let producer = &subject.producer().ok_or_else(|| refuse("FOW1 Original lacks producer consent"))?;
     let bond = builder.state.bonds.get(producer).ok_or(PalwStateV2Error::MissingBond(*producer))?;
     if !matches!(bond.status, PalwBondStatusV2::Active) {
         return Err(refuse("FOW1 Final has no active producer"));
     }
-    use crate::palw_tb1::exec_registration::{PRODUCER_CONSENT_DOMAIN, bonded_beneficiary};
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87VerificationKey};
+    use crate::palw_tb1::exec_registration::bonded_beneficiary;
     if bonded_beneficiary(producer, bond.payout_payload) != subject.beneficiary {
         return Err(refuse("FOW1 producer or payout differs from signed EXEC beneficiary"));
     }
-    let public = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().map_err(|_| refuse("invalid FOW1 producer key"))?);
-    ml_dsa_87::verify(&public, &subject.producer_consent, PRODUCER_CONSENT_DOMAIN, &finality.producer_signature)
-        .map_err(|_| refuse("invalid FOW1 producer consent"))?;
     let reserved = subject.source.parent_reservation(&builder.state, ctx.daa_score).map_err(refuse)?;
     if reserved.model.map(|(class, _)| class) != Some(subject.class) {
         return Err(refuse("FOW1 Final reservation differs from its registered class"));
@@ -1598,9 +1594,19 @@ mod gc_duty_tests {
         // normal evaluation-only QF1 intake cannot create it.
         let sign = |slot| std::sync::Arc::new(ml_dsa_87::sign(&producer_key.signing_key,
             &producer_consent_message(&h(1).as_bytes(), &h(92).as_bytes(), slot), PRODUCER_CONSENT_DOMAIN, [42; 32]).unwrap());
-        let finality = Fow1SuccessfulFinalV1 {
-            parent: at(11).block, point: at(final_daa), subject, producer: bond(1), producer_signature: sign(3),
-        };
+        let carrier = |n, slot| crate::tx::Transaction::new(0, vec![], vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0,
+            crate::palw_tb1::exec_registration::producer_consent_payload(&bond(n), &sign(slot)));
+        let tx = carrier(1, 3);
+        let missing = subject.with_original_producer(&tb.state, &[]).unwrap();
+        assert!(missing.producer().is_none());
+        let mut truncated = tx.clone();
+        truncated.payload.pop();
+        for bad in [vec![carrier(4, 3)], vec![carrier(1, 4)], vec![tx.clone(), tx.clone()], vec![truncated]] {
+            assert!(subject.with_original_producer(&tb.state, &bad).is_err());
+        }
+        let subject = subject.with_original_producer(&tb.state, &[tx]).unwrap();
+        assert_eq!(subject.producer(), Some(bond(1)));
+        let finality = Fow1SuccessfulFinalV1 { parent: at(11).block, point: at(final_daa), subject };
         let close_final = |tb: &mut TransitionBuilder<'_>| {
             fold_terminal_court(tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(finality.clone()))
         };
@@ -1629,13 +1635,9 @@ mod gc_duty_tests {
         }
         tb.state.bond_budget = Some(reserve(subject.class, 30));
         let parent_state = tb.state.clone();
-        for invalid in [
-            Fow1SuccessfulFinalV1 { producer: bond(4), ..finality.clone() },
-            Fow1SuccessfulFinalV1 { producer_signature: sign(4), ..finality.clone() },
-        ] {
-            assert!(fold_terminal_court(&mut tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(invalid)).is_err());
-            assert_eq!(tb.state.state_root(), parent_state.state_root());
-        }
+        let absent = Fow1SuccessfulFinalV1 { subject: missing, ..finality.clone() };
+        assert!(fold_terminal_court(&mut tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(absent)).is_err());
+        assert_eq!(tb.state.state_root(), parent_state.state_root());
         let journal_start = tb.entries.len();
         close_final(&mut tb).unwrap();
         assert_eq!(tb.state.qf1_final_work_owner(subject.work), Some(Hash64::from_bytes(subject_id)));
