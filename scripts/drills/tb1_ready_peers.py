@@ -43,10 +43,17 @@ def quorum_support(rows, dirs, rounds, end_cut):
     return groups
 
 
-def run(binary, generator, work, metal, profile, quorum=False):
+def run(binary, generator, work, metal, profile, quorum=False, resume=None):
     work.mkdir(mode=0o700)
-    config = work / 'config'
-    meta = json.loads(subprocess.check_output([generator, config, profile, *(['--quorum'] if quorum else [])], timeout=45))
+    config = (resume or work) / 'config'
+    if resume:
+        from tb1_exec_window import restore
+        require(quorum and profile == 'tb1-short-v1', 'window audit requires short quorum fixture')
+        meta = json.loads(subprocess.check_output([generator, '--describe', config, profile], timeout=45))
+        saved, initial_ms, verifier_cut = restore(resume, work, meta, generator)
+    else:
+        meta = json.loads(subprocess.check_output([generator, config, profile, *(['--quorum'] if quorum else [])], timeout=45))
+        initial_ms = meta['genesisMs']
     expected = dict(genesisHash=meta['genesis'], consensusParamsId=meta['consensusParamsId'])
     node_args = ['--private-probe-salt=' + '1f' * 32, '--private-probe-tb1-dir=' + str(config),
                  '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc',
@@ -56,19 +63,25 @@ def run(binary, generator, work, metal, profile, quorum=False):
     dirs = [config / f'holder-{i}' for i in range(4)]
     with ExitStack() as stack:
         clock = stack.enter_context(ProtectedHistoricalClock(work / 'clock', meta['genesis'], meta['genesisMs'],
-                                                            meta['genesisMs'], profile=profile))
+                                                            initial_ms, profile=profile))
         nonce_dir = work / "nonce" if metal else None
         if nonce_dir:
             nonce_dir.mkdir(mode=0o700)
         sockets = [stack.enter_context(closing(socket.socket())) for _ in range(16)]
-        for sock in sockets:
-            sock.bind(('127.0.0.1', 0))
+        previous = json.loads((dirs[0] / 'vss-peers.json').read_bytes()) if resume else []
+        for i, sock in enumerate(sockets):
+            port = int(previous[i].split(':')[1]) if resume and i < 4 else 0
+            sock.bind(('127.0.0.1', port))
         ports = [s.getsockname()[1] for s in sockets]
         addresses = [f'127.0.0.1:{port}' for port in ports[:4]]
         clients = []
         restart_args = []
         for i, directory in enumerate(dirs):
-            (directory / 'vss-peers.json').write_text(json.dumps(addresses))
+            peers = directory / 'vss-peers.json'
+            if resume:
+                require(json.loads(peers.read_bytes()) == addresses, 'saved VSS routes differ')
+            else:
+                peers.write_text(json.dumps(addresses))
             for sock in sockets[i::4]:
                 sock.close()
             args = [*node_args, '--appdir=' + str(work / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
@@ -89,21 +102,22 @@ def run(binary, generator, work, metal, profile, quorum=False):
         for client in clients[1:]:
             client.call('addPeer', dict(peerAddress=dict(ip='127.0.0.1', port=ports[4]), isPermanent=True))
         wait_until(time.monotonic()+30, lambda: all(c.call('getConnectedPeerInfo')['peerInfo'] for c in clients) or None)
-        wait_until(time.monotonic()+45, lambda: all(f'slot {i} completed 60 authenticated VSS transfers'
-                   in (clock.directory / f'peer-{i}.log').read_text() for i in range(4)) or None)
+        if not resume:
+            wait_until(time.monotonic()+45, lambda: all(f'slot {i} completed 60 authenticated VSS transfers'
+                        in (clock.directory / f'peer-{i}.log').read_text() for i in range(4)) or None)
         manifests = [json.loads((work / f'db-{i}/rfc12-private-probe-v1.json').read_bytes()) for i in range(4)]
         require(all(m == manifests[0] and m['genesis'] == meta['genesis'] and m['skipProofOfWork'] is False
                     and m['consensusParamsId'] == meta['consensusParamsId'] for m in manifests), 'private policy mismatch')
         require((manifests[0]['retirement'] is not None) == (profile != 'tb1-v1'), 'unexpected settlement policy')
         before = agreed(clients, expected)
-        require(before and before['sink'] == meta['genesis'], 'exchange must finish at genesis')
+        require(before and before['sink'] == (saved['terminalSink'] if resume else meta['genesis']), 'wrong starting sink')
         for split in meta.get('splits', []):
             reply = clients[0].call('submitTransaction', dict(transaction=split['transaction'], allowOrphan=False))
             require(reply['transactionId'] == split['id'], 'unexpected fee split transaction ID')
         if metal:
             worker = Path(__file__).with_name('tfo3-heartbeat-metal') / 'worker.py'
             gpu_log = stack.enter_context((work / 'nonce-worker.log').open('w'))
-            gpu = stack.enter_context(subprocess.Popen([sys.executable, worker, '--dir', nonce_dir, '--seconds', '150',
+            gpu = stack.enter_context(subprocess.Popen([sys.executable, worker, '--dir', nonce_dir, '--seconds', '230' if resume else '150',
                                      '--hash-limit', str(1 << 32)], stdout=gpu_log, stderr=gpu_log))
             stack.callback(gpu.terminate)
         # H2 may withhold a second heartbeat in the same DAA relay slot.
@@ -116,6 +130,9 @@ def run(binary, generator, work, metal, profile, quorum=False):
             retry_retained_sink(clients, views, relay_missing=True)
         def step(view, transaction_id=None):
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
+        if resume:
+            from tb1_exec_window import audit
+            return audit(clock, clients, dirs, meta, saved, before, step, verifier_cut)
         selected = []
         for _ in range(6):
             before = step(before)
@@ -365,7 +382,9 @@ if __name__ == '__main__':
     parser.add_argument('--metal', action='store_true', help='use the local bounded Metal nonce search')
     parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1'], default='tb1-native-v1')
     parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
+    parser.add_argument('--resume-exec-window', type=Path, help='copy closed peer DBs and reuse enrolled holders to test EXEC expiry')
     args = parser.parse_args()
-    result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum)
+    result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum,
+                 args.resume_exec_window.resolve(strict=True) if args.resume_exec_window else None)
     (args.work / 'result.json').write_text(json.dumps(result, indent=2)+'\n')
     print(json.dumps(result))

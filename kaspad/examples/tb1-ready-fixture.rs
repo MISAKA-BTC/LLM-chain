@@ -53,6 +53,26 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(&state, &params)
         .ok_or("missing state commitment opening")?
         .committed_root();
+    if command == "--read-verifier-cut" {
+        let close = state.tb1_exec_close_receipt(point.block).ok_or("missing retained EXEC close")?;
+        let (exec, _) = state.tb1_exec_panel_preparation(close.preparation, point.block).ok_or("missing retained EXEC round")?;
+        let policy = bundle.state.rfc0018_v1().ok_or("missing certification policy")?.certification;
+        let deadline = exec.round().deadline_exclusive_daa;
+        let maturity = |registered: u64| registered.saturating_add(policy.verifier_maturity_daa);
+        let ages = || state.bonds_iter().map(|(_, bond)| maturity(bond.registered_daa));
+        // Only age is considered. This is an upper bound on eligible bonds,
+        // since the live draw also checks status, collateral and operator.
+        println!(
+            "{}",
+            serde_json::json!({
+                "committedRoot": committed.to_string(), "point":point.block.to_string(), "daa":point.daa_score,
+                "execDeadlineExclusive":deadline, "registeredBonds":state.bonds_iter().count(),
+                "verifierMaturityDaa":policy.verifier_maturity_daa, "firstBondAgeEligibleDaa":ages().min(),
+                "ageEligibleByDeadline":ages().filter(|&daa| daa < deadline).count(), "draws":policy.m, "quorum":policy.k
+            })
+        );
+        return Ok(());
+    }
     if command == "--read-close" {
         let close = state.tb1_exec_close_receipt(point.block).ok_or("missing retained EXEC close")?;
         println!(
@@ -171,9 +191,50 @@ fn build_close(
     Ok(())
 }
 
+fn describe(
+    salt: &PalwDrillSaltV1,
+    params: &kaspa_consensus_core::config::params::Params,
+    plan: &Tb1BootstrapPlan,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        params.net.to_string().as_bytes(),
+        Some(params.genesis.hash),
+    );
+    let rounds = plan.rounds(domain.as_bytes())?.map(|round| Hash64::from_bytes(round.id()).to_string());
+    let heartbeat = PalwDrillKeyV1::derive(salt, PalwDrillKeyRoleV1::Heartbeat, 0);
+    Ok(
+        serde_json::json!({"genesis":params.genesis.hash.to_string(), "genesisMs":params.genesis.timestamp,"pruningDepth":params.pruning_depth(),"finalityDepth":params.finality_depth(),"registrationFromDaa":params.private_moe2_registration_from(),"windows":plan.rounds, "rounds":rounds,
+        "consensusParamsId": params.consensus_params_id().to_string(), "pay":heartbeat.address(kaspa_addresses::Prefix::Testnet).to_string()}),
+    )
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(command) =
-        std::env::args().nth(1).filter(|c| matches!(c.as_str(), "--read-preparation" | "--build-close" | "--read-close"))
+    if std::env::args().nth(1).as_deref() == Some("--describe") {
+        let args = std::env::args().skip(2).collect::<Vec<_>>();
+        let [config, profile] = args.as_slice() else { return Err("expected CONFIG PROFILE".into()) };
+        let config = Path::new(config);
+        let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+        let params = fixture_params(&salt, config, profile)?;
+        let mut bytes = Vec::new();
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(config.join("plan.borsh"))?
+            .take(16385)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > 16384 {
+            return Err("oversize TB1 plan".into());
+        }
+        let plan: Tb1BootstrapPlan = borsh::from_slice(&bytes)?;
+        if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
+            return Err("plan changed".into());
+        }
+        println!("{}", describe(&salt, &params, &plan)?);
+        return Ok(());
+    }
+    if let Some(command) = std::env::args()
+        .nth(1)
+        .filter(|c| matches!(c.as_str(), "--read-preparation" | "--build-close" | "--read-close" | "--read-verifier-cut"))
     {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -267,16 +328,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         enroll_private_tb1_holder(&params, &holder)?;
     }
-    let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-        params.net.to_string().as_bytes(),
-        Some(params.genesis.hash),
-    );
-    let rounds = plan.rounds(domain.as_bytes())?.map(|round| Hash64::from_bytes(round.id()).to_string());
-    let heartbeat = PalwDrillKeyV1::derive(&salt, PalwDrillKeyRoleV1::Heartbeat, 0);
-    println!(
-        "{}",
-        serde_json::json!({"genesis":params.genesis.hash.to_string(), "genesisMs":params.genesis.timestamp,"pruningDepth":params.pruning_depth(),"finalityDepth":params.finality_depth(),"registrationFromDaa":params.private_moe2_registration_from(),"splits":splits, "rounds":rounds,
-        "consensusParamsId": params.consensus_params_id().to_string(), "pay":heartbeat.address(kaspa_addresses::Prefix::Testnet).to_string()})
-    );
+    let mut meta = describe(&salt, &params, &plan)?;
+    meta["splits"] = serde_json::json!(splits);
+    println!("{meta}");
     Ok(())
 }

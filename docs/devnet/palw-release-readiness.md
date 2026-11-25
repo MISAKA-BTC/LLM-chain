@@ -729,3 +729,17 @@ heartbeat minerが、署名済みrelease batchの本文からcoinbaseのcommitme
 - 前節の実4ノードコマンドでPANEL close入力を含む5入力を検査し、164.28秒で成功した。選択枝18ブロックと各ノードの停止前・再起動後のmempoolで公開用入力の消費は0件。実空き最小は12,993,249,280 B。[4台の状態と専用入力](../evidence/palw/tb1-panel-close-publisher-2026-11-25.json)
 
 実4ノードの確認範囲はEXEC closeと再起動まで。実workで成熟した選択枝でのEXEC・PANEL両方の手数料支出、PANEL closeの常駐投稿から受理まで、成熟後のreorg復帰は未検証。providerが実際に保管する資料と割当の対応はQF1資料供給経路でも検証する。
+
+### 第3回・同じEXEC closeでrelease窓の開始と失効を実測
+
+保存済みの4ピアのDBを別ディレクトリに復元し、元のholderの鍵・custody・outboxをそのまま使った。前回の選択tipと状態を全員で照合してから、blue 18・DAA 8から通常のPoW heartbeatを79ブロック受理した。窓開始のDAA 25（blue 51）と失効のDAA 48（blue 97）で、4台のsnapshotとreadinessが一致し、全台で `frontierNotCovered`、finalizedなし。全79ブロックで公開用の5入力の消費は0、開始前・窓開始・失効時の各4台のmempoolにも該当支出なし。8本の曝露journalの内容は一致し、release packetは0件。4台とも正常終了。元DBの92ファイルをSHA-256で再照合した。113.48秒、ホスト空き最小12,989,865,984 B。[実測値・状態commitment・照合対象ネットワーク](../evidence/palw/tb1-exec-window-expiry-2026-11-25.json)
+
+EXEC closeの保存状態を元のRule E commitmentに照合した。8件の登録済みbondのうち、Gate Cの検証者年齢条件を最初に満たせるのはDAA 5040。抽選75・承認閾値41の設定で、期限48より前に年齢条件を満たすbondは0件。このroundでは、新規仕事を投入した場合も通常のGate C承認を期限内に得られない。年齢を満たした時点での実際の資格は稼働状態・担保・operatorの条件にも依存する。pruning pointも全測定点でgenesisだった。保存S3のDAA 8602はTFO3専用の別genesis・別ruleset。成熟成功側のTB1試験には、対象ネットワーク上で年齢条件を満たすverifier、認証された仕事、closeを覆うpruning point、残存release期間を併せ持つ履歴が必要。今回の実績は未成熟時の失効までで、成熟した両certificateの実4ノード受理は残件。
+
+再現は前節の終了済みfixtureを `SAVED`、別の新規ディレクトリを `FRESH` として実行する。
+
+```sh
+python3 scripts/drills/tb1_ready_peers.py --node "$NODE" --generator "$GENERATOR" --profile tb1-short-v1 --metal --quorum --resume-exec-window "$SAVED" --work "$FRESH"
+```
+
+RocksDB複製時、RAMボリュームがextent照会にENOTTYを返すため、snapshotのコピー処理を修正した。extentを取得できない場合は残り全バイト分を予算に計上してコピーする。コピー関連の回帰4件が成功した。
