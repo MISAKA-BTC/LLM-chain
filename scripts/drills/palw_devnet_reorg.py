@@ -15,9 +15,11 @@ from palw_devnet_run import latest
 from palw_devnet_spent import check_consumed
 from palw_devnet_snapshot import copy_stopped_tree, inventory
 from protected_claim_observation import block_read, hash64, read_claim_detail, require, require_gate_c_status
-from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
-from protected_private_registration_run import (acknowledge_requested_slot, receipt_settlement_anchor, receipt_settlement_view,
-                                                  requested_heartbeat_slot, wait_until)
+from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock, checkpoint_db_preset
+from protected_private_registration_run import (
+    acknowledge_requested_slot, receipt_checkpoint, receipt_payout, receipt_settlement_anchor, receipt_settlement_view,
+    requested_heartbeat_slot, settlement_at_acceptance, wait_until,
+)
 from protected_registration_workflow import chain_identity, write_new
 from rfc12_acceptance_observe import sha256_file
 
@@ -57,7 +59,21 @@ def heartbeat(clock, clients, expected, before):
         return wait_until(time.monotonic() + 60, changed)
 
 
-def accounting(clients, expected, sink, claim, receipt, payouts, quantum):
+def pending_payment(client, sink, receipt, saved):
+    dag = client.call('getBlockDagInfo')
+    require(dag['sink'] == sink, 'pending reward peer moved')
+    payout = receipt_payout(client, receipt, dag=dag)
+    require(payout is not None and payout == saved, 'pending worker output differs from the saved payout')
+    accepted = payout['output']['blockDaaScore']
+    row = settlement_at_acceptance(client, accepted)
+    require(row['available'] is True and row['settled'] is False and row.get('dnsRetiredAt') is None
+            and row['sinkDaa'] == block_read(client, sink)['header']['daaScore']
+            and row.get('securityCertificationPremise') and 0 <= row['safeFrontierDaa'] < accepted,
+            'expected a pending reward under the selected Gate C frontier')
+    return dict(sink=sink, payout=payout, settlement=row)
+
+
+def accounting(clients, expected, sink, claim, receipt, payouts, quantum, *, pending=False):
     stamps = [chain_identity(c, expected)[1] for c in clients]
     require(all(stamp[0] == sink for stamp in stamps), 'accounting peer is off the expected branch')
     roots, spends = [], []
@@ -75,7 +91,11 @@ def accounting(clients, expected, sink, claim, receipt, payouts, quantum):
                     and indices.count(quantum) == 1 and len(set(indices)) == len(indices), 'selected receipt spend changed')
             spends.append(indices)
     require(len(set(roots)) == 1 and (not spends or spends[1:] == spends[:-1]), 'peer accounting differs')
-    settlement = receipt_settlement_view(clients, expected, receipt, seen_payouts=payouts) if claim else None
+    if pending:
+        settlement = [pending_payment(c, sink, receipt, payouts[i]) for i, c in enumerate(clients)]
+        require(all(row == settlement[0] for row in settlement), 'peers disagree on the pending worker reward')
+    else:
+        settlement = receipt_settlement_view(clients, expected, receipt, seen_payouts=payouts) if claim else None
     if claim:
         require(settlement is not None, 'worker outpoint or native settlement unavailable')
         require(all(row['payout']['utxoObservation'] == 'unspent-at-read' for row in settlement),
@@ -85,7 +105,7 @@ def accounting(clients, expected, sink, claim, receipt, payouts, quantum):
     return dict(sink=sink, roots=roots, spentIndices=spends, settlement=settlement)
 
 
-def run(home, snapshot, output, base, registered, validator):
+def run(home, snapshot, output, base, registered, validator, *, pending=False, award_audit=None):
     require(re.fullmatch('[0-9a-f]{32}', snapshot), 'invalid snapshot identifier')
     image = home.parent / ('.' + home.name + '.snapshots') / snapshot
     manifest, source = read(image / 'manifest.json'), image / 'data'
@@ -105,13 +125,16 @@ def run(home, snapshot, output, base, registered, validator):
     digest = build['sha256'] if build else env['binarySha256']['misaka-rfc12-private-node']
     require(binary.is_file() and sha256_file(binary) == digest, 'snapshot executable differs')
     policy = source / Path(boot['policyFile']).relative_to(home)
-    require(registered or validator and validator.is_file(), 'settled reorg requires --consumed-validator')
+    require(registered or validator and validator.is_file(), 'award reorg requires --consumed-validator')
     claim = receipt = payouts = quantum = None
     if registered:
         require(manifest.get('registration') and not (run_dir / 'studio/original.json').exists(), 'expected registered pre-inference snapshot')
     else:
-        result = read(run_dir / 'result.json')
-        require(result['status'] == 'receipt-settled', 'reorg requires a settled live award')
+        if pending:
+            result = receipt_checkpoint(run_dir)
+        else:
+            result = read(run_dir / 'result.json')
+            require(result['status'] == 'receipt-settled', 'reorg requires a settled live award')
         claim, receipt, quantum = (result['receiptAudit'][k] for k in ('claim', 'block', 'quantumIndex'))
         payouts = read(run_dir / 'studio/receipt-payout.json')
     db_run = run_dir
@@ -120,6 +143,11 @@ def run(home, snapshot, output, base, registered, validator):
     output.mkdir(mode=0o700)
     alternatives = []
     outcome = dict(snapshot=snapshot, expected=expected, claim=claim, receipt=receipt)
+    presets = [checkpoint_db_preset(run_dir, i) for i in range(len(cfg['peers']))]
+    outcome['rocksdbPresets'] = presets
+    if pending:
+        outcome['mode'] = 'pending-award'
+        require(len(payouts) == 3, 'expected three saved worker payouts')
     for branch, count, length, address in [('alternate', 2, 6, boot['workers']['payout']['address']),
                                             ('original', 3, 2, boot['workers']['heartbeat']['address'])]:
         work = output / branch
@@ -139,11 +167,15 @@ def run(home, snapshot, output, base, registered, validator):
                         '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc', '--utxoindex',
                         '--appdir=' + str(appdir), f"--listen=127.0.0.1:{ports['p2p']}", f"--rpclisten=127.0.0.1:{ports['grpc']}",
                         f"--rpclisten-borsh=127.0.0.1:{ports['borsh']}", f"--rpclisten-json=127.0.0.1:{ports['json']}"]
+                if presets[i]:
+                    args.append('--rocksdb-preset=' + presets[i])
                 if i == 0:
                     args.append('--palw-heartbeat-miner-address=' + address)
                 clock.start_peer(f'peer-{i}', binary, args, heartbeat_permit=clock.directory / 'heartbeat-permit.json' if i == 0 else None)
             clock.seal(timeout=60)
             clients = [stack.enter_context(closing(wait_until(time.monotonic()+600, lambda p=p: connect(p['json'])))) for p in topology]
+            for c in clients:
+                c.sock.settimeout(cfg['stepTimeoutSeconds'])
             for c in clients[1:]:
                 c.call('addPeer', dict(peerAddress=dict(ip='127.0.0.1', port=base), isPermanent=True))
             wait_until(time.monotonic()+60, lambda: True if all(c.call('getConnectedPeerInfo')['peerInfo'] for c in clients) else None)
@@ -161,7 +193,7 @@ def run(home, snapshot, output, base, registered, validator):
                     alternatives.append(block)
             outcome[branch] = dict(tip=view['sink'], daa=view['virtualDaaScore'])
             if branch == 'original':
-                outcome['before'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum)
+                outcome['before'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum, pending=pending)
                 # Bring both owned historical clocks to the same time before delivering
                 # the separately validated branch. The heartbeat permit still pins its old parent.
                 while clock.current < outcome['alternate']['clockMs']:
@@ -180,7 +212,7 @@ def run(home, snapshot, output, base, registered, validator):
                 require(all(view['sink'] in x['removedChainBlockHashes'] and outcome['alternate']['tip'] in x['addedChainBlockHashes']
                             for x in changes), 'native branch removal/addition missing')
                 outcome['changes'] = changes
-                outcome['after'] = accounting(clients, expected, outcome['alternate']['tip'], claim, receipt, payouts, quantum)
+                outcome['after'] = accounting(clients, expected, outcome['alternate']['tip'], claim, receipt, payouts, quantum, pending=pending)
                 direct = outcome['alternate']['accounting']
                 require(outcome['after']['roots'][0] == direct['roots'][0], 'reorg root differs from direct branch application')
                 if claim:
@@ -188,12 +220,13 @@ def run(home, snapshot, output, base, registered, validator):
                     accepted = direct_payment['payout']['output']['blockDaaScore']
                     require(outcome['after']['spentIndices'][0] == direct['spentIndices'][0]
                             and after_payment['payout'] == direct_payment['payout']
-                            and receipt_settlement_anchor(after_payment['settlement'], accepted)
-                            == receipt_settlement_anchor(direct_payment['settlement'], accepted),
+                            and (after_payment['settlement'] == direct_payment['settlement'] if pending else
+                                 receipt_settlement_anchor(after_payment['settlement'], accepted)
+                                 == receipt_settlement_anchor(direct_payment['settlement'], accepted)),
                             'reorg reward differs from direct branch application')
-                    outcome['repeatedSpend'] = check_consumed(clients, cfg, policy, expected, claim, receipt, payouts[0], work, validator)
+                    outcome['repeatedSpend'] = check_consumed(clients, cfg, policy, expected, claim, receipt, payouts[0], work, validator, award_audit=award_audit)
                     settled = outcome['after']['settlement'][0]['settlement']
-                    if settled.get('dnsRetiredAt') is None and settled.get('securityCertificationPremise'):
+                    if settled['settled'] and settled.get('dnsRetiredAt') is None and settled.get('securityCertificationPremise'):
                         anchor = outcome['repeatedSpend']['audit']['frontierAttempt']
                         require(anchor and anchor['claim'] != claim and anchor['certifiedDaa'] is not None
                                 and anchor['acceptedDaa'] == settled['safeFrontierDaa']
@@ -204,7 +237,7 @@ def run(home, snapshot, output, base, registered, validator):
                 require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
             else:
                 outcome[branch]['clockMs'] = clock.current
-                outcome[branch]['accounting'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum)
+                outcome[branch]['accounting'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum, pending=pending)
         if claim and branch == 'original':
             spent = outcome['repeatedSpend']
             journals = []
@@ -233,7 +266,10 @@ if __name__ == '__main__':
     parser.add_argument('--snapshot', required=True)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--port-base', required=True, type=int)
-    parser.add_argument('--registered-preflight', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--registered-preflight', action='store_true')
+    mode.add_argument('--pending-award', action='store_true', help='verify an audited, paid award whose Gate C frontier still precedes acceptance')
     parser.add_argument('--consumed-validator', type=Path)
+    parser.add_argument('--award-audit', type=Path, help='reuse the signed award parent and applied carriages from check_consumed')
     args = parser.parse_args()
-    run(args.home.resolve(), args.snapshot, args.output.resolve(), args.port_base, args.registered_preflight, args.consumed_validator)
+    run(args.home.resolve(), args.snapshot, args.output.resolve(), args.port_base, args.registered_preflight, args.consumed_validator, pending=args.pending_award, award_audit=args.award_audit)

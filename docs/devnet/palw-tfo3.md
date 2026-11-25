@@ -205,6 +205,19 @@ outpoint on both branches, and compares the settlement anchor at the common sele
 fork selection on a registered pre-inference snapshot. The resulting report
 has empty claim, spend and payment fields.
 
+For an audited award with a saved three-peer payout checkpoint whose frontier
+still precedes acceptance, pass `--pending-award` with the same consumed-receipt
+validator. The drill checks the live unspent output against that checkpoint on
+each branch, verifies that the frontier still lags acceptance, and checks that
+native admission refuses a repeat spend of the same quantum. The report records
+`mode: pending-award`. The reorg copies use the RocksDB preset logged by each
+source peer when available. An explicit `KASPAD_ROCKSDB_PRESET` overrides it.
+Pass `--award-audit "$AUDIT_DIR"` to reuse the original `check_consumed`
+report and its `award-parent.borsh` and `award-applied.borsh`. The reader checks
+the recorded lengths and SHA-256 values. The native validator reconstructs
+the states and checks the receipt and payment child header commitments. Each
+peer still supplies its current selected state over RPC.
+
 ## Fast fixtures
 
 ```sh

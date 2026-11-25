@@ -399,3 +399,21 @@ python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
 ```
 
 決済済みfixtureでは実受賞claimの独立Gate C、消費済みquantum、報酬outpointと決済anchorも照合する。ランナーの短時間試験104件が成功し、別親、読取途中のimport世代変更、必要なGate Cがpendingの応答を拒否した。
+
+### 未決済のS3実受賞を保持した分岐切替
+
+DAA 8667の保存世代 `72e6a8b458184ee6ab3b67ac939f918b` から、2ピアで6ブロックを直接延長した。別の3ピアでは2ブロックを延長した後、1ピアに競合する6ブロックを提出した。全3ピアで同じ2ブロックが外れ、同じ6ブロックが加わった。直接延長側と切替後の選択先端DAAは8670で、PALW rootが一致した。元の短い分岐でも、直接延長側でも、切替後でも、受賞時と同じoutpointの320,084,650,080 sompiが未使用、quantum 0が消費済み、受付DAA 7867、frontier 7866だった。
+
+分岐切替後の各ピアが供給した選択ヘッダーのcarriageと、受賞当時の監査で保存した親・適用後のcarriageを使用した。native validatorは受賞と支払ヘッダーのcommitmentを照合し、同じ量子の再提出に `QuantumAlreadySpent` を返した。停止後に各ピアのDBで受賞ブロックのjournalを巻き戻して再適用し、3件とも元の状態を復元した。S3本体は停止したまま、Studioへの再投入は0件。後続Gate C成立と決済後のreorgは未達。[各ピアの受賞・分岐・journal証跡](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-pending-award-reorg.json)
+
+保存世代の起動時には `private-palw` 圧縮を使用していた。これを引き継がない試行は12 GiBの空き容量下限で停止し、30 GBのノード上限と小さいキャッシュを指定した試行でも同じ下限に達した。reorg試験と通常のprivate再開で各ピアの保存ログからRocksDB presetを引き継ぐようにした。明示的な環境設定を優先する。圧縮を引き継いだ完走時は205秒、空き容量の2秒間隔最小観測値は16,435,978,240バイト。時間上限275秒と空き容量下限12 GiBは外側の試験監視で適用した。
+
+```sh
+KASPAD_RAM_SCALE=0.25 KASPAD_STORAGE_CAP_BYTES=30000000000 \
+python3 scripts/drills/palw_devnet_reorg.py --pending-award --home "$S3_HOME" \
+  --snapshot 72e6a8b458184ee6ab3b67ac939f918b --port-base 48370 --output "$NEW_OUTPUT" \
+  --consumed-validator "$READER" --award-audit "$ORIGINAL_CONSUMED_AUDIT"
+python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
+```
+
+古い受賞状態をRPCで再取得した試行は、分岐切替後に6秒の接続用timeoutで終了した。接続後は保存設定の処理用timeoutを使用する。完走時は保存監査から2つのcarriageの長さとSHA-256を照合して読み込み、選択状態と受賞の検証を実行した。試験後に保存原本19,264項目をmanifestと再照合した。関連短時間試験107件とdevnet管理試験27件が成功した。

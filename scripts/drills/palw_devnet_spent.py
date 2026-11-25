@@ -28,7 +28,22 @@ def pinned_carriage(client, block, output=None):
     return dict(parent=identity[0], root=identity[1], bytes=total, sha256=digest.hexdigest())
 
 
-def check_consumed(clients, cfg, policy, expected, claim, receipt, payout, directory, validator):
+def award_carriage(client, block, dest, retained, field):
+    with dest.open('xb') as stream:
+        if retained is None:
+            return pinned_carriage(client, block, stream)
+        audit_dir, report = retained
+        row = report[field]
+        size = row['bytes']
+        require(type(size) is int and 0 < size <= 64 << 20, 'invalid retained award carriage length')
+        with (audit_dir / dest.name).open('rb') as source:
+            data = source.read(size + 1)
+        require(len(data) == size and hashlib.sha256(data).hexdigest() == row['sha256'], 'retained award carriage differs')
+        stream.write(data)
+        return row
+
+
+def check_consumed(clients, cfg, policy, expected, claim, receipt, payout, directory, validator, *, award_audit=None):
     node = clients[0]
     selected = hash64(node.call('getBlockDagInfo')['sink'])
     state_path = directory / 'spent-state.borsh'
@@ -37,16 +52,20 @@ def check_consumed(clients, cfg, policy, expected, claim, receipt, payout, direc
     rows.extend(pinned_carriage(client, selected) for client in clients[1:])
     require(len(rows) == 3 and rows[1:] == rows[:-1], 'three private peers disagree on the pinned receipt post-state')
     parent_path = directory / 'award-parent.borsh'
-    with parent_path.open('xb') as stream:
-        parent = pinned_carriage(node, receipt, stream)
+    retained = None
+    if award_audit is not None:
+        report = json.loads((award_audit / 'result.json').read_bytes())
+        require(report['audit']['receipt'] == receipt and report['audit']['claim'] == claim and report['workerOutpoint'] == payout['outpoint'],
+                'retained award belongs to another receipt, claim or worker output')
+        retained = award_audit, report
+    parent = award_carriage(node, receipt, parent_path, retained, 'awardParent')
     award = block_read(node, receipt, transactions=True)
     require(parent['parent'] == award['verboseData']['selectedParentHash'], 'receipt carriage names another parent')
     child = block_read(node, payout['child'])
     require(child['verboseData']['isChainBlock'] and child['verboseData']['selectedParentHash'] == receipt,
             'payment child no longer commits the award state')
     award_path = directory / 'award-applied.borsh'
-    with award_path.open('xb') as stream:
-        applied = pinned_carriage(node, payout['child'], stream)
+    applied = award_carriage(node, payout['child'], award_path, retained, 'awardApplied')
     require(applied['parent'] == receipt, 'payment child carries another applied state')
     coinbase = bytes.fromhex(award['transactions'][0]['payload'])
     require(len(coinbase) >= 16, 'award coinbase omits subsidy')

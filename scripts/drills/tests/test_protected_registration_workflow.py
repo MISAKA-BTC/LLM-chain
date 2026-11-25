@@ -97,6 +97,60 @@ class RegistrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'off the expected branch'):
                 measure()
 
+    def test_pending_award_requires_live_worker_output_and_available_uncovered_frontier(self):
+        from unittest.mock import Mock
+        from palw_devnet_reorg import pending_payment
+
+        rpc = Mock()
+        sink, receipt = h(10), h(5)
+        rpc.call.return_value = dict(sink=sink, virtualDaaScore=8668)
+        saved = dict(outpoint=h(3) + ':0', output=dict(blockDaaScore=7867), utxoObservation='unspent-at-read')
+        row = dict(available=True, settled=False, safeFrontierDaa=7866, sinkDaa=8667, securityCertificationPremise='selected verifiers')
+        with patch('palw_devnet_reorg.receipt_payout', return_value=saved) as payout, \
+                patch('palw_devnet_reorg.settlement_at_acceptance', return_value=row), \
+                patch('palw_devnet_reorg.block_read', return_value=dict(header=dict(daaScore=8667))):
+            self.assertEqual(pending_payment(rpc, sink, receipt, saved)['payout'], saved)
+            for change in [dict(settled=True), dict(available=False), dict(safeFrontierDaa=7867),
+                           dict(dnsRetiredAt=0), dict(sinkDaa=8666), dict(securityCertificationPremise=None)]:
+                with patch.dict(row, change), self.assertRaisesRegex(ValueError, 'pending reward'):
+                    pending_payment(rpc, sink, receipt, saved)
+            payout.return_value = None
+            with self.assertRaisesRegex(ValueError, 'worker output'):
+                pending_payment(rpc, sink, receipt, saved)
+
+    def test_checkpoint_keeps_each_peers_storage_preset_with_an_explicit_override(self):
+        import os
+        from protected_historical_clock import checkpoint_db_preset
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, KASPAD_ROCKSDB_PRESET=''):
+            run = Path(work)
+            (run / 'clock').mkdir()
+            for index, preset in enumerate(('private-palw', 'hdd')):
+                (run / f'clock/peer-{index}.log').write_text(f'time [INFO ] Using RocksDB preset: {preset} - description\n')
+                self.assertEqual(checkpoint_db_preset(run, index), preset)
+            self.assertIsNone(checkpoint_db_preset(run, 2))
+            with patch.dict(os.environ, KASPAD_ROCKSDB_PRESET='default'):
+                self.assertEqual(checkpoint_db_preset(run, 0), 'default')
+
+    def test_reorg_reuses_only_the_recorded_award_bytes(self):
+        import hashlib
+        from palw_devnet_spent import award_carriage
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / 'out').mkdir()
+            name = 'award-parent.borsh'
+            data = b'retained test carriage'
+            (root / name).write_bytes(data)
+            row = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            target = root / 'out' / name
+            retained = root, dict(awardParent=row)
+            self.assertEqual(award_carriage(None, h(5), target, retained, 'awardParent'), row)
+            self.assertEqual(target.read_bytes(), data)
+            for changed in (b'x' * len(data), data + b'x', data[:-1]):
+                target.unlink()
+                (root / name).write_bytes(changed)
+                with self.assertRaisesRegex(ValueError, 'carriage differs'):
+                    award_carriage(None, h(5), target, retained, 'awardParent')
+
     def test_private_slot_request_exists_on_first_clock_wake_and_is_cleared_on_failure(self):
         from unittest.mock import Mock
         from palw_devnet_reorg import heartbeat

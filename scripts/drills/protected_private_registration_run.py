@@ -21,7 +21,7 @@ from protected_claim_observation import (
     ClaimReadBusy, HostClaimReadBusy, read_claim_detail, block_read, chain_read, expectation_from_studio, hash64, observe, observe_claim_progress, panel_approval_candidates, receipt_from_producer_log,
     require, require_gate_c_status, unsigned, validate_receipt_observation,
 )
-from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
+from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock, checkpoint_db_preset
 from protected_inventory_acceptance import AcceptancePending, observe_transaction
 from protected_registration_workflow import ContextMoved, RegistrationWorkflow, chain_identity, completed_registration_on_peers, next_control, registration_status, write_new
 
@@ -644,6 +644,10 @@ def run(config, output, after_registration=None, resume_warmup=None, *, resume_i
                 f"--listen=127.0.0.1:{peer['p2p']}", f"--rpclisten=127.0.0.1:{peer['grpc']}",
                 f"--rpclisten-borsh=127.0.0.1:{peer['borsh']}", f"--rpclisten-json=127.0.0.1:{peer['json']}",
             ]
+            if checkpoint is not None:
+                preset = checkpoint_db_preset(tokenizer_clock_checkpoint or checkpoint, index)
+                if preset:
+                    args.append('--rocksdb-preset=' + preset)
             if index == 0:
                 args.append('--palw-heartbeat-miner-address=' + bootstrap['workers']['heartbeat']['address'])
             if 'seat' in peer:

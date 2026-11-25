@@ -19,6 +19,22 @@ import time
 HEARTBEAT_INTERVAL_MS = 120_000
 
 
+def checkpoint_db_preset(run_dir, peer):
+    override = os.environ.get('KASPAD_ROCKSDB_PRESET')
+    if override:
+        return override
+    log = run_dir / 'clock' / f'peer-{peer}.log'
+    if log.is_file():
+        with log.open(errors='replace') as stream:
+            for line in stream:
+                match = re.search(r'\[INFO \] Using RocksDB preset: (default|hdd|private-palw) - ', line)
+                if match:
+                    return match[1]
+                if 'Consensus startup:' in line:
+                    break
+    return None
+
+
 class ClockBarrierError(RuntimeError):
     pass
 
