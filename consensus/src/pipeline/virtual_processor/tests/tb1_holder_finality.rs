@@ -2053,6 +2053,20 @@ async fn exercise_prepared_exec_certificate(
                 return;
             }
             let work = resolved.unwrap();
+            // Keep the accepted header and all signed carriers; change only transaction order.
+            for replace_close in [false, true] {
+                let accepted = if replace_close { close } else { &block };
+                let mut txs: Vec<_> = accepted.transactions.iter().cloned().collect();
+                txs.swap(0, 1);
+                let reordered = kaspa_consensus_core::block::Block::from_arcs(accepted.header.clone(), txs);
+                let (exec, original) = if replace_close { (&reordered, &block) } else { (close, &reordered) };
+                assert!(matches!(
+                    kaspa_consensus_core::palw_tb1::qf1_work_carrier::resolve_certified_work(&chain, &parent, source, exec, original, wire),
+                    Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(
+                        kaspa_consensus_core::palw_tb1::qf1_work_carrier::WorkError::History
+                    ))
+                ));
+            }
             let producer = std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").map(|_| node.chain.bonds[0]);
             assert_eq!(work.certification_subject().producer(), producer);
             let key = instance.computational_work_key(input.tokens(), input.terms().decode_tokens).unwrap();

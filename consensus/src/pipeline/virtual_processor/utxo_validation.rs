@@ -2704,12 +2704,13 @@ impl VirtualStateProcessor {
     ) -> BlockProcessResult<kaspa_consensus_core::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'a>> {
         use kaspa_consensus_core::{
             palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource},
-            palw_tb1::qf1_work_carrier::resolve_certified_work,
+            palw_tb1::qf1_work_carrier::{WorkError, resolve_certified_work},
         };
         resolve_certified_work(&self.palw_network_domain_v2().as_bytes(), parent, source, close, original, wire).map_err(
             |error| match error {
                 Resource(error) => LocalNativeCapacityUnavailable(error),
-                Decode(why) => PrivateMoe2AwardMalformed(why),
+                Decode(WorkError::History) => LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
+                Decode(WorkError::Carriage(why)) => PrivateMoe2AwardMalformed(why),
             },
         )
     }

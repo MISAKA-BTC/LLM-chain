@@ -147,6 +147,12 @@ impl CertifiedQf1Work<'_> {
     }
 }
 
+#[derive(Debug)]
+pub enum WorkError {
+    History,
+    Carriage(&'static str),
+}
+
 /// Reconstruct the numerical key from the exact winning Original and public
 /// inputs. This authenticates an identity and leaves Final and Gate C to their owners.
 pub fn resolve_certified_work<'a>(
@@ -156,15 +162,30 @@ pub fn resolve_certified_work<'a>(
     close: &Block,
     original: &Block,
     disclosure: &'a [u8],
-) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<&'static str>> {
+) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
     use NativeDecodeErrorV1::{Decode, Resource};
     if disclosure.is_empty() || disclosure.len() > MAX_DISCLOSURE_BYTES {
-        return Err(Decode("invalid QF1 work disclosure carriage"));
+        return Err(Decode(WorkError::Carriage("invalid QF1 work disclosure carriage")));
     }
+    let history = |error| match error {
+        Resource(why) => Resource(why),
+        Decode(()) => Decode(WorkError::History),
+    };
+    let (original_block, _) = parent.qf1_original_receipt(source.reference.claim)
+        .ok_or(Decode(WorkError::Carriage("missing QF1 Original receipt")))?;
+    super::verify_accepted_body(original, original_block).map_err(history)?;
+    super::verify_accepted_body(close, source.reference.close).map_err(history)?;
+    decode_work(chain, parent, source, close, original, disclosure).map_err(|error| match error {
+        Resource(why) => Resource(why),
+        Decode(why) => Decode(WorkError::Carriage(why)),
+    })
+}
+
+fn decode_work<'a>(
+    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &'a [u8],
+) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<&'static str>> {
+    use NativeDecodeErrorV1::{Decode, Resource};
     let original_block = original.hash();
-    if crate::hashing::header::hash(&original.header) != original_block {
-        return Err(Decode("QF1 Original header differs from its accepted hash"));
-    }
     let accepted_daa = original.header.daa_score;
     let original_transactions = &original.transactions;
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;

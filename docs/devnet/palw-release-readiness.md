@@ -1215,3 +1215,11 @@ Rust 1.93.0、RAM上で前節の `private_registered_tb1_pending_freeze` を逐�
 予約の終了または期限処理によりopenの予約がなくなると、その予約による上限が外れる。Court・独立認証・safe frontierによる上限は引き続き個別に評価する。追加の永続行はない。
 
 Rust 1.93.0、locked/offline、RAM上で逐次検証。`palw_security_certification_fold_v1::` は7件成功（0.21秒）。3予約・2 closeのfixtureは履歴を2回読み、先に閉じた予約の上限を外し、残る予約はDAA 29で保持、30で解除した。参照不能の履歴も拒否した。前節の `private_registered_tb1_pending_freeze` は1件成功（23.77秒）。EXEC本文がないDBのcold reopen後に価格anchorのblue score 3を復元し、closeより前のtipを拒否した。このノードのQF1登録には有償予約がない。`cargo test --locked --offline -p kaspa-consensus --features evm --lib palw_v2_the_pruning_ceiling_fails_closed_on_a_tip_it_cannot_read -- --test-threads=1` は1件成功（0.30秒）。有償予約を持つPruned IBDでの実際の境界更新、物理容量ピーク、予約解除後の回収量は未検証。
+
+### 第4回・再実行と受賞判定が参照する保存本文の照合
+
+受賞判定は受理済みOriginalとEXEC closeのhashを選択台帳から取り、保存ヘッダーを再ハッシュし、取引列からMerkle rootを再計算する。保存本文の不一致はノードの履歴読取り障害として扱う。候補の開示値が登録内容と異なる場合は、従来どおり候補を拒否する。PANEL・Gate Cの再実行で読むOriginalと、private remoteがCourtの期限窓で読むcoinbase・裁定本文にも同じ検査を適用した。Merkle計算用メモリは既存のnative予算で予約する。永続行の追加はない。
+
+RAM上でRust 1.93.0の `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` を逐次実行した。登録tokenizer、native certificate、producer consentを指定し、Court expiryを `clear`、`MISAKA_PRIVATE_TB1_RETAIN_EXEC_ROOTS=1` としたケースは1件成功（23.53秒）。正規の数値work keyを復元し、同じヘッダー・署名のまま先頭2取引を交換したOriginalとEXEC closeの双方で履歴不一致を検出した。CourtはReplayVerified、独立認証は未成立。Court expiryを `case` に変更してretain設定を外したケースは1件成功（18.80秒）。未決事件の期限時はUnverifiedだった。
+
+11月26日の再計画後の実装セッションを1本消化した。第4回の終了条件は未達。現行の隔離登録は3種とも有償の採掘予約を許さず、通常受賞側でも価格付け済みworker報酬が確定していない。TB1自然成熟・通常配送の検証と、FOW1の適格な登録から独立認証・価格付け・権利消費までの接続に追加2本を見込む。その後のQF1、MAD2、MOE2、全状態と容量の照合は各1本。再計画起点から全対象判定は通算7本目（残り6本）、合格後の総合試験は8本目（残り7本）の見積り。次のTB1試験は対象genesis、検証者年齢、pruning point、release残存期間を保存履歴から確認して選ぶ。

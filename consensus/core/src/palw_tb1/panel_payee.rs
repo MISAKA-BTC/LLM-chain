@@ -56,23 +56,11 @@ pub(crate) fn read_committed_close(
     freeze: &[u8; 64],
     close: &crate::block::Block,
 ) -> Result<Vec<Payee>, crate::palw_native_resource_v1::NativeDecodeErrorV1<PayeeError>> {
-    use crate::palw_native_resource_v1::{
-        NativeDecodeErrorV1::{Decode, Resource},
-        reserve_native_requests_v1,
-    };
-    if close.hash() != expected || crate::hashing::header::hash(&close.header) != expected {
-        return Err(Decode(PayeeError::History));
-    }
-    let count = close.transactions.len() as u64;
-    let nodes = count.checked_next_power_of_two().and_then(|n| n.checked_mul(2)).ok_or(Decode(PayeeError::History))?;
-    let memory = nodes
-        .checked_mul(size_of::<Option<Hash64>>() as u64)
-        .and_then(|bytes| bytes.checked_add(count.checked_mul(size_of::<Hash64>() as u64)?))
-        .ok_or(Decode(PayeeError::History))?;
-    let _lease = reserve_native_requests_v1(memory).map_err(Resource)?;
-    if crate::merkle::calc_hash_merkle_root(close.transactions.iter()) != close.header.hash_merkle_root {
-        return Err(Decode(PayeeError::History));
-    }
+    use crate::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
+    super::verify_accepted_body(close, expected).map_err(|error| match error {
+        Decode(_) => Decode(PayeeError::History),
+        Resource(reason) => Resource(reason),
+    })?;
     read_close(state, chain, freeze, close.header.daa_score, &close.transactions).map_err(|why| Decode(PayeeError::Encoding(why)))
 }
 

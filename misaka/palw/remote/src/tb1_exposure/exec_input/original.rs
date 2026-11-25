@@ -27,14 +27,21 @@ pub struct LocalOriginalBody {
     pub ticket: [u8; 32],
 }
 
+pub(super) fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
+    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
+    let block = native.get_block(hash).map_err(io::Error::other)?;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
+        Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
+        Decode(()) => invalid("QF1 retained history differs from the accepted block"),
+    })?;
+    Ok(block)
+}
+
 pub(super) fn read_published_qf1_original(
     native: &dyn ConsensusApi,
     block: Hash64,
 ) -> io::Result<(LocalOriginalBody, MLDSA65Signature)> {
-    let source = native.get_block(block).map_err(io::Error::other)?;
-    if source.hash() != block {
-        return Err(invalid("QF1 Original source block hash differs"));
-    }
+    let source = read_accepted_block(native, block)?;
     decode_published_qf1_original(&source)
 }
 

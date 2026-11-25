@@ -1,6 +1,6 @@
 //! Common case and verdict inclusion checks for the private terminal relations.
 use super::{
-    original::{decode_published_qf1_original, read_published_qf1_original},
+    original::{decode_published_qf1_original, read_accepted_block, read_published_qf1_original},
     stop_case::StopWitness,
     *,
 };
@@ -264,7 +264,7 @@ impl BranchExecInput<'_> {
                 .checked_sub(1)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "QF1 terminal history scan budget exhausted"))?;
             let header = native.get_header(cursor).map_err(io::Error::other)?;
-            if header.hash != cursor {
+            if header.hash != cursor || kaspa_consensus_core::hashing::header::hash(&header) != cursor {
                 return Err(invalid("QF1 terminal history header hash differs"));
             }
             if window.contains(&header.daa_score) {
@@ -276,10 +276,7 @@ impl BranchExecInput<'_> {
         let mut pending: BTreeMap<[u8; 64], (usize, TerminalOutcome)> = BTreeMap::new();
         let mut cases: Vec<PublishedTerminalCase> = Vec::new();
         for block in timely.into_iter().rev() {
-            let source = native.get_block(block).map_err(io::Error::other)?;
-            if source.hash() != block {
-                return Err(invalid("QF1 terminal history body hash differs"));
-            }
+            let source = read_accepted_block(native, block)?;
             let extra = source
                 .transactions
                 .first()

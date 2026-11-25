@@ -32,6 +32,31 @@ pub mod vss_public;
 use kaspa_math::{Uint576, Uint3072};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Check a retained private-profile body before interpreting its auxiliary payment or work carriers.
+pub fn verify_accepted_body(
+    block: &crate::block::Block, expected: crate::Hash64,
+) -> Result<(), crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
+    use crate::Hash64;
+    use crate::palw_native_resource_v1::{
+        NativeDecodeErrorV1::{Decode, Resource},
+        reserve_native_requests_v1,
+    };
+    if block.hash() != expected || crate::hashing::header::hash(&block.header) != expected {
+        return Err(Decode(()));
+    }
+    let count = block.transactions.len() as u64;
+    let nodes = count.checked_next_power_of_two().and_then(|n| n.checked_mul(2)).ok_or(Decode(()))?;
+    let memory = nodes
+        .checked_mul(size_of::<Option<Hash64>>() as u64)
+        .and_then(|bytes| bytes.checked_add(count.checked_mul(size_of::<Hash64>() as u64)?))
+        .ok_or(Decode(()))?;
+    let _lease = reserve_native_requests_v1(memory).map_err(Resource)?;
+    if crate::merkle::calc_hash_merkle_root(block.transactions.iter()) != block.header.hash_merkle_root {
+        return Err(Decode(()));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Tb1Field(Uint576);
 
