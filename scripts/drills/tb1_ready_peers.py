@@ -43,7 +43,7 @@ def quorum_support(rows, dirs, rounds, end_cut):
     return groups
 
 
-def run(binary, generator, work, metal, profile, quorum=False, resume=None):
+def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False):
     work.mkdir(mode=0o700)
     config = (resume or work) / 'config'
     if resume:
@@ -54,6 +54,15 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None):
     else:
         meta = json.loads(subprocess.check_output([generator, config, profile, *(['--quorum'] if quorum else [])], timeout=45))
         initial_ms = meta['genesisMs']
+    if producer:
+        close = saved['execClose']
+        seed = work / 'producer.seed'
+        seat = json.loads(subprocess.check_output([
+            generator, '--prepare-producer', config, profile, resume / 'close.borsh',
+            close['receipt']['block'], close['state']['root'], seed,
+        ], timeout=45))
+        require(seat['committedRoot'] == close['receipt']['committedRoot'] and seat['freeze'] == close['receipt']['freeze']
+                and seat['fee'] not in close['reservedPublicationInputs'], 'producer seat conflicts with saved close')
     expected = dict(genesisHash=meta['genesis'], consensusParamsId=meta['consensusParamsId'])
     node_args = ['--private-probe-salt=' + '1f' * 32, '--private-probe-tb1-dir=' + str(config),
                  '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc',
@@ -87,6 +96,10 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None):
             args = [*node_args, '--appdir=' + str(work / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
+            if producer and i == 3:
+                args.extend(['--palw-produce', '--utxoindex', '--enable-unsynced-mining', '--palw-producer-key=' + str(seed),
+                             '--palw-producer-bond=' + seat['bond'], '--palw-fee-outpoint=' + seat['fee'],
+                             '--palw-producer-pay-address=' + seat['address']])
             restart_args.append(args.copy())
             permit = clock.directory / 'heartbeat-permit.json' if i == 0 else None
             if permit:
@@ -110,7 +123,11 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None):
                     and m['consensusParamsId'] == meta['consensusParamsId'] for m in manifests), 'private policy mismatch')
         require((manifests[0]['retirement'] is not None) == (profile != 'tb1-v1'), 'unexpected settlement policy')
         before = agreed(clients, expected)
-        require(before and before['sink'] == (saved['terminalSink'] if resume else meta['genesis']), 'wrong starting sink')
+        if producer:
+            require(all(pinned_carriage(c, saved['terminalSink']) == saved['execClose']['state'] for c in clients),
+                    'producer peers disagree on saved close')
+        else:
+            require(before and before['sink'] == (saved['terminalSink'] if resume else meta['genesis']), 'wrong starting sink')
         for split in meta.get('splits', []):
             reply = clients[0].call('submitTransaction', dict(transaction=split['transaction'], allowOrphan=False))
             require(reply['transactionId'] == split['id'], 'unexpected fee split transaction ID')
@@ -130,6 +147,9 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None):
             retry_retained_sink(clients, views, relay_missing=True)
         def step(view, transaction_id=None):
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
+        if producer:
+            from tb1_exec_window import observe_producer
+            return observe_producer(clock, clients, seat, saved, expected, step)
         if resume:
             from tb1_exec_window import audit
             return audit(clock, clients, dirs, meta, saved, before, step, verifier_cut)
@@ -382,9 +402,12 @@ if __name__ == '__main__':
     parser.add_argument('--metal', action='store_true', help='use the local bounded Metal nonce search')
     parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1'], default='tb1-native-v1')
     parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
-    parser.add_argument('--resume-exec-window', type=Path, help='copy closed peer DBs and reuse enrolled holders to test EXEC expiry')
+    resume_group = parser.add_mutually_exclusive_group()
+    resume_group.add_argument('--resume-producer', type=Path, help='observe ordinary bonded production from a saved EXEC close')
+    resume_group.add_argument('--resume-exec-window', type=Path, help='copy closed peer DBs and reuse enrolled holders to test EXEC expiry')
     args = parser.parse_args()
+    source = args.resume_producer or args.resume_exec_window
     result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum,
-                 args.resume_exec_window.resolve(strict=True) if args.resume_exec_window else None)
+                 source.resolve(strict=True) if source else None, bool(args.resume_producer))
     (args.work / 'result.json').write_text(json.dumps(result, indent=2)+'\n')
     print(json.dumps(result))

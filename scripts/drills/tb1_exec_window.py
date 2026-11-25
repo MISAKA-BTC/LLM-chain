@@ -106,3 +106,41 @@ def audit(clock, clients, dirs, meta, saved, before, step, cut):
     return dict(profile=saved['profile'], genesis=meta['genesis'], rules=meta['consensusParamsId'], close=anchor,
                 start=start, opened=opened, expired=expired, verifierCut=cut, window=[first, end], blocksChecked=count,
                 custodyJournals=len(original), publicationFeeInputs=len(reserved), nodeExitCodes=exits)
+
+
+def observe_producer(clock, clients, seat, saved, expected, step):
+    from palw_devnet_reorg import agreed
+    txid, index = seat['bond'].split(':')
+    facts = clients[-1].call('getPalwProducerFacts', dict(classId=seat['class'], bondTransactionId=txid,
+                                                          bondIndex=int(index), withBond=True))
+    require(facts['available'] and facts['bondKnown'] and facts['bondRegisteredPubkey'] == seat['publicKey'],
+            'live producer key or bond differs from committed opening')
+    entries = clients[-1].call('getUtxosByAddresses', dict(addresses=[seat['address']]))['entries']
+    require(any(f"{u['outpoint']['transactionId']}:{u['outpoint']['index']}" == seat['fee'] for u in entries),
+            'producer fee float missing')
+    observations = []
+    deadline = time.monotonic() + 50
+    while time.monotonic() < deadline:
+        view = agreed(clients, expected)
+        if not view:
+            time.sleep(.2)
+            continue
+        rows = [c.call('getPalwClaims', dict(bond=seat['bond'], role='executor', includeTerminal=True, limit=64))
+                for c in clients]
+        status = clients[-1].call('getPalwNodeStatus')
+        common = set.intersection(*[{r['claimId'] for r in row['claims'] if not r['isFreePrompt']}
+                                    for row in rows if row['available']]) if all(row['available'] for row in rows) else set()
+        observations.append(dict(sink=view['sink'], daa=view['virtualDaaScore'], claims=sorted(common),
+                                 **{k: status.get(k) for k in ('producerState', 'producerReason', 'draws', 'producedBlocks')}))
+        if common or len(observations) == 12:
+            break
+        step(view)
+        time.sleep(1)
+    require(observations, 'no common selected view before deadline')
+    for p in clock.peers.values():
+        p['child'].send_signal(signal.SIGINT)
+    codes = [p['child'].wait(timeout=20) for p in clock.peers.values()]
+    require(codes == [0] * 4, 'producer peer shutdown failed')
+    return dict(**expected, source=saved['terminalSink'], bond=seat['bond'], fee=seat['fee'], feeObserved=True,
+                facts={k: facts[k] for k in ('classId', 'chainPoint', 'pwu', 'epochBudgetBlocks', 'notReadyReason')},
+                observations=observations, nodeExitCodes=codes)

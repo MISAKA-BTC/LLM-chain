@@ -743,3 +743,9 @@ python3 scripts/drills/tb1_ready_peers.py --node "$NODE" --generator "$GENERATOR
 ```
 
 RocksDB複製時、RAMボリュームがextent照会にENOTTYを返すため、snapshotのコピー処理を修正した。extentを取得できない場合は残り全バイト分を予算に計上してコピーする。コピー関連の回帰4件が成功した。
+
+### 第3回・保存EXEC closeからの通常producer起動
+
+同じ4台の閉鎖DBの複製で、既存の5番目のseatを通常のbonded producerとして起動した。保存commitmentと登録公開鍵を照合し、起動後のRPCでも鍵、bondと手数料UTXOを確認した。隔離ネットワークのproducerにだけUTXO indexと未同期採掘オプションを指定した。4台の共通tipを12回観測し、最終観測は41 draws、生成0、対象bondの共通claim 0。全台正常終了、81.03秒、ホストの最小空き12,990,128,128 B。通常の仕事抽選に入れることを確認した。仕事の受理、Gate C、成熟したEXEC/PANEL releaseは未達。この観測コマンドの正常終了はclaim成立を意味しない。[4ピアの観測値](../evidence/palw/tb1-producer-observation-2026-11-25.json)
+
+再現は前節のコマンドで `--resume-exec-window` を `--resume-producer` に置き換え、新しい作業ディレクトリを使う。

@@ -53,6 +53,36 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(&state, &params)
         .ok_or("missing state commitment opening")?
         .committed_root();
+    if command == "--prepare-producer" {
+        let [seed_file] = rest else { return Err("expected fresh producer seed file".into()) };
+        let close = state.tb1_exec_close_receipt(point.block).ok_or("missing retained EXEC close")?;
+        let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+        // The first four cards already pay for TB1; use the next independent seat.
+        let index = 4;
+        let card = kaspa_consensus_core::config::drill::palw_t12_drill_cards_v1(&salt)
+            .into_iter()
+            .nth(index)
+            .ok_or("missing producer seat")?;
+        let bond = kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt, card.premine_index);
+        let record =
+            state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(bond)).ok_or("producer bond missing at EXEC close")?;
+        if record.pubkey != card.bond.pubkey || !matches!(record.status, kaspa_consensus_core::palw_state_v2::PalwBondStatusV2::Active)
+        {
+            return Err("producer seat is not active under the enrolled key".into());
+        }
+        let fee = palw_t12_drill_fee_float_outpoint_v1(&salt, index as u32);
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(seed_file)?;
+        file.write_all(faster_hex::hex_string(&card.bond.seed).as_bytes())?;
+        file.sync_all()?;
+        println!(
+            "{}",
+            serde_json::json!({"committedRoot":committed.to_string(),"freeze":Hash64::from_bytes(close.freeze_id).to_string(),
+            "class":bundle.base_class_id.to_string(), "bond":format!("{}:{}",bond.transaction_id,bond.index),
+            "fee":format!("{}:{}",fee.transaction_id,fee.index), "publicKey":faster_hex::hex_string(&card.bond.pubkey),
+            "address":card.bond.address(params.prefix()).to_string()})
+        );
+        return Ok(());
+    }
     if command == "--read-verifier-cut" {
         let close = state.tb1_exec_close_receipt(point.block).ok_or("missing retained EXEC close")?;
         let (exec, _) = state.tb1_exec_panel_preparation(close.preparation, point.block).ok_or("missing retained EXEC round")?;
@@ -232,10 +262,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", describe(&salt, &params, &plan)?);
         return Ok(());
     }
-    if let Some(command) = std::env::args()
-        .nth(1)
-        .filter(|c| matches!(c.as_str(), "--read-preparation" | "--build-close" | "--read-close" | "--read-verifier-cut"))
-    {
+    if let Some(command) = std::env::args().nth(1).filter(|c| {
+        matches!(c.as_str(), "--read-preparation" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--prepare-producer")
+    }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
     let path = std::env::args_os().nth(1).ok_or("usage: tb1-ready-fixture NEW_DIRECTORY")?;
