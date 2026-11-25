@@ -36,8 +36,29 @@ async fn include(node: &mut Rig, commitment: [u8; 64], evidence: Option<Vec<u8>>
     block.hash()
 }
 
-fn burn_preflight(
-    node: &Rig,
+async fn include_control(
+    node: &mut Rig,
+    tx: kaspa_consensus_core::tx::Transaction,
+) -> (Vec<kaspa_consensus_core::tx::UtxoEntry>, u64, u64) {
+    let id = tx.id();
+    let mut checked = kaspa_consensus_core::tx::MutableTransaction::from_tx(tx.clone());
+    node.api().validate_mempool_transaction(&mut checked, &Default::default()).unwrap();
+    let fee = checked.calculated_fee.unwrap();
+    let entries = checked.entries.into_iter().collect::<Option<Vec<_>>>().unwrap();
+    let candidate = stable_panel::heartbeat_with_transactions(node, new_miner_data(), vec![tx]);
+    let carrier = node.take(candidate, "funded control carrier").await;
+    await_certificate_fixture_checkpoint(node, &carrier.header).await;
+    let next = stable_panel::heartbeat(node, new_miner_data());
+    let accepting = node.take(next, "funded control acceptance").await;
+    await_certificate_fixture_checkpoint(node, &accepting.header).await;
+    let data = node.api().get_block_acceptance_data(accepting.hash()).unwrap();
+    let accepted = data.iter().find(|row| row.block_hash == carrier.hash()).unwrap();
+    let entry = accepted.accepted_transactions.iter().find(|entry| entry.transaction_id == id).unwrap();
+    (entries, fee, u64::from(entry.index_within_block))
+}
+
+async fn burn_preflight(
+    node: &mut Rig,
     model: &ReadoutRegistration,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     vote_block: Hash64,
@@ -121,6 +142,64 @@ fn burn_preflight(
     assert_eq!((resumed.receipt.paused(), resumed.receipt.generation(), resumed.charge, resumed.collectible), (false, 2, 20, 80));
     assert_eq!(state.state_root(), before);
     assert!(state.model_market(&model.class).is_some() && state.mad2_verified_ballot(vote_block).is_some());
+    // Follow the native change through two accepted spends. The governance
+    // receipts below are projections until the consensus fee fold owns them.
+    use kaspa_consensus_core::tx::{Transaction, TransactionInput, TransactionOutpoint, TransactionOutput};
+    let pause_tx = stable_panel::evidence_transactions(node, [pause.payload(&[])]).pop().unwrap();
+    let funding = pause_tx.inputs[0].previous_outpoint;
+    let (inputs, fee, ordinal) = include_control(node, pause_tx.clone()).await;
+    let start_amount = inputs[0].amount;
+    let paid = ValidatedTransaction { tx: &pause_tx, entries: inputs, calculated_fee: fee };
+    let first = carrier::preflight(state, &node.bundle, network, policy_id, policy, None, daa, ordinal, &paid, fee).unwrap();
+    assert!(node.api().get_virtual_utxo_entry(funding).is_none());
+    let change_out = TransactionOutpoint::new(pause_tx.id(), 0);
+    let change = node.api().get_virtual_utxo_entry(change_out).unwrap();
+    let payer = (0..4).find(|card| card_payout_spk(*card) == change.script_public_key).unwrap();
+    let resume = Control { predecessor: first.receipt.operation, ..resume };
+    let sig = libcrux_ml_dsa::ml_dsa_87::sign(
+        &TestConsensus::palw_v2_registry_keypair(card).signing_key,
+        &resume.resume_message(),
+        carrier::RESUME_DOMAIN,
+        [100; 32],
+    )
+    .unwrap();
+    let mut resume_tx = Transaction::new(
+        crate::constants::TX_VERSION,
+        vec![TransactionInput::new(change_out, vec![], 0, 1)],
+        vec![TransactionOutput::new(change.amount.checked_sub(2_000_000).unwrap(), change.script_public_key.clone())],
+        0,
+        pause_tx.subnetwork_id.clone(),
+        0,
+        resume.payload(sig.as_ref()),
+    );
+    super::super::super::t12_round_lane_e2e::sign_spend(
+        &mut resume_tx,
+        change.clone(),
+        payer,
+        node.config.params.storage_mass_parameter,
+    );
+    let (_, after_pause) = node.chain.tip_state();
+    let (inputs, resume_fee, ordinal) = include_control(node, resume_tx.clone()).await;
+    assert_eq!(inputs, vec![change]);
+    let paid = ValidatedTransaction { tx: &resume_tx, entries: inputs, calculated_fee: resume_fee };
+    let second = carrier::preflight(
+        &after_pause,
+        &node.bundle,
+        network,
+        policy_id,
+        policy,
+        Some(&first.receipt),
+        after_pause.last_point().unwrap().daa_score,
+        ordinal,
+        &paid,
+        resume_fee,
+    )
+    .unwrap();
+    assert_eq!((first.charge, second.charge, second.receipt.generation(), second.receipt.paused()), (10, 20, 2, false));
+    assert!(node.api().get_virtual_utxo_entry(change_out).is_none());
+    let final_change = node.api().get_virtual_utxo_entry(TransactionOutpoint::new(resume_tx.id(), 0)).unwrap();
+    assert_eq!(start_amount - final_change.amount, fee + resume_fee);
+    assert_eq!(first.collectible + second.collectible + 30, fee + resume_fee);
     peer_log!("MAD2 native-funded burn preflight pause=10 resume=20 owner and predecessor checked");
 }
 
@@ -263,7 +342,6 @@ pub(super) async fn exercise(
     );
     let (_, at_quorum) = node.chain.tip_state();
     assert!(at_quorum.mad2_open_proposal(anchor).is_none());
-    burn_preflight(node, model, &at_quorum, accepted);
     let vote_row = at_quorum.mad2_verified_ballot(accepted).unwrap();
     assert_eq!(at_quorum.mad2_latest_quorum(proposal.generation_scope()), Some((accepted, vote_row)));
     for other in [wrong_policy, wrong, Proposal { requested: ModelClass::ForkDesignated, ..proposal }] {
@@ -446,4 +524,6 @@ pub(super) async fn exercise(
     peer_log!("MAD2 generation 2 NO retained after later generations 1 and 2 YES; snapshot and rollback verified");
     peer_log!("MAD2 public vote bytes={bytes} proposal_bytes={}", proposal.evidence_payload().unwrap().len());
     peer_log!("MAD2 registered QF1 quorum block={accepted} descriptor={} kernel={kernel} work={}", model.descriptor, current.key());
+    let (_, tip) = node.chain.tip_state();
+    burn_preflight(node, model, &tip, accepted).await;
 }
