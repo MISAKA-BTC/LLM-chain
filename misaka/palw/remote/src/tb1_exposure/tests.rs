@@ -469,7 +469,12 @@ fn observed_finality_loss_halts_across_branch_return_and_restart() {
             .reserve_signing_message(&A, Tb1HolderFreeze { accepting_block: block(1), ..freeze(original()) }, &q, &row, LIMIT)
             .is_err()
     );
-    assert!(journal.observe_branch(&B).unwrap_err().to_string().contains("halted"));
+    // B has no selected-close reader. Detect the previously exposed anchor
+    // before trying to resolve a new request against that branch.
+    let err = journal.sign_selected_release_packet(
+        &B, block(1), kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose::Exec, &shares, &KEYS[0], [19; 32],
+    ).unwrap_err();
+    assert!(matches!(custody_cause(&err), Tb1CustodyError::Halted));
     assert!(journal.reserve_signing_message(&A, freeze(original()), &q, &row, LIMIT).unwrap_err().to_string().contains("halted"));
     drop(journal);
     assert!(matches!(Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0), Err(e) if e.to_string().contains("halted")));

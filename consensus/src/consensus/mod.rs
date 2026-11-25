@@ -1417,6 +1417,29 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_producer_facts_v2_impl(class_id, bond)
     }
 
+    fn palw_tb1_holder_round(
+        &self,
+        tip: BlockHash,
+        close: BlockHash,
+        purpose: kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose,
+    ) -> std::io::Result<kaspa_consensus_core::palw_tb1::publication::SelectedHolderRound> {
+        use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_tb1::publication::SelectedHolderRound};
+        use std::io::{Error, ErrorKind};
+        let PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode else {
+            return Err(Error::new(ErrorKind::Unsupported, "TB1 requires PALW ConsensusV2"));
+        };
+        let pending = || Error::new(ErrorKind::WouldBlock, "TB1 selected ledger unavailable at requested tip");
+        let (at, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state).map_err(Error::other)?.ok_or_else(pending)?;
+        if at != tip || self.get_sink() != tip {
+            return Err(pending());
+        }
+        let round = SelectedHolderRound::from_state(self, &state, tip, close, purpose, self.config.params.max_block_mass as usize);
+        if self.get_sink() != tip {
+            return Err(pending());
+        }
+        round
+    }
+
     fn palw_non_genesis_control_target_v1(&self, parent: BlockHash, class: BlockHash, artifact: BlockHash) -> Result<bool, String> {
         use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode

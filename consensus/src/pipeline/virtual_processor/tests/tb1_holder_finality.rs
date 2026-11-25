@@ -998,6 +998,34 @@ async fn accept_court_deadline(node: &mut Rig, original: Hash64, expected: Qf1Co
     panic!("QF1 Court did not reach deadline {deadline}, current DAA {}", node.chain.tip_state().1.last_point().unwrap().daa_score);
 }
 
+fn publish_holder_fixture_maturity(node: &Rig, tip: &Block) {
+    plant_frontier_with_floor(node, tip.header.blue_score, tip.hash(), true);
+    place_maturing_fact(node, tip, 10, 0);
+    // The fixture installed maturity after acceptance. Recompute the local
+    // published heads through the native writer that holders actually read.
+    let mut batch = rocksdb::WriteBatch::default();
+    node.vp().update_evm_canonical_heads(&mut batch, tip.hash());
+    node.vp().db.write(batch).unwrap();
+}
+
+fn selected_holder_release(
+    node: &Rig, close: Hash64, closure: &Tb1MiningClosure, q: &Tb1Qualification<'_>,
+    key: &ml_dsa_65::MLDSA65KeyPair, slot: usize, shares: &[(usize, Tb1Field)],
+) -> DecodedRecord {
+    let api = node.api().as_ref();
+    let tip = api.get_sink();
+    let other = if closure.round.purpose == Tb1MiningPurpose::Exec { Tb1MiningPurpose::Panel } else { Tb1MiningPurpose::Exec };
+    assert!(api.palw_tb1_holder_round(tip, close, other).is_err());
+    assert!(api.palw_tb1_holder_round(close, close, closure.round.purpose).is_err());
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let id = closure.round.id();
+    Tb1ExposureJournal::provision(dir.path(), &id, &key.verification_key, slot as u32).unwrap();
+    let mut journal = Tb1ExposureJournal::resume(dir.path(), &id, &key.verification_key, slot as u32).unwrap();
+    let bytes = journal.sign_selected_release_packet(api, close, closure.round.purpose, shares, key, rand::random()).unwrap();
+    let freeze = Tb1HolderFreeze::resolve(api, close, closure, q).unwrap();
+    ReleaseRecord::from_packet(&bytes, freeze, q).decode()
+}
+
 async fn exercise_prepared_exec_certificate(
     node: &mut Rig,
     close: &Block,
@@ -1071,8 +1099,7 @@ async fn exercise_prepared_exec_certificate(
     if native_certificate_fixture() {
         let tip = node.api().get_block(node.chain.sink()).unwrap();
         assert!(node.api().is_chain_ancestor_of(close.hash(), tip.header.pruning_point).unwrap());
-        plant_frontier_with_floor(node, tip.header.blue_score, tip.hash(), true);
-        place_maturing_fact(node, &tip, 10, 0);
+        publish_holder_fixture_maturity(node, &tip);
     }
     let observation = settlement_at_tip(node, "pre-publication observation");
     assert!(node.chain.daa_of(observation.generation) >= closure.round.release_from_daa);
@@ -1086,6 +1113,9 @@ async fn exercise_prepared_exec_certificate(
         .enumerate()
         .map(|(slot, key)| {
             let shares: Vec<_> = dealers.iter().map(|&d| (d, field(10 + d + slot + 1))).collect();
+            if native_certificate_fixture() {
+                return selected_holder_release(node, close.hash(), closure, q, key, slot, &shares);
+            }
             let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
             let message = q.holder_release_message(&row, &key.verification_key, LIMITS.message_bytes).unwrap();
             let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [94; 32]).unwrap();
@@ -1606,8 +1636,7 @@ async fn exercise_prepared_exec_certificate(
             let heartbeat = stable_panel::next(node, 0).await;
             await_certificate_fixture_checkpoint(node, &heartbeat.header).await;
         };
-        plant_frontier_with_floor(node, tip.header.blue_score, tip.hash(), true);
-        place_maturing_fact(node, &tip, 10, 0);
+        publish_holder_fixture_maturity(node, &tip);
         let observation = settlement_at_tip(node, "pre-publication PANEL");
         let panel_round = round.id();
         let context =
@@ -1618,10 +1647,7 @@ async fn exercise_prepared_exec_certificate(
             .enumerate()
             .map(|(slot, key)| {
                 let shares: Vec<_> = dealers.iter().map(|&dealer| (dealer, field(50 + dealer + slot + 1))).collect();
-                let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
-                let message = panel_q.holder_release_message(&row, &key.verification_key, LIMITS.message_bytes).unwrap();
-                let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [95; 32]).unwrap();
-                DecodedRecord { holder: slot, shares, signature }
+                selected_holder_release(node, panel_close.hash(), &cohort, &panel_q, key, slot, &shares)
             })
             .collect();
         let rows = views(&signed, context);

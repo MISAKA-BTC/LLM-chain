@@ -12,7 +12,7 @@ use crate::{
         exec_close_carrier::ExecCloseCarrier,
         freeze::{Tb1MiningClosure, Tb1MiningPurpose},
         panel_close::PanelCloseReceipt,
-        qualification::Tb1Qualification,
+        qualification::{PreparedTb1Round, Tb1Qualification},
         release_batch_carrier::{SIGNATURE_BYTES, encode_release_batch, release_batch_from_block},
         releases::{Tb1BeaconCertificate, Tb1BeaconSeed, Tb1ReleaseContext, Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
         signatures::release_message,
@@ -24,6 +24,52 @@ use std::{
     collections::BTreeMap,
     io::{self, Error, ErrorKind},
 };
+
+/// Release inputs restored from the accepted close and its branch-owned preparation.
+pub struct SelectedHolderRound {
+    pub closure: Tb1MiningClosure,
+    pub prepared: PreparedTb1Round,
+    pub message_limit: usize,
+}
+
+impl SelectedHolderRound {
+    pub fn from_state(
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        tip: Hash64,
+        close: Hash64,
+        purpose: Tb1MiningPurpose,
+        message_limit: usize,
+    ) -> io::Result<Self> {
+        let pending = || Error::new(ErrorKind::WouldBlock, "TB1 close or preparation unavailable at selected tip");
+        let (prepared, closure, expected_freeze) = match purpose {
+            Tb1MiningPurpose::Exec => {
+                let receipt = state.tb1_exec_close_receipt(close).ok_or_else(pending)?;
+                let (exec, _) = state.tb1_exec_panel_preparation(receipt.preparation, tip).ok_or_else(pending)?;
+                let block = native.get_block(close).map_err(Error::other)?;
+                if receipt.block != close || block.hash() != close {
+                    return Err(invalid("TB1 EXEC close identity mismatch"));
+                }
+                let closure = ExecCloseCarrier::closure_from_block(&block, message_limit).map_err(|_| invalid("invalid TB1 EXEC close carrier"))?;
+                (exec, closure, receipt.freeze_id)
+            }
+            Tb1MiningPurpose::Panel => {
+                let receipt = state.tb1_panel_close(close).ok_or_else(pending)?;
+                let exec = state.tb1_exec_close_receipt(receipt.exec_close()).ok_or_else(pending)?;
+                if receipt.block != close || exec.block != receipt.exec_close() {
+                    return Err(invalid("TB1 PANEL close identity mismatch"));
+                }
+                let (_, panel) = state.tb1_exec_panel_preparation(exec.preparation, tip).ok_or_else(pending)?;
+                (panel, *receipt.closure(), receipt.closure().commitment(receipt.parent))
+            }
+            Tb1MiningPurpose::ModelAudit => return Err(invalid("expected TB1 EXEC or PANEL holder round")),
+        };
+        if closure.round.purpose != purpose || resolve_published_freeze(native, close, &closure, &prepared.qualification())? != expected_freeze {
+            return Err(invalid("TB1 holder round differs from accepted close"));
+        }
+        Ok(Self { closure, prepared, message_limit })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct PublicationLimits {

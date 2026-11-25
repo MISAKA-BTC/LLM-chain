@@ -515,3 +515,15 @@ MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" "$CONSENSUS_TEST_BINARY" private_tb1_s
 ```
 
 上記の環境は `RUST_MIN_STACK=67108864`。CONSENSUS_TEST_BINARYは最初のコマンドで生成したテスト実行ファイル、TOKENIZERはRFC-0066の登録tokenizer.json。
+
+ローカルholderはcloseのブロックhashと用途を指定し、選択tipのPALW台帳から準備・公開資格・freezeを取得して署名できる。EXECは受理済みreceiptと元ブロックのcarrierを照合し、PANELは受理済みPANEL closeから対応するEXEC準備をたどる。両方で元ブロックのcommitmentを確認する。既に曝露したroundでは、新たなcloseの検索より先に旧anchorを観察する。署名の前後でpruning import世代を検査する。
+
+登録済みのcloseを使う隔離fixtureで、各用途のholderが復元した資格で署名し、双方のcertificateが通常ブロックとして受理され、PANEL replay承認まで進んだ。旧tip指定と別用途指定は拒否された。準備状態・frontier・成熟情報は試験入力であり、既存のnative writerで成熟後のheadを反映した。試験用のholder鍵とshareを使う単一受信Nodeでの結果。常駐サービス間のVSS配信・秘密shareの復元・再起動・自動受付は引き続き要検証。
+
+```sh
+MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_NATIVE_REPLAY=1 RUST_MIN_STACK=67108864 "$CONSENSUS_TEST_BINARY" private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1
+```
+
+登録済みfixtureは実時間12.46秒（試験本体12.33秒、上限100秒、空き容量下限12 GiB）。finality撤回の3プロセスfixtureも2.48秒で成功した。
+
+`cargo +1.93.0 test --locked --offline -p misaka-palw-remote --features kaspa-consensus-core/evm --lib tb1_exposure::tests -- --test-threads=1` は13件成功（4.56秒、上記と同じstack設定）。曝露後に新しいcloseを要求し、置換分岐にcloseの読取機能がなくても、先に旧anchorのfinality喪失を検知して停止し、元分岐と再起動後にも停止を保持した。

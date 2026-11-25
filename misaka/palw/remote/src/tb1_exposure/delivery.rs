@@ -15,6 +15,33 @@ use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair};
 use std::io;
 
 impl Tb1ExposureJournal {
+    /// The caller identifies the close. Only the holder's local consensus
+    /// supplies the roster, schedule, freeze and native message bound.
+    pub fn sign_selected_release_packet(
+        &mut self,
+        native: &dyn ConsensusApi,
+        close: kaspa_consensus_core::Hash64,
+        purpose: kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose,
+        shares: &[(usize, Tb1Field)],
+        key: &MLDSA65KeyPair,
+        randomness: [u8; 32],
+    ) -> io::Result<Vec<u8>> {
+        self.observe_branch(native)?;
+        let epoch = super::stable_import_epoch(native)?;
+        let tip = native.get_sink();
+        let round = native.palw_tb1_holder_round(tip, close, purpose)?;
+        let qualified = round.prepared.qualification();
+        let freeze = Tb1HolderFreeze::resolve(native, close, &round.closure, &qualified)?;
+        if native.get_sink() != tip || super::stable_import_epoch(native)? != epoch {
+            return Err(super::Tb1CustodyError::ViewChanged { tip }.into());
+        }
+        let packet = self.sign_release_packet(native, freeze, &qualified, shares, round.message_limit, key, randomness)?;
+        if super::stable_import_epoch(native)? != epoch {
+            return Err(super::Tb1CustodyError::ViewChanged { tip }.into());
+        }
+        Ok(packet)
+    }
+
     pub fn sign_release_packet(
         &mut self,
         native: &dyn ConsensusApi,

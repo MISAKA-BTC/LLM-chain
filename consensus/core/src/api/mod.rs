@@ -474,6 +474,16 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Read holder inputs from the local selected ledger at the requested tip.
+    fn palw_tb1_holder_round(
+        &self,
+        _tip: BlockHash,
+        _close: BlockHash,
+        _purpose: crate::palw_tb1::freeze::Tb1MiningPurpose,
+    ) -> std::io::Result<crate::palw_tb1::publication::SelectedHolderRound> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
+    }
+
     /// Whether an existing class and artifact at this selected parent are outside the immutable
     /// genesis registration set. A missing view cannot authorize a model-management operation.
     fn palw_non_genesis_control_target_v1(&self, _parent: BlockHash, _class: BlockHash, _artifact: BlockHash) -> Result<bool, String> {
