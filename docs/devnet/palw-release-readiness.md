@@ -479,3 +479,20 @@ Round 16では初回74,920件に対して、DAA 28004からの再接続時に要
 ```sh
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib "$test_name" -- --test-threads=1
 ```
+
+### 第2回の終端一致・容量測定
+
+Round 16の保存供給元から通常TCP IBDを開始し、pruning point DAA 13798のPALW root・全73 UTXO行を照合した。DAA 28004で閉じた受信DBを別プロセスで照合して再開した。最初の240秒枠はDAA 36271で時間切れとなり、そこまでの状態を保存した。その次の枠では残り29,776 bodyを受信し、DAA 51258でIBD完了、同じ選択tip・pruning point・PALW root・全73 UTXO行をArchivalと照合した。受信側の新規staging作成数は0。終端合致直後、供給側で切断後も履歴要求を処理しており、テスト用終了待ち10秒が満了したため、このP2P試験自体の終了コードは101だった。
+
+終端DBを独立プロセスでcold reopenし、Archivalの選択tip・root・全UTXOと再照合した。通常ワーカーを10秒動かした後も一致し、両ノードの終了と所有権解放を含めてこの試験は成功した。fixtureを受信側が閉じた時点で観測値を保存する順序にし、供給側の履歴処理には別の終了待ちを設定した。修正後に同じ全履歴を再生して供給側の終了待ちを再現する試験は未実施。[各区間の成否・終端root・容量標本](../evidence/palw/pruned-ibd-2026-11-25/round16-cold-terminal-capacity.json)
+
+初期同期・再開・compactionを含む区間・終端アイドル状態を1秒間隔で採取した。S3の受賞・決済を含む3保存世代からpeer-0のPALW保持資料と停止記録を取り出した小型fixtureで、通常snapshotの固定1世代・ローリング3回を作成した。公開・削除時の実ディレクトリ同期後に採取した43標本の最大は56,303,616 B。最新2世代と固定世代が残り、DAA 8667と8602の復元資料は元世代と内容が一致した。上限は短時間fixtureの標本について判定した。公開運用の継続的増加量、ノード全体のsnapshot更新ピーク、全機能の資料保持・経済状態は第8・9回の対象。
+
+再現にはEVM有効の `kaspa-consensus --lib` テストバイナリを使う。閉じた供給元と新規受信パスを指定し、各ログには新しいパスを使う。再開の時間切れ時は保存に成功したDAAと終了理由を確認し、同じ受信DBから次の枠を実行する。終端確認は独立して実行できる。
+
+```sh
+python3 scripts/drills/measure_round16_receiver.py prepare --binary "$TEST_BIN" --source "$DB" --receiver "$RECEIVER" --log "$LOG1"
+python3 scripts/drills/measure_round16_receiver.py resume --binary "$TEST_BIN" --source "$DB" --receiver "$RECEIVER" --log "$LOG2"
+python3 scripts/drills/measure_round16_receiver.py verify --binary "$TEST_BIN" --source "$DB" --receiver "$RECEIVER" --log "$COLD_LOG"
+python3 scripts/drills/measure_s3_retained_snapshots.py "$S3_GENERATIONS"
+```

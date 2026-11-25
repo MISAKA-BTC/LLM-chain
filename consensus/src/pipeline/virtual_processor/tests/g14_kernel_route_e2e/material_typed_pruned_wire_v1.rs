@@ -107,6 +107,9 @@ impl WireNode {
             .await;
     }
     async fn stop(self) {
+        self.stop_with_drain(Duration::from_secs(10)).await;
+    }
+    async fn stop_with_drain(self, drain: Duration) {
         let flow_released = Arc::downgrade(&self.flow);
         let manager_released = Arc::downgrade(&self.manager);
         self.tick.shutdown();
@@ -120,7 +123,7 @@ impl WireNode {
         drop(self.manager);
         drop(self.factory);
         drop(self._address_db);
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(drain, async {
             while flow_released.strong_count() != 0 || manager_released.strong_count() != 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -459,6 +462,39 @@ pub(in crate::pipeline::virtual_processor::tests) mod actual_fp_v1;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the preserved private Round 16 database"]
 async fn round16_archival_to_genesis_node_over_tcp() {
+    let scratch = kaspa_database::utils::get_kaspa_tempdir();
+    let receiver = scratch.path().join("receiver");
+    round16_sync_phase(&receiver, Round16Phase::Prepare).await;
+    round16_sync_phase(&receiver, Round16Phase::Resume).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the preserved Round 16 source and a fresh receiver path"]
+async fn round16_prepare_closed_receiver() {
+    round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::Prepare).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a closed receiver from round16_prepare_closed_receiver"]
+async fn round16_resume_closed_receiver_to_archival_tip() {
+    round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::Resume).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a receiver that has finished real Round 16 IBD"]
+async fn round16_cold_terminal_receiver_matches_archive() {
+    round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::VerifyTerminal).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Round16Phase {
+    Prepare,
+    Resume,
+    VerifyTerminal,
+}
+
+async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
+    let resume = phase != Round16Phase::Prepare;
     use crate::pipeline::virtual_processor::tests::{
         g14_registration_e2e::private_moe2::arm_private_registration,
         rfc12_zero_dns_matrix::{FENCE, parts_custom},
@@ -482,12 +518,30 @@ async fn round16_archival_to_genesis_node_over_tcp() {
     };
     let (src_root, src_management, src_path, src_notifications, _src_rx) = directories("archive");
     copy_closed_fixture_db(&original, &src_path);
-    let (dst_root, dst_management, dst_path, dst_notifications, _dst_rx) = directories("pruned");
-    let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(dst_path).build().unwrap();
+    let checkpoint = receiver.join("closed-state.json");
+    let prior = if resume {
+        Some(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&checkpoint).unwrap()).unwrap())
+    } else {
+        std::fs::create_dir(receiver).expect("receiver must be a new directory");
+        None
+    };
+    let dst_management = ConnBuilder::default()
+        .with_files_limit(20)
+        .with_db_path(receiver.join("management"))
+        .with_create_if_missing(!resume)
+        .build()
+        .unwrap();
+    let dst_root = receiver.join("consensus");
+    if !resume {
+        std::fs::create_dir(&dst_root).unwrap();
+        let dst_path = reserve_existing_entry_v1(dst_management.clone(), &dst_root);
+        let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(dst_path).build().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let seed = t12_genesis_chain_on(TestConsensus::with_db(seed_db, &cfg, tx), &cfg, bundle, &premine, &floats);
+        assert_eq!(seed.sink(), cfg.params.genesis.hash);
+    }
     let (tx, _rx) = async_channel::unbounded();
-    let seed = t12_genesis_chain_on(TestConsensus::with_db(seed_db, &cfg, tx), &cfg, bundle, &premine, &floats);
-    assert_eq!(seed.sink(), cfg.params.genesis.hash);
-    drop(seed);
+    let dst_notifications = Arc::new(ConsensusNotificationRoot::new(tx));
     let source_db = ConnBuilder::default().with_files_limit(20).with_db_path(src_path).with_create_if_missing(false).build().unwrap();
     let mut archival = cfg.clone();
     archival.is_archival = true;
@@ -518,7 +572,7 @@ async fn round16_archival_to_genesis_node_over_tcp() {
     let dst_factory = Factory::retained_wire_fixture_v1(
         dst_management,
         &pruned,
-        dst_root,
+        dst_root.clone(),
         dst_notifications.clone(),
         &premine,
         genesis,
@@ -528,10 +582,8 @@ async fn round16_archival_to_genesis_node_over_tcp() {
     let source = WireNode::start(src_factory.clone(), &archival, src_notifications, run.path().join("src-addresses"), true);
     let target = WireNode::start(dst_factory.clone(), &pruned, dst_notifications, run.path().join("dst-addresses"), false);
     let initial_dir = dst_factory.retained_fixture_active_directory_v1();
-    assert!(dst_factory.retained_fixture_active_consensus_v1().get_header(point).is_err());
-    // The retained suffix has 74,920 selected-chain headers after the pruning point.
-    let result = tokio::time::timeout(Duration::from_secs(300), async {
-        let address = source.address.unwrap().to_string();
+    let address = source.address.unwrap().to_string();
+    let connect = async |target: &WireNode| {
         while target.adaptor.connect_peer(address.clone()).await.is_err() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -539,10 +591,70 @@ async fn round16_archival_to_genesis_node_over_tcp() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         source.announce(tip).await;
+    };
+    let root_at_tip = |node: &crate::consensus::Consensus| {
+        let (block, state) = node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
+        assert_eq!(block, node.get_sink());
+        state.state_root()
+    };
+    let state = |active: &crate::consensus::Consensus| {
+        serde_json::json!({
+            "identity": identity,
+            "archiveTip": tip.to_string(),
+            "directory": dst_factory.retained_fixture_active_directory_v1(),
+            "point": active.pruning_point().to_string(),
+            "tip": active.get_sink().to_string(),
+            "daa": active.get_header(active.get_sink()).unwrap().daa_score,
+            "root": root_at_tip(active).to_string(),
+            "utxos": wire_rows(active),
+        })
+    };
+    let check_terminal = |active: &crate::consensus::Consensus| {
+        let archive = src_factory.retained_fixture_active_consensus_v1();
+        assert_eq!(active.get_sink(), tip);
+        assert_eq!(active.pruning_point(), point);
+        assert!(active.is_pruning_utxoset_stable());
+        assert_eq!(root_at_tip(active), root_at_tip(&archive));
+        assert_eq!(wire_rows(active), wire_rows(&archive));
+        assert_eq!(dst_factory.retained_fixture_active_directory_v1(), initial_dir);
+        assert_eq!(clock.staging_created(), 0);
+        eprintln!(
+            "Round 16 TCP: matched tip={tip} DAA={} root={} UTXOs={}",
+            tip_header.daa_score,
+            root_at_tip(active),
+            wire_rows(active).len()
+        );
+    };
+    let active = dst_factory.retained_fixture_active_consensus_v1();
+    if let Some(prior) = &prior {
+        if phase == Round16Phase::VerifyTerminal {
+            assert_eq!(prior["directory"], initial_dir);
+            assert_eq!(prior["archiveTip"], tip.to_string());
+            assert_eq!(prior["identity"], identity);
+            check_terminal(&active);
+            // Observe an idle reopened node for ten seconds with its normal
+            // workers running. Include both DB endpoints in capacity sampling.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            check_terminal(&active);
+            drop(active);
+            target.stop().await;
+            source.stop().await;
+            return;
+        }
+        assert_eq!(&state(&active), prior);
+        assert!(active.is_pruning_utxoset_stable());
+        assert_eq!(active.pruning_point(), point);
+    } else {
+        assert!(active.get_header(point).is_err());
+    }
+    drop(active);
+    let timeout = Duration::from_secs(if resume { 240 } else { 300 });
+    let result = tokio::time::timeout(timeout, async {
+        connect(&target).await;
         let mut checked_import = false;
         loop {
             let active = dst_factory.retained_fixture_active_consensus_v1();
-            if !checked_import && target.reset.0.load(Ordering::Relaxed) > 0 && active.is_pruning_utxoset_stable() {
+            if !resume && !checked_import && target.reset.0.load(Ordering::Relaxed) > 0 && active.is_pruning_utxoset_stable() {
                 let source = src_factory.retained_fixture_active_consensus_v1();
                 assert_ne!(dst_factory.retained_fixture_active_directory_v1(), initial_dir);
                 assert_eq!(active.pruning_point(), point);
@@ -561,18 +673,13 @@ async fn round16_archival_to_genesis_node_over_tcp() {
                 eprintln!("Round 16 TCP: imported point={point} root={root} UTXOs={}", rows.len());
                 checked_import = true;
             }
-            if active.get_sink() == tip && !target.flow.is_ibd_running() {
-                assert_eq!(active.pruning_point(), point);
-                assert!(active.is_pruning_utxoset_stable());
-                assert_ne!(dst_factory.retained_fixture_active_directory_v1(), initial_dir);
-                assert!(target.reset.0.load(Ordering::Relaxed) > 0 && clock.staging_created() > 0);
-                let source = src_factory.retained_fixture_active_consensus_v1();
-                let load = |node: &crate::consensus::Consensus| {
-                    node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap().1.state_root()
-                };
-                assert!(checked_import);
-                assert_eq!(load(&active), load(&source));
-                assert_eq!(wire_rows(&active), wire_rows(&source));
+            let daa = active.get_header(active.get_sink()).unwrap().daa_score;
+            if resume && active.get_sink() == tip && !target.flow.is_ibd_running() {
+                check_terminal(&active);
+                break;
+            }
+            if checked_import && daa >= 28_000 {
+                assert_ne!(active.get_sink(), tip);
                 break;
             }
             drop(active);
@@ -580,15 +687,27 @@ async fn round16_archival_to_genesis_node_over_tcp() {
         }
     })
     .await;
-    eprintln!(
-        "Round 16 TCP: staging creations={}, resets={}, complete={}",
-        clock.staging_created(),
-        target.reset.0.load(Ordering::Relaxed),
-        result.is_ok()
-    );
+    let active = dst_factory.retained_fixture_active_consensus_v1();
     target.stop().await;
-    source.stop().await;
-    result.expect("Round 16 TCP IBD did not reach tip parity within the short fixture budget");
+    // Seal the actual receiver even after a bounded resume expires. The next
+    // invocation checks every saved UTXO and the PALW root before reconnecting.
+    if resume || result.is_ok() {
+        let saved = state(&active);
+        eprintln!(
+            "Round 16 TCP: closed receiver DAA={} root={} UTXOs={}",
+            saved["daa"],
+            saved["root"],
+            saved["utxos"].as_array().unwrap().len()
+        );
+        drop(active);
+        drop(dst_factory);
+        let pending = checkpoint.with_extension("tmp");
+        std::fs::write(&pending, serde_json::to_vec(&saved).unwrap()).unwrap();
+        std::fs::rename(pending, checkpoint).unwrap();
+    }
+    // A disconnected peer may still be finishing a pruning-history read on the archive.
+    source.stop_with_drain(Duration::from_secs(90)).await;
+    result.expect("bounded Round 16 sync phase did not reach its target");
 }
 
 #[test]
