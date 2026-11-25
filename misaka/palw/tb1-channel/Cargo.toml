@@ -1,0 +1,14 @@
+[package]
+name = "misaka-palw-tb1-channel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libcrux-ml-dsa.workspace = true
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem768"] }
+ring = "0.17"
+sha3.workspace = true
+zeroize.workspace = true

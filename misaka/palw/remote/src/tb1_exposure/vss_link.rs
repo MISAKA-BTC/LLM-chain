@@ -1,0 +1,288 @@
+//! Bootstrap private transport for dealer distribution and holder cross-checks.
+//! Both ends resolve the roster from their own node configuration. The stream
+//! owner bounds I/O time and closes the connection after this one record.
+use super::{Tb1ExposureJournal, binding, invalid, options};
+use kaspa_consensus_core::{
+    config::params::Params,
+    palw_attempt_v2::palw_network_domain_v2_for,
+    palw_tb1::{
+        Tb1Field,
+        bootstrap::Tb1BootstrapPlan,
+        freeze::{Tb1MiningPurpose, Tb1MiningRound},
+        vss_holder::VssHolder,
+    },
+};
+use libcrux_ml_dsa::ml_dsa_65::{MLDSA65KeyPair, MLDSA65VerificationKey};
+pub use misaka_palw_tb1_channel::Phase;
+use misaka_palw_tb1_channel::Record;
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+};
+use std::{
+    io::{self, Read, Write},
+    os::unix::fs::MetadataExt,
+};
+use zeroize::Zeroizing;
+
+pub struct BootstrapVssLink {
+    round: Tb1MiningRound,
+    dealer: u32,
+    sender: u32,
+    recipient: u32,
+    phase: Phase,
+    sender_key: MLDSA65VerificationKey,
+    recipient_key: MLDSA65VerificationKey,
+    record: Record,
+}
+
+impl BootstrapVssLink {
+    pub fn new(
+        params: &Params,
+        plan: &Tb1BootstrapPlan,
+        purpose: Tb1MiningPurpose,
+        dealer: u32,
+        sender: u32,
+        recipient: u32,
+        phase: Phase,
+    ) -> io::Result<Self> {
+        if params.private_tb1_bootstrap_plan() != Some(plan.id()) || dealer as usize >= plan.holder_keys.len() {
+            return Err(invalid("VSS link differs from node bootstrap"));
+        }
+        let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let round = plan
+            .rounds(domain.as_bytes())?
+            .into_iter()
+            .find(|r| r.purpose == purpose)
+            .ok_or_else(|| invalid("unsupported VSS bootstrap purpose"))?;
+        let key = |i: u32| {
+            plan.holder_keys
+                .get(i as usize)
+                .copied()
+                .map(MLDSA65VerificationKey::new)
+                .ok_or_else(|| invalid("VSS peer outside bootstrap roster"))
+        };
+        // Exactly one distribution and one cross-check per ordered pair and dealer.
+        let record = Record::new(round.id(), dealer, sender, recipient, phase, 0, 1)?;
+        Ok(Self { round, dealer, sender, recipient, phase, sender_key: key(sender)?, recipient_key: key(recipient)?, record })
+    }
+
+    fn enroll(&self, journal: &Tb1ExposureJournal, local: &MLDSA65KeyPair, sending: bool) -> io::Result<()> {
+        journal.check_halt()?;
+        journal.check_journal_path()?;
+        let (slot, key) = if sending { (self.sender, &self.sender_key) } else { (self.recipient, &self.recipient_key) };
+        if journal.slot != slot || binding(&self.round.id(), key)? != journal.id || local.verification_key.as_slice() != key.as_slice()
+        {
+            return Err(invalid("VSS local signing key differs from enrollment"));
+        }
+        Ok(())
+    }
+
+    fn location(&self, journal: &Tb1ExposureJournal) -> (std::path::PathBuf, Vec<u8>) {
+        let phase = self.phase as u8;
+        let path = journal.path.with_extension(format!("tb1-vss-{}-{}-{}-{phase}", self.dealer, self.sender, self.recipient));
+        let mut aad = b"MISAKA/private/TB1/VSS/sequence-zero/v1".to_vec();
+        aad.extend_from_slice(&journal.id);
+        for slot in [self.dealer, self.sender, self.recipient] {
+            aad.extend_from_slice(&slot.to_be_bytes());
+        }
+        aad.push(phase);
+        (path, aad)
+    }
+
+    fn stored(&self, journal: &Tb1ExposureJournal, storage_key: &[u8; 32]) -> io::Result<Zeroizing<Vec<u8>>> {
+        let (path, aad) = self.location(journal);
+        let mut file = options().open(&path)?;
+        let held = file.metadata()?;
+        let size = match self.phase {
+            Phase::Dealer => 4 * 66,
+            Phase::CrossCheck => 2 * 66,
+        };
+        if !held.is_file() || held.len() != (32 + size + 16) as u64 {
+            return Err(invalid("incomplete VSS sequence reservation"));
+        }
+        let mut salt = [0; 32];
+        file.read_exact(&mut salt)?;
+        let mut body = Zeroizing::new(vec![0; size + 16]);
+        file.read_exact(&mut body)?;
+        super::vss_shares::record_key(storage_key, &salt, &aad)?
+            .open_in_place(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(&aad), &mut body)
+            .map_err(|_| invalid("VSS private record authentication failed"))?;
+        body.truncate(size);
+        file.sync_all()?;
+        journal.directory.sync_all()?;
+        let named = std::fs::symlink_metadata(path)?;
+        if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+            return Err(invalid("VSS sequence reservation replaced"));
+        }
+        journal.check_journal_path()?;
+        Ok(body)
+    }
+
+    /// The journal lease serializes writers. A retry after a killed writer
+    /// either recovers the published record or replaces only the staging file.
+    fn reserve(&self, journal: &Tb1ExposureJournal, storage_key: &[u8; 32], body: &[u8]) -> io::Result<()> {
+        let (path, aad) = self.location(journal);
+        let mut pending = path.as_os_str().to_os_string();
+        pending.push(".pending");
+        let clear = || -> io::Result<()> {
+            match std::fs::remove_file(&pending) {
+                Ok(()) => journal.directory.sync_all(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        };
+        match self.stored(journal, storage_key) {
+            Ok(saved) if saved.as_slice() == body => return clear(),
+            Ok(_) => return Err(invalid("conflicting VSS sequence reservation")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => clear()?,
+            Err(e) => return Err(e),
+        }
+        let mut salt = [0; 32];
+        SystemRandom::new().fill(&mut salt).map_err(|_| io::Error::other("VSS entropy unavailable"))?;
+        let mut sealed = Zeroizing::new(body.to_vec());
+        super::vss_shares::record_key(storage_key, &salt, &aad)?
+            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(&aad), &mut *sealed)
+            .map_err(|_| invalid("VSS private record encryption failed"))?;
+        let mut file = options().create_new(true).open(&pending)?;
+        file.write_all(&salt)?;
+        file.write_all(&sealed)?;
+        file.sync_all()?;
+        std::fs::hard_link(&pending, &path)?;
+        if self.stored(journal, storage_key)?.as_slice() != body {
+            return Err(invalid("VSS sequence readback differs"));
+        }
+        clear()
+    }
+
+    fn send(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        fields: impl IntoIterator<Item = Tb1Field>,
+    ) -> io::Result<()> {
+        self.enroll(journal, key, true)?;
+        let body = Zeroizing::new(fields.into_iter().flat_map(|x| x.to_bytes()).collect::<Vec<_>>());
+        self.reserve(journal, storage_key, &body)?;
+        self.record.send(stream, key, &self.recipient_key, &body)
+    }
+
+    fn fields<const N: usize>(body: &[u8]) -> io::Result<[Tb1Field; N]> {
+        if body.len() != N * 66 {
+            return Err(invalid("unexpected VSS payload width"));
+        }
+        let mut fields = [Tb1Field::from_bytes(&[0; 66]).unwrap(); N];
+        for (f, b) in fields.iter_mut().zip(body.chunks_exact(66)) {
+            *f = Tb1Field::from_bytes(b.try_into().unwrap()).ok_or_else(|| invalid("noncanonical VSS field"))?;
+        }
+        Ok(fields)
+    }
+
+    fn receive<const N: usize, T>(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        apply: impl FnOnce([Tb1Field; N]) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.enroll(journal, key, false)?;
+        self.record.receive(stream, key, &self.sender_key, |body| {
+            let fields = Self::fields(body)?;
+            self.reserve(journal, storage_key, body)?;
+            apply(fields)
+        })
+    }
+
+    pub fn send_cross_check(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        holder: &VssHolder<'_>,
+    ) -> io::Result<()> {
+        if !matches!(self.phase, Phase::CrossCheck)
+            || holder.dealer_slot() != self.dealer
+            || !holder.matches_enrollment(&self.round, self.sender, &self.sender_key)
+        {
+            return Err(invalid("wrong outgoing VSS cross-check"));
+        }
+        let (row, column) = holder.cross_check_to(self.recipient).ok_or_else(|| invalid("VSS cross-check recipient missing"))?;
+        self.send(stream, journal, key, storage_key, [row, column])
+    }
+    pub fn receive_cross_check(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        holder: &mut VssHolder<'_>,
+    ) -> io::Result<()> {
+        if !matches!(self.phase, Phase::CrossCheck)
+            || holder.dealer_slot() != self.dealer
+            || !holder.matches_enrollment(&self.round, self.recipient, &self.recipient_key)
+        {
+            return Err(invalid("wrong incoming VSS cross-check"));
+        }
+        self.receive(stream, journal, key, storage_key, |[row, column]| holder.receive_cross_check(self.sender, (row, column)))
+    }
+    pub fn send_dealer_pair(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        row: [Tb1Field; 2],
+        column: [Tb1Field; 2],
+    ) -> io::Result<()> {
+        if !matches!(self.phase, Phase::Dealer) {
+            return Err(invalid("wrong dealer distribution phase"));
+        }
+        self.send(stream, journal, key, storage_key, row.into_iter().chain(column))
+    }
+    pub fn receive_dealer_pair(
+        &self,
+        stream: &mut (impl Read + Write),
+        journal: &mut Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+    ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
+        if !matches!(self.phase, Phase::Dealer) {
+            return Err(invalid("wrong dealer distribution phase"));
+        }
+        self.receive(stream, journal, key, storage_key, |[a, b, c, d]| Ok(([a, b], [c, d])))
+    }
+    pub fn reopen_dealer_pair(
+        &self,
+        journal: &Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+    ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
+        self.enroll(journal, key, false)?;
+        if !matches!(self.phase, Phase::Dealer) {
+            return Err(invalid("wrong stored dealer phase"));
+        }
+        let [a, b, c, d] = Self::fields(&self.stored(journal, storage_key)?)?;
+        Ok(([a, b], [c, d]))
+    }
+    pub fn reopen_cross_check(
+        &self,
+        journal: &Tb1ExposureJournal,
+        key: &MLDSA65KeyPair,
+        storage_key: &[u8; 32],
+        holder: &mut VssHolder<'_>,
+    ) -> io::Result<()> {
+        self.enroll(journal, key, false)?;
+        if !matches!(self.phase, Phase::CrossCheck)
+            || self.dealer != holder.dealer_slot()
+            || !holder.matches_enrollment(&self.round, self.recipient, &self.recipient_key)
+        {
+            return Err(invalid("wrong stored VSS cross-check"));
+        }
+        let [row, column] = Self::fields(&self.stored(journal, storage_key)?)?;
+        holder.receive_cross_check(self.sender, (row, column))
+    }
+}

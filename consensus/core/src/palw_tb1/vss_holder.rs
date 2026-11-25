@@ -58,6 +58,10 @@ impl<'a> VssHolder<'a> {
             && self.roster.holder_keys[holder as usize].as_slice() == key.as_slice()
     }
 
+    pub fn dealer_slot(&self) -> u32 {
+        self.dealer
+    }
+
     pub fn cross_check_to(&self, peer: u32) -> Option<(Tb1Field, Tb1Field)> {
         let &coordinate = self.roster.coordinates.get(peer as usize)?;
         Some((evaluate(self.row, coordinate), evaluate(self.column, coordinate)))

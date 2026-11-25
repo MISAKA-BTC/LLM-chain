@@ -222,12 +222,63 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         message.extend_from_slice(signature.as_slice());
         message
     };
+    let custody = kaspa_database::utils::get_kaspa_tempdir();
+    let storage_keys = [[51; 32], [52; 32], [53; 32], [54; 32]];
+    for (slot, key) in keys.iter().enumerate() {
+        for id in [&exec_ref, &panel_ref] {
+            Tb1ExposureJournal::provision(custody.path(), id, &key.verification_key, slot as u32).unwrap();
+        }
+    }
+    use misaka_palw_remote::tb1_exposure::vss_link::{BootstrapVssLink, Phase};
+    fn exchange<T>(
+        send: impl FnOnce(&mut std::net::TcpStream) -> std::io::Result<()> + Send,
+        receive: impl FnOnce(&mut std::net::TcpStream) -> std::io::Result<T>,
+    ) -> T {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut writer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut reader, _) = listener.accept().unwrap();
+        for stream in [&writer, &reader] {
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        }
+        std::thread::scope(|scope| {
+            let sent = scope.spawn(move || send(&mut writer));
+            let received = receive(&mut reader);
+            sent.join().unwrap().unwrap();
+            received.unwrap()
+        })
+    }
+    let open = |slot: usize| Tb1ExposureJournal::resume(custody.path(), &panel_ref, &public[slot], slot as u32).unwrap();
+    let link = |sender, recipient, phase| {
+        BootstrapVssLink::new(&node.config.params, &plan, Tb1MiningPurpose::Panel, 2, sender as u32, recipient as u32, phase).unwrap()
+    };
     // S(x,y) = 7 + x + 2y; the dealer gives holder 0 an inconsistent
     // pair before later revealing the correct pair to resolve its complaints.
     let pairs = std::array::from_fn::<_, 4, _>(|holder| {
         let x = holder + 1;
         let offset = if holder == 0 { 3 } else { 0 };
-        ([field(7 + 2 * x + offset), field(1)], [field(7 + x + offset), field(2)])
+        let pair = ([field(7 + 2 * x + offset), field(1)], [field(7 + x + offset), field(2)]);
+        if holder == 2 {
+            return pair;
+        }
+        let route = link(2, holder, Phase::Dealer);
+        let received = exchange(
+            |s| route.send_dealer_pair(s, &mut open(2), &keys[2], &storage_keys[2], pair.0, pair.1),
+            |s| route.receive_dealer_pair(s, &mut open(holder), &keys[holder], &storage_keys[holder]),
+        );
+        if holder == 0 {
+            // Fresh handles after delivery cannot reserve a changed row on retry.
+            assert!(
+                route
+                    .send_dealer_pair(&mut std::io::Cursor::new(Vec::new()), &mut open(2), &keys[2], &storage_keys[2], pair.1, pair.0)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("conflicting VSS sequence")
+            );
+        }
+        let restored = route.reopen_dealer_pair(&open(holder), &keys[holder], &storage_keys[holder]).unwrap();
+        assert_eq!(restored, received);
+        restored
     });
     let mut holders = pairs
         .iter()
@@ -237,9 +288,31 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     assert!(holders[0].complaint_messages(exchange_end.hash()).is_err());
     let messages: Vec<_> =
         holders.iter().map(|holder| (0..4).map(|peer| holder.cross_check_to(peer).unwrap()).collect::<Vec<_>>()).collect();
-    for (recipient, holder) in holders.iter_mut().enumerate() {
-        for (sender, outgoing) in messages.iter().enumerate().filter(|(sender, _)| *sender != recipient) {
-            holder.receive_cross_check(sender as u32, outgoing[recipient]).unwrap();
+    for recipient in 0..holders.len() {
+        for sender in (0..holders.len()).filter(|&i| i != recipient) {
+            let (low, high) = holders.split_at_mut(sender.max(recipient));
+            let (from, to) = if sender < recipient { (&low[sender], &mut high[0]) } else { (&high[0], &mut low[recipient]) };
+            let route = link(sender, recipient, Phase::CrossCheck);
+            // Redelivery after reopening both journals also goes through fresh key confirmation.
+            for _ in 0..if (sender, recipient) == (1, 0) { 2 } else { 1 } {
+                exchange(
+                    |s| route.send_cross_check(s, &mut open(sender), &keys[sender], &storage_keys[sender], from),
+                    |s| route.receive_cross_check(s, &mut open(recipient), &keys[recipient], &storage_keys[recipient], to),
+                );
+            }
+        }
+    }
+    // A cold VSS actor starts without in-memory cross-checks. Recover each
+    // authenticated input and use only the recovered actors for complaint/Ready.
+    drop(holders);
+    let mut holders: Vec<_> = pairs
+        .iter()
+        .enumerate()
+        .map(|(slot, (row, col))| VssHolder::new(roster, panel_ref, 2, slot as u32, row, col).unwrap())
+        .collect();
+    for (slot, h) in holders.iter_mut().enumerate() {
+        for peer in (0..4).filter(|&p| p != slot) {
+            link(peer, slot, Phase::CrossCheck).reopen_cross_check(&open(slot), &keys[slot], &storage_keys[slot], h).unwrap();
         }
     }
     let sign_message = |slot: usize, mut message: Vec<u8>| {
@@ -312,13 +385,6 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     assert!(panel_ends[3].is_none());
     assert_eq!(panel_ends[2].unwrap().end.end_anchor, end_cut.as_bytes());
     assert_ne!(panel_ends[2].unwrap().end.transcript_root, exec_ends[2].unwrap().end.transcript_root);
-    let custody = kaspa_database::utils::get_kaspa_tempdir();
-    let storage_keys = [[51; 32], [52; 32], [53; 32]];
-    for (slot, key) in keys[..3].iter().enumerate() {
-        for id in [&exec_ref, &panel_ref] {
-            Tb1ExposureJournal::provision(custody.path(), id, &key.verification_key, slot as u32).unwrap();
-        }
-    }
     let payloads = |node: &Rig, round_ref, ends: &[Option<Tb1DealerEnd>], dealer_slot: usize, wrong_key| {
         (0..3)
             .map(|holder_slot| {

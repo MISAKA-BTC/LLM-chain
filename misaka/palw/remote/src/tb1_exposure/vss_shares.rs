@@ -29,7 +29,7 @@ const END_BYTES: usize = 128;
 const RECORD_BYTES: usize = END_BYTES + SALT_BYTES + SHARE_BYTES + 16;
 
 // Each encryption derives a single-use AEAD key with a fresh random salt.
-fn record_key(storage_key: &[u8; 32], salt: &[u8], context: &[u8]) -> io::Result<aead::LessSafeKey> {
+pub(super) fn record_key(storage_key: &[u8; 32], salt: &[u8], context: &[u8]) -> io::Result<aead::LessSafeKey> {
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(storage_key);
     let info = [context];
     let okm = prk.expand(&info, &aead::CHACHA20_POLY1305).map_err(|_| invalid("VSS share key derivation failed"))?;

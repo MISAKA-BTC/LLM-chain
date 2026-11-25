@@ -26,6 +26,7 @@ pub mod mas1_control;
 pub mod model_audit;
 pub mod publication;
 pub mod qf1;
+pub mod vss_link;
 pub mod vss_shares;
 
 const MAGIC: &[u8; 8] = b"TB1EXP01";

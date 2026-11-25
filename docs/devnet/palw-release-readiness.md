@@ -548,3 +548,20 @@ MISAKA_PRIVATE_QF1_TOKENIZER="$TOKENIZER" MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=
 - bootstrapの準備からEXEC certificateとcold reopenまで成功（試験本体6.92秒）。各3人のEXEC/PANEL Readyを元のVSS出力の保存後に生成し、PANELの苦情解決で得た訂正値を照合。EXECは再度開いた3つのjournalから有資格dealer分だけを復元し、誤鍵を拒否、元鍵での署名と通常ブロック受理に成功した。
 - 既存の3プロセスfinality撤回と登録済みEXEC/PANEL replay試験も成功した。後者のPANEL releaseは別fixtureで供給するshareを使用。常駐holderの認証私信・自動受付、PANELの保存shareからのcertificate、Pruned Nodeの全対象照合は継続対象。
 - ディスクビルド停止後の観測値は12,546,336 KiBで、12 GiB下限を36,576 KiB下回った。このビルドを容量合格に含めない。中断したビルドの未リンクobjectをRAM側へ移し、既存キャッシュと保存S3を保持。最終ビルドとfixtureを一時RAMボリュームへ移し、各fixtureは100秒上限で実行した。4回のfixture中に採取した作業ディスク空きの最小値は13,017,927,680 B。
+
+### 第3回　bootstrap holder間のVSS私信
+
+隔離bootstrapでは、各端点がローカルNodeのgenesisに固定したplan ID、network domain、用途、dealer・送信・受信slotと署名鍵を復元する。1接続で1個のdealer配布又はcross-checkを扱う。dealer配布はf=1のrowとcolumn計4 field、cross-checkは2 field。いずれも66 Bの正規fieldに限る。ストリームの時間制限・切断は呼出側が担当する。
+
+- 受信者は接続ごとに新規のML-KEM-768鍵を作り、公開鍵とrecord contextをML-DSA-65で署名する。送信者は登録署名鍵・KEM公開鍵を検証し、1088 Bのencapsulationとその署名を返す。
+- contextはRoundRef、dealer・送受信slot、phase、sequence、本文長、両署名鍵を含む。SHA3-512の各入力をu64 big-endian長で区切る。HKDF-SHA256でtranscriptに束縛した片方向AES-256-GCM鍵とHMAC-SHA256確認鍵を導出する。受信者が共有鍵の所持を示すまで送信者は私的fieldを送らない。
+- 1回の握手でデータ暗号化は1回。再送・再起動は新しい受信鍵とencapsulationで開始する。固定長のbootstrapでは同じround・dealer・送受信slot・phaseの論理sequenceは0の1件だけ。両端は暗号化した正規本文をholderの台帳に保存してfile・directoryを同期し、再読込する。再送は同一値に限る。受信側の処理が成功した後に本文とtranscriptに束縛した確認を返す。確認が失われた送信者は同じ本文で再試行できる。
+- dealer配布・cross-checkの保存量は本体につき312 B・180 B。journalとファイルシステム割当量は別。復旧には元の独立storage keyとjournalが必要。受理済み成果を失った端点が新規の暗号鍵で過去の順序状態を作り直す運用は検証対象外。
+
+検証は次の順に行った（Rust 1.93.0、locked/offline、RUST_MIN_STACK=67108864、単一test thread）。
+
+1. `cargo +1.93.0 test --locked --offline -p misaka-palw-tb1-channel --lib -- --test-threads=1` は5件成功（0.53秒）。別プロセスのdealer配布、context符号化の固定値、再接続時の新鍵、鍵・sequence不一致、鍵確認・暗号文・確認応答の改変、受信側処理失敗を試験した。最初の別プロセス試験ではmacOSのaccept済みソケットがnonblockingを継承したため失敗。試験のaccept後にblockingへ明示設定し、5件を再実行した。
+2. 前節のremote試験 `tb1_exposure::` は22件成功（4.55秒）。
+3. 前節のconsensus試験 `private_tb1_preparation_reads_ready_from_accepted_blocks` は成功（7.41秒）。4 holderのPANEL dealer 2について他の3 holderへの配布と12方向のcross-checkをループバックTCPで交換した。1方向で両journal再開後の再送、dealer値変更の拒否、受信記録から全actorの再構築、苦情・訂正・Ready・選択資格を検査し、既存のEXEC certificate受理とcold reopenまで到達した。鍵・多項式はfixture入力。常駐kaspadの起動時配線、全dealerと両用途の自動配信、保存shareからのPANEL certificate成立、公開profileの独立した暗号レビュー・相互運用は残件。
+
+容量管理では初回の結合ビルドを空き下限で停止した。停止済み旧fixture実行ファイル1件だけを透過圧縮し、SHA-256 `3bdfe160b9a790347501e70eadf76233ede572a759fb2d6f445d43bb74b9f71f`、論理424,137,888 B、モード・所有者・実行可否を照合して同じパスへ原子的に置換した。物理使用量424,140,800 → 148,172,800 B。これは開発用バイナリでの回収量。S3台帳やPruned Nodeの容量削減実績には算入しない。最終remote・consensus試験の作業ボリューム空き最小標本は13,106,683,904 B。
