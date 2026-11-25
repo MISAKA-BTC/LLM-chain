@@ -14,9 +14,10 @@ from palw_devnet import peers
 from palw_devnet_run import latest
 from palw_devnet_spent import check_consumed
 from palw_devnet_snapshot import copy_stopped_tree, inventory
-from protected_claim_observation import block_read, hash64, read_claim_detail, require
+from protected_claim_observation import block_read, hash64, read_claim_detail, require, require_gate_c_status
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
-from protected_private_registration_run import acknowledge_requested_slot, receipt_settlement_view, requested_heartbeat_slot, wait_until
+from protected_private_registration_run import (acknowledge_requested_slot, receipt_settlement_anchor, receipt_settlement_view,
+                                                  requested_heartbeat_slot, wait_until)
 from protected_registration_workflow import chain_identity, write_new
 from rfc12_acceptance_observe import sha256_file
 
@@ -56,7 +57,9 @@ def heartbeat(clock, clients, expected, before):
         return wait_until(time.monotonic() + 60, changed)
 
 
-def accounting(clients, expected, claim, receipt, payouts, quantum):
+def accounting(clients, expected, sink, claim, receipt, payouts, quantum):
+    stamps = [chain_identity(c, expected)[1] for c in clients]
+    require(all(stamp[0] == sink for stamp in stamps), 'accounting peer is off the expected branch')
     roots, spends = [], []
     for c in clients:
         vesting = c.call('getPalwRewardVesting', dict(bond='', payoutAddress='', claimId=claim or '',
@@ -66,6 +69,8 @@ def accounting(clients, expected, claim, receipt, payouts, quantum):
         if claim:
             detail = json.loads(read_claim_detail(c, claim)['viewJson'])
             indices = detail['receiptQuanta']['spentIndices']
+            require(detail['tipBlock'] == sink and detail['claim']['claimId'] == claim and require_gate_c_status(detail),
+                    'selected receipt claim or Gate C certification changed')
             require(detail['claim']['phase'] == 'final' and detail['receiptQuanta']['spentIndicesComplete']
                     and indices.count(quantum) == 1 and len(set(indices)) == len(indices), 'selected receipt spend changed')
             spends.append(indices)
@@ -75,7 +80,9 @@ def accounting(clients, expected, claim, receipt, payouts, quantum):
         require(settlement is not None, 'worker outpoint or native settlement unavailable')
         require(all(row['payout']['utxoObservation'] == 'unspent-at-read' for row in settlement),
                 'controlled reorg lost the previously unspent worker output')
-    return dict(roots=roots, spentIndices=spends, settlement=settlement)
+    require(all(chain_identity(c, expected)[1] == stamp for c, stamp in zip(clients, stamps)),
+            'branch generation moved during accounting')
+    return dict(sink=sink, roots=roots, spentIndices=spends, settlement=settlement)
 
 
 def run(home, snapshot, output, base, registered, validator):
@@ -121,10 +128,12 @@ def run(home, snapshot, output, base, registered, validator):
         require(not {p[k] for p in topology for k in ('p2p','grpc','borsh','json')} &
                 {p[k] for p in cfg['peers'] for k in ('p2p','grpc','borsh','json')}, 'fork ports overlap the source')
         with ExitStack() as stack:
+            # Once the direct branch closes, only its blocks, roots and logs are needed.
+            database_root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=work))) if branch == 'alternate' else work
             clock = stack.enter_context(ProtectedHistoricalClock(work / 'clock', expected['genesisHash'],
                                         boot['genesisTimestampMs'], clock_state['timestampMs']))
             for i, ports in enumerate(topology):
-                appdir = work / f'peer-{i}'
+                appdir = database_root / f'peer-{i}'
                 copy_stopped_tree(db_run / f'peer-{i}', appdir)
                 args = ['--private-probe-salt=' + cfg['registration']['salt'], '--private-probe-protected-policy=' + str(policy),
                         '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc', '--utxoindex',
@@ -152,7 +161,7 @@ def run(home, snapshot, output, base, registered, validator):
                     alternatives.append(block)
             outcome[branch] = dict(tip=view['sink'], daa=view['virtualDaaScore'])
             if branch == 'original':
-                outcome['before'] = accounting(clients, expected, claim, receipt, payouts, quantum)
+                outcome['before'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum)
                 # Bring both owned historical clocks to the same time before delivering
                 # the separately validated branch. The heartbeat permit still pins its old parent.
                 while clock.current < outcome['alternate']['clockMs']:
@@ -171,8 +180,17 @@ def run(home, snapshot, output, base, registered, validator):
                 require(all(view['sink'] in x['removedChainBlockHashes'] and outcome['alternate']['tip'] in x['addedChainBlockHashes']
                             for x in changes), 'native branch removal/addition missing')
                 outcome['changes'] = changes
-                outcome['after'] = accounting(clients, expected, claim, receipt, payouts, quantum)
+                outcome['after'] = accounting(clients, expected, outcome['alternate']['tip'], claim, receipt, payouts, quantum)
+                direct = outcome['alternate']['accounting']
+                require(outcome['after']['roots'][0] == direct['roots'][0], 'reorg root differs from direct branch application')
                 if claim:
+                    after_payment, direct_payment = outcome['after']['settlement'][0], direct['settlement'][0]
+                    accepted = direct_payment['payout']['output']['blockDaaScore']
+                    require(outcome['after']['spentIndices'][0] == direct['spentIndices'][0]
+                            and after_payment['payout'] == direct_payment['payout']
+                            and receipt_settlement_anchor(after_payment['settlement'], accepted)
+                            == receipt_settlement_anchor(direct_payment['settlement'], accepted),
+                            'reorg reward differs from direct branch application')
                     outcome['repeatedSpend'] = check_consumed(clients, cfg, policy, expected, claim, receipt, payouts[0], work, validator)
                     settled = outcome['after']['settlement'][0]['settlement']
                     if settled.get('dnsRetiredAt') is None and settled.get('securityCertificationPremise'):
@@ -186,6 +204,7 @@ def run(home, snapshot, output, base, registered, validator):
                 require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
             else:
                 outcome[branch]['clockMs'] = clock.current
+                outcome[branch]['accounting'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum)
         if claim and branch == 'original':
             spent = outcome['repeatedSpend']
             journals = []

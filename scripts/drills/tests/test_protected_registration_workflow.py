@@ -66,6 +66,37 @@ class RegistrationTests(unittest.TestCase):
                 self.assertEqual(acknowledge_requested_slot(clock, before), None if fields else 2000)
             self.assertIsNone(acknowledge_requested_slot(clock, before))
 
+    def test_reorg_accounting_requires_a_stable_expected_tip_and_certified_spend(self):
+        from unittest.mock import Mock
+        from palw_devnet_reorg import accounting
+
+        sink, claim = h(10), h(4)
+        stamp = (sink, 0)
+        rpc = Mock()
+        rpc.call.return_value = dict(available=True, stateRoot=h(12))
+        detail = dict(tipBlock=sink, gateCGoverns=True, claim=dict(claimId=claim, phase='final', securityCertification='certified'),
+                      receiptQuanta=dict(spentIndices=[0], spentIndicesComplete=True))
+        payment = [dict(payout=dict(utxoObservation='unspent-at-read'))]
+        def measure():
+            return accounting([rpc], {}, sink, claim, h(5), [], 0)
+
+        with patch('palw_devnet_reorg.chain_identity', return_value=({}, stamp)) as identity, \
+                patch('palw_devnet_reorg.read_claim_detail', side_effect=lambda *_: dict(viewJson=json.dumps(detail))), \
+                patch('palw_devnet_reorg.receipt_settlement_view', return_value=payment):
+            self.assertEqual(measure()['roots'], [h(12)])
+            with patch.dict(detail['claim'], securityCertification='pending'):
+                with self.assertRaisesRegex(ValueError, 'Gate C'):
+                    measure()
+            with patch.dict(detail, tipBlock=h(11)):
+                with self.assertRaisesRegex(ValueError, 'claim or Gate C'):
+                    measure()
+            identity.side_effect = [({}, stamp), ({}, (sink, 1))]
+            with self.assertRaisesRegex(ValueError, 'generation moved'):
+                measure()
+            identity.side_effect = [({}, (h(11), 0))]
+            with self.assertRaisesRegex(ValueError, 'off the expected branch'):
+                measure()
+
     def test_private_slot_request_exists_on_first_clock_wake_and_is_cleared_on_failure(self):
         from unittest.mock import Mock
         from palw_devnet_reorg import heartbeat

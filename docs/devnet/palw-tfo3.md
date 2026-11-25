@@ -199,9 +199,9 @@ The drill opens disposable copies of the snapshot. One pair generates six
 heartbeat blocks. A separate group of three selects two different heartbeat
 blocks from the same parent. Only the first peer in the latter group receives
 the competing branch over RPC. All three must report removal of the previous
-tip, selection of the competing tip and identical post-reorg roots. The real
+tip and selection of the competing tip. Their PALW roots must match the root the first pair recorded by directly applying that branch. The first pair releases its temporary databases after recording the branch. The real
 award precedes this fork. The reader checks its spent quantum and settled worker
-outpoint on both branches. The native audit checks the original signed receipt against the selected spent state and records the exact duplicate-quantum rejection. `--registered-preflight` exercises transport and
+outpoint on both branches, and compares the settlement anchor at the common selected tip. The native audit checks the original signed receipt against the selected spent state and records the exact duplicate-quantum rejection. `--registered-preflight` exercises transport and
 fork selection on a registered pre-inference snapshot. The resulting report
 has empty claim, spend and payment fields.
 

@@ -386,3 +386,16 @@ python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
 ```
 
 短時間試験では旧履歴と抽選認証済みの2つの親で、claim-lifecycleの表示とreceipt受付が一致した。決済・登録ランナー等の試験は103件成功。運用レポートに両履歴を1件ずつ与えた場合の認証済み表示は2件中1件だった。
+
+### 保存S3の登録後台帳での分岐切替と直接適用の比較
+
+登録済み・Studio投入前の保存世代 `539994e02c9f40e6b134822d02a69cb5` の複製を使用。2ピアで同じ親から6ブロックを直接延長し、その先端のPALW rootを記録してDB複製を解放した。別の3ピアは同じ親から2ブロックを延長した後、1ピアだけに競合する6ブロックをRPCで提出した。3ピアすべてで選択履歴から2ブロックが外れ、直接延長した6ブロックが同じ順序で加わった。切替前のrootは直接延長側と異なり、切替後の3ピアのrootは直接延長側2ピアのrootと一致した。各ピアの読取前後で選択親とimport世代を照合した。
+
+初回は120秒で3ピアの起動途中に終了。再試験は上限235秒、135.73秒で完走した。終了後に保存原本を全1253項目のmanifestと照合した。受賞前の台帳なので、実受賞の決済や決済後のreorgは引き続き未検証。[ブロックの切替・各ピアのroot・原本照合の記録](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-registered-reorg-roots.json)
+
+```sh
+python3 scripts/drills/palw_devnet_reorg.py --registered-preflight --home "$S3_HOME" --snapshot 539994e02c9f40e6b134822d02a69cb5 --port-base 48370 --output "$NEW_OUTPUT"
+python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
+```
+
+決済済みfixtureでは実受賞claimの独立Gate C、消費済みquantum、報酬outpointと決済anchorも照合する。ランナーの短時間試験104件が成功し、別親、読取途中のimport世代変更、必要なGate Cがpendingの応答を拒否した。

@@ -1794,6 +1794,20 @@ def offer_unsettled_parent(rpc, sink, row, accepted, executor_bond, offer_anchor
         offer_anchor(rpc, sink, row['sinkDaa'])
 
 
+def receipt_settlement_anchor(settlement, accepted):
+    retired = settlement.get('dnsRetiredAt')
+    depth = unsigned(settlement['depth'])
+    if retired is not None:
+        snapshot = settlement.get('nativeSettlement')
+        require(isinstance(snapshot, dict) and snapshot.get('safe'), 'settled response lacks a native safe block')
+        return (unsigned(retired), hash64(snapshot['safe']), depth)
+    require(isinstance(settlement.get('securityCertificationPremise'), str) and settlement['securityCertificationPremise'].strip(),
+            'protected settlement lacks the Gate C certification premise')
+    frontier = unsigned(settlement['safeFrontierDaa'])
+    require(frontier >= accepted, 'settled frontier precedes the worker UTXO')
+    return (None, frontier, unsigned(settlement['safeFrontierBlueScore']), depth)
+
+
 def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on_paid=None, confirm_spend=None, offer_anchor=None, executor_bond=None):
     """Read the worker UTXO and its own accepting DAA under one stable generation per peer."""
     payouts, rows, stamps = [], [], []
@@ -1842,21 +1856,7 @@ def receipt_settlement_view(clients, expected, receipt, *, seen_payouts=None, on
         if chain_identity(rpc, expected)[1] != stamp:
             raise ContextMoved('a peer moved during settlement readback')
 
-    def settlement_anchor(row):
-        settlement = row['settlement']
-        retired = settlement.get('dnsRetiredAt')
-        depth = unsigned(settlement['depth'])
-        if retired is not None:
-            snapshot = settlement.get('nativeSettlement')
-            require(isinstance(snapshot, dict) and snapshot.get('safe'), 'settled response lacks a native safe block')
-            return (unsigned(retired), hash64(snapshot['safe']), depth)
-        require(isinstance(settlement.get('securityCertificationPremise'), str) and settlement['securityCertificationPremise'].strip(),
-                'protected settlement lacks the Gate C certification premise')
-        frontier = unsigned(settlement['safeFrontierDaa'])
-        require(frontier >= accepted, 'settled frontier precedes the worker UTXO')
-        return (None, frontier, unsigned(settlement['safeFrontierBlueScore']), depth)
-
-    require(len({settlement_anchor(row) for row in rows}) == 1,
+    require(len({receipt_settlement_anchor(row['settlement'], accepted) for row in rows}) == 1,
             'receipt peers disagree on the settlement anchor at the same sink')
     return rows
 
