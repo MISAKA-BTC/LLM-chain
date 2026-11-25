@@ -568,3 +568,68 @@ async fn round16_archival_to_genesis_node_over_tcp() {
     source.stop().await;
     result.expect("Round 16 TCP IBD did not reach tip parity within the short fixture budget");
 }
+
+#[test]
+#[ignore = "requires the preserved private Round 16 database"]
+fn round16_build_validate_pruning_history_with_storage_cap() {
+    use crate::pipeline::virtual_processor::tests::{
+        g14_registration_e2e::private_moe2::arm_private_registration,
+        rfc12_zero_dns_matrix::{FENCE, parts_custom},
+    };
+    use kaspa_utils::storage_budget::{self, STORAGE_TMP_DIR, StorageBudget, StorageBudgetConfig, StorageCategory};
+    const WORKER: &str = "MISAKA_ROUND16_PROOF_SCRATCH_WORKER";
+    if let Some(root) = std::env::var_os(WORKER) {
+        let root = std::path::PathBuf::from(root);
+        let budget = StorageBudget::new(StorageBudgetConfig::for_cap(root.clone(), 30_000_000_000));
+        budget.assign_path(root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill);
+        budget.refresh();
+        assert!(storage_budget::install_global(budget.clone()).is_ok());
+        let db_path = root.join("archive");
+        copy_closed_fixture_db(&required_path("MISAKA_PRIVATE_GENESIS_SUFFIX_DB"), &db_path);
+        let (mut cfg, _, _, _) = parts_custom(Some(FENCE), false, |params| arm_private_registration(params, true));
+        cfg.is_archival = true;
+        cfg.process_genesis = false;
+        let db = ConnBuilder::default().with_files_limit(20).with_db_path(db_path).with_create_if_missing(false).build().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let source = TestConsensus::with_db(db, &cfg, tx);
+        let point = source.pruning_point();
+        assert_eq!(source.get_header(point).unwrap().daa_score, 13798);
+        let started = Instant::now();
+        let history = source.try_get_pruning_point_proof().unwrap();
+        let built = started.elapsed();
+        assert_eq!(history[0].last().unwrap().hash, point);
+        assert_eq!(history.iter().map(Vec::len).sum::<usize>(), 27826);
+        source.validate_pruning_proof_standalone(&history).unwrap();
+        let completed = budget.refresh();
+        assert_eq!(completed.reserved[StorageCategory::IbdSpill.index()], 0);
+        assert_eq!(std::fs::read_dir(root.join(STORAGE_TMP_DIR)).unwrap().count(), 0);
+        eprintln!("Round 16: built in {built:?}, validated in {:?}", started.elapsed() - built);
+        return;
+    }
+
+    let root = kaspa_database::utils::get_kaspa_tempdir();
+    let name = format!("{}::round16_build_validate_pruning_history_with_storage_cap", module_path!().split_once("::").unwrap().1);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", &name, "--nocapture"])
+        .env(WORKER, root.path())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let scratch = root.path().join(STORAGE_TMP_DIR);
+    let mut peak = 0;
+    loop {
+        peak = peak.max(storage_budget::disk_usage(&scratch));
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("Round 16 pruning history exceeded the short fixture budget");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(peak > 0);
+    eprintln!("Round 16: sampled peak scratch allocation {peak} bytes");
+}

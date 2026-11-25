@@ -130,7 +130,9 @@ pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths)
 /// the factory; the retention janitor registers itself).
 pub fn register_basic_reclaimers(budget: &Arc<StorageBudget>, log_dir: Option<PathBuf>) {
     let tmp = budget.root().join(STORAGE_TMP_DIR);
-    budget.register_reclaimer(FnReclaimer::new("abandoned-temp-files", move |_mode| reclaim_temp_dir(&tmp, STORAGE_TMP_HORIZON)));
+    budget.register_reclaimer(FnReclaimer::new("abandoned-temp-files", move |_mode| {
+        reclaim_temp_dir(&tmp, STORAGE_TMP_HORIZON).saturating_add(kaspa_database::pruning_scratch::reclaim(&tmp, STORAGE_TMP_HORIZON))
+    }));
     // Also the OS temp dir's leftovers of earlier (uncapped) runs of this node — spill files are
     // unlinked at creation on unix, so a visible one is a crash leftover — and the pruning-proof
     // builder's temp DBs (`$TMP/rusty-kaspa/*`), which a crash can orphan.
@@ -159,7 +161,7 @@ fn reclaim_os_temp_leftovers(tmp: &Path) -> u64 {
             }
         }
     }
-    freed.saturating_add(reclaim_temp_dir(&tmp.join("rusty-kaspa"), STORAGE_TMP_HORIZON))
+    freed.saturating_add(kaspa_database::pruning_scratch::reclaim(&tmp.join("rusty-kaspa"), STORAGE_TMP_HORIZON))
 }
 
 /// The bytes one log rotation needs while it writes the compressed archive next to the live file —

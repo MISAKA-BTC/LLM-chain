@@ -357,3 +357,17 @@ cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-
 保存2世代×3ピアで選択ブロック、state root、巻戻し件数と実受賞のoutpoint・金額が[保存時の証跡](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-cold-award-settlement.json)と一致した。各ピアの選択先端DAAは8602世代で8602・8601・8602、8667世代で全て8667。全6件で320,084,650,080 sompiの報酬の受付DAAは7867、frontierは7866、未決済だった。
 
 決済の短時間試験9件とRPCの試験2件が成功した。決済fixtureでは共通の親から同じDAAの子を2つfoldし、双方で自分のhashによる照会が通り、相手のhashによる照会が拒否された。実受賞の決済後reorgと後続Gate C成立の実証は未達。
+
+### Pruned IBDの履歴構築・検証用の一時RocksDB
+
+供給側のpruning履歴構築と受信側の検証は、従来OSの一時領域にRocksDBを作り、ノードの容量集計から漏れていた。容量制限付きノードでは両方を `storage-tmp` 以下に置き、開始前にWAL・compaction・manifest・ログ用に352 MiBを予約する。実ファイルも定期集計に含める。352 MiBは一時増幅の予算で、実データを含むDB全体のサイズは処理した履歴に依存する。
+
+最後のDB参照を閉じると一時世代と予約を解放する。Unixの異常終了後は、専用マーカー、経過時間、所有ロックの解放を確認できた世代だけを回収する。所有者不明の旧一時ディレクトリは保持する。Unix以外では正常終了時の解放に対応する。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-database --lib -- --test-threads=1
+cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib processes::pruning_proof:: -- --test-threads=1
+MISAKA_PRIVATE_GENESIS_SUFFIX_DB="$sealed_round16_db" cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib round16_build_validate_pruning_history_with_storage_cap -- --ignored --nocapture --test-threads=1
+```
+
+30,000,000,000バイト上限の短時間fixtureで、Round 16台帳の複製からpruning point DAA 13798の履歴27,826ヘッダー枠を34.41秒で構築し、独立検証が23.76秒で成功した。100 ms間隔で観測した一時DBの最大割当は138,063,872バイト。処理後の一時世代数と未解放予約はともに0。試験前後に原本118ファイルのSHA-256が保存manifestと一致した。DB層33件、pruning履歴の単体試験33件も成功。Round 16全体のTCP同期、S3の後続決済、定常運転時の最大使用量はこの測定の対象外。

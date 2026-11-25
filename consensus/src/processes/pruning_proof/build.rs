@@ -327,7 +327,7 @@ impl PruningProofManager {
         pp: BlockHash,
         prev_descriptor: Option<&PruningProofDescriptor>,
     ) -> ProofInternalResult<PruningProofDescriptor> {
-        let (_db_lifetime, temp_db) = kaspa_database::create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let temp_db = kaspa_database::pruning_scratch::open().map_err(|e| build_error(format!("local proof scratch: {e}")))?;
         let pp_header = self
             .headers_store
             .get_header_with_block_level(pp)

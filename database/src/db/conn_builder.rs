@@ -181,6 +181,14 @@ macro_rules! default_opts {
 }
 
 impl ConnBuilder<PathBuf, false, Unspecified, i32> {
+    /// Used for transient stores where failure to open the directory must abort the operation.
+    pub(crate) fn try_build(self) -> std::io::Result<Arc<DB>> {
+        let options = (|| -> Result<_, kaspa_utils::fd_budget::Error> { default_opts!(self) })();
+        let (opts, guard) = options.map_err(std::io::Error::other)?;
+        let inner = <DBWithThreadMode<MultiThreaded>>::open(&opts, &self.db_path).map_err(std::io::Error::other)?;
+        Ok(Arc::new(DB::new_from_native_directory_factory_v1(inner, guard, self.wal_dir.is_none())))
+    }
+
     pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
         let (opts, guard) = default_opts!(self)?;
         let db = Arc::new(DB::new_from_native_directory_factory_v1(

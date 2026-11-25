@@ -7,6 +7,7 @@ mod key;
 mod writer;
 
 pub mod palw_positive_recovery;
+pub mod pruning_scratch;
 pub mod registry;
 mod set_access;
 pub mod storage_generations;

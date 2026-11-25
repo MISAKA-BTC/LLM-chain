@@ -355,13 +355,11 @@ pub fn reclaim_temp_dir(dir: &Path, horizon: Duration) -> u64 {
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        let old = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age >= horizon);
-        if !old {
+        if !meta.is_file() || !meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= horizon) {
             continue;
         }
-        let bytes = if meta.is_dir() { disk_usage(&path) } else { allocated_bytes(&meta) };
-        let removed = if meta.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-        if removed.is_ok() {
+        let bytes = allocated_bytes(&meta);
+        if std::fs::remove_file(&path).is_ok() {
             freed = freed.saturating_add(bytes);
         }
     }

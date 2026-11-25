@@ -13,10 +13,7 @@ use kaspa_consensus_core::{
     pruning::{PruningPointProof, PruningProofMetadata},
 };
 use kaspa_core::info;
-use kaspa_database::{
-    prelude::{CachePolicy, ConnBuilder, StoreResultUnitExt},
-    utils::DbLifetime,
-};
+use kaspa_database::prelude::{CachePolicy, StoreResultUnitExt};
 use kaspa_pow::calc_block_level_check_pow_with_heartbeat;
 use kaspa_utils::vec::VecExtensions;
 use parking_lot::RwLock;
@@ -62,8 +59,6 @@ struct ProofContext {
 
     pp_header: Arc<Header>,
     _pp_level: BlockLevel,
-
-    _db_lifetime: DbLifetime,
 }
 
 struct ProofLevelContext<'a> {
@@ -183,7 +178,9 @@ impl ProofContext {
         // Initialize stores
         //
 
-        let (db_lifetime, db) = kaspa_database::create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let db = kaspa_database::pruning_scratch::open().map_err(|e| {
+            PruningImportError::PruningPointImportContextUnavailable(ppm.genesis_hash, format!("local proof scratch: {e}"))
+        })?;
         let cache_policy = CachePolicy::Count(2 * ppm.pruning_proof_m as usize);
         let headers_store =
             Arc::new(DbHeadersStore::new(db.clone(), CachePolicy::Count(headers_estimate), CachePolicy::Count(headers_estimate)));
@@ -448,7 +445,6 @@ impl ProofContext {
         let selected_tip_by_level = selected_tip_by_level.into_iter().map(|selected_tip| selected_tip.unwrap()).collect();
 
         let ctx = ProofContext {
-            _db_lifetime: db_lifetime,
             _headers_store: headers_store,
             ghostdag_stores,
             _relations_stores: relations_stores,
@@ -1072,12 +1068,12 @@ mod zero_contribution_parent_work_tests {
         ghostdag: Arc<DbGhostdagStore>,
         relations: DbRelationsStore,
         reachability: Arc<RwLock<DbReachabilityStore>>,
-        _lifetime: DbLifetime,
+        _lifetime: kaspa_database::utils::DbLifetime,
     }
 
     impl WorkDag {
         fn new() -> Self {
-            let (lifetime, db) = kaspa_database::create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let (lifetime, db) = kaspa_database::create_temp_db!(kaspa_database::prelude::ConnBuilder::default().with_files_limit(10));
             let cache = CachePolicy::Count(32);
             let headers = Arc::new(DbHeadersStore::new(db.clone(), cache, cache));
             let ghostdag = Arc::new(DbGhostdagStore::new(db.clone(), 0, cache, cache));
