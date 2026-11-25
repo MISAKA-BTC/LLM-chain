@@ -2438,9 +2438,10 @@ impl VirtualStateProcessor {
             &ctx.ghostdag_data,
             header.daa_score,
         );
-        let coinbase_parent = parent_state.filter(|_| ctx.palw_manifest_requests_v3.is_some());
+        // The validation walk still holds the selected parent until this candidate commits.
+        // Reuse it for inclusion pricing even when the block carries no Manifest request.
         let CandidateCoinbaseInputsV3 { validator_reward_outputs, carve, inclusion, own_subsidy } =
-            self.coinbase_inputs_for_candidate_v3(ctx, selected_parent_bond_view, header, &txs, &mergeset_non_daa, coinbase_parent)?;
+            self.coinbase_inputs_for_candidate_v3(ctx, selected_parent_bond_view, header, &txs, &mergeset_non_daa, parent_state)?;
         self.verify_coinbase_transaction(
             &txs[0],
             header.daa_score,
