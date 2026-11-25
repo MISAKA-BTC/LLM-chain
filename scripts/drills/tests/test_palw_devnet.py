@@ -404,6 +404,36 @@ with patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}), pa
             (target / 'ledger').write_bytes(b'after restore')
             self.assertEqual(payload.stat().st_size, 1 << 20)
 
+    def test_full_copy_shares_internal_hardlinks_only_within_each_generation(self):
+        import errno
+        import os
+        from unittest.mock import patch
+        from palw_devnet_snapshot import copy_stopped_tree
+        from palw_devnet_storage import StorageScope, measure_tree
+
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_snapshot.clone_regular_file',
+                side_effect=OSError(errno.ENOTSUP, 'reflinks unavailable')):
+            source, image, restored = (Path(tmp) / name for name in ('source', 'image', 'restored'))
+            (source / 'checkpoint').mkdir(parents=True)
+            payload = b'court' * 200_000
+            (source / 'data.sst').write_bytes(payload)
+            os.link(source / 'data.sst', source / 'checkpoint/alias.sst')
+            os.link(source / 'data.sst', Path(tmp) / 'external.sst')
+            copy_stopped_tree(source, image)
+            copy_stopped_tree(image, restored)
+            self.assertFalse(os.path.samefile(source / 'data.sst', image / 'data.sst'))
+            self.assertFalse(os.path.samefile(restored / 'data.sst', image / 'data.sst'))
+            for tree in (image, restored):
+                self.assertTrue(os.path.samefile(tree / 'data.sst', tree / 'checkpoint/alias.sst'))
+                self.assertEqual((tree / 'data.sst').stat().st_nlink, 2)
+                allocation = measure_tree(tree, lambda _: None, StorageScope())['other']
+                self.assertEqual(allocation['allocatedBytes'], (tree / 'data.sst').stat().st_blocks * 512)
+                self.assertEqual(allocation['logicalBytes'], len(payload))
+            (restored / 'checkpoint/alias.sst').write_bytes(b'new work')
+            self.assertEqual((restored / 'data.sst').read_bytes(), b'new work')
+            self.assertEqual((image / 'data.sst').read_bytes(), payload)
+            self.assertEqual((Path(tmp) / 'external.sst').read_bytes(), payload)
+
     def test_full_copy_keeps_sparse_ledger_holes_under_reserve(self):
         import errno
         from types import SimpleNamespace

@@ -233,6 +233,8 @@ pub enum StorageRefusalReason {
     PhysicalVolume,
     /// The node cannot measure the physical free space on its data volume.
     UnknownVolume,
+    /// Allocated bytes in a managed path could not be measured.
+    UnknownUsage,
     /// The node is in the low-space PAUSED state.
     Paused,
 }
@@ -244,6 +246,7 @@ impl fmt::Display for StorageRefusal {
             StorageRefusalReason::CategoryBudget => "the category budget",
             StorageRefusalReason::PhysicalVolume => "the physical volume",
             StorageRefusalReason::UnknownVolume => "unavailable physical free-space measurement",
+            StorageRefusalReason::UnknownUsage => "incomplete managed-path measurement",
             StorageRefusalReason::Paused => "the low-space pause",
         };
         write!(
@@ -386,6 +389,8 @@ pub type FreeSpaceProbe = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 /// One measurement.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StorageSnapshot {
+    /// When false, scanned and charge retain the most recent complete scan.
+    pub usage_known: bool,
     pub scanned: [u64; STORAGE_CATEGORY_COUNT],
     pub reserved: [u64; STORAGE_CATEGORY_COUNT],
     pub charge: [u64; STORAGE_CATEGORY_COUNT],
@@ -402,10 +407,11 @@ impl StorageSnapshot {
         let cats =
             StorageCategory::ALL.iter().map(|c| format!("{}={}", c.name(), self.charge[c.index()])).collect::<Vec<_>>().join(" ");
         format!(
-            "storage: {} of {} bytes charged (headroom {}{}), {}",
+            "storage: {} of {} bytes charged (headroom {}{}{}), {}",
             self.charge_total,
             self.cap_bytes,
             self.headroom,
+            if self.usage_known { "" } else { ", usage unknown" },
             if self.paused { ", PAUSED" } else { "" },
             cats
         )
@@ -414,6 +420,7 @@ impl StorageSnapshot {
 
 #[derive(Default)]
 struct State {
+    usage_known: bool,
     scanned: [u64; STORAGE_CATEGORY_COUNT],
     reserved: [u64; STORAGE_CATEGORY_COUNT],
     physical_free: Option<u64>,
@@ -431,6 +438,7 @@ pub struct StorageBudget {
     reclaimers: Mutex<Vec<Arc<dyn StorageReclaimer>>>,
     pause_hooks: Mutex<Vec<PauseHook>>,
     probe: FreeSpaceProbe,
+    measurement_lock: Mutex<()>,
     resumed: event_listener::Event,
     paused_flag: AtomicBool,
 }
@@ -445,17 +453,19 @@ impl StorageBudget {
     pub fn with_probe(mut config: StorageBudgetConfig, probe: FreeSpaceProbe) -> Arc<Self> {
         config.resume_margin_bytes = config.resume_margin_bytes.max(config.safety_margin_bytes);
         let root = config.root.clone();
-        let physical_free = probe(&root);
-        Arc::new(Self {
+        let budget = Arc::new(Self {
             config,
-            state: Mutex::new(State { physical_free, ..State::default() }),
+            state: Mutex::new(State::default()),
             paths: Mutex::new(vec![(root, StorageCategory::Other)]),
             reclaimers: Mutex::new(Vec::new()),
             pause_hooks: Mutex::new(Vec::new()),
             probe,
+            measurement_lock: Mutex::new(()),
             resumed: event_listener::Event::new(),
             paused_flag: AtomicBool::new(false),
-        })
+        });
+        budget.refresh_measurement();
+        budget
     }
 
     pub fn config(&self) -> &StorageBudgetConfig {
@@ -553,6 +563,9 @@ impl StorageBudget {
     }
 
     fn headroom(&self, state: &State) -> u64 {
+        if !state.usage_known {
+            return 0;
+        }
         let (_, total) = self.charges(state);
         let cap_headroom = self.config.cap_bytes.saturating_sub(total);
         match state.physical_free {
@@ -581,6 +594,9 @@ impl StorageBudget {
             return refusal(StorageRefusalReason::Paused, 0);
         }
         let Some(free) = state.physical_free else { return refusal(StorageRefusalReason::UnknownVolume, 0) };
+        if !state.usage_known {
+            return refusal(StorageRefusalReason::UnknownUsage, 0);
+        }
         let i = category.index();
         // The charge of the category and of the whole root once this reservation is added.
         let (charge, total) = self.charges(state);
@@ -622,10 +638,19 @@ impl StorageBudget {
         category: StorageCategory,
         bytes: u64,
     ) -> Result<StorageReservation, StorageRefusal> {
-        let free = (self.probe)(&self.config.root);
-        self.state.lock().physical_free = free;
-        if free.is_none() {
-            return Err(StorageRefusal { category, requested: bytes, reason: StorageRefusalReason::UnknownVolume, available: 0 });
+        self.refresh_measurement();
+        {
+            let state = self.state.lock();
+            let reason = if state.physical_free.is_none() {
+                Some(StorageRefusalReason::UnknownVolume)
+            } else if !state.usage_known {
+                Some(StorageRefusalReason::UnknownUsage)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(StorageRefusal { category, requested: bytes, reason, available: 0 });
+            }
         }
         self.run_reclaimers(ReclaimMode::Obsolete);
         self.refresh_measurement();
@@ -643,6 +668,12 @@ impl StorageBudget {
 
     /// Run every reclaimer once; the bytes they report freed.
     pub fn run_reclaimers(&self, mode: ReclaimMode) -> u64 {
+        {
+            let state = self.state.lock();
+            if !state.usage_known || state.physical_free.is_none() {
+                return 0;
+            }
+        }
         let reclaimers: Vec<_> = self.reclaimers.lock().clone();
         let mut freed = 0u64;
         for r in reclaimers {
@@ -666,10 +697,15 @@ impl StorageBudget {
 
     /// Scan and probe, without changing the pause state.
     pub fn refresh_measurement(&self) {
+        let _measurement = self.measurement_lock.lock();
         let scanned = self.scan();
         let free = (self.probe)(&self.config.root);
         let mut state = self.state.lock();
-        state.scanned = scanned;
+        state.usage_known = scanned.is_ok();
+        match scanned {
+            Ok(counts) => state.scanned = counts,
+            Err(error) => log::warn!("[storage] incomplete allocation scan: {error}"),
+        }
         state.physical_free = free;
     }
 
@@ -677,31 +713,36 @@ impl StorageBudget {
     /// reclaims under pressure; pause hooks run (outside the lock) on entry. Returns the snapshot.
     pub fn refresh(&self) -> StorageSnapshot {
         self.refresh_measurement();
-        let short = {
+        let shortfall = || {
             let state = self.state.lock();
             let headroom = self.headroom(&state);
             // Below the margin — or still paused and not yet back above the resume margin — reclaim
             // first: data may have become reclaimable since the last tick.
-            (state.physical_free.is_some()
+            (state.usage_known
+                && state.physical_free.is_some()
                 && (headroom < self.config.safety_margin_bytes || (state.paused && headroom < self.config.resume_margin_bytes)))
                 .then(|| self.config.resume_margin_bytes - headroom.min(self.config.resume_margin_bytes))
         };
-        if let Some(need) = short {
+        if shortfall().is_some() {
             self.run_reclaimers(ReclaimMode::Obsolete);
-            self.run_reclaimers(ReclaimMode::UnderPressure { need });
             self.refresh_measurement();
+            if let Some(need) = shortfall() {
+                self.run_reclaimers(ReclaimMode::UnderPressure { need });
+                self.refresh_measurement();
+            }
         }
         let (entered, left) = {
             let mut state = self.state.lock();
             let headroom = self.headroom(&state);
             let mut entered = false;
             let mut left = false;
-            if !state.paused && (state.physical_free.is_none() || headroom < self.config.safety_margin_bytes) {
+            if !state.paused && (!state.usage_known || state.physical_free.is_none() || headroom < self.config.safety_margin_bytes) {
                 state.paused = true;
                 state.paused_since = Some(Instant::now());
                 self.paused_flag.store(true, Ordering::Release);
                 entered = true;
-            } else if state.paused && state.physical_free.is_some() && headroom >= self.config.resume_margin_bytes {
+            } else if state.paused && state.usage_known && state.physical_free.is_some() && headroom >= self.config.resume_margin_bytes
+            {
                 state.paused = false;
                 state.paused_since = None;
                 self.paused_flag.store(false, Ordering::Release);
@@ -711,7 +752,7 @@ impl StorageBudget {
         };
         if entered {
             log::warn!(
-                "[storage] physical free space unavailable or headroom under the safety margin of {} bytes: PAUSING write intake (IBD, block relay, block submission). \
+                "[storage] capacity measurement unavailable or headroom under the safety margin of {} bytes: PAUSING write intake (IBD, block relay, block submission). \
                  State is flushed; nothing is invalidated. The node resumes once {} bytes are free under the cap.",
                 self.config.safety_margin_bytes,
                 self.config.resume_margin_bytes
@@ -736,6 +777,7 @@ impl StorageBudget {
         let state = self.state.lock();
         let (charge, charge_total) = self.charges(&state);
         StorageSnapshot {
+            usage_known: state.usage_known,
             scanned: state.scanned,
             reserved: state.reserved,
             charge,
@@ -764,24 +806,33 @@ impl StorageBudget {
     }
 
     /// Allocated bytes per category, from a walk of the root and every registered path.
-    fn scan(&self) -> [u64; STORAGE_CATEGORY_COUNT] {
+    fn scan(&self) -> std::io::Result<[u64; STORAGE_CATEGORY_COUNT]> {
         let paths = self.paths.lock().clone();
         let mut out = [0u64; STORAGE_CATEGORY_COUNT];
-        let root = &self.config.root;
-        // Walk the root, plus every registered path that is not under it (e.g. an external WAL dir).
-        let mut tops: Vec<PathBuf> = vec![root.clone()];
-        for (p, _) in &paths {
-            if !p.starts_with(root) && !tops.iter().any(|t| p.starts_with(t)) {
-                tops.push(p.clone());
+        // An external assignment may itself contain other assignments or the managed root.
+        // Walk each outermost tree once, still attributing files by the longest prefix.
+        for (top, _) in &paths {
+            if paths.iter().any(|(other, _)| other != top && top.starts_with(other)) {
+                continue;
             }
-        }
-        for top in tops {
-            walk(&top, 0, &mut |file, bytes| {
+            let mut charge = |file: &Path, bytes| {
                 let category = classify(&paths, file);
                 out[category.index()] = out[category.index()].saturating_add(bytes);
-            });
+            };
+            if top != &self.config.root {
+                match std::fs::metadata(top) {
+                    Ok(meta) if meta.is_file() => {
+                        charge(top, allocated_bytes(&meta));
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", top.display()))),
+                }
+            }
+            walk(top, &mut charge)?;
         }
-        out
+        Ok(out)
     }
 }
 
@@ -798,23 +849,32 @@ fn classify(paths: &[(PathBuf, StorageCategory)], file: &Path) -> StorageCategor
     category
 }
 
-const MAX_WALK_DEPTH: usize = 16;
-
-fn walk(dir: &Path, depth: usize, f: &mut impl FnMut(&Path, u64)) {
-    if depth > MAX_WALK_DEPTH {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        // Never follow a symlink: the managed root is what is measured.
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if meta.is_dir() {
-            walk(&path, depth + 1, f);
-        } else if meta.is_file() {
-            f(&path, allocated_bytes(&meta));
+/// Do not follow descendant symlinks. A missing entry is normal during compaction,
+/// and optional assigned paths may not exist yet. Other errors invalidate the scan.
+fn walk(top: &Path, f: &mut impl FnMut(&Path, u64)) -> std::io::Result<()> {
+    use std::{fs, io::ErrorKind};
+    let mut dirs = vec![top.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", dir.display()))),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", path.display()))),
+            };
+            if meta.is_dir() {
+                dirs.push(path);
+            } else if meta.is_file() {
+                f(&path, allocated_bytes(&meta));
+            }
         }
     }
+    Ok(())
 }
 
 /// The bytes a file occupies on disk (allocated blocks on unix, so preallocated WAL tails count).
@@ -837,7 +897,7 @@ pub fn disk_usage(path: &Path) -> u64 {
         return allocated_bytes(&meta);
     }
     let mut total = 0u64;
-    walk(path, 0, &mut |_, b| total = total.saturating_add(b));
+    let _ = walk(path, &mut |_, b| total = total.saturating_add(b));
     total
 }
 
@@ -1079,6 +1139,76 @@ mod tests {
         b.assign_path(root.join("logs"), StorageCategory::Logs);
         b.assign_path(root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill);
         b
+    }
+
+    #[test]
+    fn deep_storage_and_overlapping_external_paths_are_charged_once() {
+        let dir = tempdir("deep-overlap");
+        let root = dir.join("home");
+        let external = dir.join("external");
+        let data = root.join("nested/".repeat(24)).join("court");
+        let wal = external.join("wal/000001.log");
+        write_file(&data, MB);
+        write_file(&wal, MB);
+        let budget = budget_50mb(&root, 100 * MB);
+        budget.assign_path(external.clone(), StorageCategory::Other);
+        budget.assign_path(external.join("wal"), StorageCategory::WalMaintenance);
+        let log = dir.join("outside.log");
+        write_file(&log, MB);
+        budget.assign_path(log.clone(), StorageCategory::Logs);
+        let snap = budget.refresh();
+        assert!(snap.usage_known);
+        let court_bytes = allocated_bytes(&std::fs::metadata(&data).unwrap());
+        let wal_bytes = allocated_bytes(&std::fs::metadata(&wal).unwrap());
+        assert_eq!(snap.scanned[StorageCategory::WalMaintenance.index()], wal_bytes);
+        let log_bytes = allocated_bytes(&std::fs::metadata(log).unwrap());
+        assert_eq!(snap.scanned[StorageCategory::Logs.index()], log_bytes);
+        assert_eq!(snap.charge_total, court_bytes + wal_bytes + log_bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn obsolete_cleanup_that_restores_headroom_skips_pressure_collection() {
+        let root = tempdir("recovered-after-obsolete");
+        let free = Arc::new(Mutex::new(0));
+        let probe = free.clone();
+        let budget =
+            StorageBudget::with_probe(StorageBudgetConfig::for_cap(root.clone(), 50 * MB), Arc::new(move |_| Some(*probe.lock())));
+        budget.register_reclaimer(FnReclaimer::new("recover", move |mode| {
+            assert!(matches!(mode, ReclaimMode::Obsolete));
+            *free.lock() = 100 * MB;
+            1
+        }));
+        let measured = budget.refresh();
+        assert!(!measured.paused && measured.headroom > 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_scan_preserves_charge_and_pauses_without_reclamation() {
+        let dir = tempdir("incomplete");
+        let root = dir.join("home");
+        write_file(&root.join("court"), MB);
+        let budget = budget_50mb(&root, 100 * MB);
+        let normal = budget.refresh();
+        assert!(normal.charge_total > 0);
+        // A path component stopped being a directory. The volume itself is still measurable.
+        let external = dir.join("external");
+        std::fs::write(&external, b"file").unwrap();
+        budget.assign_path(external.join("wal"), StorageCategory::WalMaintenance);
+        budget.register_reclaimer(FnReclaimer::new("unexpected collection", |_| panic!("incomplete scan triggered deletion")));
+        assert_eq!(budget.reserve_after_reclaim(StorageCategory::Logs, 1).unwrap_err().reason, StorageRefusalReason::UnknownUsage);
+        assert_eq!(budget.reserve(StorageCategory::Logs, 1).unwrap_err().reason, StorageRefusalReason::UnknownUsage);
+        let failed = budget.refresh();
+        assert!(!failed.usage_known && failed.paused && failed.physical_free.is_some());
+        assert_eq!((failed.scanned, failed.headroom), (normal.scanned, 0));
+        std::fs::remove_file(&external).unwrap();
+        std::fs::create_dir(&external).unwrap();
+        let recovered = budget.refresh();
+        assert!(recovered.usage_known && !recovered.paused);
+        assert_eq!(recovered.scanned, normal.scanned);
+        assert!(budget.reserve(StorageCategory::Logs, 1).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

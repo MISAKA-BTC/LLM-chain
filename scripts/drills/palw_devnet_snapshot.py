@@ -203,18 +203,36 @@ def copy_regular_file(path, target, min_free_bytes):
 def copy_stopped_tree(source, destination, *, min_free_bytes=0):
     # Reserve applies to the destination volume. Reflinks cost metadata now;
     # a filesystem without reflinks must be able to afford each full payload.
+    _copy_stopped_tree(source, destination, min_free_bytes, {})
+
+
+def _copy_stopped_tree(source, destination, min_free_bytes, copied_links):
     check_copy_space(destination.parent, min_free_bytes)
     destination.mkdir(mode=0o700)
     for path in source.iterdir():
         target = destination / path.name
         info = path.lstat()
         if stat.S_ISDIR(info.st_mode):
-            copy_stopped_tree(path, target, min_free_bytes=min_free_bytes)
+            _copy_stopped_tree(path, target, min_free_bytes, copied_links)
         elif stat.S_ISLNK(info.st_mode):
             target.symlink_to(os.readlink(path))
             copy_metadata(path, target)
         elif stat.S_ISREG(info.st_mode):
-            copy_regular_file(path, target, min_free_bytes)
+            inode = info.st_dev, info.st_ino
+            prior = copied_links.get(inode) if info.st_nlink > 1 else None
+            if prior is None:
+                copy_regular_file(path, target, min_free_bytes)
+                if info.st_nlink > 1:
+                    copied_links[inode] = target
+            else:
+                # Link only inside this new destination. A restored writable DB
+                # must never acquire a writable alias into a saved generation.
+                try:
+                    os.link(prior, target)
+                except OSError as error:
+                    if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM, errno.EMLINK, errno.EXDEV):
+                        raise
+                    copy_regular_file(path, target, min_free_bytes)
         else:
             raise ValueError(f'unsupported snapshot entry: {path}')
         if stat.S_ISREG(info.st_mode):

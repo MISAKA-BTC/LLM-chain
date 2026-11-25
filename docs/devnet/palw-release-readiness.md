@@ -1474,3 +1474,23 @@ cargo +1.93.0 --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
 修正後、trusted block処理で照合するgenesisは、ローカル設定から再構成した全ヘッダーフィールドが一致し、取引・EVM payloadとも空のものに限る。TCP試験は2回成功（0.98秒、0.91秒）。DAA 3のpruning pointに登録モデル・TIR・MOE2市場の行があり、stagingの生成・採用を確認した。DAA 11で全PALW状態と派生index、全35 UTXO、pruning pointの全carriage、TIR登録情報が一致。受信側の接続とワーカーを閉じ、管理DBが選んだconsensusを再オープンして同じ比較に成功した。初回の終端rootは `53dc6fcfe99aa6990f02956fd8a48739443818f549e33dc668b4ac3b1bd21560a6a520b644a3358af27a6cf5c291760f9c1027d24f7ac332a4a9e6eb53a6e517`。
 
 同じconsensusテストバイナリで `only_the_configured_header_only_genesis_matches_the_window` と `t12_a_moved_pruning_point_s_proof_builds_validates_and_applies_at_225` が各1件成功。前者は完全なgenesisブロック、余分なEVM payload、旧ハッシュに含まれないヘッダーフィールドの差を除外する。未決Court・Gate C、未消費Ticket、未決済報酬、TB1/FOW1/QF1/MAD2固有の非空状態を持つP2P参加、および当該受信ノードでのreorg往復は引き続き未検証。この試験の一時DBはRAM上に置いた。
+
+### 第14回　実媒体の容量判定と容量監視の修正
+
+作業媒体の空きは4,884,262,912 Bで、必要な12,884,901,888 Bまで8,000,638,976 B不足した。Round 16測定器の開始前検査でも12 GiB下限で拒否され、子プロセス、受信DB、ログのいずれも作成されなかった。新しい実媒体IBD、同時compaction、世代交代のピーク、継続稼働予算の合格は未確認。公開対象全経路の接続条件も残っており、第15回の最終総合試験の開始条件は満たしていない。
+
+停止中のS3ホームと隣接する10世代ディレクトリを読み取り専用で再計測した。142,483個の一意な通常ファイルで論理270,484,801,065 B、割当合計270,798,884,864 B、APFSのファイル専有領域40,815,775,744 B。割当には世代間の共有extentが重複する。専有領域には共有extentが入らず、集合全体の正確な物理占有量は求めていない。10ディレクトリにrolling markerは0件。DAA 8602で実受賞claimに属する名前付き資料は3ピア計24,633,344 B、Gate C待ちの後続claimは1,605,632 B。各ファイルの内容を世代manifestのSHA-256と照合した。これらの件別計測から共有journal・SSTを含む限界費用は算出できない。[世代別内訳・ピア別の資料とハッシュ](../evidence/palw/pruned-ibd-2026-11-25/s3-cold-generation-budget.json)
+
+通常の容量監視では深さ制限による未計上と、管理ルートの外に重なる登録先がある場合の二重加算を修正した。走査失敗時は最後の完全な集計を保持し、容量不明を記録して新規予約を拒否する。監視tickは書き込みを停止し、再計測が成功して再開余裕を満たした時に再開する。回収後に実測し直し、不要データの整理だけで余裕が戻れば圧迫時の回収を省く。測定器には子プロセス終了時のサンプルとログを含む合計60 GB上限を追加した。
+
+snapshot・restoreでは、入力ツリー内で同一inodeのファイルをコピー先の世代内で共有する。原本・保存世代・書込可能な復元先は相互に独立。RAM上の短時間fixtureにS3の実際の後続claim資料1件とそのcheckpoint用リンクを置き、reflinkなしのコピーを比較した。通常ファイルの割当が3,203,072 Bから1,601,536 Bに減り、復元後の書き込みでも原本・世代manifestと同じ内容を保存した。この50%は同一ファイルに2名があるfixtureの結果で、S3全体の削減率ではない。
+
+検証はRust 1.93.0のkaspa-utilsライブラリ28件成功、既存expiring_cache試験1件ignored。このうち容量予算15件成功。Pythonのsnapshot等29件、閉鎖DBコピー4件、容量測定器5件成功。閉鎖DBコピーは空き約360 MiBのRAM媒体で既定の512 MiB下限により2件が失敗したため、小さい一時DBをAPFS上で再実行し4件すべて成功した。これらは短時間fixtureである。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-utils --lib -- --test-threads=1
+for suite in test_palw_devnet.py test_copy_closed_rocksdb.py test_measure_round16_receiver.py; do
+  python3 -m unittest discover -s scripts/drills/tests -p "$suite" || exit 1
+done
+scripts/palw-devnet storage --home "$HOME/.local/share/misaka-tfo3-award/network-s3"
+```
