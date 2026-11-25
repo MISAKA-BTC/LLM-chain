@@ -180,13 +180,7 @@ async fn retained_source_tcp_pruned_ibd(rows: bool) {
     let target_management = ConnBuilder::default().with_files_limit(20).with_db_path(run.join("target-management")).build().unwrap();
     let source_path = reserve_existing_entry_v1(source_management.clone(), &source_root);
     let target_path = reserve_existing_entry_v1(target_management.clone(), &target_root);
-    // Only scratch source receives the native whole-DB checkpoint. Target is
-    // initialized independently with this exact private fixture's genesis alone.
-    let source_db =
-        ConnBuilder::default().with_files_limit(20).with_db_path(original.clone()).with_create_if_missing(false).build().unwrap();
-    rocksdb::checkpoint::Checkpoint::new(&**source_db).unwrap().create_checkpoint(&source_path).unwrap();
-    drop(source_db);
-    eprintln!("PRUNED_WIRE_V1 source={original:?} original_open_may_recover=true source_must_be_closed=true run={run:?}");
+    copy_closed_fixture_db(&original, &source_path);
     let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(target_path).build().unwrap();
     let (seed_tx, _seed_rx) = async_channel::unbounded();
     let seed = t12_genesis_chain_on(TestConsensus::with_db(seed_db.clone(), &cfg, seed_tx), &cfg, &bundle, &premine, &floats);
@@ -487,12 +481,7 @@ async fn round16_archival_to_genesis_node_over_tcp() {
         (root, management, path, Arc::new(ConsensusNotificationRoot::new(tx)), rx)
     };
     let (src_root, src_management, src_path, src_notifications, _src_rx) = directories("archive");
-    std::fs::create_dir(&src_path).unwrap();
-    for entry in std::fs::read_dir(original).unwrap() {
-        let entry = entry.unwrap();
-        assert!(entry.file_type().unwrap().is_file());
-        std::fs::copy(entry.path(), src_path.join(entry.file_name())).unwrap();
-    }
+    copy_closed_fixture_db(&original, &src_path);
     let (dst_root, dst_management, dst_path, dst_notifications, _dst_rx) = directories("pruned");
     let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(dst_path).build().unwrap();
     let (tx, _rx) = async_channel::unbounded();

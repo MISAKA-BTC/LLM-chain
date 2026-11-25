@@ -269,3 +269,20 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus
 `python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'` は100件成功。選択親とvirtual DAAそれぞれの移動、個別照会の親・DAA・モデルの不一致、epoch最終DAAでの不足、同一DAAの別親での枠回復を検査した。DAA 8602・8667の保存世代をそれぞれ3ピアで `--cold-award-settlement` により再照合し、同じ受賞outpoint、受付7867、frontier 7866、未決済を確認した。待機枠のfixtureは後続attemptの実受理を実証するものではない。
 
 同じビルドで `palw_state_v2::tests::bond_budget_fold_v1::` の34件が0.11秒で成功した。devnet管理26件も成功。保存世代の `--cold-lead-room` を再実行し、候補DAA 8603、8604、8668の残量と判定が各3ピアで上表と一致した。
+
+### Pruned IBD試験での保存台帳の扱い
+
+保存済みのmaterial・FP台帳を使うnative importとTCP IBD試験、およびRound 16の復旧・TCP IBD試験は、RocksDBを開く前に作業用DBを作成する。macOSとLinuxではdevnet snapshotと同じファイル複製処理を使い、clone非対応時は疎ファイルのデータ区間をコピーする。コピー先には512 MiBの空きを残す。POSIXでは別プロセスがRocksDBの既存LOCKを共有ロックし、稼働中のwriterと競合した時はコピーを開始しない。LOCKがまだないcheckpointでは、コピー中に最初のwriterがLOCKを作成すると作業コピーを破棄する。
+
+Round 16保存DBをmacOSの同一APFS volumeで複製した。元のLOCKを除く117ファイルのSHA-256が既存manifestと一致した。コピーは0.141秒、論理871,189,299バイト、コピー直後のファイル専有データは0バイト。ディレクトリ・ファイルシステムの管理領域はこの値に含まない。別の短時間 fixture ではRocksDBの同期WAL書込後、SST生成前にプロセスを終了した。コピー上で値を復旧して更新した後も、原本7ファイルすべてのSHA-256が一致した。
+
+`python3 -m unittest discover -s scripts/drills/tests -p test_copy_closed_rocksdb.py` は4件、`test_palw_devnet.py` は26件成功。前者は同時writer、コピー中のwriter起動、未開封checkpoint、容量不足と既存のコピー先を検査する。この測定はmacOS上で行った。
+
+S3でもDAA 8602・8667のpeer 0を各1回複製し、作業コピーから実受賞を照合した。それぞれ163ファイル、論理11,100,459,593バイトと11,256,999,196バイトで、複製直後のAPFS専有データはともに0バイト。元の世代ごとのsink、state root、報酬outpoint、受付7867、frontier 7866、未決済状態が一致した。[S3の作業コピー測定](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-closed-db-copies.json)
+
+```sh
+python3 scripts/drills/copy_closed_rocksdb.py "$db" "$scratch"
+"$reader" --cold-award-settlement "$scratch" "$policy" "$salt" "$receipt_block"
+```
+
+新しいコピー経路を通る `verify_recovery_pruning_snapshot_at_selected_successor` は1.17秒で成功した。Round 16のDAA 13798でUTXO 73件、EVM commitment、クラス宣言2件、直後のヘッダーに対するPALW rootを照合した。復旧の前後で原本118ファイルのSHA-256が保存manifestに一致した。空の受信ノードへのTCP IBD完了は引き続き未確認。

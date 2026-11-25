@@ -3,6 +3,7 @@
 //! Explicit opt-in: --ignored --exact <this-test>; missing source is FAILURE.
 //! No P2P transport, crash, campaign, K3 or settlement-policy acceptance claim.
 use super::*;
+use crate::pipeline::virtual_processor::tests::copy_closed_fixture_db;
 use kaspa_consensus_core::{
     blockstatus::BlockStatus,
     pruning::{PruningImportSessionV1, PruningProofMetadata},
@@ -52,17 +53,8 @@ async fn retained_source_fresh_pruned_import_and_one_native_block_then_cold_reop
     assert_eq!(reader.expected_tip, tip);
     assert_eq!((reader.simulated_time, reader.nonce), (manifest.simulated_time, manifest.nonce));
 
-    // ConnBuilder has no read-only open mode. The original must be CLOSED; its
-    // exclusive RocksDB open can perform recovery. No Consensus/native writer is
-    // constructed over it. Only the native RocksDB checkpoint is used for work.
-    let source_db =
-        ConnBuilder::default().with_files_limit(20).with_db_path(original.clone()).with_create_if_missing(false).build().unwrap();
     let scratch_path = run.join("source-checkpoint");
-    rocksdb::checkpoint::Checkpoint::new(&**source_db).unwrap().create_checkpoint(&scratch_path).unwrap();
-    drop(source_db);
-    eprintln!(
-        "PRUNED_IMPORT_V1 source={original:?} scratch={scratch_path:?} original_open_may_recover=true source_must_be_closed=true target_is_empty=true"
-    );
+    copy_closed_fixture_db(&original, &scratch_path);
 
     let scratch_db =
         ConnBuilder::default().with_files_limit(20).with_db_path(scratch_path.clone()).with_create_if_missing(false).build().unwrap();

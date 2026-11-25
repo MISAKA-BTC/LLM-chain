@@ -183,6 +183,20 @@ def copy_file_data(source, target, floor):
                     remaining -= len(chunk)
 
 
+def copy_regular_file(path, target, min_free_bytes):
+    check_copy_space(target.parent, min_free_bytes)
+    try:
+        clone_regular_file(path, target)
+    except OSError as error:
+        if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV, errno.EINVAL, errno.ENOSYS):
+            raise
+        copy_file_data(path, target, min_free_bytes)
+        copy_metadata(path, target)
+    else:
+        if sys.platform != 'darwin':
+            copy_metadata(path, target)
+
+
 def copy_stopped_tree(source, destination, *, min_free_bytes=0):
     # Reserve applies to the destination volume. Reflinks cost metadata now;
     # a filesystem without reflinks must be able to afford each full payload.
@@ -197,17 +211,7 @@ def copy_stopped_tree(source, destination, *, min_free_bytes=0):
             target.symlink_to(os.readlink(path))
             copy_metadata(path, target)
         elif stat.S_ISREG(info.st_mode):
-            check_copy_space(destination, min_free_bytes)
-            try:
-                clone_regular_file(path, target)
-            except OSError as error:
-                if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV, errno.EINVAL, errno.ENOSYS):
-                    raise
-                copy_file_data(path, target, min_free_bytes)
-                copy_metadata(path, target)
-            else:
-                if sys.platform != 'darwin':
-                    copy_metadata(path, target)
+            copy_regular_file(path, target, min_free_bytes)
         else:
             raise ValueError(f'unsupported snapshot entry: {path}')
         if stat.S_ISREG(info.st_mode):

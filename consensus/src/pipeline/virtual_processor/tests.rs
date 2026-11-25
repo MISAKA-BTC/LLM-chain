@@ -27,6 +27,13 @@ mod tir_original_quote_parent_v1;
 mod rfc0018_dag_siblings;
 mod rfc18_dag_width;
 
+fn copy_closed_fixture_db(source: &std::path::Path, target: &std::path::Path) {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts/drills/copy_closed_rocksdb.py");
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let status = std::process::Command::new(python).arg(script).arg(source).arg(target).status().expect("run closed DB copier");
+    assert!(status.success(), "could not copy sealed DB {source:?} into {target:?}");
+}
+
 struct OnetimeTxSelector {
     txs: Option<Vec<Transaction>>,
     rejected: bool,

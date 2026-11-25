@@ -314,7 +314,7 @@ fn open_private_snapshot(path: &Path) -> std::sync::Arc<kaspa_database::prelude:
 #[test]
 #[ignore = "requires the preserved private Round 16 ConsensusV2 database"]
 fn verify_recovery_pruning_snapshot_at_selected_successor() {
-    use std::{fs, path::PathBuf};
+    use std::path::PathBuf;
     use crate::{
         model::stores::{
             headers::{DbHeadersStore, HeaderStoreReader},
@@ -330,12 +330,7 @@ fn verify_recovery_pruning_snapshot_at_selected_successor() {
     let source = PathBuf::from(std::env::var_os("MISAKA_PRIVATE_GENESIS_SUFFIX_DB").unwrap());
     let copy_dir = kaspa_database::utils::get_kaspa_tempdir();
     let copy = copy_dir.path().join("db");
-    fs::create_dir(&copy).unwrap();
-    for entry in fs::read_dir(&source).unwrap() {
-        let entry = entry.unwrap();
-        assert!(entry.file_type().unwrap().is_file());
-        fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
-    }
+    crate::pipeline::virtual_processor::tests::copy_closed_fixture_db(&source, &copy);
     let (mut config, _, _, _) = parts_custom(Some(FENCE), false, |params| arm_private_registration(params, true));
     config.is_archival = true;
     let original = open_private_snapshot(&source);
