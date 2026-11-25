@@ -16143,6 +16143,7 @@ fn apply_palw_transition_v7_inner(
         extras,
     )?;
     ordered_prefix::apply_ordered_prefix_v1(&mut builder, parent, ctx, accepted_objects)?;
+    qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
     if let Some(court) = private_qf1_court {
         qf1_terminal_court::fold_terminal_court(&mut builder, parent.last_point().map(|point| point.block), ctx, court)?;
     }
@@ -21714,6 +21715,7 @@ pub struct PalwTransitionExtrasV1 {
     pub private_moe2_registration: bool,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
+    pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.
     /// Archive replay resolves it at the original point, never today's tip.
     pub protected_planning_v3: Option<crate::palw_positive_contract_v2::ProtectedPlanningDeclarationV3>,

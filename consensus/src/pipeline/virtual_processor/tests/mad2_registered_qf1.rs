@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::stores::virtual_state::VirtualStateStoreReader;
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{
     AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_latest_qf1_work_vote,
@@ -45,6 +46,7 @@ use kaspa_consensus_core::{acceptance_data::AcceptedTxEntry, palw_model_pause_v1
 async fn include_control(
     node: &mut Rig,
     tx: kaspa_consensus_core::tx::Transaction,
+    expected_charge: u64,
 ) -> (Vec<kaspa_consensus_core::tx::UtxoEntry>, u64, Hash64, AcceptedTxEntry) {
     let id = tx.id();
     let mut checked = kaspa_consensus_core::tx::MutableTransaction::from_tx(tx.clone());
@@ -54,6 +56,9 @@ async fn include_control(
     let candidate = stable_panel::heartbeat_with_transactions(node, new_miner_data(), vec![tx]);
     let carrier = node.take(candidate, "funded control carrier").await;
     await_certificate_fixture_checkpoint(node, &carrier.header).await;
+    let vp = node.vp();
+    let reward = vp.virtual_stores.read().state.get().unwrap().mergeset_rewards[&carrier.hash()].total_fees;
+    assert_eq!(reward, fee - expected_charge);
     let next = stable_panel::heartbeat(node, new_miner_data());
     let accepting = node.take(next, "funded control acceptance").await;
     await_certificate_fixture_checkpoint(node, &accepting.header).await;
@@ -61,6 +66,18 @@ async fn include_control(
     let accepted = data.iter().find(|row| row.block_hash == carrier.hash()).unwrap();
     let entry = accepted.accepted_transactions.iter().find(|entry| entry.transaction_id == id).unwrap();
     (entries, fee, accepted.block_hash, entry.clone())
+}
+
+fn resume_burn_peer(node: &Rig, db: TestConsensus) -> Rig {
+    let parts = (node.config.clone(), node.bundle.clone(), vec![], vec![]);
+    let chain = super::super::super::t12_round_lane_e2e::t12_reopened_chain(
+        db, &node.config, &node.bundle, node.chain.ctx.simulated_time, node.chain.nonce_for_reopen(),
+    );
+    let mut peer = Rig::resumed(chain, &parts, node.wallets.clone(), node.nonce + 100);
+    if node.api().has_validation_time_for_test() {
+        stable_panel::arm(&mut peer);
+    }
+    peer
 }
 
 async fn burn_preflight(
@@ -150,12 +167,13 @@ async fn burn_preflight(
     assert_eq!((resumed.receipt.paused(), resumed.receipt.generation(), resumed.charge, resumed.collectible), (false, 2, 20, 80));
     assert_eq!(state.state_root(), before);
     assert!(state.model_market(&model.class).is_some() && state.mad2_verified_ballot(vote_block).is_some());
-    // Follow the native change through two accepted spends. The governance
-    // receipts below are projections until the consensus fee fold owns them.
+    // Follow the same change across two accepted spends. Compare the funded
+    // profile with the legacy network where the full fee is collectible.
     use kaspa_consensus_core::tx::{Transaction, TransactionInput, TransactionOutpoint, TransactionOutput};
     let pause_tx = stable_panel::evidence_transactions(node, [pause.payload(&[])]).pop().unwrap();
     let funding = pause_tx.inputs[0].previous_outpoint;
-    let (inputs, fee, source, entry) = include_control(node, pause_tx.clone()).await;
+    let funded = node.config.params.private_mad2_burn_policy().is_some();
+    let (inputs, fee, source, entry) = include_control(node, pause_tx.clone(), if funded { 10 } else { 0 }).await;
     let position = CarrierPosition::from_entry(source, &entry);
     let start_amount = inputs[0].amount;
     let paid = ValidatedTransaction { tx: &pause_tx, entries: inputs, calculated_fee: fee };
@@ -194,7 +212,18 @@ async fn burn_preflight(
         node.config.params.storage_mass_parameter,
     );
     let (_, after_pause) = node.chain.tip_state();
-    let (inputs, resume_fee, resume_source, resume_entry) = include_control(node, resume_tx.clone()).await;
+    if funded {
+        assert_eq!(after_pause.model_burn_receipt(model.class), Some(first.receipt));
+    }
+    let fork_dir = kaspa_database::utils::get_kaspa_tempdir();
+    let mut fork = funded.then(|| {
+        let path = fork_dir.path().join("before-resume");
+        node.api().checkpoint_database(&path);
+        let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+        resume_burn_peer(node, cold)
+    });
+    let before_resume = node.chain.sink();
+    let (inputs, resume_fee, resume_source, resume_entry) = include_control(node, resume_tx.clone(), if funded { 20 } else { 0 }).await;
     assert_eq!(inputs, vec![change]);
     let paid = ValidatedTransaction { tx: &resume_tx, entries: inputs, calculated_fee: resume_fee };
     let position = CarrierPosition::from_entry(resume_source, &resume_entry);
@@ -234,6 +263,71 @@ async fn burn_preflight(
     let final_change = node.api().get_virtual_utxo_entry(TransactionOutpoint::new(resume_tx.id(), 0)).unwrap();
     assert_eq!(start_amount - final_change.amount, fee + resume_fee);
     assert_eq!(first.collectible + second.collectible + 30, fee + resume_fee);
+    if funded {
+        let (tip, final_state) = node.chain.tip_state();
+        assert_eq!(final_state.model_burn_receipt(model.class), Some(second.receipt));
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let path = dir.path().join("mad2-resumed");
+        node.api().checkpoint_database(&path);
+        let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+        let vp = cold.virtual_processor();
+        let (cold_tip, restored) = vp.palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
+        assert_eq!((cold_tip, restored.state_root()), (tip, final_state.state_root()));
+        assert_eq!(restored.model_burn_receipt(model.class), Some(second.receipt));
+        let (_, delta) = vp.palw_state_v2_store.read().delta_of(tip).unwrap();
+        let prior = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&restored, &delta, &node.bundle.state).unwrap();
+        assert_eq!(prior.model_burn_receipt(model.class), Some(first.receipt));
+        assert_eq!(prior.last_point().unwrap().block, resume_source);
+        assert_ne!(before_resume, resume_source);
+        // Spend the same change on the competing branch with a stale predecessor.
+        // Its ordinary fee is collectible, while its governance operation is refused.
+        let mut resumed_branch = resume_burn_peer(node, cold);
+        let peer = fork.as_mut().unwrap();
+        let stale = Control { predecessor: carrier::initial_predecessor(network, model.class), ..resume };
+        let stale_sig = libcrux_ml_dsa::ml_dsa_87::sign(
+            &TestConsensus::palw_v2_registry_keypair(card).signing_key, &stale.resume_message(), carrier::RESUME_DOMAIN, [101; 32],
+        ).unwrap();
+        let mut conflict = Transaction::new(
+            crate::constants::TX_VERSION, vec![TransactionInput::new(change_out, vec![], 0, 1)],
+            resume_tx.outputs.clone(), 0, resume_tx.subnetwork_id.clone(), 0, stale.payload(stale_sig.as_ref()),
+        );
+        let change = peer.api().get_virtual_utxo_entry(change_out).unwrap();
+        super::super::super::t12_round_lane_e2e::sign_spend(&mut conflict, change, payer, node.config.params.storage_mass_parameter);
+        let conflict_out = TransactionOutpoint::new(conflict.id(), 0);
+        let (_, _, competitor, _) = include_control(peer, conflict, 0).await;
+        let mut branch = vec![peer.api().get_block(competitor).unwrap(), peer.api().get_block(peer.chain.sink()).unwrap()];
+        {
+            let next = stable_panel::heartbeat(peer, new_miner_data());
+            let block = peer.take(next, "extend MAD2 branch without valid resume").await;
+            await_certificate_fixture_checkpoint(peer, &block.header).await;
+            branch.push(block);
+        }
+        for block in branch {
+            stable_panel::arrive(node, block, "competing MAD2 spend").await;
+        }
+        let (selected, current) = node.chain.tip_state();
+        assert_eq!(selected, peer.chain.sink(), "common={} resume_tip={} competing_status={:?} selected_daa={} common_daa={}",
+            before_resume, tip, node.api().block_status(peer.chain.sink()), node.chain.daa_of(selected), node.chain.daa_of(before_resume));
+        assert_eq!(current.state_root(), peer.chain.tip_state().1.state_root());
+        assert_eq!(current.model_burn_receipt(model.class), Some(first.receipt));
+        assert!(node.api().get_virtual_utxo_entry(TransactionOutpoint::new(resume_tx.id(), 0)).is_none());
+        let replaced = node.api().get_virtual_utxo_entry(conflict_out).unwrap();
+        assert_eq!(Some(replaced.clone()), peer.api().get_virtual_utxo_entry(conflict_out));
+        assert_eq!((replaced.amount, &replaced.script_public_key), (final_change.amount, &final_change.script_public_key));
+        for _ in 0..3 {
+            let next = stable_panel::heartbeat(&mut resumed_branch, new_miner_data());
+            let block = resumed_branch.take(next, "extend original MAD2 resume branch").await;
+            await_certificate_fixture_checkpoint(&resumed_branch, &block.header).await;
+            stable_panel::arrive(node, block, "return to the valid resume").await;
+        }
+        let (selected, reapplied) = node.chain.tip_state();
+        assert_eq!(selected, resumed_branch.chain.sink());
+        assert_eq!(reapplied.state_root(), resumed_branch.chain.tip_state().1.state_root());
+        assert_eq!(reapplied.model_burn_receipt(model.class), Some(second.receipt));
+        assert_eq!(node.api().get_virtual_utxo_entry(TransactionOutpoint::new(resume_tx.id(), 0)), Some(final_change));
+        assert!(node.api().get_virtual_utxo_entry(conflict_out).is_none());
+        peer_log!("MAD2 selected receipt, collectible fees and change UTXO verified across A-B-A");
+    }
     peer_log!("MAD2 native-funded burn preflight pause=10 resume=20 owner and predecessor checked");
 }
 

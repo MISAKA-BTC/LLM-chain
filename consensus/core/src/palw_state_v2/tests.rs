@@ -29156,6 +29156,7 @@ mod evm_market {
         PalwTransitionExtrasV1 {
             private_moe2_registration: false,
             private_moe2_exec_close: None,
+            private_model_burns: Vec::new(),
             protected_planning_v3: None,
             claim_local_legacy_retention_fixture_v50: false,
             original_archive_data_observer_v16: false,
@@ -29482,6 +29483,7 @@ mod evm_market {
         let dormant = PalwTransitionExtrasV1 {
             private_moe2_registration: false,
             private_moe2_exec_close: None,
+            private_model_burns: Vec::new(),
             protected_planning_v3: None,
             claim_local_legacy_retention_fixture_v50: false,
             original_archive_data_observer_v16: false,

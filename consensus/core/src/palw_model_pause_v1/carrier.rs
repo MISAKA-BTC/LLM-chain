@@ -2,6 +2,9 @@
 //! row, the native carrier position and the fee remaining after senior charges.
 //! A successful preflight has no ledger or coinbase effect on its own.
 use super::*;
+
+crate::palw_native_resource_v1::native_struct!(Receipt; state, operation);
+crate::palw_native_resource_v1::native_struct!(FundedControl; predecessor, receipt, charge, collectible);
 use crate::{
     hashing::{
         sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
@@ -59,6 +62,9 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    pub fn class(&self) -> Hash64 {
+        self.state.class
+    }
     pub fn paused(&self) -> bool {
         self.state.mode == ModelPauseModeV1::Paused
     }
@@ -67,7 +73,20 @@ impl Receipt {
     }
 }
 
+/// Bound for the isolated native fee profile, across the entire accepting mergeset.
+pub const MAX_FUNDED_CONTROLS: usize = 16;
+
+pub fn control_class(tx: &crate::tx::Transaction) -> Option<Hash64> {
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+        return None;
+    }
+    let mut bytes = tx.payload.strip_prefix(TAG)?;
+    Some(<Control as borsh::BorshDeserialize>::deserialize(&mut bytes).ok()?.intent.class)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FundedControl {
+    pub(crate) predecessor: Option<Receipt>,
     pub receipt: Receipt,
     pub charge: u64,
     pub collectible: u64,
@@ -177,5 +196,5 @@ pub fn preflight(
             .finalize()
             .into(),
     );
-    Ok(FundedControl { receipt: Receipt { state: plan.next, operation }, charge: body.burn, collectible })
+    Ok(FundedControl { predecessor: previous.copied(), receipt: Receipt { state: plan.next, operation }, charge: body.burn, collectible })
 }

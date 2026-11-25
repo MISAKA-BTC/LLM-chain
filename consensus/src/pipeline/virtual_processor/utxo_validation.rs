@@ -248,6 +248,8 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// Filled only while a V2 bundle is installed AND the rent fence is armed, so on every shipped
     /// preset it is empty and costs one `is_some_and`.
     pub palw_v2_accepted_tx_fees: std::collections::HashMap<TransactionId, u64>,
+    /// Accepted control receipts whose burns were withheld in this UTXO pass.
+    pub private_model_burns: Vec<kaspa_consensus_core::palw_model_pause_v1::carrier::FundedControl>,
     /// Actual accepted carrier fee remaining after mandatory released-bond burn.
     /// The raw fee map above retains its existing meaning.
     pub palw_v2_rent_available_fees: std::collections::HashMap<TransactionId, u64>,
@@ -535,6 +537,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.validator_rewarded_keys.clear();
         self.validator_quality_subpool = 0;
         self.reserve_balance_after = 0;
+        self.private_model_burns.clear();
         self.palw_v2_accepted_tx_fees.clear();
         self.palw_v2_rent_available_fees.clear();
         self.palw_tfp1_history_seeds_v1.clear();
@@ -578,6 +581,7 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_v2_unentitled_blues: BlockHashSet::default(),
             palw_v2_receipt_v4_payouts: BlockHashMap::default(),
             palw_v2_bond_burns: Default::default(),
+            private_model_burns: Vec::new(),
             palw_v2_accepted_tx_fees: Default::default(),
             palw_v2_rent_available_fees: Default::default(),
             palw_tfp1_history_accepting_point_v1: None,
@@ -1227,6 +1231,7 @@ impl VirtualStateProcessor {
     ) -> Result<(), NativeCoverageV1> {
         // One material preimage for the complete UTXO candidate: tokenizer and
         // Manifest lookahead, Round fees, accepted handoffs and miner rewards.
+        use kaspa_consensus_core::palw_model_pause_v1::carrier::{self as model_burn, CarrierPosition, FundedControl};
         let batch_material_schedule = self.palw_material_schedule_v3(pov_daa_score).ok();
         let collectible_fee = |tx: &Transaction, fee: u64, burned: u64, source_daa: u64| {
             let remaining = self.palw_fee_before_batch_v1(tx, fee, burned, pov_daa_score);
@@ -1471,6 +1476,41 @@ impl VirtualStateProcessor {
                 })
                 .transpose()?;
 
+            // Project on a body-local prefix. A refused Round discards all of its controls.
+            let mut burn_trial: Vec<(TransactionId, FundedControl)> = Vec::new();
+            if let Some(policy) = self.private_model_burn_policy {
+                for (offset, (tx, index)) in validated_transactions.iter().enumerate() {
+                    if ctx.private_model_burns.len() + burn_trial.len() >= model_burn::MAX_FUNDED_CONTROLS {
+                        break;
+                    }
+                    let Some(class) = model_burn::control_class(tx.tx) else { continue };
+                    let unavailable = || NativeCoverageV1::unsupported::<Self>("model burn", "missing selected PALW state");
+                    let state = case_source_state.ok_or_else(unavailable)?;
+                    let Some(authority) = state.mad2_admission_authority() else { continue };
+                    let bundle = self.palw_v2_bundle.as_ref().ok_or_else(unavailable)?;
+                    let previous = burn_trial.iter().rev().map(|(_, control)| control)
+                        .chain(ctx.private_model_burns.iter().rev()).find(|control| control.receipt.class() == class)
+                        .map(|control| control.receipt).or_else(|| state.model_burn_receipt(class));
+                    let senior = bond_filter.map_or(0, |filter| {
+                        filter.burn_owed(tx.tx).saturating_add(filter.escrow_burned(tx.tx, &tx.entries))
+                    });
+                    let before_relay = collectible_fee(tx.tx, tx.calculated_fee, senior, source_daa);
+                    let ordinal = ctx.accepted_tx_ids.len() + offset;
+                    let relay = match_relay(ordinal, merged_block, tx.tx, tx.calculated_fee, senior, before_relay)?;
+                    let tip = relay.map_or(before_relay, |fees| fees.credited_tip());
+                    // The tokenizer and Manifest carriers have disjoint tags.
+                    let position = CarrierPosition::from_entry(merged_block, &AcceptedTxEntry {
+                        transaction_id: tx.id(), index_within_block: *index,
+                    });
+                    if let Ok(control) = model_burn::preflight(
+                        state, bundle, self.palw_network_domain_v2(), authority.policy, policy, previous.as_ref(),
+                        pov_daa_score, position, tx, tip,
+                    ) {
+                        burn_trial.push((tx.id(), control));
+                    }
+                }
+            }
+
             // A permit grants execution rights, but cannot mint monetary R.
             // Reserve the entire actual collectible native fee before any
             // transaction changes the UTXO diff, accepted IDs or MuHash. On a
@@ -1503,6 +1543,7 @@ impl VirtualStateProcessor {
                         .map_or(ordinary_tip, |row| row.fee.collectible_fee);
                     let tip =
                         manifest_trial.as_ref().map_or(Ok(tip), |trial| trial.collectible_v3(first_ordinal + offset, tx.tx, tip))?;
+                    let tip = burn_trial.iter().find(|(id, _)| *id == tx.id()).map_or(tip, |(_, control)| control.collectible);
                     Ok(sum.checked_add(tip))
                 })?;
                 let income = maximum.map(|maximum_sompi| kaspa_consensus_core::palw_bond_budget_v1::PalwRoundFeeIncomeV1 {
@@ -1833,6 +1874,16 @@ impl VirtualStateProcessor {
                 } else {
                     0
                 };
+                let model_burn = if let Some((_, control)) = burn_trial.iter().find(|(id, _)| *id == validated_tx.id()) {
+                    if credited_tip.checked_sub(control.charge) != Some(control.collectible) || batch_fee.is_some() {
+                        return Err(NativeCoverageV1::unsupported::<Self>("model burn", "fee projection differs from native acceptance"));
+                    }
+                    credited_tip = control.collectible;
+                    ctx.private_model_burns.push(*control);
+                    control.charge
+                } else {
+                    0
+                };
                 if validated_tx.tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
                     && validated_tx.tx.payload.get(..8) == Some(&[1, 0, 176, 2, 0, 1, 0, 14])
                 {
@@ -1844,7 +1895,7 @@ impl VirtualStateProcessor {
                 let finality_base = if self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(pov_daa_score)) {
                     credited_tip
                 } else {
-                    validated_tx.calculated_fee - fees.map_or(0, |fees| fees.relay_charge()) - manifest_burn
+                    validated_tx.calculated_fee - fees.map_or(0, |fees| fees.relay_charge()) - manifest_burn - model_burn
                 };
                 finality_fee += palw_finality_collectible_fee_v1(validated_tx.tx, finality_base, finality_fee_active);
             }

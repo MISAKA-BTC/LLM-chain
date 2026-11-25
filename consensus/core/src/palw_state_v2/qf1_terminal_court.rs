@@ -96,6 +96,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unallocated TB1 Court row key");
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
+        b'u' => <(Hash64, Hash64, u64, bool, Hash64)>::scan_native_wire_v1(frame),
         b'p' => Proposal::scan_native_wire_v1(frame),
         b'g' => Hash64::scan_native_wire_v1(frame),
         b'q' => VerifiedBallot::scan_native_wire_v1(frame),
@@ -192,6 +193,10 @@ impl PalwChainStateV2 {
         let proposal: Proposal = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'p', &anchor.as_bytes()))?;
         let daa = self.last_point()?.daa_score;
         Some(if daa < proposal.deadline_exclusive { Mad2Undecided::Pending(proposal) } else { Mad2Undecided::Expired(proposal) })
+    }
+
+    pub fn model_burn_receipt(&self, class: Hash64) -> Option<crate::palw_model_pause_v1::carrier::Receipt> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'u', &class.as_bytes()))
     }
 
     pub fn mad2_open_proposal(&self, anchor: Hash64) -> Option<Proposal> {
@@ -469,6 +474,19 @@ impl PalwChainStateV2 {
         let status = self.qf1_court_status(original);
         status.refuted || self.qf1_court_holds_open(original, &status)
     }
+}
+
+pub(super) fn fold_model_burns(
+    builder: &mut TransitionBuilder<'_>, controls: &[crate::palw_model_pause_v1::carrier::FundedControl],
+) -> Result<(), PalwStateV2Error> {
+    for control in controls {
+        let class = control.receipt.class();
+        if builder.state.model_burn_receipt(class) != control.predecessor {
+            return Err(PalwStateV2Error::DeltaMismatch("model burn predecessor changed during fee collection"));
+        }
+        builder.write_kernel_row(TABLE, key(b'u', &class.as_bytes()), Some(borsh::to_vec(&control.receipt).expect("fixed burn receipt")))?;
+    }
+    Ok(())
 }
 
 pub(super) fn fold_terminal_court(

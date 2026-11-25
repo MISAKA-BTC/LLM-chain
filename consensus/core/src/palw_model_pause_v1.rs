@@ -3,6 +3,11 @@
 
 pub mod carrier;
 
+use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1};
+
+crate::palw_native_resource_v1::native_enum!(ModelPauseModeV1; Active, Paused);
+crate::palw_native_resource_v1::native_struct!(ModelPauseStateV1; class, artifact_root, generation, mode);
+
 use std::num::NonZeroU64;
 
 use crate::{

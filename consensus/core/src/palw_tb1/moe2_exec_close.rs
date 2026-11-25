@@ -266,6 +266,9 @@ pub fn verify_exec_close_with_rules(
             let program = programs.get(&descriptor).ok_or_else(|| invalid("missing EXEC ballot program"))?;
             let model = crate::palw_qf1::readout_court::ReadoutRegistration::from_exec(&row).map_err(invalid)?;
             for branch in [preparation_state, parent] {
+                if branch.model_burn_receipt(model.class).is_some_and(|receipt| receipt.paused()) {
+                    return Err(invalid("EXEC mining intent targets a burn-paused additional model"));
+                }
                 let latest = model.latest_additional_ballot(branch, config, program).map_err(invalid)?;
                 if !latest.is_some_and(|(head, vote)| head == accepted && vote.yes) {
                     return Err(invalid("EXEC mining intent requires the signed current YES at preparation and close"));

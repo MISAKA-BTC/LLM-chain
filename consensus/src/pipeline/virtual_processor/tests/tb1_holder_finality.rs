@@ -2860,6 +2860,8 @@ async fn run(stable: bool, registered: bool) {
                         legacy.genesis = generations.unwrap();
                         assert!(legacy.private_mad2_generations() && !legacy.private_mad2_exec_intent());
                         kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_exec_intent_genesis(&base, &bootstrap, panel)
+                    } else if std::env::var("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").as_deref() == Ok("burn") {
+                        kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_burn_genesis(&base, &bootstrap, panel)
                     } else {
                         generations
                     }
@@ -2875,7 +2877,8 @@ async fn run(stable: bool, registered: bool) {
             }
         });
         if native_certificate_fixture() {
-            config.params.blockrate.finality_depth = 1;
+            // The burn fixture switches a two-block spend and acceptance pair below finality.
+            config.params.blockrate.finality_depth = if config.params.private_mad2_burn_policy().is_some() { 8 } else { 1 };
             config.params.blockrate.pruning_depth = 12;
             config.is_archival = true;
         }

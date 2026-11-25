@@ -464,6 +464,7 @@ pub fn palw_private_moe2_tb1_panel_genesis(
 const RETAINED_EXEC_ROOTS_MARKER: &[u8] = b"MD2PNL6";
 const RETAINED_PANEL_MARKER: &[u8] = b"MD2PNL5";
 const MAD2_EXEC_INTENT_MARKER: &[u8] = b"MD2PNL4";
+const MAD2_BURN_MARKER: &[u8] = b"MD2BURN";
 const MAD2_GENERATION_MARKER: &[u8] = b"MD2PNL3";
 const MAD2_BALLOT_LEDGER_MARKER: &[u8] = b"MD2PNL2";
 const MAD2_AUTHORITY_MARKER: &[u8] = b"MD2PNL1";
@@ -495,6 +496,13 @@ pub fn palw_private_mad2_generation_genesis(
     panel: Hash64,
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
     mad2_ledger_genesis(base, plan, panel, MAD2_GENERATION_MARKER)
+}
+
+/// Test-only fee schedule and generation ledger, isolated from earlier histories.
+pub fn palw_private_mad2_burn_genesis(
+    base: &crate::config::genesis::GenesisBlock, plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan, panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    mad2_ledger_genesis(base, plan, panel, MAD2_BURN_MARKER)
 }
 
 /// Isolate the new EXEC close receipt semantics from earlier private histories.
@@ -536,7 +544,7 @@ fn mad2_ledger_genesis(
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
     let tail = &profile[marker..];
-    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER))?;
+    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -613,8 +621,17 @@ impl Params {
         let plan = self.private_tb1_bootstrap_plan()?;
         let payload = self.genesis.coinbase_payload;
         let end = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len())?;
-        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_EXEC_INTENT_MARKER, 4), (RETAINED_PANEL_MARKER, 5), (RETAINED_EXEC_ROOTS_MARKER, 6)]
+        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_BURN_MARKER, 4), (MAD2_EXEC_INTENT_MARKER, 4), (RETAINED_PANEL_MARKER, 5), (RETAINED_EXEC_ROOTS_MARKER, 6)]
             .into_iter().find(|(marker, _)| payload[..end].ends_with(marker)).map(|(_, version)| (plan, version))
+    }
+
+    pub fn private_mad2_burn_policy(&self) -> Option<crate::palw_model_pause_v1::ModelPauseBurnPolicyV1> {
+        use std::num::NonZeroU64;
+        self.private_mad2_plan()?;
+        let payload = self.genesis.coinbase_payload;
+        let end = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len())?;
+        payload[..end].ends_with(MAD2_BURN_MARKER).then_some(())?;
+        crate::palw_model_pause_v1::ModelPauseBurnPolicyV1::new(NonZeroU64::new(10)?, NonZeroU64::new(20)?).ok()
     }
 
     pub fn private_mad2_ballot_ledger(&self) -> bool {

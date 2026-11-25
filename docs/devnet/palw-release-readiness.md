@@ -1352,3 +1352,20 @@ done
 - `cargo test -p kaspa-consensus --features evm --lib mad2_reads_yes_and_no_from_separate_native_proposals -- --test-threads=1` は1件成功（0.55秒）。旧profileでYES・NOの読取り、重い実分岐への切替と置換された開票への競合署名の拒否を確認した。
 
 第9回の終了条件のうち、burn停止・解除の原子的確定は未達。短時間試験では同じお釣りを使う2件の支払と、10・20 sompiを引く事前計算までを実行した。次の実装箇所は `calculate_utxo_state_with_funded_candidates_v1` のRound収入予約・最終徴収額と、同じaccepted transactionの選択台帳更新である。両者の同時確定と枝変更後の世代・残高照合を必要とする。第14回の全対象判定の計画は維持し、この未達項目を継続する。
+
+### 第9回の継続・MAD2 burnの徴収、停止世代、A→B→A
+
+専用の隔離genesis `MD2BURN` に、停止10・解除20 sompi、accepting mergesetあたり成功操作16件までの試験規則を割り当てた。これらの値は公開用パラメーターの採択を要する。既存のgenesisは従来の手数料を徴収する。
+
+通常のUTXO検証で、実入力、手数料の先行控除、登録者署名、元の収録ブロックと位置、直前の操作、世代、期限を照合する。受理されるbodyだけが、Roundの収入予約と最終徴収額に同じburnを適用する。選択台帳にはclassごとの最新receiptを記録し、巻戻しに必要な旧値は既存のdeltaに保存する。同じ停止取引が別の収録位置で採用されると操作IDが変わり、元の操作を参照した解除は拒否される。追加モデルのEXEC採掘意図は準備時点とclose選択親の両方で停止行を照合する。
+
+第8回のRust・tokenizer設定を使用し、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear` と以下の値で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1` を逐次実行した。
+
+- `MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=burn` は4回連続成功（8.09、8.02、8.04、8.12秒）。登録、YES/NOの世代履歴、同一のお釣りで支払った停止・解除、実際の徴収額、RocksDB再オープン後のPALW rootと操作IDを照合した。
+- 選択枝Aで解除世代2、競合枝Bで旧前操作による解除を拒否して停止世代1、Aの再採用で再び同じ操作IDの世代2となった。Bの競合取引は通常手数料を支払い、AとBの各切替で元枝のお釣りが消え、正規枝のお釣りの額と支払先が一致した。
+- `MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=1` は1件成功（10.73秒）。以前の隔離genesisでは両取引とも全手数料を徴収した。
+- 初回の実分岐試験ではfinality depthが1で、2ブロック前に分かれた競合枝が選択されなかった。burn専用fixtureの深さを8にして確定前に分岐を届けた。公開ネットワークのfork choice・finality設定は変更していない。
+
+第9回に割り当てた登録・採用票・burn・世代・残高の短時間照合を満たした。MAD2の公開完成にはkernel自動採用、BFT fork指定の原子的な経済処理、各claim効果直前の停止照合などが残る。今回の試験は全claim効果の網羅、Pruned P2P IBD、実媒体予算を対象にしていない。
+
+同じ設定で `cargo test --locked --offline -p kaspa-consensus-core --features evm --lib model_pause_v1_ -- --test-threads=1` も2件成功（0.06秒）。登録範囲、catalog指定モデルの免除、解除権限、古い世代の拒否を確認した。
