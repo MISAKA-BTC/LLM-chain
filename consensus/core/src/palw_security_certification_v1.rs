@@ -383,6 +383,7 @@ pub struct Fow1CertificationSubjectV1 {
 pub struct Fow1CertifiedPaymentV1 {
     pub miner: crate::palw_state_v2::PalwBondKeyV2,
     evidence_expiry: u64,
+    settled_at_final: Option<u64>,
     workers_vest: bool,
     reward_held_until: Option<u64>,
 }
@@ -390,6 +391,34 @@ pub struct Fow1CertifiedPaymentV1 {
 impl Fow1CertifiedPaymentV1 {
     pub fn minimum_liability_until(&self) -> u64 {
         self.evidence_expiry.saturating_sub(1)
+    }
+
+    pub(crate) fn check_anchor_maturity(
+        &self,
+        state: &PalwChainStateV2,
+        now: u64,
+        window: u64,
+        raw_depth: Option<u64>,
+    ) -> Result<(), &'static str> {
+        let Some(depth) = raw_depth else { return Ok(()) };
+        let baseline = self.settled_at_final.ok_or("FOW1 Final has no retained settled-anchor count")?;
+        let settled = state.settled_attempt_finals();
+        if settled < baseline {
+            return Err("FOW1 Final exceeds the current settled-anchor count");
+        }
+        let escaped = state.palw_escaped_second_clock_depth_v1(Some(depth), now, window);
+        if escaped.is_none() || crate::palw_vesting_v1::palw_vesting_lock_is_live_v1(
+            self.evidence_expiry, baseline, now, settled, escaped, window,
+        ) {
+            return Err("FOW1 export awaits settled-anchor maturity");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn exports_vested_value(
+        &self, release: &crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease, market_export: bool,
+    ) -> bool {
+        market_export || (self.workers_vest && (release.miner_now != 0 || release.panel_now != 0))
     }
 
     pub(crate) fn check_release(
@@ -404,8 +433,7 @@ impl Fow1CertifiedPaymentV1 {
         if release.reward > 0 && self.reward_held_until.is_some_and(|until| now <= until) {
             return Err("FOW1 certified reward is still held");
         }
-        let worker_export = release.miner_now != 0 || release.panel_now != 0;
-        if (market_export || (self.workers_vest && worker_export)) && now <= release.liability_until {
+        if self.exports_vested_value(release, market_export) && now <= release.liability_until {
             return Err("FOW1 export before the end of claim liability");
         }
         Ok(())
@@ -503,6 +531,7 @@ impl Fow1CertificationSubjectV1 {
             && crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) == self.beneficiary)
             .then_some(Fow1CertifiedPaymentV1 {
                 miner: producer,
+                settled_at_final: state.qf1_settled_at_final(self.work),
                 evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(row.final_daa, params.window_court()),
                 workers_vest: params.rcore_plus_active_at(row.final_daa),
                 reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(

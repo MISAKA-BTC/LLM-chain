@@ -1172,3 +1172,11 @@ Rust 1.93.0、locked/offline、RAM上で逐次検証した。`cargo test -p kasp
 境界fixtureではFinalはDAA 12、独立認証は21、Court窓は500。責任期限の最小値511とG15の保留最終値512を個別に検査する。登録fixtureのslot 10はslot 9と同じOriginal締切で、より長い経済期限にownerとfunderが抽選前に署名する。保存S3のquoteや予約は変更しない。実際の支払には価格付け後のworker報酬、即時額、settled anchorの成熟、受賞ブロックの受理と権利消費の検証が残る。
 
 Rust 1.93.0、locked/offline、RAM上の逐次検証。consensus-coreのフィルタ `palw_security_certification_fold_v1::` は7件、`palw_settlement_liability_v1::` は4件、`moe2::settlement::` は4件成功。通常の `cargo build -p kaspa-consensus --lib` も成功した。登録tokenizerと `MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` で `cargo test -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` が1件成功（23.62秒）。署名済みslot 10からOriginal締切61、経済期限10142を復号した。ReplayVerifiedのOriginalは独立FOW1認証を欠くため支払を拒否した。
+
+### 第4回・FOW1 Final成立後に確定したanchorの計数
+
+隔離FOW1の成功Finalで、数値workの帰属行にその時点のsettled attempt finalsカウンタを記録する。既存行への追加は8バイトで、値は72バイトとなる。読取りとPruned用のwire検査は従来の64バイトの帰属記録も扱う。旧行からFinal成立時点の件数を復元できないため、anchor数が必要な支払は保留する。決済foldが追加モデルの市場への支出またはvesting対象のworker即時支払を評価するとき、選択親と支払直前の両方で既存の二つの時計によるロック判定を使う。DAA到達後も規定のanchor数に達していない場合と、licence停止中は支払を保留する。
+
+この検査は支払候補時点の成熟を評価する。成熟の初回成立をラッチする処理、通常の採掘候補からの成功Final生成、FOW1専用のGate C担当発見・独立再実行、価格付け後の実支払が残る。既存のノード用 `palw_certification_duties_v1` が返す対象はchain claimとowning39 mining claimである。今回の成功Finalと投票はcore fixtureから渡した。
+
+再現はRust 1.93.0で `cargo test --locked --offline -p kaspa-consensus-core --lib FILTER -- --test-threads=1`。RAM上で `palw_security_certification_fold_v1::` は7件、`vesting_fold_v1::` は25件、`moe2::settlement::` は4件成功した。Final時1件・必要な後続anchorが2件のケースで、1件追加時は保留し、2件追加時は成熟し、その状態からlicenceが停止すると未ラッチの支払は保留した。Finalのdelta巻戻しで件数が消え、再適用で件数1と同一rootに戻った。wire検査は64・72バイトを受理し、63・71バイトを拒否した。`cargo build --locked --offline -p kaspa-consensus --lib` も成功。新規Pruned IBDと実支払は未検証。

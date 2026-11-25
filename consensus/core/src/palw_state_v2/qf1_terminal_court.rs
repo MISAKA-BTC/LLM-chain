@@ -109,6 +109,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         b'R' => <(Hash64, u64)>::scan_native_wire_v1(frame),
         b'b' => PalwBondKeyV2::scan_native_wire_v1(frame),
         b'D' => PanelReplayDuty::scan_native_wire_v1(frame),
+        b'W' if frame.remaining() == 72 => <(Hash64, u64)>::scan_native_wire_v1(frame),
         b'A' | b'I' | b'W' => Hash64::scan_native_wire_v1(frame),
         b'O' => CourtStatus::scan_native_wire_v1(frame),
         b'X' => Qf1TerminalRelation::from_code(frame.byte()?).map(|_| NativeWireShapeV1::default()).ok_or_else(malformed),
@@ -322,7 +323,13 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn qf1_final_work_owner(&self, work: Hash64) -> Option<Hash64> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'W', &work.as_bytes()))
+        let route = self.kernel_route.as_ref()?;
+        let key = key(b'W', &work.as_bytes());
+        route.aux_row::<(Hash64, u64)>(TABLE, &key).map(|(owner, _)| owner).or_else(|| route.aux_row(TABLE, &key))
+    }
+
+    pub(crate) fn qf1_settled_at_final(&self, work: Hash64) -> Option<u64> {
+        self.kernel_route.as_ref()?.aux_row::<(Hash64, u64)>(TABLE, &key(b'W', &work.as_bytes())).map(|(_, count)| count)
     }
 
     pub(crate) fn qf1_final_attempt_owner(&self, attempt: &[u8; 32]) -> Option<Hash64> {
@@ -563,8 +570,10 @@ pub(super) fn fold_terminal_court(
             }
             super::palw_security_certification_fold_v1::commit_fow1_final_v1(builder, point, &finality)?;
             let owner = borsh::to_vec(&Hash64::from_bytes(*subject.id())).expect("fixed FOW1 subject");
-            builder.write_kernel_row(TABLE, trial, Some(owner.clone()))?;
-            return builder.write_kernel_row(TABLE, work, Some(owner));
+            let work_receipt = borsh::to_vec(&(Hash64::from_bytes(*subject.id()), builder.state.settled_attempt_finals()))
+                .expect("fixed FOW1 Final receipt");
+            builder.write_kernel_row(TABLE, trial, Some(owner))?;
+            return builder.write_kernel_row(TABLE, work, Some(work_receipt));
         }
         Qf1TerminalUpdate::PanelClose(close, draw) if close.block == point.block && selected_parent == Some(close.parent) => {
             let round = close.closure.round;

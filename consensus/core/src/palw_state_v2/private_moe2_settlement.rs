@@ -358,6 +358,12 @@ pub(super) fn fold_exec_award_v1(
         let split = Moe2RewardSplit::additional(award.release.reward);
         let market_export = matches!(model.allocation, Moe2ModelAllocation::Additional(_)) && (split.purchase != 0 || split.liquidity != 0);
         payment.check_release(point.daa_score, &award.release, market_export).map_err(mismatch)?;
+        if payment.exports_vested_value(&award.release, market_export) {
+            let depth = super::palw_settled_anchor_depth_v1(builder.extras);
+            for state in [parent, &builder.state] {
+                payment.check_anchor_maturity(state, point.daa_score, builder.params.window_court(), depth).map_err(mismatch)?;
+            }
+        }
     }
     let mut book = Moe2SettlementBook::for_native_award(model, prior_exec_settlement(&builder.entries));
     let slot = award.slot;

@@ -1706,6 +1706,7 @@ mod gc_duty_tests {
             assert_eq!(tb.state.state_root(), before);
         }
         tb.state.bond_budget = Some(reserve(subject.class, 30));
+        tb.settle_anchor(11, true).unwrap();
         let parent_state = tb.state.clone();
         let absent = Fow1SuccessfulFinalV1 { subject: missing, ..finality.clone() };
         assert!(fold_terminal_court(&mut tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(absent)).is_err());
@@ -1772,6 +1773,36 @@ mod gc_duty_tests {
         let payment = subject.certified_payment(&tb.state, &params, 21).unwrap();
         let expiry = final_daa + params.window_court();
         assert_eq!(payment.minimum_liability_until(), expiry - 1);
+        let baseline = tb.state.settled_attempt_finals();
+        assert_eq!(baseline, 1);
+        assert_eq!(reverted.qf1_settled_at_final(subject.work), None);
+        assert_eq!(reapplied.qf1_settled_at_final(subject.work), Some(baseline));
+        let mut clock = tb.state.clone();
+        let window = params.window_court();
+        assert!(payment.check_anchor_maturity(&clock, expiry, window, None).is_ok());
+        clock.settled_attempt_finals += 1;
+        clock.recent_anchor_daas.push(expiry);
+        assert!(payment.check_anchor_maturity(&clock, expiry, window, Some(2)).is_err());
+        clock.settled_attempt_finals += 1;
+        clock.recent_anchor_daas.push(expiry);
+        assert!(payment.check_anchor_maturity(&clock, expiry, window, Some(2)).is_ok());
+        assert!(payment.check_anchor_maturity(&clock, expiry + 2 * window, window, Some(2)).is_err());
+        let owner_key = [vec![b'W'], subject.work.as_bytes().to_vec()].concat();
+        let scan = |bytes: &[u8]| {
+            let mut frame = crate::palw_native_resource_v1::NativeWireReaderV1::new(bytes, bytes.len() as u64);
+            super::super::qf1_terminal_court::scan_row(&owner_key, &mut frame).is_ok() && frame.remaining() == 0
+        };
+        let route = clock.kernel_route.as_mut().unwrap();
+        let receipt = &route.aux[&(court_table, owner_key.clone())];
+        assert_eq!(receipt.len(), 72);
+        assert!(scan(receipt) && scan(&receipt[..64]));
+        assert!(!scan(&receipt[..63]) && !scan(&receipt[..71]));
+        route.aux.insert((court_table, owner_key.clone()), borsh::to_vec(&Hash64::from_bytes(subject_id)).unwrap());
+        let legacy = subject.certified_payment(&clock, &params, 21).unwrap();
+        assert!(legacy.check_anchor_maturity(&clock, expiry, window, Some(2)).is_err());
+        assert!(legacy.check_anchor_maturity(&clock, expiry, window, None).is_ok());
+        clock.kernel_route.as_mut().unwrap().aux.get_mut(&(court_table, owner_key)).unwrap().push(0);
+        assert!(subject.certified_payment(&clock, &params, 21).is_none());
         use crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease;
         let release = Moe2WorkerRelease {
             reward: 100, miner_now: 40, panel_now: 10, liability_until: expiry - 1,
