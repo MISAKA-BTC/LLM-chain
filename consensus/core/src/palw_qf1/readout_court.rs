@@ -73,14 +73,15 @@ impl ReadoutRegistration {
         disclosure: &[u8],
     ) -> Result<Hash64, &'static str> {
         use crate::palw_mode_v2::PalwConsensusMode;
-        use crate::palw_model_tier_v1::palw_model_tier_of_v1;
+        use crate::palw_model_tier_v1::palw_model_tier_at_v1;
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("MAD2 requires ConsensusV2") };
         let daa = state.last_point().ok_or("missing MAD2 selected parent")?.daa_score;
         let fence = params.palw_tir_v1_fence().filter(|f| f.activation.is_active(daa)).ok_or("inactive MAD2 TIR contract")?;
-        let row = state.class(&self.class).ok_or("unknown MAD2 class")?;
-        let catalog = bundle.state.model_tier_v1.as_ref().filter(|m| m.active_at(daa)).ok_or("inactive MAD2 model catalog")?;
+        if !bundle.state.model_tier_v1().is_some_and(|catalog| catalog.active_at(daa)) {
+            return Err("inactive MAD2 model catalog");
+        }
         if bundle.is_genesis_model_registration(state, &params.genesis, self.class, self.artifact)?
-            || palw_model_tier_of_v1(Some(catalog), &self.class, &row.artifact_root, row.registrant_bond.is_none(), daa).is_approved()
+            || palw_model_tier_at_v1(state, &bundle.state, &self.class, daa).is_approved()
             || state.model_market(&self.class).is_none()
         {
             return Err("MAD2 additional proposal requires a registered additional model");

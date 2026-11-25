@@ -970,3 +970,9 @@ cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --features evm --l
 旧事前計算では、同じ署名済み停止取引が別ブロックの同じindexに入ると操作IDが一致した。隔離用操作IDのドメインをv2とし、network、取引ID、収録元ブロックhash、ブロック内indexを束縛した。呼出元が選択枝のacceptance dataを供給し、事前計算ではそのentryの取引IDと入力の取引IDも照合する。同じ収録元の同一entryを再採用した場合には同じ操作を参照できる。
 
 通常の受理記録から停止・解除の2件を取り出し、同一位置での再計算、収録元だけを差し替えた場合の操作IDの相違、旧参照による解除と他取引のentryの拒否を短時間fixtureで確認した（10.77秒）。別提案のYES/NOとCourt期限の回帰も成功。収録元差替えは事前計算への入力を変えた試験。停止行と供給量の更新を伴う実分岐の切替・復帰は未検証。
+
+### 第4回・年次カタログでcontainer rootを指定されたモデル（11月26日）
+
+QF1の登録済み仕事からMAD2の追加モデル用kernel契約を読む入口は、登録時のinventory rootだけでカタログを照合していた。報酬配分側と同じ `palw_model_tier_at_v1` を使い、選択状態のDAAで有効なPALWART3 container bindingも照合する。これにより、年次指定に該当する仕事について追加モデル用の最新採用票を返す前に処理が止まる。
+
+TIR登録者のcontainer bindingを適用するfixtureで、同じ登録・market・カタログを使って前後を比較した。binding前には追加モデルとしてReadout開示検査に到達し、binding後には追加モデル対象外になった。対象fixture 1件、burn停止の対象・世代2件、モデルtier 11件が成功。再現用のkaspa-consensus-coreのlibテストフィルターは順に `tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only`、`model_pause_v1_`、`palw_model_tier_v1::tests`（features evm）。指定モデルの成功Final、claim認証、報酬決済までの連続動作は未検証。

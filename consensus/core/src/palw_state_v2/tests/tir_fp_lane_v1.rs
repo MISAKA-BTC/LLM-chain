@@ -1160,6 +1160,33 @@ fn tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only() {
         !palw_model_tier_at_v1(&bound_state, &p, &l.class_id, AT_DAA - 1).is_approved(),
         "a DAA before the binding does not read it"
     );
+    // The additional-model ballot reader must observe the same binding as allocation.
+    // Give both states a market; only the bound state should stop before opening the Readout.
+    use crate::{
+        config::params::{ForkActivation, Params},
+        network::{NetworkId, NetworkType},
+        palw_mode_v2::PalwConsensusMode,
+        palw_model_market_v1::PalwModelMarketV1,
+        palw_qf1::readout_court::ReadoutRegistration,
+        palw_tir_v1::PalwTirFenceV1,
+    };
+    let mut params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    params.palw_tir_v1 = Some(PalwTirFenceV1::testnet12_v1(ForkActivation::always()));
+    let PalwConsensusMode::ConsensusV2(bundle) = &mut params.palw_consensus_mode else { panic!("T12 requires V2") };
+    bundle.state = p.clone();
+    let model = ReadoutRegistration {
+        class: l.class_id,
+        artifact: inventory.hash(),
+        tokenizer: record.tokenizer_id,
+        descriptor: Hash64::default(),
+        max_leaves: 1,
+    };
+    let contract = |mut state: PalwChainStateV2| {
+        state.model_markets.insert(l.class_id, PalwModelMarketV1::pledge_v1(7, 100, h64(4)));
+        model.additional_kernel_contract(&state, &params, &[])
+    };
+    assert_eq!(contract(l.state.clone()), Err("missing QF1 Readout layout length"));
+    assert_eq!(contract(bound_state.clone()), Err("MAD2 additional proposal requires a registered additional model"));
     // A catalog naming the inventory root matches as it always did; one naming another root matches nothing.
     p.model_tier_v1 = Some(mirror_of(inventory.hash()));
     assert!(palw_model_tier_at_v1(&l.state, &p, &l.class_id, AT_DAA).is_approved());
