@@ -2327,7 +2327,7 @@ impl VirtualStateProcessor {
                             return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
                         }
                         if !self.palw_state_params_v2.as_ref().is_some_and(|params| {
-                            work.certification_subject().is_security_certified(parent, params, header.daa_score)
+                            work.certification_subject().certified_miner(parent, params, header.daa_score).is_some()
                         }) {
                             return Err(PrivateMoe2AwardUnresolved);
                         }

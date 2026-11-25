@@ -234,13 +234,10 @@ pub(super) fn check_award_court(
         Some(Qf1CourtOutcome::ReplayVerified) => {
             let subject = subject.filter(|subject| subject.source.claim == claim)
                 .ok_or(mismatch("native QF1 Original has no successful Final"))?;
-            if !subject.is_security_certified(parent, params, daa) || !subject.is_security_certified(current, params, daa) {
-                return Err(mismatch("MOE2 award has no independent FOW1 certification"));
-            }
-            if subject.producer() != Some(miner) || current.bond(&miner).is_none_or(|bond| {
-                crate::palw_tb1::exec_registration::bonded_beneficiary(&miner, bond.payout_payload) != subject.beneficiary
-            }) {
-                return Err(mismatch("MOE2 award miner differs from signed EXEC beneficiary"));
+            let certified_miner = subject.certified_miner(parent, params, daa)
+                .ok_or(mismatch("MOE2 award has no independently certified parent payee"))?;
+            if miner != certified_miner || subject.certified_miner(current, params, daa) != Some(miner) {
+                return Err(mismatch("MOE2 award miner differs from certified EXEC beneficiary"));
             }
         }
         Some(Qf1CourtOutcome::Pending)

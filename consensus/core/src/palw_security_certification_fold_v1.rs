@@ -1695,8 +1695,18 @@ mod gc_duty_tests {
             Some((PalwCertificationOutcomeV1::Certified, 21))
         );
         assert!(subject.is_security_certified(&tb.state, &params, 21));
+        assert_eq!(subject.certified_miner(&tb.state, &params, 21), Some(bond(1)));
+        let frozen = row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap();
+        for changed in [
+            PalwClaimCertificationRowV1 { producer_bond: palw_kernel_bond_id_v1(&bond(4)), ..frozen.clone() },
+            PalwClaimCertificationRowV1 { payout_payload: h(123).as_bytes(), ..frozen.clone() },
+        ] {
+            write_row(&mut tb, key.clone(), Some(&changed)).unwrap();
+            assert_eq!(subject.certified_miner(&tb.state, &params, 21), None);
+        }
+        write_row(&mut tb, key.clone(), Some(&frozen)).unwrap();
         let certified = tb.state.clone();
-        let payable = |parent, current, miner| super::super::private_moe2_settlement::check_award_court(
+        let payable = |parent: &PalwChainStateV2, current: &PalwChainStateV2, miner| super::super::private_moe2_settlement::check_award_court(
             parent, current, &params, 21, claim, Some(subject), bond(miner),
         );
         assert!(payable(&awaiting_decision, &certified, 1).is_err(), "award cannot bootstrap from a same-block certification");
@@ -1709,6 +1719,10 @@ mod gc_duty_tests {
         let mut moved_payee = certified.clone();
         moved_payee.bonds.get_mut(&bond(1)).unwrap().payout_payload = h(123);
         assert!(payable(&certified, &moved_payee, 1).is_err());
+        assert_eq!(tb.state.qf1_panel_approval_block(claim), Some(h(83)));
+        tb.write_kernel_row(court_table, court_key(b'A'), Some(vec![1])).unwrap();
+        assert!(tb.state.qf1_panel_approval_block(claim).is_none());
+        assert!(payable(&certified, &tb.state, 1).is_err());
         tb.write_kernel_row(court_table, court_key(b'A'), None).unwrap();
         assert!(payable(&certified, &tb.state, 1).is_err(), "Court withdrawal bars payment before the next sweep");
         sweep_security_certification_v1(&mut tb, &at(22)).unwrap();

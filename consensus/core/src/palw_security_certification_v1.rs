@@ -439,19 +439,37 @@ impl Fow1CertificationSubjectV1 {
     /// Read only the dedicated, decided native Gate C row for this subject.
     /// The Gate C writer must independently commit, draw and decide that row.
     pub fn is_security_certified(&self, state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, now: u64) -> bool {
-        let Some(mirror) = params.rfc0018_v1().filter(|mirror| mirror.gate_c_at(now)) else {
-            return false;
-        };
+        self.certified_row(state, params, now).is_some()
+    }
+
+    /// Derive the miner leg from the signed registration and the payee frozen at Final.
+    pub fn certified_miner(
+        &self,
+        state: &PalwChainStateV2,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+        now: u64,
+    ) -> Option<crate::palw_state_v2::PalwBondKeyV2> {
+        let row = self.certified_row(state, params, now)?;
+        let producer = self.producer?;
+        let payout = state.bond(&producer)?.payout_payload;
+        (row.producer_bond == crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&producer)
+            && row.payout_payload == payout.as_bytes()
+            && crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) == self.beneficiary)
+            .then_some(producer)
+    }
+
+    fn certified_row(
+        &self,
+        state: &PalwChainStateV2,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+        now: u64,
+    ) -> Option<PalwClaimCertificationRowV1> {
+        let mirror = params.rfc0018_v1().filter(|mirror| mirror.gate_c_at(now))?;
         let key = certification_fow1_key_v1(&self.id);
-        let Some(row) = state
-            .kernel_route_state_v1()
-            .and_then(|route| route.aux_row::<PalwClaimCertificationRowV1>(PALW_SECURITY_CERTIFICATION_TABLE_V1, &key))
-        else {
-            return false;
-        };
+        let row = state.kernel_route_state_v1()?.aux_row::<PalwClaimCertificationRowV1>(PALW_SECURITY_CERTIFICATION_TABLE_V1, &key)?;
         let policy = &mirror.certification;
         let owner = Some(Hash64::from_bytes(self.id));
-        state.qf1_final_work_owner(self.work) == owner
+        let certified = state.qf1_final_work_owner(self.work) == owner
             && state.qf1_final_attempt_owner(&self.source.attempt) == owner
             && fow1_certification_final_stands_v1(state, &row, now)
             && self.matches_original_receipt(state)
@@ -464,7 +482,8 @@ impl Fow1CertificationSubjectV1 {
             && row.draws.len() == usize::from(policy.m)
             && row.positive_positions() >= u32::from(policy.k)
             && (policy.veto == 0 || row.negative_positions() < u32::from(policy.veto))
-            && row.outcome.is_some_and(|(outcome, decided)| outcome.certifies() && row.committed_daa <= decided && decided <= now)
+            && row.outcome.is_some_and(|(outcome, decided)| outcome.certifies() && row.committed_daa <= decided && decided <= now);
+        certified.then_some(row)
     }
 }
 

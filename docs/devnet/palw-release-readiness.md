@@ -1146,3 +1146,11 @@ RFC-0018のchain claim用認証行（S）を復号できない場合、従来の
 `cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib pruning_progress -- --test-threads=1` は2件成功（0.27秒）。切詰め、別claimの決定済み行への差替え、未決行の参照先消失、適用対象Finalの認証行消失を検査した。正規の行を戻すと元の境界を再計算でき、決定後はその認証による保持が終了した。適用前のFinalは認証行を要求しない。
 
 停止済みS3を `tfo3-consumed-receipt --cold-retention "$DB" "$POLICY" "$SALT" "$COVERING_CLAIM"` で読んだ。DAA 8602・8667では対象claimのGate Cはpendingで、pruning上限はどちらもblue score 16529。DAA 8703ではcertifiedとなり、上限は16840だった。この上限は台帳全体の保持義務から計算する。各世代の3ピアでblock・状態root・上限が一致し、全9 DBで実際のpruning pointはDAA 0、captureは保持対象だった。逐次照合は55.99秒。読取前後で各DB直下のファイル名・サイズ・更新時刻が一致した。新規Pruned IBDと物理ピーク容量の検証は残る。
+
+### 第4回・FOW1の認証行から決済を受けるminerを特定
+
+隔離用の通常ノードは、受賞候補のOriginalに対応する独立Gate Cを確認する際に、署名済みのproducerとFinalの認証行に保存したbond・支払先を照合する。決済foldは選択親と支払直前の両方で同じminerを導出し、支払計画に指定したbondとの一致を要求する。CourtはPANELの承認ブロックを保存行から復号する。承認行の切詰め、Finalに保存したbondの差替え、保存した支払先の差替えでは決済を許可しない。
+
+通常経路で残る経済入力は、RFC-0064 §2.1が定める価格付け後のworker報酬Rと、受理時のplanに基づくPANEL配分・受取先。EXECの max_reward は予約上限であり、独立Gate Cで保持する額は責任額である。隔離PANELの draw は ML-DSA-65 の actor ID を記録し、決済出力には native bond が必要となる。受賞候補の最終受理と実支払は未達。
+
+再現は `cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib palw_security_certification_fold_v1:: -- --test-threads=1`（6件成功、0.08秒）と `cargo +1.93.0 build --locked --offline -p kaspa-consensus --lib`（成功）。両方ともRAM上でconsensusとconsensus-coreのdev最適化を0として逐次実行した。

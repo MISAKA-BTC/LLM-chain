@@ -267,6 +267,11 @@ impl PalwChainStateV2 {
         duty.verify_bound_replies(selected_parent, candidate).ok()
     }
 
+    /// Block that carried the verified PANEL replies for this Original.
+    pub fn qf1_panel_approval_block(&self, original: Hash64) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'A', &original.as_bytes()))
+    }
+
     pub fn qf1_original_verification(&self, original: Hash64) -> Option<Qf1OriginalVerification> {
         self.qf1_original_verification_at(original, self.last_point()?.daa_score)
     }
@@ -277,7 +282,7 @@ impl PalwChainStateV2 {
         if daa >= deadline && self.qf1_court_holds_open(original, &self.qf1_court_status(original)) {
             return Some(Qf1OriginalVerification::Unverified);
         }
-        if route.aux.contains_key(&(TABLE, key(b'A', &original.as_bytes()))) {
+        if self.qf1_panel_approval_block(original).is_some() {
             return Some(Qf1OriginalVerification::ReplayApproved);
         }
         Some(if daa < deadline { Qf1OriginalVerification::AwaitingReplay } else { Qf1OriginalVerification::Unverified })
@@ -298,8 +303,7 @@ impl PalwChainStateV2 {
         if daa < deadline {
             return Some(Qf1CourtOutcome::Pending);
         }
-        let route = self.kernel_route.as_ref()?;
-        if self.qf1_court_holds_open(original, &status) || !route.aux.contains_key(&(TABLE, key(b'A', &original.as_bytes()))) {
+        if self.qf1_court_holds_open(original, &status) || self.qf1_panel_approval_block(original).is_none() {
             return Some(Qf1CourtOutcome::Unverified);
         }
         Some(Qf1CourtOutcome::ReplayVerified)
