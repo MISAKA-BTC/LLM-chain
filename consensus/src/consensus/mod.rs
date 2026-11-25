@@ -1481,6 +1481,27 @@ impl ConsensusApi for Consensus {
         state.mad2_admission_authority().map(Some).ok_or_else(|| "MAD2 assigned authority not enrolled".into())
     }
 
+    fn palw_mad2_pending_marker(
+        &self, parent: BlockHash, network: [u8; 64], anchor: BlockHash,
+    ) -> std::io::Result<Option<[u8; 64]>> {
+        use std::io::{Error, ErrorKind};
+        let params = &self.config.params;
+        if !params.private_mad2_ballot_ledger() {
+            return Err(ErrorKind::Unsupported.into());
+        }
+        let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            params.net.to_string().as_bytes(), Some(params.genesis.hash),
+        );
+        if domain.as_bytes() != network {
+            return Err(Error::new(ErrorKind::InvalidInput, "MAD2 opening outside assigned network"));
+        }
+        self.read_holder_state(parent, |state, _| {
+            let Some(proposal) = state.mad2_open_proposal(anchor) else { return Ok(None) };
+            let authority = state.mad2_admission_authority().ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing MAD2 authority"))?;
+            Ok(Some(proposal.commitment(authority.block, authority.marker)))
+        })
+    }
+
     fn palw_mad2_latest_additional_ballot(
         &self, parent: BlockHash, model: &kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration, disclosure: &[u8],
     ) -> Result<Option<(BlockHash, kaspa_consensus_core::palw_tb1::mad2_quorum::VerifiedBallot)>, String> {

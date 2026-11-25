@@ -74,6 +74,7 @@ pub struct OpenProposal<'a> {
     proposal: [u8; 64],
     vote_key: [u8; 64],
     deadline: u64,
+    ballot_ledger: bool,
     registered: Option<(&'a ReadoutRegistration, &'a [u8], Hash64)>,
 }
 
@@ -98,14 +99,23 @@ impl<'a> OpenProposal<'a> {
             }
             None => native.palw_coinbase_commits_to(roster.network(), before, &digest).map_err(io::Error::other)?,
         };
-        if !assigned
-            || digest != enrollment.authorized_marker
-            || before == anchor
-            || !native.is_chain_ancestor_of(before, anchor).map_err(io::Error::other)?
-            || !native.is_chain_ancestor_of(anchor, tip).map_err(io::Error::other)?
-            || !native.palw_coinbase_commits_to(roster.network(), anchor, &marker).map_err(io::Error::other)?
-            || native.get_header(anchor).map_err(io::Error::other)?.daa_score >= proposal.deadline_exclusive
-        {
+        if !assigned || digest != enrollment.authorized_marker || before == anchor {
+            return Err(invalid("MAD2 proposal outside its assigned authority"));
+        }
+        let (ballot_ledger, retained) = match native.palw_mad2_pending_marker(tip, roster.network(), anchor) {
+            Ok(marker) => (true, marker),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => (false, None),
+            Err(e) => return Err(e),
+        };
+        // Historical ballot verification may reopen an already decided proposal.
+        let valid = match retained {
+            Some(value) => value == marker,
+            None => native.is_chain_ancestor_of(before, anchor).map_err(io::Error::other)?
+                && native.is_chain_ancestor_of(anchor, tip).map_err(io::Error::other)?
+                && native.palw_coinbase_commits_to(roster.network(), anchor, &marker).map_err(io::Error::other)?
+                && native.get_header(anchor).map_err(io::Error::other)?.daa_score < proposal.deadline_exclusive,
+        };
+        if !valid {
             return Err(invalid("MAD2 proposal outside its assigned authority or window"));
         }
         if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
@@ -120,7 +130,7 @@ impl<'a> OpenProposal<'a> {
             .chain_update(proposal.generation.to_be_bytes())
             .finalize()
             .into();
-        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, registered: None })
+        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger, registered: None })
     }
 
     /// Open an additional-model ballot only for the exact registered QF1
@@ -184,11 +194,20 @@ impl<'a> OpenProposal<'a> {
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
         if self.roster.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice())
-            || !native.is_chain_ancestor_of(self.anchor, tip).map_err(io::Error::other)?
-            || !native.palw_coinbase_commits_to(self.roster.network(), self.anchor, &self.proposal).map_err(io::Error::other)?
             || native.get_header(tip).map_err(io::Error::other)?.daa_score >= self.deadline
         {
             return Err(invalid("MAD2 signing slot or proposal is not current"));
+        }
+        let pending = match native.palw_mad2_pending_marker(tip, self.roster.network(), self.anchor) {
+            Ok(marker) => marker == Some(self.proposal),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported && !self.ballot_ledger => {
+                native.is_chain_ancestor_of(self.anchor, tip).map_err(io::Error::other)?
+                    && native.palw_coinbase_commits_to(self.roster.network(), self.anchor, &self.proposal).map_err(io::Error::other)?
+            }
+            Err(e) => return Err(e),
+        };
+        if !pending {
+            return Err(invalid("MAD2 proposal is no longer open at selected parent"));
         }
         self.check_registered(native, tip)?;
         let ballot = self.ballot(decision);
@@ -291,12 +310,16 @@ impl<'a> OpenProposal<'a> {
         }
         self.check_registered(native, parent)?;
         let digest = self.quorum_marker(vote, rows)?;
-        if self.anchor == accepted
-            || !native.is_chain_ancestor_of(self.anchor, accepted).map_err(io::Error::other)?
-            || !native.is_chain_ancestor_of(accepted, parent).map_err(io::Error::other)?
-            || native.get_header(accepted).map_err(io::Error::other)?.daa_score >= self.deadline
-            || !native.palw_coinbase_commits_to(self.roster.network(), accepted, &digest).map_err(io::Error::other)?
-        {
+        let included = if self.ballot_ledger {
+            native.palw_mad2_verified_ballot(parent, self.roster.network(), accepted).map_err(io::Error::other)?
+                .is_some_and(|row| row.anchor == self.anchor && row.marker == digest && row.yes == (vote == Vote::Yes))
+        } else {
+            native.is_chain_ancestor_of(self.anchor, accepted).map_err(io::Error::other)?
+                && native.is_chain_ancestor_of(accepted, parent).map_err(io::Error::other)?
+                && native.get_header(accepted).map_err(io::Error::other)?.daa_score < self.deadline
+                && native.palw_coinbase_commits_to(self.roster.network(), accepted, &digest).map_err(io::Error::other)?
+        };
+        if self.anchor == accepted || !included {
             return Err(invalid("MAD2 quorum absent from selected history or outside deadline"));
         }
         if native.get_sink() != parent || stable_import_epoch(native)? != epoch {

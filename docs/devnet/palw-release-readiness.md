@@ -1341,3 +1341,14 @@ done
 - materialは1件成功（18.23秒）。応答を出さずに同じ期限を迎えるとUnverifiedになった。
 
 資料要求と応答は短時間の隔離コンセンサス経路で確認した。不一致通知のfixtureは従来の手動markerを使う。delta巻戻しとチェックポイント上の本文除去までを検証した。実ノードの枝切替、全所有者の期限後に起きる自動回収、実媒体で解放された物理バイト数は未検証であり、第13・14回の合否に含める。
+
+### 第9回・MAD2の開票本文回収後の投票と採否の再検証
+
+台帳を持つ隔離profileでは、投票者が指定tipとnetworkから未決提案のmarkerを読み、同じ選択状態のauthority・期限と照合する。本文回収後も登録済みモデルの契約を再検査して署名できる。既決案件・旧tipでは新規署名を返さない。署名付き定足数の再検証は、再計算したmarkerと採否・開票anchorを選択親にある採否行と照合する。履歴確認のための開票読取りと、未決であることを必要とする署名を区別した。台帳がない旧profileは選択履歴とcoinbaseの検証を使う。
+
+第8回と同じtokenizer、Rust 1.93.0、locked/offline、evm、dev最適化設定、stack設定で以下を逐次実行した。
+
+- `MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=1 cargo test -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1` は1件成功（10.73秒）。RocksDBチェックポイント上のauthority・開票本文を除去し、登録済みinstanceへのYES署名を検証した。別契約・反対票を拒否した。採否確定後は未投票席の署名も拒否した。別チェックポイントではauthority・開票・採否本文の3つを除去し、保存された決定と署名群から正票を再検証した。
+- `cargo test -p kaspa-consensus --features evm --lib mad2_reads_yes_and_no_from_separate_native_proposals -- --test-threads=1` は1件成功（0.55秒）。旧profileでYES・NOの読取り、重い実分岐への切替と置換された開票への競合署名の拒否を確認した。
+
+第9回の終了条件のうち、burn停止・解除の原子的確定は未達。短時間試験では同じお釣りを使う2件の支払と、10・20 sompiを引く事前計算までを実行した。次の実装箇所は `calculate_utxo_state_with_funded_candidates_v1` のRound収入予約・最終徴収額と、同じaccepted transactionの選択台帳更新である。両者の同時確定と枝変更後の世代・残高照合を必要とする。第14回の全対象判定の計画は維持し、この未達項目を継続する。

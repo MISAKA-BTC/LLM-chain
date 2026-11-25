@@ -513,6 +513,14 @@ pub trait ConsensusApi: Send + Sync {
         Err("MAD2 authority state unavailable".into())
     }
 
+    /// Marker of an undecided, unexpired opening at this selected parent.
+    /// Legacy profiles without opening rows return Unsupported.
+    fn palw_mad2_pending_marker(
+        &self, _parent: BlockHash, _network: [u8; 64], _anchor: BlockHash,
+    ) -> std::io::Result<Option<[u8; 64]>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_mad2_latest_additional_ballot(
         &self, _parent: BlockHash, _model: &crate::palw_qf1::readout_court::ReadoutRegistration, _disclosure: &[u8],
     ) -> Result<Option<(BlockHash, crate::palw_tb1::mad2_quorum::VerifiedBallot)>, String> {

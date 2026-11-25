@@ -449,6 +449,23 @@ pub(super) async fn exercise(
     let anchor = opening.hash();
     let evidence_only = OpenProposal::read(node.api().as_ref(), &roster, &enrollment, &proposal, anchor).unwrap();
     let opened = OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &enrollment, &proposal, anchor, model, wire).unwrap();
+    {
+        let path = dir.path().join("mad2-pending-checkpoint");
+        node.api().checkpoint_database(&path);
+        let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+        let vp = cold.virtual_processor();
+        let mut prune = rocksdb::WriteBatch::default();
+        for hash in [authority, anchor] {
+            vp.block_transactions_store.delete_batch(&mut prune, hash).unwrap();
+        }
+        vp.db.write(prune).unwrap();
+        assert!(cold.get_block(anchor).is_err() && cold.get_block(authority).is_err());
+        let pending = OpenProposal::read_registered_qf1(cold.as_ref(), &roster, &enrollment, &proposal, anchor, model, wire).unwrap();
+        assert!(OpenProposal::read_registered_qf1(cold.as_ref(), &roster, &enrollment, &wrong, anchor, model, wire).is_err());
+        let sig = pending.sign_vote(cold.as_ref(), dir.path(), 0, &keys[0], Vote::Yes, [67; 32]).unwrap();
+        ml_dsa_65::verify(&keys[0].verification_key, &opened.ballot(Vote::Yes), kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN, &sig).unwrap();
+        assert!(pending.sign_vote(cold.as_ref(), dir.path(), 0, &keys[0], Vote::No, [67; 32]).is_err());
+    }
     let sigs = keys[..3]
         .iter()
         .enumerate()
@@ -493,6 +510,8 @@ pub(super) async fn exercise(
     let block = node.take(block, "MAD2 native quorum template").await;
     await_certificate_fixture_checkpoint(node, &block.header).await;
     let accepted = block.hash();
+    // Slot 3 has never signed. A closed ballot must not consume its signing reservation.
+    assert!(opened.sign_vote(node.api().as_ref(), dir.path(), 3, &keys[3], Vote::Yes, [67; 32]).is_err());
     assert!(opened.read_qf1_work_quorum(node.api().as_ref(), &work, accepted, Vote::Yes, &rows).is_err());
     let replay = stable_panel::evidence_template(node, miner, payload);
     assert!(
@@ -577,6 +596,8 @@ pub(super) async fn exercise(
     vp.block_transactions_store.delete_batch(&mut batch, accepted).unwrap();
     vp.db.write(batch).unwrap();
     assert_eq!(read_native_qf1_work_vote(cold.as_ref(), &chain_id, roster.genesis, &cold_work, accepted).unwrap(), vote);
+    assert_eq!(opened.read_qf1_work_quorum(cold.as_ref(), &cold_work, accepted, Vote::Yes, &rows).unwrap(), Vote::Yes);
+    assert!(opened.read_qf1_work_quorum(cold.as_ref(), &cold_work, accepted, Vote::No, &rows).is_err());
     assert!(read_native_qf1_work_vote(cold.as_ref(), &chain_id, Hash64::default(), &cold_work, accepted).is_err());
     assert!(read_native_qf1_work_vote(cold.as_ref(), &chain_id, roster.genesis, &cold_work, incomplete_block).is_err());
     peer_log!(
