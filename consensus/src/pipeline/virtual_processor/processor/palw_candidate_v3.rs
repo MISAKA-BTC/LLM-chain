@@ -554,7 +554,7 @@ impl VirtualStateProcessor {
             (None, None)
         } else {
             self.resolve_private_exec_close(&point, header, selected_parent, state)?.map_or((None, None), |close| {
-                let receipt = close.receipt();
+                let receipt = (close.receipt(), self.native_redemption_params_v33.private_retained_exec_roots().then(|| close.roots()));
                 (close.into_mining_reservation().ok(), Some(receipt))
             })
         };
@@ -868,8 +868,8 @@ impl VirtualStateProcessor {
         }
         let private_qf1_court = if projecting {
             None
-        } else if let Some(receipt) = exec_receipt {
-            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt))
+        } else if let Some((receipt, roots)) = exec_receipt {
+            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots))
         } else {
             self.prepare_private_qf1_court(header, selected_parent, state)?
         };

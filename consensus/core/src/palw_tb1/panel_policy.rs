@@ -126,7 +126,7 @@ fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(
 }
 
 pub fn verify_pinned_panel_close(
-    native: &dyn ConsensusApi,
+    legacy_history: Option<&dyn ConsensusApi>,
     policy_id: Hash64,
     chain: [u8; 64],
     parent: Hash64,
@@ -134,13 +134,13 @@ pub fn verify_pinned_panel_close(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
-    pinned_panel_close(native, policy_id, chain, parent, state, candidate, max_bytes)?
+    pinned_panel_close(legacy_history, policy_id, chain, parent, state, candidate, max_bytes)?
         .map(|(close, draw)| Ok((close.verify_marker(candidate)?, draw)))
         .transpose()
 }
 
 pub fn pinned_panel_template_marker(
-    native: &dyn ConsensusApi,
+    legacy_history: Option<&dyn ConsensusApi>,
     policy_id: Hash64,
     chain: [u8; 64],
     parent: Hash64,
@@ -148,12 +148,12 @@ pub fn pinned_panel_template_marker(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<[u8; 64]>> {
-    Ok(pinned_panel_close(native, policy_id, chain, parent, state, candidate, max_bytes)?
+    Ok(pinned_panel_close(legacy_history, policy_id, chain, parent, state, candidate, max_bytes)?
         .map(|(close, _)| close.closure().commitment(parent)))
 }
 
 fn pinned_panel_close(
-    native: &dyn ConsensusApi,
+    legacy_history: Option<&dyn ConsensusApi>,
     policy_id: Hash64,
     chain: [u8; 64],
     parent: Hash64,
@@ -208,11 +208,18 @@ fn pinned_panel_close(
         return Err(invalid("missing QF1 PANEL material assignment"));
     }
 
-    let origin = native.get_block(close).map_err(io::Error::other)?;
-    if origin.hash() != close {
-        return Err(invalid("QF1 PANEL EXEC body differs from its close"));
-    }
-    let closure = ExecCloseCarrier::closure_from_block(&origin, max_bytes).map_err(|_| invalid("invalid QF1 PANEL EXEC carrier"))?;
+    let closure = if let Some(native) = legacy_history {
+        let origin = native.get_block(close).map_err(io::Error::other)?;
+        if origin.hash() != close {
+            return Err(invalid("QF1 PANEL EXEC body differs from its close"));
+        }
+        ExecCloseCarrier::closure_from_block(&origin, max_bytes).map_err(|_| invalid("invalid QF1 PANEL EXEC carrier"))?
+    } else {
+        let roots = state.tb1_pending_exec_roots(close).ok_or_else(|| io::Error::other("missing pending EXEC roots"))?;
+        super::freeze::Tb1MiningClosure {
+            round: exec.round(), qual_root: exec.qualification().root(), consumer_set_root: roots.consumer_set, policy_root: roots.policy,
+        }
+    };
     let receipt = indexed_panel_close(
         parent,
         state,

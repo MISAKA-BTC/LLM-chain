@@ -2,7 +2,7 @@
 use super::*;
 use crate::palw_tb1::{
     freeze::Tb1MiningClosure,
-    moe2_exec_close::Moe2ExecCloseReceipt,
+    moe2_exec_close::{ExecCloseRoots, Moe2ExecCloseReceipt},
     panel_close::PanelCloseReceipt,
     panel_policy::RetainedPanelDraw,
     panel_material::{MaterialCaseAnswered, MaterialCaseOpened, PanelMaterialCase, material_reply_actor, verify_material_reply},
@@ -54,6 +54,7 @@ wire_struct!(Proposal; Hash64, Hash64, Hash64, ModelClass, ModelClass, Hash64, u
 wire_struct!(VerifiedBallot; Hash64, Proposal, bool, [u8; 64]);
 wire_struct!(AdmissionAuthorityReceipt; Hash64, [u8; 64], Hash64, u64);
 wire_struct!(CourtStatus; u32, bool);
+wire_struct!(ExecCloseRoots; [u8; 64], [u8; 64]);
 wire_struct!(Moe2ExecCloseReceipt; Hash64, Hash64, Hash64, [u8; 64]);
 wire_struct!(ExecCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32]);
 wire_struct!(PanelReplayDuty; [u8; 64], Hash64, Hash64, Hash64, u64, [u8; 64], Vec<Hash64>);
@@ -99,6 +100,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         b'g' => Hash64::scan_native_wire_v1(frame),
         b'q' => VerifiedBallot::scan_native_wire_v1(frame),
         b'P' => RetainedExecPanelPreparation::scan_native_wire_v1(frame),
+        b'e' => ExecCloseRoots::scan_native_wire_v1(frame),
         b'E' => Moe2ExecCloseReceipt::scan_native_wire_v1(frame),
         b'B' => PanelCertificateReceipt::scan_native_wire_v1(frame),
         b'h' => RetainedPanelDraw::scan_native_wire_v1(frame),
@@ -121,7 +123,7 @@ pub enum Qf1TerminalUpdate {
     AdmissionOpening(Proposal),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
     Preparation(PreparedExecPanelCandidate),
-    ExecClose(Moe2ExecCloseReceipt),
+    ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>),
     ExecCertificate(ExecCertificateReceipt),
     Original(Qf1OriginalAdmission),
     SuccessFinal(Fow1SuccessfulFinalV1),
@@ -214,6 +216,10 @@ impl PalwChainStateV2 {
 
     pub fn tb1_exec_certificate(&self, close: Hash64) -> Option<ExecCertificateReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'S', &close.as_bytes()))
+    }
+
+    pub fn tb1_pending_exec_roots(&self, close: Hash64) -> Option<ExecCloseRoots> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'e', &close.as_bytes()))
     }
 
     pub fn tb1_exec_close_receipt(&self, block: Hash64) -> Option<Moe2ExecCloseReceipt> {
@@ -490,10 +496,13 @@ pub(super) fn fold_terminal_court(
             builder.write_kernel_row(TABLE, key(b'I', &cert.close.as_bytes()), Some(intake))?;
             return builder.write_kernel_row(TABLE, key(b'S', &cert.close.as_bytes()), Some(receipt));
         }
-        Qf1TerminalUpdate::ExecClose(close) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
+        Qf1TerminalUpdate::ExecClose(close, roots) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("TB1 EXEC close has no preparation"))?;
             if !route.aux.contains_key(&(TABLE, key(b'P', &close.preparation.as_bytes()))) {
                 return Err(mismatch("TB1 EXEC close has no preparation"));
+            }
+            if let Some(roots) = roots {
+                builder.write_kernel_row(TABLE, key(b'e', &point.block.as_bytes()), Some(borsh::to_vec(&roots).expect("fixed EXEC roots")))?;
             }
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));
@@ -564,6 +573,9 @@ pub(super) fn fold_terminal_court(
                 .is_none_or(|certificate| certificate.certificate() != close.exec_certificate)
             {
                 return Err(mismatch("TB1 PANEL close has no matching EXEC certificate"));
+            }
+            if builder.state.tb1_pending_exec_roots(close.exec_close).is_some() {
+                builder.write_kernel_row(TABLE, key(b'e', &close.exec_close.as_bytes()), None)?;
             }
             if let Some(draw) = draw {
                 builder.write_kernel_row(TABLE, key(b'h', &point.block.as_bytes()), Some(borsh::to_vec(&draw).expect("fixed PANEL draw")))?;

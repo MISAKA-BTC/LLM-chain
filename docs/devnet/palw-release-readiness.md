@@ -1057,3 +1057,11 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 短時間fixtureで新旧各2件が成功した。新genesisの `private_tb1_certifies_pruned_panel_from_native_ready` は受理済みVSS・Readyから、Originalが0件の場合にPANEL本文を取り除いて証明書を受理した（26.91秒）。登録済みモデルのOriginalを含む `private_registered_tb1_pending_freeze` では、証明書テンプレート生成前に試験DBからPANEL本文を取り除き、通常受理による担当者とdutyが独立計算と一致した（23.92秒）。pending行のwire検査・1 B切詰め拒否、snapshot再構成、受理時の行削除、deltaでの親root・行の復元を確認。旧genesisでもReady試験26.44秒、Originalを含むCourt試験23.76秒で成功。
 
 再現は `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_certifies_pruned_panel_from_native_ready -- --test-threads=1`。非空の試験は同じcargoオプションでフィルタを `private_registered_tb1_pending_freeze`、引数を `--ignored --nocapture --test-threads=1` にし、実tokenizerのパスを `MISAKA_PRIVATE_QF1_TOKENIZER` に指定。`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1`、`MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear`、`MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1`、`MISAKA_PRIVATE_TB1_RETAIN_DRAW=1` を設定する。最後の変数を外すと旧genesis。非空fixtureは準備資格をfixtureから渡し、両方の成熟試験は仕事量をfixtureから供給した。自然成熟、Pruned IBDの終端一致、未認証で期限切れのcloseの回収量、物理ディスク予算は未検証。PANEL closeを組み立てる時点には先行EXEC close本文への依存が残る。
+
+### 第4回・EXEC本文回収後のPANEL close（11月26日）
+
+隔離genesis `MD2PNL6` は、通常受理で署名・登録・freezeを検査したEXEC closeのconsumer setとpolicyのrootを128 Bの値として保持する。PANEL closeのテンプレートと受理側は、選択親台帳からこの2項目、資格、roundを復元し、既存のEXEC受理記録のfreeze commitmentを再照合する。正しいPANEL closeの受理と同じdeltaで128 Bの行を削除する。
+
+短時間試験5件が成功。新genesisで受理済みVSS・Readyから空のintakeを閉じる試験では、使い捨てDBのEXEC本文を削除してholderのpayload・通常テンプレート・PANEL closeの受理・証明書・cold reopenまで検証した（26.68秒）。署名付きOriginalを含む試験では、資料の欠落、署名と異なる資料を拒否し、正しい資料だけで期待したPANEL commitmentを受理した（23.46秒）。EXECの2つのrootが保存元と一致し、snapshotは1 bit変更を拒否。PANEL closeのdeltaの逆適用でEXEC側の行と親rootが復元された。後続の履歴照合用にその試験DBのEXEC本文を戻し、別途PANEL本文を削除して証明書・担当者抽選も検証した。v5で空のintakeとOriginalありを再実行（26.50秒、23.47秒）、旧genesisでOriginalありを再実行（23.41秒）。
+
+再現は `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_tb1_panel_close_after_exec_body_pruning -- --nocapture --test-threads=1`。非空の試験は直前節の `private_registered_tb1_pending_freeze` と同じ引数・tokenizerで、genesis選択の環境変数を `MISAKA_PRIVATE_TB1_RETAIN_EXEC_ROOTS=1` にする。成熟仕事量はfixture入力、非空試験のOriginal受付時にはEXEC本文が存在した。原本が失われた後の新規Original受付、成功Finalから独立Gate C・報酬への通常接続、自然成熟、Pruned IBD終端、物理容量予算は残件。128 Bは値の論理長で、DBの物理回収量は未測定。

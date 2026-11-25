@@ -77,7 +77,15 @@ pub struct Moe2ExecCloseReceipt {
     pub freeze_id: [u8; 64],
 }
 
+/// Fixed-size opening of the accepted EXEC freeze, together with its existing preparation and receipt.
+#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct ExecCloseRoots {
+    pub(super) consumer_set: [u8; 64],
+    pub(super) policy: [u8; 64],
+}
+
 pub struct VerifiedMoe2ExecClose {
+    roots: ExecCloseRoots,
     close: Moe2ExecCloseV1,
     preparation: Hash64,
     first_quoted_profile: Option<ExecRegistrationProfile>,
@@ -92,6 +100,10 @@ impl VerifiedMoe2ExecClose {
             preparation: self.preparation,
             freeze_id: self.freeze_id,
         }
+    }
+
+    pub fn roots(&self) -> ExecCloseRoots {
+        self.roots.clone()
     }
 
     pub fn quoted_slots(&self) -> &[Moe2ExecSlot] {
@@ -258,6 +270,7 @@ pub fn verify_exec_close_with_rules(
         first_quoted_profile.get_or_insert(row.profile);
     }
     Ok(VerifiedMoe2ExecClose {
+        roots: ExecCloseRoots { consumer_set: closure.consumer_set_root, policy: closure.policy_root },
         preparation: carrier.preparation,
         close: Moe2ExecCloseV1 {
             selected_parent,

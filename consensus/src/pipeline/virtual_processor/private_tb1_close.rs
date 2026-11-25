@@ -229,8 +229,9 @@ impl VirtualStateProcessor {
         }
         if tag == PANEL_CLOSE_TAG {
             let Some(policy) = self.private_tb1_panel_policy else { return Ok(()) };
+            let history = CloseHistory(self);
             match kaspa_consensus_core::palw_tb1::panel_policy::pinned_panel_template_marker(
-                &CloseHistory(self),
+                if self.native_redemption_params_v33.private_retained_exec_roots() { None } else { Some(&history) },
                 policy,
                 rules.chain,
                 parent,
@@ -334,8 +335,9 @@ impl VirtualStateProcessor {
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
         let Some(policy) = self.private_tb1_panel_policy else { return Ok(None) };
         let Some(rules) = self.private_moe2_exec_rules else { return Ok(None) };
+        let history = CloseHistory(self);
         match kaspa_consensus_core::palw_tb1::panel_policy::verify_pinned_panel_close(
-            &CloseHistory(self),
+            if self.native_redemption_params_v33.private_retained_exec_roots() { None } else { Some(&history) },
             policy,
             rules.chain,
             parent,

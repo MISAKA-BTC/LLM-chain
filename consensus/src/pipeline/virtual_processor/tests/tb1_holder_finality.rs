@@ -165,6 +165,11 @@ async fn private_tb1_certifies_pruned_panel_from_native_ready() {
 }
 
 #[tokio::test]
+async fn private_tb1_panel_close_after_exec_body_pruning() {
+    native_preparation(PreparationFixture::RetainedExecRoots).await;
+}
+
+#[tokio::test]
 #[ignore = "requires the registered tokenizer named by MISAKA_PRIVATE_QF1_TOKENIZER"]
 async fn private_mad2_intent_from_native_ready() {
     native_preparation(PreparationFixture::Intent).await;
@@ -174,6 +179,7 @@ enum PreparationFixture {
     Legacy,
     Intent,
     RetainedPanel,
+    RetainedExecRoots,
 }
 
 async fn native_preparation(profile: PreparationFixture) {
@@ -218,13 +224,16 @@ async fn native_preparation(profile: PreparationFixture) {
         arm_private_registration(p, with_intent);
         p.genesis = if with_intent {
             kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_exec_intent_genesis(&base, &plan, policy.id())
+        } else if matches!(profile, PreparationFixture::RetainedExecRoots) {
+            kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_exec_roots_genesis(&base, &plan, policy.id())
         } else if matches!(profile, PreparationFixture::RetainedPanel) {
             kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_panel_genesis(&base, &plan, policy.id())
         } else {
             palw_private_moe2_tb1_panel_genesis(&base, plan.id(), policy.id())
         }.unwrap();
     });
-    assert_eq!(parts.0.params.private_retained_panel_draw(), matches!(profile, PreparationFixture::RetainedPanel));
+    assert_eq!(parts.0.params.private_retained_panel_draw(), matches!(profile, PreparationFixture::RetainedPanel | PreparationFixture::RetainedExecRoots));
+    assert_eq!(parts.0.params.private_retained_exec_roots(), matches!(profile, PreparationFixture::RetainedExecRoots));
     parts.0.params.blockrate.finality_depth = 1;
     parts.0.params.blockrate.pruning_depth = 12;
     parts.0.is_archival = true;
@@ -1010,6 +1019,10 @@ async fn native_preparation(profile: PreparationFixture) {
             .unwrap(),
         policy_root: replay_policy_id(policy.seats).as_bytes(),
     };
+    let retained_exec = node.config.params.private_retained_exec_roots();
+    if retained_exec {
+        omit_exec_body_for_panel(&node, &close, &state);
+    }
     let mut foreign_policy = policy.clone();
     foreign_policy.seats = 1;
     let foreign = stable_panel::evidence_template(&mut node, new_miner_data(), foreign_policy.carrier(close.hash(), &[]));
@@ -1033,6 +1046,10 @@ async fn native_preparation(profile: PreparationFixture) {
     assert_eq!(marker(&template.transactions[0]), Some(cohort.commitment(parent)));
     assert_eq!(template.header.blue_score, panel.close_blue_score);
     let panel_close = node.take(template, "indexed PANEL close on bootstrap EXEC certificate").await;
+    if retained_exec {
+        assert!(node.api().get_block(close.hash()).is_err());
+        assert!(node.chain.tip_state().1.tb1_pending_exec_roots(close.hash()).is_none());
+    }
     capture(&node, panel_close.header.pruning_point).await;
     assert!(node.chain.tip_state().1.tb1_panel_close(panel_close.hash()).is_some());
     let (panel_certificate, panel_seed) =
@@ -1588,6 +1605,29 @@ fn selected_holder_release(
     let bytes = journal.sign_selected_release_packet(api, close, closure.round.purpose, shares, key, rand::random()).unwrap();
     let freeze = Tb1HolderFreeze::resolve(api, close, closure, q).unwrap();
     ReleaseRecord::from_packet(&bytes, freeze, q).decode()
+}
+
+fn omit_exec_body_for_panel(node: &Rig, close: &Block, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2) {
+    use kaspa_consensus_core::{palw_native_resource_v1::preflight_kernel_served_row_v1, palw_state_v2::PalwStateCarriageV2};
+    let key = [b"e".as_slice(), close.hash().as_byte_slice()].concat();
+    let row = &state.kernel_route_state_v1().unwrap().aux[&(212, key.clone())];
+    let closure = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::closure_from_block(
+        close, node.config.params.max_block_mass as usize,
+    ).unwrap();
+    assert_eq!(row.as_slice(), [closure.consumer_set_root, closure.policy_root].concat());
+    assert_eq!(row.len(), 128);
+    preflight_kernel_served_row_v1(212, &key, row).unwrap();
+    assert!(preflight_kernel_served_row_v1(212, &key, &row[..127]).is_err());
+    let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(state)).unwrap();
+    let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&node.bundle.state, Some(state.state_root())).unwrap();
+    assert!(restored.tb1_pending_exec_roots(close.hash()).is_some());
+    let mut changed = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap();
+    changed.kernel_route.as_mut().unwrap().aux.get_mut(&(212, key)).unwrap()[0] ^= 1;
+    assert!(changed.into_state(&node.bundle.state, Some(state.state_root())).is_err());
+    let mut prune = rocksdb::WriteBatch::default();
+    node.vp().block_transactions_store.delete_batch(&mut prune, close.hash()).unwrap();
+    node.vp().db.write(prune).unwrap();
+    assert!(node.api().get_block(close.hash()).is_err());
 }
 
 async fn exercise_prepared_exec_certificate(
@@ -2214,6 +2254,10 @@ async fn exercise_prepared_exec_certificate(
         };
         let mut miner = new_miner_data();
         miner.extra_data = cohort.commitment(panel_parent).to_vec();
+        let retained_exec = node.config.params.private_retained_exec_roots();
+        if retained_exec {
+            omit_exec_body_for_panel(node, close, &state);
+        }
         let invalid_payload = panel_policy.carrier(close.hash(), &[(Hash64::from_u64_word(84), &assignment)]);
         let invalid = stable_panel::evidence_template(node, miner.clone(), invalid_payload).to_immutable();
         assert!(node.vp().resolve_private_tb1_panel_close(&invalid, panel_parent, &state).unwrap().is_none());
@@ -2243,6 +2287,16 @@ async fn exercise_prepared_exec_certificate(
         let reverted = revert_delta_v2(&retained, &actual, &node.bundle.state).unwrap();
         assert_eq!(reverted.state_root(), state.state_root());
         assert!(reverted.tb1_panel_close(panel_close.hash()).is_none());
+        if retained_exec {
+            assert!(node.api().get_block(close.hash()).is_err());
+            assert!(retained.tb1_pending_exec_roots(close.hash()).is_none());
+            assert!(reverted.tb1_pending_exec_roots(close.hash()).is_some());
+            // Subsequent audit helpers independently reconstruct the original slot from its carrier.
+            let mut restore = rocksdb::WriteBatch::default();
+            node.vp().block_transactions_store.insert_batch(&mut restore, close.hash(), close.transactions.clone()).unwrap();
+            node.vp().db.write(restore).unwrap();
+            peer_log!("PANEL committed a signed Original with the EXEC body pruned and recovered its roots on rollback");
+        }
         panel_close_hash = Some((panel_close.hash(), panel_parent, cohort.commitment(panel_parent)));
         await_certificate_fixture_checkpoint(node, &panel_close.header).await;
         let panel_q = panel.qualification();
@@ -2714,6 +2768,9 @@ async fn run(stable: bool, registered: bool) {
                     } else {
                         generations
                     }
+                } else if std::env::var_os("MISAKA_PRIVATE_TB1_RETAIN_EXEC_ROOTS").is_some() {
+                    let (bootstrap, _) = mad2_registered_qf1::enrollment();
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_exec_roots_genesis(&base, &bootstrap, panel)
                 } else if std::env::var_os("MISAKA_PRIVATE_TB1_RETAIN_DRAW").is_some() {
                     let (bootstrap, _) = mad2_registered_qf1::enrollment();
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_panel_genesis(&base, &bootstrap, panel)
