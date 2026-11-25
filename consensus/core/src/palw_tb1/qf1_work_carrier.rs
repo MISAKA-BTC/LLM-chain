@@ -87,6 +87,8 @@ pub struct CertifiedQf1Work<'a> {
     model: ReadoutRegistration,
     program_disclosure_len: usize,
     certification_subject: Fow1CertificationSubjectV1,
+    chain: [u8; 64],
+    panel_payees: Vec<super::panel_payee::Payee>,
 }
 
 impl CertifiedQf1Work<'_> {
@@ -96,6 +98,33 @@ impl CertifiedQf1Work<'_> {
 
     pub fn certification_subject(&self) -> Fow1CertificationSubjectV1 {
         self.certification_subject
+    }
+
+    /// Read signed destinations from the accepted EXEC body before deriving monetary outputs.
+    pub fn bind_panel_payees(
+        &mut self, parent: &PalwChainStateV2, close: &Block,
+    ) -> Result<bool, NativeDecodeErrorV1<super::panel_payee::PayeeError>> {
+        use super::panel_payee::{PayeeError, read_committed_close};
+        if parent.last_point().map(|p| p.block) != Some(self.parent) {
+            return Err(NativeDecodeErrorV1::Decode(PayeeError::History));
+        }
+        let receipt = parent.tb1_exec_close_receipt(self.source.close).ok_or(NativeDecodeErrorV1::Decode(PayeeError::History))?;
+        self.panel_payees = read_committed_close(parent, &self.chain, self.source.close, &receipt.freeze_id, close)?;
+        Ok(!self.panel_payees.is_empty())
+    }
+
+    /// Resolve entitled seats in the approved draw order using the EXEC close's signed directions.
+    pub fn panel_reward_bonds(&self, state: &PalwChainStateV2) -> Result<Vec<crate::palw_state_v2::PalwBondKeyV2>, &'static str> {
+        super::panel_payee::selected_bonds(state, &self.chain, self.source.claim, self.certification_subject.producer(), &self.panel_payees)
+    }
+
+    pub fn panel_reward_outputs(
+        &self, state: &PalwChainStateV2, panel_now: u64,
+    ) -> Result<Vec<(crate::palw_state_v2::PalwBondKeyV2, u64)>, &'static str> {
+        if panel_now == 0 {
+            return Ok(Vec::new());
+        }
+        super::panel_payee::payments(self.panel_reward_bonds(state)?, panel_now)
     }
 
     /// Selected parent, registered instance and exact public Readout preimage
@@ -187,5 +216,7 @@ pub fn resolve_certified_work<'a>(
         model,
         program_disclosure_len,
         certification_subject,
+        chain: *chain,
+        panel_payees: Vec::new(),
     })
 }

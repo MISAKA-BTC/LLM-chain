@@ -1514,6 +1514,77 @@ mod gc_duty_tests {
     }
 
     #[test]
+    fn fow1_panel_payees_follow_the_signed_close_and_approved_draw() {
+        use crate::palw_tb1::{panel_payee, panel_reply_carrier::{actor_id, PanelReplayDuty}};
+        use libcrux_ml_dsa::{ml_dsa_65, ml_dsa_87};
+        let mut state = state();
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = extras();
+        let chain = [5; 64];
+        let freeze = [6; 64];
+        let claim = h(80);
+        let mut carriers = Vec::new();
+        let mut selected = Vec::new();
+        for n in [2, 3] {
+            let actor_key = ml_dsa_65::generate_key_pair([n; 32]);
+            let bond_key = ml_dsa_87::generate_key_pair([n + 10; 32]);
+            let actor = actor_id(&actor_key.verification_key);
+            let bond = bond(u64::from(n));
+            let record = state.bonds.get_mut(&bond).unwrap();
+            record.pubkey = bond_key.verification_key.as_slice().to_vec();
+            let msg = panel_payee::message(&chain, &freeze, actor, bond, record.payout_payload);
+            let consent = ml_dsa_65::sign(&actor_key.signing_key, &msg, panel_payee::DOMAIN, [n; 32]).unwrap();
+            let counter = ml_dsa_87::sign(&bond_key.signing_key, &msg, panel_payee::DOMAIN, [n; 32]).unwrap();
+            let bytes = panel_payee::payload(&actor_key.verification_key, bond, record.payout_payload, &consent, &counter);
+            carriers.push(crate::tx::Transaction::new(0, vec![], vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes));
+            selected.push(actor);
+        }
+        use crate::{block::Block, header::Header, palw_native_resource_v1::NativeDecodeErrorV1};
+        let mut header = Header::from(&crate::config::genesis::PALW_T12_GENESIS);
+        header.daa_score = 5;
+        header.hash_merkle_root = crate::merkle::calc_hash_merkle_root(carriers.iter());
+        header.finalize();
+        let close = Block::new(header.clone(), carriers.clone());
+        let rows = panel_payee::read_committed_close(&state, &chain, close.hash(), &freeze, &close).unwrap();
+        let substituted = Block::new(header, vec![carriers[0].clone()]);
+        assert!(matches!(panel_payee::read_committed_close(&state, &chain, close.hash(), &freeze, &substituted),
+            Err(NativeDecodeErrorV1::Decode(panel_payee::PayeeError::History))));
+        state.bonds.get_mut(&bond(2)).unwrap().registered_daa = 6;
+        assert!(panel_payee::read_committed_close(&state, &chain, close.hash(), &freeze, &close).is_err());
+        state.bonds.get_mut(&bond(2)).unwrap().registered_daa = 0;
+        assert!(panel_payee::read_close(&state, &chain, &[7; 64], 5, &carriers).is_err());
+        for offset in [0, 4627] {
+            let mut altered = carriers.clone();
+            let last = altered[0].payload.len() - 1 - offset;
+            altered[0].payload[last] ^= 1;
+            assert!(panel_payee::read_close(&state, &chain, &freeze, 5, &altered).is_err());
+        }
+        carriers.push(carriers[0].clone());
+        assert!(panel_payee::read_close(&state, &chain, &freeze, 5, &carriers).is_err());
+        let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let point = PalwBlockContextV2 { block: h(10), blue_score: 1, daa_score: 1, subsidy: 0 };
+        super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &point).unwrap();
+        let table = super::super::qf1_terminal_court::TABLE;
+        let key = |tag| [vec![tag], claim.as_bytes().to_vec()].concat();
+        selected.reverse();
+        let duty = PanelReplayDuty { chain, original: claim, original_block: h(81), certificate: h(82), deadline: 12, duty: [8; 64], selected };
+        tb.write_kernel_row(table, key(b'R'), Some(borsh::to_vec(&(duty.original_block, duty.deadline)).unwrap())).unwrap();
+        tb.write_kernel_row(table, key(b'D'), Some(borsh::to_vec(&duty).unwrap())).unwrap();
+        let seats = |state: &PalwChainStateV2, miner, rows: &[panel_payee::Payee]| panel_payee::selected_bonds(state, &chain, claim, miner, rows);
+        assert!(seats(&tb.state, Some(bond(1)), &rows).is_err());
+        tb.write_kernel_row(table, key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
+        let payees = seats(&tb.state, Some(bond(1)), &rows).unwrap();
+        assert_eq!(panel_payee::payments(payees.clone(), 100).unwrap(), [(bond(3), 50), (bond(2), 50)]);
+        assert!(panel_payee::payments(payees.clone(), 99).is_err());
+        assert!(panel_payee::payments(payees, 0).unwrap().is_empty());
+        assert_eq!(seats(&tb.state, Some(bond(1)), &rows).unwrap(), [bond(3), bond(2)]);
+        assert!(seats(&tb.state, Some(bond(2)), &rows).is_err());
+        assert!(seats(&tb.state, Some(bond(1)), &rows[..1]).is_err());
+        tb.state.bonds.get_mut(&bond(2)).unwrap().payout_payload = h(99);
+        assert!(seats(&tb.state, Some(bond(1)), &rows).is_err());
+    }
+
+    #[test]
     fn fow1_court_closes_on_the_first_crossing_of_the_retained_original_deadline() {
         use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
         let state = state();

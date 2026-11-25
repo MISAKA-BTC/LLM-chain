@@ -2319,10 +2319,11 @@ impl VirtualStateProcessor {
                         .ok_or(LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                     reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
                     reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
-                    if parent.tb1_exec_close_receipt(reference.close).is_some() {
+                    let certified = if parent.tb1_exec_close_receipt(reference.close).is_some() {
                         let wire = kaspa_consensus_core::palw_tb1::qf1_work_carrier::work_disclosure(&txs)
                             .map_err(PrivateMoe2AwardMalformed)?;
-                        let work = self.resolve_private_moe2_award_work(parent, source, wire)?;
+                        let (close, original) = self.private_qf1_award_sources(parent, source)?;
+                        let work = self.decode_private_moe2_award_work(parent, source, wire, &close, &original)?;
                         if parent.private_moe2_work_claim(&work.key()).is_some() {
                             return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
                         }
@@ -2331,10 +2332,29 @@ impl VirtualStateProcessor {
                         }) {
                             return Err(PrivateMoe2AwardUnresolved);
                         }
+                        Some((work, close))
+                    } else {
+                        None
+                    };
+                    let (slot, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
+                    if let Some((mut work, close)) = certified
+                        && slot.quote.plan == kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::MinerAndPanel20
+                        && parent.model_market(&slot.quote.model).is_some()
+                    {
+                        use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+                        use kaspa_consensus_core::palw_tb1::panel_payee::PayeeError;
+                        let supplied = work.bind_panel_payees(parent, &close).map_err(|e| match e {
+                            NativeDecodeErrorV1::Resource(why) => LocalNativeCapacityUnavailable(why),
+                            NativeDecodeErrorV1::Decode(PayeeError::History) =>
+                                LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
+                            NativeDecodeErrorV1::Decode(PayeeError::Encoding(why)) => PrivateMoe2AwardMalformed(why),
+                        })?;
+                        if supplied {
+                            work.panel_reward_bonds(parent).map_err(PrivateMoe2AwardMalformed)?;
+                        }
                     }
-                    let (_, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
                     self.restore_private_moe2_price_state(parent, price)?;
-                    // The resolved terms still require an independently certified winning right.
+                    // The priced worker release and its vesting terms must still be derived.
                     return Err(PrivateMoe2AwardUnresolved);
                 }
             }
@@ -2662,18 +2682,30 @@ impl VirtualStateProcessor {
         Ok((read_block(reference.close)?, read_block(original)?))
     }
 
+    #[cfg(test)]
     pub(super) fn resolve_private_moe2_award_work<'a>(
         &self,
         parent: &PalwChainStateV2,
         source: Moe2AwardSource<'_>,
         wire: &'a [u8],
     ) -> BlockProcessResult<kaspa_consensus_core::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'a>> {
+        let (close, original) = self.private_qf1_award_sources(parent, source)?;
+        self.decode_private_moe2_award_work(parent, source, wire, &close, &original)
+    }
+
+    fn decode_private_moe2_award_work<'a>(
+        &self,
+        parent: &PalwChainStateV2,
+        source: Moe2AwardSource<'_>,
+        wire: &'a [u8],
+        close: &kaspa_consensus_core::block::Block,
+        original: &kaspa_consensus_core::block::Block,
+    ) -> BlockProcessResult<kaspa_consensus_core::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'a>> {
         use kaspa_consensus_core::{
             palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource},
             palw_tb1::qf1_work_carrier::resolve_certified_work,
         };
-        let (close, original) = self.private_qf1_award_sources(parent, source)?;
-        resolve_certified_work(&self.palw_network_domain_v2().as_bytes(), parent, source, &close, &original, wire).map_err(
+        resolve_certified_work(&self.palw_network_domain_v2().as_bytes(), parent, source, close, original, wire).map_err(
             |error| match error {
                 Resource(error) => LocalNativeCapacityUnavailable(error),
                 Decode(why) => PrivateMoe2AwardMalformed(why),

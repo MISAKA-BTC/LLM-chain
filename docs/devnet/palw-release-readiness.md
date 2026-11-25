@@ -1154,3 +1154,13 @@ RFC-0018のchain claim用認証行（S）を復号できない場合、従来の
 通常経路で残る経済入力は、RFC-0064 §2.1が定める価格付け後のworker報酬Rと、受理時のplanに基づくPANEL配分・受取先。EXECの max_reward は予約上限であり、独立Gate Cで保持する額は責任額である。隔離PANELの draw は ML-DSA-65 の actor ID を記録し、決済出力には native bond が必要となる。受賞候補の最終受理と実支払は未達。
 
 再現は `cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib palw_security_certification_fold_v1:: -- --test-threads=1`（6件成功、0.08秒）と `cargo +1.93.0 build --locked --offline -p kaspa-consensus --lib`（成功）。両方ともRAM上でconsensusとconsensus-coreのdev最適化を0として逐次実行した。
+
+### 第4回・PANELの抽選席から支払bondを復元する
+
+隔離用EXEC closeの補助取引 `TB1PAY01` に、PANELのML-DSA-65鍵とnative bondのML-DSA-87鍵が同じchain、EXEC freeze、actor、outpoint、支払先に署名した指示を載せる。受賞候補の読取りでは、選択親に保存されたcloseとヘッダーを照合し、本文の取引Merkle rootを再計算する。登録DAAがcloseのDAAより大きいbondや重複したactor・bondは受け付けない。PANELの当選やGate C認証は、それぞれ既存の抽選・承認処理が決める。
+
+追加モデルの20% PANEL planについて、通常ノードは提示された指示から、承認済みの席を抽選順にnative bondへ対応付ける。隔離用決済foldは正のPANEL即時支払を行う場合、選択親と支払直前の両方で全席のbond、順序、均等な即時額が支払計画と一致することを要求する。席割り後の端数とvestingを控除した即時総額の導出は別に必要となる。従来の署名指示がないcloseから正のPANEL支払を導出することはできない。
+
+現在はclose本文から支払指示を読むため、本文回収後のPruned Nodeでの復元は未検証。PANEL署名指示を含む通常の採掘・EXEC close、同一claimの価格付け後worker報酬、PANEL即時総額、実coinbase支払の一連の検証も残る。
+
+Rust 1.93.0、locked/offline、RAM上で逐次検証した。`cargo test -p kaspa-consensus-core --lib palw_security_certification_fold_v1:: -- --test-threads=1` は7件成功（0.19秒）。2つの実署名と2席のfixtureで、異なるfreeze、各署名の破損、本文差替え、重複、承認欠落、minerとの重複、支払先変更を拒否した。2席の抽選順に100を50ずつ割り当て、即時総額99を拒否した。`moe2::settlement::` は4件成功（0.01秒）、`cargo build -p kaspa-consensus --lib` も成功した。

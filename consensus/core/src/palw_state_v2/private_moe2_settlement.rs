@@ -283,6 +283,12 @@ pub(super) fn fold_exec_award_v1(
         let reference = Moe2AwardReference::for_slot(award.claim, attempt, award.slot);
         let disclosure = work_disclosure(&block.transactions).map_err(mismatch)?;
         work.check_binding(price.parent, reference, disclosure, award.work).map_err(mismatch)?;
+        let expected = work.panel_reward_outputs(parent, award.release.panel_now).map_err(mismatch)?;
+        if expected != award.payees.panel
+            || expected != work.panel_reward_outputs(&builder.state, award.release.panel_now).map_err(mismatch)?
+        {
+            return Err(mismatch("MOE2 PANEL outputs differ from approved replay seats"));
+        }
     } else if certified_work.is_some() {
         return Err(mismatch("MOE2 award has QF1 work without a recorded EXEC close"));
     }
