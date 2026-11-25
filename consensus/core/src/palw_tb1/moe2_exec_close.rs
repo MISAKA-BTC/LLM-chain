@@ -265,8 +265,12 @@ pub fn verify_exec_close_with_rules(
         {
             let program = programs.get(&descriptor).ok_or_else(|| invalid("missing EXEC ballot program"))?;
             let model = crate::palw_qf1::readout_court::ReadoutRegistration::from_exec(&row).map_err(invalid)?;
+            let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
+                return Err(invalid("EXEC mining intent requires native model rules"));
+            };
             for branch in [preparation_state, parent] {
-                if branch.model_burn_receipt(model.class).is_some_and(|receipt| receipt.paused()) {
+                let daa = branch.last_point().ok_or_else(|| invalid("missing EXEC branch point"))?.daa_score;
+                if crate::palw_model_pause_v1::blocks_new_effect(branch, &bundle.state, model.class, daa) {
                     return Err(invalid("EXEC mining intent targets a burn-paused additional model"));
                 }
                 let latest = model.latest_additional_ballot(branch, config, program).map_err(invalid)?;

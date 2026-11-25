@@ -85,6 +85,8 @@ async fn burn_preflight(
     model: &ReadoutRegistration,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     vote_block: Hash64,
+    source_ref: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource<'_>,
+    work_wire: &[u8],
 ) {
     use kaspa_consensus_core::{
         palw_model_pause_v1::{
@@ -211,8 +213,29 @@ async fn burn_preflight(
         payer,
         node.config.params.storage_mass_parameter,
     );
+    // Reuse the quote from before the paid control on both selected branches.
+    let config = node.config.params.clone();
+    let mut quote = super::super::super::g14_registration_e2e::private_moe2::moe2_reservation::registration_quote(
+        state, model.class, node.chain.bonds[1], node.bundle.state.bond_budget().unwrap().policy.digest(),
+    );
+    quote.deadline = daa + 100;
+    let ask = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
+        quote.budget_ask_at(&config, s, s.last_point().unwrap().daa_score)
+    };
+    let preview = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
+        quote.preview_at_position(&config, state, s, s.last_point().unwrap().daa_score, quote.limits.max_reward)
+    };
+    use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2SettlementError::ModelBurnPaused;
     let (_, after_pause) = node.chain.tip_state();
     if funded {
+        assert!(ask(state).is_ok());
+        assert!(preview(state).is_ok());
+        assert_eq!(preview(&after_pause).unwrap_err(), ModelBurnPaused);
+        let pre_work = node.vp().resolve_private_moe2_award_work(state, source_ref, work_wire).unwrap();
+        let paused_work = node.vp().resolve_private_moe2_award_work(&after_pause, source_ref, work_wire).unwrap();
+        assert_eq!(pre_work.key(), paused_work.key());
+        assert_eq!(state.qf1_original_receipt(source_ref.reference.claim), after_pause.qf1_original_receipt(source_ref.reference.claim));
+        assert_eq!(ask(&after_pause).unwrap_err(), ModelBurnPaused);
         assert_eq!(after_pause.model_burn_receipt(model.class), Some(first.receipt));
     }
     let fork_dir = kaspa_database::utils::get_kaspa_tempdir();
@@ -273,6 +296,8 @@ async fn burn_preflight(
         let vp = cold.virtual_processor();
         let (cold_tip, restored) = vp.palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
         assert_eq!((cold_tip, restored.state_root()), (tip, final_state.state_root()));
+        assert!(ask(&restored).is_ok());
+        assert_eq!(preview(&restored).unwrap(), preview(state).unwrap());
         assert_eq!(restored.model_burn_receipt(model.class), Some(second.receipt));
         let (_, delta) = vp.palw_state_v2_store.read().delta_of(tip).unwrap();
         let prior = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&restored, &delta, &node.bundle.state).unwrap();
@@ -309,6 +334,8 @@ async fn burn_preflight(
         assert_eq!(selected, peer.chain.sink(), "common={} resume_tip={} competing_status={:?} selected_daa={} common_daa={}",
             before_resume, tip, node.api().block_status(peer.chain.sink()), node.chain.daa_of(selected), node.chain.daa_of(before_resume));
         assert_eq!(current.state_root(), peer.chain.tip_state().1.state_root());
+        assert_eq!(ask(&current).unwrap_err(), ModelBurnPaused);
+        assert_eq!(preview(&current).unwrap_err(), ModelBurnPaused);
         assert_eq!(current.model_burn_receipt(model.class), Some(first.receipt));
         assert!(node.api().get_virtual_utxo_entry(TransactionOutpoint::new(resume_tx.id(), 0)).is_none());
         let replaced = node.api().get_virtual_utxo_entry(conflict_out).unwrap();
@@ -323,6 +350,8 @@ async fn burn_preflight(
         let (selected, reapplied) = node.chain.tip_state();
         assert_eq!(selected, resumed_branch.chain.sink());
         assert_eq!(reapplied.state_root(), resumed_branch.chain.tip_state().1.state_root());
+        assert!(ask(&reapplied).is_ok());
+        assert_eq!(preview(&reapplied).unwrap(), preview(state).unwrap());
         assert_eq!(reapplied.model_burn_receipt(model.class), Some(second.receipt));
         assert_eq!(node.api().get_virtual_utxo_entry(TransactionOutpoint::new(resume_tx.id(), 0)), Some(final_change));
         assert!(node.api().get_virtual_utxo_entry(conflict_out).is_none());
@@ -820,5 +849,5 @@ pub(super) async fn exercise(
     peer_log!("MAD2 public vote bytes={bytes} proposal_bytes={}", proposal.evidence_payload().unwrap().len());
     peer_log!("MAD2 registered QF1 quorum block={accepted} descriptor={} kernel={kernel} work={}", model.descriptor, current.key());
     let (_, tip) = node.chain.tip_state();
-    burn_preflight(node, model, &tip, accepted).await;
+    burn_preflight(node, model, &tip, accepted, source, work_wire).await;
 }

@@ -576,6 +576,9 @@ pub(super) fn fold_terminal_court(
             if builder.state.qf1_original_verification_at(original.original, point.daa_score).is_some() {
                 return Ok(());
             }
+            if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, original.class, point.daa_score) {
+                return Err(mismatch("QF1 Original targets a burn-paused additional model"));
+            }
             if let Some(input) = original.panel_intake
                 && let Some(mut intake_key) = builder.state.qf1_panel_intake_prefix(input.close)
             {
@@ -601,6 +604,9 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::SuccessFinal(finality) if finality.point == *point && selected_parent == Some(finality.parent) => {
             let subject = &finality.subject;
+            if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, subject.class, point.daa_score) {
+                return Err(mismatch("FOW1 Final targets a burn-paused additional model"));
+            }
             if !subject.closes_replayed_original(&builder.state, finality.parent, point.daa_score) {
                 return Err(mismatch("FOW1 Final lacks timely authenticated Court closure"));
             }

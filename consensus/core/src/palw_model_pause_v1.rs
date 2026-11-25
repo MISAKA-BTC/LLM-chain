@@ -118,15 +118,31 @@ fn registered_model_v1(
         | ClassRegisteredTirV1 { class_id, artifact_root, .. } => (*class_id, *artifact_root) == (class, record.artifact_root),
         _ => false,
     });
-    let mirror = params.state.model_tier_v1();
-    if palw_model_tier_of_v1(mirror, &class, &record.artifact_root, genesis, daa).is_approved()
-        || palw_catalog_container_root_of_class_v1(state, &class, daa)
-            .is_some_and(|container| palw_model_tier_of_v1(mirror, &class, &container.hash(), false, daa).is_approved())
-    {
+    if genesis || catalog_exempts(state, &params.state, class, record.artifact_root, daa) {
         return Err(ModelPauseRefusalV1::ExemptModel);
     }
     let registrant = record.registrant_bond.ok_or(ModelPauseRefusalV1::MissingRegistrant)?;
     Ok((record.artifact_root, registrant))
+}
+
+fn catalog_exempts(
+    state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, class: Hash64, artifact: Hash64, daa: u64,
+) -> bool {
+    let mirror = params.model_tier_v1();
+    palw_model_tier_of_v1(mirror, &class, &artifact, false, daa).is_approved()
+        || palw_catalog_container_root_of_class_v1(state, &class, daa)
+            .is_some_and(|container| palw_model_tier_of_v1(mirror, &class, &container.hash(), false, daa).is_approved())
+}
+
+/// Only an additional model can acquire a funded pause receipt. A subsequent
+/// catalog designation exempts the model while retaining its receipt for undo.
+pub(crate) fn blocks_new_effect(
+    state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, class: Hash64, daa: u64,
+) -> bool {
+    if !state.model_burn_receipt(class).is_some_and(|receipt| receipt.paused()) {
+        return false;
+    }
+    !state.class(&class).is_some_and(|row| catalog_exempts(state, params, class, row.artifact_root, daa))
 }
 
 fn current_model_pause_v1(

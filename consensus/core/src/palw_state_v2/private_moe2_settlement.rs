@@ -930,6 +930,9 @@ impl PalwChainStateV2 {
             return Err(WorkAlreadyConsumed);
         }
         let terms = *book.admitted_terms(&claim).ok_or(UnknownClaimContext)?;
+        if crate::palw_model_pause_v1::blocks_new_effect(self, &bundle.state, terms.model, point.daa_score) {
+            return Err(ModelBurnPaused);
+        }
         let model = *book.model(&terms.model).ok_or(UnknownRegistration)?;
         let class = self.class(&terms.model).ok_or(UnknownRegistration)?;
         if terms.valid_from < from

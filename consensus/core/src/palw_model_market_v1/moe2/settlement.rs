@@ -304,6 +304,9 @@ impl Moe2PreDrawQuote {
     ) -> Result<Moe2ModelAllocation, Moe2SettlementError> {
         use crate::palw_model_tier_v1::palw_model_tier_of_v1;
         use Moe2SettlementError::*;
+        if crate::palw_model_pause_v1::blocks_new_effect(state, params, self.model, daa) {
+            return Err(ModelBurnPaused);
+        }
         let catalog = params.model_tier_v1().filter(|c| c.active_at(daa)).ok_or(UnknownRegistration)?;
         let class = state.class(&self.model).ok_or(UnknownRegistration)?;
         if self.valid_from < from
@@ -560,6 +563,7 @@ impl Moe2SettlementFunding {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Moe2SettlementError {
+    ModelBurnPaused,
     UnknownRegistration,
     DuplicateRegistration,
     PermanentLiquidityHistory,

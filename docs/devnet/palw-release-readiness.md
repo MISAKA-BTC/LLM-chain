@@ -1415,3 +1415,42 @@ done
 - clearは1件成功（23.27秒）。選外署名を含む承認を拒否し、全席の正しい承認を通常テンプレートから受理した。DAA 61でReplayVerified、独立FOW1認証は未成立。
 
 今回の接続範囲は署名済み取引から採掘・受理・Court期限まで。常駐PANELによる不一致証拠の自動作成・提出、TB1の同一genesis自然成熟、第13回の新規P2P IBDと第14回の実媒体予算は未達。公開有効化とQF1 REVIEW_HOLD解除は承認待ち。
+
+### 第12回　burn停止中の新規効果と保存S3決済
+
+追加登録モデルの支払済みburn行を、MOE2の見積り・予約・支払直前、QF1 Originalの新規受理、FOW1成功Finalの受理で参照する。各判定は対象ブロックのDAAと選択状態を使う。年次指定が発効すれば既存の停止行を履歴として保持しながら免除する。既存Originalの資料・裁定期限を維持する。
+
+保存S3の `s3-cold-award-settlement.json`、`s3-settled-8703.json`、`s3-cold-settlement-transition.json`、`s3-settled-reorg.json` を再照合した。DAA 8602・8667の各3台は未決済。8703の3台では受取script・outpoint・320084650080 sompiが一致し、別枝往復の前後でも同じ出力と消費済みindex 0を保持した。今回は保存済みJSONの独立した記録間の照合であり、DBの新規再生、採掘、追加決済は行っていない。
+
+FOW1の有償通常経路は未達。現行の3種の登録は、局所評価、REVIEW_HOLD中の投票意図、FOW1用採掘profile未定義のTIRに対応する。独立の適格登録とdraw、常駐署名者の手数料付き配送、価格付け、同一仕事の権利消費を通した証跡が必要。第13回の全状態比較、第14回の実媒体予算は引き続き判定予定で、未達項目を合格に繰り入れない。
+
+保存台帳の照合はリポジトリルートで再現できる。
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+import json
+base = Path("docs/evidence/palw/tfo3-genesis-award-2026-11-24")
+def read(name):
+    return json.loads((base / (name + ".json")).read_text())
+pending = read("s3-cold-award-settlement")
+live = read("s3-settled-8703")
+transition = read("s3-cold-settlement-transition")
+reorg = read("s3-settled-reorg")
+assert [(g["generationDaa"], [p["settled"] for p in g["peers"]]) for g in pending["generations"]] == [(8602, [False]*3), (8667, [False]*3)]
+award = pending["sharedAward"]
+assert award == live["cold"]["award"]["award"] == transition["transition"]["award"]
+assert live["settledGeneration"] == transition["generation"] == reorg["snapshot"]
+assert live["matchingColdPeers"] == live["matchingLivePeers"] == transition["matchingPeers"] == [0, 1, 2]
+payout = live["liveSettlement"]["payout"]
+assert award["outpoint"] == payout["outpoint"] and award["scriptPublicKey"] == payout["output"]["scriptPublicKey"]
+assert int(award["valueSompi"]) == payout["output"]["amount"] == 320084650080
+for point in ("before", "after"):
+    assert reorg[point]["spentIndices"] == [[0], [0], [0]]
+    assert len(reorg[point]["settlement"]) == 3
+    assert all(s["payout"]["outpoint"] == award["outpoint"] and s["payout"]["output"] == payout["output"] for s in reorg[point]["settlement"])
+assert [p["exitCode"] for p in reorg["awardJournalReplay"]] == [0, 0, 0]
+PY
+```
+
+第11回と同じRust 1.93.0、locked/offline、evm、単一テストスレッドを使用。consensusの `private_registered_tb1_pending_freeze`（native certificate=1、Court=clear、registered ballot=burn、ignoredを指定）は1件成功（8.20秒）。実支払済み停止下で見積りと予算要求がModelBurnPausedを返し、既存仕事IDとOriginal行を保持。解除枝・停止枝・解除枝で見積りの回復と再拒否を確認した。`private_moe2_three_process_registration` は1件成功（3.24秒）。consensus-coreの `model_pause_v1_` は2件成功（0.06秒）、`fow1_committed_final_uses_independent_draw_votes` は1件成功（0.07秒）。最後は独立drawと裁定期限の単体fixtureで、有償登録からの成功Finalは未検証。停止中の新規Original・成功Final・支払の各拒否を個別に通す負例も未検証。

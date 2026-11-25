@@ -87,6 +87,7 @@ impl<'a> Qf1OriginalCarrier<'a> {
 /// The signed subject and original deadline used by the native Court.
 #[derive(Clone)]
 pub struct Qf1OriginalAdmission {
+    pub(crate) class: Hash64,
     pub(crate) original: Hash64,
     pub(crate) block: Hash64,
     pub(crate) deadline: u64,
@@ -116,6 +117,7 @@ impl Qf1OriginalAdmission {
         source.reference.check_parent_reservation(parent, block.header.daa_score)?;
         let (_, registration) = authenticate_original(chain, source, close_daa, block)?;
         Ok(Self {
+            class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
             deadline: registration.deadline_exclusive_daa,
@@ -153,6 +155,7 @@ impl Qf1OriginalAdmission {
         let producer = super::exec_registration::original_producer(&block.transactions, parent, registration.beneficiary, &consent)
             .ok().flatten();
         Ok(Self {
+            class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
             deadline: registration.deadline_exclusive_daa,
