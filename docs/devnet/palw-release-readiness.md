@@ -976,3 +976,9 @@ cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --features evm --l
 QF1の登録済み仕事からMAD2の追加モデル用kernel契約を読む入口は、登録時のinventory rootだけでカタログを照合していた。報酬配分側と同じ `palw_model_tier_at_v1` を使い、選択状態のDAAで有効なPALWART3 container bindingも照合する。これにより、年次指定に該当する仕事について追加モデル用の最新採用票を返す前に処理が止まる。
 
 TIR登録者のcontainer bindingを適用するfixtureで、同じ登録・market・カタログを使って前後を比較した。binding前には追加モデルとしてReadout開示検査に到達し、binding後には追加モデル対象外になった。対象fixture 1件、burn停止の対象・世代2件、モデルtier 11件が成功。再現用のkaspa-consensus-coreのlibテストフィルターは順に `tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only`、`model_pause_v1_`、`palw_model_tier_v1::tests`（features evm）。指定モデルの成功Final、claim認証、報酬決済までの連続動作は未検証。
+
+### 第4回・成功Finalの期限境界とOriginal受理記録（11月26日）
+
+FOW1認証対象に、既にそのIDが束縛していたOriginal収録ブロックを保持した。Gate Cの認証済み読取りでは、選択状態の受理記録にある収録ブロックと原期限が両方とも一致することを必要とする。成功Final用のCourt判定は、正しい選択親のDAAが原期限より小さく、候補DAAが原期限以上で、同一OriginalのCourtがReplayVerifiedである場合に成立する。
+
+coreの `fow1_` 試験2件が0.02秒で成功した。親DAA 11・期限12で候補11を拒否、12と15での最初の跨ぎを許可し、親が既に12の場合を拒否した。収録元だけ、期限だけ、選択親だけを変えた入力も拒否した。作業ツリーにあった成功Final handoffからこの判定を呼び、独立抽選・投票・認証撤回の既存fixtureも実行した。handoff側の未コミット差分は今回のcommitに含めていない。通常ノードによる採掘適格性の確定と成功Final生成、実Qwenの決済は未検証。

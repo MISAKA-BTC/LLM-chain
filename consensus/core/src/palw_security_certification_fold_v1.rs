@@ -1459,6 +1459,32 @@ mod gc_duty_tests {
     }
 
     #[test]
+    fn fow1_court_closes_on_the_first_crossing_of_the_retained_original_deadline() {
+        use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+        let state = state();
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = extras();
+        let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let parent = PalwBlockContextV2 { block: h(10), daa_score: 11, blue_score: 11, subsidy: 0 };
+        super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &parent).unwrap();
+        tb.state.last_point = Some(parent);
+        let source = Moe2AwardReference { claim: h(80), attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) };
+        let subject = Fow1CertificationSubjectV1::from_qf1(&h(1).as_bytes(), h(82), source, &h(92).as_bytes(), h(8), h(93), 12);
+        let table = super::super::qf1_terminal_court::TABLE;
+        let key = |tag| [vec![tag], source.claim.as_bytes().to_vec()].concat();
+        tb.write_kernel_row(table, key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
+        for (block, deadline, expected) in [(h(81), 12u64, false), (h(82), 11, false), (h(82), 12, true)] {
+            tb.write_kernel_row(table, key(b'R'), Some(borsh::to_vec(&(block, deadline)).unwrap())).unwrap();
+            assert_eq!(subject.closes_replayed_original(&tb.state, parent.block, 12), expected);
+        }
+        assert!(!subject.closes_replayed_original(&tb.state, parent.block, 11));
+        assert!(subject.closes_replayed_original(&tb.state, parent.block, 15));
+        assert!(!subject.closes_replayed_original(&tb.state, h(99), 15));
+        tb.state.last_point = Some(PalwBlockContextV2 { daa_score: 12, ..parent });
+        assert!(!subject.closes_replayed_original(&tb.state, parent.block, 15));
+    }
+
+    #[test]
     fn fow1_committed_final_uses_independent_draw_votes_and_existing_prosecution_clock() {
         use crate::{palw_execution_lane_v1::PalwExecSeedAnchorV1, palw_rfc0018_v1::PalwRfc0018MirrorV1};
 

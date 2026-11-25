@@ -366,6 +366,7 @@ pub(crate) fn certification_fow1_key_v1(id: &EligDigestV1) -> Vec<u8> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fow1CertificationSubjectV1 {
     id: EligDigestV1,
+    original_block: Hash64,
     original: Hash64,
     class: Hash64,
     original_deadline: u64,
@@ -397,11 +398,24 @@ impl Fow1CertificationSubjectV1 {
                 &original_deadline.to_le_bytes(),
             ],
         );
-        Self { id, original: source.claim, class, original_deadline }
+        Self { id, original_block, original: source.claim, class, original_deadline }
     }
 
     pub fn id(&self) -> &EligDigestV1 {
         &self.id
+    }
+
+    fn matches_original_receipt(&self, state: &PalwChainStateV2) -> bool {
+        state.qf1_original_receipt(self.original) == Some((self.original_block, self.original_deadline))
+    }
+
+    /// The first selected transition crossing the signed deadline may close
+    /// the Court. A DAA jump can cross the deadline without landing on it.
+    pub fn closes_replayed_original(&self, state: &PalwChainStateV2, parent: Hash64, candidate_daa: u64) -> bool {
+        state.last_point().is_some_and(|point| point.block == parent && point.daa_score < self.original_deadline)
+            && self.original_deadline <= candidate_daa
+            && self.matches_original_receipt(state)
+            && state.qf1_court_outcome_at(self.original, candidate_daa) == Some(crate::palw_state_v2::Qf1CourtOutcome::ReplayVerified)
     }
 
     /// Read only the dedicated, decided native Gate C row for this subject.
@@ -419,6 +433,7 @@ impl Fow1CertificationSubjectV1 {
         };
         let policy = &mirror.certification;
         fow1_certification_final_stands_v1(state, &row, now)
+            && self.matches_original_receipt(state)
             && row.claim == self.original.as_bytes()
             && row.class_id == self.class.as_bytes()
             && row.final_daa >= self.original_deadline
