@@ -88,15 +88,7 @@ impl BootstrapVssLink {
                 self.receive_dealer_pair(stream, journal, key, storage).map(|_| ())
             };
         }
-        // A dealer holds its own polynomial; every other holder has a
-        // receipt of the authenticated pair addressed to that holder.
-        let peer = if slot == self.dealer { (slot + 1) % plan.holder_keys.len() as u32 } else { slot };
-        let pair_link = Self::new(params, plan, self.round.purpose, self.dealer, self.dealer, peer, Phase::Dealer)?;
-        let (row, column) = if slot == self.dealer {
-            pair_link.local_dealer_pair(journal, key, storage)?
-        } else {
-            pair_link.reopen_dealer_pair(journal, key, storage)?
-        };
+        let (row, column) = journal.stored_dealer_input(params, plan, self.round.purpose, self.dealer, key, storage)?;
         let coordinates = Tb1BootstrapPlan::coordinates();
         let keys = plan.holder_keys.map(MLDSA65VerificationKey::new);
         let roster = kaspa_consensus_core::palw_tb1::qualification::Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
@@ -419,5 +411,24 @@ impl BootstrapVssLink {
         }
         let [row, column] = Self::fields(&self.stored(journal, storage_key)?)?;
         holder.receive_cross_check(self.sender, (row, column))
+    }
+}
+
+impl Tb1ExposureJournal {
+    pub(super) fn stored_dealer_input(
+        &self,
+        params: &Params,
+        plan: &Tb1BootstrapPlan,
+        purpose: Tb1MiningPurpose,
+        dealer: u32,
+        key: &MLDSA65KeyPair,
+        storage: &[u8; 32],
+    ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
+        let slot = self.slot;
+        // A dealer holds its own polynomial; every other holder has a
+        // receipt of the authenticated pair addressed to that holder.
+        let peer = if slot == dealer { (slot + 1) % plan.holder_keys.len() as u32 } else { slot };
+        let pair_link = BootstrapVssLink::new(params, plan, purpose, dealer, dealer, peer, Phase::Dealer)?;
+        if slot == dealer { pair_link.local_dealer_pair(self, key, storage) } else { pair_link.reopen_dealer_pair(self, key, storage) }
     }
 }

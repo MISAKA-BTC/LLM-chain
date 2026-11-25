@@ -2012,7 +2012,7 @@ Do you confirm? (y/n)";
     let grpc_service = if !args.disable_grpc {
         Some(Arc::new(GrpcService::new(
             grpc_server_addr,
-            config,
+            config.clone(),
             rpc_core_service.clone(),
             args.rpc_max_clients,
             grpc_service_broadcasters,
@@ -2025,7 +2025,7 @@ Do you confirm? (y/n)";
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
     if let Some(holder) = tb1_holder {
-        async_runtime.register(Arc::new(holder.service(consensus_manager.clone())));
+        async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
     async_runtime.register(tick_service);
     async_runtime.register(notify_service);

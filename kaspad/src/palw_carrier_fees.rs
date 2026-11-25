@@ -133,7 +133,7 @@ pub(crate) fn build_native_payload_carrier_v1(
     )
 }
 
-fn finish_signed_carrier_v1(
+pub(crate) fn finish_signed_carrier_v1(
     config: &Config,
     kp: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
     payload: Vec<u8>,

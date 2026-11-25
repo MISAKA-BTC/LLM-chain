@@ -451,30 +451,76 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             .map(|holder_slot| {
                 let round = if round_ref == &exec_ref { &exec } else { &panel };
                 let corrected = round_ref == &panel_ref && dealer_slot == 2;
-                let mut local;
-                let holder = if corrected {
-                    &holders[holder_slot]
-                } else {
-                    let (row, col) = &honest[&(round.id(), dealer_slot)][holder_slot];
-                    local = VssHolder::new(roster, round.id(), dealer_slot as u32, holder_slot as u32, row, col).unwrap();
+                if !corrected {
+                    use misaka_palw_remote::tb1_exposure::worker::{BootstrapReleaseDuty, ReleaseOutbox};
+                    let outdir = kaspa_database::utils::get_kaspa_tempdir();
+                    let outbox = ReleaseOutbox::open(outdir.path()).unwrap();
+                    let mut duties =
+                        BootstrapReleaseDuty::resume(&node.config.params, &plan, custody.path(), &keys[holder_slot]).unwrap();
+                    let duty = &mut duties[usize::from(round_ref == &panel_ref)];
+                    if dealer_slot == 0 && holder_slot == 0 {
+                        let error = duty
+                            .poll_ready(
+                                node.api().as_ref(),
+                                &plan,
+                                &node.config.params,
+                                &keys[holder_slot],
+                                &storage_keys[holder_slot],
+                                |_, _, _, _| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture write failure")),
+                            )
+                            .unwrap_err();
+                        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+                    }
+                    let poll = |duty: &mut BootstrapReleaseDuty| {
+                        duty.poll_ready(
+                            node.api().as_ref(),
+                            &plan,
+                            &node.config.params,
+                            &keys[holder_slot],
+                            &storage_keys[holder_slot],
+                            |r, s, d, p| outbox.publish_ready(r, s, d, &public[holder_slot], p),
+                        )
+                    };
+                    // The absent fourth dealer cannot prevent the other dealers' publication.
+                    assert_eq!(poll(duty).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                    let packet = outbox.read_ready(round_ref, holder_slot as u32, dealer_slot as u32, 8192).unwrap();
+                    assert_eq!(poll(duty).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                    assert_eq!(outbox.read_ready(round_ref, holder_slot as u32, dealer_slot as u32, 8192).unwrap(), packet);
+                    assert_eq!(
+                        duty.current_ready(node.api().as_ref(), &plan, dealer_slot as u32, &storage_keys[holder_slot], &outbox)
+                            .unwrap()
+                            .unwrap(),
+                        packet
+                    );
+                    drop(duties);
+                    if dealer_slot == 0 && holder_slot == 0 {
+                        let mut cold =
+                            BootstrapReleaseDuty::resume(&node.config.params, &plan, custody.path(), &keys[holder_slot]).unwrap();
+                        let restored = &mut cold[usize::from(round_ref == &panel_ref)];
+                        assert_eq!(poll(restored).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                        assert_eq!(outbox.read_ready(round_ref, 0, 0, 8192).unwrap(), packet);
+                        let mut corrupt = packet.clone();
+                        *corrupt.last_mut().unwrap() ^= 1;
+                        assert!(outbox.publish_ready(round_ref, 0, 0, &public[holder_slot], &corrupt).is_err());
+                    }
+
                     let journal =
                         Tb1ExposureJournal::resume(custody.path(), round_ref, &public[holder_slot], holder_slot as u32).unwrap();
-                    for peer in (0..4).filter(|&peer| peer != holder_slot) {
-                        BootstrapVssLink::new(
-                            &node.config.params,
-                            &plan,
-                            round.purpose,
-                            dealer_slot as u32,
-                            peer as u32,
-                            holder_slot as u32,
-                            Phase::CrossCheck,
-                        )
-                        .unwrap()
-                        .reopen_cross_check(&journal, &keys[holder_slot], &storage_keys[holder_slot], &mut local)
-                        .unwrap();
-                    }
-                    &local
-                };
+                    let row = Tb1Ready {
+                        round_ref,
+                        dealer_slot,
+                        holder_slot,
+                        end: ends[dealer_slot].unwrap().end,
+                        position: 0,
+                        signature: &[],
+                    };
+                    assert_eq!(
+                        journal.recover_ready_share(&row, &storage_keys[holder_slot]).unwrap(),
+                        honest[&(round.id(), dealer_slot)][holder_slot].0[0]
+                    );
+                    return packet;
+                }
+                let holder = &holders[holder_slot];
                 let mut journal =
                     Tb1ExposureJournal::resume(custody.path(), round_ref, &public[holder_slot], holder_slot as u32).unwrap();
                 let row = journal

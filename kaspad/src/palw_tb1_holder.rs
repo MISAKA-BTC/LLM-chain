@@ -18,10 +18,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod ready_fees;
 mod vss_exchange;
+use kaspa_consensus_core::config::Config;
+use kaspa_p2p_flows::flow_context::FlowContext;
+use ready_fees::ReadyFees;
 use vss_exchange::VssExchange;
 
 pub(super) struct Holder {
+    fees: Option<ReadyFees>,
     exchange: Option<VssExchange>,
     last_exchange_warning: Option<Instant>,
     duties: [BootstrapReleaseDuty; 2],
@@ -104,11 +109,16 @@ impl Holder {
             return;
         }
         for (i, duty) in self.duties.iter_mut().enumerate() {
-            let result = duty.poll(native, &self.plan, &self.key, &self.storage, |round, slot, _close, packet| {
+            let ready = self.exchange.as_ref().map_or(Ok(()), |exchange| {
+                duty.poll_ready(native, &self.plan, &exchange.params, &self.key, &self.storage, |round, slot, dealer, packet| {
+                    self.outbox.publish_ready(round, slot, dealer, &self.key.verification_key, packet)
+                })
+            });
+            let release = duty.poll(native, &self.plan, &self.key, &self.storage, |round, slot, _close, packet| {
                 self.outbox.publish(&round.id(), slot, packet)
             });
             // Pending finality is a normal condition on every new close.
-            let error = result.err().filter(|e| e.kind() != io::ErrorKind::WouldBlock).map(|e| e.to_string());
+            let error = release.and(ready).err().filter(|e| e.kind() != io::ErrorKind::WouldBlock).map(|e| e.to_string());
             if self.errors[i] != error {
                 if let Some(reason) = &error {
                     warn!("[palw-tb1-holder] round {i}: {reason}");
@@ -121,6 +131,8 @@ impl Holder {
 
 pub(super) struct HolderService {
     manager: Arc<ConsensusManager>,
+    config: Arc<Config>,
+    flow: Arc<FlowContext>,
     holder: Arc<Mutex<Holder>>,
     shutdown: SingleTrigger,
 }
@@ -135,10 +147,14 @@ impl Holder {
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
         let exchange = VssExchange::open(root, params, &plan, &key)?;
-        Ok(Self { duties, key, storage, plan, outbox, exchange, last_exchange_warning: None, errors: [None, None] })
+        let fees = ReadyFees::open(root)?;
+        if fees.is_some() && exchange.is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Ready fee publication requires VSS peers"));
+        }
+        Ok(Self { fees, duties, key, storage, plan, outbox, exchange, last_exchange_warning: None, errors: [None, None] })
     }
-    pub(super) fn service(self, manager: Arc<ConsensusManager>) -> HolderService {
-        HolderService { manager, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
+    pub(super) fn service(self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
+        HolderService { manager, config, flow, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
     }
 }
 impl AsyncService for HolderService {
@@ -147,19 +163,30 @@ impl AsyncService for HolderService {
     }
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
+            let mut last_fee_warning = None;
             loop {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
                 let holder = self.holder.clone();
-                let exchange_open = session
+                let (exchange_open, fees_open) = session
                     .spawn_blocking(move |api| {
                         let mut holder = holder.lock().unwrap();
                         holder.poll(api);
-                        holder.exchange.is_some()
-                            && !api.is_consensus_in_transitional_ibd_state()
-                            && api.get_header(api.get_sink()).is_ok_and(|h| h.blue_score < holder.plan.exchange_blue)
+                        if holder.exchange.is_none() || api.is_consensus_in_transitional_ibd_state() {
+                            return (false, false);
+                        }
+                        let Ok(head) = api.get_header(api.get_sink()) else {
+                            return (false, false);
+                        };
+                        (
+                            head.blue_score < holder.plan.exchange_blue,
+                            holder.fees.is_some() && (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score),
+                        )
                     })
                     .await;
+                if fees_open {
+                    self.publish_ready(&mut last_fee_warning).await;
+                }
                 let delay = if exchange_open {
                     let holder = self.holder.clone();
                     tokio::task::spawn_blocking(move || {
@@ -195,6 +222,69 @@ impl AsyncService for HolderService {
     }
     fn stop(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async { Ok(()) })
+    }
+}
+
+impl HolderService {
+    async fn publish_ready(&self, last_warning: &mut Option<Instant>) {
+        let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
+            if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+                warn!("[palw-tb1-holder] Ready publication: {reason}");
+                *last_warning = Some(Instant::now());
+            }
+        };
+        for round in 0..2 {
+            for dealer in 0..4 {
+                let instance = self.manager.consensus();
+                let session = instance.unguarded_session();
+                let holder = self.holder.clone();
+                let config = self.config.clone();
+                let flow = self.flow.clone();
+                let prepared = session
+                    .clone()
+                    .spawn_blocking(move |api| {
+                        let mut h = holder.lock().unwrap();
+                        let Holder { fees, plan, duties, storage, outbox, .. } = &mut *h;
+                        let Some(fees) = fees else { return Ok(None) };
+                        let tip = api.get_sink();
+                        let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
+                        if !stable || status.active.is_some() || api.is_consensus_in_transitional_ibd_state() {
+                            return Ok(None);
+                        }
+                        let Some(point) = fees.point(round, dealer) else { return Ok(None) };
+                        if flow.mining_manager().outpoint_is_spent_in_mempool(&point) {
+                            return Ok(None);
+                        }
+                        let tx = fees.transaction(api, &config, plan, round, dealer, &mut duties[round], storage, outbox)?;
+                        Ok::<_, io::Error>(tx.map(|tx| (tip, status.epoch, tx)))
+                    })
+                    .await;
+                let (tip, epoch, tx) = match prepared {
+                    Ok(Some(v)) => v,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        warn_pending(format_args!("fee preparation: {e}"));
+                        continue;
+                    }
+                };
+                if !session.with_consensus_api_v1(|api| {
+                    api.get_sink() == tip
+                        && api.pruning_import_status().is_ok_and(|(s, stable)| stable && s.active.is_none() && s.epoch == epoch)
+                }) {
+                    continue;
+                }
+                match tokio::time::timeout(
+                    Duration::from_secs(2),
+                    self.flow.submit_rpc_transaction(&session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => warn_pending(format_args!("relay pending: {e}")),
+                    Err(_) => warn_pending(format_args!("relay timed out")),
+                }
+            }
+        }
     }
 }
 

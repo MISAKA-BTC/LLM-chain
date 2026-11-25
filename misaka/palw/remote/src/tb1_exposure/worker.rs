@@ -11,7 +11,10 @@ use libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{io, path::Path};
 
+mod ready;
+
 pub struct BootstrapReleaseDuty {
+    ready_ends: [Option<Hash64>; 4],
     round: Tb1MiningRound,
     journal: Tb1ExposureJournal,
     // Continue a bounded parent walk across ticks when starting far from the close.
@@ -33,7 +36,7 @@ impl BootstrapReleaseDuty {
         let [exec, panel] = plan.rounds(domain.as_bytes())?;
         let open = |round: Tb1MiningRound| -> io::Result<Self> {
             let journal = Tb1ExposureJournal::resume(directory, &round.id(), &key.verification_key, slot as u32)?;
-            Ok(Self { round, journal, cursor: None, delivered: false })
+            Ok(Self { round, journal, ready_ends: [None; 4], cursor: None, delivered: false })
         };
         Ok([open(exec)?, open(panel)?])
     }
@@ -133,8 +136,39 @@ impl ReleaseOutbox {
     }
     /// The holder's journal lease serializes publications of this round/slot.
     pub fn publish(&self, round: &[u8; 64], slot: u32, packet: &[u8]) -> io::Result<()> {
+        self.write(self.path(round, slot), packet)
+    }
+    /// Preserve the first signed packet for this dealer. A randomized
+    /// signature over the same Ready must not change a fee transaction on retry.
+    pub fn publish_ready(
+        &self,
+        round: &[u8; 64],
+        slot: u32,
+        dealer: u32,
+        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+        packet: &[u8],
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::ready_carrier::verify_ready_packet;
+        let row = verify_ready_packet(packet, round, slot, dealer, key).ok_or_else(|| invalid("invalid outgoing TB1 Ready"))?;
+        match self.read_ready(round, slot, dealer, packet.len()) {
+            Ok(prior) => {
+                if verify_ready_packet(&prior, round, slot, dealer, key).is_none_or(|p| p.end != row.end) {
+                    return Err(invalid("conflicting TB1 Ready in outbox"));
+                }
+                std::fs::File::open(&self.0)?.sync_all()
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.write(self.ready_path(round, slot, dealer), packet),
+            Err(e) => Err(e),
+        }
+    }
+    fn ready_path(&self, round: &[u8; 64], slot: u32, dealer: u32) -> std::path::PathBuf {
+        self.0.join(format!("{}-{slot}-{dealer}.tb1ready", faster_hex::hex_string(round)))
+    }
+    pub fn read_ready(&self, round: &[u8; 64], slot: u32, dealer: u32, max_bytes: usize) -> io::Result<Vec<u8>> {
+        Self::read_file(self.ready_path(round, slot, dealer), max_bytes)
+    }
+    fn write(&self, path: std::path::PathBuf, packet: &[u8]) -> io::Result<()> {
         use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
-        let path = self.path(round, slot);
         let pending = path.with_extension("pending");
         match fs::remove_file(&pending) {
             Ok(()) => (),
@@ -148,9 +182,11 @@ impl ReleaseOutbox {
         fs::File::open(&self.0)?.sync_all()
     }
     pub fn read(&self, round: &[u8; 64], slot: u32, max_bytes: usize) -> io::Result<Vec<u8>> {
+        Self::read_file(self.path(round, slot), max_bytes)
+    }
+    fn read_file(path: std::path::PathBuf, max_bytes: usize) -> io::Result<Vec<u8>> {
         use std::{io::Read, os::unix::fs::OpenOptionsExt};
-        let file =
-            std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.path(round, slot))?;
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() || meta.len() > max_bytes as u64 {
             return Err(invalid("invalid TB1 outbox packet size"));

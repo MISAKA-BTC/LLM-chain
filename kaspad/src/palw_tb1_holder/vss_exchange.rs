@@ -16,23 +16,51 @@ struct TimedStream {
     deadline: Instant,
 }
 impl TimedStream {
-    fn remaining(&self) -> io::Result<Duration> {
-        self.deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "TB1 VSS exchange timed out"))
+    fn wait(&self, events: libc::c_short) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd { fd: self.socket.as_raw_fd(), events, revents: 0 };
+        loop {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "TB1 VSS exchange timed out"));
+            }
+            // The socket is nonblocking. POLLHUP/POLLERR also wake the waiter
+            // so the next read/write reports EOF or the underlying socket error.
+            let ms = remaining.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+            // SAFETY: fd describes one live socket borrowed throughout poll.
+            match unsafe { libc::poll(&mut fd, 1, ms) } {
+                0 => continue,
+                n if n > 0 => return Ok(()),
+                _ => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::Interrupted {
+                        return Err(err);
+                    }
+                }
+            }
+        }
     }
 }
 impl Read for TimedStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.socket.set_read_timeout(Some(self.remaining()?))?;
-        self.socket.read(buf)
+        loop {
+            self.wait(libc::POLLIN)?;
+            match self.socket.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                result => return result,
+            }
+        }
     }
 }
 impl Write for TimedStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.socket.set_write_timeout(Some(self.remaining()?))?;
-        self.socket.write(buf)
+        loop {
+            self.wait(libc::POLLOUT)?;
+            match self.socket.write(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                result => return result,
+            }
+        }
     }
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
@@ -47,7 +75,7 @@ struct Route {
 }
 
 pub(super) struct VssExchange {
-    params: Params,
+    pub(super) params: Params,
     listener: TcpListener,
     peers: [SocketAddr; 4],
     slot: usize,
@@ -151,7 +179,7 @@ impl VssExchange {
             }
             (None, None) => return Ok(()),
         };
-        socket.set_nonblocking(false)?;
+        socket.set_nonblocking(true)?;
         let mut stream = TimedStream { socket, deadline: Instant::now() + timeout };
         let i = if let Some(i) = outgoing {
             stream.write_all(&self.routes[i].header)?;

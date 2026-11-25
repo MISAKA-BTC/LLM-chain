@@ -636,3 +636,13 @@ cargo +1.93.0 test --locked --offline -p kaspad --features private-integration-c
 4つの独立した隔離ノードはすべて同じ公開plan・PANEL manifestを検証し、各holderは独立の鍵・custody・DBを使用した。最初のホストメモリ割当6 GiBは、1台1.5 GiBとなり既存の2 GiB下限で起動を拒否された。4台合計10 GiBを割り当てて順に起動し、最後のRPC起動後4.65秒で全員が60件ずつ完了した。slot 0の正常停止・再起動後に4.91秒で再配送を確認。全240保存ファイルの内容は前後で一致し、全プロセスは終了コード0で停止した。この試験は採掘を行わないgenesisでの私信交換で、Readyの実ブロック投稿とその先のreleaseは対象外。
 
 遅く起動するholderがいる間、未接続と未受信のエラーが交互に発生し、slot 2のログが起動時出力を含めて1,314行になった。交換失敗の警告を1 holderあたり30秒に1件へ制限し、失敗後と配送完了後のポーリング間隔を100 msにした。変更後の実バイナリで同じ4台のDB・台帳をcold reopenし、最後のRPC起動後6.98秒で再配送が完了。全240ファイルのSHA-256が元の値と一致した。起動待ち中のslot 0の交換警告は2件、ほかの3台は0件。実ディスクの観測最小空きは12,987,084,800 B。これは隔離fixtureの実行時の値で、第8回のPruned容量判定は未実施。[4プロセスの検証結果](../evidence/palw/tb1-four-holder-vss-2026-11-25.json)
+
+### 第3回　holderの署名済みReadyと手数料入力
+
+隔離bootstrapの常駐holderは、交換終了とconsistent終了の選択チェーン上のブロックを読み、Ready期限内に各dealerの受領済みペア・cross-checkと公開transcriptを照合する。holderは対応するshareを同期してからReadyを署名する。同じround・slot・dealerについて再起動後にも最初の署名済みpacketを再使用する。別のendを示す既存packetや改変署名の上書きは拒否する。
+
+手数料を負担するholderはenrollmentディレクトリに `ready-fees.json` と所有者だけが読める32バイトの `ready-fee.seed` を置く。JSONの `outpoints` はEXEC・PANEL各4列の配列で、各列はdealer順の `"txid:index"` または `null`。指定した各入力は重複不可で、釣銭は同じ支払鍵に戻す。`maximum_fee_sompi` は1件あたりの実手数料上限。kaspadは選択tip・pruning import世代を再確認し、指定UTXOを使ったcarrierを通常mempoolの検証・配信に渡す。手数料設定を省くと署名済みpacketまでを保存する。
+
+`private_tb1_preparation_reads_ready_from_accepted_blocks` は23.52秒で成功した。正直なdealerのEXEC・PANELで、1 dealerの資料欠落、outbox書込先の拒否、再試行、再起動後の署名bytes一致、改変拒否、選択ブロックの資格・certificateを照合した。苦情訂正用のPANEL dealer 1名は既存の不整合入力を使用。ブロック組立は既存の短時間fixtureの手数料入力と時計を使う。別試験で所有鍵・専用入力・実手数料上限・釣銭を確認した。4常駐プロセスでの手数料付きReadyのmempool受付から実ブロック選出・成熟・releaseまでを通す試験は未完了。
+
+4-holder TCP試験で接続中の `setsockopt` がmacOSのEINVALを返し、通信が中断する事象を再現した。socketをnonblockingにして絶対締切まで `poll` で読み書きを待つように修正。修正後はholder 5件が6.33秒、私信5件が0.50秒で成功した。隔離設定1件とcustody 22件も成功。再現用の試験フィルタは前節の2本に加え、`misaka-palw-tb1-channel --lib` の全件、`misaka-palw-remote --lib tb1_exposure::`、`kaspa-consensus --features evm --lib private_tb1_preparation_reads_ready_from_accepted_blocks`。全件をlocked/offline、1 test thread、64 MiB stackで実行した。

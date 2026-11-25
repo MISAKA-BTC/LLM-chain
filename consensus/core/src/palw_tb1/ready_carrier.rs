@@ -22,20 +22,40 @@ pub(super) fn ready_from_block(block: &Block) -> impl Iterator<Item = Tb1Ready<'
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return None;
         }
-        let payload = tx.payload.strip_prefix(TAG)?;
-        if payload.len() != READY_MESSAGE_BYTES + SIGNATURE_BYTES || payload[..4] != 64u32.to_be_bytes() {
-            return None;
-        }
-        Some(Tb1Ready {
-            round_ref: &payload[4..68],
-            dealer_slot: u32::from_be_bytes(payload[68..72].try_into().unwrap()) as usize,
-            holder_slot: u32::from_be_bytes(payload[72..76].try_into().unwrap()) as usize,
-            end: Tb1VssEnd {
-                transcript_root: payload[76..140].try_into().unwrap(),
-                end_anchor: payload[140..READY_MESSAGE_BYTES].try_into().unwrap(),
-            },
-            signature: &payload[READY_MESSAGE_BYTES..],
-            position: block.header.blue_score,
-        })
+        decode_ready(&tx.payload, block.header.blue_score)
     })
+}
+
+// Position is supplied by the containing block. Off-chain handoff uses zero.
+fn decode_ready(bytes: &[u8], position: u64) -> Option<Tb1Ready<'_>> {
+    let payload = bytes.strip_prefix(TAG)?;
+    if payload.len() != READY_MESSAGE_BYTES + SIGNATURE_BYTES || payload[..4] != 64u32.to_be_bytes() {
+        return None;
+    }
+    Some(Tb1Ready {
+        round_ref: &payload[4..68],
+        dealer_slot: u32::from_be_bytes(payload[68..72].try_into().unwrap()) as usize,
+        holder_slot: u32::from_be_bytes(payload[72..76].try_into().unwrap()) as usize,
+        end: Tb1VssEnd {
+            transcript_root: payload[76..140].try_into().unwrap(),
+            end_anchor: payload[140..READY_MESSAGE_BYTES].try_into().unwrap(),
+        },
+        signature: &payload[READY_MESSAGE_BYTES..],
+        position,
+    })
+}
+
+pub fn verify_ready_packet<'a>(
+    bytes: &'a [u8],
+    round: &[u8; 64],
+    slot: u32,
+    dealer: u32,
+    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+) -> Option<Tb1Ready<'a>> {
+    let row = decode_ready(bytes, 0)?;
+    if row.round_ref != round || row.holder_slot != slot as usize || row.dealer_slot != dealer as usize {
+        return None;
+    }
+    let msg = ready_message(&row, READY_MESSAGE_BYTES)?;
+    super::signatures::verify(key, row.signature, &msg, super::signatures::READY_CONTEXT).then_some(row)
 }
