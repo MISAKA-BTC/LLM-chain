@@ -1494,3 +1494,17 @@ for suite in test_palw_devnet.py test_copy_closed_rocksdb.py test_measure_round1
 done
 scripts/palw-devnet storage --home "$HOME/.local/share/misaka-tfo3-award/network-s3"
 ```
+
+### 第13回の持ち越し　Pruned Nodeでの署名済み追加登録のreorg往復
+
+短時間のTCP試験で、共通親の同一UTXOをAではモデル登録、Bでは通常送金に使用した。Pruned受信側はgenesisからIBDした。pruning pointはDAA 3。供給元で枝を切り替えて先端を通知し、受信側の選択チェーン、全PALW状態・派生index、pruning pointのcarriage、全UTXOを照合した。Aで登録と市場行およびburn相当の支出が現れ、Bで取り消され、Aへの復帰で再現した。
+
+| 時点 | tip DAA | 外れたブロック | 加わったブロック | UTXO数 |
+|---|---:|---:|---:|---:|
+| 初回同期 | 11 | — | — | 35 |
+| A | 12 | 0 | 2 | 36 |
+| B | 13 | 2 | 3 | 36 |
+| A復帰 | 14 | 3 | 5 | 36 |
+| 受信DB再オープン | 14 | — | — | 36 |
+
+最初に試した深いBからの復帰は供給側でDominanceViolationとなった。経済的に同点の枝の浅いreorg上限2 DAAを適用したまま、上限内の枝で往復させた。既存のRustテスト registered_market_pruned_node_catches_up_over_tcp を拡張し、4回成功（1.90–1.96秒）。private_moe2_three_process_registration と only_the_configured_header_only_genesis_matches_the_window も各1件成功。未決Court・Gate C、未消費Ticket・未決済報酬を伴う参加と往復、および実媒体容量はこの試験の対象外。

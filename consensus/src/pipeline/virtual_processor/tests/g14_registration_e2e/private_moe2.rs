@@ -61,28 +61,19 @@ fn registration_config() -> (Config, PalwConsensusParamsV2, Premine, Premine) {
     (config, bundle, premine, floats)
 }
 
-/// Build a closed archival checkpoint from a signed registration, with the
-/// registration already on the selected chain below the advertised pruning point.
-pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
-    path: &std::path::Path,
-) -> (Config, PalwConsensusParamsV2, Premine, Premine, Hash64) {
-    let (mut cfg, bundle, premine, floats) = registration_config();
-    cfg.is_archival = true;
-    cfg.params.blockrate.finality_depth = 8;
-    cfg.params.blockrate.pruning_depth = 16;
-    kaspa_core::log::try_init_logger("info");
-    let mut mined = mine_registration_on(Env::over((cfg, bundle, premine, floats)), &case("moe-top2-shared"), 2).await;
-    let registration = mined.blocks[2].header.daa_score;
-    let step = mined.env.config.params.target_time_per_block();
-    // The pruning processor captures snapshots asynchronously after virtual acceptance.
-    // Allow it to publish each boundary before building the next template.
-    for _ in 0..96 {
-        let block = mined.env.chain.heartbeat(step, vec![]).await;
-        let tc = &mined.env.chain.ctx.consensus;
-        let advertised = block.header.pruning_point;
-        if advertised == mined.env.config.params.genesis.hash || !tc.virtual_processor().palw_pruning_point_allowed_v2(advertised) {
-            continue;
-        }
+pub(in crate::pipeline::virtual_processor::tests) struct MarketBranch {
+    pub blocks: Vec<Block>,
+    pub root: Hash64,
+    pub change: TransactionOutpoint,
+    pub displaced: TransactionOutpoint,
+}
+
+async fn market_heartbeat(chain: &mut T12Chain, step: u64, txs: Vec<Transaction>) -> Block {
+    let block = chain.heartbeat(step, txs).await;
+    let tc = &chain.ctx.consensus;
+    let advertised = block.header.pruning_point;
+    if advertised != chain.config.params.genesis.hash && tc.virtual_processor().palw_pruning_point_allowed_v2(advertised) {
+        // Snapshot publication follows virtual acceptance asynchronously.
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let point = tc.pruning_point();
@@ -94,11 +85,48 @@ pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
         })
         .await
         .expect("pruning processor captures the advertised prefix");
-        if tc.get_header(advertised).unwrap().daa_score > registration {
+    }
+    block
+}
+
+async fn market_branch(
+    chain: &mut T12Chain,
+    spend: Option<Transaction>,
+    count: usize,
+    change: TransactionOutpoint,
+    displaced: TransactionOutpoint,
+) -> MarketBranch {
+    let step = chain.config.params.target_time_per_block();
+    let mut blocks = vec![market_heartbeat(chain, step, spend.into_iter().collect()).await];
+    for _ in 1..count {
+        blocks.push(market_heartbeat(chain, step, vec![]).await);
+    }
+    assert!(chain.ctx.consensus.get_virtual_utxo_entry(change).is_some());
+    assert!(chain.ctx.consensus.get_virtual_utxo_entry(displaced).is_none());
+    MarketBranch { blocks, root: chain.tip_state().1.state_root(), change, displaced }
+}
+
+/// Build a closed archival checkpoint from a signed registration, with the
+/// registration already on the selected chain below the advertised pruning point.
+pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
+    path: &std::path::Path,
+) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], [MarketBranch; 3]) {
+    let (mut cfg, bundle, premine, floats) = registration_config();
+    cfg.is_archival = true;
+    cfg.params.blockrate.finality_depth = 8;
+    cfg.params.blockrate.pruning_depth = 16;
+    kaspa_core::log::try_init_logger("info");
+    let mut mined = mine_registration_on(Env::over((cfg, bundle, premine, floats)), &case("moe-top2-shared"), 2).await;
+    let registration = mined.blocks[2].header.daa_score;
+    let step = mined.env.config.params.target_time_per_block();
+    for _ in 0..96 {
+        market_heartbeat(&mut mined.env.chain, step, vec![]).await;
+        let tc = &mined.env.chain.ctx.consensus;
+        if tc.get_header(tc.pruning_point()).unwrap().daa_score > registration {
             break;
         }
     }
-    let env = mined.env;
+    let mut env = mined.env;
     let tc = &env.chain.ctx.consensus;
     let point = tc.pruning_point();
     assert!(tc.get_header(point).unwrap().daa_score > env.chain.daa_of(mined.blocks[2].hash()));
@@ -106,7 +134,47 @@ pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
     assert!(snapshot.model_markets.contains_key(&mined.class_id));
     assert!(snapshot.tir_classes.contains_key(&mined.class_id));
     tc.checkpoint_database(path);
-    (env.config, env.bundle, env.premine, env.floats, mined.class_id)
+    // Both miners start at the genuine registered prefix. Build competing
+    // spends of one genesis float and retain each miner's independent state root.
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let fork_path = dir.path().join("fork");
+    tc.checkpoint_database(&fork_path);
+    let db = kaspa_database::prelude::ConnBuilder::default()
+        .with_files_limit(20)
+        .with_db_path(fork_path)
+        .with_create_if_missing(false)
+        .build()
+        .unwrap();
+    let mut cfg = env.config.clone();
+    cfg.process_genesis = false;
+    let (tx, _rx) = async_channel::unbounded();
+    let mut fork = t12_reopened_chain(TestConsensus::with_db(db, &cfg, tx), &cfg, &env.bundle, env.chain.ctx.simulated_time, 0x130000);
+    let (outpoint, input) = env.floats[3].clone();
+    let (_, prefix) = env.chain.tip_state();
+    let spec = spec_of(&case("sliding-global"), 3, prefix.last_point().unwrap().daa_score + ACTIVATION_AHEAD);
+    let registration = signed(&env, &prefix, &spec);
+    let second = class_id_of(&registration);
+    let a = carrier_of(&env, &registration, 3, CARRIER_FEE);
+    mempool_verdict(&env, &a).unwrap();
+    let mut b = Transaction::new(
+        crate::constants::TX_VERSION,
+        vec![TransactionInput::new(outpoint, vec![], 0, 1)],
+        vec![TransactionOutput::new(input.amount - CARRIER_FEE, card_payout_spk(1))],
+        0,
+        kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE,
+        0,
+        vec![],
+    );
+    sign_spend(&mut b, input, 3, cfg.params.storage_mass_parameter);
+    let [ac, bc] = [&a, &b].map(|tx| TransactionOutpoint::new(tx.id(), 0));
+    // An economic tie may switch only within two DAA of the common parent.
+    // Three blocks of B win over two on A and leave B inside that window.
+    let phases = [
+        market_branch(&mut env.chain, Some(a), 2, ac, bc).await,
+        market_branch(&mut fork, Some(b), 3, bc, ac).await,
+        market_branch(&mut env.chain, None, 3, ac, bc).await,
+    ];
+    (env.config, env.bundle, env.premine, env.floats, [mined.class_id, second], phases)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

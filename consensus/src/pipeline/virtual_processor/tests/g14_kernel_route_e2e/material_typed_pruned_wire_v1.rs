@@ -831,7 +831,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         (management, root, db)
     };
     let (source_management, source_root, source_path) = setup("archive");
-    let (mut cfg, bundle, premine, floats, class) = market_wire_source(&source_path).await;
+    let (mut cfg, bundle, premine, floats, [class, branch_class], branches) = market_wire_source(&source_path).await;
     let genesis = cfg.params.genesis.hash;
     let (target_management, target_root, target_path) = setup("pruned");
     let (source_tx, _source_rx) = async_channel::unbounded();
@@ -848,6 +848,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         let tip = archive.get_sink();
         (tip, archive.pruning_point(), archive.get_header(tip).unwrap().timestamp)
     };
+    let source_clock = FixtureClockV1::new(timestamp);
     let source_factory = Factory::retained_wire_fixture_v1(
         source_management,
         &cfg,
@@ -856,7 +857,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         &premine,
         genesis,
         &params,
-        FixtureClockV1::new(timestamp),
+        source_clock.clone(),
     );
     let source = WireNode::start(source_factory.clone(), &cfg, source_notifications, dir.path().join("src-addresses"), true);
     cfg.is_archival = false;
@@ -905,7 +906,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     .await
     .expect("fresh node must reach the advertised tip over TCP");
     assert!(clock.staging_created() > 0 && target.reset.0.load(Ordering::Relaxed) > 0, "the receiver must adopt a staging consensus");
-    let compare = |peer: &Factory| {
+    let compare = |peer: &Factory, tip, point| {
         let a = source_factory.retained_fixture_active_consensus_v1();
         let b = peer.retained_fixture_active_consensus_v1();
         let (sa, left) = a.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
@@ -929,8 +930,82 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
             rows.len(),
             clock.staging_created()
         );
+        left.state_root()
     };
-    compare(&target_factory);
+    compare(&target_factory, tip, point);
+    let (_, prefix_state) = target_factory
+        .retained_fixture_active_consensus_v1()
+        .storage
+        .palw_state_v2_store
+        .read()
+        .load_tip(&bundle.state)
+        .unwrap()
+        .unwrap();
+    assert!(prefix_state.class(&branch_class).is_none());
+    let mut registrant = None;
+    let mut end = tip;
+    let mut end_point = point;
+    let mut now = timestamp;
+    for (phase, branch) in branches.into_iter().enumerate() {
+        let previous = end;
+        end = branch.blocks.last().unwrap().hash();
+        let archive = source_factory.retained_fixture_active_consensus_v1();
+        for block in branch.blocks {
+            now = now.max(block.header.timestamp);
+            source_clock.advance(now);
+            clock.advance(now);
+            archive.validate_and_insert_block(block).virtual_state_task.await.unwrap();
+        }
+        assert_eq!(archive.get_sink(), end);
+        source.announce(end).await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let peer = target_factory.retained_fixture_active_consensus_v1();
+                end_point = archive.pruning_point();
+                if peer.get_sink() == end
+                    && peer.pruning_point() == end_point
+                    && peer.is_pruning_utxoset_stable()
+                    && peer.pruning_point_palw_state_shared_v1(end_point).is_some()
+                    && archive.pruning_point_palw_state_shared_v1(end_point).is_some()
+                {
+                    break;
+                }
+                assert!(target.flow.hub().has_peers());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            let peer = target_factory.retained_fixture_active_consensus_v1();
+            panic!(
+                "Pruned branch selection timed out: wanted {end}, selected {}, has body {}, IBD {}",
+                peer.get_sink(),
+                peer.get_block(end).is_ok(),
+                target.flow.is_ibd_running()
+            );
+        });
+        let peer = target_factory.retained_fixture_active_consensus_v1();
+        let (_, state) = peer.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
+        assert_eq!(state.model_market(&branch_class).is_some(), phase != 1);
+        assert_eq!(peer.palw_tir_class_record_v1(branch_class).is_some(), phase != 1);
+        if phase == 0 {
+            registrant = state.class(&branch_class).unwrap().registrant_bond;
+        }
+        let bond = registrant.expect("accepted registration names its bonded signer");
+        let debit = if phase == 1 { 0 } else { kaspa_consensus_core::palw_state_v2::PALW_CLASS_REGISTRATION_BURN_SOMPI_V1 };
+        assert_eq!(state.bond(&bond).unwrap().collateral, prefix_state.bond(&bond).unwrap().collateral - debit);
+        let path = peer.get_virtual_chain_from_block(previous, None).unwrap();
+        assert!(path.added.contains(&end));
+        if phase == 0 {
+            assert!(path.removed.is_empty());
+        } else {
+            assert!(path.removed.contains(&previous));
+        }
+        eprintln!("market branch {phase}: removed={} added={} change={}", path.removed.len(), path.added.len(), branch.change);
+        assert!(peer.get_virtual_utxo_entry(branch.change).is_some());
+        assert!(peer.get_virtual_utxo_entry(branch.displaced).is_none());
+        assert_eq!(compare(&target_factory, end, end_point), branch.root);
+    }
     let directory = target_factory.retained_fixture_active_directory_v1();
     target.stop().await;
     drop(target_factory);
@@ -949,11 +1024,11 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         &premine,
         genesis,
         &params,
-        FixtureClockV1::new(timestamp),
+        FixtureClockV1::new(now),
     );
     let manager = ConsensusManager::new(cold.clone()).unwrap();
     assert_eq!(cold.retained_fixture_active_directory_v1(), directory);
-    compare(&cold);
+    compare(&cold, end, end_point);
     drop(manager);
     drop(cold);
     source.stop().await;
