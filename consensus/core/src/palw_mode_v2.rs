@@ -1109,6 +1109,43 @@ pub struct PalwConsensusParamsV2 {
 }
 
 impl PalwConsensusParamsV2 {
+    /// Resolve a model-control target against the selected registry and this
+    /// network's boot-verified genesis objects. A conflicting genesis row is
+    /// an error: neither a genesis exemption nor authority to stop the model.
+    pub fn is_genesis_model_registration(
+        &self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        genesis_daa: u64,
+        class: Hash64,
+        artifact: Hash64,
+    ) -> Result<bool, &'static str> {
+        use crate::palw_state_v2::PalwConsensusObjectV2 as Object;
+        let row = state.class(&class).ok_or("model-control class missing from selected state")?;
+        if row.artifact_root != artifact {
+            return Err("model-control artifact differs from selected registration");
+        }
+        for object in &self.genesis_objects {
+            match object {
+                Object::ClassRegistered { class_id, artifact_root, pwu_rule, slash_value_per_pwu, .. }
+                | Object::ClassRegisteredTirV1 { class_id, artifact_root, pwu_rule, slash_value_per_pwu, .. }
+                    if *class_id == class =>
+                {
+                    if row.registered_daa != genesis_daa
+                        || row.registrant_bond.is_some()
+                        || *artifact_root != artifact
+                        || *pwu_rule != row.pwu_rule
+                        || *slash_value_per_pwu != row.slash_value_per_pwu
+                    {
+                        return Err("selected class differs from the immutable genesis registration");
+                    }
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     /// The Decision 1 startup invariants. A node holding a `ConsensusV2` mode whose bundle fails
     /// any of these does not boot — there is no degraded mode, because a degraded mode is a
     /// half-flip with a friendlier name.

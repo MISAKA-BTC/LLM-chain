@@ -846,3 +846,17 @@ MISAKA_PRIVATE_QF1_NO_DISPUTE=1 "$CONSENSUS_TEST_BINARY" private_tb1_stable_pane
 | `MISAKA_PRIVATE_TB1_TRACE_GEOMETRY=extra` | 別のCourt fixtureで余分な葉を反証し、受賞を停止。裁定deltaを巻き戻すと未決状態と親rootが復元 | 5.12秒 |
 
 RFC-0067 §5（採択commit `7ad72a9e0`）では、この種の技術互換と個別claim検証を両方の採用basisに要求する。G-COLL・G-COST・G-USEの自動審査はKERNEL_AUTOの条件。BFT_DECISIONには対象と世代に一致する正規の採用YESが必要で、UNKNOWN評価はそのまま保持する。現ツリーの `palw_mas1::new_mining_allowed` は旧自動審査の述語であり、これを両経路共通の成功Final判定に使えない。現行台帳から採用basis・共通互換・停止集合を認証してFinalへ渡す接続と、その後の権利消費が残る。
+
+### 第4回で確認したgenesis登録とモデル停止の境界
+
+選択親のMODEL_STOP対象判定で、起動時に検証したgenesis登録と台帳のclass、artifact、PWU規則、slash単価を照合する。genesis登録として扱うには登録DAAがネットワークのgenesis DAAに一致し、登録者bondがないことも必要。親・登録内容に矛盾があれば、停止対象の判定をエラーで終了する。
+
+EVM有効の合意テストバイナリで以下を順次実行した。第1件は実genesis、異なる親・artifact、矛盾するDAA・PWU規則・単価を確認し、0.22秒で成功。後続の2件はRAM上の独立した3プロセスで追加登録モデルを検査した。artifact単位は3.26秒で全台が同一の停止決定と `BftSafetyStop` を観測。rule単位は3.20秒で全台が同一の停止決定と `RuleDisabled` を観測。いずれも分岐変更後に元の停止決定を全台で拒否した。
+
+```sh
+"$CONSENSUS_TEST_BINARY" genesis_control_exemption_checks_immutable_registration --test-threads=1
+"$CONSENSUS_TEST_BINARY" private_moe2_three_process_registration --nocapture --test-threads=1
+MISAKA_TEST_MAS1_RULE_STOP=1 "$CONSENSUS_TEST_BINARY" private_moe2_three_process_registration --nocapture --test-threads=1
+```
+
+3署名で実証したのはMODEL_STOP。採用投票のYES/NOからFOW1の成功Final・権利消費への接続は引き続き未達。

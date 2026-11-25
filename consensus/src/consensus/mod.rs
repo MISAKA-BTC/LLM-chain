@@ -1441,7 +1441,6 @@ impl ConsensusApi for Consensus {
     }
 
     fn palw_non_genesis_control_target_v1(&self, parent: BlockHash, class: BlockHash, artifact: BlockHash) -> Result<bool, String> {
-        use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode
         else {
             return Err("model-control target requires PALW ConsensusV2".into());
@@ -1451,14 +1450,11 @@ impl ConsensusApi for Consensus {
             .palw_v2_reader_state(&bundle.state)
             .map_err(|e| e.to_string())?
             .ok_or("model-control selected state unavailable")?;
-        if tip != parent || !state.class(&class).is_some_and(|row| row.artifact_root == artifact) {
-            return Err("model-control class and artifact do not match selected state".into());
+        if tip != parent {
+            return Err("model-control selected parent changed".into());
         }
-        Ok(!bundle.genesis_objects.iter().any(|object| {
-            matches!(object,
-                Object::ClassRegistered { class_id, .. } | Object::ClassRegisteredTirV1 { class_id, .. } if *class_id == class
-            )
-        }))
+        let genesis = bundle.is_genesis_model_registration(&state, self.config.params.genesis.daa_score, class, artifact)?;
+        Ok(!genesis)
     }
 
     fn palw_producer_context_v1(&self, parent: BlockHash, daa: u64, root: kaspa_hashes::Hash64) -> Result<u64, String> {
