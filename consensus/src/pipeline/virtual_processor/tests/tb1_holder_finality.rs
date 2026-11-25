@@ -2464,7 +2464,10 @@ async fn run(stable: bool, registered: bool) {
                     legacy.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_genesis(&base, &bootstrap, panel).unwrap();
                     assert_eq!(legacy.private_mad2_plan(), Some(bootstrap.id()));
                     assert!(!legacy.private_mad2_ballot_ledger());
-                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_ballot_ledger_genesis(&base, &bootstrap, panel)
+                    legacy.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_ballot_ledger_genesis(&base, &bootstrap, panel).unwrap();
+                    assert!(legacy.private_mad2_ballot_ledger());
+                    assert!(!legacy.private_mad2_generations());
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_generation_genesis(&base, &bootstrap, panel)
                 } else {
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(&base, plan, panel)
                 }.unwrap();

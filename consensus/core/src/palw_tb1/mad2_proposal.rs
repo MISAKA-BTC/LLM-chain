@@ -30,6 +30,12 @@ pub struct Proposal {
 }
 
 impl Proposal {
+    /// Independent ballots about the same registered instance and policy share
+    /// one generation sequence. The proposal id, deadline and vote are per case.
+    pub fn generation_scope(&self) -> [u8; 64] {
+        generation_scope(self.descriptor, self.kernel_contract, self.requested, self.origin, self.policy, self.policy_version)
+    }
+
     pub fn commitment(&self, enrollment_block: Hash64, roster: [u8; 64]) -> [u8; 64] {
         Sha3_512::new()
             .chain_update(b"MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v1")
@@ -74,4 +80,23 @@ pub fn opening(txs: &[Transaction], authority: AdmissionAuthorityReceipt, daa: u
         return None;
     }
     Some(proposal)
+}
+
+pub fn generation_scope(
+    descriptor: Hash64,
+    kernel: Hash64,
+    requested: ModelClass,
+    origin: ModelClass,
+    policy: Hash64,
+    version: u64,
+) -> [u8; 64] {
+    Sha3_512::new()
+        .chain_update(b"MISAKA/private/MAD2/generation-scope/v1")
+        .chain_update(descriptor.as_bytes())
+        .chain_update(kernel.as_bytes())
+        .chain_update([requested as u8, origin as u8])
+        .chain_update(policy.as_bytes())
+        .chain_update(version.to_be_bytes())
+        .finalize()
+        .into()
 }

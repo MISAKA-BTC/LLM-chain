@@ -78,6 +78,27 @@ impl PublishedAdmissionVote {
     }
 }
 
+/// Select the latest decided generation for this verified work directly from
+/// native state, including a later NO. Stops and claim effects are separate.
+pub fn read_latest_qf1_work_vote(
+    native: &dyn ConsensusApi,
+    work: &CertifiedQf1Work<'_>,
+) -> io::Result<Option<PublishedAdmissionVote>> {
+    let epoch = stable_import_epoch(native)?;
+    let (parent, model, disclosure) = work.registered_readout();
+    let head = native.palw_mad2_latest_additional_ballot(parent, model, disclosure).map_err(io::Error::other)?;
+    if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(head.map(|(accepted, vote)| PublishedAdmissionVote {
+        parent,
+        accepted,
+        proposal: vote.proposal,
+        anchor: vote.anchor,
+        decision: if vote.yes { Vote::Yes } else { Vote::No },
+    }))
+}
+
 /// Read the verified native ballot at the work's selected parent. Older
 /// isolated networks authenticate the quorum from its original block bodies.
 pub fn read_native_qf1_work_vote(

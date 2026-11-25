@@ -13,7 +13,7 @@ async fn mad2_reads_yes_and_no_from_separate_native_proposals() {
     use misaka_palw_remote::tb1_exposure::mad2_ballot::{
         AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote,
     };
-    let mut env = Env::new(0);
+    let mut env = Env::over(t12_tir_config_strict_win(0));
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let pairs = (0..4).map(|i| ml_dsa_65::generate_key_pair([180 + i; 32])).collect::<Vec<_>>();
     let public = pairs.iter().map(|p| p.verification_key.clone()).collect::<Vec<_>>();

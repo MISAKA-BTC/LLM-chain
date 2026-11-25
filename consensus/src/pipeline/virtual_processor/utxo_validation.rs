@@ -2535,7 +2535,7 @@ impl VirtualStateProcessor {
             if let Some(vote) = mad2_quorum::verify(|anchor| state.mad2_open_proposal(anchor), self.palw_network_domain_v2().as_bytes(), authority, header.daa_score, &candidate.transactions)
                 && vote.marker == marker
             {
-                return Ok(Some(Qf1TerminalUpdate::AdmissionBallot(vote)));
+                return Ok(Some(Qf1TerminalUpdate::AdmissionBallot { vote, track_generation: self.private_mad2_generations }));
             }
         }
         if state.qf1_terminal_verdict_pending(&marker, header.daa_score) {

@@ -492,6 +492,12 @@ pub trait ConsensusApi: Send + Sync {
         Err("MAD2 authority state unavailable".into())
     }
 
+    fn palw_mad2_latest_additional_ballot(
+        &self, _parent: BlockHash, _model: &crate::palw_qf1::readout_court::ReadoutRegistration, _disclosure: &[u8],
+    ) -> Result<Option<(BlockHash, crate::palw_tb1::mad2_quorum::VerifiedBallot)>, String> {
+        Err("MAD2 quorum generations unavailable".into())
+    }
+
     fn palw_mad2_verified_ballot(
         &self, _parent: BlockHash, _network: [u8; 64], _accepted: BlockHash,
     ) -> Result<Option<crate::palw_tb1::mad2_quorum::VerifiedBallot>, String> {

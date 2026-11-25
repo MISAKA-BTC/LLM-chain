@@ -80,6 +80,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
         b'p' => Proposal::scan_native_wire_v1(frame),
+        b'g' => Hash64::scan_native_wire_v1(frame),
         b'q' => VerifiedBallot::scan_native_wire_v1(frame),
         b'P' => RetainedExecPanelPreparation::scan_native_wire_v1(frame),
         b'E' => Moe2ExecCloseReceipt::scan_native_wire_v1(frame),
@@ -100,7 +101,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 pub enum Qf1TerminalUpdate {
     AdmissionAuthority(AdmissionAuthorityReceipt),
     AdmissionOpening(Proposal),
-    AdmissionBallot(VerifiedBallot),
+    AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt),
     ExecCertificate(ExecCertificateReceipt),
@@ -172,6 +173,12 @@ impl PalwChainStateV2 {
             Mad2Undecided::Pending(proposal) => Some(proposal),
             Mad2Undecided::Expired(_) => None,
         }
+    }
+
+    pub fn mad2_latest_quorum(&self, scope: [u8; 64]) -> Option<(Hash64, VerifiedBallot)> {
+        let block = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'g', &scope))?;
+        let vote = self.mad2_verified_ballot(block)?;
+        (vote.proposal.generation_scope() == scope).then_some((block, vote))
     }
 
     pub fn mad2_verified_ballot(&self, accepted: Hash64) -> Option<VerifiedBallot> {
@@ -399,11 +406,24 @@ pub(super) fn fold_terminal_court(
             let bytes = borsh::to_vec(&proposal).expect("fixed MAD2 proposal");
             return builder.write_kernel_row(TABLE, key(b'p', &point.block.as_bytes()), Some(bytes));
         }
-        Qf1TerminalUpdate::AdmissionBallot(vote) => {
+        Qf1TerminalUpdate::AdmissionBallot { vote, track_generation } => {
             if builder.state.mad2_open_proposal(vote.anchor) != Some(vote.proposal) {
                 return Err(mismatch("MAD2 ballot opening unavailable"));
             }
             builder.write_kernel_row(TABLE, key(b'p', &vote.anchor.as_bytes()), None)?;
+            if track_generation {
+                let scope = vote.proposal.generation_scope();
+                let index = key(b'g', &scope);
+                let head: Option<Hash64> = builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &index));
+                let advance = match head {
+                    None => true,
+                    Some(_) => builder.state.mad2_latest_quorum(scope)
+                        .ok_or_else(|| mismatch("MAD2 generation pointer lost its quorum"))?.1.proposal.generation < vote.proposal.generation,
+                };
+                if advance {
+                    builder.write_kernel_row(TABLE, index, Some(borsh::to_vec(&point.block).expect("fixed MAD2 quorum pointer")))?;
+                }
+            }
             let bytes = borsh::to_vec(&vote).expect("fixed MAD2 ballot");
             return builder.write_kernel_row(TABLE, key(b'q', &point.block.as_bytes()), Some(bytes));
         }

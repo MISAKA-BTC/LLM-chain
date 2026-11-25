@@ -1,8 +1,8 @@
 use super::*;
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{
-    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_native_qf1_work_vote,
-    read_published_qf1_work_vote,
+    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_latest_qf1_work_vote,
+    read_native_qf1_work_vote, read_published_qf1_work_vote,
 };
 
 pub(super) fn enrollment() -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
@@ -176,6 +176,10 @@ pub(super) async fn exercise(
     let (_, at_quorum) = node.chain.tip_state();
     assert!(at_quorum.mad2_open_proposal(anchor).is_none());
     let vote_row = at_quorum.mad2_verified_ballot(accepted).unwrap();
+    assert_eq!(at_quorum.mad2_latest_quorum(proposal.generation_scope()), Some((accepted, vote_row)));
+    for other in [wrong_policy, wrong, Proposal { requested: ModelClass::ForkDesignated, ..proposal }] {
+        assert!(at_quorum.mad2_latest_quorum(other.generation_scope()).is_none());
+    }
     assert_eq!((vote_row.anchor, vote_row.proposal, vote_row.yes, vote_row.marker), (anchor, proposal, true, marker));
     assert!(at_quorum.mad2_verified_ballot(incomplete_block).is_none());
     let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(accepted).unwrap();
@@ -218,6 +222,7 @@ pub(super) async fn exercise(
     let cold_work = vp.resolve_private_moe2_award_work(&cold_state, source, work_wire).unwrap();
     let read_cold = || read_native_qf1_work_vote(cold.as_ref(), &chain_id, roster.genesis, &cold_work, accepted);
     let vote = read_cold().unwrap();
+    assert_eq!(read_latest_qf1_work_vote(cold.as_ref(), &cold_work).unwrap(), Some(read_cold().unwrap()));
     assert_eq!(vote, verified);
     let mut batch = rocksdb::WriteBatch::default();
     vp.block_transactions_store.delete_batch(&mut batch, authority).unwrap();
@@ -292,14 +297,64 @@ pub(super) async fn exercise(
     assert!(open.sign_vote(node.api().as_ref(), dir.path(), 3, &keys[3], Vote::No, [78; 32]).is_err());
     assert_eq!(expired.mad2_verified_ballot(accepted), Some(vote_row));
     let snapshot_bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&expired)).unwrap();
-    let snapshot =
-        borsh::from_slice::<PalwStateCarriageV2>(&snapshot_bytes).unwrap().into_state(&node.bundle.state, Some(expired.state_root())).unwrap();
+    let snapshot = borsh::from_slice::<PalwStateCarriageV2>(&snapshot_bytes)
+        .unwrap()
+        .into_state(&node.bundle.state, Some(expired.state_root()))
+        .unwrap();
     assert_eq!(snapshot.mad2_undecided(expiring_anchor), Some(Mad2Undecided::Expired(expiring)));
     let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(late_block).unwrap();
     let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&expired, &delta, &node.bundle.state).unwrap();
     assert_eq!(restored.state_root(), before_expiry.state_root());
     assert_eq!(restored.mad2_undecided(expiring_anchor), Some(Mad2Undecided::Pending(expiring)));
     peer_log!("MAD2 undecided expiry at DAA {} restored from snapshot and reversed", expiring.deadline_exclusive);
+    // A later decided generation supersedes the historical YES. Replaying
+    // an independently opened older case must not move the generation back.
+    let mut latest_block = accepted;
+    for (generation, decision) in [(2, Vote::No), (1, Vote::Yes), (2, Vote::Yes)] {
+        let next = Proposal { generation, id: node.chain.tip_state().0, ..proposal };
+        let mut miner = new_miner_data();
+        miner.extra_data.clear();
+        let opening = stable_panel::evidence_template(node, miner.clone(), next.evidence_payload().unwrap());
+        let opening = node.take(opening, "MAD2 review opening").await;
+        await_certificate_fixture_checkpoint(node, &opening.header).await;
+        let open =
+            OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &enrollment, &next, opening.hash(), model, wire).unwrap();
+        let signatures = keys[..3]
+            .iter()
+            .enumerate()
+            .map(|(slot, key)| open.sign_vote(node.api().as_ref(), dir.path(), slot as u32, key, decision, [82; 32]).unwrap())
+            .collect::<Vec<_>>();
+        let rows = signatures
+            .iter()
+            .enumerate()
+            .map(|(slot, signature)| AdmissionSignature { slot: slot as u32, signature })
+            .collect::<Vec<_>>();
+        let block = stable_panel::evidence_template(node, miner, open.assigned_quorum_payload(decision, &rows).unwrap());
+        let (_, before) = node.chain.tip_state();
+        let block = node.take(block, "MAD2 review quorum").await;
+        await_certificate_fixture_checkpoint(node, &block.header).await;
+        let (_, after) = node.chain.tip_state();
+        if latest_block == accepted {
+            latest_block = block.hash();
+        }
+        let work = node.vp().resolve_private_moe2_award_work(&after, source, work_wire).unwrap();
+        let latest = read_latest_qf1_work_vote(node.api().as_ref(), &work).unwrap().unwrap();
+        assert_eq!((latest.accepted(), latest.proposal().generation, latest.decision()), (latest_block, 2, Vote::No));
+        let historical = read_native_qf1_work_vote(node.api().as_ref(), &chain_id, roster.genesis, &work, block.hash()).unwrap();
+        assert_eq!((historical.proposal().generation, historical.decision()), (generation, decision));
+        assert_eq!(after.mad2_verified_ballot(accepted), Some(vote_row));
+        let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(block.hash()).unwrap();
+        let rollback = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&after, &delta, &node.bundle.state).unwrap();
+        assert_eq!(rollback.state_root(), before.state_root());
+        assert_eq!(rollback.mad2_latest_quorum(next.generation_scope()), before.mad2_latest_quorum(next.generation_scope()));
+        let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&after)).unwrap();
+        let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes)
+            .unwrap()
+            .into_state(&node.bundle.state, Some(after.state_root()))
+            .unwrap();
+        assert_eq!(restored.mad2_latest_quorum(next.generation_scope()), after.mad2_latest_quorum(next.generation_scope()));
+    }
+    peer_log!("MAD2 generation 2 NO retained after later generations 1 and 2 YES; snapshot and rollback verified");
     peer_log!("MAD2 public vote bytes={bytes} proposal_bytes={}", proposal.evidence_payload().unwrap().len());
     peer_log!("MAD2 registered QF1 quorum block={accepted} descriptor={} kernel={kernel} work={}", model.descriptor, current.key());
 }
