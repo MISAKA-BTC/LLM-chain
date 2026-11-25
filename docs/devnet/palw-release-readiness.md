@@ -325,3 +325,18 @@ DAA 8602と8667の保存世代を調べると、実受賞時のrunには観測JS
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture
 MISAKA_TEST_MAS1_RULE_STOP=1 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture
 ```
+
+### Pruned IBDでUTXO供給元の世代が進んだ場合
+
+供給側は要求されたpruning pointをチャンクごとに照合する。受信途中でその世代を供給できなくなると、通常のP2Pで `UnexpectedPruningPoint` を返す。従来の受信処理では、この通知がstaging切替後の一般的な合意エラーに入り、初回でノードが隔離されていた。
+
+受信側は対象のpruning pointを記録して接続を閉じ、PALW snapshot欠落時と同じ再取得処理を使う。切替後の未完了importでは、現在のIBDが所有権を持つ場合に限り、参加を保留したまま別ピアとの再同期を許す。切替後の連続不足が3回に達した場合は隔離する。途中で受信した行は次回importでclearする。UTXOのMuHash照合とimport完了の条件を維持する。
+
+短時間fixtureは同一のP2P受信routeへ正規形式のUTXO 1件と世代変更通知を順に送り、行の復号結果と再取得エラーの対象pointを照合する。実ピアを切り替えた後のTCP同期完了は未確認。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib utxo_stream_reports_generation_loss_after_chunk
+cargo +1.93.0 test --locked --offline -p kaspa-p2p-flows --lib a_sidecar_shortfall_is_retried_and_a_chain_failure_is_not
+```
+
+P2P flowsのlib試験は211件成功、1件ignored（35.25秒）。既存のconsensus試験バイナリで `rfc12_process_kill_matrix_preserves_import_epoch_money_and_publication` を再実行し、8か所の中断・再起動で旧epochの書込み拒否、再取得後のUTXO・金額・公開状態を確認した（4.61秒）。

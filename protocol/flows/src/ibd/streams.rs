@@ -3,7 +3,7 @@
 //!
 
 use kaspa_consensus_core::{
-    errors::consensus::ConsensusError,
+    BlockHash,
     header::Header,
     tx::{TransactionOutpoint, UtxoEntry},
 };
@@ -160,53 +160,60 @@ impl<'a, 'b> PruningPointUtxosetChunkStream<'a, 'b> {
         Self { router, incoming_route, i: 0, utxo_count: 0 }
     }
 
-    pub async fn next(&mut self) -> Result<Option<UtxosetChunk>, ProtocolError> {
-        let res: Result<Option<UtxosetChunk>, ProtocolError> = match timeout(DEFAULT_TIMEOUT, self.incoming_route.recv()).await {
-            Ok(op) => {
-                if let Some(msg) = op {
-                    match msg.payload {
-                        Some(Payload::PruningPointUtxoSetChunk(payload)) => Ok(Some(payload.try_into()?)),
-                        Some(Payload::DonePruningPointUtxoSetChunks(_)) => {
-                            info!("Finished receiving the UTXO set. Total UTXOs: {}", self.utxo_count);
-                            Ok(None)
-                        }
-                        Some(Payload::UnexpectedPruningPoint(_)) => {
-                            // Although this can happen also to an honest syncer (if his pruning point moves during the sync),
-                            // we prefer erring and disconnecting to avoid possible exploits by a syncer repeating this failure
-                            Err(ProtocolError::ConsensusError(ConsensusError::UnexpectedPruningPoint))
-                        }
-                        _ => Err(ProtocolError::UnexpectedMessage(
-                            stringify!(
-                                Payload::PruningPointUtxoSetChunk
-                                    | Payload::DonePruningPointUtxoSetChunks
-                                    | Payload::UnexpectedPruningPoint
-                            ),
-                            msg.payload.as_ref().map(|v| v.into()),
-                        )),
-                    }
-                } else {
-                    Err(ProtocolError::ConnectionClosed)
-                }
-            }
-            Err(_) => Err(ProtocolError::Timeout(DEFAULT_TIMEOUT)),
+    pub async fn next(&mut self, pruning_point: BlockHash) -> Result<Option<UtxosetChunk>, ProtocolError> {
+        let Some(chunk) = receive_utxo_chunk(self.incoming_route, pruning_point).await? else {
+            info!("Finished receiving the UTXO set. Total UTXOs: {}", self.utxo_count);
+            return Ok(None);
         };
-
-        // Request the next batch only if the stream is still live
-        if let Ok(Some(chunk)) = res {
-            self.i += 1;
-            self.utxo_count += chunk.len();
-            if self.i.is_multiple_of(IBD_BATCH_SIZE) {
-                info!("Received {} UTXO set chunks so far, totaling in {} UTXOs", self.i, self.utxo_count);
-                self.router
-                    .enqueue(make_message!(
-                        Payload::RequestNextPruningPointUtxoSetChunk,
-                        RequestNextPruningPointUtxoSetChunkMessage {}
-                    ))
-                    .await?;
-            }
-            Ok(Some(chunk))
-        } else {
-            res
+        self.i += 1;
+        self.utxo_count += chunk.len();
+        if self.i.is_multiple_of(IBD_BATCH_SIZE) {
+            info!("Received {} UTXO set chunks so far, totaling in {} UTXOs", self.i, self.utxo_count);
+            self.router
+                .enqueue(make_message!(Payload::RequestNextPruningPointUtxoSetChunk, RequestNextPruningPointUtxoSetChunkMessage {}))
+                .await?;
         }
+        Ok(Some(chunk))
+    }
+}
+
+async fn receive_utxo_chunk(route: &mut IncomingRoute, pruning_point: BlockHash) -> Result<Option<UtxosetChunk>, ProtocolError> {
+    let msg = timeout(DEFAULT_TIMEOUT, route.recv())
+        .await
+        .map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?
+        .ok_or(ProtocolError::ConnectionClosed)?;
+    match msg.payload {
+        Some(Payload::PruningPointUtxoSetChunk(payload)) => Ok(Some(payload.try_into()?)),
+        Some(Payload::DonePruningPointUtxoSetChunks(_)) => Ok(None),
+        Some(Payload::UnexpectedPruningPoint(_)) => {
+            // The donor no longer serves this generation. Close this route and
+            // apply the same bounded recovery as for an unavailable PALW snapshot.
+            Err(ProtocolError::PruningSidecarUnavailable("UTXO set", pruning_point.to_string()))
+        }
+        other => Err(ProtocolError::UnexpectedMessage(
+            stringify!(Payload::PruningPointUtxoSetChunk | Payload::DonePruningPointUtxoSetChunks | Payload::UnexpectedPruningPoint),
+            other.as_ref().map(|v| v.into()),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_p2p_lib::pb::{PruningPointUtxoSetChunkMessage, UnexpectedPruningPointMessage};
+
+    #[tokio::test]
+    async fn utxo_stream_reports_generation_loss_after_chunk() {
+        let point = BlockHash::from_u64_word(42);
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut route = IncomingRoute::new(rx);
+        let outpoint = TransactionOutpoint::new(BlockHash::default(), 7);
+        let entry = UtxoEntry::new(25, Default::default(), 13, false);
+        let chunk = PruningPointUtxoSetChunkMessage { outpoint_and_utxo_entry_pairs: vec![(&outpoint, &entry).into()] };
+        tx.send(make_message!(Payload::PruningPointUtxoSetChunk, chunk)).await.unwrap();
+        tx.send(make_message!(Payload::UnexpectedPruningPoint, UnexpectedPruningPointMessage {})).await.unwrap();
+        assert_eq!(receive_utxo_chunk(&mut route, point).await.unwrap(), Some(vec![(outpoint, entry)]));
+        assert!(matches!(receive_utxo_chunk(&mut route, point).await,
+            Err(ProtocolError::PruningSidecarUnavailable("UTXO set", hash)) if hash == point.to_string()));
     }
 }

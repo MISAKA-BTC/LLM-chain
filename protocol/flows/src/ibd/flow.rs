@@ -432,7 +432,7 @@ impl IbdFlow {
                         }
                         if sidecar_shortfall {
                             warn!(
-                                "IBD with {} could not obtain a pruning-point sidecar: {}. The node can retry with another peer.",
+                                "IBD with {} could not obtain a pruning-point snapshot: {}. The node can retry with another peer.",
                                 self.router, e
                             );
                             return Err(e);
@@ -2761,7 +2761,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             .await?;
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
         let mut multiset = MuHash::new();
-        while let Some(chunk) = chunk_stream.next().await? {
+        while let Some(chunk) = chunk_stream.next(pruning_point).await? {
             multiset = consensus
                 .clone()
                 .spawn_blocking(move |c| {
