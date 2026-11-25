@@ -299,9 +299,10 @@ def run(binary, generator, work, metal, profile, quorum=False):
                 return dict(snapshot=snapshot, readiness=readiness)
             maturity = settlement_at_close(clients[0])
             require(all(settlement_at_close(c) == maturity for c in clients[1:]), 'EXEC maturity disagrees across peers')
-            fee_config = json.loads((dirs[0] / 'ready-fees.json').read_text())['publication']
-            reserved = fee_config['batch_outpoints'] + fee_config['certificate_outpoints']
-            require(len(set(reserved)) == 4, 'batch and certificate fees must have distinct inputs')
+            funding = json.loads((dirs[0] / 'ready-fees.json').read_text())
+            fee_config = funding['publication']
+            reserved = fee_config['batch_outpoints'] + fee_config['certificate_outpoints'] + [funding['panel_close']['outpoint']]
+            require(len(set(reserved)) == 5, 'PANEL close, batch and certificate fees must have distinct inputs')
             def no_publication_spend(transactions):
                 spends = {f"{point['transactionId']}:{point['index']}"
                           for transaction in transactions for tx_input in transaction['inputs']

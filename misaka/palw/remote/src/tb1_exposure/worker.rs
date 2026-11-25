@@ -14,6 +14,13 @@ use std::{io, path::Path};
 pub mod certificate;
 mod ready;
 
+/// Additional blue blocks in a multi-parent template can advance the score
+/// by more than one. The native template performs the exact scheduled test.
+pub fn panel_close_due(native: &dyn ConsensusApi, plan: &Tb1BootstrapPlan, score: u64) -> bool {
+    let target = plan.rounds[1][0];
+    score > plan.rounds[0][0] && score < target && (score.checked_add(1) == Some(target) || native.get_virtual_parents_len() > 1)
+}
+
 pub struct BootstrapReleaseDuty {
     ready_ends: [Option<Hash64>; 4],
     round: Tb1MiningRound,
@@ -103,6 +110,34 @@ impl BootstrapReleaseDuty {
         {
             return Ok(None);
         }
+        self.locate_close(native, epoch, tip)
+    }
+
+    /// Recover the EXEC close even after its release window, when preparing
+    /// the later PANEL cut. The node checks the certificate and complete intake
+    /// against the actual candidate parent before the publisher submits it.
+    pub fn panel_close_payload(
+        &mut self,
+        native: &dyn ConsensusApi,
+        plan: &Tb1BootstrapPlan,
+        policy: &kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy,
+        assignments: &ReleaseOutbox,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.journal.observe_branch(native)?;
+        let epoch = stable_import_epoch(native)?;
+        let tip = native.get_sink();
+        let head = native.get_header(tip).map_err(Tb1CustodyError::NativeRead)?;
+        if self.round.purpose != kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose::Exec
+            || !panel_close_due(native, plan, head.blue_score)
+            || head.daa_score >= plan.rounds[1][1]
+        {
+            return Ok(None);
+        }
+        let Some(close) = self.locate_close(native, epoch, tip)? else { return Ok(None) };
+        assignments.panel_payload(close, policy).map(Some)
+    }
+
+    fn locate_close(&mut self, native: &dyn ConsensusApi, epoch: u64, tip: Hash64) -> io::Result<Option<Hash64>> {
         let mut hash = match self.cursor.take() {
             Some(prior) if native.is_chain_ancestor_of(prior, tip).map_err(Tb1CustodyError::NativeRead)? => prior,
             _ => tip,
@@ -194,6 +229,39 @@ impl ReleaseOutbox {
     }
     pub fn read(&self, round: &[u8; 64], slot: u32, max_bytes: usize) -> io::Result<Vec<u8>> {
         Self::read_file(self.path(round, slot), max_bytes)
+    }
+    fn panel_path(&self, close: Hash64) -> std::path::PathBuf {
+        self.0.join(format!("{close}.tb1panel"))
+    }
+
+    /// A single material provider owns this outbox. The signature sequence is
+    /// in the selected intake's slot/claim order, as required by the carrier.
+    pub fn publish_panel_assignments(
+        &self,
+        close: Hash64,
+        policy: &kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy,
+        assignments: &[(Hash64, &libcrux_ml_dsa::ml_dsa_65::MLDSA65Signature)],
+    ) -> io::Result<()> {
+        if assignments.len() > usize::from(policy.max_originals) {
+            return Err(invalid("PANEL assignments exceed policy capacity"));
+        }
+        self.write(self.panel_path(close), &policy.carrier(close, assignments))
+    }
+
+    pub fn panel_payload(
+        &self,
+        close: Hash64,
+        policy: &kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy,
+    ) -> io::Result<Vec<u8>> {
+        let prefix = policy.carrier(close, &[]);
+        let width = 64 + std::mem::size_of::<libcrux_ml_dsa::ml_dsa_65::MLDSA65Signature>();
+        match Self::read_file(self.panel_path(close), prefix.len() + width * usize::from(policy.max_originals)) {
+            Ok(packet) if packet.starts_with(&prefix) && (packet.len() - prefix.len()) % width == 0 => Ok(packet),
+            Ok(_) => Err(invalid("invalid PANEL assignment envelope")),
+            // Only the native candidate check can authorize an empty intake.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(prefix),
+            Err(e) => Err(e),
+        }
     }
     fn read_file(path: std::path::PathBuf, max_bytes: usize) -> io::Result<Vec<u8>> {
         use std::{io::Read, os::unix::fs::OpenOptionsExt};

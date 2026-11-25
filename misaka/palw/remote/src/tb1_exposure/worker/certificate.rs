@@ -70,8 +70,8 @@ fn batch_was_paid(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, txid: T
         .any(|row| row.block_hash == block && row.accepted_transactions.iter().any(|entry| entry.transaction_id == txid)))
 }
 
-struct CertificateSelector(Option<Transaction>);
-impl TemplateTransactionSelector for CertificateSelector {
+struct PublicationSelector(Option<Transaction>);
+impl TemplateTransactionSelector for PublicationSelector {
     fn select_transactions(&mut self) -> Vec<Transaction> {
         self.0.take().into_iter().collect()
     }
@@ -84,17 +84,29 @@ impl TemplateTransactionSelector for CertificateSelector {
 /// Run the miner's actual certificate admission on the signed fee transaction.
 /// The empty miner prefix leaves the native builder responsible for the marker.
 pub fn certificate_ready(native: &dyn ConsensusApi, tip: Hash64, tx: &Transaction) -> io::Result<bool> {
-    let epoch = stable_import_epoch(native)?;
     use kaspa_consensus_core::palw_tb1::publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG};
-    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-        || !(tx.payload.starts_with(EXEC_CERTIFICATE_TAG) || tx.payload.starts_with(PANEL_CERTIFICATE_TAG))
-    {
+    if !(tx.payload.starts_with(EXEC_CERTIFICATE_TAG) || tx.payload.starts_with(PANEL_CERTIFICATE_TAG)) {
+        return Ok(false);
+    }
+    marked_publication_ready(native, tip, tx)
+}
+
+pub fn panel_close_ready(native: &dyn ConsensusApi, tip: Hash64, tx: &Transaction) -> io::Result<bool> {
+    if !tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG) {
+        return Ok(false);
+    }
+    marked_publication_ready(native, tip, tx)
+}
+
+fn marked_publication_ready(native: &dyn ConsensusApi, tip: Hash64, tx: &Transaction) -> io::Result<bool> {
+    let epoch = stable_import_epoch(native)?;
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
         return Ok(false);
     }
     let change = tx.outputs.first().ok_or_else(|| invalid("missing TB1 certificate change"))?;
     let miner = MinerData::new(change.script_public_key.clone(), Vec::new());
     let template = native
-        .build_block_template(miner, Box::new(CertificateSelector(Some(tx.clone()))), TemplateBuildMode::Standard)
+        .build_block_template(miner, Box::new(PublicationSelector(Some(tx.clone()))), TemplateBuildMode::Standard)
         .map_err(io::Error::other)?;
     if template.selected_parent_hash != tip {
         return Ok(false);

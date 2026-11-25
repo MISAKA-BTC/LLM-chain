@@ -824,7 +824,22 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     foreign_policy.seats = 1;
     let foreign = stable_panel::evidence_template(&mut node, new_miner_data(), foreign_policy.carrier(close.hash(), &[]));
     assert!(marker(&foreign.transactions[0]).is_none());
-    let template = stable_panel::evidence_template(&mut node, new_miner_data(), policy.carrier(close.hash(), &[]));
+    let provider_dir = kaspa_database::utils::get_kaspa_tempdir();
+    let provider = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(provider_dir.path()).unwrap();
+    let payload = {
+        let mut duties = misaka_palw_remote::tb1_exposure::worker::BootstrapReleaseDuty::resume(
+            &node.config.params,
+            &plan,
+            custody.path(),
+            &keys[3],
+        )
+        .unwrap();
+        (0..8).find_map(|_| duties[0].panel_close_payload(node.api().as_ref(), &plan, &policy, &provider).unwrap()).unwrap()
+    };
+    assert_eq!(payload, policy.carrier(close.hash(), &[]));
+    let txs = stable_panel::evidence_transactions(&node, [payload]);
+    assert!(misaka_palw_remote::tb1_exposure::worker::certificate::panel_close_ready(node.api().as_ref(), parent, &txs[0]).unwrap());
+    let template = stable_panel::heartbeat_with_transactions(&mut node, new_miner_data(), txs);
     assert_eq!(marker(&template.transactions[0]), Some(cohort.commitment(parent)));
     assert_eq!(template.header.blue_score, panel.close_blue_score);
     let panel_close = node.take(template, "indexed PANEL close on bootstrap EXEC certificate").await;
@@ -1972,7 +1987,22 @@ async fn exercise_prepared_exec_certificate(
         assert!(node.vp().resolve_private_tb1_panel_close(&invalid, panel_parent, &state).unwrap().is_none());
         let missing = stable_panel::evidence_template(node, miner.clone(), panel_policy.carrier(close.hash(), &[])).to_immutable();
         assert!(node.vp().resolve_private_tb1_panel_close(&missing, panel_parent, &state).unwrap().is_none());
-        let template = stable_panel::evidence_template(node, miner, panel_policy.carrier(close.hash(), &[(material, &assignment)]));
+        let provider_dir = kaspa_database::utils::get_kaspa_tempdir();
+        let outbox = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(provider_dir.path()).unwrap();
+        let prepare = |node: &Rig| {
+            let txs = stable_panel::evidence_transactions(node, [outbox.panel_payload(close.hash(), &panel_policy).unwrap()]);
+            let ready =
+                misaka_palw_remote::tb1_exposure::worker::certificate::panel_close_ready(node.api().as_ref(), panel_parent, &txs[0])
+                    .unwrap();
+            (txs, ready)
+        };
+        assert!(!prepare(node).1);
+        outbox.publish_panel_assignments(close.hash(), &panel_policy, &[(Hash64::from_u64_word(84), &assignment)]).unwrap();
+        assert!(!prepare(node).1);
+        outbox.publish_panel_assignments(close.hash(), &panel_policy, &[(material, &assignment)]).unwrap();
+        let (txs, ready) = prepare(node);
+        assert!(ready);
+        let template = stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs);
         let panel_close = node.take(template, "PANEL close committing the indexed intake and signed material").await;
         let (_, retained) = node.chain.tip_state();
         let recorded = retained.tb1_panel_close(panel_close.hash()).expect("ordinary acceptance recorded the PANEL close");

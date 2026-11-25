@@ -719,3 +719,13 @@ heartbeat minerが、署名済みrelease batchの本文からcoinbaseのcommitme
 `scripts/drills/tb1_ready_peers.py --node <private-node> --generator <tb1-ready-fixture> --work <新規ディレクトリ> --metal --quorum --profile tb1-short-v1` が163.09秒で成功した。実4ノードがReady 18件・準備・EXEC closeを受理した。blue 18までの選択枝18ブロックと停止前・再開後の全4台のmempoolで、batch・certificate用の4入力の消費は0件。4台の選択tip・状態・成熟判定が再起動後も一致した。ホスト実空き最小値は12,965,171,200 B。[4台の検証記録](../evidence/palw/tb1-certificate-fees-2026-11-25.json)
 
 この実プロセス試験の終点はrelease窓の手前で、成熟仕事は0、finalized headは未成立。通常の仕事で成熟・pruning境界がcloseに到達した後の手数料付きbatchとcertificateの実受理、PANEL closeの常駐投稿、reorg復帰が次の確認対象。
+
+### 第3回・署名済みの資料割当を使うPANEL closeの常駐投稿
+
+隔離publisherに `ready-fees.json` の `panel_close` を設定する。`outpoint` は他用途と重複しない手数料入力、`assignments` はproviderが公開した割当のディレクトリ。holderの `panel.borsh` のIDを起動時にgenesisと照合する。providerはEXEC closeごとに受付順の資料IDと署名を `<EXEC close hash>.tb1panel` として保存する。publisherは選択枝からEXEC closeを探索し、予定位置のPANEL候補について、ローカルの通常テンプレートでEXEC certificate、全Original、資料署名と期限を照合できた取引を投稿する。空の割当で投稿できるのは、候補親の認証済み受付索引が空の場合だけ。
+
+- `private_tb1_preparation_reads_ready_from_accepted_blocks` が24.22秒で成功。再開したholderが過去のEXEC closeを見つけ、空の受付からPANEL closeを構成した。両certificate受理と状態のcold reopenも通過した。
+- `private_registered_tb1_pending_freeze` を本書第3回の登録tokenizer・native certificate・native replay設定で再実行し、12.22秒で成功。Originalが1件ある場合は、割当の欠落と署名に対応しない資料IDを投稿前に拒否した。正しい割当で採掘テンプレートがcommitmentを生成し、通常受理後のPANEL closeの記録とdelta巻戻しを照合した。二つの合意fixtureは成熟状態を設定している。手数料設定試験は0.07秒で成功した。
+- 前節の実4ノードコマンドでPANEL close入力を含む5入力を検査し、164.28秒で成功した。選択枝18ブロックと各ノードの停止前・再起動後のmempoolで公開用入力の消費は0件。実空き最小は12,993,249,280 B。[4台の状態と専用入力](../evidence/palw/tb1-panel-close-publisher-2026-11-25.json)
+
+実4ノードの確認範囲はEXEC closeと再起動まで。実workで成熟した選択枝でのEXEC・PANEL両方の手数料支出、PANEL closeの常駐投稿から受理まで、成熟後のreorg復帰は未検証。providerが実際に保管する資料と割当の対応はQF1資料供給経路でも検証する。

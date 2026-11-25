@@ -8,7 +8,7 @@ use kaspa_core::{
 };
 use kaspa_utils::triggers::SingleTrigger;
 use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair};
-use misaka_palw_remote::tb1_exposure::worker::{BootstrapReleaseDuty, ReleaseOutbox};
+use misaka_palw_remote::tb1_exposure::worker::{BootstrapReleaseDuty, ReleaseOutbox, panel_close_due};
 use std::{
     fs::OpenOptions,
     io::{self, Read},
@@ -48,11 +48,11 @@ fn read_key(path: &Path) -> io::Result<[u8; 32]> {
     Ok(bytes)
 }
 
-fn read_plan(root: &Path) -> io::Result<Tb1BootstrapPlan> {
-    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("plan.borsh"))?;
+fn read_configuration<T: borsh::BorshDeserialize>(path: &Path) -> io::Result<T> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > 16384 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 plan file"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 configuration file"));
     }
     let mut bytes = Vec::new();
     file.take(16385).read_to_end(&mut bytes)?;
@@ -66,7 +66,7 @@ pub fn enroll_private_tb1_holder(params: &Params, root: &Path) -> io::Result<()>
         Tb1ExposureJournal,
         vss_link::{BootstrapVssLink, Phase},
     };
-    let plan = read_plan(root)?;
+    let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
     if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
     }
@@ -141,13 +141,18 @@ impl Holder {
         if params.private_tb1_bootstrap_plan().is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires an isolated bootstrap genesis"));
         }
-        let plan = read_plan(root)?;
+        let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
         let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
         let storage = read_key(&root.join("storage.key"))?;
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
         let exchange = VssExchange::open(root, params, &plan, &key)?;
         let fees = ReadyFees::open(root)?;
+        if let Some(panel) = fees.as_ref().and_then(|f| f.panel_close.as_ref())
+            && params.private_tb1_panel_policy() != Some(panel.policy.id())
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "PANEL publisher policy differs from genesis"));
+        }
         if fees.is_some() && exchange.is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Ready fee publication requires VSS peers"));
         }
@@ -183,6 +188,7 @@ impl AsyncService for HolderService {
                             holder.fees.as_ref().is_some_and(|fees| {
                                 (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score)
                                     || (head.blue_score == holder.plan.ready_blue && fees.preparation.is_some())
+                                    || (fees.panel_close.is_some() && panel_close_due(api, &holder.plan, head.blue_score))
                                     || holder.plan.rounds.iter().enumerate().any(|(i, times)| {
                                         fees.batch_point(i).is_some() && (times[1]..times[2]).contains(&head.daa_score)
                                     })
@@ -245,9 +251,17 @@ impl HolderService {
             Preparation,
             Batch(usize),
             Certificate(usize),
+            PanelClose,
         }
         let ready_rows = (0..2).flat_map(|round| (0..4).map(move |dealer| Duty::Ready(round, dealer)));
-        for row in ready_rows.chain([Duty::Preparation, Duty::Batch(0), Duty::Batch(1), Duty::Certificate(0), Duty::Certificate(1)]) {
+        for row in ready_rows.chain([
+            Duty::Preparation,
+            Duty::Batch(0),
+            Duty::Batch(1),
+            Duty::Certificate(0),
+            Duty::Certificate(1),
+            Duty::PanelClose,
+        ]) {
             let instance = self.manager.consensus();
             let session = instance.unguarded_session();
             let holder = self.holder.clone();
@@ -273,6 +287,7 @@ impl HolderService {
                         Duty::Ready(round, dealer) => fees.point(round, dealer),
                         Duty::Batch(round) => fees.batch_point(round),
                         Duty::Certificate(round) => fees.certificate_point(round),
+                        Duty::PanelClose => fees.panel_close.as_ref().map(|panel| panel.point),
                         Duty::Preparation => fees.preparation.map(|(point, _)| point),
                     };
                     let Some(point) = point else { return Ok(None) };
@@ -286,6 +301,9 @@ impl HolderService {
                         Duty::Batch(round) => fees.batch_transaction(api, &config, round, &mut duties[round])?.map(|tx| (tx, None)),
                         Duty::Certificate(round) => {
                             fees.certificate_transaction(api, &config, round, tip, &mut duties[round])?.map(|tx| (tx, None))
+                        }
+                        Duty::PanelClose => {
+                            fees.panel_close_transaction(api, &config, plan, tip, &mut duties[0])?.map(|tx| (tx, None))
                         }
                         Duty::Preparation => {
                             fees.preparation_transaction(api, &config, plan, tip)?.map(|(tx, marker)| (tx, Some(marker)))

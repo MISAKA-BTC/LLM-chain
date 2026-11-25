@@ -221,6 +221,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let p = palw_t12_drill_fee_float_outpoint_v1(&salt, i);
         let mut preparation = None;
         let mut publication = None;
+        let mut panel_close = None;
         if quorum {
             // Three holders per dealer and three dealers per round, with a
             // distinct spendable child of the holder's fee float for each row.
@@ -233,11 +234,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p,
                 &genesis_utxos[&p],
                 1_000_000,
-                assigned.len() + if i == 0 { 5 } else { 0 },
+                assigned.len() + if i == 0 { 6 } else { 0 },
                 params.storage_mass_parameter,
             )?;
             split.finalize();
             if i == 0 {
+                fs::write(holder.join("panel.borsh"), borsh::to_vec(&panel)?)?;
+                fs::create_dir(path.join("provider-outbox"))?;
+                panel_close = Some(
+                    serde_json::json!({"outpoint":format!("{}:{}",split.id(),assigned.len()+5),"assignments":"../provider-outbox"}),
+                );
                 let outboxes = [0, 1, 2, 3].map(|slot| format!("../holder-{slot}/outbox"));
                 let batches = [1, 2].map(|offset| format!("{}:{}", split.id(), assigned.len() + offset));
                 let certificates = [3, 4].map(|offset| format!("{}:{}", split.id(), assigned.len() + offset));
@@ -256,7 +262,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(
             holder.join("ready-fees.json"),
             serde_json::to_vec(
-                &serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation,"publication":publication}),
+                &serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation,"publication":publication,"panel_close":panel_close}),
             )?,
         )?;
         enroll_private_tb1_holder(&params, &holder)?;

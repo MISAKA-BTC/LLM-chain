@@ -17,6 +17,18 @@ struct Funding {
     outpoints: [[Option<String>; 4]; 2],
     preparation: Option<PreparationFunding>,
     publication: Option<BatchFunding>,
+    panel_close: Option<PanelCloseFunding>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PanelCloseFunding {
+    outpoint: String,
+    assignments: std::path::PathBuf,
+}
+pub(super) struct PanelClose {
+    pub(super) point: TransactionOutpoint,
+    pub(super) policy: kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy,
+    assignments: std::path::PathBuf,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +52,7 @@ struct PreparationFunding {
 pub(super) struct ReadyFees {
     pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
     publication: Option<Publication>,
+    pub(super) panel_close: Option<PanelClose>,
     cap: u64,
     points: [[Option<TransactionOutpoint>; 4]; 2],
     payer: ml_dsa_87::MLDSA87KeyPair,
@@ -104,12 +117,26 @@ impl ReadyFees {
                 Ok(Publication { dirs: p.outboxes.map(|dir| root.join(dir)), batch: points, certificate })
             })
             .transpose()?;
+        let panel_close = spec
+            .panel_close
+            .map(|p| {
+                if p.assignments.as_os_str().is_empty() {
+                    return Err(invalid("missing PANEL provider directory"));
+                }
+                Ok(PanelClose {
+                    point: parse(&p.outpoint)?,
+                    policy: read_configuration(&root.join("panel.borsh"))?,
+                    assignments: root.join(p.assignments),
+                })
+            })
+            .transpose()?;
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
         }
         Ok(Some(Self {
             cap: spec.maximum_fee_sompi,
             preparation,
+            panel_close,
             publication,
             points,
             payer: ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?),
@@ -201,6 +228,26 @@ impl ReadyFees {
         let Some(reference) = duty.certificate_reference(native, batch)? else { return Ok(None) };
         let tx = self.fund_unbonded(native, config, point, &entry, reference)?;
         Ok(misaka_palw_remote::tb1_exposure::worker::certificate::certificate_ready(native, tip, &tx)?.then_some(tx))
+    }
+
+    pub(super) fn panel_close_transaction(
+        &self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        plan: &Tb1BootstrapPlan,
+        tip: kaspa_consensus_core::Hash64,
+        exec: &mut BootstrapReleaseDuty,
+    ) -> io::Result<Option<Transaction>> {
+        let Some(panel) = &self.panel_close else { return Ok(None) };
+        let head = native.get_header(tip).map_err(io::Error::other)?;
+        if !panel_close_due(native, plan, head.blue_score) {
+            return Ok(None);
+        }
+        let Some(entry) = native.get_virtual_utxo_entry(panel.point) else { return Ok(None) };
+        let assignments = ReleaseOutbox::open(&panel.assignments)?;
+        let Some(payload) = exec.panel_close_payload(native, plan, &panel.policy, &assignments)? else { return Ok(None) };
+        let tx = self.fund_unbonded(native, config, panel.point, &entry, payload)?;
+        Ok(misaka_palw_remote::tb1_exposure::worker::certificate::panel_close_ready(native, tip, &tx)?.then_some(tx))
     }
 
     pub(super) fn preparation_transaction(
