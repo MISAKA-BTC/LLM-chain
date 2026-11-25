@@ -373,3 +373,16 @@ MISAKA_PRIVATE_GENESIS_SUFFIX_DB="$sealed_round16_db" cargo +1.93.0 test --locke
 30,000,000,000バイト上限の短時間fixtureで、Round 16台帳の複製からpruning point DAA 13798の履歴27,826ヘッダー枠を34.41秒で構築し、独立検証が23.76秒で成功した。100 ms間隔で観測した一時DBの最大割当は138,063,872バイト。処理後の一時世代数と未解放予約はともに0。試験前後に原本118ファイルのSHA-256が保存manifestと一致した。DB層33件、pruning履歴の単体試験33件も成功。Round 16全体のTCP同期、S3の後続決済、定常運転時の最大使用量はこの測定の対象外。
 
 同じ一時領域にはtokenizer workerが開いたまま使う名前付き資料もある。Unixの通常ファイル回収は、保存期間を過ぎたsnapshot spill専用の名前だけを対象にする。Windowsのsnapshot spillはOSの最終ハンドルcloseで消える。容量管理の短時間試験11件が成功し、期限を0にしたfixtureでもtokenizer資料が保持され、回収対象のspillだけが消えた。`cargo +1.93.0 check --locked --offline -p kaspad --lib` も成功した。
+
+### TFO3の決済待機で照会するproducerとGate Cの履歴表示
+
+S3の保存設定ではpeer 0がheartbeatを担当し、peer 1が `--palw-produce` で起動する。決済ランナーは全ピアで受賞を照合するが、後続attemptに割り当てる待機枠では、指定producerのRPCで選択親・virtual DAA・モデルの配分を読み、同じproducerの親が進むまで待つ。保存DAA 8602世代の実測では、peer 1の選択先端は他の2ピアより1 DAA遅れていた。短時間fixtureでは、観測ピアとproducerが同じDAAの別親にいる間は枠を使わず、producerが指定親を選択してから配分照会と待機を行った。
+
+`claim-lifecycle` は旧 `public-check-certified` を履歴コードとして返す場合に `securityCertified=false` を返す。運用コマンド `t12check.py --g14` も当該行を認証済み件数から除外する。後続Finalがこの歴史的な終了状態に達した場合、決済ランナーは他の未決anchorを照合してから、新規attemptの要否を判断する。S3保存2世代の各3ピアを読み取り専用で再照合した。全6件で実受賞のoutpoint・金額と各先端のstate rootが保存証跡に一致し、後続Finalはpending、報酬受付7867、frontier 7866、未決済だった。各台帳の読取値を渡したランナーは後続attemptが必要と判定した。
+
+```sh
+cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib rfc18_a_receipts_wait_for_security_certification_and_count_from_it
+python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
+```
+
+短時間試験では旧履歴と抽選認証済みの2つの親で、claim-lifecycleの表示とreceipt受付が一致した。決済・登録ランナー等の試験は103件成功。運用レポートに両履歴を1件ずつ与えた場合の認証済み表示は2件中1件だった。

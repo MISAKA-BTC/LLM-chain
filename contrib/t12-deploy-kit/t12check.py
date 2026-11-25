@@ -189,7 +189,7 @@ def g14_report(a):
                 doc = None
             code = doc.get("certificationCode") if doc else "unavailable"
             codes[code] = codes.get(code, 0) + 1
-        print(f"  G14 SecurityCertified: {codes.get('certified', 0) + codes.get('public-check-certified', 0)} "
+        print(f"  G14 SecurityCertified: {codes.get('certified', 0)} "
               f"(of {sum(codes.values())} sampled; by code {dict(sorted(codes.items()))})")
     st, dag = res.get("getPalwNodeStatus") or {}, res.get("getBlockDagInfo") or {}
     fp = "?" if "error" in st else pick(st, "consensusParamsId", default="?")

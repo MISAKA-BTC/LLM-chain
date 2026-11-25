@@ -237,7 +237,7 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
             cert['currentAnchorSpan'] = 8404
             self.assertFalse(due())
             cert['currentAnchorSpan'] = None
-            for outcome in ('NotCertified', 'Vetoed', 'NoPopulation', 'Withdrawn', 'Expired'):
+            for outcome in ('NotCertified', 'Vetoed', 'NoPopulation', 'Withdrawn', 'Expired', 'PublicCheckCertified'):
                 cert['outcome'] = outcome
                 self.assertTrue(due())
             with patch.dict(row, pendingAnchors=1):
@@ -247,9 +247,8 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
                     self.assertFalse(due())
                 with patch.dict(claims, claims=[claim, dict(claim, claimId='bb' * 64)]):
                     self.assertTrue(due())
-            for outcome in ('Certified', 'PublicCheckCertified'):
-                cert['outcome'] = outcome
-                self.assertFalse(due())
+            cert['outcome'] = 'Certified'
+            self.assertFalse(due())
             cert['outcome'] = None
             self.assertTrue(due())
             lifecycle['tipBlock'] = 'ff' * 64
@@ -332,6 +331,22 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         record = json.loads((self.data / 'settlement-attempt-1.json').read_bytes())
         self.assertEqual(record['virtualDaaScore'], 8604)
         self.assertIs(record['baseAttemptHasBlockRoom'], True)
+
+    def test_settlement_offer_waits_for_the_configured_producer_to_select_the_parent(self):
+        config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)
+        observer, producer = Mock(), Mock()
+        offer = native_attempt_opportunities(config, self.data, 'settlement-attempt', needs_admission=True, producer_rpc=producer)
+        observer.call.return_value = dict(sink=self.sink, virtualDaaScore=8668)
+        producer.call.return_value = dict(sink=self.child, virtualDaaScore=8668)
+        with patch('protected_private_registration_run.native_view', return_value=dict(tipBlock=self.sink, baseAttemptHasBlockRoom=True)) as quote:
+            with self.assertRaises(ContextMoved):
+                offer(observer, self.sink, 8667)
+            quote.assert_not_called()
+            self.assertFalse(list(self.data.glob('settlement-attempt-*.json')))
+            producer.call.return_value = dict(sink=self.sink, virtualDaaScore=8668)
+            offer(observer, self.sink, 8667)
+            quote.assert_called_once_with(producer, 'model-allocation')
+        self.assertTrue((self.data / 'settlement-attempt-1.json').is_file())
 
     def test_paginated_allocation_reads_must_quote_the_same_parent(self):
         config = dict(registration=dict(salt=b'MISAKA/TFO3/S3/'.hex()), stepTimeoutSeconds=0)

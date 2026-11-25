@@ -1148,6 +1148,12 @@ mod tests {
         assert_eq!(legacy, O::PublicCheckCertified);
         assert_eq!(borsh::to_vec(&legacy).unwrap(), vec![1]);
         let public = with_certification(&state, Some(legacy), 140);
+        let clock = crate::palw_user_views_v1::PalwUserViewClockV1 { next_daa: 150, raw_depth: None, objective_offence: false };
+        for (parent, code, credit) in [(&public, "public-check-certified", false), (&certified, "certified", true)] {
+            let view = crate::palw_user_status_v1::palw_claim_lifecycle_json_v1(parent, &gc, &h64(0xFC), &clock).unwrap();
+            assert_eq!(view["certificationCode"], code);
+            assert_eq!(view["securityCertified"], credit);
+        }
         assert!(matches!(admit_gc(&public, &ctx(6, 150, 6), &late, &env), Err(PalwFpAdmissionV3Error::Uncertified(_))));
 
         // Siblings: one parent, two chains that differ only in the certification row. Each reads its own.

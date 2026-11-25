@@ -1408,15 +1408,18 @@ def base_attempt_has_block_room(rpc, parent):
     return room >= allocation['blockUnitsPerBlock']
 
 
-def native_attempt_opportunities(config, data, prefix, *, needs_admission=False):
+def native_attempt_opportunities(config, data, prefix, *, needs_admission=False, producer_rpc=None):
     """Give the ordinary producer a stable parent when the next step requires a new attempt."""
     salt = config.get('registration', {}).get('salt', '')
     enabled = any(salt.startswith(tag.hex()) for tag in
                   (b'MISAKA/TFO3/S2/', b'MISAKA/TFO3/G1/', b'MISAKA/TFO3/S3/', b'MISAKA/TFO3/G2/'))
     count, next_daa = 0, 0
 
-    def offer(rpc, parent, daa):
+    def offer(observing_rpc, parent, daa):
         nonlocal count, next_daa
+        # Settlement can be observed on any peer. Quote and hold the parent
+        # on the peer actually running --palw-produce.
+        rpc = observing_rpc if producer_rpc is None else producer_rpc
         if count >= 6 or daa < next_daa:
             return
         allocation_stamp = {}
@@ -1456,7 +1459,7 @@ def certification_attempt_state(rpc, sink, claim_id):
     if lifecycle['phase'] != 'final':
         raise ContextMoved('covering claim is no longer Final')
     cert = lifecycle.get('certification')
-    if cert and cert['outcome'] in ('NotCertified', 'Vetoed', 'NoPopulation', 'Expired', 'Withdrawn'):
+    if cert and cert['outcome'] in ('NotCertified', 'Vetoed', 'NoPopulation', 'Expired', 'Withdrawn', 'PublicCheckCertified'):
         return 'terminal-without-credit'
     if not cert or cert['drawn'] or cert['outcome'] is not None:
         return 'waiting'
@@ -1654,9 +1657,10 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
     if result.get('status') in ('ticket-lost', 'receipt-deadline-passed-unspent'):
         return result
     write_receipt_checkpoint(data / 'receipt-checkpoint.json', result)
+    offer = native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True, producer_rpc=rpc)
     return follow_receipt_settlement(result, data, clients, until,
                                      executor_bond=executor_bond,
-                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True),
+                                     offer_anchor=offer,
                                      replace_receipt=replacement_receipt_reader(config, log_dirs, data, clients))
 
 
@@ -2052,9 +2056,11 @@ def resume_receipt_settlement(config, output, checkpoint, registration, clients,
     write_receipt_checkpoint(data / 'receipt-checkpoint.json', previous)
     timeout = unsigned(config['studio']['timeoutSeconds'])
     until = partial(until_claim_observation, step=step, timeout=timeout, deadline=time.monotonic() + timeout, check_alive=None)
+    producer = clients[unsigned(config['studio']['producerPeer'])]
+    offer = native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True, producer_rpc=producer)
     return follow_receipt_settlement(previous, data, clients, until, restarted=True, seen_payouts=seen,
                                      executor_bond=executor_bond,
-                                     offer_anchor=native_attempt_opportunities(config, data, 'settlement-attempt', needs_admission=True),
+                                     offer_anchor=offer,
                                      replace_receipt=replacement_receipt_reader(config, [output / 'clock', checkpoint / 'clock'], data, clients))
 
 
