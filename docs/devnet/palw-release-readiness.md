@@ -871,3 +871,15 @@ EVM有効の合意テストバイナリで次の2件をRAM上で順次実行し�
 "$CONSENSUS_TEST_BINARY" isolated_wide_carrier_origin_matches_actual_accepting_block_and_survives_same_db_restore --test-threads=1
 "$CONSENSUS_TEST_BINARY" genesis_control_exemption_checks_immutable_registration --test-threads=1
 ```
+
+### 第4回・FOW1が参照するMAD2採用票の読取り
+
+RFC-0067 §4の隔離署名domainで、MODEL_ADMISSIONの専用roster、提案、YES又はNOの定足数を順に別々のnativeブロックへcommitする読取りを実装した。rosterはローカルの隔離設定が指定する。署名はchain/genesis、roster・epoch、提案・開票anchor、descriptor・kernel契約、要求分類・origin、policy・世代・期限、採否に束縛する。ローカル署名は同一投票枠の本文をディスクへ保存し、ファイルとディレクトリの同期後に署名を返す。鍵と同じ予約ディレクトリを保持する前提であり、コピーからの巻戻しや喪失後の二重署名を防ぐ保証はない。
+
+RAM上のEVM有効fixtureで4鍵中3署名のYESとNOを別の提案で検査した。反対票への署名流用、2票、重複slot、要求分類の変更、古い選択親、期限切れの開票を拒否。投票ファイルを開き直すと同じ票の再署名は成功し、反対票は拒否された。重い分岐へのreorg後に旧採否の参照が失敗し、同一提案を新しいanchorで開き直しても元の署名は使えず、同じ投票者による反対票への変更は拒否された。1件成功、0.59秒。
+
+```sh
+"$CONSENSUS_TEST_BINARY" mad2_reads_yes_and_no_from_separate_native_proposals --test-threads=1
+```
+
+このfixtureの提案digestとrosterは隔離用入力。公開用の権限割当、登録済み契約の技術互換との照合、採用履歴の正規台帳への原子的反映、FOW1の成功Final・権利消費との接続は未達。実プロセス再起動や電源断も今回の試験には含まない。

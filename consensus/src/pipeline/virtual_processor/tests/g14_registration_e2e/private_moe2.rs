@@ -1,4 +1,6 @@
 use super::*;
+#[path = "mad2_ballot.rs"]
+mod mad2_ballot;
 #[path = "mas1_stop.rs"]
 mod mas1_stop;
 #[path = "moe2_reservation.rs"]

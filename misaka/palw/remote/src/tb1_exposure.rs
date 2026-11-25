@@ -22,6 +22,7 @@ use std::{
 
 pub mod delivery;
 pub mod exec_input;
+pub mod mad2_ballot;
 pub mod mas1_control;
 pub mod model_audit;
 pub mod publication;
