@@ -393,18 +393,19 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
             if claim.accepted_daa < accepted || !matches!(claim.source, PalwClaimSourceV2::Attempt) {
                 continue;
             }
+            let next = point.daa_score.saturating_add(1);
+            let clock = kaspa_consensus_core::palw_user_views_v1::PalwUserViewClockV1 { next_daa: next, ..Default::default() };
             let detail = kaspa_consensus_core::palw_user_views_v1::palw_claim_detail_json_v1(
                 &applied,
                 &bundle.state,
                 id,
-                &kaspa_consensus_core::palw_user_views_v1::PalwUserViewClockV1 {
-                    next_daa: point.daa_score.saturating_add(1),
-                    ..Default::default()
-                },
+                &clock,
                 Some(bundle.panel.anchor_delay()),
             )
             .ok_or("missing covering attempt")?;
-            let next = point.daa_score.saturating_add(1);
+            let lifecycle =
+                kaspa_consensus_core::palw_user_status_v1::palw_claim_lifecycle_json_v1(&applied, &bundle.state, id, &clock)
+                    .ok_or("missing covering attempt lifecycle")?;
             let seed = params.palw_execution_lane_at(next).and_then(|lane| {
                 kaspa_consensus_core::palw_user_views_v1::palw_g14_panel_seed_view_v1(
                     &applied,
@@ -414,7 +415,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
                     next,
                 )
             });
-            attempts.push(json!({"certificationProgress":certification_progress(&applied, &bundle.state, id)?, "g14PanelSeed": seed, "claim": detail["claim"], "gateCGoverns": detail["gateCGoverns"], "bindBackstopDaa": detail["bindBackstopDaa"]}));
+            attempts.push(json!({"claimLifecycle":lifecycle, "certificationProgress":certification_progress(&applied, &bundle.state, id)?, "g14PanelSeed": seed, "claim": detail["claim"], "gateCGoverns": detail["gateCGoverns"], "bindBackstopDaa": detail["bindBackstopDaa"]}));
         }
         let mut report = json!({"sink":point.block, "stateRoot":applied.state_root(), "sinkDaa":settlement.sink_daa, "acceptedDaa":accepted,
             "settled":settlement.settled, "safeFrontierDaa":settlement.safe_frontier_daa, "depth":settlement.depth,

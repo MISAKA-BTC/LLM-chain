@@ -294,3 +294,17 @@ python3 scripts/drills/copy_closed_rocksdb.py "$db" "$scratch"
 停止中のS3ホームと隣接9ディレクトリ（復元前バックアップ1件を含む）で、123,128ファイル、論理230,866,673,401バイト、inode別の割当合計231,138,308,096バイト、APFSファイル専有40,603,078,656バイトを観測した。世代間のハードリンクによる重複計上はこの台帳では0件。DAA 8602から8667の保存世代で3ピア合計のconsensus SSTは61,044,057バイト増、blobは変化なし、WALは114,599,049バイト減、全区分の論理合計は56,986,846バイト減だった。この65 DAA間の差から長期増加率は算出していない。
 
 `python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py` は27件成功。ハードリンクfixtureで、同じホーム内の別名、ホームと保存世代の共有、診断範囲外にあるリンクを区別した。
+
+### TFO3決済待ちのFinalとProvisionalのanchor
+
+通常RPCの `claim-lifecycle` は選択親のhash、Gate Cのcommit時点・現在・抽選に必要なanchor span、未抽選の期限DAAを返す。privateランナーはFinalとclaim IDと選択親を照合し、現在のspanが必要値に届いたらGate Cのための追加attempt待機を終了する。未認証の後続Finalがすべて認証失敗で終了し、進行中の後続claimも0件なら、新しい通常attemptの待機枠を使える。台帳で確認できた異なるclaimの件数とsettlementの未認証Final件数を突き合わせる。署名・抽選・受理・frontier更新は引き続き通常の合意処理が行う。
+
+S3の保存2世代×3ピアで、後続Finalは受付DAA 8247、Gate Cのcommitは8527、必要spanは8403、現在spanは8402、未抽選の期限はDAA 10687だった。もう1件の後続Provisionalもbind基準8402の後のPanel seedを待っていた。6つのDBすべてで、通常RPCと共通のviewが保存行の独立したデコードと一致し、そのviewを使った決済ランナーは後続attemptが必要と判定した。これは停止DBを使った判定試験で、公開RPCへの接続や後続ブロック受理は実施していない。[世代別のanchorと選択親](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-covering-anchor-clocks.json)
+
+```sh
+cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --example tfo3-consumed-receipt
+"$reader" --cold-award-settlement "$db" "$policy" "$salt" "$receipt_block"
+python3 -m unittest discover -s scripts/drills/tests -p 'test_protected*.py'
+```
+
+短時間試験100件成功。必要spanの直前・到達・通過、終了済みの拒否、重複claim、別の未確定claim、選択親の移動を含む。

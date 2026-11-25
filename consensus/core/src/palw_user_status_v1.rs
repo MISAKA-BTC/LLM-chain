@@ -123,11 +123,19 @@ fn hex64(b: &[u8; 64]) -> String {
     faster_hex::hex_string(b)
 }
 
-fn certification_json(row: &cert::PalwClaimCertificationRowV1, policy: Option<&cert::PalwSecurityCertificationPolicyV1>) -> Value {
+fn certification_json(
+    row: &cert::PalwClaimCertificationRowV1,
+    policy: Option<&cert::PalwSecurityCertificationPolicyV1>,
+    current_anchor_span: Option<u64>,
+) -> Value {
     json!({
         "attempt": row.attempt,
         "finalDaa": row.final_daa,
         "committedDaa": row.committed_daa,
+        "committedSpan": row.committed_span,
+        "requiredAnchorSpan": policy.map(|p| row.committed_span.saturating_add(p.anchor_delay_spans.max(1))),
+        "currentAnchorSpan": current_anchor_span,
+        "certifyByDaa": policy.map(|p| row.committed_daa.saturating_add(p.certify_by_daa)),
         "anchorSpan": row.anchor.map(|(span, _)| span),
         "drawn": !row.draws.is_empty(),
         "drawnDaa": if row.draws.is_empty() { Value::Null } else { Value::from(row.drawn_daa) },
@@ -179,6 +187,7 @@ pub fn palw_claim_lifecycle_json_v1(
         return Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1,
             "kind": "palwClaimLifecycle",
+            "tipBlock": state.last_point().map(|p| p.block.to_string()),
             "route": "chain",
             "verificationRoute": if params.model_panel_one_governs_v1(claim.accepted_daa) { "g14ModelPanelOne" } else { "historicalPanel" },
             "panelSeatCount": state.panel(claim_id).map(|p| p.seats.len()),
@@ -196,7 +205,7 @@ pub fn palw_claim_lifecycle_json_v1(
             "securityCertified": status == "certified" || status == "public-check-certified",
             "certificationCode": status,
             "held": held,
-            "certification": row.as_ref().map(|r| certification_json(r, policy)),
+            "certification": row.as_ref().map(|r| certification_json(r, policy, state.round_seed_anchor().map(|anchor| anchor.span))),
             "newAttemptOfClassNow": match &attempt_refusal {
                 Some(why) => json!({ "admitted": false, "code": crate::palw_g14_gates_v1::PALW_G14_ROUTE_ABSENT_CODE_V1, "why": why }),
                 None => json!({ "admitted": true }),
@@ -224,6 +233,7 @@ pub fn palw_claim_lifecycle_json_v1(
         "version": PALW_USER_STATUS_VERSION_V1,
         "kind": "palwClaimLifecycle",
         "route": "kernel",
+        "tipBlock": state.last_point().map(|p| p.block.to_string()),
         "nowDaa": now,
         "claimId": claim_id.to_string(),
         "final": row.is_some() || hold.is_some(),
@@ -233,7 +243,7 @@ pub fn palw_claim_lifecycle_json_v1(
         "heldReward": hold.as_ref().map(|h| json!({
             "amountSompi": h.amount, "heldDaa": h.held_daa, "producerBond": hex64(&h.producer_bond), "posterBond": hex64(&h.poster_bond),
         })),
-        "certification": row.as_ref().map(|r| certification_json(r, policy)),
+        "certification": row.as_ref().map(|r| certification_json(r, policy, state.round_seed_anchor().map(|anchor| anchor.span))),
         "reasons": [coded(code)],
     }))
 }

@@ -211,10 +211,42 @@ class StudioReceiptLifecycleTest(unittest.TestCase):
         claim['phase'] = 'final'
         row.update(pendingAnchors=0, uncertifiedFinalAnchors=1)
         cert = dict(drawn=False, outcome=None)
-        with patch('protected_private_registration_run.native_view', return_value=dict(certification=cert)):
+        with patch('protected_private_registration_run.native_view', return_value=dict(claimId=self.claim, route='chain', phase='final', certification=cert)):
             self.assertTrue(due())
             cert['drawn'] = True
             self.assertFalse(due())
+        cert.update(drawn=False, requiredAnchorSpan=8403, currentAnchorSpan=8402)
+        lifecycle = dict(tipBlock=self.sink, route='chain', phase='final', certification=cert)
+        def read_lifecycle(rpc, view, key, optional):
+            return dict(claimId=key, **lifecycle)
+        with patch('protected_private_registration_run.native_view', side_effect=read_lifecycle):
+            self.assertTrue(due())
+            cert['currentAnchorSpan'] = 8403
+            self.assertFalse(due())
+            cert['currentAnchorSpan'] = 8404
+            self.assertFalse(due())
+            cert['currentAnchorSpan'] = None
+            for outcome in ('NotCertified', 'Vetoed', 'NoPopulation', 'Withdrawn', 'Expired'):
+                cert['outcome'] = outcome
+                self.assertTrue(due())
+            with patch.dict(row, pendingAnchors=1):
+                self.assertFalse(due())
+            with patch.dict(row, uncertifiedFinalAnchors=2):
+                with patch.dict(claims, claims=[claim, claim]):
+                    self.assertFalse(due())
+                with patch.dict(claims, claims=[claim, dict(claim, claimId='bb' * 64)]):
+                    self.assertTrue(due())
+            for outcome in ('Certified', 'PublicCheckCertified'):
+                cert['outcome'] = outcome
+                self.assertFalse(due())
+            cert['outcome'] = None
+            self.assertTrue(due())
+            lifecycle['tipBlock'] = 'ff' * 64
+            with self.assertRaises(ContextMoved):
+                due()
+        with patch('protected_private_registration_run.native_view', return_value=None):
+            with self.assertRaises(ContextMoved):
+                due()
         claims['tipDaa'] += 1
         with self.assertRaises(ContextMoved):
             due()

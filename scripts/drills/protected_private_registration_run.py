@@ -1443,6 +1443,25 @@ def native_attempt_opportunities(config, data, prefix, *, needs_admission=False)
     return offer if enabled else None
 
 
+def certification_attempt_state(rpc, sink, claim_id):
+    lifecycle = native_view(rpc, 'claim-lifecycle', claim_id, optional=True)
+    if lifecycle is None or lifecycle.get('tipBlock', sink) != sink:
+        raise ContextMoved('Gate C lifecycle moved off the selected parent')
+    require(lifecycle['claimId'] == claim_id and lifecycle['route'] == 'chain', 'Gate C lifecycle names another claim')
+    if lifecycle['phase'] != 'final':
+        raise ContextMoved('covering claim is no longer Final')
+    cert = lifecycle.get('certification')
+    if cert and cert['outcome'] in ('NotCertified', 'Vetoed', 'NoPopulation', 'Expired', 'Withdrawn'):
+        return 'terminal-without-credit'
+    if not cert or cert['drawn'] or cert['outcome'] is not None:
+        return 'waiting'
+    required = cert.get('requiredAnchorSpan')
+    current = cert.get('currentAnchorSpan')
+    if required is None or current is None or current < required:
+        return 'needs-anchor'
+    return 'waiting'
+
+
 def settlement_attempt_due(rpc, sink, settlement, accepted, executor_bond):
     """A covering attempt can itself need an attempt block to bind or draw Gate C."""
     if not settlement['pendingAnchors'] and not settlement.get('uncertifiedFinalAnchors', 0):
@@ -1456,6 +1475,7 @@ def settlement_attempt_due(rpc, sink, settlement, accepted, executor_bond):
     if claims['tipDaa'] != daa:
         raise ContextMoved('covering attempt list moved')
     due = False
+    failed_finals = set()
     for claim in claims['claims']:
         if claim['isFreePrompt'] or claim['acceptedDaa'] < accepted:
             continue
@@ -1470,14 +1490,19 @@ def settlement_attempt_due(rpc, sink, settlement, accepted, executor_bond):
             if seed is not None:
                 due = seed['canSupplyPostCommitAnchor'] and not seed['hasPostCommitSeed']
         elif claim['phase'] == 'final' and settlement.get('uncertifiedFinalAnchors', 0):
-            lifecycle = native_view(rpc, 'claim-lifecycle', claim['claimId'])
-            certification = lifecycle.get('certification')
-            due = certification and not certification['drawn'] and certification['outcome'] is None
+            status = certification_attempt_state(rpc, sink, claim['claimId'])
+            due = status == 'needs-anchor'
+            if status == 'terminal-without-credit':
+                failed_finals.add(claim['claimId'])
         if due:
             break
     if rpc.call('getBlockDagInfo')['sink'] != sink:
         raise ContextMoved('covering attempt evaluation moved')
-    return bool(due)
+    # A terminal Gate C refusal cannot be redrawn. Start a fresh covering
+    # attempt only after accounting for every retained uncertified anchor.
+    if due:
+        return True
+    return not settlement['pendingAnchors'] and 0 < len(failed_finals) == settlement.get('uncertifiedFinalAnchors', 0)
 
 
 def observe_admitted_studio(config, registration, clients, until, log_dirs, data, original, executor_bond):
@@ -1543,11 +1568,8 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
     def certified():
         detail = progress_view()
         if not require_gate_c_status(detail):
-            if certification_anchor:
-                lifecycle = native_view(rpc, 'claim-lifecycle', expected['claim'])
-                certification = lifecycle.get('certification')
-                if certification and not certification['drawn'] and certification['outcome'] is None:
-                    certification_anchor(rpc, detail['tipBlock'], detail['tipDaa'])
+            if certification_anchor and certification_attempt_state(rpc, detail['tipBlock'], expected['claim']) == 'needs-anchor':
+                certification_anchor(rpc, detail['tipBlock'], detail['tipDaa'])
             return pending_stage('Gate C certification', detail)
         current = observe_lifecycle(previous=original, panel_approval=approval)
         if current['detail']['claim']['phase'] != 'final' or not require_gate_c_status(current['detail']):
