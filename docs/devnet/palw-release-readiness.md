@@ -1188,3 +1188,11 @@ Rust 1.93.0、locked/offline、RAM上の逐次検証。consensus-coreのフィ�
 private remoteの `BranchExecInput::replay_fow1_certification` は、native EXEC証明書、指定examの担当、署名済みOriginalと選択履歴を照合し、登録済みモデルで入力、回答、Readout、traceを再計算する。再実行結果の全件数・根・Ticket、署名済み目標、選択sink、pruning import世代、未投票の担当を確認した場合にだけ、既存のGate C署名対象を返す。PANELの返信署名を転用する処理はない。通常サービスでの継続的な担当取得・署名・配送、通常の採掘Finalから認証・支払までの実証は残る。
 
 Rust 1.93.0、locked/offline、RAM上で逐次検証。前節と同じcoreフィルタ `palw_security_certification_fold_v1::` は7件成功（0.20秒）。fixtureの成功Finalと独立抽選から、当選bondのexam、Original収録ブロック、重複抽選の席数を照合し、未抽選・非当選・期限到達・投票済みを除外した。登録tokenizer、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1` で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` が1件成功（23.56秒）。実ノードは異なるsinkとPANELのdutyを拒否し、通常のPANEL再実行を完了した。このOriginalには独立認証がなく、Gate Cの肯定票生成・送信・決済はこの試験では未検証。
+
+### 第4回・EXEC本文回収後のFOW1入力復元
+
+通常ノードは指定された選択tipで同じEXEC closeに帰属する受理記録と証明書を読み、両方のfreeze IDを照合する。private remoteは、検査済みの登録batchからround・資格・consumer set・policyを復元し、closeヘッダーのhash、実際の選択親に対するfreeze commitment、証明書の選択履歴、個々の登録anchorと期限を照合する。入力のattemptとtokenは照合済みのseedから導出する。carrierの上限は署名・contextを含む正確なwire長で検査する。署名済みbatchを既に保持している場合は、PANEL closeが一時的なEXEC rootsを消費した後にも、追加の台帳行を保存せず復元できる。
+
+この経路には署名済みbatch、closeヘッダー、受理記録・証明書と選択履歴が必要。新規Pruned Nodeによるbatchの取得、Originalの初回受付、独立Gate C肯定票の配送、同一権利の実支払は別途検証する。
+
+Rust 1.93.0、RAM上で前節の `private_registered_tb1_pending_freeze` を逐次実行。追加設定 `MISAKA_PRIVATE_TB1_RETAIN_EXEC_ROOTS=1` で1件成功（23.49秒）。PANEL close後、EXEC本文と一時root行がない状態で、29,748 Bの上限から元の登録key・attemptを復元し、29,747 Bと古いtipの読取りを拒否した。同じDBのcheckpointをcold reopenし、tip・状態root、復元したattempt・token列が一致した。追加設定を外した既存genesisでも1件成功（23.53秒）。29,748 Bは署名済みcarrierのwire長。物理ディスク回収量は未計測。

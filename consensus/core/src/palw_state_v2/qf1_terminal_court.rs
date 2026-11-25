@@ -219,6 +219,16 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'S', &close.as_bytes()))
     }
 
+    pub fn tb1_certified_exec(&self, tip: Hash64, close: Hash64) -> Option<(Moe2ExecCloseReceipt, ExecCertificateReceipt)> {
+        if self.last_point()?.block != tip {
+            return None;
+        }
+        let receipt = self.tb1_exec_close_receipt(close)?;
+        let certificate = self.tb1_exec_certificate(close)?;
+        (receipt.block == close && certificate.close == close && receipt.freeze_id == certificate.freeze_id)
+            .then_some((receipt, certificate))
+    }
+
     pub fn tb1_pending_exec_roots(&self, close: Hash64) -> Option<ExecCloseRoots> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'e', &close.as_bytes()))
     }

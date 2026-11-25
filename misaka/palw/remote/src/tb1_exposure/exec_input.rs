@@ -356,12 +356,7 @@ impl<'a> ExecInputBatch<'a> {
     /// Build the lifecycle payload from the same verified registrations used for
     /// the consumer-set root. BTreeMap iteration gives the wire's canonical slot order.
     pub fn close_carrier(&self, policy_root: [u8; 64], max_bytes: usize) -> io::Result<(Tb1MiningClosure, Vec<u8>)> {
-        let closure = Tb1MiningClosure {
-            round: *self.rounds.exec(),
-            qual_root: self.rounds.exec_qual(),
-            consumer_set_root: self.root,
-            policy_root,
-        };
+        let closure = self.closure(policy_root);
         let mut rows = Vec::with_capacity(self.entries.len());
         for (&slot, entry) in &self.entries {
             if entry.terms.policy != policy_root {
@@ -385,6 +380,10 @@ impl<'a> ExecInputBatch<'a> {
         )
         .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("cannot encode EXEC close: {why:?}")))?;
         Ok((closure, bytes))
+    }
+
+    fn closure(&self, policy_root: [u8; 64]) -> Tb1MiningClosure {
+        Tb1MiningClosure { round: *self.rounds.exec(), qual_root: self.rounds.exec_qual(), consumer_set_root: self.root, policy_root }
     }
 
     fn check_close(&self, native: &dyn ConsensusApi, close: Hash64, closure: &Tb1MiningClosure) -> io::Result<(Arc<Header>, Hash64)> {
@@ -424,16 +423,44 @@ impl<'a> ExecInputBatch<'a> {
         slot: u64,
         max_close_bytes: usize,
     ) -> io::Result<BranchExecInput<'a>> {
-        use kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier;
-
         let parent = state.last_point().ok_or_else(|| invalid("missing native EXEC parent"))?.block;
-        let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing native EXEC close"))?;
-        let certificate = state.tb1_exec_certificate(close).ok_or_else(|| invalid("missing native EXEC certificate"))?;
-        let origin = native.get_block(close).map_err(io::Error::other)?;
-        let closure = ExecCloseCarrier::closure_from_block(&origin, max_close_bytes)
-            .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("invalid native EXEC close carrier: {why:?}")))?;
+        let (receipt, certificate) = state.tb1_certified_exec(parent, close).ok_or_else(|| invalid("missing certified native EXEC close"))?;
+        let closure = if native.get_sink() == parent {
+            match native.palw_tb1_certified_exec(parent, close) {
+                Ok((accepted, seed)) => {
+                    if (accepted.preparation, accepted.freeze_id, seed.certificate(), seed.seed)
+                        != (receipt.preparation, receipt.freeze_id, certificate.certificate(), certificate.seed)
+                    {
+                        return Err(invalid("EXEC freeze or certificate differs from the selected ledger"));
+                    }
+                    let policy = self.entries.get(&slot).ok_or_else(|| invalid("unknown EXEC registration slot"))?.terms.policy;
+                    let closure = self.closure(policy);
+                    let rows = self.entries.values().map(|row| (row.context.len(), row.quote_consent.is_some()));
+                    if !ExecCloseCarrier::encoded_len(&closure, rows).is_ok_and(|len| len <= max_close_bytes) {
+                        return Err(invalid("certified EXEC close exceeds the carrier limit"));
+                    }
+                    Some(closure)
+                }
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        // Historical parent reads and older providers still authenticate the original carrier.
+        let closure = match closure {
+            Some(closure) => closure,
+            None => {
+                let origin = native.get_block(close).map_err(io::Error::other)?;
+                if origin.hash() != close {
+                    return Err(invalid("native EXEC close block hash differs"));
+                }
+                ExecCloseCarrier::closure_from_block(&origin, max_close_bytes)
+                    .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("invalid native EXEC close carrier: {why:?}")))?
+            }
+        };
         let (header, close_parent) = self.check_close(native, close, &closure)?;
-        if origin.hash() != close
+        if kaspa_consensus_core::hashing::header::hash(&header) != close
             || receipt.preparation != self.preparation
             || receipt.freeze_id != closure.commitment(close_parent)
             || header.hash != close

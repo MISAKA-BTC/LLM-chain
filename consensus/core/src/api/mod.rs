@@ -498,6 +498,13 @@ pub trait ConsensusApi: Send + Sync {
         })
     }
 
+    /// Accepted EXEC freeze and seed from the requested selected ledger, including after body pruning.
+    fn palw_tb1_certified_exec(
+        &self, _tip: BlockHash, _close: BlockHash,
+    ) -> std::io::Result<(crate::palw_tb1::moe2_exec_close::Moe2ExecCloseReceipt, crate::palw_tb1::publication::ExecCertificateReceipt)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 certified EXEC ledger unavailable"))
+    }
+
     /// None for the historical local-enrollment profile. A profile with an
     /// assigned authority requires its receipt at the requested selected parent.
     fn palw_mad2_admission_authority(

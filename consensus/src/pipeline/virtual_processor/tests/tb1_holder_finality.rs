@@ -2291,6 +2291,27 @@ async fn exercise_prepared_exec_certificate(
             assert!(node.api().get_block(close.hash()).is_err());
             assert!(retained.tb1_pending_exec_roots(close.hash()).is_none());
             assert!(reverted.tb1_pending_exec_roots(close.hash()).is_some());
+            if let Some((inputs, _)) = replay {
+                let api = node.api().as_ref();
+                let (_, payload) = inputs.close_carrier(closure.policy_root, node.config.params.max_block_mass as usize).unwrap();
+                let derive = |limit| inputs.derive_native_at_parent(api, &retained, close.hash(), slot.slot, limit);
+                let branch = derive(payload.len()).unwrap();
+                assert_eq!(branch.derived().registration_key(), &slot.registration);
+                assert_eq!(branch.derived().attempt(), &correct_attempt);
+                assert!(derive(payload.len() - 1).is_err());
+                assert!(api.palw_tb1_certified_exec(panel_parent, close.hash()).is_err());
+                let checkpoint = kaspa_database::utils::get_kaspa_tempdir();
+                let target = checkpoint.path().join("pruned-exec-input");
+                node.api().checkpoint_database(&target);
+                let cold = stable_panel::reopen_checkpoint(&node.config, &target);
+                let (tip, reopened) = cold.virtual_processor().palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
+                assert_eq!((tip, reopened.state_root()), (panel_close.hash(), retained.state_root()));
+                assert!(cold.get_block(close.hash()).is_err());
+                let recovered = inputs.derive_native_at_parent(cold.as_ref(), &reopened, close.hash(), slot.slot, payload.len()).unwrap();
+                assert_eq!(recovered.derived().tokens(), branch.derived().tokens());
+                assert_eq!(recovered.derived().attempt(), branch.derived().attempt());
+                peer_log!("FOW1 EXEC input recovered after close-body pruning at exact carrier length {}", payload.len());
+            }
             // Subsequent audit helpers independently reconstruct the original slot from its carrier.
             let mut restore = rocksdb::WriteBatch::default();
             node.vp().block_transactions_store.insert_batch(&mut restore, close.hash(), close.transactions.clone()).unwrap();

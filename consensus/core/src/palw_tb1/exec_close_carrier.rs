@@ -272,6 +272,22 @@ impl<'a> ExecCloseCarrier<'a> {
         Ok((registration.preparation, resolved))
     }
 
+    /// Exact carrier size from the verified batch, without copying signatures or job contexts.
+    pub fn encoded_len(
+        closure: &Tb1MiningClosure, rows: impl ExactSizeIterator<Item = (usize, bool)>,
+    ) -> Result<usize, ExecCloseCarrierError> {
+        use ExecCloseCarrierError::{Encoding, Limit};
+        u16::try_from(rows.len()).map_err(|_| Limit)?;
+        let header = EXEC_CLOSE_CARRIER_TAG.len() + borsh::object_length(closure).map_err(|_| Encoding)? + 64 + 64 + 2;
+        rows.into_iter().try_fold(header, |size, (context, consent)| {
+            if !(1..=MAX_CONTEXT_BYTES).contains(&context) {
+                return Err(Limit);
+            }
+            let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;
+            size.checked_add(bytes).ok_or(Limit)
+        })
+    }
+
     pub fn encode(
         closure: &Tb1MiningClosure,
         preparation: Hash64,
@@ -291,25 +307,17 @@ impl<'a> ExecCloseCarrier<'a> {
         if records.windows(2).any(|pair| pair[0].slot >= pair[1].slot) {
             return Err(SlotOrder);
         }
-        let mut bytes = EXEC_CLOSE_CARRIER_TAG.to_vec();
+        let len = Self::encoded_len(closure, records.iter().map(|row| (row.context.len(), row.quote_consent.is_some())))?;
+        if len > max_bytes {
+            return Err(Limit);
+        }
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend_from_slice(EXEC_CLOSE_CARRIER_TAG);
         closure.serialize(&mut bytes).map_err(|_| Encoding)?;
         bytes.extend_from_slice(preparation.as_byte_slice());
         bytes.extend_from_slice(qualified_rounds.as_byte_slice());
         bytes.extend_from_slice(&count.to_be_bytes());
         for row in records {
-            if row.context.is_empty() || row.context.len() > MAX_CONTEXT_BYTES {
-                return Err(Limit);
-            }
-            let row_bytes = 8
-                + 64
-                + 2
-                + row.context.len()
-                + OWNER_SIGNATURE_BYTES
-                + 1
-                + usize::from(row.quote_consent.is_some()) * FUNDER_SIGNATURE_BYTES;
-            if bytes.len().checked_add(row_bytes).is_none_or(|n| n > max_bytes) {
-                return Err(Limit);
-            }
             bytes.extend_from_slice(&row.slot.to_be_bytes());
             bytes.extend_from_slice(&row.funding_ref);
             bytes.extend_from_slice(&(row.context.len() as u16).to_be_bytes());

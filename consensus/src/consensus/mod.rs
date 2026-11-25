@@ -1459,6 +1459,14 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_certified_exec(
+        &self, tip: BlockHash, close: BlockHash,
+    ) -> std::io::Result<(kaspa_consensus_core::palw_tb1::moe2_exec_close::Moe2ExecCloseReceipt,
+        kaspa_consensus_core::palw_tb1::publication::ExecCertificateReceipt)> {
+        self.read_holder_state(tip, |state, _| state.tb1_certified_exec(tip, close)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing or inconsistent TB1 certified EXEC")))
+    }
+
     fn palw_mad2_admission_authority(
         &self, parent: BlockHash,
     ) -> Result<Option<kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt>, String> {
