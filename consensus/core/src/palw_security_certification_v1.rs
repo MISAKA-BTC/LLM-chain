@@ -367,9 +367,11 @@ pub(crate) fn certification_fow1_key_v1(id: &EligDigestV1) -> Vec<u8> {
 pub struct Fow1CertificationSubjectV1 {
     id: EligDigestV1,
     original_block: Hash64,
-    original: Hash64,
-    class: Hash64,
-    original_deadline: u64,
+    pub(crate) original: Hash64,
+    pub(crate) class: Hash64,
+    pub(crate) original_deadline: u64,
+    pub(crate) work: Hash64,
+    pub(crate) attempt: [u8; 32],
 }
 
 impl Fow1CertificationSubjectV1 {
@@ -398,7 +400,7 @@ impl Fow1CertificationSubjectV1 {
                 &original_deadline.to_le_bytes(),
             ],
         );
-        Self { id, original_block, original: source.claim, class, original_deadline }
+        Self { id, original_block, original: source.claim, class, original_deadline, work, attempt: source.attempt }
     }
 
     pub fn id(&self) -> &EligDigestV1 {
@@ -432,7 +434,10 @@ impl Fow1CertificationSubjectV1 {
             return false;
         };
         let policy = &mirror.certification;
-        fow1_certification_final_stands_v1(state, &row, now)
+        let owner = Some(Hash64::from_bytes(self.id));
+        state.qf1_final_work_owner(self.work) == owner
+            && state.qf1_final_attempt_owner(&self.attempt) == owner
+            && fow1_certification_final_stands_v1(state, &row, now)
             && self.matches_original_receipt(state)
             && row.claim == self.original.as_bytes()
             && row.class_id == self.class.as_bytes()

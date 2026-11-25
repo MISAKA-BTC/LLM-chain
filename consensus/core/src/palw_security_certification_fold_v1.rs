@@ -141,6 +141,51 @@ pub(super) fn commit_native_mining_v39(
     Ok(())
 }
 
+/// Install the independent certification commit in the same journal as the
+/// successful FOW1 Final. No draw or payment is made here.
+pub(super) fn commit_fow1_final_v1(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    finality: &super::qf1_terminal_court::Fow1SuccessfulFinalV1,
+) -> Result<(), PalwStateV2Error> {
+    if !builder.params.rfc0018_v1().is_some_and(|mirror| mirror.gate_c_governs(ctx.daa_score)) {
+        return Err(refuse("FOW1 Final requires independent Gate C"));
+    }
+    let subject = &finality.subject;
+    let key = certification_fow1_key_v1(subject.id());
+    if row_of::<PalwClaimCertificationRowV1>(&builder.state, &key).is_some() {
+        return Err(refuse("FOW1 certification already committed"));
+    }
+    let producer = &finality.producer;
+    let bond = builder.state.bonds.get(producer).ok_or(PalwStateV2Error::MissingBond(*producer))?;
+    if !matches!(bond.status, PalwBondStatusV2::Active) || finality.exposure == 0 {
+        return Err(refuse("FOW1 Final has no active producer or liability exposure"));
+    }
+    let row = PalwClaimCertificationRowV1 {
+        claim: subject.original.as_bytes(),
+        class_id: subject.class.as_bytes(),
+        producer_bond: palw_kernel_bond_id_v1(producer),
+        producer_principal: bond.operator_id.as_bytes(),
+        attempt: false,
+        final_daa: ctx.daa_score,
+        committed_daa: ctx.daa_score,
+        committed_span: builder.state.round_seed_anchor.as_ref().map_or(0, |anchor| anchor.span),
+        anchor: None,
+        draws: Vec::new(),
+        drawn_daa: 0,
+        deadline_daa: 0,
+        attestations: Vec::new(),
+        held_reward: finality.exposure,
+        payout_payload: bond.payout_payload.as_bytes(),
+        outcome: None,
+    };
+    let class_key = certification_class_key_v1(&row.class_id);
+    let mut counters = row_of::<PalwCertificationClassRowV1>(&builder.state, &class_key).unwrap_or_default();
+    counters.committed = counters.committed.checked_add(1).ok_or_else(|| refuse("FOW1 class commitment counter exhausted"))?;
+    write_row(builder, key, Some(&row))?;
+    write_row(builder, class_key, Some(&counters))
+}
+
 /// **lane CERT (2026-10-26): a kernel-route claim's `Final` reward is held for SecurityCertified.** Called from the kernel fold's
 /// settlement at the producer's escrow `FinalReward` (never a verifier check fee, never the EXEC fee route). Below Gate C (`gate_c_at`
 /// the block): `Ok(false)` and the released rule pays at `Final`. Past it: the claim's `'K'` certification row is committed (claim,
@@ -1510,37 +1555,55 @@ mod gc_duty_tests {
         let at = |daa| PalwBlockContextV2 { block: Hash64::from_u64_word(400 + daa), daa_score: daa, blue_score: daa, subsidy: 0 };
         super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &at(1)).unwrap();
 
+        use super::super::qf1_terminal_court::{Fow1SuccessfulFinalV1, fold_terminal_court};
+        use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
         let claim = h(80);
-        let subject_id = h(81).as_bytes();
+        let final_daa = 12u64;
+        let subject = Fow1CertificationSubjectV1::from_qf1(
+            &h(1).as_bytes(),
+            h(82),
+            Moe2AwardReference { claim, attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) },
+            &h(92).as_bytes(),
+            h(8),
+            h(93),
+            final_daa,
+        );
+        let subject_id = *subject.id();
         let key = certification_fow1_key_v1(&subject_id);
         let court_table = super::super::qf1_terminal_court::TABLE;
         let court_key = |tag| [vec![tag], claim.as_bytes().to_vec()].concat();
-        let final_daa = 12u64;
         tb.write_kernel_row(court_table, court_key(b'R'), Some(borsh::to_vec(&(h(82), final_daa)).unwrap())).unwrap();
-        tb.write_kernel_row(court_table, court_key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
-        // Supply the pre-existing commit as fixture state. The live path
-        // cannot create it from the Court receipt or PANEL approval.
-        let row = PalwClaimCertificationRowV1 {
-            claim: claim.as_bytes(),
-            class_id: h(8).as_bytes(),
-            producer_bond: palw_kernel_bond_id_v1(&bond(1)),
-            producer_principal: h(1).as_bytes(),
-            attempt: false,
-            final_daa,
-            committed_daa: final_daa,
-            committed_span: 2,
-            anchor: None,
-            draws: Vec::new(),
-            drawn_daa: 0,
-            deadline_daa: 0,
-            attestations: Vec::new(),
-            held_reward: 1200,
-            payout_payload: [0; 64],
-            outcome: None,
-        };
-        write_row(&mut tb, key.clone(), Some(&row)).unwrap();
-
+        tb.state.last_point = Some(at(11));
         tb.state.round_seed_anchor = Some(PalwExecSeedAnchorV1 { span: 2, block: h(84), execution_key: h(85) });
+        // The fixture supplies the successful mining Final handoff. The
+        // normal evaluation-only QF1 intake cannot create it.
+        let finality =
+            Fow1SuccessfulFinalV1 { parent: at(11).block, point: at(final_daa), subject, producer: bond(1), exposure: 1200 };
+        let close_final = |tb: &mut TransitionBuilder<'_>| {
+            fold_terminal_court(tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(finality.clone()))
+        };
+        let before = tb.state.state_root();
+        assert!(close_final(&mut tb).is_err(), "a receipt without PANEL approval cannot finalize");
+        assert_eq!(tb.state.state_root(), before);
+        tb.write_kernel_row(court_table, court_key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
+        let parent_state = tb.state.clone();
+        let journal_start = tb.entries.len();
+        close_final(&mut tb).unwrap();
+        assert_eq!(tb.state.qf1_final_work_owner(subject.work), Some(Hash64::from_bytes(subject_id)));
+        let committed = tb.state.state_root();
+        let delta = PalwStateDeltaV2 { point: at(final_daa), entries: tb.entries[journal_start..].to_vec() };
+        let reverted = revert_delta_v2(&tb.state, &delta, &params).unwrap();
+        assert_eq!(reverted.state_root(), parent_state.state_root());
+        assert!(reverted.qf1_final_work_owner(subject.work).is_none());
+        assert!(reverted.qf1_final_attempt_owner(&subject.attempt).is_none());
+        assert!(row_of::<PalwClaimCertificationRowV1>(&reverted, &key).is_none());
+        let reapplied = apply_delta_v2(&reverted, &delta, &params).unwrap();
+        assert_eq!(reapplied.state_root(), committed);
+        assert_eq!(reapplied.qf1_final_attempt_owner(&subject.attempt), Some(Hash64::from_bytes(subject_id)));
+        assert!(close_final(&mut tb).is_err(), "a repeated Final cannot commit twice");
+        assert_eq!(tb.state.state_root(), committed);
+        let row: PalwClaimCertificationRowV1 = row_of(&tb.state, &key).unwrap();
+        assert_eq!((row.committed_daa, row.committed_span, row.anchor), (final_daa, 2, None));
         sweep_security_certification_v1(&mut tb, &at(13)).unwrap();
         assert_eq!(row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap(), row);
         tb.state.round_seed_anchor = Some(PalwExecSeedAnchorV1 { span: 3, block: h(86), execution_key: h(87) });
@@ -1578,12 +1641,14 @@ mod gc_duty_tests {
             row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome,
             Some((PalwCertificationOutcomeV1::Certified, 21))
         );
+        assert!(subject.is_security_certified(&tb.state, &params, 21));
         tb.write_kernel_row(court_table, court_key(b'A'), None).unwrap();
         sweep_security_certification_v1(&mut tb, &at(22)).unwrap();
         assert_eq!(
             row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome,
             Some((PalwCertificationOutcomeV1::Withdrawn, 22))
         );
+        assert!(!subject.is_security_certified(&tb.state, &params, 22));
         let locked = |tb: &TransitionBuilder<'_>| {
             (2..=4).map(|n| tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n))).sum::<u64>()
         };

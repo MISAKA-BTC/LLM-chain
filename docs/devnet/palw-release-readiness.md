@@ -982,3 +982,9 @@ TIR登録者のcontainer bindingを適用するfixtureで、同じ登録・marke
 FOW1認証対象に、既にそのIDが束縛していたOriginal収録ブロックを保持した。Gate Cの認証済み読取りでは、選択状態の受理記録にある収録ブロックと原期限が両方とも一致することを必要とする。成功Final用のCourt判定は、正しい選択親のDAAが原期限より小さく、候補DAAが原期限以上で、同一OriginalのCourtがReplayVerifiedである場合に成立する。
 
 coreの `fow1_` 試験2件が0.02秒で成功した。親DAA 11・期限12で候補11を拒否、12と15での最初の跨ぎを許可し、親が既に12の場合を拒否した。収録元だけ、期限だけ、選択親だけを変えた入力も拒否した。作業ツリーにあった成功Final handoffからこの判定を呼び、独立抽選・投票・認証撤回の既存fixtureも実行した。handoff側の未コミット差分は今回のcommitに含めていない。通常ノードによる採掘適格性の確定と成功Final生成、実Qwenの決済は未検証。
+
+### 第4回・成功FinalからGate Cへ渡す状態と差分の往復（11月26日）
+
+前節で未コミットだったFOW1の引き渡しを統合した。成功Finalを受けるfoldはCourt閉鎖と原期限を照合し、独立認証の待機行、classの件数、数値workとattemptの帰属を同じtransitionに記録する。既に帰属を持つキーへの再書込みとclass件数のoverflowを拒否する。認証済み読取りはworkとattemptの双方が同じ認証対象に属することを要求する。
+
+隔離fixtureでこのfoldが実際に書いた範囲のdeltaを逆適用し、両方の帰属行と認証待機行が消え、元のrootに戻ることを確認した。順適用でFinal直後のrootを再現した。独立抽選・投票後の認証とCourt承認消失後の撤回も成功。kaspa-consensus-core（features evm）の `palw_security_certification_fold_v1::` は6件成功（FOW1の2件を含む）。入力となる成功Final、producer、exposureはfixtureが与えている。通常ノードによるこれらの決定、ブロック単位のreorg、報酬支払は未検証。

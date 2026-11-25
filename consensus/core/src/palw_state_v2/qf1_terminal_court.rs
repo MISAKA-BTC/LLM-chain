@@ -13,6 +13,8 @@ use crate::palw_tb1::{
     qualification::{PreparedExecPanelCandidate, PreparedTb1Round, RetainedExecPanelPreparation},
 };
 
+use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
+
 use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
 
 use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::VerifiedBallot};
@@ -60,6 +62,17 @@ wire_struct!(PanelCloseReceipt; Hash64, Hash64, Hash64, Hash64, Tb1MiningClosure
 wire_struct!(PanelMaterialCase; Hash64, u64, [u8; 32], Hash64, u64, u64, bool);
 wire_struct!(Qf1PanelOriginal; Hash64, u64, Hash64, Hash64);
 
+/// Handoff owned by the successful mining Final transition. Evaluation-only
+/// Original and PANEL updates cannot create it.
+#[derive(Clone)]
+pub struct Fow1SuccessfulFinalV1 {
+    pub(super) parent: Hash64,
+    pub(super) point: PalwBlockContextV2,
+    pub(super) subject: Fow1CertificationSubjectV1,
+    pub(super) producer: PalwBondKeyV2,
+    pub(super) exposure: u64,
+}
+
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     if key == MAD2_AUTHORITY_KEY {
         return AdmissionAuthorityReceipt::scan_native_wire_v1(frame);
@@ -76,6 +89,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.len() == 129 && key[0] == b'M' {
         return PanelMaterialCase::scan_native_wire_v1(frame);
     }
+    if key.len() == 33 && key[0] == b'T' {
+        return Hash64::scan_native_wire_v1(frame);
+    }
     let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unallocated TB1 Court row key");
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
@@ -89,7 +105,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         b'S' => ExecCertificateReceipt::scan_native_wire_v1(frame),
         b'R' => <(Hash64, u64)>::scan_native_wire_v1(frame),
         b'D' => PanelReplayDuty::scan_native_wire_v1(frame),
-        b'A' | b'I' => Hash64::scan_native_wire_v1(frame),
+        b'A' | b'I' | b'W' => Hash64::scan_native_wire_v1(frame),
         b'O' => CourtStatus::scan_native_wire_v1(frame),
         b'X' => Qf1TerminalRelation::from_code(frame.byte()?).map(|_| NativeWireShapeV1::default()).ok_or_else(malformed),
         b'V' => Qf1TerminalRuling::scan_native_wire_v1(frame),
@@ -106,6 +122,7 @@ pub enum Qf1TerminalUpdate {
     ExecClose(Moe2ExecCloseReceipt),
     ExecCertificate(ExecCertificateReceipt),
     Original(Qf1OriginalAdmission),
+    SuccessFinal(Fow1SuccessfulFinalV1),
     PanelClose(PanelCloseReceipt),
     PanelCertificate { receipt: PanelCertificateReceipt, draws: Vec<PanelReplayDuty> },
     PanelDraw(PanelReplayDuty),
@@ -139,6 +156,10 @@ fn key(kind: u8, digest: &[u8; 64]) -> Vec<u8> {
     key.push(kind);
     key.extend_from_slice(digest);
     key
+}
+
+fn attempt_key(attempt: &[u8; 32]) -> Vec<u8> {
+    [&[b'T'][..], attempt].concat()
 }
 
 fn material_key(original: Hash64, actor: Hash64) -> Vec<u8> {
@@ -274,6 +295,14 @@ impl PalwChainStateV2 {
 
     pub fn qf1_original_receipt(&self, original: Hash64) -> Option<(Hash64, u64)> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'R', &original.as_bytes()))
+    }
+
+    pub(crate) fn qf1_final_work_owner(&self, work: Hash64) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'W', &work.as_bytes()))
+    }
+
+    pub(crate) fn qf1_final_attempt_owner(&self, attempt: &[u8; 32]) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &attempt_key(attempt))
     }
 
     fn qf1_panel_intake_prefix(&self, close: Hash64) -> Option<Vec<u8>> {
@@ -486,6 +515,26 @@ pub(super) fn fold_terminal_court(
             }
             let receipt = borsh::to_vec(&(original.block, original.deadline)).expect("fixed QF1 Original receipt");
             return builder.write_kernel_row(TABLE, key(b'R', &original.original.as_bytes()), Some(receipt));
+        }
+        Qf1TerminalUpdate::SuccessFinal(finality) if finality.point == *point && selected_parent == Some(finality.parent) => {
+            let subject = &finality.subject;
+            if !subject.closes_replayed_original(&builder.state, finality.parent, point.daa_score) {
+                return Err(mismatch("FOW1 Final lacks timely authenticated Court closure"));
+            }
+            let trial = attempt_key(&subject.attempt);
+            let work = key(b'W', &subject.work.as_bytes());
+            let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("FOW1 Final lacks the native Court"))?;
+            if route.aux.contains_key(&(TABLE, trial.clone()))
+                || route.aux.contains_key(&(TABLE, work.clone()))
+                || builder.state.private_moe2_work_claim(&subject.work).is_some()
+                || builder.state.private_moe2_attempt_work(&subject.attempt).is_some()
+            {
+                return Err(mismatch("FOW1 Final attempt or numerical work is already attributed"));
+            }
+            super::palw_security_certification_fold_v1::commit_fow1_final_v1(builder, point, &finality)?;
+            let owner = borsh::to_vec(&Hash64::from_bytes(*subject.id())).expect("fixed FOW1 subject");
+            builder.write_kernel_row(TABLE, trial, Some(owner.clone()))?;
+            return builder.write_kernel_row(TABLE, work, Some(owner));
         }
         Qf1TerminalUpdate::PanelClose(close) if close.block == point.block && selected_parent == Some(close.parent) => {
             let round = close.closure.round;
