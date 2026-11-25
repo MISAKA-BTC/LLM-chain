@@ -108,7 +108,36 @@ def audit(clock, clients, dirs, meta, saved, before, step, cut):
                 custodyJournals=len(original), publicationFeeInputs=len(reserved), nodeExitCodes=exits)
 
 
-def observe_producer(clock, clients, seat, saved, expected, step):
+def replay_producer_prefix(clock, clients, path, saved, expected):
+    from palw_devnet_reorg import agreed
+    from protected_historical_clock import HEARTBEAT_INTERVAL_MS
+    from protected_private_registration_run import submit_retained_block, wait_until
+    with path.open('rb') as stream:
+        data = stream.read((2 << 20) + 1)
+    require(len(data) <= 2 << 20, 'oversize producer regression prefix')
+    prefix = json.loads(data)
+    parent = saved['terminalSink']
+    require(prefix['genesis'] == expected['genesisHash'] and prefix['rules'] == expected['consensusParamsId']
+            and prefix['start'] == parent and 0 < len(prefix['blocks']) <= 16, 'wrong producer prefix')
+    require((agreed(clients, expected) or {}).get('sink') == parent, 'producer replay is not at the saved tip')
+    for block in prefix['blocks']:
+        header = block['header']
+        require(block['verboseData']['selectedParentHash'] == parent and header['powAlgoId'] == 8,
+                'producer prefix is not a contiguous heartbeat history')
+        timestamp = header['timestamp']
+        require(0 <= timestamp - clock.current <= 2 * HEARTBEAT_INTERVAL_MS, 'prefix clock outside heartbeat interval')
+        while clock.current < timestamp:
+            clock.advance_to(min(timestamp, clock.current + HEARTBEAT_INTERVAL_MS))
+        for client in clients:
+            if client.call('getBlockDagInfo')['sink'] != header['hash']:
+                submit_retained_block(client, block)
+        parent = header['hash']
+        wait_until(time.monotonic()+15, lambda: ((agreed(clients, expected) or {}).get('sink') == parent) or None)
+    # Draw independently on the reproduced parent before permitting its successor.
+    time.sleep(8)
+
+
+def observe_producer(clock, clients, seat, saved, expected, step, require_claim):
     from palw_devnet_reorg import agreed
     txid, index = seat['bond'].split(':')
     facts = clients[-1].call('getPalwProducerFacts', dict(classId=seat['class'], bondTransactionId=txid,
@@ -119,7 +148,9 @@ def observe_producer(clock, clients, seat, saved, expected, step):
     require(any(f"{u['outpoint']['transactionId']}:{u['outpoint']['index']}" == seat['fee'] for u in entries),
             'producer fee float missing')
     observations = []
-    deadline = time.monotonic() + 50
+    accepted = None
+    source_blue = block_read(clients[0], saved['terminalSink'])['header']['blueScore']
+    deadline = time.monotonic() + (120 if require_claim else 50)
     while time.monotonic() < deadline:
         view = agreed(clients, expected)
         if not view:
@@ -128,14 +159,44 @@ def observe_producer(clock, clients, seat, saved, expected, step):
         rows = [c.call('getPalwClaims', dict(bond=seat['bond'], role='executor', includeTerminal=True, limit=64))
                 for c in clients]
         status = clients[-1].call('getPalwNodeStatus')
-        common = set.intersection(*[{r['claimId'] for r in row['claims'] if not r['isFreePrompt']}
-                                    for row in rows if row['available']]) if all(row['available'] for row in rows) else set()
+        require(all(row['available'] and row['bondKnown'] for row in rows), 'claim ledger unavailable')
+        ids = [{r['claimId'] for r in row['claims'] if not r['isFreePrompt']} for row in rows]
+        common = set.intersection(*ids)
         observations.append(dict(sink=view['sink'], daa=view['virtualDaaScore'], claims=sorted(common),
                                  **{k: status.get(k) for k in ('producerState', 'producerReason', 'draws', 'producedBlocks')}))
-        if common or len(observations) == 12:
+        for claim in sorted(common):
+            details = [json.loads(c.call('getPalwClaimDetail', dict(claimHex=claim))['viewJson']) for c in clients]
+            if not all(d['tipBlock'] == view['sink'] for d in details):
+                continue
+            row = details[0]['claim']
+            require(all(d['claim'] == row for d in details), 'different attempt rows at common tip')
+            if row['acceptedBlueScore'] <= source_blue:
+                continue
+            require(row['claimId'] == claim and row['executorBond'] == seat['bond'] and row['classId'] == seat['class']
+                    and not row['freePrompt'], 'attempt identity mismatch')
+            require(all(block_read(c, row['acceptedBlock'])['header']['powAlgoId'] == 6 for c in clients),
+                    'attempt carrier missing on peer')
+            outputs = [c.call('getPalwDerivedArtifacts', dict(claimId=claim)) for c in clients]
+            root = outputs[0]['outputRoot']
+            require(len(bytes.fromhex(root)) == 64 and int(root, 16) != 0
+                    and all(o['found'] and o['claimId'] == claim and o['outputRoot'] == root
+                            and o['claimAcceptedBlock'] == row['acceptedBlock'] and o['executorPubkey'] == seat['publicKey']
+                            for o in outputs), 'attempt output or executor differs across peers')
+            capture = clock.directory.parent / 'db-3/misaka-testnet-12/palw-retention' / (claim + '.material')
+            digest = hashlib.sha256()
+            with capture.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b''):
+                    digest.update(chunk)
+                size = stream.tell()
+            require(size > 0, 'producer capture is empty')
+            accepted = dict(tip=view['sink'], claim=row, gateCGoverns=details[0]['gateCGoverns'],
+                            outputRoot=root, retainedBytes=size, retainedSha256=digest.hexdigest())
+            break
+        if accepted or (not require_claim and len(observations) >= 12):
             break
         step(view)
-        time.sleep(1)
+        # Allow independent buckets on a stable template before the next heartbeat.
+        time.sleep(12 if require_claim else 1)
     require(observations, 'no common selected view before deadline')
     for p in clock.peers.values():
         p['child'].send_signal(signal.SIGINT)
@@ -143,4 +204,4 @@ def observe_producer(clock, clients, seat, saved, expected, step):
     require(codes == [0] * 4, 'producer peer shutdown failed')
     return dict(**expected, source=saved['terminalSink'], bond=seat['bond'], fee=seat['fee'], feeObserved=True,
                 facts={k: facts[k] for k in ('classId', 'chainPoint', 'pwu', 'epochBudgetBlocks', 'notReadyReason')},
-                observations=observations, nodeExitCodes=codes)
+                observations=observations, acceptedAttempt=accepted, nodeExitCodes=codes)

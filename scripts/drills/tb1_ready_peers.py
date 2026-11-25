@@ -43,7 +43,13 @@ def quorum_support(rows, dirs, rounds, end_cut):
     return groups
 
 
-def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False):
+def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False, maturity_schedule=False, require_claim=False, producer_prefix=None):
+    if producer_prefix:
+        require(require_claim, 'a producer replay prefix requires claim verification')
+    if require_claim:
+        require(producer, "claim verification requires a restored producer fixture")
+    if maturity_schedule:
+        require(not resume and quorum and profile == 'tb1-short-v1', 'maturity schedule requires fresh short-profile quorum')
     work.mkdir(mode=0o700)
     config = (resume or work) / 'config'
     if resume:
@@ -52,7 +58,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         meta = json.loads(subprocess.check_output([generator, '--describe', config, profile], timeout=45))
         saved, initial_ms, verifier_cut = restore(resume, work, meta, generator)
     else:
-        meta = json.loads(subprocess.check_output([generator, config, profile, *(['--quorum'] if quorum else [])], timeout=45))
+        modes = ['--maturity-quorum' if maturity_schedule else '--quorum'] if quorum else []
+        meta = json.loads(subprocess.check_output([generator, config, profile, *modes], timeout=45))
         initial_ms = meta['genesisMs']
     if producer:
         close = saved['execClose']
@@ -143,13 +150,15 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         def synchronize():
             views = [c.call('getBlockDagInfo') for c in clients]
             retried.update(v['sink'] for v in views if any(v['sink'] != peer['sink'] for peer in views)
-                           and v['sink'] != before['sink'])
+                           and (not before or v['sink'] != before['sink']))
             retry_retained_sink(clients, views, relay_missing=True)
         def step(view, transaction_id=None):
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
         if producer:
-            from tb1_exec_window import observe_producer
-            return observe_producer(clock, clients, seat, saved, expected, step)
+            from tb1_exec_window import observe_producer, replay_producer_prefix
+            if producer_prefix:
+                replay_producer_prefix(clock, clients, producer_prefix, saved, expected)
+            return observe_producer(clock, clients, seat, saved, expected, step, require_claim)
         if resume:
             from tb1_exec_window import audit
             return audit(clock, clients, dirs, meta, saved, before, step, verifier_cut)
@@ -360,6 +369,14 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             execution = dict(reservedPublicationInputs=reserved, transactionId=txid, fee=1_000_000, funding=preparation['transactionId'] + ':0',
                              registrationKey=signed['registrationKey'], selectedParent=close_parent['sink'],
                              acceptingBlock=final['sink'], state=closed, receipt=receipt, nativeMaturity=maturity)
+        if maturity_schedule:
+            cut = json.loads(subprocess.check_output([
+                generator, '--read-verifier-cut', config, profile, work / 'close.borsh', receipt['block'], closed['root'],
+            ], timeout=45))
+            require(cut['committedRoot'] == receipt['committedRoot'] and cut['ageEligibleByDeadline'] > 0
+                    and cut['execDeadlineExclusive'] == meta['windows'][0][2], 'no age-eligible verifier before expiry')
+            execution.update(verifierCut=cut, windows=meta['windows'], pruningDepth=meta['pruningDepth'],
+                             finalityDepth=meta['finalityDepth'])
         for peer in clock.peers.values():
             peer['child'].send_signal(signal.SIGINT)
         exits = [peer['child'].wait(timeout=20) for peer in clock.peers.values()]
@@ -401,13 +418,18 @@ if __name__ == '__main__':
         parser.add_argument('--'+option, type=Path, required=True)
     parser.add_argument('--metal', action='store_true', help='use the local bounded Metal nonce search')
     parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1'], default='tb1-native-v1')
+    parser.add_argument('--maturity-schedule', action='store_true', help='pin later release deadlines in a fresh quorum genesis')
     parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
+    parser.add_argument('--require-producer-claim', action='store_true', help='verify a new attempt claim on all four peers')
+    parser.add_argument('--producer-prefix', type=Path, help='replay retained heartbeat bodies before a producer claim regression')
     resume_group = parser.add_mutually_exclusive_group()
     resume_group.add_argument('--resume-producer', type=Path, help='observe ordinary bonded production from a saved EXEC close')
     resume_group.add_argument('--resume-exec-window', type=Path, help='copy closed peer DBs and reuse enrolled holders to test EXEC expiry')
     args = parser.parse_args()
     source = args.resume_producer or args.resume_exec_window
     result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum,
-                 source.resolve(strict=True) if source else None, bool(args.resume_producer))
+                 source.resolve(strict=True) if source else None, bool(args.resume_producer), args.maturity_schedule, args.require_producer_claim, args.producer_prefix)
     (args.work / 'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if args.require_producer_claim:
+        require(result['acceptedAttempt'] is not None, 'bounded producer run ended without a verified attempt claim')
     print(json.dumps(result))

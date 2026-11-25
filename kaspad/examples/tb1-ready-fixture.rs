@@ -185,7 +185,7 @@ fn build_close(
         accounting: [22; 64],
         moe2_quote: None,
         open_daa: 0,
-        deadline_exclusive_daa: 145,
+        deadline_exclusive_daa: rounds.panel().deadline_exclusive_daa.checked_add(25).ok_or("registration deadline overflow")?,
     };
     let owner = ml_dsa_65::generate_key_pair([82; 32]);
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, 16)?;
@@ -269,6 +269,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let path = std::env::args_os().nth(1).ok_or("usage: tb1-ready-fixture NEW_DIRECTORY")?;
     let path = Path::new(&path);
+    let (quorum, windows) = match std::env::args().skip(3).collect::<Vec<_>>().as_slice() {
+        [] => (false, [[17, 25, 48], [64, 78, 120]]),
+        [mode] if mode == "--quorum" => (true, [[17, 25, 48], [64, 78, 120]]),
+        // Leave room for both closes to cross the normal pruning horizon.
+        // These fixed cuts only allow maturity; native settlement still decides release.
+        [mode] if mode == "--maturity-quorum" => (true, [[17, 25, 200_000], [240_000, 300_000, 600_000]]),
+        _ => return Err("unknown fixture funding or schedule mode".into()),
+    };
     fs::create_dir(path)?;
     let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
     let keys = [1, 2, 3, 4, 5, 6, 7, 8].map(|i| libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i; 32]).verification_key);
@@ -283,17 +291,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reveal_blue: 4,
         consistent_blue: 6,
         ready_blue: 13,
-        rounds: [[17, 25, 48], [64, 78, 120]],
+        rounds: windows,
     };
     let encoded = borsh::to_vec(&plan)?;
     fs::write(path.join("plan.borsh"), &encoded)?;
     fs::write(path.join("panel.borsh"), borsh::to_vec(&panel)?)?;
     let params = fixture_params(&salt, path, std::env::args().nth(2).as_deref().unwrap_or("tb1-v1"))?;
-    let quorum = match std::env::args().nth(3).as_deref() {
-        None => false,
-        Some("--quorum") => true,
-        _ => return Err("unknown fixture funding mode".into()),
-    };
     let genesis_utxos = palw_t12_drill_genesis_utxos_v1(&salt);
     let mut splits = Vec::new();
     for i in 0..4 {

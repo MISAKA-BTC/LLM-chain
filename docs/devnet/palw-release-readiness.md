@@ -749,3 +749,26 @@ RocksDB複製時、RAMボリュームがextent照会にENOTTYを返すため、s
 同じ4台の閉鎖DBの複製で、既存の5番目のseatを通常のbonded producerとして起動した。保存commitmentと登録公開鍵を照合し、起動後のRPCでも鍵、bondと手数料UTXOを確認した。隔離ネットワークのproducerにだけUTXO indexと未同期採掘オプションを指定した。4台の共通tipを12回観測し、最終観測は41 draws、生成0、対象bondの共通claim 0。全台正常終了、81.03秒、ホストの最小空き12,990,128,128 B。通常の仕事抽選に入れることを確認した。仕事の受理、Gate C、成熟したEXEC/PANEL releaseは未達。この観測コマンドの正常終了はclaim成立を意味しない。[4ピアの観測値](../evidence/palw/tb1-producer-observation-2026-11-25.json)
 
 再現は前節のコマンドで `--resume-exec-window` を `--resume-producer` に置き換え、新しい作業ディレクトリを使う。
+
+### 第3回・検証者の年齢条件を満たせるEXECとPANELの原期限
+
+従来の隔離roundはgenesisに固定される。既存台帳の期限を上書きせず、新規の4ピアfixtureを `--maturity-schedule` で起動した。EXECはclose blue 17、release DAA [25, 200000)、PANELはclose blue 240000、release DAA [300000, 600000)。これらは隔離試験用の選択値。仕事登録者が署名する元期限もこのPANEL期限に合わせて確定する。pruning depth 74920、finality depth 600、検証者年齢5040、抽選75・承認閾値41を維持した。4台で18件の資金付きReady、preparation、署名済みEXEC closeを受理し、blue 18・DAA 8で停止。closeの状態を開いて確認した8件のbondは、期限までに年齢条件に到達できる。4台のcold reopenで状態が一致。実行時間161.11秒。年齢到達、独立承認、finalized、成熟後のshare配送はこの試験の観測範囲外。[4台のclose・期限・再起動](../evidence/palw/tb1-maturity-schedule-2026-11-25.json)
+
+```sh
+python3 scripts/drills/tb1_ready_peers.py --node "$NODE" --generator "$GENERATOR" --profile tb1-short-v1 --metal --quorum --maturity-schedule --work "$FRESH"
+```
+
+### 第3回・実際の保存先を測定して通常attemptを受理
+
+macOSでマウント一覧に現れない10 GiBの試験ボリュームを使うと、従来の最長prefix照合が親の494,384,795,648 Bを選び、保持資料の書き込みを誤って拒否した。Unixでは書き込み先の既存祖先に `statvfs` を発行し、ストレージ予算とretentionの双方が同じ空き・総容量を参照する。新しい仕事を引き受ける前に空き下限を確認し、書き込み直前にも実際のcaptureサイズで判定する。既存のreceipt・redemptionの処理は引受判定より先。8 GiBボリュームの空き不足側では、4ピア接続後もproducerがholdingを返し、抽選0回・生成0件を確認した。容量予算の単体試験12件が成功した。
+
+期限を延ばした隔離genesisの閉鎖DBを復元し、拒否時の選択枝に含まれる実heartbeat 4件を通常の `submitBlock` で再検証した。producerが自ら仕事を計算してalgo 6のブロックを生成。blue 23・DAA 11で4ピアのclaim、bond、出力root、carrying blockが一致した。producerに1,599,245 Bのmaterialが残り、全台正常終了。68.68秒。元の閉鎖DB92ファイルのSHA-256が一致した。claimはprovisional、Gate C pending、受賞決済・両certificateは未達。[受理・保持量・容量拒否の対照測定](../evidence/palw/tb1-retained-attempt-2026-11-25.json)
+
+同じ閉鎖DBを `SAVED` に指定する。次のprefixはこのDBの選択tipを起点とする。新規にenrollしたfixtureの場合は `--producer-prefix` を省略し、新規claimの成立を同じ条件で判定する。時間内に成立しなければ結果を保存して失敗終了する。[再投入した4ブロック](../evidence/palw/tb1-retention-replay-prefix-2026-11-25.json)
+
+```sh
+python3 scripts/drills/tb1_ready_peers.py --node "$NODE" --generator "$GENERATOR" --profile tb1-short-v1 --metal --quorum --resume-producer "$SAVED" --require-producer-claim --producer-prefix docs/evidence/palw/tb1-retention-replay-prefix-2026-11-25.json --work "$FRESH"
+cargo test --locked --offline -p kaspa-utils --lib storage_budget::tests::
+```
+
+実claim受理後の閉鎖DB4台分とcapture、公開plan、時計、選択prefixを4,173,263 Bに圧縮した。120ファイルを原本と照合。署名seedとholderのcustodyはアーカイブの対象外。別ディレクトリにproducerのDBを復元し、採掘を停止した状態でcold起動した。元のtip、claim全行、algo 6のcarrier、出力root、captureの長さ・SHA-256が一致し、正常終了した。
