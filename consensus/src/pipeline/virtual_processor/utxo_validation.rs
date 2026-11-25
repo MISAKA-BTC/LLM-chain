@@ -2280,11 +2280,11 @@ impl VirtualStateProcessor {
                 coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, palw_coinbase_marker, private_moe2_award_marker},
                 palw_exec_v2_anchor::{PALW_EXEC_V2_ANCHOR_MAGIC, PALW_EXEC_V2_MAX_HEADS},
                 palw_native_resource_v1::reserve_native_requests_v1,
-                palw_tb1::candidate_carriage::private_tb1_transition_carried,
+                palw_tb1::candidate_carriage::private_transition_tag,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
             let has_tb1_carrier = if self.private_tb1_panel_policy.is_some() {
-                private_tb1_transition_carried(&txs).map_err(|_| ConflictingPrivateTb1Transitions)?
+                private_transition_tag(&txs, self.private_mad2_plan.is_some()).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
             } else {
                 false
             };
@@ -2517,6 +2517,14 @@ impl VirtualStateProcessor {
         else {
             return Ok(None);
         };
+        if let Some(plan_id) = self.private_mad2_plan
+            && state.mad2_admission_authority().is_none()
+            && let Some(receipt) = kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt::from_candidate(
+                &candidate, plan_id, self.palw_network_domain_v2().as_bytes(), marker,
+            )
+        {
+            return Ok(Some(Qf1TerminalUpdate::AdmissionAuthority(receipt)));
+        }
         if state.qf1_terminal_verdict_pending(&marker, header.daa_score) {
             return Ok(Some(Qf1TerminalUpdate::Verdict { block: header.hash, marker }));
         }

@@ -2456,12 +2456,14 @@ async fn run(stable: bool, registered: bool) {
             if native_certificate_fixture() {
                 // The registered QF1 fixture still supplies its verified preparation
                 // directly. Only this isolated genesis pins the PANEL policy.
-                p.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(
-                    &base,
-                    Hash64::from_u64_word(64),
-                    native_fixture_panel_policy().0.id(),
-                )
-                .unwrap();
+                let plan = Hash64::from_u64_word(64);
+                let panel = native_fixture_panel_policy().0.id();
+                p.genesis = if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
+                    let (bootstrap, _) = mad2_registered_qf1::enrollment();
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_genesis(&base, &bootstrap, panel)
+                } else {
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(&base, plan, panel)
+                }.unwrap();
             }
         });
         if native_certificate_fixture() {

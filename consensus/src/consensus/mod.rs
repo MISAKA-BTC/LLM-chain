@@ -1440,6 +1440,20 @@ impl ConsensusApi for Consensus {
         round
     }
 
+    fn palw_mad2_admission_authority(
+        &self, parent: BlockHash,
+    ) -> Result<Option<kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt>, String> {
+        let params = &self.config.params;
+        if params.private_mad2_plan().is_none() { return Ok(None); }
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("MAD2 authority requires ConsensusV2".into());
+        };
+        let (tip, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state)
+            .map_err(|e| e.to_string())?.ok_or("MAD2 selected state unavailable")?;
+        if tip != parent { return Err("MAD2 selected parent changed".into()); }
+        state.mad2_admission_authority().map(Some).ok_or_else(|| "MAD2 assigned authority not enrolled".into())
+    }
+
     fn palw_additional_qf1_kernel_contract(
         &self,
         parent: BlockHash,

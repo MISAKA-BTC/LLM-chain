@@ -13,6 +13,10 @@ use crate::palw_tb1::{
     qualification::{PreparedExecPanelCandidate, PreparedTb1Round, RetainedExecPanelPreparation},
 };
 
+use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
+
+const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
+
 pub(crate) const TABLE: u8 = 212;
 
 #[derive(borsh::BorshDeserialize, borsh::BorshSerialize, Default)]
@@ -33,6 +37,7 @@ pub struct Qf1PanelOriginal {
 
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1, wire::wire_struct};
 
+wire_struct!(AdmissionAuthorityReceipt; Hash64, [u8; 64], Hash64, u64);
 wire_struct!(CourtStatus; u32, bool);
 wire_struct!(Moe2ExecCloseReceipt; Hash64, Hash64, Hash64, [u8; 64]);
 wire_struct!(ExecCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32]);
@@ -44,6 +49,9 @@ wire_struct!(PanelMaterialCase; Hash64, u64, [u8; 32], Hash64, u64, u64, bool);
 wire_struct!(Qf1PanelOriginal; Hash64, u64, Hash64, Hash64);
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key == MAD2_AUTHORITY_KEY {
+        return AdmissionAuthorityReceipt::scan_native_wire_v1(frame);
+    }
     if key.len() == 1 + 64 + 8 + 64 && key[0] == b'I' {
         return Qf1PanelOriginal::scan_native_wire_v1(frame);
     }
@@ -76,6 +84,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
+    AdmissionAuthority(AdmissionAuthorityReceipt),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt),
     ExecCertificate(ExecCertificateReceipt),
@@ -128,6 +137,10 @@ fn mismatch_key(original: Hash64, relation: Qf1TerminalRelation) -> Vec<u8> {
 }
 
 impl PalwChainStateV2 {
+    pub fn mad2_admission_authority(&self) -> Option<AdmissionAuthorityReceipt> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, MAD2_AUTHORITY_KEY)
+    }
+
     pub fn tb1_exec_certificate(&self, close: Hash64) -> Option<ExecCertificateReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'S', &close.as_bytes()))
     }
@@ -341,6 +354,14 @@ pub(super) fn fold_terminal_court(
         return Err(mismatch("QF1 terminal Court outside the private profile"));
     }
     let (ruling, resolves, relation) = match update {
+        Qf1TerminalUpdate::AdmissionAuthority(authority) if authority.block == point.block => {
+            super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
+            if builder.state.mad2_admission_authority().is_some() {
+                return Ok(());
+            }
+            let receipt = borsh::to_vec(&authority).expect("fixed MAD2 authority receipt");
+            return builder.write_kernel_row(TABLE, MAD2_AUTHORITY_KEY.to_vec(), Some(receipt));
+        }
         Qf1TerminalUpdate::ExecCertificate(cert) if cert.certificate == point.block && selected_parent == Some(cert.parent) => {
             if builder.state.tb1_exec_close_receipt(cert.close).is_none_or(|close| close.freeze_id != cert.freeze_id) {
                 return Err(mismatch("TB1 EXEC certificate has no matching close"));

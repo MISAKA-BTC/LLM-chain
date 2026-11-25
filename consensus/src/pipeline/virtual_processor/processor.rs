@@ -734,6 +734,7 @@ pub struct VirtualStateProcessor {
     /// are refused by name and the fold never sees them. Resolved at the BLOCK's DAA.
     pub(super) palw_model_market: Option<kaspa_consensus_core::config::params::ForkActivation>,
     pub(super) private_moe2_registration_from: Option<u64>,
+    pub(super) private_mad2_plan: Option<Hash64>,
     pub(super) private_tb1_panel_policy: Option<Hash64>,
     pub(super) private_tb1_bootstrap_plan: Option<Hash64>,
     pub(super) private_moe2_exec_rules: Option<kaspa_consensus_core::palw_tb1::moe2_exec_close::Moe2ExecCloseRules>,
@@ -1672,6 +1673,7 @@ impl VirtualStateProcessor {
             palw_model_market: params.palw_model_market_fence(),
             private_moe2_registration_from: params.private_moe2_registration_from(),
             private_tb1_panel_policy: params.private_tb1_panel_policy(),
+            private_mad2_plan: params.private_mad2_plan(),
             private_tb1_bootstrap_plan: params.private_tb1_bootstrap_plan(),
             private_moe2_exec_rules: kaspa_consensus_core::palw_tb1::moe2_exec_close::Moe2ExecCloseRules::from_params(params),
             palw_model_lines: params.palw_model_lines_fence(),

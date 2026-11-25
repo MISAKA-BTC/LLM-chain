@@ -6,6 +6,7 @@ pub mod candidate_carriage;
 pub mod exec_close_carrier;
 pub mod exec_registration;
 pub mod freeze;
+pub mod mad2_authority;
 pub mod moe2_exec_close;
 pub mod panel_close;
 pub mod panel_material;

@@ -484,6 +484,14 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }
 
+    /// None for the historical local-enrollment profile. A profile with an
+    /// assigned authority requires its receipt at the requested selected parent.
+    fn palw_mad2_admission_authority(
+        &self, _parent: BlockHash,
+    ) -> Result<Option<crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt>, String> {
+        Err("MAD2 authority state unavailable".into())
+    }
+
     /// Resolve a private MAD2 additional-model target at this exact selected parent.
     fn palw_additional_qf1_kernel_contract(
         &self,

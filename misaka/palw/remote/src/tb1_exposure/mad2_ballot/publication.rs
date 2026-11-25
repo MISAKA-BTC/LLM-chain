@@ -75,6 +75,22 @@ impl PublishedAdmissionVote {
     }
 }
 
+/// Read a vote using the enrollment selected by the private genesis assignment.
+/// The caller supplies public key preimages, not an authority block or marker.
+pub fn read_assigned_qf1_work_vote(
+    native: &dyn ConsensusApi,
+    roster: &AdmissionRoster<'_>,
+    work: &CertifiedQf1Work<'_>,
+    accepted: Hash64,
+) -> io::Result<PublishedAdmissionVote> {
+    let (parent, _, _) = work.registered_readout();
+    let authority =
+        native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?.ok_or_else(|| invalid("no native MAD2 assignment"))?;
+    let enrollment =
+        AdmissionEnrollment { accepting_block: authority.block, authorized_marker: authority.marker, max_roster: roster.keys.len() };
+    read_published_qf1_work_vote(native, roster, &enrollment, work, accepted)
+}
+
 pub fn read_published_qf1_work_vote(
     native: &dyn ConsensusApi,
     roster: &AdmissionRoster<'_>,

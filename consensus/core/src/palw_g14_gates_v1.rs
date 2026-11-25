@@ -461,9 +461,24 @@ pub fn palw_private_moe2_tb1_panel_genesis(
     isolated_g14_genesis(base, plan, &[TB1_PANEL_MARKER, panel_policy.as_byte_slice()].concat())
 }
 
+const MAD2_AUTHORITY_MARKER: &[u8] = b"MD2PNL1";
+
+/// Isolated TB1 PANEL profile with one genesis-assigned MODEL_ADMISSION role.
+pub fn palw_private_mad2_genesis(
+    base: &crate::config::genesis::GenesisBlock,
+    plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan,
+    panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    if panel == Hash64::default() || plan.isolation == Hash64::default() {
+        return Err("empty private MAD2 assignment or panel policy");
+    }
+    isolated_g14_genesis(base, plan.id(), &[MAD2_AUTHORITY_MARKER, panel.as_byte_slice()].concat())
+}
+
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
-    let digest = profile[marker..].strip_prefix(TB1_PANEL_MARKER)?;
+    let tail = &profile[marker..];
+    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -529,6 +544,14 @@ impl Params {
             return None;
         }
         Some(Hash64::from_bytes(plan.try_into().ok()?))
+    }
+
+    /// The bootstrap plan opens both its TB1 schedule and the admission-role assignment.
+    pub fn private_mad2_plan(&self) -> Option<Hash64> {
+        let plan = self.private_tb1_bootstrap_plan()?;
+        let payload = self.genesis.coinbase_payload;
+        let end = payload.len().checked_sub(64 + PALW_G14_TEST_GENESIS_MARKER_V1.len() + 64)?;
+        payload[..end].ends_with(MAD2_AUTHORITY_MARKER).then_some(plan)
     }
 
     pub fn private_tb1_panel_policy(&self) -> Option<Hash64> {

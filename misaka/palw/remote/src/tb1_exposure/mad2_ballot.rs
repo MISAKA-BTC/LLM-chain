@@ -1,7 +1,7 @@
-//! Isolated RFC-0067 ballot evidence. The trusted local profile supplies the
-//! enrollment. Reading a quorum does not activate a model or certify a claim.
+//! Isolated RFC-0067 ballot evidence. The assigned profile authenticates the
+//! enrollment from selected-parent state. Legacy profiles use local enrollment.
 mod publication;
-pub use publication::{PublishedAdmissionVote, read_published_qf1_work_vote};
+pub use publication::{PublishedAdmissionVote, read_assigned_qf1_work_vote, read_published_qf1_work_vote};
 
 use super::{invalid, stable_import_epoch};
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
@@ -30,19 +30,18 @@ impl AdmissionRoster<'_> {
         if f == 0 || self.keys.len() > limit || f.checked_mul(3).and_then(|n| n.checked_add(1)) != Some(self.keys.len()) {
             return Err(invalid("invalid MAD2 admission roster size"));
         }
-        let mut h = Sha3_512::new()
-            .chain_update(b"MISAKA/private/MAD2/MODEL_ADMISSION/authority/v1")
-            .chain_update(self.network())
-            .chain_update(self.epoch.to_be_bytes())
-            .chain_update(self.fault_budget.to_be_bytes());
         let mut seen = BTreeSet::new();
         for key in self.keys {
             if !seen.insert(key.as_slice()) {
                 return Err(invalid("duplicate MAD2 admission key"));
             }
-            h.update(key.as_slice());
         }
-        Ok(h.finalize().into())
+        Ok(kaspa_consensus_core::palw_tb1::mad2_authority::roster_marker(
+            self.network(),
+            self.epoch,
+            self.fault_budget,
+            self.keys.iter().map(|k| k.as_slice()),
+        ))
     }
 }
 
@@ -130,11 +129,17 @@ impl<'a> OpenProposal<'a> {
         let digest = roster.commitment(enrollment.max_roster)?;
         let before = enrollment.accepting_block;
         let marker = proposal.commitment(before, digest);
-        if digest != enrollment.authorized_marker
+        let assigned = match native.palw_mad2_admission_authority(tip).map_err(io::Error::other)? {
+            Some(row) => {
+                row.block == before && row.marker == digest && row.policy == proposal.policy && row.version == proposal.policy_version
+            }
+            None => native.palw_coinbase_commits_to(roster.network(), before, &digest).map_err(io::Error::other)?,
+        };
+        if !assigned
+            || digest != enrollment.authorized_marker
             || before == anchor
             || !native.is_chain_ancestor_of(before, anchor).map_err(io::Error::other)?
             || !native.is_chain_ancestor_of(anchor, tip).map_err(io::Error::other)?
-            || !native.palw_coinbase_commits_to(roster.network(), before, &digest).map_err(io::Error::other)?
             || !native.palw_coinbase_commits_to(roster.network(), anchor, &marker).map_err(io::Error::other)?
             || native.get_header(anchor).map_err(io::Error::other)?.daa_score >= proposal.deadline_exclusive
         {

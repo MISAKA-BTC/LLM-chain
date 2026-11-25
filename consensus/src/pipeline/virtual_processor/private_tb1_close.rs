@@ -72,12 +72,13 @@ impl VirtualStateProcessor {
         }
         use kaspa_consensus_core::palw_tb1::{
             bootstrap,
-            candidate_carriage::private_tb1_transition_tag,
+            candidate_carriage::private_transition_tag,
+            mad2_authority,
             exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
-        let tag = match private_tb1_transition_tag(&template.block.transactions) {
+        let tag = match private_transition_tag(&template.block.transactions, self.private_mad2_plan.is_some()) {
             Ok(Some(tag)) => tag,
             Ok(None) => {
                 if let Some(rules) = self.private_moe2_exec_rules
@@ -93,6 +94,16 @@ impl VirtualStateProcessor {
             Err(_) => return Ok(()),
         };
         let tag = *tag;
+        if &tag == mad2_authority::TAG {
+            if let Some(plan_id) = self.private_mad2_plan
+                && let Some((marker, _, _)) = mad2_authority::assigned_enrollment(
+                    &template.block.transactions, plan_id, self.palw_network_domain_v2().as_bytes(),
+                )
+            {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         if matches!(&tag, EXEC_CLOSE_CARRIER_TAG | PANEL_CLOSE_TAG | EXEC_CERTIFICATE_TAG | PANEL_CERTIFICATE_TAG) {
             return self.set_tb1_publication_marker(template, &tag);
         }

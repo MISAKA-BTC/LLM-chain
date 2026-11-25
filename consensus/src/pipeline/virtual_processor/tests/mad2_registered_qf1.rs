@@ -1,8 +1,30 @@
 use super::*;
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{
-    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_published_qf1_work_vote,
+    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_assigned_qf1_work_vote,
+    read_published_qf1_work_vote,
 };
+
+pub(super) fn enrollment() -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
+    use kaspa_consensus_core::palw_tb1::{
+        bootstrap::Tb1BootstrapPlan,
+        mad2_authority::{assignment_digest, assignment_terms, enrollment_payload},
+    };
+    let public = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32]).verification_key).collect::<Vec<_>>();
+    let terms = assignment_terms(Hash64::from_u64_word(2), 1, 1, 1, &public).unwrap();
+    let plan = Tb1BootstrapPlan {
+        isolation: assignment_digest(&terms),
+        holder_keys: [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]).verification_key.as_slice().try_into().unwrap()),
+        exchange_blue: 1,
+        complaint_blue: 3,
+        reveal_blue: 4,
+        consistent_blue: 6,
+        ready_blue: 13,
+        rounds: [[17, 25, 48], [64, 78, 120]],
+    };
+    let payload = enrollment_payload(&plan, &terms).unwrap();
+    (plan, payload)
+}
 
 async fn include(node: &mut Rig, commitment: [u8; 64], evidence: Option<Vec<u8>>) -> Hash64 {
     let mut miner = new_miner_data();
@@ -40,7 +62,31 @@ pub(super) async fn exercise(
     let roster =
         AdmissionRoster { chain_id: &chain_id, genesis: node.config.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
     let digest = roster.commitment(4).unwrap();
-    let authority = include(node, digest, None).await;
+    let mut altered = enrollment().1;
+    *altered.last_mut().unwrap() ^= 1;
+    let mismatch = include(node, digest, Some(altered)).await;
+    assert!(node.api().palw_mad2_admission_authority(mismatch).is_err());
+    let (bootstrap, payload) = enrollment();
+    assert_eq!(node.config.params.private_mad2_plan(), Some(bootstrap.id()));
+    assert_eq!(node.config.params.private_tb1_bootstrap_plan(), Some(bootstrap.id()));
+    let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(chain_id.as_bytes(), Some(roster.genesis));
+    bootstrap.rounds(chain.as_bytes()).unwrap();
+    let payload_bytes = payload.len();
+    let (_, before) = node.chain.tip_state();
+    let mut miner = new_miner_data();
+    miner.extra_data.clear();
+    let txs = stable_panel::evidence_transactions(node, [payload]);
+    let candidate = stable_panel::heartbeat_with_transactions(node, miner, txs);
+    let enrolled_block = node.take(candidate, "genesis-assigned MAD2 enrollment").await;
+    await_certificate_fixture_checkpoint(node, &enrolled_block.header).await;
+    let authority = enrolled_block.hash();
+    let receipt = node.api().palw_mad2_admission_authority(authority).unwrap().unwrap();
+    assert_eq!((receipt.block, receipt.marker, receipt.policy, receipt.version), (authority, digest, Hash64::from_u64_word(2), 1));
+    let (_, enrolled) = node.chain.tip_state();
+    let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(authority).unwrap();
+    let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&enrolled, &journal, &node.bundle.state).unwrap();
+    assert_eq!(restored.state_root(), before.state_root());
+    assert!(restored.mad2_admission_authority().is_none());
     let enrollment = AdmissionEnrollment { accepting_block: authority, authorized_marker: digest, max_roster: 4 };
     let proposal = Proposal {
         id: tip,
@@ -53,6 +99,9 @@ pub(super) async fn exercise(
         generation: 1,
         deadline_exclusive: node.chain.daa_of(authority) + 100,
     };
+    let wrong_policy = Proposal { policy_version: 2, ..proposal };
+    let alternate = include(node, wrong_policy.commitment(authority, digest), Some(wrong_policy.evidence_payload().unwrap())).await;
+    assert!(OpenProposal::read(node.api().as_ref(), &roster, &enrollment, &wrong_policy, alternate).is_err());
     let wrong = Proposal { kernel_contract: Hash64::default(), ..proposal };
     let wrong_anchor = include(node, wrong.commitment(authority, digest), Some(wrong.evidence_payload().unwrap())).await;
     assert!(OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &enrollment, &wrong, wrong_anchor, model, wire).is_err());
@@ -95,9 +144,15 @@ pub(super) async fn exercise(
     assert_eq!(cold_tip, accepted);
     assert_eq!(cold_state.state_root(), at_quorum.state_root());
     let cold_work = vp.resolve_private_moe2_award_work(&cold_state, source, work_wire).unwrap();
-    let read_cold = || read_published_qf1_work_vote(cold.as_ref(), &roster, &enrollment, &cold_work, accepted);
+    let read_cold = || read_assigned_qf1_work_vote(cold.as_ref(), &roster, &cold_work, accepted);
     let vote = read_cold().unwrap();
     assert_eq!(vote, verified);
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.block_transactions_store.delete_batch(&mut batch, authority).unwrap();
+    vp.db.write(batch).unwrap();
+    assert_eq!(read_cold().unwrap(), vote);
+    peer_log!("MAD2 cold authority receipt={} enrollment_payload={payload_bytes} genesis_payload={} missing_authority_body_verified=true",
+        borsh::object_length(&receipt).unwrap(), node.config.params.genesis.coinbase_payload.len());
     let mut batch = rocksdb::WriteBatch::default();
     vp.block_transactions_store.delete_batch(&mut batch, anchor).unwrap();
     vp.db.write(batch).unwrap();

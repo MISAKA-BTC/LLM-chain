@@ -31,11 +31,18 @@ pub fn private_tb1_transition_carried(transactions: &[Transaction]) -> Result<bo
 }
 
 pub fn private_tb1_transition_tag(transactions: &[Transaction]) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
+    private_transition_tag(transactions, false)
+}
+
+pub fn private_transition_tag(
+    transactions: &[Transaction],
+    mad2_assigned: bool,
+) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
     let mut carriers = transactions
         .iter()
         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
         .filter_map(|tx| tx.payload.first_chunk::<8>())
-        .filter(|tag| TRANSITION_TAGS.contains(tag));
+        .filter(|tag| TRANSITION_TAGS.contains(tag) || (mad2_assigned && **tag == *super::mad2_authority::TAG));
     let tag = carriers.next();
     if carriers.next().is_some() {
         return Err(ConflictingTransitionCarriers);
