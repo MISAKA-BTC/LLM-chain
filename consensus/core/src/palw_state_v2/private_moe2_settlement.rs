@@ -216,6 +216,48 @@ impl Moe2QuoteAnchorV1 {
     }
 }
 
+/// Check the selected parent's certified right and the Court state at the actual payment position.
+pub(super) fn check_award_court(
+    parent: &PalwChainStateV2,
+    current: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    daa: u64,
+    claim: Hash64,
+    subject: Option<crate::palw_security_certification_v1::Fow1CertificationSubjectV1>,
+    miner: PalwBondKeyV2,
+) -> Result<(), PalwStateV2Error> {
+    let mismatch = PalwStateV2Error::DeltaMismatch;
+    if current.qf1_terminal_blocks_award(claim) {
+        return Err(PalwStateV2Error::DeltaMismatch("native QF1 terminal Court blocks this MOE2 award"));
+    }
+    match current.qf1_court_outcome_at(claim, daa) {
+        Some(Qf1CourtOutcome::ReplayVerified) => {
+            let subject = subject.filter(|subject| subject.source.claim == claim)
+                .ok_or(mismatch("native QF1 Original has no successful Final"))?;
+            if !subject.is_security_certified(parent, params, daa) || !subject.is_security_certified(current, params, daa) {
+                return Err(mismatch("MOE2 award has no independent FOW1 certification"));
+            }
+            if subject.producer() != Some(miner) || current.bond(&miner).is_none_or(|bond| {
+                crate::palw_tb1::exec_registration::bonded_beneficiary(&miner, bond.payout_payload) != subject.beneficiary
+            }) {
+                return Err(mismatch("MOE2 award miner differs from signed EXEC beneficiary"));
+            }
+        }
+        Some(Qf1CourtOutcome::Pending)
+            if current.qf1_original_verification_at(claim, daa)
+                == Some(Qf1OriginalVerification::ReplayApproved) =>
+        {
+            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no successful Final"));
+        }
+        Some(_) => {
+            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"));
+        }
+        None if subject.is_some() => return Err(mismatch("MOE2 award has no admitted QF1 Original")),
+        None => {}
+    }
+    Ok(())
+}
+
 pub(super) fn fold_exec_award_v1(
     builder: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,
@@ -248,30 +290,10 @@ pub(super) fn fold_exec_award_v1(
         return Err(mismatch("MOE2 award has QF1 work without a recorded EXEC close"));
     }
     let refuse = |why| PalwStateV2Error::BondBudgetRefused(format!("MOE2 EXEC award: {why:?}"));
-    if builder.state.qf1_terminal_blocks_award(award.claim) {
-        return Err(PalwStateV2Error::DeltaMismatch("native QF1 terminal Court blocks this MOE2 award"));
-    }
-    match builder.state.qf1_court_outcome_at(award.claim, point.daa_score) {
-        Some(Qf1CourtOutcome::ReplayVerified) => {
-            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no successful Final"));
-        }
-        Some(Qf1CourtOutcome::Pending)
-            if builder.state.qf1_original_verification_at(award.claim, point.daa_score)
-                == Some(Qf1OriginalVerification::ReplayApproved) =>
-        {
-            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no successful Final"));
-        }
-        Some(_) => {
-            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"));
-        }
-        None if recorded_close => return Err(mismatch("MOE2 award has no admitted QF1 Original")),
-        None => {}
-    }
-    if let Some(work) = certified_work
-        && !work.certification_subject().is_security_certified(&builder.state, builder.params, point.daa_score)
-    {
-        return Err(mismatch("MOE2 award has no independent FOW1 certification"));
-    }
+    check_award_court(
+        parent, &builder.state, builder.params, point.daa_score, award.claim,
+        certified_work.as_ref().map(CertifiedQf1Work::certification_subject), award.payees.miner,
+    )?;
     if builder.state.private_moe2_attempt_work(&attempt).is_some() {
         return Err(refuse(Moe2SettlementError::AttemptAlreadyConsumed));
     }

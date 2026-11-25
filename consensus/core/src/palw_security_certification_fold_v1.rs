@@ -1688,13 +1688,29 @@ mod gc_duty_tests {
         }
         sweep_security_certification_v1(&mut tb, &at(18)).unwrap();
         assert!(row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome.is_none());
+        let awaiting_decision = tb.state.clone();
         sweep_security_certification_v1(&mut tb, &at(21)).unwrap();
         assert_eq!(
             row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome,
             Some((PalwCertificationOutcomeV1::Certified, 21))
         );
         assert!(subject.is_security_certified(&tb.state, &params, 21));
+        let certified = tb.state.clone();
+        let payable = |parent, current, miner| super::super::private_moe2_settlement::check_award_court(
+            parent, current, &params, 21, claim, Some(subject), bond(miner),
+        );
+        assert!(payable(&awaiting_decision, &certified, 1).is_err(), "award cannot bootstrap from a same-block certification");
+        assert!(payable(&certified, &awaiting_decision, 1).is_err());
+        assert!(payable(&certified, &certified, 1).is_ok());
+        assert!(super::super::private_moe2_settlement::check_award_court(
+            &certified, &certified, &params, 21, claim, None, bond(1),
+        ).is_err(), "a replay approval alone supplies no winning work");
+        assert!(payable(&certified, &certified, 4).is_err(), "the funding bond cannot take the miner leg");
+        let mut moved_payee = certified.clone();
+        moved_payee.bonds.get_mut(&bond(1)).unwrap().payout_payload = h(123);
+        assert!(payable(&certified, &moved_payee, 1).is_err());
         tb.write_kernel_row(court_table, court_key(b'A'), None).unwrap();
+        assert!(payable(&certified, &tb.state, 1).is_err(), "Court withdrawal bars payment before the next sweep");
         sweep_security_certification_v1(&mut tb, &at(22)).unwrap();
         assert_eq!(
             row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().outcome,

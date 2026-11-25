@@ -1130,3 +1130,11 @@ free-promptの通常Courtは、受け取ったcaptureの受付時にはジョブ
 FPC1を保存する際は既存Borsh形式のままジョブ、prompt、captureを出力先へ書く。読取りではpromptの束縛、非空、宣言長と残りバイト数の一致を確かめ、Court・seatが元のバッファを参照できる。保存形式とのバイト一致、末尾追加、切詰め、過大長の拒否、元バッファ内を参照することを検査した。ディスク使用量の削減率やプロセス全体のピークRAMは今回測定していない。
 
 短時間試験はRust 1.93.0のlocked/offlineで逐次実行。kaspadのlibフィルタ `a_v4_capture_verifies_under_its_jobs_rule` でBASE0実行結果のV3・V4を検査した（1件、0.82秒）。V4 fixtureでは既定規則が同じcaptureを不一致と判定することも確認。`served_court_answer_` は2件、`court_responder_coverage_pin::` は10件、`seat_s_tests::` は21件成功（配信回答試験の一部はseat試験と重複）。`cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib fp_material_tests:: -- --test-threads=1` は5件成功。このfixtureはV4のcapture選択までを検査する。同一FOW1 claimの成功Final・独立Gate C・権利消費と、Pruned Nodeの全対象状態・容量予算は未検証。
+
+### 第4回・FOW1の成功Finalから報酬支払への照合
+
+隔離用MOE2決済foldでは、Courtが `ReplayVerified` を返す分岐で常に拒否していた。このため、既に独立Gate Cが成立した仕事も、その認証を読む前に停止していた。支払位置でのCourt判定を決済foldから呼び、選択親と支払直前の状態で同じFOW1認証が有効であることを要求する。登録時の署名に束縛したproducer bondと受取payloadを、coinbase出力の組立てに使用するminerと照合する。この確認を通ってから、別途、候補のmarker・価格anchor・予約・消費・出力を検査する。
+
+独立抽選と投票を行うcore fixtureから、決済foldと同じCourt判定を呼ぶ。親で未決・支払時だけ認証済み、逆に支払時に未決、認証対象欠落、資金提供者への受取人差替え、同じbondの受取payload変更、Court承認撤回直後を検査する。成功Finalの入力はfixtureが与える。通常ノードのaward marker検査は価格復元後も `PrivateMoe2AwardUnresolved` で終了する。通常の支払計画の導出とブロック受理、当該FOW1の実支払は引き続き未達。
+
+再現は `cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --lib palw_security_certification_fold_v1:: -- --test-threads=1`（6件成功、0.08秒）。同じコマンドでフィルタを `moe2::settlement::` にした独立の決済回帰試験は4件成功、0.01秒。両試験を順次実行した。
