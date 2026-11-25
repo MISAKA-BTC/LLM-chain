@@ -486,11 +486,18 @@ async fn round16_cold_terminal_receiver_matches_archive() {
     round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::VerifyTerminal).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the saved terminal receiver and the Round 16 archival source"]
+async fn round16_disconnect_during_archival_history_read() {
+    round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::Disconnect).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Round16Phase {
     Prepare,
     Resume,
     VerifyTerminal,
+    Disconnect,
 }
 
 async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
@@ -627,11 +634,45 @@ async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
     };
     let active = dst_factory.retained_fixture_active_consensus_v1();
     if let Some(prior) = &prior {
-        if phase == Round16Phase::VerifyTerminal {
+        if matches!(phase, Round16Phase::VerifyTerminal | Round16Phase::Disconnect) {
             assert_eq!(prior["directory"], initial_dir);
             assert_eq!(prior["archiveTip"], tip.to_string());
             assert_eq!(prior["identity"], identity);
             check_terminal(&active);
+            if phase == Round16Phase::Disconnect {
+                tokio::time::timeout(Duration::from_secs(10), connect(&target)).await.expect("connect the terminal receiver");
+                target
+                    .flow
+                    .hub()
+                    .broadcast(
+                        pb::KaspadMessage {
+                            payload: Some(pb::kaspad_message::Payload::RequestPruningPointProof(
+                                pb::RequestPruningPointProofMessage {},
+                            )),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .await;
+                let archive = src_factory.retained_fixture_active_consensus_v1();
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while !archive.services.pruning_proof_manager.pruning_history_read_in_progress() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("archive must start reading history before disconnect");
+                drop(archive);
+                drop(active);
+                let started = Instant::now();
+                target.stop().await;
+                source.stop_with_drain(Duration::from_secs(90)).await;
+                eprintln!(
+                    "Round 16 TCP: disconnected during archival history read; all flow and manager owners released in {:?}",
+                    started.elapsed()
+                );
+                return;
+            }
             // Observe an idle reopened node for ten seconds with its normal
             // workers running. Include both DB endpoints in capacity sampling.
             tokio::time::sleep(Duration::from_secs(10)).await;

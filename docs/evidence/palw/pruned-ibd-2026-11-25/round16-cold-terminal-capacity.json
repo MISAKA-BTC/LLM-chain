@@ -72,6 +72,23 @@
         "Round 16 TCP: matched tip=375685dae358517620e83b3954fa7321c7c679a41aa6ece905bfafceb243a1bf82ddf103d51399faae1d6bc38c767dcb3eae677b749d23d5f4481e3371ed7604 DAA=51258 root=964c48a7a7f6c29d17a45972f388a451dc66db898a1897b1f0877503ce77a08d6b06dd3ce528e91163124a9ef980a88aaa5ad2d615befa134911c9627401b2c1 UTXOs=73",
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1525 filtered out; finished in 11.10s"
       ]
+    },
+    {
+      "test": "round16_disconnect_during_archival_history_read",
+      "exit": 0,
+      "stop": null,
+      "elapsedSeconds": 43.68,
+      "intervalSeconds": 1,
+      "samples": 43,
+      "minimumFreeBytes": 13745917952,
+      "peakArchiveScratchAllocatedBytes": 983900160,
+      "peakReceiverAllocatedBytes": 671494144,
+      "peakCombinedAllocatedBytes": 1655394304,
+      "observations": [
+        "Round 16 TCP: matched tip=375685dae358517620e83b3954fa7321c7c679a41aa6ece905bfafceb243a1bf82ddf103d51399faae1d6bc38c767dcb3eae677b749d23d5f4481e3371ed7604 DAA=51258 root=964c48a7a7f6c29d17a45972f388a451dc66db898a1897b1f0877503ce77a08d6b06dd3ce528e91163124a9ef980a88aaa5ad2d615befa134911c9627401b2c1 UTXOs=73",
+        "Round 16 TCP: disconnected during archival history read; all flow and manager owners released in 38.655627167s",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1526 filtered out; finished in 39.32s"
+      ]
     }
   ],
   "receiverRocksDbFinishedCompactions": 105,

@@ -564,6 +564,11 @@ impl PruningProofManager {
         self.try_get_pruning_point_proof().expect("local pruning proof construction failed")
     }
 
+    #[cfg(test)]
+    pub(crate) fn pruning_history_read_in_progress(&self) -> bool {
+        self.cached_proof.is_locked()
+    }
+
     pub fn try_get_pruning_point_proof(&self) -> PruningImportResult<Arc<PruningPointProof>> {
         let unavailable = |error| {
             PruningImportError::PruningPointImportContextUnavailable(self.genesis_hash, format!("local proof construction: {error}"))

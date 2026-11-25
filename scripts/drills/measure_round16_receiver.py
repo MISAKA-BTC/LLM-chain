@@ -13,6 +13,7 @@ import time
 PHASES = {
     'prepare': ('round16_prepare_closed_receiver', 330),
     'resume': ('round16_resume_closed_receiver_to_archival_tip', 345),
+    'disconnect': ('round16_disconnect_during_archival_history_read', 125),
     'verify': ('round16_cold_terminal_receiver_matches_archive', 60),
 }
 
