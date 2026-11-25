@@ -994,3 +994,9 @@ coreの `fow1_` 試験2件が0.02秒で成功した。親DAA 11・期限12で候
 成功Finalの入力から責任額を取り除いた。認証対象のIDに既に束縛されたOriginalの予約キー・EXEC close・slotを保持し、Finalを処理する時点の台帳で、有効・未消費・同一classの予約を要求する。認証者の担保計算にはその行の `liability_sompi` を使用する。0または既存の認証行のu64に収まらない額は拒否する。予約の読取りによる報酬消費はない。
 
 隔離fixtureで資金提供者bond 4、producer bond 1、報酬予約1,000 sompi、責任額1,200 sompiを指定し、認証行のproducerと責任額を照合した。予約なし、異なるclass、Finalと同じDAAで失効する予約は、いずれも状態rootを維持して拒否された。Gate Cの6試験、MOE2決済エンジンの4試験が成功。通常producerの選出と受取先の登録署名への照合、実際の報酬支払はこの試験の対象外。
+
+### 第4回・成功Finalで照合するproducerと受取先（11月26日）
+
+隔離用のbond付き成功Finalでは、EXEC登録のbeneficiaryにproducerのnative bond IDと台帳上の受取payloadのcommitmentを入れる。EXEC ownerが署名した登録からその値を認証対象へ引き継ぐ。Finalのfoldでは、提示された有効なbondとその受取先からcommitmentを再計算し、そのbondの登録済みML-DSA-87鍵による同意署名も検証する。署名対象は専用domain、network/genesis、EXEC登録キー、割当slotを束縛する。登録キーとslotが決まれば抽選結果に先立ち署名できる。
+
+Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 1の正しい署名を受け、bond 4への入替えと、同じproducerが別slotについて作った署名を拒否した。拒否後のstate rootも元の値と一致した。MOE2決済エンジン4試験も成功。fixtureがbondと同意署名を引き渡しており、実ノードでの配布、通常候補からの成功Final生成、実支払は未検証。既存の評価用登録をそのまま支払資格とは扱わない。

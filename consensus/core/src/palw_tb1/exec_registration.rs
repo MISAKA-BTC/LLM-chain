@@ -202,6 +202,23 @@ pub fn registration_key(bytes: &[u8]) -> [u8; 64] {
     Sha3_512::new().chain_update(b"MISAKA/private/FOW1/reg-key/v1").chain_update(bytes).finalize().into()
 }
 
+/// Beneficiary commitment for an opt-in, bonded private FOW1 Final. The
+/// owner signs this field inside the EXEC preimage before the beacon draw.
+pub fn bonded_beneficiary(bond: &crate::palw_state_v2::PalwBondKeyV2, payout: Hash64) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new()
+        .chain_update(b"MISAKA/private/FOW1/bonded-beneficiary/v1")
+        .chain_update(crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(bond))
+        .chain_update(payout.as_bytes())
+        .finalize().into())
+}
+
+pub const PRODUCER_CONSENT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/producer-consent/v1";
+
+pub fn producer_consent_message(chain: &[u8; 64], registration: &[u8; 64], slot: u64) -> [u8; 64] {
+    Sha3_512::new().chain_update(PRODUCER_CONSENT_DOMAIN).chain_update(chain)
+        .chain_update(registration).chain_update(slot.to_be_bytes()).finalize().into()
+}
+
 pub fn verify_quote_consent(
     key: [u8; 64],
     slot: u64,

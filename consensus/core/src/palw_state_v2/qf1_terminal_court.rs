@@ -70,6 +70,7 @@ pub struct Fow1SuccessfulFinalV1 {
     pub(super) point: PalwBlockContextV2,
     pub(super) subject: Fow1CertificationSubjectV1,
     pub(super) producer: PalwBondKeyV2,
+    pub(super) producer_signature: std::sync::Arc<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature>,
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {

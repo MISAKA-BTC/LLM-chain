@@ -367,6 +367,8 @@ pub(crate) fn certification_fow1_key_v1(id: &EligDigestV1) -> Vec<u8> {
 pub struct Fow1CertificationSubjectV1 {
     id: EligDigestV1,
     original_block: Hash64,
+    pub(crate) beneficiary: Hash64,
+    pub(crate) producer_consent: [u8; 64],
     pub(crate) source: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     pub(crate) class: Hash64,
     pub(crate) original_deadline: u64,
@@ -379,6 +381,7 @@ impl Fow1CertificationSubjectV1 {
         original_block: Hash64,
         source: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
         registration: &[u8; 64],
+        beneficiary: Hash64,
         class: Hash64,
         work: Hash64,
         original_deadline: u64,
@@ -399,7 +402,8 @@ impl Fow1CertificationSubjectV1 {
                 &original_deadline.to_le_bytes(),
             ],
         );
-        Self { id, original_block, source, class, original_deadline, work }
+        let producer_consent = crate::palw_tb1::exec_registration::producer_consent_message(chain, registration, source.slot);
+        Self { id, original_block, source, class, beneficiary, producer_consent, original_deadline, work }
     }
 
     pub fn id(&self) -> &EligDigestV1 {

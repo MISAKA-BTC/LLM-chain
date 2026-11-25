@@ -161,6 +161,14 @@ pub(super) fn commit_fow1_final_v1(
     if !matches!(bond.status, PalwBondStatusV2::Active) {
         return Err(refuse("FOW1 Final has no active producer"));
     }
+    use crate::palw_tb1::exec_registration::{PRODUCER_CONSENT_DOMAIN, bonded_beneficiary};
+    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87VerificationKey};
+    if bonded_beneficiary(producer, bond.payout_payload) != subject.beneficiary {
+        return Err(refuse("FOW1 producer or payout differs from signed EXEC beneficiary"));
+    }
+    let public = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().map_err(|_| refuse("invalid FOW1 producer key"))?);
+    ml_dsa_87::verify(&public, &subject.producer_consent, PRODUCER_CONSENT_DOMAIN, &finality.producer_signature)
+        .map_err(|_| refuse("invalid FOW1 producer consent"))?;
     let reserved = subject.source.parent_reservation(&builder.state, ctx.daa_score).map_err(refuse)?;
     if reserved.model.map(|(class, _)| class) != Some(subject.class) {
         return Err(refuse("FOW1 Final reservation differs from its registered class"));
@@ -1520,7 +1528,7 @@ mod gc_duty_tests {
         super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &parent).unwrap();
         tb.state.last_point = Some(parent);
         let source = Moe2AwardReference { claim: h(80), attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) };
-        let subject = Fow1CertificationSubjectV1::from_qf1(&h(1).as_bytes(), h(82), source, &h(92).as_bytes(), h(8), h(93), 12);
+        let subject = Fow1CertificationSubjectV1::from_qf1(&h(1).as_bytes(), h(82), source, &h(92).as_bytes(), h(101), h(8), h(93), 12);
         let table = super::super::qf1_terminal_court::TABLE;
         let key = |tag| [vec![tag], source.claim.as_bytes().to_vec()].concat();
         tb.write_kernel_row(table, key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
@@ -1555,7 +1563,11 @@ mod gc_duty_tests {
         let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
             .unwrap()
             .with_rfc0018_v1(Some(PalwRfc0018MirrorV1 { gate_c_from_daa: Some(1), certification: policy, ..Default::default() }));
-        let state = state();
+        use crate::palw_tb1::exec_registration::{PRODUCER_CONSENT_DOMAIN, bonded_beneficiary, producer_consent_message};
+        use libcrux_ml_dsa::ml_dsa_87;
+        let producer_key = ml_dsa_87::generate_key_pair([31; 32]);
+        let mut state = state();
+        state.bonds.get_mut(&bond(1)).unwrap().pubkey = producer_key.verification_key.as_ref().to_vec();
         let extras = PalwTransitionExtrasV1 { private_moe2_registration: true, ..extras() };
         let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
         let at = |daa| PalwBlockContextV2 { block: Hash64::from_u64_word(400 + daa), daa_score: daa, blue_score: daa, subsidy: 0 };
@@ -1570,6 +1582,7 @@ mod gc_duty_tests {
             h(82),
             Moe2AwardReference { claim, attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) },
             &h(92).as_bytes(),
+            bonded_beneficiary(&bond(1), h(101)),
             h(8),
             h(93),
             final_daa,
@@ -1583,8 +1596,11 @@ mod gc_duty_tests {
         tb.state.round_seed_anchor = Some(PalwExecSeedAnchorV1 { span: 2, block: h(84), execution_key: h(85) });
         // The fixture supplies the successful mining Final handoff. The
         // normal evaluation-only QF1 intake cannot create it.
-        let finality =
-            Fow1SuccessfulFinalV1 { parent: at(11).block, point: at(final_daa), subject, producer: bond(1) };
+        let sign = |slot| std::sync::Arc::new(ml_dsa_87::sign(&producer_key.signing_key,
+            &producer_consent_message(&h(1).as_bytes(), &h(92).as_bytes(), slot), PRODUCER_CONSENT_DOMAIN, [42; 32]).unwrap());
+        let finality = Fow1SuccessfulFinalV1 {
+            parent: at(11).block, point: at(final_daa), subject, producer: bond(1), producer_signature: sign(3),
+        };
         let close_final = |tb: &mut TransitionBuilder<'_>| {
             fold_terminal_court(tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(finality.clone()))
         };
@@ -1613,6 +1629,13 @@ mod gc_duty_tests {
         }
         tb.state.bond_budget = Some(reserve(subject.class, 30));
         let parent_state = tb.state.clone();
+        for invalid in [
+            Fow1SuccessfulFinalV1 { producer: bond(4), ..finality.clone() },
+            Fow1SuccessfulFinalV1 { producer_signature: sign(4), ..finality.clone() },
+        ] {
+            assert!(fold_terminal_court(&mut tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(invalid)).is_err());
+            assert_eq!(tb.state.state_root(), parent_state.state_root());
+        }
         let journal_start = tb.entries.len();
         close_final(&mut tb).unwrap();
         assert_eq!(tb.state.qf1_final_work_owner(subject.work), Some(Hash64::from_bytes(subject_id)));

@@ -159,6 +159,7 @@ pub fn resolve_certified_work<'a>(
         original_block,
         source.reference,
         &registration.key,
+        registration.beneficiary,
         registration.class_id,
         key,
         registration.deadline_exclusive_daa,
