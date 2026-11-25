@@ -1030,3 +1030,14 @@ Gate C foldの6試験が成功。資金提供者bond 4とは別のproducer bond 
 第4回・採掘意思を束縛するEXEC署名。隔離genesis `MD2PNL4` に、採用票の受理ブロックを含む専用の所有者署名preimageを追加した。資金提供者は、このpreimageの登録keyとslotから作る既存のMOE2同意に署名する。通常のEXEC close候補検査は、準備ブロックがコミットした親状態とcloseの選択親状態の両方で、追加モデルの登録、公開layout・Readout、kernel、現行policy、最新世代のYES、署名した受理ブロックを照合する。公開programは同じdescriptorのslot間で共有する。既存の隔離genesisではこの新しいcloseを採用しない。
 
 前節と同じ `pre-draw` 短時間fixtureが3.69秒で成功した。通常テンプレートで作ったclose候補を合意の候補検査関数に渡し、新しい二重署名を受理した。評価用の所有者署名、評価用の資金提供者署名、別ブロックを参照する二重署名、1ビット変更したReadout開示を拒否した。正しい候補も報酬予約への変換は `REVIEW_HOLD` で停止した。通常のYES/NO分離、従来genesisでの票の履歴、Courtの3件も成功した。今回の確認は候補検査まで。VSS・Readyから通常受理で保持された資格にこの候補をつないだブロック取込、採掘権利の確定、報酬決済は未検証。
+
+第4回・VSSからの通常ブロック取込。隔離genesisの予定でモデル登録と3者のYESを先に受理し、4 holderのVSSと署名済みReadyからEXEC/PANEL資格を再構成した。通常受理で保存した資格を読み、既存の登録tokenizerと短いReadout用TIRで、所有者・資金提供者が署名したslot 9を閉鎖した。minerのmarkerは空から通常テンプレートが生成した。ブロック受理後に選択状態のclose記録が同じ準備ブロックとfreezeを参照し、delta巻戻しで親rootに戻った。別DBとしてcold reopenした際のtip・root・freezeが一致し、当該slotの報酬予約は0件。資格とclose記録は通常ブロック処理で生成した。
+
+登録済みtokenizerのパスを `MISAKA_PRIVATE_QF1_TOKENIZER` に設定し、`cargo +1.93.0 test --locked --offline -p kaspa-consensus --features evm --lib private_mad2_intent_from_native_ready -- --ignored --nocapture --test-threads=1` が11.06秒で成功。従来のVSS/Ready試験26.37秒、候補の改変拒否3.70秒、票履歴10.78秒、Court試験23.31秒も成功した。単一プロセスの隔離fixtureであり、このslotの抽選後の実受賞・成功Final・決済、複数ピアのreorg、物理容量予算は未検証。
+
+| 今回の受理記録 | hash |
+|---|---|
+| 準備ブロック | `c5a555e1c236af4d00304f51ba6217a86305e5d56b9b661e8613dd572e2cd17be3cb1a686ba9c7457a05d2f61260d8540b5464ab0a3feb9c6019f91027de0d42` |
+| YES受理ブロック | `a8c1610ea97a5e8e285b64270471d78841799a38fd45a43b19ae825e8ee0b8fa7853d9f5a99aa633ee74df7681e510d8d240534aa5071e18e903f10f954aa4b1` |
+| EXEC close | `67e4ed90786e3c284838c622dfa867ea32f14fb29df7de79ecc4c6db50ffa0a928b21928ee83d58f3ff1bf3459a0834c320342f53a1068c4ea4d987197e35abe` |
+| cold reopen後の状態root | `cdc7d3a8c4bd47c482c76616241d007beabeaf9da0d44f280423f9c272149de24ba519079bb0fced8b5992d399b7f2cb6ce77e25fa307d87defcb565bee388a5` |

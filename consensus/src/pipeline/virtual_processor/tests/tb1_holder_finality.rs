@@ -156,6 +156,16 @@ async fn private_moe2_marked_coinbase_requires_a_winning_right_on_normal_accepta
 
 #[tokio::test]
 async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
+    native_preparation(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the registered tokenizer named by MISAKA_PRIVATE_QF1_TOKENIZER"]
+async fn private_mad2_intent_from_native_ready() {
+    native_preparation(true).await;
+}
+
+async fn native_preparation(with_intent: bool) {
     use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration;
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::{Tb1BootstrapPlan, verify_bootstrap_preparation},
@@ -184,15 +194,31 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
         // for its two publication blocks before the PANEL close score.
         rounds: [[17, 25, 48], [64, 78, 120]],
     };
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let (plan, enrollment_payload) = if with_intent {
+        mad2_registered_qf1::enrollment_after_prefix(10)
+    } else {
+        (plan, Vec::new())
+    };
     let policy = native_fixture_panel_policy().0;
     let mut parts = parts_custom(Some(FENCE), false, |p| {
         let base = p.genesis.clone();
-        arm_private_registration(p, false);
-        p.genesis = palw_private_moe2_tb1_panel_genesis(&base, plan.id(), policy.id()).unwrap();
+        arm_private_registration(p, with_intent);
+        p.genesis = if with_intent {
+            kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_exec_intent_genesis(&base, &plan, policy.id())
+        } else {
+            palw_private_moe2_tb1_panel_genesis(&base, plan.id(), policy.id())
+        }.unwrap();
     });
     parts.0.params.blockrate.finality_depth = 1;
     parts.0.params.blockrate.pruning_depth = 12;
     parts.0.is_archival = true;
+    if with_intent {
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &parts.0.params.palw_consensus_mode else {
+            unreachable!()
+        };
+        parts.1 = bundle.clone();
+    }
     let mut node = Rig::new(&parts, 0x12_c501_0000);
     assert_eq!(node.config.params.private_tb1_bootstrap_plan(), Some(plan.id()));
     stable_panel::arm(&mut node);
@@ -201,6 +227,28 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
             .await
             .expect("archival bootstrap fixture captured the advertised pruning point");
     }
+    let intent = if with_intent {
+        use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::write_program_disclosure;
+        let (artifact, norm) = prediction::artifact(&dir.path().join("vote.palwtir"));
+        let bound = prediction::bind(&artifact, norm);
+        let id = bound.identity();
+        let class = artifact.class().unwrap();
+        let meta = prediction::readout_metadata(norm, b"unit scale");
+        let model = ReadoutRegistration { class: id.class, artifact: id.inventory, tokenizer: class.tokenizer_id, descriptor: id.descriptor, max_leaves: 400_000 };
+        let mut program = Vec::new();
+        write_program_disclosure(&mut program, &class.layout, &meta).unwrap();
+        let prefix = super::super::g14_registration_e2e::tb1_registration_prefix(&parts, class.clone(), id.inventory).await;
+        for block in prefix {
+            stable_panel::arrive(&mut node, block, "model registered before VSS").await;
+        }
+        let voted = mad2_registered_qf1::vote_before_preparation(&mut node, dir.path(), enrollment_payload, &model, &program).await;
+        while node.api().get_header(node.chain.sink()).unwrap().blue_score + 1 < plan.exchange_blue {
+            stable_panel::next(&mut node, 0).await;
+        }
+        let payload = kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(model.descriptor, &class.layout, &meta).unwrap();
+        Some((model, voted, payload))
+    } else { None };
     let exchange_end = stable_panel::next(&mut node, 0).await;
     capture(&node, exchange_end.header.pruning_point).await;
     let phase_start = exchange_end.header.blue_score;
@@ -623,6 +671,53 @@ async fn private_tb1_preparation_reads_ready_from_accepted_blocks() {
     )
     .unwrap();
     let owner = ml_dsa_65::generate_key_pair([82; 32]);
+    if let Some((model, accepted, program)) = intent {
+        use misaka_palw_remote::tb1_exposure::{exec_input::ExecInputTerms, qf1::Qf1Prompt};
+        let bytes = std::fs::read(std::env::var_os("MISAKA_PRIVATE_QF1_TOKENIZER").unwrap()).unwrap();
+        let prompt = Qf1Prompt::from_registered_tokenizer(&bytes, model.tokenizer, model.descriptor, "2 + 2?", bytes.len(), 128).unwrap();
+        let policy = node.bundle.state.bond_budget().unwrap().policy.digest();
+        let mut quote = super::super::g14_registration_e2e::private_moe2::moe2_reservation::registration_quote(
+            &before, model.class, node.chain.bonds[1], policy,
+        );
+        quote.deadline = panel.deadline_exclusive_daa + 1;
+        let terms = ExecInputTerms {
+            qf1: Some(Qf1Use::PrivateBallotIntent { prompt: &prompt, accepted }),
+            moe2_quote: Some(quote), model_root: model.artifact, class_id: model.class, tokenizer: model.tokenizer,
+            vocab: kaspa_consensus_core::palw_qf1::VOCAB, max_positions: kaspa_consensus_core::palw_qf1::CONTEXT,
+            job_tokens: prompt.job_tokens(), ..terms
+        };
+        let key = terms.registration_key(preparation, &rounds, &owner.verification_key, 16).unwrap();
+        let sigs = offers::Signatures::read_or_sign(None, dir.path(), &owner, key, 9, true);
+        let row = sigs.entry(&terms, &owner.verification_key, 9);
+        let inputs = ExecInputBatch::from_signed(node.api().as_ref(), preparation, &rounds, &[row], 1, 16).unwrap();
+        let (closure, carrier) = inputs.close_carrier(terms.policy, node.config.params.max_block_mass as usize).unwrap();
+        let mut miner = new_miner_data();
+        miner.extra_data.clear();
+        let txs = stable_panel::evidence_transactions(&node, [carrier, program]);
+        let template = stable_panel::heartbeat_with_transactions(&mut node, miner, txs);
+        let marker = kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&template.transactions[0].payload)
+            .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker);
+        assert_eq!(marker, Some(closure.commitment(close_parent)));
+        let close = node.take(template, "dual-signed intent after native Ready").await;
+        await_certificate_fixture_checkpoint(&node, &close.header).await;
+        let (_, closed) = node.chain.tip_state();
+        let receipt = closed.tb1_exec_close_receipt(close.hash()).unwrap();
+        assert_eq!((receipt.preparation, receipt.freeze_id), (preparation, closure.commitment(close_parent)));
+        let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(close.hash()).unwrap();
+        assert_eq!(revert_delta_v2(&closed, &delta, &node.bundle.state).unwrap().state_root(), before_close.state_root());
+        let checkpoint = dir.path().join("accepted-close");
+        node.api().checkpoint_database(&checkpoint);
+        let cold = stable_panel::reopen_checkpoint(&node.config, &checkpoint);
+        let (tip, restored) = cold.virtual_processor().palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
+        assert_eq!((tip, restored.state_root()), (close.hash(), closed.state_root()));
+        assert_eq!(restored.tb1_exec_close_receipt(tip).unwrap().freeze_id, receipt.freeze_id);
+        let allocation = kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot {
+            registration: key, slot: 9, close: tip, close_daa: close.header.daa_score, quote,
+        };
+        assert!(restored.bond_budget().unwrap().claim_row(&allocation.reservation_key()).is_none());
+        peer_log!("MAD2 intent accepted from native Ready: preparation={preparation} vote={accepted} close={tip} cold root={} held", restored.state_root());
+        return;
+    }
     let reg_key = terms.registration_key(preparation, &rounds, &owner.verification_key, 16).unwrap();
     let signature = ml_dsa_65::sign(&owner.signing_key, &reg_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
     let entry = SignedExecInput {
@@ -2598,7 +2693,7 @@ async fn run(stable: bool, registered: bool) {
                 descriptor: instance.as_ref().unwrap().identity().descriptor,
                 max_leaves: exec_input::terms(fold).max_leaves,
             };
-            early_vote = Some(mad2_registered_qf1::vote_before_preparation(&mut node, dir.path(), &model, &program).await);
+            early_vote = Some(mad2_registered_qf1::vote_before_preparation(&mut node, dir.path(), mad2_registered_qf1::enrollment().1, &model, &program).await);
         }
         let (_, state) = node.chain.tip_state();
         registered_quote = Some(super::super::g14_registration_e2e::private_moe2::moe2_reservation::registration_quote(

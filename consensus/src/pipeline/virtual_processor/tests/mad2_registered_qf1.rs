@@ -6,6 +6,10 @@ use misaka_palw_remote::tb1_exposure::mad2_ballot::{
 };
 
 pub(super) fn enrollment() -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
+    enrollment_after_prefix(0)
+}
+
+pub(super) fn enrollment_after_prefix(offset: u64) -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
         mad2_authority::{assignment_digest, assignment_terms, enrollment_payload},
@@ -15,12 +19,12 @@ pub(super) fn enrollment() -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1Boo
     let plan = Tb1BootstrapPlan {
         isolation: assignment_digest(&terms),
         holder_keys: [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]).verification_key.as_slice().try_into().unwrap()),
-        exchange_blue: 1,
-        complaint_blue: 3,
-        reveal_blue: 4,
-        consistent_blue: 6,
-        ready_blue: 13,
-        rounds: [[17, 25, 48], [64, 78, 120]],
+        exchange_blue: offset + 1,
+        complaint_blue: offset + 3,
+        reveal_blue: offset + 4,
+        consistent_blue: offset + 6,
+        ready_blue: offset + 13,
+        rounds: [[17, 25, 48], [64, 78, 120]].map(|round| round.map(|score| score + offset)),
     };
     let payload = enrollment_payload(&plan, &terms).unwrap();
     (plan, payload)
@@ -237,6 +241,7 @@ async fn burn_preflight(
 pub(super) async fn vote_before_preparation(
     node: &mut Rig,
     dir: &Path,
+    enrollment_payload: Vec<u8>,
     model: &ReadoutRegistration,
     program: &[u8],
 ) -> Hash64 {
@@ -247,7 +252,7 @@ pub(super) async fn vote_before_preparation(
     let mut miner = new_miner_data();
     miner.extra_data.clear();
     let include_payload = |node: &mut Rig, payload| stable_panel::evidence_template(node, miner.clone(), payload);
-    let candidate = include_payload(node, enrollment().1);
+    let candidate = include_payload(node, enrollment_payload);
     let enrolled = node.take(candidate, "MAD2 enrollment before EXEC preparation").await;
     await_certificate_fixture_checkpoint(node, &enrolled.header).await;
     let authority = node.api().palw_mad2_admission_authority(enrolled.hash()).unwrap().unwrap();
