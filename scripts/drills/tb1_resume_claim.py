@@ -17,6 +17,15 @@ from protected_private_registration_run import wait_until
 from tb1_exec_window import anchor_history
 
 
+def capture_capacity(directory):
+    # This drill starts the producer without a global storage budget. Match
+    # retention_reserve_bytes_v1 and the non-empty capture admission check.
+    total, _, free = shutil.disk_usage(directory)
+    reserve = max(8 << 30, total // 1000 * 50)
+    return dict(totalBytes=total, availableBytes=free, reserveBytes=reserve,
+                missingForFirstByte=max(0, reserve + 1 - free))
+
+
 def restore_peer(source, target, *, indexed=True):
     net = Path('misaka-testnet-12')
     data = net / 'datadir'
@@ -109,6 +118,8 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
     meta = json.loads(subprocess.check_output([generator, '--describe', config, 'tb1-short-v1'], timeout=45))
     expected = dict(genesisHash=meta['genesis'], consensusParamsId=meta['consensusParamsId'])
     require(all(saved[k] == v for k, v in expected.items()), 'source rules mismatch')
+    capacity = capture_capacity(work.parent)
+    print('TB1 capture capacity before restore', json.dumps(capacity), flush=True)
     require(shutil.disk_usage(work.parent).free > 512 << 20 and shutil.disk_usage(Path.home()).free >= 12 << 30,
             'fixture storage floor before copying')
     holders, holder_ports = holder_routes(config) if with_holders else ([], [])
@@ -222,7 +233,7 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
         holder_evidence = dict(verifierCut=cut, previousHolderReleaseFiles=[sorted(names) for names in prior_releases],
                                newHolderReleaseFiles=[sorted(after - before)
                                                       for before, after in zip(prior_releases, release_files(holders))])
-    observation = dict(**expected, **holder_evidence, source=saved['source'], acceptedAttempt=accepted, bond=saved['bond'],
+    observation = dict(**expected, **holder_evidence, captureCapacityBeforeRestore=capacity, source=saved['source'], acceptedAttempt=accepted, bond=saved['bond'],
                 independentPanels=saved['independentPanels'], producerPeer=producer_peer,
                 peers=[{k: s[k] for k in ('producerBond','draws','producedBlocks','networkLost','panelRunning')} for s in statuses],
                 panelAssignments=panel_states, claimId=row['claimId'], observations=observed, history=history,
