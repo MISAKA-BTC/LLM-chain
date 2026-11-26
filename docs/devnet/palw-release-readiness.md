@@ -1735,3 +1735,9 @@ Rust 1.93.0、locked/offlineで kaspad の private-integration-clock 付きlibte
 DAA 8703の保存S3のpeer-0を読取り専用で開き、kaspa-databaseのprivate_palw_journal統合試験 durable_court_wal_reopens_after_writer_exit をRust 1.93.0、locked/offlineで実行した。無圧縮・Archival・Pruned・PrivatePalwの4方式でWALを同期した直後に書込みプロセスを終了した。旧無圧縮WALをArchival設定で回復し、圧縮済みWALも標準の読取りで元の2行と全バイト一致した。SSTなしのWAL割当は順に24,838,144 B、9,289,728 B、9,289,728 B、9,289,728 B。14.64秒で成功。
 
 MISAKA_PRIVATE_MARKET_STORAGE_CAP=1 を指定し、evm付きkaspa-consensusのlibtest registered_market_pruned_node_catches_up_over_tcp を単独で実行した。ArchivalとPrunedを同じ試験プロセスの30 GB予算で動かし、IBD終了後に両DBの最新OPTIONSから wal_compression=kZSTD を確認した。5地点で未決claimの保持義務、全PALW状態、全UTXOが一致し、A→B→Aとcold reopenを含め2.30秒で成功。既定の公開運用台数・長期負荷での予算充足とCPUコストは未検証。
+
+### QF1 End応答と決済参照が別々に採掘された場合の再収録
+
+private_registered_tb1_pending_freeze に MISAKA_PRIVATE_QF1_SPLIT_ANSWER=1 を追加した。2席目が要求したEnd開示・決済参照を標準mempoolに通し、それぞれを別ブロックに収録した。各単独収録ではmarkerがなく要求は未回答だった。holderが使うend_material_replyとmaterial_pair_changeで、同じ開示と参照、要求以後の選択履歴上にある両入力の直接の釣銭を復元。fixtureの手数料鍵でその2出力を使い、通常テンプレートで両取引を同時に再収録してmarkerを照合した。2席分の応答を再構成する履歴窓はこのケースでは5ブロック必要で、4ブロックではWouldBlockになった。
+
+第18回と同じ登録tokenizer、Rust 1.93.0、locked/offline、evm付きconsensus libtest、単一試験スレッド、native certificate・End設定を使用。応答だけを分割したケースは11.48秒、MISAKA_PRIVATE_QF1_SPLIT_REQUEST=1 で要求も分割したケースは11.72秒でEnd裁定まで成功した。両方を分割して MISAKA_PRIVATE_TB1_COURT_EXPIRY=notice を加えたケースは18.03秒でDAA 61のUnverifiedを確認。常駐holder間でのP2P再送、常駐席による不一致通知の自動起動はこの試験の対象外。

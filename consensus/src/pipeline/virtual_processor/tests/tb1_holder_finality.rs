@@ -2810,6 +2810,7 @@ async fn exercise_prepared_exec_certificate(
         assert_eq!(reverted.state_root(), missing.state_root());
         assert!(reverted.qf1_panel_material_pending(original));
 
+        let split_answer = std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").is_some();
         let mut reply_tip = answered.hash();
         if end_case {
             let other = selected[1];
@@ -2826,7 +2827,36 @@ async fn exercise_prepared_exec_certificate(
             let request = node.take(template, "PANEL request for End").await;
             pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), request.header.daa_score, &request.transactions).unwrap();
             await_certificate_fixture_checkpoint(node, &request.header).await;
-            let template = source_template(node, actor, encode_material_reply(actor, &end, &end_path).unwrap());
+            let expected = encode_material_reply(actor, &end, &end_path).unwrap();
+            let expected_marker = material_reply_marker(original, request.hash(), &expected);
+            let template = if split_answer {
+                use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
+                let manager = pool.as_ref().unwrap();
+                let packet = reference.encode();
+                let split = stable_panel::evidence_transactions(node, [expected.clone(), packet.to_vec()]);
+                let points = [split[0].inputs[0].previous_outpoint, split[1].inputs[0].previous_outpoint];
+                for tx in split {
+                    let single = stable_panel::heartbeat_from_pool(node, manager, vec![tx]);
+                    assert!(read_marker(&single).is_none());
+                    let block = node.take(single, "separately mined QF1 End response carrier").await;
+                    manager.handle_new_block_transactions(node.api().as_ref(), block.header.daa_score, &block.transactions).unwrap();
+                    await_certificate_fixture_checkpoint(node, &block.header).await;
+                    assert!(node.api().palw_qf1_pending_material_case(block.hash(), original, actor).unwrap().is_some());
+                }
+                let api = node.api().as_ref();
+                let tip = api.get_sink();
+                let (reply, binding) = end_material_reply(api, tip, original, actor, || Ok(&retained)).unwrap().unwrap();
+                assert_eq!((&reply, binding), (&expected, reference));
+                let [a, b] = material_pair_change(api, tip, request.hash(), points, [&reply, &packet]).unwrap().unwrap();
+                let txs = vec![
+                    stable_panel::evidence_change_spend(node, a, reply),
+                    stable_panel::evidence_change_spend(node, b, packet.to_vec()),
+                ];
+                stable_panel::heartbeat_from_pool(node, manager, txs)
+            } else {
+                source_template(node, actor, expected)
+            };
+            assert_eq!(read_marker(&template), Some(expected_marker));
             let reply = node.take(template, "authenticated End opening").await;
             pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), reply.header.daa_score, &reply.transactions).unwrap();
             await_certificate_fixture_checkpoint(node, &reply.header).await;
@@ -2862,9 +2892,10 @@ async fn exercise_prepared_exec_certificate(
                 Qf1TerminalCarrier { disclosure: &disclosure[1..], ..carrier }, selected[0], [99; 32]).is_err());
             let (payload, marker) = branch.signed_panel_mismatch(api, &before_notice, original, carrier, selected[0], [99; 32]).unwrap();
             let (payload, marker) = if end_case {
-                assert_eq!(branch.signed_panel_end_from_history(api, &before_notice, original, 2, selected[0], [99; 32]).unwrap_err().kind(),
+                let depth = if split_answer { 5 } else { 3 };
+                assert_eq!(branch.signed_panel_end_from_history(api, &before_notice, original, depth - 1, selected[0], [99; 32]).unwrap_err().kind(),
                     std::io::ErrorKind::WouldBlock);
-                let signed = branch.signed_panel_end_from_history(api, &before_notice, original, 3, selected[0], [99; 32]).unwrap();
+                let signed = branch.signed_panel_end_from_history(api, &before_notice, original, depth, selected[0], [99; 32]).unwrap();
                 assert_eq!(signed, (payload, marker));
                 signed
             } else {
