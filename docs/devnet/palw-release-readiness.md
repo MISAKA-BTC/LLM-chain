@@ -1727,3 +1727,11 @@ Rust 1.93.0、locked/offlineで kaspad の private-integration-clock 付きlibte
 停止した3世代のdata配下を読み取った。DAA 8602→8667の65 DAAで全ファイルの割当は56,643,584 B減り、8667→8703の36 DAAでは1,167,249,408 B増えた。後者の内訳でWALは738,643,968 B、consensus SSTは424,648,704 B増加した。各ピアのノードホームでの増加は1 DAAあたり約8.05、12.43、11.89 MB。ログ、資料等を含む世代全体では約32.42 MB/DAA。この数値は閉鎖時点のファイル割当の差で、区間内ピーク、長期増加率、共有extentを除いたボリューム消費とは区別する。世代ごとのAPFSファイル専有量も別欄に記録した。再現は scripts/drills/measure_s3_generation_growth.py に停止世代の親ディレクトリを渡す。[世代別・ピア別の実測](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-generation-growth.json)
 
 全9個のconsensus DBの最終OPTIONSでWALは無圧縮だった。DAA 8703のpeer-0から大きなCourt journal実データ2行を読み、private_palw_journal の durable_court_wal_reopens_after_writer_exit 試験を再実行した。WALを同期して書込みプロセスを終了し、SSTがない状態から2行の全バイトが一致した。WALの割当は無圧縮24,838,144 B、現行の容量制限付きPruned設定9,289,728 B、PrivatePalw設定9,289,728 B。試験時間11.44秒。これは2行への圧縮効果であり、S3全体への削減率は未測定。
+
+### 容量制限付きArchival NodeのWAL圧縮
+
+容量制限とDefault presetを使うPALW ConsensusV2のArchival Nodeで、新規WALのZstandard圧縮を有効にした。対象DBはFactoryが作成するactiveとstaging。Pruned Nodeにはcold SSTのlevel 12圧縮も適用する。
+
+DAA 8703の保存S3のpeer-0を読取り専用で開き、kaspa-databaseのprivate_palw_journal統合試験 durable_court_wal_reopens_after_writer_exit をRust 1.93.0、locked/offlineで実行した。無圧縮・Archival・Pruned・PrivatePalwの4方式でWALを同期した直後に書込みプロセスを終了した。旧無圧縮WALをArchival設定で回復し、圧縮済みWALも標準の読取りで元の2行と全バイト一致した。SSTなしのWAL割当は順に24,838,144 B、9,289,728 B、9,289,728 B、9,289,728 B。14.64秒で成功。
+
+MISAKA_PRIVATE_MARKET_STORAGE_CAP=1 を指定し、evm付きkaspa-consensusのlibtest registered_market_pruned_node_catches_up_over_tcp を単独で実行した。ArchivalとPrunedを同じ試験プロセスの30 GB予算で動かし、IBD終了後に両DBの最新OPTIONSから wal_compression=kZSTD を確認した。5地点で未決claimの保持義務、全PALW状態、全UTXOが一致し、A→B→Aとcold reopenを含め2.30秒で成功。既定の公開運用台数・長期負荷での予算充足とCPUコストは未検証。

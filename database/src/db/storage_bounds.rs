@@ -57,9 +57,11 @@ impl StorageDbBounds {
         bottommost_zstd_level: None,
     };
 
-    /// Capped PALW consensus DB on the default preset. Large CourtService before/after
-    /// images use native WAL compression; level 12 is reserved for cold tables.
-    pub const PRUNED_PALW: Self = Self { compress_wal: true, bottommost_zstd_level: Some(12), ..Self::CONSENSUS };
+    /// Capped PALW nodes compress large CourtService before/after images in the WAL.
+    pub const ARCHIVAL_PALW: Self = Self { compress_wal: true, ..Self::CONSENSUS };
+
+    /// Pruned nodes also compress their cold tables at level 12.
+    pub const PRUNED_PALW: Self = Self { bottommost_zstd_level: Some(12), ..Self::ARCHIVAL_PALW };
 
     /// The small databases (meta, utxo index, address manager).
     pub const SMALL: StorageDbBounds = StorageDbBounds {

@@ -410,11 +410,10 @@ impl Factory {
         use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
         use kaspa_database::prelude::StorageDbBounds;
         kaspa_utils::storage_budget::global()?;
-        if !self.config.is_archival
-            && self.rocksdb_preset == RocksDbPreset::Default
+        if self.rocksdb_preset == RocksDbPreset::Default
             && matches!(self.config.params.palw_consensus_mode, PalwConsensusMode::ConsensusV2(_))
         {
-            Some(StorageDbBounds::PRUNED_PALW)
+            Some(if self.config.is_archival { StorageDbBounds::ARCHIVAL_PALW } else { StorageDbBounds::PRUNED_PALW })
         } else {
             Some(StorageDbBounds::CONSENSUS)
         }

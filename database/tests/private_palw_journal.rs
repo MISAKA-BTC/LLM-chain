@@ -148,6 +148,7 @@ fn durable_court_wal_reopens_after_writer_exit() -> Result<(), Box<dyn Error>> {
         match mode.as_str() {
             "private" => RocksDbPreset::PrivatePalw.apply_to_options(&mut opts, 2, 64 << 20, None),
             "pruned" => StorageDbBounds::PRUNED_PALW.apply_to_options(&mut opts),
+            "archival" => StorageDbBounds::ARCHIVAL_PALW.apply_to_options(&mut opts),
             "plain" => StorageDbBounds::CONSENSUS.apply_to_options(&mut opts),
             _ => return Err("unexpected writer mode".into()),
         }
@@ -166,7 +167,7 @@ fn durable_court_wal_reopens_after_writer_exit() -> Result<(), Box<dyn Error>> {
 
     let sample = saved_court_rows(2)?;
     let mut sizes = Vec::new();
-    for mode in ["plain", "pruned", "private"] {
+    for mode in ["plain", "archival", "pruned", "private"] {
         let temp = tempfile::tempdir()?;
         let status = std::process::Command::new(std::env::current_exe()?)
             .args(["--exact", "durable_court_wal_reopens_after_writer_exit", "--ignored"])
@@ -188,7 +189,7 @@ fn durable_court_wal_reopens_after_writer_exit() -> Result<(), Box<dyn Error>> {
         assert!(logical > 0 && allocated > 0);
         let mut opts = Options::default();
         if mode == "plain" {
-            StorageDbBounds::PRUNED_PALW.apply_to_options(&mut opts);
+            StorageDbBounds::ARCHIVAL_PALW.apply_to_options(&mut opts);
         }
         let db = DB::open(&opts, temp.path())?;
         for (key, value) in &sample {

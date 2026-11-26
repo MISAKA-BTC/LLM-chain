@@ -822,6 +822,15 @@ fn round16_build_validate_pruning_history_with_storage_cap() {
 async fn registered_market_pruned_node_catches_up_over_tcp() {
     use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::market_wire_source;
     let dir = kaspa_database::utils::get_kaspa_tempdir();
+    // Opt in only in a dedicated libtest process; the node budget is process-wide.
+    let capped = std::env::var_os("MISAKA_PRIVATE_MARKET_STORAGE_CAP").is_some();
+    if capped {
+        use kaspa_utils::storage_budget::{self, StorageBudget, StorageBudgetConfig};
+        assert!(std::env::args().any(|arg| arg.contains("registered_market_pruned_node_catches_up_over_tcp")));
+        let budget = StorageBudget::new(StorageBudgetConfig::for_cap(dir.path().to_owned(), 30_000_000_000));
+        assert!(budget.refresh().usage_known);
+        assert!(storage_budget::install_global(budget).is_ok());
+    }
     let setup = |role: &str| {
         let root = dir.path().join(role);
         std::fs::create_dir(&root).unwrap();
@@ -963,6 +972,22 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         );
         left.state_root()
     };
+    if capped {
+        for (role, factory) in [("archive", &source_factory), ("pruned", &target_factory)] {
+            let db = dir.path().join(role).join(factory.retained_fixture_active_directory_v1());
+            let (_, options) = std::fs::read_dir(db)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .filter_map(|entry| {
+                    let sequence = entry.file_name().to_str()?.strip_prefix("OPTIONS-")?.parse::<u64>().ok()?;
+                    Some((sequence, entry.path()))
+                })
+                .max_by_key(|(sequence, _)| *sequence)
+                .expect("persisted RocksDB options");
+            let settings = std::fs::read_to_string(options).unwrap();
+            assert!(settings.lines().any(|line| line.trim() == "wal_compression=kZSTD"), "{role} WAL configuration");
+        }
+    }
     compare(&target_factory, tip, point, false);
     let (_, prefix_state) = target_factory
         .retained_fixture_active_consensus_v1()

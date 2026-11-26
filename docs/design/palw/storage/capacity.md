@@ -110,6 +110,8 @@ Planned transient bound of the bounded active DBs (`StorageDbBounds::transient_b
 DBs 0.70 GB = 3.56 GB ≤ the 4 GB WAL/maintenance budget (tested). Summing configuration values is not a guarantee —
 §8 measures it.
 
+Under a storage cap, the default RocksDB preset uses Zstandard for new consensus WAL files on both archival and pruned PALW ConsensusV2 nodes. The pruned profile also uses Zstandard level 12 for bottommost tables. RocksDB reads the compression type from each WAL during recovery, including files written before the change.
+
 ## 4. The budget manager
 
 * **One managed root, one cap.** `--storage-cap-bytes=<n>` (recommended `30000000000`); the root should be a dedicated
