@@ -1,7 +1,6 @@
 use super::utxo_set_override::{set_genesis_utxo_commitment_from_config, set_initial_utxo_set};
 use super::{Consensus, ctl::Ctl};
 use crate::{model::stores::U64Key, pipeline::ProcessingCounters};
-use itertools::Itertools;
 use kaspa_consensus_core::{api::ConsensusApi, config::Config, mining_rules::MiningRules};
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;
 use kaspa_consensusmanager::{ConsensusCreationResult, ConsensusFactory, ConsensusInstance, DynConsensusCtl, SessionLock};
@@ -160,6 +159,9 @@ impl MultiConsensusManagementStore {
     pub fn new_staging_consensus_entry(&mut self) -> StoreResult<ConsensusEntry> {
         let mut metadata = self.metadata.read()?;
 
+        if metadata.staging_consensus_key.is_some() {
+            return Err(StoreError::DataInconsistency("previous staging consensus still registered".into()));
+        }
         metadata.max_key_used += 1;
         let new_key = metadata.max_key_used;
         metadata.staging_consensus_key = Some(new_key);
@@ -203,24 +205,22 @@ impl MultiConsensusManagementStore {
         Ok(())
     }
 
-    fn iterator(&self) -> impl Iterator<Item = Result<ConsensusEntry, Box<dyn Error>>> + '_ {
-        self.entries.iterator().map(|iter_result| match iter_result {
-            Ok((_, entry)) => Ok(entry),
-            Err(e) => Err(e),
-        })
+    fn finish_generation_removal(&mut self, key: u64, mut metadata: MultiConsensusMetadata) -> StoreResult<()> {
+        let mut batch = WriteBatch::default();
+        self.entries.delete(BatchDbWriter::new(&mut batch), key.into())?;
+        if metadata.staging_consensus_key == Some(key) {
+            metadata.staging_consensus_key = None;
+            self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
+        }
+        let mut options = rocksdb::WriteOptions::default();
+        options.set_sync(true);
+        let result = self.db.write_opt(batch, &options);
+        self.metadata.invalidate_cache();
+        result?;
+        Ok(())
     }
 
-    fn iterate_inactive_entries(&self) -> impl Iterator<Item = Result<ConsensusEntry, Box<dyn Error>>> + '_ {
-        let current_consensus_key = self.metadata.read().unwrap().current_consensus_key;
-        self.iterator().filter(move |entry_result| {
-            if let Ok(entry) = entry_result {
-                return Some(entry.key) != current_consensus_key;
-            }
-
-            true
-        })
-    }
-
+    #[cfg(test)]
     fn delete_entry(&mut self, entry: ConsensusEntry) -> StoreResult<()> {
         self.entries.delete(DirectDbWriter::new(&self.db), entry.key.into())
     }
@@ -465,6 +465,64 @@ impl Factory {
         freed
     }
 
+    /// Inventory the management DB before touching a generation. A failed removal
+    /// retains its row (and staging reservation) so the same cleanup can be retried.
+    fn remove_unused_generations(&self, include_inactive: bool) -> Result<(), Box<dyn Error>> {
+        let mut store = self.management_store.write();
+        let metadata = store.metadata.read()?;
+        let mut keys = Vec::new();
+        for row in store.entries.iterator() {
+            let (key, entry) = row?;
+            if entry.key > metadata.max_key_used
+                || key.as_ref() != entry.key.to_le_bytes()
+                || entry.directory_name != format!("consensus-{:03}", entry.key)
+            {
+                return Err("unverified consensus generation directory".into());
+            }
+            keys.push(entry.key);
+        }
+        let Some(active) = metadata.current_consensus_key else {
+            if keys.is_empty() && metadata.staging_consensus_key.is_none() {
+                return Ok(());
+            }
+            return Err("missing active consensus generation".into());
+        };
+        if !keys.contains(&active) || metadata.staging_consensus_key == Some(active) {
+            return Err("inconsistent active consensus generation".into());
+        }
+        let active_dir = self.db_root_dir.join(format!("consensus-{active:03}"));
+        if !fs::symlink_metadata(&active_dir)?.is_dir() {
+            return Err("active consensus directory unavailable".into());
+        }
+        if let Some(staging) = metadata.staging_consensus_key {
+            if !keys.contains(&staging) {
+                // Older versions could persist the row deletion before clearing its pointer.
+                // Recover only when the named directory has already disappeared.
+                let path = self.db_root_dir.join(format!("consensus-{staging:03}"));
+                match fs::symlink_metadata(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    _ => return Err("staging directory lacks its management entry".into()),
+                }
+                store.finish_generation_removal(staging, metadata.clone())?;
+            }
+        }
+        for key in keys {
+            if key == active || !(include_inactive || metadata.staging_consensus_key == Some(key)) {
+                continue;
+            }
+            let dir = self.db_root_dir.join(format!("consensus-{key:03}"));
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("cannot remove {}: {e}", dir.display()).into()),
+            }
+            let current = store.metadata.read()?;
+            store.finish_generation_removal(key, current)?;
+        }
+        self.release_staging_reservation();
+        Ok(())
+    }
+
     /// Release the staging reservation and hand the staging directory back to the active category
     /// (after a commit it IS the active DB; after a cancel it is gone).
     fn release_staging_reservation(&self) {
@@ -554,7 +612,12 @@ impl ConsensusFactory for Factory {
         // cancel could not remove its directory (or any other non-active entry) would otherwise sit beside the new one
         // until restart — three DBs where the budget holds two. (The capacity lane's staging reservation, when merged,
         // belongs right after this call.)
-        self.delete_inactive_consensus_entries();
+        self.remove_unused_generations(!self.config.is_archival).map_err(|error| {
+            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                "staging consensus generation cleanup",
+                &error.to_string(),
+            )
+        })?;
 
         // G14 capacity lane: under a storage budget, reserve the staging DB's whole envelope BEFORE
         // anything is created (after reclaiming obsolete data), so the staging DB and the active DB
@@ -643,57 +706,15 @@ impl ConsensusFactory for Factory {
     }
 
     fn delete_inactive_consensus_entries(&self) {
-        // Staging entry is deleted also by archival nodes since it represents non-final data
-        self.delete_staging_entry();
-
-        if self.config.is_archival {
-            return;
+        if let Err(error) = self.remove_unused_generations(!self.config.is_archival) {
+            warn!("Cannot finish inactive consensus generation cleanup: {error}");
         }
-
-        let mut write_guard = self.management_store.write();
-        let entries_to_delete = write_guard
-            .iterate_inactive_entries()
-            .filter_map(|entry_result| {
-                let entry = entry_result.unwrap();
-                let dir = self.db_root_dir.join(entry.directory_name.clone());
-                if dir.exists() {
-                    match fs::remove_dir_all(dir) {
-                        Ok(_) => Some(entry),
-                        Err(e) => {
-                            warn!("Error deleting consensus entry {}: {}", entry.key, e);
-                            None
-                        }
-                    }
-                } else {
-                    Some(entry)
-                }
-            })
-            .collect_vec();
-
-        for entry in entries_to_delete {
-            write_guard.delete_entry(entry).unwrap();
-        }
-        drop(write_guard);
-        // Called after a commit (the staging DB is now the active one) and at startup.
-        self.release_staging_reservation();
     }
 
     fn delete_staging_entry(&self) {
-        let mut write_guard = self.management_store.write();
-        if let Some(entry) = write_guard.staging_consensus_entry() {
-            let dir = self.db_root_dir.join(entry.directory_name.clone());
-            match fs::remove_dir_all(dir) {
-                Ok(_) => {
-                    write_guard.delete_entry(entry).unwrap();
-                }
-                Err(e) => {
-                    warn!("Error deleting staging consensus entry {}: {}", entry.key, e);
-                }
-            };
-            write_guard.cancel_staging_consensus().unwrap();
+        if let Err(error) = self.remove_unused_generations(false) {
+            warn!("Cannot finish staging consensus cleanup: {error}");
         }
-        drop(write_guard);
-        self.release_staging_reservation();
     }
 }
 
@@ -717,6 +738,102 @@ mod g14_orphan_dir_tests {
             store = open();
             assert_eq!(store.is_archival_node().unwrap(), archival);
         }
+    }
+
+    #[test]
+    fn staging_removal_is_retryable_across_management_reopen() {
+        use kaspa_database::prelude::ConnBuilder;
+        const CRASH_FIXTURE: &str = "MISAKA_TEST_STAGING_REMOVAL_CRASH";
+        if let Some(path) = std::env::var_os(CRASH_FIXTURE) {
+            let path = PathBuf::from(path);
+            let db = ConnBuilder::default()
+                .with_files_limit(16)
+                .with_create_if_missing(false)
+                .with_db_path(path.join("management"))
+                .build()
+                .unwrap();
+            let mut store = MultiConsensusManagementStore::new(db);
+            let stage = store.staging_consensus_entry().unwrap();
+            let dir = path.join("generations").join(stage.directory_name);
+            assert_eq!(fs::read(dir.join("fixture")).unwrap(), b"unfinished fixture generation");
+            fs::remove_dir_all(dir).unwrap();
+            // Exit with management RocksDB still open, between filesystem removal and the batch.
+            std::process::exit(42);
+        }
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("generations");
+        let (tx, _rx) = async_channel::unbounded();
+        let open = || {
+            let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+            Factory::new(
+                db,
+                &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS),
+                root.clone(),
+                1,
+                Arc::new(ConsensusNotificationRoot::new(tx.clone())),
+                Default::default(),
+                Default::default(),
+                32,
+                Arc::new(MiningRules::default()),
+                RocksDbPreset::Default,
+                None,
+                None,
+            )
+        };
+        let factory = open();
+        let mut store = factory.management_store.write();
+        let ConsensusEntryType::New(active) = store.active_consensus_entry().unwrap() else { panic!("expected empty store") };
+        let active_dir = root.join(&active.directory_name);
+        fs::create_dir_all(&active_dir).unwrap();
+        fs::write(active_dir.join("claim"), b"pending").unwrap();
+        store.save_new_active_consensus(active).unwrap();
+        let staging = store.new_staging_consensus_entry().unwrap();
+        assert!(store.new_staging_consensus_entry().is_err());
+        let path = root.join(&staging.directory_name);
+        // A regular file where the staging directory belongs makes removal fail.
+        fs::write(&path, b"retain on error").unwrap();
+        drop(store);
+        assert!(factory.new_staging_consensus().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"retain on error");
+        drop(factory);
+        let factory = open();
+        assert_eq!(factory.management_store.write().staging_consensus_entry().unwrap().key, staging.key);
+        drop(factory);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("fixture"), b"unfinished fixture generation").unwrap();
+        let test = std::thread::current().name().unwrap().to_owned();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(CRASH_FIXTURE, temp.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(42));
+        let factory = open();
+        factory.delete_inactive_consensus_entries();
+        drop(factory);
+        let factory = open();
+        let mut store = factory.management_store.write();
+        assert!(store.staging_consensus_entry().is_none());
+        assert!(!store.entries.has(staging.key.into()).unwrap());
+        // Reproduce the split metadata left by a crash in the legacy cancellation path.
+        let legacy = store.new_staging_consensus_entry().unwrap();
+        store.delete_entry(legacy.clone()).unwrap();
+        let legacy_dir = root.join(&legacy.directory_name);
+        fs::create_dir(&legacy_dir).unwrap();
+        drop(store);
+        drop(factory);
+        let factory = open();
+        assert!(factory.remove_unused_generations(false).is_err());
+        assert!(legacy_dir.is_dir());
+        fs::remove_dir(&legacy_dir).unwrap();
+        factory.delete_staging_entry();
+        drop(factory);
+        let factory = open();
+        let mut store = factory.management_store.write();
+        assert!(store.staging_consensus_entry().is_none());
+        assert!(store.new_staging_consensus_entry().unwrap().key > legacy.key);
+        assert_eq!(fs::read(active_dir.join("claim")).unwrap(), b"pending");
     }
 
     #[test]

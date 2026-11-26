@@ -1767,3 +1767,9 @@ Rust 1.93.0、locked/offline、evm付きkaspa-consensusで、MISAKA_PRIVATE_MARK
 Factoryが既存の管理DBを開いてArchival設定を切り替える際に、変更後のフラグを書き込んで管理WALを同期する。従来はバッチを作って破棄しており、他のメタデータ更新より先に再起動すると、kaspad起動時のArchival→Pruned確認に古い値が渡り得た。管理DBを切替ごとに閉じて再オープンし、true→false→trueの各状態を確認した。Rust 1.93.0、evm付きkaspa-consensus libtestの g14_orphan_dir_tests は2件成功。既に古い値だけが記録されているDBの過去のモードは復元できない。電源断とdaemonの対話プロンプトは試験していない。
 
 同じバイナリで MISAKA_PRIVATE_MARKET_STORAGE_CAP=1 を設定し、scripts/drills/measure_pruned_market_fixture.py にlibtestのパスとscratch親ディレクトリを渡した。TCP同期と再編成・再起動後を含む5地点の照合が完了。開始から1.372秒の走査で、Pruned側の旧DBに192,512 B、新DBに94,208 B、重複inodeを除く合計286,720 Bの割当を観測した。Pruned側の管理DB等を含む観測最大値は745,472 B、fixture全体は2,097,152 B。走査間に生じたピークとAPFSの共有extentは測定範囲外。実S3規模でのstagingおよびcompaction予算は未検証。[測定結果](../evidence/palw/pruned-ibd-2026-11-25/market-tcp-generation-overlap.json)
+
+### Pruned IBD中断時の世代回収と再試行
+
+Factoryは管理DBの全世代行と稼働世代のディレクトリを確認してから不要世代を削除する。stagingのディレクトリを削除した後、その行の削除とstaging参照の解除を同期書込みの単一バッチで確定する。削除エラー時は管理行と予約を保持し、次のstaging作成を拒否する。旧版の途中終了で参照だけ残った場合は、稼働世代を確認でき、対象ディレクトリが既に消えている場合に復旧する。対象に実体が残っている場合は回収を保留する。
+
+Rust 1.93.0、locked/offline、evm付きkaspa-consensus libtestの g14_orphan_dir_tests を単一スレッドで実行し3件成功（0.18秒）。削除不能の世代に対する新規作成拒否、管理DBを開いた子プロセスがディレクトリ削除直後に終了した際の復旧、旧版の分割書込みの復旧を確認した。稼働世代のfixtureファイルは一致し、新しい世代キーを取得できた。同じバイナリで MISAKA_PRIVATE_MARKET_STORAGE_CAP=1 の registered_market_pruned_node_catches_up_over_tcp が2.65秒で成功し、正規TCP同期、A→B→A、再オープンを含む5地点で状態を照合した。プロセス終了試験は管理DBと世代ディレクトリを対象とし、物理電源断と保存S3規模の同期中断は未検証。
