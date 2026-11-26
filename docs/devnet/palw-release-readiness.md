@@ -2113,3 +2113,9 @@ OSのLISTENソケットと所有PID、各プロセスのappdir・holder引数を
 4台の終了後、旧generatorがanswer付きの再実行引数を拒否したため、当初のdrill全体は失敗終了した。新generatorで同じ保存ブロック・capture・answerをオフライン再実行し、元のoutput root、capture 1,599,245 B、answer 112 Bが一致した。監視中にはretention空き下限の不足警告も観測した。これは長期の容量合格判定には使わない。再現には上記第3回のresumeコマンドに `--with-holders` を指定し、履歴時計対応nodeとanswer対応generatorを組み合わせる。drillは今後、再実行の前に4台の観測を保存し、最終resultを書き終えたら中間ファイルを回収する。[入力ハッシュ・4台のRPCとソケット・再実行結果](../evidence/palw/tb1-four-holder-reopen-2026-11-26.json)
 
 再試験では同じ4台の保存DBを再度復元し、起動・150秒観測・正常終了・保存ブロックの独立再実行をひとつのdrillで完走した（終了コード0）。上記証跡のcompletedDrillに選択枝の観測、抽選、各ノードの保持資料と再実行結果を記録した。起動用generatorとanswer対応の `--replay-generator` を個別指定した。
+
+### 第22回　MAD2の自動判定とBFT票の接続点
+
+RFC-0067 §3の自動判定には既存の `consensus/core/src/palw_mas1.rs` の `Assessment::decision` がある。実行、衝突、対象scopeの費用、用途、構造、現行規則・資料を評価し、不明項目を保留にする。通常接続に残るのは、選択状態にある対象artifact・kernel契約・policy・世代に対応する検査結果を集め、採用根拠のdigestを同じ状態遷移に記録し、切断時に戻す箇所。登録成功だけではこれらの入力を満たさない。
+
+既存の `mad2_reads_yes_and_no_from_separate_native_proposals` をevm付きkaspa-consensus libtestで実行し1件成功（0.59秒）。4席中3署名のYES・NO、署名不足・重複、より重い枝への切替後の旧票拒否を検査した。このfixtureの対象は旧ForkDesignated提案で、票のcommitmentを載せたheartbeatを読む。MOE3の共通モデル採用行・市場・発行予算の変化を観測する試験は未達。
