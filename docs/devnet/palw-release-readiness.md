@@ -1986,3 +1986,15 @@ Prunedノードの最初のピア接続が不安定なpruning importと重なる
 Rust 1.93.0の `cargo test --locked --offline -p kaspa-p2p-flows --lib cold_original -- --test-threads=1` が1件成功した。制御したimport状態と先端を返すConsensusProxyを使い、不安定状態・有効なimport tokenで取得しないこと、取得中のキャンセル・取得エラー・世代変更・先端変更後にやり直せること、安定した完了後は同じインスタンスで重複取得せず、別インスタンスで取得することを検査した。
 
 前節と同じ `private_registered_tb1_pending_freeze` のTCP fixture（fresh IBD、within-window reorg）も11.10秒で成功した。Pruned再起動後にはOriginalを持たないピアに続いて、同じ先端のArchivalピアから実際にOriginalを再取得した。要求・応答の両ケースでA→B→Aの各枝の選択状態・state root・仮想UTXO全行が一致した。importの不安定期間とピア接続の重なりは上の制御試験で検査した。実デーモン同士でそのタイミングを再現し、同じ仕事の選出・署名から決済までを観測する条件は残る。
+
+### 第22回　常駐する資料提供者が選択台帳から未回答のOriginalを探す
+
+`ready-fees.json` の `panel_answers` で、資料提供者は対象の席（`actor`）と2個の手数料入力を先に指定できる。`"discover_original": true` を明示すると、選択台帳の期限内のOriginal receiptを1回につき最大64行読み、その席に未回答の要求があるOriginalを順に調べる。供給元は従来どおりholderディレクトリの `<Original ID>.end`。要求と選択枝を再照合し、開示が要求されたtrace openingと一致するときに応答・決済参照の2取引を作る。期限・裁定・資料認証は既存の経路で判定する。
+
+資料がまだ届いていない仕事は保留して次を調べ、末尾まで進んだら同じ先端でも再探索する。破損した開示はエラーとして返し、その仕事で支出しない。先端・consensusインスタンス・import世代が変わると新しい選択状態で再探索する。設定でOriginalを省くだけでは支出を認めない。自動探索に認める支出は指定入力の1組までで、釣銭の再支出はOriginalを明示した設定で扱う。同じ席に対する自動探索と個別割当の重複は設定エラーになる。
+
+`private_registered_tb1_pending_freeze` では選出された席の未回答要求を、この照会で発見したIDから開いた。保持するEnd資料を照合して応答と参照を組み立て、TCPで受信したノードがそれらを収録した。fresh IBD・コールド再起動後も、要求のある枝だけで同じIDが見つかり、End応答が収録済みの枝では探索結果から消えた。Archival・Prunedの両方でA→B→Aの各切替時に照合した。別のactorと当該Originalより後のページには対象が出なかった。前節と同じ登録tokenizer、native certificate、split request・answer、fresh IBD、within-window reorgを使い、Rust 1.93.0のconsensus libtestが11.12秒で成功。
+
+kaspadの `cargo test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder -- --test-threads=1` が9件成功（9.83秒）。holderの読取りfixtureで、最初のページにその席の要求がなく次ページに要求がある場合、ファイルが届くまで支出せず、同じ先端で後から供給すると個別指定と全バイト同じ2取引を生成した。設定を開き直しても同じ2取引になった。自動探索に釣銭を指定した設定、IDを記入し忘れた設定、異なる入力を使って同一席に個別割当を重ねた設定を拒否した。
+
+更新後のprivateノードをビルドし、前節の `qf1_material_holder_peers.py` で保存済みscheduled-native-closeのコピーを開いた。今回は要求・応答の双方にOriginalの事前指定がない。初回・再起動とも両ノードは同一先端・DAA 9に一致し、各回で4個の指定出力が未使用、両mempoolにその支出がないことを確認した。4プロセスとも正常終了。この保存台帳に選出済みOriginalは含まれず、常駐2台で同じ仕事の要求からEnd応答の受理までを観測する条件は残る。

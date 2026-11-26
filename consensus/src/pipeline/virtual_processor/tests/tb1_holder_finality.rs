@@ -2871,7 +2871,9 @@ async fn exercise_prepared_exec_certificate(
                 }
                 let api = node.api().as_ref();
                 let tip = api.get_sink();
-                let (reply, binding) = end_material_reply(api, tip, original, actor, || Ok(&retained)).unwrap().unwrap();
+                let (discovered, next) = api.palw_qf1_pending_material_page(tip, actor, None).unwrap();
+                assert_eq!((discovered.as_slice(), next), ([original].as_slice(), None));
+                let (reply, binding) = end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap();
                 assert_eq!((&reply, binding), (&expected, reference));
                 let [a, b] = material_pair_change(api, tip, request.hash(), points, [&reply, &packet]).unwrap().unwrap();
                 let txs = vec![

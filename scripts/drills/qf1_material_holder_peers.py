@@ -80,8 +80,7 @@ def run(binary, source, scratch, generator):
             if i == 0:
                 spec['panel_material'] = dict(outpoints=points, end_record=True)
             else:
-                # The selected Ready is a real transaction, with no QF1 Original or outstanding case.
-                spec['panel_answers'] = [dict(original=ready[0], actor=panel_actor, outpoints=points)]
+                spec['panel_answers'] = [dict(discover_original=True, actor=panel_actor, outpoints=points)]
             (directory / 'ready-fees.json').write_text(json.dumps(spec))
         endpoints = [[s.getsockname()[1] for s in row] for row in addresses]
         baseline = None

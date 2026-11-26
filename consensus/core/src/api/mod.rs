@@ -504,6 +504,13 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// A bounded page of live Originals with an unanswered material request by this actor.
+    fn palw_qf1_pending_material_page(
+        &self, _tip: BlockHash, _actor: BlockHash, _after: Option<BlockHash>,
+    ) -> std::io::Result<(Vec<BlockHash>, Option<BlockHash>)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Accepted Original block indexed by the selected ledger, for holders whose request body was pruned.
     fn palw_qf1_original_block(&self, _tip: BlockHash, _original: BlockHash) -> std::io::Result<Option<BlockHash>> {
         Ok(None)

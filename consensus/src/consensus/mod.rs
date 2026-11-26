@@ -1465,6 +1465,21 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, _| state.qf1_pending_material_case(original, actor))
     }
 
+    fn palw_qf1_pending_material_page(
+        &self, tip: BlockHash, actor: BlockHash, after: Option<BlockHash>,
+    ) -> std::io::Result<(Vec<BlockHash>, Option<BlockHash>)> {
+        self.read_holder_state(tip, |state, _| {
+            let (live, next) = state.qf1_live_original_page(after)?;
+            let mut pending = Vec::new();
+            for (original, _) in live {
+                if state.qf1_pending_material_case(original, actor)?.is_some() {
+                    pending.push(original);
+                }
+            }
+            Ok((pending, next))
+        })
+    }
+
     fn palw_qf1_original_block(&self, tip: BlockHash, original: BlockHash) -> std::io::Result<Option<BlockHash>> {
         self.read_holder_state(tip, |state, _| Ok(state.qf1_original_receipt(original).map(|(block, _)| block)))
     }

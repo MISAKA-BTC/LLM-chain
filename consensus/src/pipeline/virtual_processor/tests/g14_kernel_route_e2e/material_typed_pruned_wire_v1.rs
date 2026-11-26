@@ -1297,6 +1297,9 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         let (selected, state) = node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
         assert_eq!(selected, hash);
         let case = state.qf1_pending_material_case(original, actor).unwrap();
+        assert_eq!(node.palw_qf1_pending_material_page(hash, actor, None).unwrap().0.contains(&original), !answering);
+        assert!(!node.palw_qf1_pending_material_page(hash, actor, Some(original)).unwrap().0.contains(&original));
+        assert!(!node.palw_qf1_pending_material_page(hash, Hash64::default(), None).unwrap().0.contains(&original));
         if answering {
             assert!(case.is_none());
             let stored = node.get_block(hash).unwrap();
@@ -1445,6 +1448,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
                     let pending = state.qf1_pending_material_case(original, actor).unwrap();
                     assert_eq!(state.qf1_panel_material_pending(original), on_a != answering);
                     assert_eq!(pending.is_some(), on_a != answering);
+                    assert_eq!(node.palw_qf1_pending_material_page(end, actor, None).unwrap().0.contains(&original), pending.is_some());
                     if let Some(case) = pending {
                         let expected = if answering {
                             prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().unwrap().request_block()

@@ -37,7 +37,9 @@ struct PanelMaterialFunding {
 struct PanelAnswerFunding {
     #[serde(default)]
     retry_from_change: bool,
-    original: kaspa_consensus_core::Hash64,
+    #[serde(default)]
+    discover_original: bool,
+    original: Option<kaspa_consensus_core::Hash64>,
     actor: kaspa_consensus_core::Hash64,
     outpoints: [String; 2],
 }
@@ -45,7 +47,9 @@ struct PanelAnswer {
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     spec: PanelAnswerFunding,
     points: [TransactionOutpoint; 2],
-    disclosure: std::path::PathBuf,
+    directory: std::path::PathBuf,
+    scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
+    deferred: bool,
 }
 #[derive(Clone, Copy)]
 pub(super) enum MaterialTask {
@@ -190,12 +194,17 @@ impl ReadyFees {
         let mut answers = Vec::new();
         let mut subjects = HashSet::new();
         for spec in spec.panel_answers {
+            if spec.discover_original == spec.original.is_some() || (spec.discover_original && spec.retry_from_change) {
+                return Err(invalid("select one named Original or explicit discovery using the initial fee inputs"));
+            }
             if !subjects.insert((spec.original, spec.actor)) {
                 return Err(invalid("duplicate QF1 material answer assignment"));
             }
             let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
-            let disclosure = root.join(format!("{}.end", spec.original));
-            answers.push(PanelAnswer { spec, points, disclosure, retry_inputs: None });
+            answers.push(PanelAnswer { spec, points, directory: root.to_owned(), scan: None, deferred: false, retry_inputs: None });
+        }
+        if subjects.iter().any(|(original, actor)| original.is_some() && subjects.contains(&(None, *actor))) {
+            return Err(invalid("overlapping QF1 answer discovery and named assignment"));
         }
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
@@ -232,6 +241,8 @@ impl ReadyFees {
         }
         for answer in &mut self.answers {
             answer.retry_inputs = None;
+            answer.scan = None;
+            answer.deferred = false;
         }
         self.material_view = Some((instance, epoch));
     }
@@ -266,8 +277,29 @@ impl ReadyFees {
             (None, None) if answer.spec.retry_from_change => None,
             _ => return Ok(None),
         };
-        let Some((reply, reference)) = end_material_reply(native, tip, answer.spec.original, answer.spec.actor, || {
-            let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&answer.disclosure)?;
+        let original = if let Some(original) = answer.spec.original {
+            original
+        } else {
+            let after = match answer.scan {
+                Some((head, None)) if head == tip => return Ok(None),
+                Some((head, after)) if head == tip => after,
+                _ => {
+                    answer.deferred = false;
+                    None
+                }
+            };
+            let (pending, next) = native.palw_qf1_pending_material_page(tip, answer.spec.actor, after)?;
+            let Some(&original) = pending.first() else {
+                answer.scan = if next.is_none() && answer.deferred { None } else { Some((tip, next)) };
+                return Ok(None);
+            };
+            original
+        };
+        let mut not_held = false;
+        let prepared = end_material_reply(native, tip, original, answer.spec.actor, || {
+            let path = answer.directory.join(format!("{original}.end"));
+            let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+                .inspect_err(|error| not_held = error.kind() == io::ErrorKind::NotFound)?;
             if !file.metadata()?.is_file() {
                 return Err(invalid("expected regular QF1 End disclosure"));
             }
@@ -278,16 +310,28 @@ impl ReadyFees {
                 return Err(invalid("oversized QF1 End disclosure"));
             }
             Ok(bytes)
-        })?
-        else {
-            return Ok(None);
+        });
+        let (reply, reference) = match prepared {
+            Ok(Some(pair)) => pair,
+            other => {
+                if answer.spec.discover_original {
+                    // Move past a missing or damaged local file so another case can be answered.
+                    // Revisit deferred cases after completing the page walk, even at the same tip.
+                    answer.scan = Some((tip, Some(original)));
+                    answer.deferred |= other.is_err();
+                    if not_held {
+                        return Ok(None);
+                    }
+                }
+                return other.map(|_| None);
+            }
         };
         let reference = reference.encode();
         let [(a, first), (b, second)] = if let Some(funding) = funding {
             funding
         } else {
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
-            let Some(case) = native.palw_qf1_pending_material_case(tip, answer.spec.original, answer.spec.actor)? else {
+            let Some(case) = native.palw_qf1_pending_material_case(tip, original, answer.spec.actor)? else {
                 return Ok(None);
             };
             let Some(change) = material_pair_change(native, tip, case.request_block(), answer.points, [&reply, &reference])? else {

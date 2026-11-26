@@ -75,6 +75,18 @@ impl ConsensusApi for Selected {
         assert_eq!((tip, original), (self.get_sink(), self.reference.claim));
         Ok(Some(self.draw.original_block))
     }
+    fn palw_qf1_pending_material_page(
+        &self, tip: Hash64, actor: Hash64, after: Option<Hash64>,
+    ) -> io::Result<(Vec<Hash64>, Option<Hash64>)> {
+        assert_eq!(tip, self.get_sink());
+        assert!(self.draw.selected.contains(&actor));
+        // A page can contain live receipts but no pending case for this actor.
+        let cursor = Hash64::default();
+        if after.is_none() {
+            return Ok((vec![], Some(cursor)));
+        }
+        Ok((if after == Some(cursor) && self.case.is_some() { vec![self.reference.claim] } else { vec![] }, None))
+    }
     fn palw_qf1_pending_material_case(
         &self,
         tip: Hash64,
@@ -275,6 +287,16 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     let row = borsh::to_vec(&(request_id, 100u64, reference.attempt, Hash64::from_bytes(root.digest), 2u64, 1u64, true)).unwrap();
     reader.case = Some(borsh::from_slice(&row).unwrap());
     assert_eq!(prepare(&mut fees, &reader).unwrap_err().kind(), io::ErrorKind::NotFound);
+    let mut discovery = spec.clone();
+    discovery["panel_answers"][0].as_object_mut().unwrap().remove("original");
+    write(&discovery);
+    assert!(ReadyFees::open(d.path()).is_err(), "omitting an id alone must not broaden spending authority");
+    discovery["panel_answers"][0]["discover_original"] = true.into();
+    write(&discovery);
+    let mut automatic = ReadyFees::open(d.path()).unwrap().unwrap();
+    assert!(prepare(&mut automatic, &reader).unwrap().is_none());
+    assert!(prepare(&mut automatic, &reader).unwrap().is_none());
+    assert!(prepare(&mut automatic, &reader).unwrap().is_none()); // end of the deferred pass
     let file = d.path().join(format!("{}.end", reference.claim));
     let wire = [chunk.as_slice(), p0.as_flattened(), end.as_slice(), p1.as_flattened()].concat();
     fs::write(&file, &wire[1..]).unwrap();
@@ -284,6 +306,24 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     assert_eq!(reply.payload, kaspa_consensus_core::palw_tb1::panel_material::encode_material_reply(actor, &end, &p1).unwrap());
     assert_eq!(binding.payload, reference.encode());
     assert_eq!([reply.inputs[0].previous_outpoint, binding.inputs[0].previous_outpoint], points);
+    assert!(prepare(&mut automatic, &reader).unwrap().is_none()); // first page of the next pass
+    let discovered = prepare(&mut automatic, &reader).unwrap().expect("new disclosure at unchanged tip");
+    assert_eq!(discovered, [reply.clone(), binding.clone()]);
+    let mut reopened = ReadyFees::open(d.path()).unwrap().unwrap();
+    assert!(prepare(&mut reopened, &reader).unwrap().is_none());
+    assert_eq!(prepare(&mut reopened, &reader).unwrap().unwrap(), discovered);
+    let mut closed = reader.clone();
+    closed.case = None;
+    assert!(prepare(&mut reopened, &closed).unwrap().is_none());
+    let mut overlapping = discovery.clone();
+    let mut named = entry.clone();
+    named["outpoints"] = serde_json::json!([format!("{}:0", id(81)), format!("{}:0", id(82))]);
+    overlapping["panel_answers"].as_array_mut().unwrap().push(named);
+    write(&overlapping);
+    assert!(ReadyFees::open(d.path()).err().unwrap().to_string().contains("overlapping"));
+    discovery["panel_answers"][0]["retry_from_change"] = true.into();
+    write(&discovery);
+    assert!(ReadyFees::open(d.path()).is_err());
     let before = reader.clone();
     let change = [reply.id(), binding.id()].map(|id| TransactionOutpoint::new(id, 0));
     reader.include(reply);
