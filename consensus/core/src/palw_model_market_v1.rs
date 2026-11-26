@@ -31,6 +31,7 @@
 //! `virtual_sompi == 0` and quotes, encodes and hashes exactly as it did.
 
 pub mod moe2;
+pub mod moe3;
 
 use crate::Hash64;
 use crate::tx::ScriptPublicKey;

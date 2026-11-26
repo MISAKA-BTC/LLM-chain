@@ -473,6 +473,36 @@ impl PalwChainStateV2 {
         self.model_markets.get(class_id)
     }
 
+    /// Read-only MOE3 migration preflight for a materialized whole-POSITION market.
+    /// Count the selected holder rows independently so a missing balance cannot be hidden by subtraction.
+    pub fn moe3_amounts_from_whole_market(
+        &self,
+        line: &Hash64,
+    ) -> Result<Option<crate::palw_model_market_v1::moe3::MarketAmounts>, crate::palw_model_market_v1::moe3::Refusal> {
+        use crate::palw_model_market_v1::{
+            PALW_MODEL_SUPPLY_UNITS_V1,
+            moe3::{MarketAmounts, POSITION_ATOMS_PER_WHOLE, Refusal},
+        };
+        let Some(market) = self.model_market(line) else { return Ok(None) };
+        let atoms = |whole: u64| u128::from(whole) * POSITION_ATOMS_PER_WHOLE;
+        let holders = self
+            .model_positions
+            .range((*line, Hash64::default())..)
+            .take_while(|((id, _), _)| id == line)
+            .try_fold(0u128, |sum, (_, units)| sum.checked_add(atoms(*units)).ok_or(Refusal::Overflow))?;
+        let amounts = MarketAmounts {
+            virtual_cash: market.virtual_sompi.into(),
+            real_cash: market.msk_reserve.into(),
+            seed_floor: market.seed_sompi.into(),
+            inventory: atoms(market.position_units),
+            holders,
+            retired: atoms(market.retired_units),
+            issued: atoms(PALW_MODEL_SUPPLY_UNITS_V1),
+        };
+        amounts.effective_reserve()?;
+        Ok(Some(amounts))
+    }
+
     pub fn model_markets_iter(&self) -> impl Iterator<Item = (&Hash64, &crate::palw_model_market_v1::PalwModelMarketV1)> {
         self.model_markets.iter()
     }

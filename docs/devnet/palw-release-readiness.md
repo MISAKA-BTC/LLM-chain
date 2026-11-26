@@ -2077,3 +2077,9 @@ Rust 1.93.0、locked/offline、前節と同じ登録tokenizer・ビルド設定�
 - reply-only（13.82秒）と1（13.60秒）では先行収録後の台帳から指定Originalで常駐holderを起動し、片側または両側の釣銭から再送できた。
 
 この試験は実際の常駐サービスをlibtestプロセスに組み込む。TCPピアと署名・収録を含む自動配送を検証した。kaspadのCLIからの2台起動・再起動は別の既存試験であり、同一の実行でCLI起動から有償応答までを通す確認は残る。MAD2のkernel採用とfork経済反映はこの試験の対象外。
+
+### RFC-0068改訂後　全モデルの原資配分と保存市場からのMOE3見積り
+
+consensus-coreのMOE3配分器は、1つのcoinbase予算上限とモデル別重みを受け取る。BFT・検証役務の5%ずつを一度だけ計算し、2本のLP脚には同一の最大剰余配分を使う。Miner購入額はモデルごとのLP脚の2倍と残額の按分から求める。購入見積りではu256の積と実購入予算比を使い、正の割当で片脚がdustになる場合、供給不一致、seed下限違反、上限超過を拒否する。旧市場の読取りは実際のholder行を集計してPOSITIONだけを小数8桁のatomsに換算し、既存のMISAKA準備金・seedを引き継ぐ。
+
+Rust 1.93.0で cargo test --locked --offline -p kaspa-consensus-core --features evm --lib moe3 -- --test-threads=1 が4件成功。旧市場のseed・購入をfoldし、台帳snapshotのrootを照合して復元した後にも同一数量を取得した。holder行を欠落させた状態は拒否。7,920ケースの小整数格子では購入成立4,325件・dust拒否3,355件・ゼロ配分240件で配布版の参照計算と一致した。Pythonのcheck_moe3.pyも26件成功。これは配分と見積りの検証で、原資の認証・一回予約、モデル別資産の永続移行、受賞と払出しを同じjournalに記録する通常経路、実S3決済は次の検証対象になる。

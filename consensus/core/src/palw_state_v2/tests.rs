@@ -27438,6 +27438,49 @@ mod model_benefits {
         assert_eq!(tier_of(&[b, a, b, a]), Some(1), "and the repeats change nothing");
     }
 
+    #[test]
+    fn moe3_quote_reads_folded_whole_market_and_restored_positions() {
+        use crate::palw_model_market_v1::{
+            PALW_MODEL_SEED_MIN_SOMPI_V1,
+            moe3::{self, POSITION_ATOMS_PER_WHOLE, QuoteLimits},
+        };
+        let (params, state, class) = chain();
+        let holder = h64(432);
+        assert_eq!(state.moe3_amounts_from_whole_market(&class), Ok(None));
+        let seed =
+            PalwConsensusObjectV2::ModelSeed { line_id: class, seeder: holder, msk_seed: PALW_MODEL_SEED_MIN_SOMPI_V1, sink_index: 1 };
+        let seeded = apply_b(&state, &params, &ctx(3, 251, 3), &[seed]);
+        let buy = PalwConsensusObjectV2::ModelBuy { line_id: class, holder, msk_in: 100_000_000_000, min_units_out: 1, sink_index: 1 };
+        let selected = apply_b(&seeded, &params, &ctx(4, 252, 4), &[buy]);
+        let amounts = selected.moe3_amounts_from_whole_market(&class).unwrap().unwrap();
+        assert_eq!(amounts.holders, u128::from(selected.model_position(&class, &holder)) * POSITION_ATOMS_PER_WHOLE);
+        assert!(amounts.holders > 0);
+        let snapshot = borsh::to_vec(&PalwStateCarriageV2::from_state(&selected)).unwrap();
+        let restored =
+            borsh::from_slice::<PalwStateCarriageV2>(&snapshot).unwrap().into_state(&params, Some(selected.state_root())).unwrap();
+        assert_eq!(restored.moe3_amounts_from_whole_market(&class), Ok(Some(amounts)));
+        let budget = moe3::allocate_coinbase(1_000_000, 1_000_000, &[(class, 1)]).unwrap().models[&class];
+        let quote = amounts
+            .quote(
+                budget,
+                QuoteLimits {
+                    max_purchase: 700_000,
+                    max_lp_cash: 200_000,
+                    min_miner_atoms: 1,
+                    max_gross_atoms: u128::MAX,
+                    max_lp_atoms: u128::MAX,
+                    expected_gross_atoms: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(quote.after.real_cash - amounts.real_cash, 900_000);
+        assert_eq!(quote.after.holders - amounts.holders, quote.miner_atoms);
+        let mut missing = restored;
+        missing.model_positions.remove(&(class, holder));
+        assert_eq!(missing.moe3_amounts_from_whole_market(&class), Err(moe3::Refusal::InvalidMarket));
+    }
+
     /// **The read a provider serves on carries the chain's tenure and tier, per holder, at one
     /// height** (the 2026-09-23 Position route matrix, P-B2). `getPalwModelPositions` answered
     /// units and nothing else, so a gateway that wanted §4.3's tier had to rebuild it from a
