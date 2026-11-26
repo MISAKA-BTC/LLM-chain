@@ -146,10 +146,7 @@ impl BranchExecInput<'_> {
         case: Hash64,
         verdict: Hash64,
     ) -> io::Result<TerminalOutcome> {
-        let source = native.get_block(case).map_err(io::Error::other)?;
-        if source.hash() != case {
-            return Err(invalid("QF1 terminal case source block hash differs"));
-        }
+        let source = read_accepted_block(native, case)?;
         let carrier = Qf1TerminalCarrier::from_block(&source)
             .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 terminal case carrier: {why:?}")))?;
         let receipt = carrier.original_block;
@@ -165,7 +162,16 @@ impl BranchExecInput<'_> {
             return Err(invalid("QF1 terminal case belongs to a different Original"));
         }
         let resolved = self.judge_terminal_carrier(native, original, &body, carrier)?;
-        resolved.read_verdict_on_branch(native, self.parent, case, verdict)
+        let decision = read_accepted_block(native, verdict)?;
+        let outcome = resolved.read_verdict_on_branch(native, self.parent, case, verdict)?;
+        for (block, expected) in [(&source, resolved.marker()), (&decision, resolved.recorded_verdict_marker(case))] {
+            let marker = block.transactions.first().filter(|tx| tx.is_coinbase())
+                .and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
+            if marker != Some(expected) {
+                return Err(invalid("QF1 terminal marker differs from authenticated body"));
+            }
+        }
+        Ok(outcome)
     }
 }
 

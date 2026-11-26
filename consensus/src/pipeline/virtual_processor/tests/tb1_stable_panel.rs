@@ -1312,13 +1312,34 @@ pub(super) async fn release<'t>(
         historical.read_terminal_court_at_parent(&branch, original, original_receipt, 1).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
     );
-    // Only this reopened test copy loses the case body. Missing history must
-    // not turn an unresolved or refuted claim into a cleared one.
+    // Simulate pruning and decodable corruption independently on the reopened fixture.
     let vp = recovered.virtual_processor();
-    let mut prune = rocksdb::WriteBatch::default();
-    vp.block_transactions_store.delete_batch(&mut prune, opened.hash()).unwrap();
-    vp.db.write(prune).unwrap();
-    assert!(historical.read_terminal_court_at_parent(&branch, original, original_receipt, 128).is_err());
+    let remove = |id| {
+        let mut batch = rocksdb::WriteBatch::default();
+        vp.block_transactions_store.delete_batch(&mut batch, id).unwrap();
+        vp.db.write(batch).unwrap();
+    };
+    let put = |id, body| {
+        let mut batch = rocksdb::WriteBatch::default();
+        vp.block_transactions_store.insert_batch(&mut batch, id, body).unwrap();
+        vp.db.write(batch).unwrap();
+    };
+    let check_error = |kind| {
+        assert_eq!(read(original, opened.hash(), verdict.hash()).unwrap_err().kind(), kind);
+        assert_eq!(historical.read_terminal_court_at_parent(&branch, original, original_receipt, 128).unwrap_err().kind(), kind);
+    };
+    for id in [opened.hash(), verdict.hash()] {
+        let body = api.get_block(id).unwrap().transactions;
+        remove(id);
+        check_error(std::io::ErrorKind::WouldBlock);
+        let mut damaged = body.to_vec();
+        damaged.push(body[0].clone());
+        put(id, damaged.into());
+        check_error(std::io::ErrorKind::InvalidData);
+        remove(id);
+        put(id, body);
+        assert_eq!(read(original, opened.hash(), verdict.hash()).unwrap(), expected);
+    }
     peer_log!(
         "QF1 terminal history pid={} cases={} blocks_success={}",
         std::process::id(),
