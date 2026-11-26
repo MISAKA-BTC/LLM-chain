@@ -2006,3 +2006,11 @@ kaspadの `cargo test --locked --offline -p kaspad --features private-integratio
 Rust 1.93.0、locked/offline、evmで、kaspa-consensus-coreの `tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only` が1件成功（0.18秒）。選択親で有効な追加モデルのコンテナが次のDAAからfork指定になる場合、同じ親の行に対する追加モデル用kernel契約の検査が発効時に拒否を返した。
 
 登録tokenizerと `MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=pre-draw MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1`で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` が1件成功（3.96秒）。初回のfixtureでは親と閉鎖が同一DAAだったため、正規のheartbeatを準備前に1個受理し、模擬時計を進めた。親DAA 3・閉鎖DAA 4を観測し、回帰試験で両者の差1を必須にした。登録済みモデルへの3署名YESをcold reopen後にも照合し、同じ署名・同じ閉鎖候補を用いて、指定がDAA 5なら採掘意図の検査に成功し、DAA 4なら追加モデル区分の不一致で拒否した。候補検査に渡すforkカタログの発効時期を変更した試験であり、BFT票の包含がforkカタログ・経済状態を原子的に更新する経路とkernel自動採用は未検証。QF1有償予約ではREVIEW_HOLDを確認した。
+
+### 第22回　別プロセスで選択台帳から同じOriginalのEnd要求・応答を生成
+
+登録済みQF1の短時間fixtureで、選出済みOriginalを含むDBを要求側の読取りプロセスで開いた。起動時にgenesis、consensusParamsId、選択先端とstate rootを照合し、席の鍵で選択台帳を検索してEnd要求に署名する。要求・参照がTCP配送されて収録された後、応答側は後続のDBを別プロセスで開き、席の未回答要求を検索する。そこで得たOriginal IDで外部の `<Original ID>.end` を読み、開示と参照を再構成する。両者とも検索入力は席で、Original IDを渡して対象を指定する処理はない。応答と参照が別々に収録された場合の再送に、この応答側の出力を使った。
+
+前掲の登録tokenizer、native certificate、End、split request・answerと現在時刻のrelay genesisに、`MISAKA_PRIVATE_QF1_PROCESS_PAIR=1 MISAKA_PRIVATE_QF1_FRESH_IBD=1 MISAKA_PRIVATE_QF1_MATERIAL_REORG=within-window` を追加。Rust 1.93.0で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1 --nocapture` が13.38秒で成功した。要求側と応答側のPIDは41640と41642。TCP受信側のブロック受理、Pruned新規IBD・コールド再起動、A→B→Aの各枝でArchivalとの選択状態・state root・仮想UTXO全行を照合した。reorg後の再署名チェックでは、fixtureが固定していた最終Readout chunk用の要求に加え、End用の要求も元の署名条件で全バイトを照合する。
+
+このDBは隔離consensus fixtureのcheckpointで、仕事量の一部をfixtureが供給し、手数料取引の署名とノードへの提出は親のfixtureが担う。独立した2台の常駐kaspad holderが同じ仕事で、探索・支払い・提出・相手での受理まで自動実行する条件は残る。

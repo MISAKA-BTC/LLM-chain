@@ -1158,6 +1158,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     pair: &[kaspa_consensus_core::tx::Transaction],
     original: Hash64,
     seat: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    request: Option<(misaka_palw_remote::tb1_exposure::exec_input::material_request::EndOpening, u8)>,
 ) -> kaspa_consensus_core::block::MutableBlock {
     use kaspa_mining::model::tx_query::TransactionQuery;
     let actor = kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&seat.verification_key);
@@ -1171,6 +1172,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     let (_, _, premine, floats) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
     let clock = FixtureClockV1::new(timestamp);
     let answering = prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some();
+    assert_eq!(request.is_none(), answering);
     let measure = |role: &str, phase: &str, factory: &Factory| {
         if std::env::var_os("MISAKA_PRIVATE_QF1_STORAGE_CAP").is_none() { return None; }
         use kaspa_utils::storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
@@ -1461,12 +1463,12 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
                     }
                     state
                 };
-                if !answering {
-                    use misaka_palw_remote::tb1_exposure::exec_input::material_request::{end_material_request, EndOpening};
+                if let Some((opening, entropy)) = request {
+                    use misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_request;
                     use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
                     let reference = Moe2AwardReference::from_transactions(pair.iter()).unwrap();
                     let sign = |api: &dyn ConsensusApi| end_material_request(api, reference.close, reference.slot,
-                        EndOpening::LastReadoutChunk, seat, [102; 32]).unwrap();
+                        opening, seat, [entropy; 32]).unwrap();
                     let origin = reopened.palw_qf1_original_block(end, original).unwrap().unwrap();
                     assert!(reopened.get_block(origin).is_err());
                     let signed = sign(reopened.as_ref());

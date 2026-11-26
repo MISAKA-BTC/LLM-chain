@@ -45,6 +45,9 @@ macro_rules! peer_log {
 #[path = "mad2_registered_qf1.rs"]
 mod mad2_registered_qf1;
 
+#[path = "qf1_material_process.rs"]
+mod material_process;
+
 #[path = "tb1_model_audit.rs"]
 mod model_audit;
 
@@ -2699,7 +2702,7 @@ async fn exercise_prepared_exec_certificate(
                     stable_panel::evidence_change_spend(node, second, current.encode().to_vec()),
                 ];
                 peer_log!("QF1 split request and reference each paid; selected seat retry uses live fee inputs");
-                material_retry_block(node, manager, txs, original, selected[0]).await
+                material_retry_block(node, manager, txs, original, selected[0], Some((EndOpening::LastReadoutChunk, 102))).await
             } else {
                 let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
                 stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
@@ -2845,11 +2848,21 @@ async fn exercise_prepared_exec_certificate(
             let marker = material_request_message(&draw, actor, index);
             let signature = ml_dsa_65::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [101; 32]).unwrap();
             assert!(request_for(node, EndOpening::End, selected[0], [101; 32]).is_none());
-            let (payload, discovered) = request_for(node, EndOpening::End, other, [101; 32]).unwrap();
+            let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
+            let (payload, discovered) = if process_pair {
+                assert!(split_answer && std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
+                material_process::produce(node, actor, None)
+            } else {
+                request_for(node, EndOpening::End, other, [101; 32]).unwrap()
+            };
             assert_eq!(payload, encode_material_request(&other.verification_key, index, &signature));
             assert_eq!(discovered, reference);
             let txs = stable_panel::evidence_transactions(node, [payload, discovered.encode().to_vec()]);
-            let template = stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs);
+            let template = if process_pair {
+                material_retry_block(node, pool.as_ref().unwrap(), txs, original, other, Some((EndOpening::End, 101))).await
+            } else {
+                stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
+            };
             let request = node.take(template, "PANEL request for End").await;
             pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), request.header.daa_score, &request.transactions).unwrap();
             await_certificate_fixture_checkpoint(node, &request.header).await;
@@ -2873,14 +2886,18 @@ async fn exercise_prepared_exec_certificate(
                 let tip = api.get_sink();
                 let (discovered, next) = api.palw_qf1_pending_material_page(tip, actor, None).unwrap();
                 assert_eq!((discovered.as_slice(), next), ([original].as_slice(), None));
-                let (reply, binding) = end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap();
+                let (reply, binding) = if process_pair {
+                    material_process::produce(node, actor, Some((original, &retained)))
+                } else {
+                    end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap()
+                };
                 assert_eq!((&reply, binding), (&expected, reference));
                 let [a, b] = material_pair_change(api, tip, request.hash(), points, [&reply, &packet]).unwrap().unwrap();
                 let txs = vec![
                     stable_panel::evidence_change_spend(node, a, reply),
                     stable_panel::evidence_change_spend(node, b, packet.to_vec()),
                 ];
-                material_retry_block(node, manager, txs, original, other).await
+                material_retry_block(node, manager, txs, original, other, None).await
             } else {
                 source_template(node, actor, expected)
             };
@@ -3155,11 +3172,12 @@ async fn material_retry_block(
     txs: Vec<kaspa_consensus_core::tx::Transaction>,
     original: Hash64,
     seat: &ml_dsa_65::MLDSA65KeyPair,
+    request: Option<(misaka_palw_remote::tb1_exposure::exec_input::material_request::EndOpening, u8)>,
 ) -> kaspa_consensus_core::block::MutableBlock {
     if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_none() {
         return stable_panel::heartbeat_from_pool(node, manager, txs);
     }
-    let block = super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs, original, seat).await;
+    let block = super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs, original, seat, request).await;
     node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(block.header.timestamp);
     stable_panel::arm(node);
     block
@@ -3269,6 +3287,7 @@ async fn run(stable: bool, registered: bool) {
     } else {
         parts(Some(FENCE))
     };
+    if material_process::read_if_requested(&parts.0, &parts.1) { return; }
     let mut node = Rig::new(&parts, 0x12_c500_0000);
     let genesis = node.chain.sink();
     if stable {
