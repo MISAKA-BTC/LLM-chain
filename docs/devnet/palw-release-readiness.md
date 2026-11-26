@@ -1721,3 +1721,9 @@ Rust 1.93.0のlocked/offline、kaspa-consensus、evm付きlibtestで registered_
 Unixの容量計測では同じ区分内の複数名が指すinodeの割当を一度計上する。janitorでは同じclaimのmaterial・answerが同一inodeの最後の2リンクなら、その組を削除して回収できる割当を一度見積もる。保持義務の再照会が肯定なら両方を残す。別の保存先にもリンクがある場合の見積りは0。回収の報告は実際に成功したunlinkを基準にする。区分をまたぐリンクは各区分の予約計算に含まれ、APFSの共有extentはこのinode照合の対象外。受付再開時の物理空き容量の確認は引き続き必要。
 
 Rust 1.93.0、locked/offlineで kaspad の private-integration-clock 付きlibtest palw_retention::tests:: が24件成功。kaspa-utils のlibtest storage_budget::tests:: が17件成功。実ファイルで保持・削除・再走査を検査した。S3全体の削減量やB/DAAを示す試験ではない。
+
+### 保存S3世代間の割当増減と決済世代のWAL復旧（2026-11-26）
+
+停止した3世代のdata配下を読み取った。DAA 8602→8667の65 DAAで全ファイルの割当は56,643,584 B減り、8667→8703の36 DAAでは1,167,249,408 B増えた。後者の内訳でWALは738,643,968 B、consensus SSTは424,648,704 B増加した。各ピアのノードホームでの増加は1 DAAあたり約8.05、12.43、11.89 MB。ログ、資料等を含む世代全体では約32.42 MB/DAA。この数値は閉鎖時点のファイル割当の差で、区間内ピーク、長期増加率、共有extentを除いたボリューム消費とは区別する。世代ごとのAPFSファイル専有量も別欄に記録した。再現は scripts/drills/measure_s3_generation_growth.py に停止世代の親ディレクトリを渡す。[世代別・ピア別の実測](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-generation-growth.json)
+
+全9個のconsensus DBの最終OPTIONSでWALは無圧縮だった。DAA 8703のpeer-0から大きなCourt journal実データ2行を読み、private_palw_journal の durable_court_wal_reopens_after_writer_exit 試験を再実行した。WALを同期して書込みプロセスを終了し、SSTがない状態から2行の全バイトが一致した。WALの割当は無圧縮24,838,144 B、現行の容量制限付きPruned設定9,289,728 B、PrivatePalw設定9,289,728 B。試験時間11.44秒。これは2行への圧縮効果であり、S3全体への削減率は未測定。
