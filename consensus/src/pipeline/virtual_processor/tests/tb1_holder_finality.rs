@@ -2788,6 +2788,12 @@ async fn exercise_prepared_exec_certificate(
                 let (packet, recovered) = end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap().unwrap();
                 assert_eq!(recovered, reference);
                 assert_eq!(material_reply_marker(original, request.hash(), &packet), marker);
+                // An unreadable request must stop the reply even when the Original is available.
+                let prefix: Vec<u8> = kaspa_database::registry::DatabaseStorePrefixes::BlockTransactions.into();
+                let key = kaspa_database::prelude::DbKey::new(&prefix, request.hash());
+                vp.db.put(&key, [0xff]).unwrap();
+                let error = end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::Other);
             }
         }
         let answered = node.take(template, "authenticated trace opening answers the material request").await;

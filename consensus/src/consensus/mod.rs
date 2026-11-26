@@ -5678,7 +5678,8 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_block(&self, hash: BlockHash) -> ConsensusResult<Block> {
-        if match self.statuses_store.read().get(hash).optional().unwrap() {
+        let unavailable = |error| ConsensusError::GeneralOwned(format!("reading block {hash}: {error}"));
+        if match self.statuses_store.read().get(hash).optional().map_err(unavailable)? {
             Some(status) => !status.has_block_body(),
             None => true,
         } {
@@ -5686,8 +5687,8 @@ impl ConsensusApi for Consensus {
         }
 
         Ok(Block {
-            header: self.headers_store.get_header(hash).optional().unwrap().ok_or(ConsensusError::BlockNotFound(hash))?,
-            transactions: self.block_transactions_store.get(hash).optional().unwrap().ok_or(ConsensusError::BlockNotFound(hash))?,
+            header: self.headers_store.get_header(hash).optional().map_err(unavailable)?.ok_or(ConsensusError::BlockNotFound(hash))?,
+            transactions: self.block_transactions_store.get(hash).optional().map_err(unavailable)?.ok_or(ConsensusError::BlockNotFound(hash))?,
             // kaspa-pq EVM Lane v0.4 (§3.1): the block's own payload (absent
             // store row = the empty payload) — getBlock RPC and the IBD
             // full-block server must serve the bytes `evm_payload_hash`
@@ -6374,7 +6375,9 @@ impl ConsensusApi for Consensus {
         // empty payload — every pre-activation block and every v2 block whose
         // producer carried no EVM data.
         use crate::model::stores::evm::EvmPayloadStoreReader;
-        Ok(self.storage.evm_payload_store.get(hash).optional().unwrap().unwrap_or_default())
+        Ok(self.storage.evm_payload_store.get(hash).optional()
+            .map_err(|error| ConsensusError::GeneralOwned(format!("reading EVM payload for {hash}: {error}")))?
+            .unwrap_or_default())
     }
 
     fn get_block_rpc_projection_v1(&self, hash: BlockHash) -> ConsensusResult<kaspa_consensus_core::block::RpcBlockProjectionV1> {
