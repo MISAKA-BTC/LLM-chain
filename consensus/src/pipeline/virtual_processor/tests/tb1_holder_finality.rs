@@ -2714,6 +2714,7 @@ async fn exercise_prepared_exec_certificate(
             let other = actor_id(&selected[1].verification_key);
             assert!(missing.qf1_material_duty_for_slot(close.hash(), slot.slot, other).unwrap().is_some());
             assert!(expired.qf1_material_duty_for_slot(close.hash(), slot.slot, other).unwrap().is_none());
+            assert!(expired.qf1_pending_material_case(original, actor).unwrap().is_none());
         }
         assert_eq!(expired.qf1_original_verification(original), Some(Qf1OriginalVerification::Unverified));
 
@@ -2726,7 +2727,23 @@ async fn exercise_prepared_exec_certificate(
         assert!(missing.qf1_material_reply_for_candidate(original, request.hash(), &wrong).is_none());
         let reply = encode_material_reply(actor, record, path).unwrap();
         let marker = material_reply_marker(original, request.hash(), &reply);
-        let template = material_template(node, reply);
+        use misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_reply;
+        let retained = [chunk.as_slice(), chunk_path.as_flattened(), end.as_slice(), end_path.as_flattened()].concat();
+        let source_template = |node: &mut Rig, actor, expected: Vec<u8>| {
+            let api = node.api().as_ref();
+            let (packet, binding) = end_material_reply(api, api.get_sink(), original, actor, || Ok(&retained)).unwrap().unwrap();
+            assert_eq!((&packet, binding), (&expected, reference));
+            let txs = stable_panel::evidence_transactions(node, [packet, binding.encode().to_vec()]);
+            stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
+        };
+        let template = if end_case {
+            let api = node.api().as_ref();
+            let mut corrupted = retained.clone();
+            corrupted[0] ^= 1;
+            assert_eq!(end_material_reply(api, api.get_sink(), original, actor, || Ok(&corrupted)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            assert!(end_material_reply(api, api.get_sink(), original, actor_id(&selected[1].verification_key), || Ok(&retained)).unwrap().is_none());
+            source_template(node, actor, reply)
+        } else { material_template(node, reply) };
         assert_eq!(read_marker(&template), Some(marker));
         {
             // Isolate body removal from the live dispute and its other archive owners.
@@ -2742,6 +2759,7 @@ async fn exercise_prepared_exec_certificate(
             let (tip, reopened) = vp.palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
             assert_eq!((tip, reopened.state_root()), (request.hash(), missing.state_root()));
             if end_case {
+                assert!(end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap().is_some());
                 let first = actor_id(&selected[0].verification_key);
                 let second = actor_id(&selected[1].verification_key);
                 assert!(cold.palw_qf1_material_duty(tip, close.hash(), slot.slot, first).unwrap().is_none());
@@ -2754,8 +2772,20 @@ async fn exercise_prepared_exec_certificate(
             assert_eq!(reopened.qf1_material_reply_marker(original, tip, &candidate), Some(marker));
             assert!(reopened.qf1_material_reply_for_candidate(original, tip, &candidate).is_some());
             assert!(reopened.qf1_material_reply_for_candidate(original, tip, &wrong).is_none());
+            if end_case {
+                let mut prune = rocksdb::WriteBatch::default();
+                vp.block_transactions_store.delete_batch(&mut prune, request.hash()).unwrap();
+                vp.db.write(prune).unwrap();
+                assert!(cold.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some());
+                assert_eq!(end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained))
+                    .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            }
         }
         let answered = node.take(template, "authenticated trace opening answers the material request").await;
+        if let Some(manager) = &pool {
+            manager.handle_new_block_transactions(node.api().as_ref(), answered.header.daa_score, &answered.transactions).unwrap();
+            assert!(end_material_reply(node.api().as_ref(), answered.hash(), original, actor, || Ok(&retained)).unwrap().is_none());
+        }
         await_certificate_fixture_checkpoint(node, &answered.header).await;
         let (_, answered_state) = node.chain.tip_state();
         assert!(!answered_state.qf1_panel_material_pending(original));
@@ -2781,8 +2811,9 @@ async fn exercise_prepared_exec_certificate(
             let request = node.take(template, "PANEL request for End").await;
             pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), request.header.daa_score, &request.transactions).unwrap();
             await_certificate_fixture_checkpoint(node, &request.header).await;
-            let template = material_template(node, encode_material_reply(actor, &end, &end_path).unwrap());
+            let template = source_template(node, actor, encode_material_reply(actor, &end, &end_path).unwrap());
             let reply = node.take(template, "authenticated End opening").await;
+            pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), reply.header.daa_score, &reply.transactions).unwrap();
             await_certificate_fixture_checkpoint(node, &reply.header).await;
             reply_tip = reply.hash();
         }

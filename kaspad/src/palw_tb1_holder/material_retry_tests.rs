@@ -23,6 +23,7 @@ struct Selected {
     coins: HashMap<TransactionOutpoint, UtxoEntry>,
     draw: PanelReplayDuty,
     reference: Moe2AwardReference,
+    case: Option<kaspa_consensus_core::palw_tb1::panel_material::PanelMaterialCase>,
 }
 
 impl ConsensusApi for Selected {
@@ -48,6 +49,16 @@ impl ConsensusApi for Selected {
     }
     fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
         self.coins.get(&point).cloned()
+    }
+    fn palw_qf1_pending_material_case(
+        &self,
+        tip: Hash64,
+        original: Hash64,
+        actor: Hash64,
+    ) -> io::Result<Option<kaspa_consensus_core::palw_tb1::panel_material::PanelMaterialCase>> {
+        assert_eq!((tip, original), (self.get_sink(), self.reference.claim));
+        assert!(self.draw.selected.contains(&actor));
+        Ok(self.case.clone())
     }
     fn palw_qf1_material_duties(&self, tip: Hash64, actor: Hash64, _: Option<Hash64>, _: usize) -> io::Result<PanelMaterialDuties> {
         assert_eq!(tip, self.get_sink());
@@ -123,7 +134,7 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
         deadline: 100,
         duty: [2; 64],
     };
-    let before = Selected { blocks: vec![origin], coins: fund.map(|p| (p, initial.clone())).into(), draw, reference };
+    let before = Selected { blocks: vec![origin], coins: fund.map(|p| (p, initial.clone())).into(), draw, reference, case: None };
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
     let prepare = |fees: &mut ReadyFees, chain: &Selected| fees.material_pair(chain, &config, chain.get_sink()).unwrap();
     let [request, reference_tx] = prepare(&mut fees, &before).unwrap();
@@ -145,4 +156,76 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
         split.include(tx);
     }
     assert!(prepare(&mut restarted, &split).is_none());
+}
+
+#[test]
+fn source_only_answers_a_pending_seat_with_its_retained_record() {
+    use kaspa_consensus_core::palw_qf1::{
+        TreeBuilder, TreeKind,
+        terminal::{END_BYTES, LAST_CHUNK_BYTES},
+    };
+    let d = tempfile::tempdir().unwrap();
+    let fee_key = d.path().join("ready-fee.seed");
+    fs::write(&fee_key, [12; 32]).unwrap();
+    fs::set_permissions(fee_key, fs::Permissions::from_mode(0o600)).unwrap();
+    let id = Hash64::from_u64_word;
+    let reference = Moe2AwardReference { claim: id(1), attempt: [4; 32], close: id(2), slot: 3, reservation: id(4) };
+    let actor = id(5);
+    let points = [6, 7].map(|n| TransactionOutpoint::new(id(n), 0));
+    let entry =
+        serde_json::json!({"original":reference.claim, "actor":actor,"outpoints":points.map(|p| format!("{}:0",p.transaction_id))});
+    let mut spec = serde_json::json!({"maximum_fee_sompi":2_000_000,"outpoints":[[null,null,null,null],[null,null,null,null]],"panel_answers":[entry]});
+    let write = |spec: &serde_json::Value| fs::write(d.path().join("ready-fees.json"), serde_json::to_vec(spec).unwrap()).unwrap();
+    write(&spec);
+    let fees = ReadyFees::open(d.path()).unwrap().unwrap();
+    assert!(!fees.requires_exchange());
+    assert!(matches!(fees.material_tasks()[..], [MaterialTask::Answer(0)]));
+    let coin = UtxoEntry::new(
+        25_000_000,
+        kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &kaspa_hashes::blake2b_512_address_payload(fees.payer.verification_key.as_ref()).as_bytes(),
+        ),
+        0,
+        false,
+    );
+    let request =
+        block(id(10), vec![Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, reference.encode().to_vec())]);
+    let draw = PanelReplayDuty {
+        original: reference.claim,
+        original_block: id(11),
+        selected: vec![actor],
+        chain: [1; 64],
+        certificate: id(12),
+        deadline: 100,
+        duty: [2; 64],
+    };
+    let request_id = request.hash();
+    let mut reader = Selected { blocks: vec![request], coins: points.map(|p| (p, coin.clone())).into(), draw, reference, case: None };
+    let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
+    let prepare = |reader: &Selected| fees.answer_pair(0, reader, &config, reader.get_sink());
+    assert!(prepare(&reader).unwrap().is_none());
+    let chunk = [1; LAST_CHUNK_BYTES];
+    let end = [2; END_BYTES];
+    let mut tree = TreeBuilder::with_openings(reference.attempt, TreeKind::Trace, 2, 2, [Some(0), Some(1)]).unwrap();
+    tree.push(&chunk).unwrap();
+    tree.push(&end).unwrap();
+    let (root, [p0, p1]) = tree.finish_with_openings().unwrap();
+    // This reader supplies the stored Borsh row normally created by native request admission.
+    let row = borsh::to_vec(&(request_id, 100u64, reference.attempt, Hash64::from_bytes(root.digest), 2u64, 1u64, true)).unwrap();
+    reader.case = Some(borsh::from_slice(&row).unwrap());
+    assert_eq!(prepare(&reader).unwrap_err().kind(), io::ErrorKind::NotFound);
+    let file = d.path().join(format!("{}.end", reference.claim));
+    let wire = [chunk.as_slice(), p0.as_flattened(), end.as_slice(), p1.as_flattened()].concat();
+    fs::write(&file, &wire[1..]).unwrap();
+    assert_eq!(prepare(&reader).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    fs::write(&file, wire).unwrap();
+    let [reply, binding] = prepare(&reader).unwrap().unwrap();
+    assert_eq!(reply.payload, kaspa_consensus_core::palw_tb1::panel_material::encode_material_reply(actor, &end, &p1).unwrap());
+    assert_eq!(binding.payload, reference.encode());
+    assert_eq!([reply.inputs[0].previous_outpoint, binding.inputs[0].previous_outpoint], points);
+    reader.include(reply);
+    assert!(prepare(&reader).unwrap().is_none());
+    spec["panel_answers"].as_array_mut().unwrap().push(entry);
+    write(&spec);
+    assert!(ReadyFees::open(d.path()).is_err());
 }

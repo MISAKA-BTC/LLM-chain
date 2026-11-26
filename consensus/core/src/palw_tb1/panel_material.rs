@@ -136,6 +136,36 @@ pub struct PanelMaterialCase {
     pub(crate) pending: bool,
 }
 
+impl PanelMaterialCase {
+    /// Select just the requested record from a producer's retained End disclosure.
+    /// The case contains the accepted trace commitment even after Original pruning.
+    pub fn end_reply(&self, actor: Hash64, disclosure: &[u8]) -> std::io::Result<Option<Vec<u8>>> {
+        use crate::palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES};
+        use std::io::{Error, ErrorKind};
+        let invalid = |why| Error::new(ErrorKind::InvalidData, why);
+        let root = TreeRoot::from_claimed_digest(self.attempt, TreeKind::Trace, self.count, self.root.as_bytes()).map_err(invalid)?;
+        let path_len = self.count.next_power_of_two().ilog2() as usize * 64;
+        let chunk_len = LAST_CHUNK_BYTES + path_len;
+        let (start, len) = match self.count.checked_sub(self.index) {
+            Some(2) => (0, LAST_CHUNK_BYTES),
+            Some(1) => (chunk_len, END_BYTES),
+            _ => return Ok(None),
+        };
+        if disclosure.len() != chunk_len + END_BYTES + path_len {
+            return Err(invalid("unexpected length for retained QF1 End disclosure"));
+        }
+        let (record, path) = disclosure[start..start + len + path_len].split_at(len);
+        let siblings: Vec<[u8; 64]> = path.chunks_exact(64).map(|hash| hash.try_into().unwrap()).collect();
+        if !root.verify_opening(self.index, record, &siblings) {
+            return Err(invalid("retained record differs from the requested QF1 trace opening"));
+        }
+        encode_material_reply(actor, record, &siblings).map(Some).ok_or_else(|| invalid("invalid QF1 reply encoding"))
+    }
+
+    pub fn request_block(&self) -> Hash64 { self.request }
+    pub fn attempt(&self) -> [u8; 32] { self.attempt }
+}
+
 #[derive(Clone)]
 pub struct MaterialCaseOpened {
     pub(crate) parent: Hash64,

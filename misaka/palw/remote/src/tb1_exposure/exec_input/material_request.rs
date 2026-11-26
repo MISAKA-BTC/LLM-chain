@@ -73,6 +73,29 @@ pub fn end_material_request_for_draw(
     Ok((encode_material_request(&key.verification_key, index, &signature), reference))
 }
 
+/// Answer from the source's retained terminal disclosure and the selected
+/// request. Recover the settlement reference from the authenticated request body.
+pub fn end_material_reply<D: AsRef<[u8]>>(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    original: Hash64,
+    actor: Hash64,
+    load: impl FnOnce() -> io::Result<D>,
+) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    let Some(case) = native.palw_qf1_pending_material_case(tip, original, actor)? else { return Ok(None) };
+    let Some(reply) = case.end_reply(actor, load()?.as_ref())? else { return Ok(None) };
+    let request = read_accepted_block(native, case.request_block())?;
+    let reference = Moe2AwardReference::from_transactions(request.transactions.iter()).map_err(|error| invalid(error.reason()))?;
+    if reference.claim != original || reference.attempt != case.attempt() {
+        return Err(invalid("QF1 request reference differs from its selected material case"));
+    }
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(Some((reply, reference)))
+}
+
 /// Find the two direct change outputs of an authorized request pair in recent
 /// selected history. Never follow descendants of change or search the wallet.
 pub fn material_pair_change(

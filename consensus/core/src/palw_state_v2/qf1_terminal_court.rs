@@ -453,6 +453,14 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, material_key(original, actor))))
     }
 
+    pub fn qf1_pending_material_case(&self, original: Hash64, actor: Hash64) -> std::io::Result<Option<PanelMaterialCase>> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        let Some(bytes) = route.aux.get(&(TABLE, material_key(original, actor))) else { return Ok(None) };
+        let case: PanelMaterialCase = borsh::from_slice(bytes)?;
+        let daa = self.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
+        Ok((case.pending && daa < case.deadline && !self.qf1_court_status(original).refuted).then_some(case))
+    }
+
     pub fn qf1_panel_material_pending(&self, original: Hash64) -> bool {
         let Some(route) = self.kernel_route.as_ref() else { return false };
         let prefix = key(b'M', &original.as_bytes());

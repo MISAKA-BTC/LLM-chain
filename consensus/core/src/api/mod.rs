@@ -498,6 +498,12 @@ pub trait ConsensusApi: Send + Sync {
         })
     }
 
+    fn palw_qf1_pending_material_case(
+        &self, _tip: BlockHash, _original: BlockHash, _actor: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_tb1::panel_material::PanelMaterialCase>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_qf1_material_duties(
         &self, _tip: BlockHash, _actor: BlockHash, _after: Option<BlockHash>, _limit: usize,
     ) -> std::io::Result<crate::palw_tb1::panel_reply_carrier::PanelMaterialDuties> {

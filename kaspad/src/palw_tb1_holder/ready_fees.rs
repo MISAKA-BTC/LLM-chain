@@ -19,6 +19,8 @@ struct Funding {
     publication: Option<BatchFunding>,
     panel_close: Option<PanelCloseFunding>,
     panel_material: Option<PanelMaterialFunding>,
+    #[serde(default)]
+    panel_answers: Vec<PanelAnswerFunding>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +31,24 @@ struct PanelMaterialFunding {
     #[serde(default)]
     retry_from_change: bool,
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PanelAnswerFunding {
+    original: kaspa_consensus_core::Hash64,
+    actor: kaspa_consensus_core::Hash64,
+    outpoints: [String; 2],
+}
+struct PanelAnswer {
+    spec: PanelAnswerFunding,
+    points: [TransactionOutpoint; 2],
+    disclosure: std::path::PathBuf,
+}
+#[derive(Clone, Copy)]
+pub(super) enum MaterialTask {
+    Request,
+    Answer(usize),
+}
+
 struct PanelMaterial {
     spec: PanelMaterialFunding,
     points: [TransactionOutpoint; 2],
@@ -71,6 +91,7 @@ pub(super) struct ReadyFees {
     publication: Option<Publication>,
     pub(super) panel_close: Option<PanelClose>,
     panel_material: Option<PanelMaterial>,
+    answers: Vec<PanelAnswer>,
     cap: u64,
     points: [[Option<TransactionOutpoint>; 4]; 2],
     payer: ml_dsa_87::MLDSA87KeyPair,
@@ -159,6 +180,16 @@ impl ReadyFees {
                 Ok(PanelMaterial { spec, points, seat, retry_inputs: None, scan: None })
             })
             .transpose()?;
+        let mut answers = Vec::new();
+        let mut subjects = HashSet::new();
+        for spec in spec.panel_answers {
+            if !subjects.insert((spec.original, spec.actor)) {
+                return Err(invalid("duplicate QF1 material answer assignment"));
+            }
+            let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
+            let disclosure = root.join(format!("{}.end", spec.original));
+            answers.push(PanelAnswer { spec, points, disclosure });
+        }
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
         }
@@ -167,6 +198,7 @@ impl ReadyFees {
             preparation,
             panel_close,
             panel_material,
+            answers,
             publication,
             points,
             payer: ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?),
@@ -180,8 +212,51 @@ impl ReadyFees {
             || self.panel_close.is_some()
     }
 
-    pub(super) fn material_points(&self) -> Option<[TransactionOutpoint; 2]> {
-        self.panel_material.as_ref().map(|p| p.points)
+    pub(super) fn material_tasks(&self) -> Vec<MaterialTask> {
+        self.panel_material.iter().map(|_| MaterialTask::Request).chain((0..self.answers.len()).map(MaterialTask::Answer)).collect()
+    }
+
+    pub(super) fn task_points(&self, tip: kaspa_consensus_core::Hash64, task: MaterialTask) -> Option<[TransactionOutpoint; 2]> {
+        match task {
+            MaterialTask::Request => self.pending_material_points(tip),
+            MaterialTask::Answer(i) => Some(self.answers.get(i)?.points),
+        }
+    }
+
+    pub(super) fn answer_pair(
+        &self,
+        i: usize,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: kaspa_consensus_core::Hash64,
+    ) -> io::Result<Option<[Transaction; 2]>> {
+        use kaspa_consensus_core::palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES};
+        use misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_reply;
+        let answer = &self.answers[i];
+        let [a, b] = answer.points;
+        let (Some(first), Some(second)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else {
+            return Ok(None);
+        };
+        let Some((reply, reference)) = end_material_reply(native, tip, answer.spec.original, answer.spec.actor, || {
+            let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&answer.disclosure)?;
+            if !file.metadata()?.is_file() {
+                return Err(invalid("expected regular QF1 End disclosure"));
+            }
+            let max = LAST_CHUNK_BYTES + END_BYTES + 2 * 63 * 64;
+            let mut bytes = Vec::new();
+            file.take(max as u64 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > max {
+                return Err(invalid("oversized QF1 End disclosure"));
+            }
+            Ok(bytes)
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some([
+            self.fund_unbonded(native, config, a, &first, reply)?,
+            self.fund_unbonded(native, config, b, &second, reference.encode().to_vec())?,
+        ]))
     }
 
     pub(super) fn pending_material_points(&self, tip: kaspa_consensus_core::Hash64) -> Option<[TransactionOutpoint; 2]> {
@@ -551,7 +626,7 @@ mod tests {
             let loaded = ReadyFees::open(p);
             assert_eq!(loaded.is_ok(), valid);
             if let Ok(Some(fees)) = loaded {
-                assert_eq!(fees.material_points().unwrap()[0], other);
+                assert_eq!(fees.pending_material_points(Hash64::default()).unwrap()[0], other);
                 assert!(!fees.requires_exchange());
             }
         }

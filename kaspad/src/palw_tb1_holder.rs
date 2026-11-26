@@ -22,7 +22,7 @@ mod ready_fees;
 mod vss_exchange;
 use kaspa_consensus_core::config::Config;
 use kaspa_p2p_flows::flow_context::FlowContext;
-use ready_fees::ReadyFees;
+use ready_fees::{MaterialTask, ReadyFees};
 use vss_exchange::VssExchange;
 
 pub(super) struct Holder {
@@ -173,15 +173,15 @@ impl AsyncService for HolderService {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
                 let holder = self.holder.clone();
-                let (exchange_open, fees_open, material_open) = session
+                let (exchange_open, fees_open, material_tasks) = session
                     .spawn_blocking(move |api| {
                         let mut holder = holder.lock().unwrap();
                         holder.poll(api);
                         if api.is_consensus_in_transitional_ibd_state() {
-                            return (false, false, false);
+                            return (false, false, Vec::new());
                         }
                         let Ok(head) = api.get_header(api.get_sink()) else {
-                            return (false, false, false);
+                            return (false, false, Vec::new());
                         };
                         (
                             holder.exchange.is_some() && head.blue_score < holder.plan.exchange_blue,
@@ -194,17 +194,17 @@ impl AsyncService for HolderService {
                                         fees.batch_point(i).is_some() && (times[1]..times[2]).contains(&head.daa_score)
                                     })
                             }),
-                            holder.fees.as_ref().and_then(ReadyFees::material_points).is_some(),
+                            holder.fees.as_ref().map(ReadyFees::material_tasks).unwrap_or_default(),
                         )
                     })
                     .await;
                 if fees_open {
                     self.publish_funded(&mut last_fee_warning).await;
                 }
-                if material_open {
-                    if let Err(e) = self.publish_material().await {
+                for task in material_tasks {
+                    if let Err(e) = self.publish_material(task).await {
                         if last_fee_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
-                            warn!("[palw-tb1-holder] PANEL material request: {e}");
+                            warn!("[palw-tb1-holder] PANEL material: {e}");
                             last_fee_warning = Some(Instant::now());
                         }
                     }
@@ -248,7 +248,7 @@ impl AsyncService for HolderService {
 }
 
 impl HolderService {
-    async fn publish_material(&self) -> io::Result<()> {
+    async fn publish_material(&self, task: MaterialTask) -> io::Result<()> {
         let instance = self.manager.consensus();
         let session = instance.session().await;
         let holder = self.holder.clone();
@@ -260,7 +260,7 @@ impl HolderService {
                 let mut h = holder.lock().unwrap();
                 let Some(fees) = &mut h.fees else { return Ok(None) };
                 let tip = api.get_sink();
-                let Some(points) = fees.pending_material_points(tip) else { return Ok(None) };
+                let Some(points) = fees.task_points(tip, task) else { return Ok(None) };
                 if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);
                 }
@@ -273,7 +273,11 @@ impl HolderService {
                 {
                     return Ok(None);
                 }
-                Ok::<_, io::Error>(fees.material_pair(api, &config, tip)?.map(|pair| (tip, status.epoch, pair)))
+                let pair = match task {
+                    MaterialTask::Request => fees.material_pair(api, &config, tip)?,
+                    MaterialTask::Answer(i) => fees.answer_pair(i, api, &config, tip)?,
+                };
+                Ok::<_, io::Error>(pair.map(|pair| (tip, status.epoch, pair)))
             })
             .await?;
         let Some((tip, epoch, pair)) = prepared else { return Ok(()) };
