@@ -23,30 +23,60 @@ struct Input {
     funding: Funding,
 }
 
+// Each resident holder has one fee key and two distinct outpoints.
+pub(super) const REQUEST_PAYER: usize = 2;
+pub(super) const ANSWER_PAYER: usize = 3;
+
+pub(super) fn fund_roles(node: &Rig) -> Transaction {
+    use kaspa_consensus_core::{
+        subnets::SUBNETWORK_ID_NATIVE,
+        tx::{TransactionInput, TransactionOutput},
+    };
+    let (point, entry) = node
+        .api()
+        .get_virtual_utxos(None, 1_000_000, false)
+        .into_iter()
+        .find(|(p, e)| {
+            !e.is_coinbase
+                && e.amount > 20_000_000
+                && e.script_public_key == card_payout_spk(REQUEST_PAYER)
+                && node.api().palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(*p)).is_none()
+        })
+        .expect("unbonded holder funding source");
+    let available = entry.amount - 2_000_000;
+    let outputs = [REQUEST_PAYER, REQUEST_PAYER, ANSWER_PAYER, ANSWER_PAYER]
+        .into_iter()
+        .enumerate()
+        .map(|(i, payer)| TransactionOutput::new(available / 4 + if i == 3 { available % 4 } else { 0 }, card_payout_spk(payer)))
+        .collect();
+    let mut tx = Transaction::new(
+        crate::constants::TX_VERSION,
+        vec![TransactionInput::new(point, vec![], 0, 1)],
+        outputs,
+        0,
+        SUBNETWORK_ID_NATIVE,
+        0,
+        vec![],
+    );
+    super::super::super::t12_round_lane_e2e::sign_spend(&mut tx, entry, REQUEST_PAYER, node.config.params.storage_mass_parameter);
+    tx
+}
+
 pub(super) async fn produce(
     node: &Rig,
     actor: Hash64,
-    disclosure: Option<(Hash64, &[u8], Option<[TransactionOutpoint; 2]>)>,
+    points: [TransactionOutpoint; 2],
+    disclosure: Option<(Hash64, &[u8], bool)>,
 ) -> (Vec<Transaction>, Option<kaspa_consensus_core::block::MutableBlock>) {
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let root = dir.path();
     let (tip, state) = node.chain.tip_state();
     node.api().checkpoint_database(&root.join("db"));
-    let fee_points = |cards: [usize; 2]| {
-        let coins = node.api().get_virtual_utxos(None, 1_000_000, false);
-        cards.map(|card| {
-            coins
-                .iter()
-                .find(|(_, entry)| !entry.is_coinbase && entry.amount > 2_000_000 && entry.script_public_key == card_payout_spk(card))
-                .expect("fixture holder fee float")
-                .0
-        })
-    };
-    let funding = if let Some((original, bytes, prior_points)) = disclosure {
+    let funding = if let Some((original, bytes, retry)) = disclosure {
         std::fs::write(root.join(format!("{original}.end")), bytes).unwrap();
-        prior_points.map_or_else(|| Funding::Answer(fee_points([0, 1])), Funding::SplitAnswer)
+        if retry { Funding::SplitAnswer(points) } else { Funding::Answer(points) }
     } else {
-        Funding::Request(fee_points([2, 3]))
+        Funding::Request(points)
     };
     let input = Input {
         tip,
@@ -108,13 +138,13 @@ pub(super) async fn read_if_requested(config: &Config, bundle: &PalwConsensusPar
     let address = std::env::var("MISAKA_PRIVATE_QF1_RECEIVER").unwrap().parse().unwrap();
     super::super::super::g14_kernel_route_e2e::send_holder_pair(&cold, config, address, |native| {
         assert_eq!(native.get_sink(), tip);
-        let (pair, funding, cards) = match input.funding {
+        let (pair, funding, payer_card) = match input.funding {
             Funding::Request(points) => {
                 let key = native_fixture_panel_actors().into_iter().find(|k| actor_id(&k.verification_key) == input.actor).unwrap();
                 let page = native.palw_qf1_material_duties(tip, input.actor, None, 64).unwrap();
                 let [draw] = page.draws.as_slice() else { panic!("expected one selected Original") };
                 let pair = end_material_request_for_draw(native, tip, draw, EndOpening::End, &key, [101; 32]).unwrap();
-                (pair, points.map(|point| (point, native.get_virtual_utxo_entry(point).unwrap())), [2, 3])
+                (pair, points.map(|point| (point, native.get_virtual_utxo_entry(point).unwrap())), REQUEST_PAYER)
             }
             Funding::Answer(points) | Funding::SplitAnswer(points) => {
                 let (pending, _) = native.palw_qf1_pending_material_page(tip, input.actor, None).unwrap();
@@ -136,18 +166,18 @@ pub(super) async fn read_if_requested(config: &Config, bundle: &PalwConsensusPar
                     .unwrap()
                     .expect("each input must be unspent or have authenticated direct change")
                 };
-                (pair, funding, [0, 1])
+                (pair, funding, ANSWER_PAYER)
             }
         };
         let [packet, reference] = funding;
-        let sign = |(point, utxo): (_, kaspa_consensus_core::tx::UtxoEntry), card, payload| {
+        let sign = |(point, utxo): (_, kaspa_consensus_core::tx::UtxoEntry), payload| {
             assert!(!utxo.is_coinbase && utxo.amount > 2_000_000);
-            assert_eq!(utxo.script_public_key, card_payout_spk(card));
+            assert_eq!(utxo.script_public_key, card_payout_spk(payer_card));
             assert!(native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_none());
-            let payer = TestConsensus::palw_v2_registry_keypair(card as u64);
+            let payer = TestConsensus::palw_v2_registry_keypair(payer_card as u64);
             kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, payer, point, &utxo, payload, 2_000_000).unwrap()
         };
-        [sign(packet, cards[0], pair.0), sign(reference, cards[1], pair.1.encode().to_vec())]
+        [sign(packet, pair.0), sign(reference, pair.1.encode().to_vec())]
     })
     .await;
     true

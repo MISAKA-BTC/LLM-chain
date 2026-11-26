@@ -2044,3 +2044,9 @@ kaspadの `palw_tb1_holder` 9件成功（9.08秒）。要求と応答の両方�
 前節の独立プロセス試験に、応答も参照もまだ支払っていない状態からの初回提出を追加した。応答側が選択台帳から未回答の要求を発見し、保持しているEnd資料と2つの未使用入力で回答する。受信側が両取引を同じブロックに収録し、要求が解消したことと認証済みEndを確認した。手数料は応答と参照で各250,000 sompi。新規Pruned IBD、再起動、A→B→Aの後にも、Archivalと選択状態・state root・仮想UTXO全行が一致した。
 
 前節の private_registered_tb1_pending_freeze の設定から MISAKA_PRIVATE_QF1_SPLIT_ANSWER だけを外し、13.59秒で成功した。reply-only を設定した片側収録済みの再送も再実行して成功。プロセス起動はfixtureが担い、手数料はfixtureが用意した入力ごとの鍵で支払う。常駐holderの自動起動・検出・署名・提出を2台で通す条件は残る。
+
+### 第22回　各holderの単一支払鍵でEnd要求・応答を配送
+
+常駐holderの資金設定では1つの ready-fee.seed が資料取引と参照取引の両方を支払う。独立プロセス試験でも、通常の署名済み送金をmempool経由でブロックに収録し、要求側の鍵へ2出力、別の応答側の鍵へ2出力を作るようにした。各プロセスにその役割のoutpointを明示し、2入力の所有者、選択UTXO、担保ロック、手数料と釣銭を検査する。片方または両方を先行収録する場合も同じ送金の出力から始める。
+
+前節と同じ process pair・fresh IBD・within-window reorg の private_registered_tb1_pending_freeze で、MISAKA_PRIVATE_QF1_SPLIT_ANSWER を未設定、reply-only、1とする3通りが成功。初回応答、片方の釣銭からの再送、両方の釣銭からの再送でそれぞれTCP受理とPruned側の選択状態・state root・UTXO一致を確認した。両役割のプロセスはfixtureが順番に起動し、署名鍵はテスト用の決定論的な鍵を使う。常駐kaspadのサービスループによる2台同時の要求発見・応答・収録は引き続き未検証。

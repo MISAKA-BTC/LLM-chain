@@ -2651,6 +2651,7 @@ async fn exercise_prepared_exec_certificate(
             assert!(page.next_after.is_none());
             page.draws.first().map(|duty| end_material_request_for_draw(api, tip, duty, opening, key, entropy).unwrap())
         };
+        let mut holder_funding = None;
         let template = if end_case {
             let api = node.api().as_ref();
             assert!(api.palw_qf1_material_duties(api.get_sink(), actor, Some(original), 1).unwrap().draws.is_empty());
@@ -2676,7 +2677,13 @@ async fn exercise_prepared_exec_certificate(
                     let input = tx.inputs[0].previous_outpoint;
                     let coin = node.api().get_virtual_utxo_entry(input).unwrap();
                     let change = kaspa_consensus_core::tx::TransactionOutpoint::new(tx.id(), 0);
-                    let template = stable_panel::heartbeat_from_pool(node, manager, vec![tx]);
+                    let mut transactions = vec![tx];
+                    if input == points[0] && std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some() {
+                        let payment = material_process::fund_roles(node);
+                        holder_funding = Some(payment.id());
+                        transactions.push(payment);
+                    }
+                    let template = stable_panel::heartbeat_from_pool(node, manager, transactions);
                     assert_eq!(read_marker(&template), None);
                     let single = node.take(template, "separately mined PANEL carrier").await;
                     manager.handle_new_block_transactions(node.api().as_ref(), single.header.daa_score, &single.transactions).unwrap();
@@ -2851,9 +2858,10 @@ async fn exercise_prepared_exec_certificate(
             assert!(request_for(node, EndOpening::End, selected[0], [101; 32]).is_none());
             let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
             assert!(!reply_only || process_pair);
+            let role_points = |indices: [u32; 2]| indices.map(|i| kaspa_consensus_core::tx::TransactionOutpoint::new(holder_funding.unwrap(), i));
             let (txs, received) = if process_pair {
                 assert!(std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
-                material_process::produce(node, actor, None).await
+                material_process::produce(node, actor, role_points([0, 1]), None).await
             } else {
                 let (payload, discovered) = request_for(node, EndOpening::End, other, [101; 32]).unwrap();
                 (stable_panel::evidence_transactions(node, [payload, discovered.encode().to_vec()]), None)
@@ -2874,7 +2882,13 @@ async fn exercise_prepared_exec_certificate(
                 use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
                 let manager = pool.as_ref().unwrap();
                 let packet = reference.encode();
-                let split = stable_panel::evidence_transactions(node, [expected.clone(), packet.to_vec()]);
+                let split = if process_pair {
+                    role_points([2, 3]).into_iter().zip([expected.clone(), packet.to_vec()]).map(|(point, payload)| {
+                        stable_panel::evidence_spend(&node.config, point, node.api().get_virtual_utxo_entry(point).unwrap(), payload, material_process::ANSWER_PAYER)
+                    }).collect()
+                } else {
+                    stable_panel::evidence_transactions(node, [expected.clone(), packet.to_vec()])
+                };
                 let points = [split[0].inputs[0].previous_outpoint, split[1].inputs[0].previous_outpoint];
                 let reply_change = kaspa_consensus_core::tx::TransactionOutpoint::new(split[0].id(), 0);
                 for tx in split.into_iter().take(if reply_only { 1 } else { 2 }) {
@@ -2890,7 +2904,7 @@ async fn exercise_prepared_exec_certificate(
                 let (discovered, next) = api.palw_qf1_pending_material_page(tip, actor, None).unwrap();
                 assert_eq!((discovered.as_slice(), next), ([original].as_slice(), None));
                 let (txs, received) = if process_pair {
-                    material_process::produce(node, actor, Some((original, &retained, Some(points)))).await
+                    material_process::produce(node, actor, points, Some((original, &retained, true))).await
                 } else {
                     let (reply, binding) = end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap();
                     assert_eq!(binding, reference);
@@ -2905,7 +2919,7 @@ async fn exercise_prepared_exec_certificate(
                 assert_eq!(txs[1].payload, packet);
                 material_retry_block(node, manager, txs, original, other, None, received).await
             } else if process_pair {
-                let (txs, received) = material_process::produce(node, actor, Some((original, &retained, None))).await;
+                let (txs, received) = material_process::produce(node, actor, role_points([2, 3]), Some((original, &retained, false))).await;
                 assert_eq!(txs[0].payload, expected);
                 assert_eq!(txs[1].payload, reference.encode());
                 material_retry_block(node, pool.as_ref().unwrap(), txs, original, other, None, received).await
