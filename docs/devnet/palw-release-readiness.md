@@ -1705,3 +1705,7 @@ Rust 1.93.0でconsensus-coreのmetadata型検査、参照復元コードの独�
 Rust 1.93.0、空のtarget、locked/offline、kaspa-consensusのevm付きlibtestを再リンクした。通常のget_blockはstatus、header、取引本文、EVM payloadのDB読取り失敗を呼出元へ返す。要求本文の欠落時は受理済みOriginalに記録された参照で応答できる。隔離checkpointの要求行に壊れた値を書いた場合はOriginalが残っていても応答を停止した。両本文が欠ける場合はWouldBlockになった。物理媒体自体の故障は注入していない。
 
 第18回の登録tokenizerとstack設定で、MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1、MISAKA_PRIVATE_TB1_END_CASE=1 を指定し、private_registered_tb1_pending_freeze --ignored --nocapture --test-threads=1 が11.10秒で成功。MISAKA_PRIVATE_TB1_COURT_EXPIRY=notice を加えた場合は17.92秒で成功し、DAA 61でUnverifiedになった。同じバイナリでregistered_market_pruned_node_catches_up_over_tcp が2.03秒で成功し、再編成・再オープンを含む5地点を照合した。QF1資料自体のノード間配送と全対象状態のPruned IBDは未検証。
+
+### 保存S3実決済のcold rollback・再適用（2026-11-26）
+
+Rust 1.93.0で現行の tfo3-consumed-receipt を再ビルドし、上記 check_s3_award_transition.py の一時領域に実ディスクを指定した。DAA 8703の各ピアについて、閉じて開き直した一時DBの決済差分を親→子→親→子と適用した。各段でPALW全状態とUTXO全2,259行を照合し、UTXO commitmentも一致した。受取スクリプト・金額・outpoint・受理ブロック・決済先端を実走時の記録と照合した。DAA 8602と8667は各3ピアで未決済、8703でfrontierが7866から8247へ進んだ。これは保存済み実決済の1遷移の再現で、ノード間で競合枝を伝播させる試験は含まない。原本は読取り専用で開き、各DBファイルのサイズ・更新時刻が前後で一致した。

@@ -56,9 +56,18 @@ impl SettlementUtxos {
             return Err("cold pruning UTXO set disagrees with selected parent".into());
         }
         let diff = DbUtxoDiffsStore::new(db, Empty).get(child)?;
+        let parent_commitment = sum.clone().finalize();
+        apply(&mut rows, &mut sum, &*diff)?;
+        if rows != self.child || sum.clone().finalize() != self.child_commitment {
+            return Err("cold UTXO replay disagrees with selected child".into());
+        }
+        apply(&mut rows, &mut sum, &diff.as_reversed())?;
+        if rows != self.parent || sum.clone().finalize() != parent_commitment {
+            return Err("cold UTXO rollback disagrees with selected parent".into());
+        }
         apply(&mut rows, &mut sum, &*diff)?;
         if rows != self.child || sum.finalize() != self.child_commitment {
-            return Err("cold UTXO replay disagrees with selected child".into());
+            return Err("cold UTXO reapplication disagrees with selected child".into());
         }
         Ok(())
     }

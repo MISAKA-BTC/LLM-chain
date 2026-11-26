@@ -69,6 +69,7 @@
     },
     "childCommitmentToParent": "f5d77df1a54ac7513242db8e502afe3da7b4d5641a2cd72a1d4b15352a2544d31a13070e681fa14ac4e7ccfaee6bcb33b1fdd33f044d5e473945a5388c77f34f",
     "claim": "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448",
+    "coldSettlementRollbackReapplied": true,
     "coldUtxoRowsCompared": true,
     "coveringClaim": "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e",
     "deltaBytes": 24624,

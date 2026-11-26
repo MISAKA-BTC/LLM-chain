@@ -219,7 +219,7 @@ pub(super) fn transition(
                 return Err("settlement edge is not the covering attempt's certification".into());
             }
             return Ok(
-                json!({"utxos":utxos.summary,"coldUtxoRowsCompared":true,"sink":sink,"stepsFromSink":steps,"award":award,"acceptedDaa":accepted,
+                json!({"utxos":utxos.summary,"coldUtxoRowsCompared":true,"coldSettlementRollbackReapplied":true,"sink":sink,"stepsFromSink":steps,"award":award,"acceptedDaa":accepted,
                 "claim":spend.claim_id,"quantum":spend.quantum_index,"coveringClaim":covering,"childCommitmentToParent":header.palw_state_root,
                 "allocatedScratchSstBytes":allocated_sst_bytes,"snapshotPrimaryBytes":borsh::object_length(&super::PalwStateCarriageV2::from_state(&parent))?,"deltaBytes":borsh::object_length(&delta)?,
                 "before":{"block":parent_block,"daa":before.sink_daa,"root":parent.state_root(),"frontierDaa":before.safe_frontier_daa,
@@ -288,9 +288,15 @@ fn reopen_and_replay(
     if at != point || recovered != *parent || reader.tip_record()?.is_some() {
         return Err("standalone pruning snapshot failed cold recovery".into());
     }
-    let replay = kaspa_consensus::processes::palw_state_walk::walk_chain_path(&reader, rules, recovered, &[], &[delta.point.block])?;
+    use kaspa_consensus::processes::palw_state_walk::walk_chain_path;
+    let edge = [delta.point.block];
+    let replay = walk_chain_path(&reader, rules, recovered, &[], &edge)?;
     if replay.state_root() != reader.state_root_of(delta.point.block)? {
         return Err("cold replay disagrees with stored transition root".into());
+    }
+    let rolled_back = walk_chain_path(&reader, rules, replay.clone(), &edge, &[])?;
+    if rolled_back != *parent || walk_chain_path(&reader, rules, rolled_back, &[], &edge)? != replay {
+        return Err("cold settlement rollback or reapplication changed the selected PALW state".into());
     }
     Ok((replay, allocated))
 }

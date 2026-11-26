@@ -49,8 +49,18 @@ def check(binary, snapshots, scratch):
 
     if any(ledger(row) != ledger(rows[0]) for row in rows):
         raise ValueError('peers disagree on the selected settlement transition')
+    live = saved['liveSettlement']
+    payout = live['payout']
+    award = edge['award']
+    if not (award['receipt'] == payout['block'] and award['child'] == payout['child']
+            and award['acceptingBlock'] == payout['acceptingBlock'] and award['outpoint'] == payout['outpoint']
+            and award['scriptPublicKey'] == payout['output']['scriptPublicKey']
+            and award['valueSompi'] == payout['output']['amount'] and edge['acceptedDaa'] == payout['output']['blockDaaScore']):
+        raise ValueError('cold award differs from the payout observed by the live peers')
     before, after = edge['before'], edge['after']
-    if not (edge['coldUtxoRowsCompared'] is True and edge['claim'] == receipt['claim'] and edge['quantum'] == 0
+    if edge['sink'] != live['sink'] or after['block'] != live['sink'] or after['root'] != saved['cold']['award']['stateRoot']:
+        raise ValueError('cold settlement edge differs from the recorded terminal block or state root')
+    if not (edge['coldSettlementRollbackReapplied'] is True and edge['coldUtxoRowsCompared'] is True and edge['claim'] == receipt['claim'] and edge['quantum'] == 0
             and edge['coveringClaim'] == after['anchor']['claim'] == receipt['coveringClaim']
             and edge['award']['outpoint'] == receipt['workerOutpoint'] and edge['award']['valueSompi'] == receipt['payoutSompi']
             and edge['award']['unspent'] and edge['acceptedDaa'] == 7867
