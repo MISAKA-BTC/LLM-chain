@@ -2111,3 +2111,5 @@ Rust 1.93.0で `cargo test --locked --offline -p kaspa-consensus --features evm 
 OSのLISTENソケットと所有PID、各プロセスのappdir・holder引数を照合し、4つの登録ポートすべてで対応するholderの待受けを確認した。4台のRPCで同じEXEC close（DAA 8）が選択枝にあり、共通tipはDAA 43。決済snapshotは全台一致し、frontier・safe・finalizedは空、停止理由はfrontierNotCovered。全台が終了コード0で閉じた。終了後は各holderにexposure journalが2本、releaseファイルが0件。最初のbond年齢適格DAA 5040への到達、成熟後のEXEC/PANEL share配送とcertificate受理は引き続き未達。
 
 4台の終了後、旧generatorがanswer付きの再実行引数を拒否したため、当初のdrill全体は失敗終了した。新generatorで同じ保存ブロック・capture・answerをオフライン再実行し、元のoutput root、capture 1,599,245 B、answer 112 Bが一致した。監視中にはretention空き下限の不足警告も観測した。これは長期の容量合格判定には使わない。再現には上記第3回のresumeコマンドに `--with-holders` を指定し、履歴時計対応nodeとanswer対応generatorを組み合わせる。drillは今後、再実行の前に4台の観測を保存し、最終resultを書き終えたら中間ファイルを回収する。[入力ハッシュ・4台のRPCとソケット・再実行結果](../evidence/palw/tb1-four-holder-reopen-2026-11-26.json)
+
+再試験では同じ4台の保存DBを再度復元し、起動・150秒観測・正常終了・保存ブロックの独立再実行をひとつのdrillで完走した（終了コード0）。上記証跡のcompletedDrillに選択枝の観測、抽選、各ノードの保持資料と再実行結果を記録した。起動用generatorとanswer対応の `--replay-generator` を個別指定した。
