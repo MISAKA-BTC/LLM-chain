@@ -1715,3 +1715,9 @@ Rust 1.93.0で現行の tfo3-consumed-receipt を再ビルドし、上記 check_
 登録市場のTCP fixtureにA枝だけの署名済みattemptを追加した。共通の未決claimでは、両ノードのjanitorが参照する保持義務APIは5地点とも削除を許可せず、通常のclaim詳細照会後に保持義務ありと回答した。A枝のclaimでは、枝分かれ前は台帳行なし、Aであり、Bでなし、再選択したAとPruned DBの再起動後はありとなった。各地点で台帳行の有無と保持義務を両ノードで照合し、両者の全PALW状態とUTXO全行が一致した。初回の試行では、IBD直後のキャッシュが空のときに保持義務APIがエラーを返した。これは削除保留であり、回帰試験では通常のclaim読取りによる復帰も確認する。
 
 Rust 1.93.0のlocked/offline、kaspa-consensus、evm付きlibtestで registered_market_pruned_node_catches_up_over_tcp が2.16秒で成功。measure_pruned_market_fixture.py による再実行も5地点一致。実行資料本体の複製・削除、未決CourtのP2P同期、長期容量予算はこの試験の対象外。[2回目の状態比較と物理割当](../evidence/palw/pruned-ibd-2026-11-25/market-tcp-branch-claim.json)
+
+### 同一claimの保持資料にハードリンクがある場合の容量予算と回収（2026-11-26）
+
+Unixの容量計測では同じ区分内の複数名が指すinodeの割当を一度計上する。janitorでは同じclaimのmaterial・answerが同一inodeの最後の2リンクなら、その組を削除して回収できる割当を一度見積もる。保持義務の再照会が肯定なら両方を残す。別の保存先にもリンクがある場合の見積りは0。回収の報告は実際に成功したunlinkを基準にする。区分をまたぐリンクは各区分の予約計算に含まれ、APFSの共有extentはこのinode照合の対象外。受付再開時の物理空き容量の確認は引き続き必要。
+
+Rust 1.93.0、locked/offlineで kaspad の private-integration-clock 付きlibtest palw_retention::tests:: が24件成功。kaspa-utils のlibtest storage_budget::tests:: が17件成功。実ファイルで保持・削除・再走査を検査した。S3全体の削減量やB/DAAを示す試験ではない。

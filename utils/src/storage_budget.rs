@@ -817,6 +817,10 @@ impl StorageBudget {
         #[cfg(unix)]
         let disclosures =
             scan_holder_disclosures(self.config.qf1_holder_dir.as_deref(), &mut out[StorageCategory::PalwRetained.index()])?;
+        // Aliases within a category share one allocation. Across categories each
+        // owner still needs headroom for its own reservation envelope.
+        #[cfg(unix)]
+        let mut category_links = std::collections::HashSet::new();
         // An external assignment may itself contain other assignments or the managed root.
         // Walk each outermost tree once, still attributing files by the longest prefix.
         for (top, _) in &paths {
@@ -832,6 +836,13 @@ impl StorageBudget {
                     }
                 }
                 let category = classify(&paths, file);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.nlink() > 1 && !category_links.insert((category.index(), meta.dev(), meta.ino())) {
+                        return;
+                    }
+                }
                 out[category.index()] = out[category.index()].saturating_add(allocated_bytes(meta));
             };
             if top != &self.config.root {
@@ -1204,6 +1215,24 @@ mod tests {
         let log_bytes = allocated_bytes(&std::fs::metadata(log).unwrap());
         assert_eq!(snap.scanned[StorageCategory::Logs.index()], log_bytes);
         assert_eq!(snap.charge_total, court_bytes + wal_bytes + log_bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_category_links_keep_one_charge_until_the_last_unlink() {
+        let dir = tempdir("category-links");
+        let file = dir.join("claim.material");
+        let alias = dir.join("claim.answer");
+        write_file(&file, MB);
+        std::fs::hard_link(&file, &alias).unwrap();
+        let bytes = allocated_bytes(&std::fs::metadata(&file).unwrap());
+        let budget = StorageBudget::with_probe(StorageBudgetConfig::for_cap(dir.clone(), 64 * MB), Arc::new(|_| Some(100 * MB)));
+        assert_eq!(budget.refresh().charge_total, bytes);
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(budget.refresh().charge_total, bytes);
+        std::fs::remove_file(alias).unwrap();
+        assert_eq!(budget.refresh().charge_total, 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

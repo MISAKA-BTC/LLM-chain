@@ -487,6 +487,16 @@ fn unlink_allocation(meta: &std::fs::Metadata) -> u64 {
     kaspa_utils::storage_budget::allocated_bytes(meta)
 }
 
+// A local capture has at most two names, its material and its answer. If both
+// are the only links, the second successful unlink releases the allocation.
+fn capture_unlink_allocation(meta: &std::fs::Metadata, _previous: Option<&RetainedFileV1>) -> u64 {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(meta) == 2 && _previous.is_some_and(|file| file.matches(meta)) {
+        return kaspa_utils::storage_budget::allocated_bytes(meta);
+    }
+    unlink_allocation(meta)
+}
+
 fn prune_retained_claims_v1(
     claims: &[RetainedClaimV1],
     doomed: Vec<usize>,
@@ -507,17 +517,19 @@ fn prune_retained_claims_v1(
         unchanged.clear();
         for file in &c.files {
             match std::fs::symlink_metadata(&file.path) {
-                Ok(meta) if file.matches(&meta) => unchanged.push((file, unlink_allocation(&meta))),
+                Ok(meta) if file.matches(&meta) => unchanged.push((file, meta)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 _ => continue 'claims,
             }
         }
         let mut removed_file = false;
-        for &(file, allocated) in &unchanged {
+        let mut previous = None;
+        for (file, meta) in unchanged.drain(..) {
             match std::fs::remove_file(&file.path) {
                 Ok(()) => {
                     removed_file = true;
-                    bytes = bytes.saturating_add(allocated);
+                    bytes = bytes.saturating_add(capture_unlink_allocation(&meta, previous));
+                    previous = Some(file);
                     if c.kind != RetainedKindV1::Foreign && file.path.extension().is_some_and(|ext| ext == "material") {
                         let marker = file.path.with_extension(ATTEMPT_PRESSURE_GRACE_EXTENSION);
                         if let Ok(meta) = std::fs::symlink_metadata(&marker)
@@ -616,8 +628,8 @@ fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> std::io::Result<
             if material {
                 row.kind = capture_kind(&path);
             }
+            row.bytes = row.bytes.saturating_add(capture_unlink_allocation(&meta, row.files.last()));
             row.files.push(RetainedFileV1::new(path, &meta));
-            row.bytes = row.bytes.saturating_add(unlink_allocation(&meta));
         }
     }
     // An `.answer` alone is classified by the chain view later only if it matters; its bytes are
@@ -1219,6 +1231,32 @@ mod tests {
         assert_eq!(retention_prune_plan_v1(&rows, |_| None, 60 * MIN, 0, 1), (vec![], 1));
         assert_eq!(prune_retained_claims_v1(&rows, vec![0], |_| Ok(false)), (1, 0));
         assert_eq!(std::fs::read(link).unwrap(), b"retained bytes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_aliases_count_once_only_when_the_group_owns_both_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = Hash64::from_u64_word(314);
+        let material = dir.path().join(format!("{claim}.material"));
+        let answer = material.with_extension("answer");
+        std::fs::write(&material, vec![0x55; 65536]).unwrap();
+        std::fs::hard_link(&material, &answer).unwrap();
+        let saved = dir.path().join("checkpoint");
+        std::fs::hard_link(&answer, &saved).unwrap();
+        let scan = || scan_retention_v1(dir.path(), std::time::SystemTime::now()).unwrap().0;
+        assert_eq!(scan()[0].bytes, 0);
+        std::fs::remove_file(saved).unwrap();
+        let rows = scan();
+        let allocated = kaspa_utils::storage_budget::disk_usage(&material);
+        assert!(allocated > 0);
+        assert_eq!(rows[0].bytes, allocated);
+        let (plan, short) = retention_prune_plan_v1(&rows, |_| None, 60 * MIN, 0, allocated);
+        assert_eq!((&plan, short), (&vec![0], 0));
+        assert_eq!(prune_retained_claims_v1(&rows, plan.clone(), |_| Ok(true)), (0, 0));
+        assert!(material.exists() && answer.exists());
+        assert_eq!(prune_retained_claims_v1(&rows, plan, |_| Ok(false)), (1, allocated));
+        assert!(!material.exists() && !answer.exists());
     }
 
     #[test]
