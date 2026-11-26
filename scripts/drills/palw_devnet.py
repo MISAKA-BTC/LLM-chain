@@ -163,6 +163,8 @@ def main():
     parser.add_argument('--profile', choices=('tfo3',), default='tfo3')
     parser.add_argument('--mode', choices=('fast','full'), default='full')
     parser.add_argument('--home', type=Path, default=Path('.palw-devnet/tfo3'))
+    parser.add_argument('--holder-dir', type=Path, action='append', default=[],
+                        help='include QF1 End disclosures directly in this holder directory in the storage report (repeatable)')
     parser.add_argument('--fast-binary', type=Path, help='built kaspa-consensus-core libtest executable')
     parser.add_argument('--models', type=Path, default=Path('models'))
     parser.add_argument('--bin-dir', type=Path, default=ROOT / 'target/release')
@@ -210,7 +212,7 @@ def main():
             parser.error('test requires a scenario and restore requires a snapshot ID')
         if args.command == 'storage':
             from palw_devnet_storage import storage_report
-            print(json.dumps(storage_report(home), indent=2))
+            print(json.dumps(storage_report(home, args.holder_dir), indent=2))
             return 0
         if args.command in ('snapshot','restore'):
             from palw_devnet_snapshot import lifecycle_lock, snapshot, restore

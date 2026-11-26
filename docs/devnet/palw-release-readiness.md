@@ -1671,3 +1671,5 @@ holderは現在の選択枝の未回答・期限内の要求を読み、その�
 隔離producerの `LocalOriginal::retained_publication` は一回の推論から得たEnd開示の両方のMerkle経路と所有者署名を照合する。応答holderのディレクトリを引数で受け、Original IDをファイル名にして `<original>.end` を確定する。ファイル・ディレクトリの同期とEXECの再確認に成功してから署名済みOriginalの取引payloadを返す。同じ内容での再試行は既存ファイルを使う。既存内容が異なれば発行が失敗し、先に保存した内容を維持する。検証側は `retain_qf1_end_disclosure` で所有者が署名した資料を保存でき、Endが矛盾するときも裁定用に残す。
 
 第3回の登録tokenizerと `private_tb1_stable_panel --ignored --nocapture --test-threads=1` を使用した。通常ケースは12.40秒で成功。producerが保存内容を読み戻してからOriginalを渡し、2つの独立プロセスも同じID・同じ2,813バイトの資料を照合して保存した。競合内容を事前に置いた場合の発行拒否・既存内容の保持と、producerでの同一資料の再保存も検査した。`MISAKA_PRIVATE_QF1_INCONSISTENT_READOUT=1` では矛盾したOriginalの公開をfixtureから与え、3プロセスが証拠を保存してComputationRefutedを確認した（12.38秒）。ブロック配送はfixtureのUnix socketを使用。常駐producerの起動からholderへのP2P配送、資料の世代回収・容量予算、物理電源断時の回復は未検証。
+
+追加第2回の容量診断では、`scripts/palw-devnet storage --home HOME --holder-dir HOLDER` で外部holder直下のOriginal IDに対応するEnd開示資料を指定できる。holderは複数指定可能。現在世代・snapshotも同じ名前の資料を分類する。重なる計測範囲とhardlinkを合わせた合計、holder別の内訳を返す。容量診断の短時間テスト3件、および外部holderの7 Bを計上するCLI試験が成功した。常駐ノードの書込予算と実媒体のピーク測定は未検証。

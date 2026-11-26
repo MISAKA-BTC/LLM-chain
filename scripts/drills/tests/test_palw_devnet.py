@@ -222,6 +222,29 @@ class DevnetTests(unittest.TestCase):
             self.assertEqual(report['snapshots']['checkpoint']['other']['logicalBytes'], 5)
             self.assertIsNone(report['current']['consensusSst']['filePrivateBytes'])
 
+    def test_storage_counts_holder_disclosures_once_across_overlapping_scopes(self):
+        import os
+        from palw_devnet_storage import storage_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'home'
+            nested = home / 'holder'
+            nested.mkdir(parents=True)
+            external = home.parent / 'holder'
+            external.mkdir()
+            first = nested / ('a' * 128 + '.end')
+            first.write_bytes(b'shared')
+            os.link(first, external / first.name)
+            (external / ('b' * 128 + '.end')).write_bytes(b'second')
+            (external / ('c' * 128 + '.end')).symlink_to(first)
+            (external / 'unrelated.end').write_bytes(b'ignore')
+            report = storage_report(home, [external, nested, external])
+            self.assertEqual(report['current']['qf1EndDisclosure']['logicalBytes'], 6)
+            self.assertEqual(report['holderEndDisclosures'][str(external.resolve())]['logicalBytes'], 12)
+            self.assertEqual(report['holderEndDisclosures'][str(nested.resolve())]['files'], 1)
+            union = report['uniqueFiles']
+            self.assertEqual((union['files'], union['logicalBytes'], union['externallyLinkedFiles']), (2, 12, 0))
+
     def test_storage_counts_links_across_generations_and_outside_the_report(self):
         import os
         from unittest.mock import patch
