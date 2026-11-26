@@ -1138,6 +1138,27 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     let (_, _, premine, floats) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
     let clock = FixtureClockV1::new(timestamp);
     let answering = prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some();
+    let measure = |role: &str, phase: &str, factory: &Factory| {
+        if std::env::var_os("MISAKA_PRIVATE_QF1_STORAGE_CAP").is_none() { return None; }
+        use kaspa_utils::storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
+        let path = dir.path().join(role);
+        let cap = 30_000_000_000;
+        let budget = StorageBudget::new(StorageBudgetConfig::for_cap(path.clone(), cap));
+        for db in ["management".to_owned(), "addresses".to_owned(), factory.retained_fixture_active_directory_v1()] {
+            budget.assign_path(path.join(db), StorageCategory::ActiveDb);
+        }
+        let snapshot = budget.refresh();
+        let allocated = snapshot.scanned.iter().sum::<u64>();
+        let active = snapshot.scanned[StorageCategory::ActiveDb.index()];
+        let wal = snapshot.scanned[StorageCategory::WalMaintenance.index()];
+        let free = snapshot.physical_free.expect("physical volume probe");
+        assert!(snapshot.usage_known && active > 0 && allocated <= cap && !snapshot.paused);
+        assert!(free >= 12 * 1024_u64.pow(3), "physical free space below fixture floor");
+        if phase != "sampling" {
+            eprintln!("QF1 storage answer={answering} role={role} phase={phase} allocated={allocated} active={active} wal_and_logs={wal} free={free}");
+        }
+        Some(allocated)
+    };
     let open = |root: PathBuf, management, listen, cfg: &Config| {
         let (tx, rx) = async_channel::unbounded();
         let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
@@ -1231,7 +1252,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     })
     .await
     .expect("payer must select recipient's block over TCP");
-    let checked_root = |node: &crate::consensus::Consensus| {
+    let checked_state = |node: &crate::consensus::Consensus| {
         assert_eq!(node.block_status(hash), BlockStatus::StatusUTXOValid);
         let (selected, state) = node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
         assert_eq!(selected, hash);
@@ -1245,20 +1266,40 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         } else {
             assert_eq!(case.expect("material case opened").request_block(), hash);
         }
-        state.state_root()
+        state
     };
-    let root = checked_root(&payer);
-    assert_eq!(root, checked_root(&recipient));
+    let archived_state = checked_state(&payer);
+    let root = archived_state.state_root();
+    let archived_utxos = wire_rows(&payer);
+    assert!(!archived_utxos.is_empty());
+    let compare = |peer: &crate::consensus::Consensus| {
+        assert_eq!(peer.get_sink(), hash);
+        let state = checked_state(peer);
+        assert_eq!(state.state_root(), root);
+        assert!(state == archived_state, "selected PALW rows or derived indices differ");
+        assert_eq!(wire_rows(peer), archived_utxos, "selected UTXO rows differ");
+    };
+    compare(&recipient);
+    eprintln!("QF1 selected state answer={answering} tip={hash} utxos={}", archived_utxos.len());
+    measure("payer", "selected", &source.factory);
+    measure("recipient", "selected", &target.factory);
     if std::env::var_os("MISAKA_PRIVATE_QF1_FRESH_IBD").is_some() {
         let (fresh, _fresh_notifications) = start("fresh", false, &pruned, true);
+        measure("fresh", "genesis", &fresh.factory);
         let previous_directory = fresh.factory.retained_fixture_active_directory_v1();
         fresh.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+        let mut sampled_peak = 0;
+        let mut samples = 0;
         tokio::time::timeout(Duration::from_secs(30), async {
         while source.flow.hub().peers_query(false) < 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         source.announce(hash).await;
         loop {
+            if let Some(bytes) = measure("fresh", "sampling", &fresh.factory) {
+                sampled_peak = sampled_peak.max(bytes);
+                samples += 1;
+            }
             let active = fresh.factory.retained_fixture_active_consensus_v1();
             if active.get_sink() == hash && active.is_pruning_utxoset_stable() && !fresh.flow.is_ibd_running() {
                 break;
@@ -1272,11 +1313,14 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }).await.expect("fresh QF1 node must catch up over TCP");
+        if samples > 0 {
+            eprintln!("QF1 fresh IBD answer={answering} observations={samples} max_observed_allocated={sampled_peak}");
+        }
         assert_ne!(fresh.factory.retained_fixture_active_directory_v1(), previous_directory);
         assert!(fresh.reset.0.load(Ordering::Relaxed) > 0);
         let imported = fresh.factory.retained_fixture_active_consensus_v1();
         assert_eq!(imported.pruning_point(), payer.pruning_point());
-        assert_eq!(root, checked_root(&imported));
+        compare(&imported);
         if !answering {
             let origin = payer.palw_qf1_original_block(hash, original).unwrap().unwrap();
             assert!(imported.get_block(origin).is_err(), "auxiliary import must preserve historical block status");
@@ -1284,9 +1328,10 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             let wrong_body = kaspa_consensus_core::block::Block::from_arcs(original_header, payer.get_block(hash).unwrap().transactions);
             assert_eq!(imported.palw_qf1_import_original(hash, original, wrong_body).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
             imported.palw_qf1_import_original(hash, original, payer.get_block(origin).unwrap()).unwrap();
-            assert_eq!(root, checked_root(&imported));
+            compare(&imported);
         }
         eprintln!("QF1 fresh Pruned IBD reached {hash} at point {}, root {root}", imported.pruning_point());
+        measure("fresh", "ibd", &fresh.factory);
         let directory = fresh.factory.retained_fixture_active_directory_v1();
         drop(imported);
         fresh.stop().await;
@@ -1297,7 +1342,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         assert_eq!(cold.factory.retained_fixture_active_directory_v1(), directory);
         let reopened = cold.factory.retained_fixture_active_consensus_v1();
         assert_eq!(reopened.get_sink(), hash);
-        assert_eq!(checked_root(&reopened), root);
+        compare(&reopened);
         if !answering {
             let origin = payer.palw_qf1_original_block(hash, original).unwrap().unwrap();
             let missing = || reopened.palw_qf1_missing_original_page(hash, None).unwrap().0.contains(&(original, origin));
@@ -1319,8 +1364,9 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             }).await.expect("a peer at the same sink must resupply the Original without another block announcement");
             assert!(reopened.get_block(origin).is_err());
             assert_eq!(reopened.get_sink(), hash);
-            assert_eq!(checked_root(&reopened), root);
+            compare(&reopened);
         }
+        measure("fresh", "reopened", &cold.factory);
         drop(reopened);
         cold.stop().await;
     }

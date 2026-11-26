@@ -1835,3 +1835,16 @@ private PANEL設定のPrunedノードはピア接続時に、安定したUTXOセ
 上記のprivate fixtureで資料要求とEnd応答の各時点について、TCP・consensus worker・managerを終了し、管理DBが選択した同じ世代を新しいFactoryで開き直した。両時点のPALW root、未回答case、回答済みEnd開示をそれぞれ再検査した。要求時には、起動直後の不足一覧に実際のOriginalがあることを確認した。最初にgenesisしか持たないピアに接続して取得に失敗し、先端と不足行が保持された。続いて同じ先端のArchivalピアに接続すると、新しいブロック通知なしに不足行が解消した。履歴ブロックの通常取得は引き続き失敗し、保存台帳のrootは一致した。Rust 1.93.0、locked/offline、evm付きの private_registered_tb1_pending_freeze が14.86秒と15.10秒で成功した。2回目はIBD本文要求のサーバーログも確認した。
 
 試験では供給元アドレスを順番に指定した。ピアの自動発見、OSプロセスの強制終了、再編成で義務が復活した場合の再取得、公開設定の容量予算は未検証。
+
+### QF1資料要求・End応答での全UTXO照合とディスク割当
+
+同じ短時間fixtureで、Archivalの保存済み選択PALW状態（全行・派生インデックス）、state root、仮想UTXOの全outpointとentryを比較元とした。受信して採掘したPruned、新規IBDを完了したPruned、同じ世代を開き直したPrunedがそれぞれ一致した。要求時はOriginal本文の再取得後にも照合した。
+
+既存の3台試験に MISAKA_PRIVATE_QF1_STORAGE_CAP=1 を追加し、Rust 1.93.0、locked/offline、evm付きconsensus libtestの private_registered_tb1_pending_freeze が14.75秒で成功した。各ノードのfixtureディレクトリをStorageBudgetで走査した。以下のファイル割当はバイト単位。新規ノードは両試行ともgenesisで303,104 B。IBD中は通知直後から完了まで50 msの待機を挟んで走査した。
+
+| 時点 | 全UTXO行 | Archival | 採掘したPruned | 新規PrunedのIBD中の最大観測値（観測数） | 新規Prunedの再起動後 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 資料要求・未回答 | 47 | 1,499,136 | 1,495,040 | 823,296（8） | 831,488 |
+| End応答・case終了 | 52 | 1,531,904 | 1,630,208 | 835,584（8） | 839,680 |
+
+全観測点で各台30 GB以下、ボリューム空き12 GiB以上だった。要求時の新規IBD完了時はWAL・info logに761,856 B、残るactive DBに61,440 Bを計上した。再起動後はそれぞれ212,992 Bと618,496 B。走査には管理DBとアドレスDBを含む。予算との比較は観測時に行った。観測間の瞬間最大、APFS共有extentの実回収量、S3規模の定常増加率、圧縮・compaction中の公開容量予算は未検証。
