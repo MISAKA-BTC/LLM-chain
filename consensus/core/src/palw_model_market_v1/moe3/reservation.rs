@@ -54,6 +54,9 @@ impl SourceTerms {
 }
 
 impl SourceReservation {
+    pub fn source_point(&self) -> (Hash64, Hash64) {
+        (self.terms.source, self.terms.state_root)
+    }
     pub fn coinbase(&self) -> u128 {
         self.terms.coinbase
     }
@@ -73,6 +76,10 @@ impl SourceReservation {
     ) -> Result<Option<MarketQuote>, ReservationError> {
         let budget = self.allocation.models.get(&model).ok_or(ReservationError::UnknownModel)?;
         market.quote(*budget, limits).map_err(ReservationError::Accounting)
+    }
+
+    pub fn checkpoint_len(&self) -> std::io::Result<usize> {
+        borsh::object_length(&self.terms)
     }
 
     /// One row per source; a snapshot writer can persist only the changed row.

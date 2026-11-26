@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod assignment_journal;
 pub(crate) mod funding_relay;
+mod moe3_reservation;
 pub mod positive_journal;
 
 /// The layout the rows were written under. Bump on ANY change to the wrapped Borsh types or to
@@ -1197,6 +1198,91 @@ mod tests {
         let end = empty.len();
         empty[end - 8..].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(bincode::deserialize::<PalwDeltaRecordViewV1<'_>>(&empty).is_err());
+    }
+
+    #[test]
+    fn moe3_tip_and_reservation_survive_reopen_and_rejected_batch() {
+        use kaspa_consensus_core::palw_model_market_v1::moe3::reservation::ReservationBook;
+        let make_state = |word| {
+            let context = PalwBlockContextV2 { subsidy: 101, ..ctx(word, 100, 100) };
+            apply_palw_transition_v2(&PalwChainStateV2::genesis(), &params(), &context, &registrations(), None).unwrap()
+        };
+        let (a, da) = make_state(31);
+        let (b, db_delta) = make_state(32);
+        let mut book = ReservationBook::default();
+        for state in [&a, &b] {
+            book.reserve(state, 101, &[(Hash64::from_u64_word(1), 1)], None).unwrap();
+        }
+        let a_id = a.last_point().unwrap().block;
+        let a_row = book.get(a_id).unwrap();
+        const REOPEN_DIR: &str = "MISAKA_TEST_MOE3_REOPEN_DIR";
+        let open = |path: &std::path::Path| ConnBuilder::default().with_files_limit(10).with_db_path(path.to_owned()).build().unwrap();
+        if let Some(path) = std::env::var_os(REOPEN_DIR) {
+            let db = open(std::path::Path::new(&path));
+            let store = DbPalwStateV2Store::new(db, CachePolicy::Count(8));
+            assert_eq!(store.load_tip(&params()).unwrap().unwrap().1.state_root(), a.state_root());
+            let mut restored = ReservationBook::default();
+            store.restore_moe3_reservation(a_id, a.state_root(), a_row.checkpoint().0, &mut restored).unwrap();
+            assert_eq!(restored.get(a_id), Some(a_row));
+            return;
+        }
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let db = open(dir.path());
+        let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(8));
+        store.reindex_if_stale().unwrap();
+        let mut rejected = WriteBatch::default();
+        store.insert_delta_batch(&mut rejected, a_id, a.state_root(), &da).unwrap();
+        store.set_tip_batch(&mut rejected, a_id, &a).unwrap();
+        let (digest, ticket) = store.stage_moe3_reservation(&mut rejected, a_id, a.state_root(), a_row).unwrap();
+        let reader = rocksdb::DB::open_for_read_only(&rocksdb::Options::default(), dir.path(), false).unwrap();
+        assert!(reader.write(rejected).is_err());
+        drop(reader);
+        drop(ticket);
+        assert_eq!(store.tip_key().unwrap(), None);
+        assert!(!store.has_delta(a_id).unwrap());
+        assert!(store.restore_moe3_reservation(a_id, a.state_root(), digest, &mut ReservationBook::default()).is_err());
+        let mut previous = None;
+        for (state, delta) in [(&a, &da), (&b, &db_delta), (&a, &da)] {
+            let source = state.last_point().unwrap().block;
+            let mut batch = WriteBatch::default();
+            if let Some(detached) = previous {
+                store.delete_delta_batch(&mut batch, detached).unwrap();
+            }
+            store.insert_delta_batch(&mut batch, source, state.state_root(), delta).unwrap();
+            store.set_tip_batch(&mut batch, source, state).unwrap();
+            let before = batch.size_in_bytes();
+            let (_, ticket) = store.stage_moe3_reservation(&mut batch, source, state.state_root(), book.get(source).unwrap()).unwrap();
+            if previous.is_some() && source == a_id {
+                assert_eq!(batch.size_in_bytes(), before);
+            }
+            db.write(batch).unwrap();
+            previous = Some(source);
+            drop(ticket);
+            assert_eq!(store.tip_key().unwrap(), Some((source, state.state_root())));
+        }
+        drop(store);
+        drop(db);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env(REOPEN_DIR, dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        let db = open(dir.path());
+        let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(8));
+        assert_eq!(store.tip_key().unwrap(), Some((a_id, a.state_root())));
+        let mut cold = ReservationBook::default();
+        assert!(store.restore_moe3_reservation(a_id, b.state_root(), digest, &mut cold).is_err());
+        store.restore_moe3_reservation(a_id, a.state_root(), digest, &mut cold).unwrap();
+        assert_eq!(cold.get(a_id), Some(a_row));
+        assert!(!store.has_delta(db_delta.point.block).unwrap());
+        assert_eq!(store.state_root_of(a_id).unwrap(), a.state_root());
+        let mut conflict = ReservationBook::default();
+        conflict.reserve(&a, 99, &[(Hash64::from_u64_word(1), 1)], None).unwrap();
+        let mut batch = WriteBatch::default();
+        assert!(store.stage_moe3_reservation(&mut batch, a_id, a.state_root(), conflict.get(a_id).unwrap()).is_err());
+        assert!(batch.is_empty());
     }
 
     #[test]
