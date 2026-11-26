@@ -628,7 +628,7 @@ pub struct FlowContextInner {
     hub: Hub,
     orphans_pool: AsyncRwLock<OrphanBlocksPool>,
     shared_block_requests: Arc<Mutex<HashMap<BlockHash, RequestScopeMetadata>>>,
-    transactions_spread: AsyncRwLock<TransactionsSpread>,
+    transactions_spread: Arc<AsyncRwLock<TransactionsSpread>>,
     shared_transaction_requests: Arc<Mutex<HashMap<TransactionId, RequestScopeMetadata>>>,
     // kaspa-pq EVM Lane §14.2: pending-EVM-tx gossip state, fully separate from
     // the UTXO tx spread (independent queue, longer batching interval).
@@ -1002,7 +1002,7 @@ impl FlowContext {
                     OrphanBlocksPool::new(max_orphans).with_exec_v2(config.params.palw_exec_payload_v2_fence()),
                 ),
                 shared_block_requests: Arc::new(Mutex::new(HashMap::new())),
-                transactions_spread: AsyncRwLock::new(TransactionsSpread::new(hub.clone())),
+                transactions_spread: Arc::new(AsyncRwLock::new(TransactionsSpread::new(hub.clone()))),
                 shared_transaction_requests: Arc::new(Mutex::new(HashMap::new())),
                 evm_transactions_spread: AsyncRwLock::new(EvmTransactionsSpread::new(hub.clone())),
                 shared_evm_transaction_requests: Arc::new(Mutex::new(HashMap::new())),
@@ -2364,13 +2364,9 @@ impl FlowContext {
         self.transactions_spread.write().await.mempool_scanning_is_done()
     }
 
-    /// Add the given transactions IDs to a set of IDs to broadcast. The IDs will be broadcasted to all peers
-    /// within transaction Inv messages.
-    ///
-    /// The broadcast itself may happen only during a subsequent call to this function since it is done at most
-    /// after a predefined interval or when the queue length is larger than the Inv message capacity.
+    /// Queue native transaction announcements, including the tail of an idle batch.
     pub async fn broadcast_transactions<I: IntoIterator<Item = TransactionId>>(&self, transaction_ids: I, should_throttle: bool) {
-        self.transactions_spread.write().await.broadcast_transactions(transaction_ids, should_throttle).await
+        TransactionsSpread::broadcast_transactions(&self.transactions_spread, transaction_ids, should_throttle).await
     }
 
     /// §14.2: queue pending-EVM-tx hashes for inv broadcast to EVM-relay-capable
