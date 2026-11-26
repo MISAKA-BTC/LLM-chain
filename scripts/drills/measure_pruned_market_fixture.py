@@ -16,6 +16,8 @@ TEST = 'registered_market_pruned_node_catches_up_over_tcp'
 
 def sample(root):
     by_role = {'archive': 0, 'pruned': 0, 'other': 0}
+    logical = dict.fromkeys(by_role, 0)
+    breakdown = {role: {} for role in by_role}
     seen = set()
     def walk_error(error):
         if not isinstance(error, FileNotFoundError):
@@ -36,9 +38,20 @@ def sample(root):
                 continue  # compaction or fixture teardown
             inode = info.st_dev, info.st_ino
             if stat.S_ISREG(info.st_mode) and inode not in seen:
-                by_role[role] += info.st_blocks * 512
+                allocated = info.st_blocks * 512
+                by_role[role] += allocated
+                logical[role] += info.st_size
+                if name.endswith('.log') and name[:-4].isdigit():
+                    kind = 'rocksdbWal'
+                elif name.endswith(('.sst', '.ldb')):
+                    kind = 'rocksdbTable'
+                else:
+                    kind = 'otherFiles'
+                totals = breakdown[role].setdefault(kind, [0, 0])
+                totals[0] += info.st_size
+                totals[1] += allocated
                 seen.add(inode)
-    return by_role
+    return by_role, logical, breakdown
 
 
 def measure(binary, parent):
@@ -48,6 +61,7 @@ def measure(binary, parent):
         root = Path(temp)
         log = root / 'fixture.log'
         samples = []
+        at_peak = {}
         with log.open('xb') as stream:
             start = time.monotonic()
             free = shutil.disk_usage(root).free
@@ -59,7 +73,12 @@ def measure(binary, parent):
                     elapsed = time.monotonic() - start
                     if elapsed > 90:
                         raise TimeoutError(TEST)
-                    samples.append(dict(seconds=round(elapsed, 3), **sample(root)))
+                    allocated, logical, breakdown = sample(root)
+                    for role, size in allocated.items():
+                        if role not in at_peak or size > at_peak[role]['allocatedBytes']:
+                            at_peak[role] = dict(seconds=round(elapsed, 3), allocatedBytes=size,
+                                                 logicalBytes=logical[role], files=breakdown[role])
+                    samples.append(dict(seconds=round(elapsed, 3), **allocated))
                     time.sleep(0.05)
             finally:
                 if worker.poll() is None:
@@ -75,6 +94,7 @@ def measure(binary, parent):
         return dict(test=TEST, binarySha256=digest, freeBytesAtStart=free,
                     sampledPeakAllocatedBytes=peaks,
                     sampledCombinedPeakBytes=max(sum(row[r] for r in peaks) for row in samples),
+                    categoryByteOrder=['logical', 'allocated'], atRoleAllocationPeak=at_peak,
                     comparisons=comparisons, samples=samples)
 
 
