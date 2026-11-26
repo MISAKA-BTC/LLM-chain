@@ -302,12 +302,14 @@ impl Moe2PreDrawQuote {
         state: &PalwChainStateV2,
         daa: u64,
     ) -> Result<Moe2ModelAllocation, Moe2SettlementError> {
-        use crate::palw_model_tier_v1::palw_model_tier_of_v1;
+        use crate::palw_model_tier_v1::palw_model_tier_at_v1;
         use Moe2SettlementError::*;
         if crate::palw_model_pause_v1::blocks_new_effect(state, params, self.model, daa) {
             return Err(ModelBurnPaused);
         }
-        let catalog = params.model_tier_v1().filter(|c| c.active_at(daa)).ok_or(UnknownRegistration)?;
+        if !params.model_tier_v1().is_some_and(|catalog| catalog.active_at(daa)) {
+            return Err(UnknownRegistration);
+        }
         let class = state.class(&self.model).ok_or(UnknownRegistration)?;
         if self.valid_from < from
             || class.artifact_root != self.artifact_root
@@ -318,8 +320,8 @@ impl Moe2PreDrawQuote {
         {
             return Err(UnknownClaimContext);
         }
-        let approved =
-            palw_model_tier_of_v1(Some(catalog), &self.model, &self.artifact_root, class.registrant_bond.is_none(), daa).is_approved();
+        // A fork edition may name a TIR model by its bound container root.
+        let approved = palw_model_tier_at_v1(state, params, &self.model, daa).is_approved();
         match (approved, state.model_market(&self.model)) {
             (true, None) if daa >= from => Ok(Moe2ModelAllocation::Core),
             (false, Some(market)) if class.registered_daa >= from => Ok(Moe2ModelAllocation::Additional(*market)),

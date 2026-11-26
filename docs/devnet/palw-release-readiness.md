@@ -1919,3 +1919,11 @@ Rust 1.93.0、locked/offline、evm付きのconsensus libtest private_registered_
 この試験はprivate設定の独立したconsensus managerとTCPピアを使う。常駐kaspadを別々のOSプロセスとして起動し、資料不足の検出から署名・自動配信・受理までを一続きに通す条件は残る。
 
 同じRust・Cargo profileで cargo test --locked --offline -p kaspad --lib palw_tb1_holder -- --test-threads=1 を実行し、7件成功（1.00秒）。常駐holderのReadyFees入口では、受賞IDを固定しない自動走査で本文不足を検知し、ページ末尾に到達した後、同じ先端で資料を供給すると、本文がある場合と同一の要求・参照ペイロードを含む資金付き取引2本を作成した。
+
+### 第22回　forkカタログのコンテナrootと報酬予約
+
+TIRモデルは台帳にinventory rootで登録され、forkカタログには認証済みのコンテナrootでも指定できる。MAD2追加モデル投票に使う分類と、MOE2の新規予算予約・報酬見積りの分類が異なっていた。旧実装ではカタログの発効後も、追加モデル市場を持つ同一モデルに対し、1000 sompiの報酬と1961 sompiの責任額を予約可能と判定した。修正は選択状態・対象DAAを引数に取る既存のtier判定を予算予約と見積りにも適用する。
+
+短時間fixtureで実際のTIR bindingをfoldし、次のDAAでそのコンテナrootを指定する年次カタログを構成した。市場・bond予算は試験入力とした。市場がある場合は発効直前の予算要求が通り、発効位置ではUnknownRegistrationになった。市場がない場合は逆の境界となり、発効後の見積りはMiner 1000 sompi、Panel 0、Option配分なしだった。同じ先端に市場が残る場合は見積りも拒否した。これはカタログ適用後の予約条件の検査であり、BFTのYESがfork登録・カタログ・採用根拠を原子的に作成する遷移、市場のdrain、実際の支払はこのfixtureの対象外。
+
+Rust 1.93.0、locked/offline、evm付きの kaspa-consensus-core libtest で tir_catalog_tier_reaches が1件（0.17秒）、moe2_ が3件、palw_model_market_v1::moe2:: が8件成功した。旧実装での誤った予約許可も同じコンテナを用いた回帰試験で確認した。
