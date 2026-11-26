@@ -1761,3 +1761,9 @@ Rust 1.93.0、locked/offline、evm付きkaspa-consensusで、MISAKA_PRIVATE_MARK
 | Pruned再起動 | 929792 | 651264 | 1859584 |
 
 各行は状態一致を確認した時点の計測。30 GBの予算は試験プロセス内で共有した。独立した各実ノードのstaging・compaction中のピーク、保存S3全履歴のPruned IBD、停止・解除の全裁定は別途検証を要する。
+
+### Archival設定の永続化とPruned IBDの世代切替時の割当
+
+Factoryが既存の管理DBを開いてArchival設定を切り替える際に、変更後のフラグを書き込んで管理WALを同期する。従来はバッチを作って破棄しており、他のメタデータ更新より先に再起動すると、kaspad起動時のArchival→Pruned確認に古い値が渡り得た。管理DBを切替ごとに閉じて再オープンし、true→false→trueの各状態を確認した。Rust 1.93.0、evm付きkaspa-consensus libtestの g14_orphan_dir_tests は2件成功。既に古い値だけが記録されているDBの過去のモードは復元できない。電源断とdaemonの対話プロンプトは試験していない。
+
+同じバイナリで MISAKA_PRIVATE_MARKET_STORAGE_CAP=1 を設定し、scripts/drills/measure_pruned_market_fixture.py にlibtestのパスとscratch親ディレクトリを渡した。TCP同期と再編成・再起動後を含む5地点の照合が完了。開始から1.372秒の走査で、Pruned側の旧DBに192,512 B、新DBに94,208 B、重複inodeを除く合計286,720 Bの割当を観測した。Pruned側の管理DB等を含む観測最大値は745,472 B、fixture全体は2,097,152 B。走査間に生じたピークとAPFSの共有extentは測定範囲外。実S3規模でのstagingおよびcompaction予算は未検証。[測定結果](../evidence/palw/pruned-ibd-2026-11-25/market-tcp-generation-overlap.json)

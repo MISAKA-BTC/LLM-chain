@@ -19,6 +19,9 @@ def sample(root):
     logical = dict.fromkeys(by_role, 0)
     breakdown = {role: {} for role in by_role}
     seen = set()
+    pruned_generations = {}
+    generation_inodes = set()
+    unique_generation_bytes = 0
     def walk_error(error):
         if not isinstance(error, FileNotFoundError):
             raise error
@@ -31,13 +34,25 @@ def sample(root):
             role = 'pruned'
         else:
             role = 'other'
+        generation = None
+        if role_dir == 'pruned' and len(parts) >= 4:
+            name = parts[3]
+            if name.startswith('consensus-') and name.removeprefix('consensus-').isdigit():
+                generation = pruned_generations.setdefault(name, {})
         for name in names:
             try:
                 info = (Path(folder) / name).lstat()
             except FileNotFoundError:
                 continue  # compaction or fixture teardown
             inode = info.st_dev, info.st_ino
-            if stat.S_ISREG(info.st_mode) and inode not in seen:
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if generation is not None:
+                generation[inode] = info.st_blocks * 512
+                if inode not in generation_inodes:
+                    unique_generation_bytes += info.st_blocks * 512
+                    generation_inodes.add(inode)
+            if inode not in seen:
                 allocated = info.st_blocks * 512
                 by_role[role] += allocated
                 logical[role] += info.st_size
@@ -51,7 +66,8 @@ def sample(root):
                 totals[0] += info.st_size
                 totals[1] += allocated
                 seen.add(inode)
-    return by_role, logical, breakdown
+    generations = {name: sum(files.values()) for name, files in pruned_generations.items()}
+    return by_role, logical, breakdown, generations, unique_generation_bytes
 
 
 def measure(binary, parent):
@@ -62,6 +78,7 @@ def measure(binary, parent):
         log = root / 'fixture.log'
         samples = []
         at_peak = {}
+        overlap_peak = None
         with log.open('xb') as stream:
             start = time.monotonic()
             free = shutil.disk_usage(root).free
@@ -73,7 +90,12 @@ def measure(binary, parent):
                     elapsed = time.monotonic() - start
                     if elapsed > 90:
                         raise TimeoutError(TEST)
-                    allocated, logical, breakdown = sample(root)
+                    allocated, logical, breakdown, generations, unique_bytes = sample(root)
+                    if sum(size > 0 for size in generations.values()) >= 2 and (
+                        overlap_peak is None or unique_bytes > overlap_peak['uniqueAllocatedBytes']
+                    ):
+                        overlap_peak = dict(seconds=round(elapsed, 3), uniqueAllocatedBytes=unique_bytes,
+                                            byDirectory=generations)
                     for role, size in allocated.items():
                         if role not in at_peak or size > at_peak[role]['allocatedBytes']:
                             at_peak[role] = dict(seconds=round(elapsed, 3), allocatedBytes=size,
@@ -95,6 +117,7 @@ def measure(binary, parent):
                     sampledPeakAllocatedBytes=peaks,
                     sampledCombinedPeakBytes=max(sum(row[r] for r in peaks) for row in samples),
                     categoryByteOrder=['logical', 'allocated'], atRoleAllocationPeak=at_peak,
+                    sampledPrunedGenerationOverlapPeak=overlap_peak,
                     comparisons=comparisons, samples=samples)
 
 

@@ -237,8 +237,8 @@ impl MultiConsensusManagementStore {
         let mut metadata = self.metadata.read().unwrap();
         if metadata.is_archival_node != is_archival_node {
             metadata.is_archival_node = is_archival_node;
-            let mut batch = WriteBatch::default();
-            self.metadata.write(BatchDbWriter::new(&mut batch), &metadata).unwrap();
+            self.metadata.write(DirectDbWriter::new(&self.db), &metadata).unwrap();
+            self.sync_metadata().expect("persist the archival mode before consensus generation cleanup");
         }
     }
 
@@ -700,6 +700,24 @@ impl ConsensusFactory for Factory {
 #[cfg(test)]
 mod g14_orphan_dir_tests {
     use super::*;
+
+    #[test]
+    fn archival_mode_survives_cold_reopen_without_another_metadata_write() {
+        use kaspa_database::prelude::ConnBuilder;
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let open = || {
+            let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+            MultiConsensusManagementStore::new(db)
+        };
+        let mut store = open();
+        assert!(!store.is_archival_node().unwrap());
+        for archival in [true, false, true] {
+            store.set_is_archival_node(archival);
+            drop(store);
+            store = open();
+            assert_eq!(store.is_archival_node().unwrap(), archival);
+        }
+    }
 
     #[test]
     fn only_unnamed_consensus_dirs_below_the_active_key_are_orphans() {
