@@ -1809,3 +1809,13 @@ Rust 1.93.0、locked/offlineで kaspa-p2p-flows のlibtestを使用。idle_nativ
 上記のTCP fixtureで受信側をPruned設定にした。受信側は自身のmempoolから得たテンプレートをheartbeatブロックとして通常の合意入口に提出し、そのハッシュをArchival送信側へ通知する。送信側はTCPでブロックを取得する。両側で選択先端、UTXO検証済みステータス、保存されたPALW state rootの一致を確認した。資料要求では両DBの未回答caseが今回の要求ブロックを指し、応答では両DBのcaseが終了し、それぞれの保存ブロック本文から認証済みEnd開示を取得できた。元の裁定fixtureにも受信ノードのブロックをそのまま渡し、End裁定まで完了した。
 
 直前節の同じフラグ・libtestで1件成功（13.08秒）。この回の要求ブロックは 0a57444113fe、対応するstate rootは 9453bfcb72fe。End応答ブロックは bb858d8b9f2b、state rootは f0691dbe4229（各先頭12桁）。各再送時点の採択済みDBから独立したチェックポイントを作成した。鍵、資金、時刻、PoW省略はprivate fixtureの設定。常駐holderからの自動発行、fresh IBD、実際のディスク回収後の同じ開示の取得、全対象状態の容量予算はこの試験の対象外。
+
+### 新規Pruned IBDで再現したQF1 Original本文の欠落（未解消）
+
+直前節の同じ試験に MISAKA_PRIVATE_QF1_FRESH_IBD=1 を加えると、genesisとpremineだけを持つ3台目がTCPでArchivalノードに接続する。受理条件にはstaging DBへの世代交代、UTXOの同期、資料ブロックの選択、未回答caseまたはEnd資料の読戻し、3台のPALW root一致を含む。失敗時のOriginal読取りは、DBキー欠落、ローカル容量不足、ストア読取り異常を区別する。
+
+深さ12の調査ではDAA 27の同じ選択ブロックでdeltaを比較した。既存fixtureが受理後に追加したFrontierとtable 136のfloorは元DBだけにあり、本文を再生した新規DBにはなかった。後続ヘッダーの親root検査が不一致を検出した。この成熟入力をブロックから再生できたという証拠には使えない。
+
+深さ4の隔離fixtureでは成熟入力が取得済みsnapshotに入り、その後の資料要求の再生に進んだ。stagingを採用してUTXOを取り込んだ後、prepare_qf1_material_request が選択済みOriginalのヘッダーを読み、BlockTransactionsの本文キー欠落を検出した。受信ノードは仮想状態の解決を保留し、接続を維持した。RUST_LOG=kaspa_consensus::pipeline::virtual_processor::utxo_validation=debug,kaspa_p2p_flows::ibd=info で元ブロック、欠落したストアキー、IBD保留を確認できる。Rust 1.93.0、evm付き、locked/offlineの新規IBD試験は12.19秒で失敗。要求に続くEnd応答の新規IBD検査には到達していない。同じバイナリで追加変数を外した既存2台の配送・ブロック生成・End裁定は12.92秒で成功した。
+
+公開条件には、期限内に必要なOriginalの認証可能な資料を新規ノードに配送し、再起動・再編成後にも必要期間だけ参照できることが残る。今回の変更は取得失敗の分類と再現まで。

@@ -1132,15 +1132,27 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     let tip = prefix.get_sink();
     let timestamp = prefix.get_header(tip).unwrap().timestamp;
     let dir = kaspa_database::utils::get_kaspa_tempdir();
-    let (_, _, premine, _) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
+        unreachable!()
+    };
+    let (_, _, premine, floats) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
     let clock = FixtureClockV1::new(timestamp);
     let answering = prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some();
-    let start = |role: &str, listen, cfg: &Config| {
+    let start = |role: &str, listen, cfg: &Config, fresh: bool| {
         let root = dir.path().join(role);
         std::fs::create_dir(&root).unwrap();
         let management = ConnBuilder::default().with_files_limit(20).with_db_path(root.join("management")).build().unwrap();
-        prefix.checkpoint_database(&reserve_existing_entry_v1(management.clone(), &root));
-        let (tx, _rx) = async_channel::unbounded();
+        let path = reserve_existing_entry_v1(management.clone(), &root);
+        if fresh {
+            let db = ConnBuilder::default().with_files_limit(20).with_db_path(path).build().unwrap();
+            let (tx, _rx) = async_channel::unbounded();
+            let seed = t12_genesis_chain_on(TestConsensus::with_db(db, cfg, tx), cfg, bundle, &premine, &floats);
+            assert_eq!(seed.sink(), cfg.params.genesis.hash);
+            assert!(seed.ctx.consensus.get_header(tip).is_err());
+        } else {
+            prefix.checkpoint_database(&path);
+        }
+        let (tx, rx) = async_channel::unbounded();
         let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
         let factory = Factory::retained_wire_fixture_v1(
             management,
@@ -1152,13 +1164,13 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             &cfg.params.consensus_params_id().to_string(),
             clock.clone(),
         );
-        WireNode::start(factory, cfg, notifications, root.join("addresses"), listen)
+        (WireNode::start(factory, cfg, notifications, root.join("addresses"), listen), rx)
     };
     assert!(cfg.is_archival);
-    let source = start("payer", true, cfg);
+    let (source, _payer_notifications) = start("payer", true, cfg, false);
     let mut pruned = cfg.clone();
     pruned.is_archival = false;
-    let target = start("recipient", false, &pruned);
+    let (target, _recipient_notifications) = start("recipient", false, &pruned, false);
     let session = source.manager.consensus().unguarded_session();
     let remote = target.manager.consensus().unguarded_session();
     assert!(target.flow.is_nearly_synced(&remote).await, "relay fixture needs a current sink");
@@ -1216,10 +1228,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     })
     .await
     .expect("payer must select recipient's block over TCP");
-    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
-        unreachable!()
-    };
-    let roots = [&recipient, &payer].map(|node| {
+    let checked_root = |node: &crate::consensus::Consensus| {
         assert_eq!(node.block_status(hash), BlockStatus::StatusUTXOValid);
         let (selected, state) = node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
         assert_eq!(selected, hash);
@@ -1234,9 +1243,41 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             assert_eq!(case.expect("material case opened").request_block(), hash);
         }
         state.state_root()
-    });
-    assert_eq!(roots[0], roots[1]);
-    eprintln!("QF1 remote block {hash} from {tip} selected by both peers, root {}", roots[0]);
+    };
+    let root = checked_root(&payer);
+    assert_eq!(root, checked_root(&recipient));
+    if std::env::var_os("MISAKA_PRIVATE_QF1_FRESH_IBD").is_some() {
+        let (fresh, _fresh_notifications) = start("fresh", false, &pruned, true);
+        let previous_directory = fresh.factory.retained_fixture_active_directory_v1();
+        fresh.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+        while source.flow.hub().peers_query(false) < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        source.announce(hash).await;
+        loop {
+            let active = fresh.factory.retained_fixture_active_consensus_v1();
+            if active.get_sink() == hash && active.is_pruning_utxoset_stable() && !fresh.flow.is_ibd_running() {
+                break;
+            }
+            if !fresh.flow.is_ibd_running() && fresh.reset.0.load(Ordering::Relaxed) > 0 && active.is_pruning_utxoset_stable() {
+                let sink = active.get_sink();
+                let origin = prefix.palw_qf1_original_block(tip, original).unwrap().unwrap();
+                panic!("fresh peer stopped at {sink} before material block {hash}; Original {origin} header present {}, body present {}", active.get_header(origin).is_ok(), active.get_block(origin).is_ok());
+            }
+            assert!(fresh.flow.hub().has_peers(), "fresh QF1 peer disconnected during IBD");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("fresh QF1 node must catch up over TCP");
+        assert_ne!(fresh.factory.retained_fixture_active_directory_v1(), previous_directory);
+        assert!(fresh.reset.0.load(Ordering::Relaxed) > 0);
+        let imported = fresh.factory.retained_fixture_active_consensus_v1();
+        assert_eq!(imported.pruning_point(), payer.pruning_point());
+        assert_eq!(root, checked_root(&imported));
+        eprintln!("QF1 fresh Pruned IBD reached {hash} at point {}, root {root}", imported.pruning_point());
+        drop(imported);
+        fresh.stop().await;
+    }
     drop((recipient, payer));
     drop((session, remote));
     target.stop().await;

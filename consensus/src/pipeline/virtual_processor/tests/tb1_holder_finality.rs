@@ -3240,7 +3240,14 @@ async fn run(stable: bool, registered: bool) {
         if native_certificate_fixture() {
             // The burn fixture switches a two-block spend and acceptance pair below finality.
             config.params.blockrate.finality_depth = if config.params.private_mad2_burn_policy().is_some() { 8 } else { 1 };
-            config.params.blockrate.pruning_depth = 12;
+            // The native certificate fixture supplies maturity outside a block transition.
+            // Keep those fixture inputs below the imported point for the QF1 suffix test.
+            config.params.blockrate.pruning_depth = if std::env::var_os("MISAKA_PRIVATE_QF1_FRESH_IBD").is_some() {
+                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
+                4
+            } else {
+                12
+            };
             config.is_archival = true;
         }
         let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };

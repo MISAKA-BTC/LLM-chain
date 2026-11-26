@@ -2726,9 +2726,18 @@ impl VirtualStateProcessor {
         if expected_marker.is_some_and(|expected| expected != marker) || state.qf1_material_request_exists(reference.claim, request.actor()) {
             return Ok(None);
         }
-        let missing = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
-        let header = self.headers_store.get_header(draw.original_block).map_err(missing)?;
-        let body = self.block_transactions_store.get(draw.original_block).map_err(missing)?;
+        let read_fault = |part: &str, error: kaspa_database::prelude::StoreError| {
+            use kaspa_database::prelude::StoreError;
+            log::debug!("QF1 material request for {} at {parent}: Original {} {part}: {error}", draw.original, draw.original_block);
+            let fault = match error {
+                StoreError::KeyNotFound(_) => PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                StoreError::LocalResourceUnavailable(_) => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+                _ => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            };
+            PalwLocalTransitionFaultV1::Context(fault)
+        };
+        let header = self.headers_store.get_header(draw.original_block).map_err(|error| read_fault("header", error))?;
+        let body = self.block_transactions_store.get(draw.original_block).map_err(|error| read_fault("body", error))?;
         let original = kaspa_consensus_core::block::Block::from_arcs(header, body);
         kaspa_consensus_core::palw_tb1::verify_accepted_body(&original, draw.original_block).map_err(|e| match e {
             NativeDecodeErrorV1::Resource(why) => PalwLocalTransitionFaultV1::Resource(why),
