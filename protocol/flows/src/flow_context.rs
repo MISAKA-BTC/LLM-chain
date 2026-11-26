@@ -625,6 +625,8 @@ pub struct FlowContextInner {
     // The final Config is immutable. Its Params hashes include the full genesis registry;
     // neither reconnecting a peer nor reviewing an IBD candidate should serialize it again.
     boot_consensus_ids: OnceLock<BootConsensusIdsV1>,
+    /// At cold start the selected ledger survives but the authenticated Original cache is empty.
+    pub(crate) qf1_cold_material: tokio::sync::OnceCell<()>,
     hub: Hub,
     orphans_pool: AsyncRwLock<OrphanBlocksPool>,
     shared_block_requests: Arc<Mutex<HashMap<BlockHash, RequestScopeMetadata>>>,
@@ -1035,6 +1037,7 @@ impl FlowContext {
                 orphan_resolution_range,
                 max_orphans,
                 config,
+                qf1_cold_material: Default::default(),
                 boot_consensus_ids: OnceLock::new(),
                 mining_rule_engine,
             }),

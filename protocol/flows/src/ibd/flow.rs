@@ -237,6 +237,19 @@ impl IbdFlow {
     }
 
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
+        // A restarted node at the same sink as its peers may never enter IBD.
+        // Refill the volatile Original cache even when there are no missing suffix blocks.
+        // A failed or cancelled fetch leaves the next peer eligible to supply the data.
+        if !self.ctx.config.is_archival && self.ctx.config.params.private_tb1_panel_policy().is_some() {
+            let ctx = self.ctx.clone();
+            ctx.qf1_cold_material.get_or_try_init(|| async {
+                let session = ctx.consensus().unguarded_session();
+                if session.async_is_pruning_utxoset_stable().await {
+                    self.sync_qf1_original_material(&session).await?;
+                }
+                Ok::<(), ProtocolError>(())
+            }).await?;
+        }
         loop {
             // Two things can wake this flow. Its peer offering a chain to sync from, or a
             // nomination to go check what some peer is claiming. Only one IBD runs at a time, but

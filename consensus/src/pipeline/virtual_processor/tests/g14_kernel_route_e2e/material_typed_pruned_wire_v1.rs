@@ -1138,6 +1138,21 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     let (_, _, premine, floats) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
     let clock = FixtureClockV1::new(timestamp);
     let answering = prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some();
+    let open = |root: PathBuf, management, listen, cfg: &Config| {
+        let (tx, rx) = async_channel::unbounded();
+        let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
+        let factory = Factory::retained_wire_fixture_v1(
+            management,
+            cfg,
+            root.clone(),
+            notifications.clone(),
+            &premine,
+            cfg.params.genesis.hash,
+            &cfg.params.consensus_params_id().to_string(),
+            clock.clone(),
+        );
+        (WireNode::start(factory, cfg, notifications, root.join("addresses"), listen), rx)
+    };
     let start = |role: &str, listen, cfg: &Config, fresh: bool| {
         let root = dir.path().join(role);
         std::fs::create_dir(&root).unwrap();
@@ -1152,19 +1167,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         } else {
             prefix.checkpoint_database(&path);
         }
-        let (tx, rx) = async_channel::unbounded();
-        let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
-        let factory = Factory::retained_wire_fixture_v1(
-            management,
-            cfg,
-            root.clone(),
-            notifications.clone(),
-            &premine,
-            cfg.params.genesis.hash,
-            &cfg.params.consensus_params_id().to_string(),
-            clock.clone(),
-        );
-        (WireNode::start(factory, cfg, notifications, root.join("addresses"), listen), rx)
+        open(root, management, listen, cfg)
     };
     assert!(cfg.is_archival);
     let (source, _payer_notifications) = start("payer", true, cfg, false);
@@ -1284,8 +1287,42 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             assert_eq!(root, checked_root(&imported));
         }
         eprintln!("QF1 fresh Pruned IBD reached {hash} at point {}, root {root}", imported.pruning_point());
+        let directory = fresh.factory.retained_fixture_active_directory_v1();
         drop(imported);
         fresh.stop().await;
+        let cold_root = dir.path().join("fresh");
+        let management = ConnBuilder::default().with_files_limit(20).with_db_path(cold_root.join("management"))
+            .with_create_if_missing(false).build().unwrap();
+        let (cold, _notifications) = open(cold_root, management, false, &pruned);
+        assert_eq!(cold.factory.retained_fixture_active_directory_v1(), directory);
+        let reopened = cold.factory.retained_fixture_active_consensus_v1();
+        assert_eq!(reopened.get_sink(), hash);
+        assert_eq!(checked_root(&reopened), root);
+        if !answering {
+            let origin = payer.palw_qf1_original_block(hash, original).unwrap().unwrap();
+            let missing = || reopened.palw_qf1_missing_original_page(hash, None).unwrap().0.contains(&(original, origin));
+            assert!(missing(), "cold node must recover an actual missing Original");
+            let (short_source, _short_notifications) = start("short-source", true, cfg, true);
+            assert!(short_source.factory.retained_fixture_active_consensus_v1().get_block(origin).is_err());
+            cold.adaptor.connect_peer_with_retries(short_source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while cold.flow.hub().has_peers() || short_source.flow.hub().has_peers() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await.expect("unavailable IBD body closes the unsuccessful source connection");
+            assert!(missing());
+            assert_eq!(reopened.get_sink(), hash);
+            short_source.stop().await;
+            cold.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while missing() { tokio::time::sleep(Duration::from_millis(20)).await; }
+            }).await.expect("a peer at the same sink must resupply the Original without another block announcement");
+            assert!(reopened.get_block(origin).is_err());
+            assert_eq!(reopened.get_sink(), hash);
+            assert_eq!(checked_root(&reopened), root);
+        }
+        drop(reopened);
+        cold.stop().await;
     }
     drop((recipient, payer));
     drop((session, remote));
