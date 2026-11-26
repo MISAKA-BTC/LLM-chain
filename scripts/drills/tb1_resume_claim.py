@@ -86,7 +86,21 @@ def holder_cut(generator, close, source, saved, meta):
     return cut
 
 
-def run(node, generator, close, source, work, producer_peer=3, with_holders=False):
+def replay_retained_attempt(generator, config, block_file, accepted, capture):
+    row = accepted['claim']
+    replay_args = [generator, '--replay-attempt', config, block_file, row['acceptedBlock'], row['claimId'], capture]
+    answer = capture.with_suffix('.answer')
+    if answer.is_file():
+        replay_args.append(answer)
+    replay = json.loads(subprocess.check_output(replay_args, timeout=30))
+    require(replay['matchedBytes'] == accepted['retainedBytes'] and replay['outputRoot'] == accepted['outputRoot'],
+            'replay differs from original four-peer acceptance')
+    if answer.is_file():
+        require(replay.get('matchedAnswerBytes') == answer.stat().st_size, 'retained answer was not verified')
+    return replay
+
+
+def run(node, generator, close, source, work, producer_peer=3, with_holders=False, replay_generator=None):
     saved = json.loads((source / 'result.json').read_bytes())
     require(saved['nodeExitCodes'] == [0] * 4, 'source peers did not close cleanly')
     accepted = saved['acceptedAttempt']
@@ -214,13 +228,7 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
                 panelAssignments=panel_states, claimId=row['claimId'], observations=observed, history=history,
                 producer={k: status[k] for k in ('draws','producedBlocks','producerReason')}, nodeExitCodes=exits)
     (work / 'peer-observation.json').write_text(json.dumps(observation, indent=2) + '\n')
-    replay_args = [generator, '--replay-attempt', config, block_file, row['acceptedBlock'], row['claimId'], capture]
-    answer = capture.with_suffix('.answer')
-    if answer.is_file():
-        replay_args.append(answer)
-    replay = json.loads(subprocess.check_output(replay_args, timeout=30))
-    require(replay['matchedBytes'] == accepted['retainedBytes'] and replay['outputRoot'] == accepted['outputRoot'],
-            'replay differs from original four-peer acceptance')
+    replay = replay_retained_attempt(replay_generator or generator, config, block_file, accepted, capture)
     files = retained_peer_files(work, row['claimId'], capture.read_bytes())
     return dict(**observation, replay=replay, retainedFiles=files)
 
@@ -229,6 +237,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ('node','generator','close','source','work'):
         parser.add_argument('--' + flag, required=True, type=Path)
+    parser.add_argument('--replay-generator', type=Path, help='offline verifier for the retained capture and answer; defaults to --generator')
     parser.add_argument('--producer-peer', type=int, choices=range(4), default=3,
                         help='run one producer on the chosen funded node, keeping panels on peers 0 through 2')
     parser.add_argument('--with-holders', action='store_true',
