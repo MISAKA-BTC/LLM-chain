@@ -831,7 +831,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         (management, root, db)
     };
     let (source_management, source_root, source_path) = setup("archive");
-    let (mut cfg, bundle, premine, floats, [class, branch_class], branches) = market_wire_source(&source_path).await;
+    let (mut cfg, bundle, premine, floats, [class, branch_class], claim, branches) = market_wire_source(&source_path).await;
     let genesis = cfg.params.genesis.hash;
     let (target_management, target_root, target_path) = setup("pruned");
     let (source_tx, _source_rx) = async_channel::unbounded();
@@ -916,6 +916,30 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         let archived = a.pruning_point_palw_state_shared_v1(point).expect("archival snapshot");
         let imported = b.pruning_point_palw_state_shared_v1(point).expect("pruned snapshot");
         assert!(archived.model_markets.contains_key(&class) && archived.tir_classes.contains_key(&class));
+        let active_claim = left.claim(&claim).expect("pending claim on the selected chain");
+        assert!(!active_claim.phase.is_terminal());
+        assert!(active_claim.reserved > 0 && active_claim.escrowed_reward > 0);
+        assert!(a.get_header(point).unwrap().blue_score < active_claim.accepted_blue_score);
+        assert!(!imported.claims.contains_key(&claim));
+        assert_eq!(Some(active_claim), right.claim(&claim));
+        for (node, state) in [(&a, &left), (&b, &right)] {
+            use kaspa_consensus_core::{
+                palw_attempt_v2::{PalwAttemptEnvelopeV2, attempt_id_v2},
+                palw_security_certification_v1::{checked_pruning_progress_ceiling_v1, palw_claim_certification_status_v1},
+            };
+            let row = state.claim(&claim).unwrap();
+            assert_eq!(palw_claim_certification_status_v1(state, &bundle.state, &claim, row), "pending");
+            assert_eq!(checked_pruning_progress_ceiling_v1(state, &bundle.state), Ok(Some(row.accepted_blue_score - 1)));
+            let block = node.get_block(row.accepted_block).expect("retained attempt block body");
+            assert!(!block.transactions.is_empty());
+            let signed = PalwAttemptEnvelopeV2::decode_wire(&block.header.palw_commitment).unwrap();
+            assert_eq!(attempt_id_v2(&signed.attempt), claim);
+            assert_eq!((signed.attempt.trace_root, signed.attempt.execution_root), (row.trace_root, row.execution_root));
+        }
+        eprintln!(
+            "pending claim={claim} escrow={} reserved={} phase={:?}",
+            active_claim.escrowed_reward, active_claim.reserved, active_claim.phase
+        );
         assert!(**archived == **imported, "pruning boundary carriage differs");
         assert_eq!(a.palw_tir_class_record_v1(class), b.palw_tir_class_record_v1(class));
         assert!(left == right, "archival and pruned primary rows or derived indices diverged");

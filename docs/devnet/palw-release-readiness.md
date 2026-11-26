@@ -1562,3 +1562,13 @@ Pruned用snapshotの復元時にも、残っているEXEC予約の消費件数�
 通常MOE2の価格確定は未達。RFC-0064のRは認証済みcanonical claimの仕事価格・tier・資本配分・発行上限を反映した額で、予約上限からは確定しない。通常ノードのaward検査は価格状態復元後にPrivateMoe2AwardUnresolvedを返す。第17回の有償仕事から同一claimの支払までを通す条件は残る。第19回のPruned全対象比較、第20回の実媒体検証については第14回終了時の順序を維持する。第18回時点で12 GiB以上の空きがあるマウント済みファイルシステムはなかった。
 
 Rust 1.93.0で `cargo +1.93.0 --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' --config 'profile.dev.package.kaspa-consensus.opt-level=0' test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture` が成功（親試験3.32秒）。未消費、1 sompi不足、正しく消費した予約を照合し、3プロセスで同じブロックと決済後rootを再現した。試験内でsnapshot復元、delta巻戻し・再適用、同じattemptの再使用拒否、期限経過後の復元を確認した。仕事とrelease額は会計fixtureから与えた。
+
+### 第19回　未決claimを持つPrunedノードのTCP参加とreorg
+
+隔離ノードでモデル登録がpruning pointに入った後、署名済みのfloor attemptを通常入口で受理し、未決claimを一件作った。受信側はgenesisからTCPで参加する。登録と市場はpruning pointのsnapshotに入る。未決claimはその境界より後のブロックから再構成する。初期同期直後、枝A、枝B、枝Aへの復帰、受信DBのcold reopenの5箇所で、ArchivalとPrunedのtip、全PALW状態、pruning pointのcarriage、全virtual UTXOを比較した。
+
+全5箇所でclaimはProvisional、Gate Cの照会結果はpending。未決済escrowは320084650080 sompi、予約担保は10752660。これは短時間fixtureのclaimで、S3の実受賞とは別件。fixtureのattemptはharnessが作る署名済み入力を使う。実モデルの推論資料はこのブロックからは復元できない。最初にclaimを登録直後に作った試行では、pruningが未決claim手前で止まり、想定した登録後の境界を作れなかった。境界を先に作ることで、本来の保持上限を守ったまま参加を検証した。
+
+未決Court、Final後のGate C投票待ち、未消費Ticket、決済待ちの実受賞について、状態ごとに同じTCP参加・reorg・再起動を通す検証は残る。今回のclaimは分岐前の共通親にあり、登録とUTXOが枝ごとに切り替わる間も保持された。
+
+第18回と同じCargo設定・evm構成で `registered_market_pruned_node_catches_up_over_tcp -- --test-threads=1 --nocapture` が2.03秒で成功した。保持上限は両ノードともclaim受付blue scoreの一つ前。両側で受付ブロックの本文を読み、ヘッダーに収録されたattemptからclaim ID・trace root・execution rootを照合した。別途、第11回に記載した `s3_cold_pruning_frames_preserve_awarded_and_covering_claims` を読取り専用で実行（11.58秒）。DAA 8602・8667・8703の各3台で世代内のフレームが一致し、保存した受賞claimの85,938葉と後続claimの5,560葉の資料を検証した。S3の保存フレームは今回のTCP試験には供給していない。

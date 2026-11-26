@@ -110,15 +110,15 @@ async fn market_branch(
 /// registration already on the selected chain below the advertised pruning point.
 pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
     path: &std::path::Path,
-) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], [MarketBranch; 3]) {
+) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], Hash64, [MarketBranch; 3]) {
     let (mut cfg, bundle, premine, floats) = registration_config();
     cfg.is_archival = true;
     cfg.params.blockrate.finality_depth = 8;
     cfg.params.blockrate.pruning_depth = 16;
     kaspa_core::log::try_init_logger("info");
     let mut mined = mine_registration_on(Env::over((cfg, bundle, premine, floats)), &case("moe-top2-shared"), 2).await;
-    let registration = mined.blocks[2].header.daa_score;
     let step = mined.env.config.params.target_time_per_block();
+    let registration = mined.blocks[2].header.daa_score;
     for _ in 0..96 {
         market_heartbeat(&mut mined.env.chain, step, vec![]).await;
         let tc = &mined.env.chain.ctx.consensus;
@@ -127,12 +127,19 @@ pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
         }
     }
     let mut env = mined.env;
+    let (attempt, claim) = env.chain.attempt(1, step, vec![], &|_| true).await;
+    let (_, state) = env.chain.tip_state();
+    let pending = state.claim(&claim).expect("attempt created its native claim");
+    assert!(!pending.phase.is_terminal());
+    assert!(pending.reserved > 0 && pending.escrowed_reward > 0);
     let tc = &env.chain.ctx.consensus;
     let point = tc.pruning_point();
     assert!(tc.get_header(point).unwrap().daa_score > env.chain.daa_of(mined.blocks[2].hash()));
     let snapshot = tc.pruning_point_palw_state_shared_v1(point).expect("servable post-registration point");
     assert!(snapshot.model_markets.contains_key(&mined.class_id));
     assert!(snapshot.tir_classes.contains_key(&mined.class_id));
+    assert!(tc.get_header(point).unwrap().blue_score < attempt.header.blue_score);
+    assert!(!snapshot.claims.contains_key(&claim));
     tc.checkpoint_database(path);
     // Both miners start at the genuine registered prefix. Build competing
     // spends of one genesis float and retain each miner's independent state root.
@@ -174,7 +181,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
         market_branch(&mut fork, Some(b), 3, bc, ac).await,
         market_branch(&mut env.chain, None, 3, ac, bc).await,
     ];
-    (env.config, env.bundle, env.premine, env.floats, [mined.class_id, second], phases)
+    (env.config, env.bundle, env.premine, env.floats, [mined.class_id, second], claim, phases)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
