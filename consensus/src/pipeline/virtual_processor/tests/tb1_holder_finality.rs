@@ -2779,6 +2779,15 @@ async fn exercise_prepared_exec_certificate(
                 assert!(cold.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some());
                 assert_eq!(end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained))
                     .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+                // Restore only the authenticated Original body in this isolated checkpoint.
+                let mut restore = rocksdb::WriteBatch::default();
+                vp.block_transactions_store.insert_batch(&mut restore, original_block,
+                    node.api().get_block(original_block).unwrap().transactions.clone()).unwrap();
+                vp.db.write(restore).unwrap();
+                assert!(cold.get_block(request.hash()).is_err());
+                let (packet, recovered) = end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap().unwrap();
+                assert_eq!(recovered, reference);
+                assert_eq!(material_reply_marker(original, request.hash(), &packet), marker);
             }
         }
         let answered = node.take(template, "authenticated trace opening answers the material request").await;

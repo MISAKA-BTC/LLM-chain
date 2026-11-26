@@ -74,7 +74,7 @@ pub fn end_material_request_for_draw(
 }
 
 /// Answer from the source's retained terminal disclosure and the selected
-/// request. Recover the settlement reference from the authenticated request body.
+/// request. Admission binds its settlement reference to the accepted Original.
 pub fn end_material_reply<D: AsRef<[u8]>>(
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -85,16 +85,18 @@ pub fn end_material_reply<D: AsRef<[u8]>>(
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let Some(case) = native.palw_qf1_pending_material_case(tip, original, actor)? else { return Ok(None) };
     let Some(reply) = case.end_reply(actor, load()?.as_ref())? else { return Ok(None) };
-    let request = read_accepted_block(native, case.request_block())?;
-    let reference = Moe2AwardReference::from_transactions(request.transactions.iter()).map_err(|error| invalid(error.reason()))?;
-    if reference.claim != original || reference.attempt != case.attempt() {
-        return Err(invalid("QF1 request reference differs from its selected material case"));
-    }
+    let reference = material_reply_reference(native, case.request_block(), original, case.attempt(), || {
+        native.palw_qf1_original_block(tip, original)
+    })?;
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(Some((reply, reference)))
 }
+
+#[path = "material_reference.rs"]
+mod material_reference;
+use material_reference::material_reply_reference;
 
 /// Find the two direct change outputs of an authorized request pair in recent
 /// selected history. Never follow descendants of change or search the wallet.
@@ -160,19 +162,7 @@ pub struct LocalOriginalBody {
     pub ticket: [u8; 32],
 }
 
-pub(super) fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
-    use kaspa_consensus_core::errors::consensus::ConsensusError;
-    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
-    let block = native.get_block(hash).map_err(|e| match e {
-        ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, e),
-        other => io::Error::other(other),
-    })?;
-    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
-        Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
-        Decode(()) => invalid("QF1 retained history differs from the accepted block"),
-    })?;
-    Ok(block)
-}
+pub(super) use material_reference::read_accepted_block;
 
 pub(super) fn decode_published_qf1_original(
     source: &kaspa_consensus_core::block::Block,

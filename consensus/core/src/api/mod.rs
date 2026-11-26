@@ -504,6 +504,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Accepted Original block indexed by the selected ledger, for holders whose request body was pruned.
+    fn palw_qf1_original_block(&self, _tip: BlockHash, _original: BlockHash) -> std::io::Result<Option<BlockHash>> {
+        Ok(None)
+    }
+
     fn palw_qf1_material_duties(
         &self, _tip: BlockHash, _actor: BlockHash, _after: Option<BlockHash>, _limit: usize,
     ) -> std::io::Result<crate::palw_tb1::panel_reply_carrier::PanelMaterialDuties> {
