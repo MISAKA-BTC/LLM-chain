@@ -22,7 +22,11 @@ struct Input {
     funding: Funding,
 }
 
-pub(super) fn produce(node: &Rig, actor: Hash64, disclosure: Option<(Hash64, &[u8], [TransactionOutpoint; 2])>) -> Vec<Transaction> {
+pub(super) async fn produce(
+    node: &Rig,
+    actor: Hash64,
+    disclosure: Option<(Hash64, &[u8], [TransactionOutpoint; 2])>,
+) -> (Vec<Transaction>, Option<kaspa_consensus_core::block::MutableBlock>) {
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let root = dir.path();
     let (tip, state) = node.chain.tip_state();
@@ -49,13 +53,17 @@ pub(super) fn produce(node: &Rig, actor: Hash64, disclosure: Option<(Hash64, &[u
         funding,
     };
     serde_json::to_writer(File::create_new(root.join("input.json")).unwrap(), &input).unwrap();
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args(["private_registered_tb1_pending_freeze", "--ignored", "--test-threads=1"])
-        .env(DIRECTORY, root)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let (pid, pair): (u32, [Transaction; 2]) = borsh::from_slice(&std::fs::read(root.join("signed.borsh")).unwrap()).unwrap();
+    let (pid, block) = super::super::super::g14_kernel_route_e2e::receive_holder_pair(node.api(), &node.config, |address| {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["private_registered_tb1_pending_freeze", "--ignored", "--test-threads=1"])
+            .env(DIRECTORY, root)
+            .env("MISAKA_PRIVATE_QF1_RECEIVER", address.to_string())
+            .spawn()
+            .unwrap()
+    })
+    .await;
+    let mut pair: [Transaction; 2] = block.transactions[1..].to_vec().try_into().unwrap();
+    pair.sort_by_key(|tx| Moe2AwardReference::decode(&tx.payload).is_ok());
     assert_ne!(pid, std::process::id());
     assert!(pair.iter().all(Transaction::id_is_current));
     let paid = pair.each_ref().map(|tx| {
@@ -81,10 +89,10 @@ pub(super) fn produce(node: &Rig, actor: Hash64, disclosure: Option<(Hash64, &[u
         matches!(input.funding, Funding::Request(_)),
         reference.claim
     );
-    Vec::from(pair)
+    (Vec::from(pair), Some(block))
 }
 
-pub(super) fn read_if_requested(config: &Config, bundle: &PalwConsensusParamsV2) -> bool {
+pub(super) async fn read_if_requested(config: &Config, bundle: &PalwConsensusParamsV2) -> bool {
     let Some(root) = std::env::var_os(DIRECTORY) else { return false };
     let root = Path::new(&root);
     let input: Input = serde_json::from_reader(File::open(root.join("input.json")).unwrap()).unwrap();
@@ -93,42 +101,46 @@ pub(super) fn read_if_requested(config: &Config, bundle: &PalwConsensusParamsV2)
     let cold = stable_panel::reopen_checkpoint(config, &root.join("db"));
     let (tip, state) = cold.virtual_processor().palw_v2_reader_state(&bundle.state).unwrap().unwrap();
     assert_eq!((tip, state.state_root()), (input.tip, input.state_root));
-    let (pair, funding, cards) = match input.funding {
-        Funding::Request(points) => {
-            let key = native_fixture_panel_actors().into_iter().find(|k| actor_id(&k.verification_key) == input.actor).unwrap();
-            let page = cold.palw_qf1_material_duties(tip, input.actor, None, 64).unwrap();
-            let [draw] = page.draws.as_slice() else { panic!("expected one selected Original") };
-            let pair = end_material_request_for_draw(cold.as_ref(), tip, draw, EndOpening::End, &key, [101; 32]).unwrap();
-            (pair, points.map(|point| (point, cold.get_virtual_utxo_entry(point).unwrap())), [2, 3])
-        }
-        Funding::SplitAnswer(points) => {
-            let (pending, _) = cold.palw_qf1_pending_material_page(tip, input.actor, None).unwrap();
-            let [id] = pending.as_slice() else { panic!("expected one outstanding request") };
-            let pair = end_material_reply(cold.as_ref(), tip, *id, input.actor, || std::fs::read(root.join(format!("{id}.end"))))
+    let address = std::env::var("MISAKA_PRIVATE_QF1_RECEIVER").unwrap().parse().unwrap();
+    super::super::super::g14_kernel_route_e2e::send_holder_pair(&cold, config, address, |native| {
+        assert_eq!(native.get_sink(), tip);
+        let (pair, funding, cards) = match input.funding {
+            Funding::Request(points) => {
+                let key = native_fixture_panel_actors().into_iter().find(|k| actor_id(&k.verification_key) == input.actor).unwrap();
+                let page = native.palw_qf1_material_duties(tip, input.actor, None, 64).unwrap();
+                let [draw] = page.draws.as_slice() else { panic!("expected one selected Original") };
+                let pair = end_material_request_for_draw(native, tip, draw, EndOpening::End, &key, [101; 32]).unwrap();
+                (pair, points.map(|point| (point, native.get_virtual_utxo_entry(point).unwrap())), [2, 3])
+            }
+            Funding::SplitAnswer(points) => {
+                let (pending, _) = native.palw_qf1_pending_material_page(tip, input.actor, None).unwrap();
+                let [id] = pending.as_slice() else { panic!("expected one outstanding request") };
+                let pair = end_material_reply(native, tip, *id, input.actor, || std::fs::read(root.join(format!("{id}.end"))))
+                    .unwrap()
+                    .unwrap();
+                let case = native.palw_qf1_pending_material_case(tip, *id, input.actor).unwrap().unwrap();
+                let change = misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs(
+                    native,
+                    tip,
+                    case.request_block(),
+                    points,
+                    [&pair.0, &pair.1.encode()],
+                )
                 .unwrap()
-                .unwrap();
-            let case = cold.palw_qf1_pending_material_case(tip, *id, input.actor).unwrap().unwrap();
-            let change = misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs(
-                cold.as_ref(),
-                tip,
-                case.request_block(),
-                points,
-                [&pair.0, &pair.1.encode()],
-            )
-            .unwrap()
-            .expect("each input must be unspent or have authenticated direct change");
-            (pair, change, [0, 1])
-        }
-    };
-    let [packet, reference] = funding;
-    let sign = |(point, utxo): (_, kaspa_consensus_core::tx::UtxoEntry), card, payload| {
-        assert!(!utxo.is_coinbase && utxo.amount > 2_000_000);
-        assert_eq!(utxo.script_public_key, card_payout_spk(card));
-        assert!(cold.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_none());
-        let payer = TestConsensus::palw_v2_registry_keypair(card as u64);
-        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, payer, point, &utxo, payload, 2_000_000).unwrap()
-    };
-    let signed = [sign(packet, cards[0], pair.0), sign(reference, cards[1], pair.1.encode().to_vec())];
-    borsh::to_writer(&mut File::create_new(root.join("signed.borsh")).unwrap(), &(std::process::id(), signed)).unwrap();
+                .expect("each input must be unspent or have authenticated direct change");
+                (pair, change, [0, 1])
+            }
+        };
+        let [packet, reference] = funding;
+        let sign = |(point, utxo): (_, kaspa_consensus_core::tx::UtxoEntry), card, payload| {
+            assert!(!utxo.is_coinbase && utxo.amount > 2_000_000);
+            assert_eq!(utxo.script_public_key, card_payout_spk(card));
+            assert!(native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_none());
+            let payer = TestConsensus::palw_v2_registry_keypair(card as u64);
+            kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, payer, point, &utxo, payload, 2_000_000).unwrap()
+        };
+        [sign(packet, cards[0], pair.0), sign(reference, cards[1], pair.1.encode().to_vec())]
+    })
+    .await;
     true
 }

@@ -1150,6 +1150,92 @@ async fn qf1_heartbeat_suffix(
     suffix
 }
 
+/// Open one side of the cross-process holder fixture at the selected checkpoint.
+fn holder_wire_peer(prefix: &TestConsensus, cfg: &Config, root: &std::path::Path, listen: bool) -> WireNode {
+    let management = ConnBuilder::default().with_files_limit(20).with_db_path(root.join("management")).build().unwrap();
+    prefix.checkpoint_database(&reserve_existing_entry_v1(management.clone(), &root.to_owned()));
+    let (_, _, premine, _) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
+    let (tx, _rx) = async_channel::unbounded();
+    let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
+    let time = prefix.get_header(prefix.get_sink()).unwrap().timestamp + cfg.params.target_time_per_block();
+    let factory = Factory::retained_wire_fixture_v1(management, cfg, root.to_owned(), notifications.clone(),
+        &premine, cfg.params.genesis.hash, &cfg.params.consensus_params_id().to_string(), FixtureClockV1::new(time));
+    WireNode::start(factory, cfg, notifications, root.join("addresses"), listen)
+}
+
+/// The signer submits its own carriers and observes the receiving peer's accepted block.
+pub(in crate::pipeline::virtual_processor::tests) async fn send_holder_pair(
+    prefix: &TestConsensus, cfg: &Config, address: SocketAddr,
+    prepare: impl FnOnce(&dyn ConsensusApi) -> [kaspa_consensus_core::tx::Transaction; 2],
+) {
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let node = holder_wire_peer(prefix, cfg, dir.path(), false);
+    let session = node.manager.consensus().unguarded_session();
+    let tip = prefix.get_sink();
+    node.adaptor.connect_peer_with_retries(address.to_string(), 10, Duration::from_millis(20)).await.unwrap();
+    let (epoch, signed) = session.with_consensus_api_v1(|native| {
+        assert_eq!(native.get_sink(), tip);
+        let (status, stable) = native.pruning_import_status().unwrap();
+        assert!(stable && status.active.is_none() && !status.utxos_started && !status.utxos_imported);
+        (status.epoch, prepare(native))
+    });
+    let ids = signed.each_ref().map(|tx| tx.id());
+    node.flow.submit_qf1_material_pair(&session, tip, epoch, signed).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let head = session.with_consensus_api_v1(|api| api.get_sink());
+            if head != tip {
+                let block = session.with_consensus_api_v1(|api| api.get_block(head)).unwrap();
+                assert!(ids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("signing process must select the recipient's block");
+    drop(session);
+    node.stop().await;
+}
+
+/// Receive both transactions exclusively through P2P and mine them before waiting for the signer to exit.
+pub(in crate::pipeline::virtual_processor::tests) async fn receive_holder_pair(
+    prefix: &TestConsensus, cfg: &Config, launch: impl FnOnce(SocketAddr) -> std::process::Child,
+) -> (u32, kaspa_consensus_core::block::MutableBlock) {
+    use kaspa_mining::model::tx_query::TransactionQuery;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let node = holder_wire_peer(prefix, cfg, dir.path(), true);
+    let session = node.manager.consensus().unguarded_session();
+    let pool = node.flow.mining_manager();
+    let mut child = launch(node.address.unwrap());
+    let pid = child.id();
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(status) = child.try_wait().unwrap() { panic!("signer exited before peer admission: {status}") }
+            let (pending, _) = pool.clone().get_all_transactions(TransactionQuery::TransactionsOnly).await;
+            if pending.len() == 2 { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let template = pool.clone().get_block_template(&session, new_miner_data()).await.unwrap();
+        let api = node.factory.retained_fixture_active_consensus_v1();
+        let (template, _) = api.heartbeat_adapt_block_template(template).unwrap();
+        let block = template.block;
+        assert_eq!(block.transactions.len(), 3);
+        let hash = block.header.hash;
+        api.validate_and_insert_block(block.clone().to_immutable()).virtual_state_task.await.unwrap();
+        assert_eq!(api.get_sink(), hash);
+        assert_eq!(api.block_status(hash), BlockStatus::StatusUTXOValid);
+        node.announce(hash).await;
+        loop {
+            if let Some(status) = child.try_wait().unwrap() { assert!(status.success()); break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        block
+    }).await;
+    if result.is_err() { let _ = child.kill(); let _ = child.wait(); }
+    drop(session);
+    node.stop().await;
+    (pid, result.expect("cross-process holder delivery timed out"))
+}
+
 /// Relay a funded material pair before either carrier has entered a block.
 /// Each peer opens its own checkpoint, pool, consensus manager and TCP adaptor.
 pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
@@ -1159,6 +1245,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     original: Hash64,
     seat: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
     request: Option<(misaka_palw_remote::tb1_exposure::exec_input::material_request::EndOpening, u8)>,
+    received: Option<kaspa_consensus_core::block::MutableBlock>,
 ) -> kaspa_consensus_core::block::MutableBlock {
     use kaspa_mining::model::tx_query::TransactionQuery;
     let actor = kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&seat.verification_key);
@@ -1234,54 +1321,59 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     let remote = target.manager.consensus().unguarded_session();
     assert!(target.flow.is_nearly_synced(&remote).await, "relay fixture needs a current sink");
     target.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !source.flow.hub().has_peers() || !target.flow.hub().has_peers() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let epoch = session.with_consensus_api_v1(|api| api.pruning_import_status().unwrap().0.epoch);
-        let carriers = || std::array::from_fn(|i| pair[i].clone());
-        for (stale_tip, stale_epoch, reason) in [
-            (tip, epoch + 1, "PANEL material import epoch changed"),
-            (cfg.params.genesis.hash, epoch, "PANEL material selected parent changed"),
-        ] {
-            let error = source.flow.submit_qf1_material_pair(&session, stale_tip, stale_epoch, carriers()).await.unwrap_err();
-            assert!(error.to_string().contains(reason), "{error}");
-            for tx in pair {
-                assert!(!source.flow.mining_manager().clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await);
-            }
-        }
-        for tx in pair {
-            assert!(!target.flow.mining_manager().clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await);
-        }
-        if answering {
-            // Resume with the reply already admitted locally, before its reference was submitted.
-            source.flow.submit_rpc_transaction(&session, pair[0].clone(), kaspa_mining::mempool::tx::Orphan::Forbidden).await.unwrap();
-            assert!(!source.flow.mining_manager().clone().has_transaction(pair[1].id(), TransactionQuery::TransactionsOnly).await);
-        }
-        source.flow.submit_qf1_material_pair(&session, tip, epoch, carriers()).await.unwrap();
-        source.flow.submit_qf1_material_pair(&session, tip, epoch, carriers()).await.unwrap();
-        for tx in pair {
-            loop {
-                if let Some(received) =
-                    target.flow.mining_manager().clone().get_transaction(tx.id(), TransactionQuery::TransactionsOnly).await
-                {
-                    assert_eq!(received.tx.as_ref(), tx);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }
-    })
-    .await
-    .expect("payer's two signed transactions reach recipient pool before mining");
-    clock.advance(timestamp + cfg.params.target_time_per_block());
-    let template = target.flow.mining_manager().clone().get_block_template(&remote, new_miner_data()).await.unwrap();
-    assert!(pair.iter().all(|tx| template.block.transactions.iter().skip(1).any(|included| included == tx)));
-    assert_eq!(remote.with_consensus_api_v1(|api| api.get_sink()), tip);
     let recipient = target.factory.retained_fixture_active_consensus_v1();
     let payer = source.factory.retained_fixture_active_consensus_v1();
-    let (template, _) = recipient.heartbeat_adapt_block_template(template).unwrap();
-    let block = template.block;
+    let block = if let Some(block) = received {
+        assert!(pair.iter().all(|tx| block.transactions[1..].contains(tx)));
+        block
+    } else {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !source.flow.hub().has_peers() || !target.flow.hub().has_peers() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let epoch = session.with_consensus_api_v1(|api| api.pruning_import_status().unwrap().0.epoch);
+            let carriers = || std::array::from_fn(|i| pair[i].clone());
+            for (stale_tip, stale_epoch, reason) in [
+                (tip, epoch + 1, "PANEL material import epoch changed"),
+                (cfg.params.genesis.hash, epoch, "PANEL material selected parent changed"),
+            ] {
+                let error = source.flow.submit_qf1_material_pair(&session, stale_tip, stale_epoch, carriers()).await.unwrap_err();
+                assert!(error.to_string().contains(reason), "{error}");
+                for tx in pair {
+                    assert!(!source.flow.mining_manager().clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await);
+                }
+            }
+            for tx in pair {
+                assert!(!target.flow.mining_manager().clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await);
+            }
+            if answering {
+                // Resume with the reply already admitted locally, before its reference was submitted.
+                source.flow.submit_rpc_transaction(&session, pair[0].clone(), kaspa_mining::mempool::tx::Orphan::Forbidden).await.unwrap();
+                assert!(!source.flow.mining_manager().clone().has_transaction(pair[1].id(), TransactionQuery::TransactionsOnly).await);
+            }
+            source.flow.submit_qf1_material_pair(&session, tip, epoch, carriers()).await.unwrap();
+            source.flow.submit_qf1_material_pair(&session, tip, epoch, carriers()).await.unwrap();
+            for tx in pair {
+                loop {
+                    if let Some(received) =
+                        target.flow.mining_manager().clone().get_transaction(tx.id(), TransactionQuery::TransactionsOnly).await
+                    {
+                        assert_eq!(received.tx.as_ref(), tx);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        })
+        .await
+        .expect("payer's two signed transactions reach recipient pool before mining");
+        clock.advance(timestamp + cfg.params.target_time_per_block());
+        let template = target.flow.mining_manager().clone().get_block_template(&remote, new_miner_data()).await.unwrap();
+        assert!(pair.iter().all(|tx| template.block.transactions.iter().skip(1).any(|included| included == tx)));
+        assert_eq!(remote.with_consensus_api_v1(|api| api.get_sink()), tip);
+        let (template, _) = recipient.heartbeat_adapt_block_template(template).unwrap();
+        template.block
+    };
     let hash = block.header.hash;
     clock.advance(block.header.timestamp);
     recipient.validate_and_insert_block(block.clone().to_immutable()).virtual_state_task.await.unwrap();
