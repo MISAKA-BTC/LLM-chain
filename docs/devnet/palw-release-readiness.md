@@ -1606,3 +1606,13 @@ Original、資金UTXO、当番の起動、取引のブロックへの投入は�
 同一genesis・rulesの保存証跡で確認できた最大DAAは43、bond年齢が適格になる最初のDAAは5040。4台再開の実媒体空きは3,186,176,000 Bで、既存の12 GiB開始下限に届かない。追加第1回の自然成熟と4台実配送は未達として残す。
 
 同じRust設定で `cargo test --locked --offline -p misaka-palw-remote --lib tb1_exposure:: -- --test-threads=1` が15件成功（4.38秒）。A→B→A、子プロセスからの再開、停止マーカーの追加・既存マーカーの同期失敗を含む。停止の記録が永続媒体に残らなかった場合、新プロセスに停止を引き継ぐには独立した隔離記録が必要になる。
+
+### 追加第2回　QF1の選択席がEnd資料を要求する入口
+
+隔離PANELの資料要求に使うnative読取りを追加した。指定した選択親のEXEC closeとslotで既存のintake索引を直接引き、Originalの受理位置・期限とdrawを照合する。担当席、要求済みの席、期限、反証状態を区別する。新しい永続行は作らない。署名側は受理済み本文をヘッダーの取引Merkle rootまで照合し、Originalに記録されたtrace件数から最終readoutまたはEndのindexを計算する。資料要求と同じOriginalの決済参照を返し、公開前にtipとpruning importの世代を再確認する。
+
+試験の入力はEXEC close、slot、席鍵、要求する開示の種類。常駐サービスによる対象slotの割当て、fee UTXOの調達、mempool経由での両取引の配送はこの試験の範囲外。これらは追加第2回の残件として扱う。
+
+MAD2の受入条件はpreのRFC-0067（`7ad72a9e0`）§4–7に従う。KERNEL_AUTOには該当する自動検査が必要。BFT_DECISIONで正規のYESを受理する条件にはG-COST/G-USEの測定合格を加えない。共通技術条件、現行policy・世代、停止、各claimの独立検証は両方で必要になる。現在のT12のQf1BallotIntentは有償予約入口でREVIEW_HOLDを返す。古いQF1の保留、追加モデルのkernel自動採用、fork指定の経済反映はそれぞれ別に追跡する。
+
+第18回と同じRust 1.93.0・locked/offline・evmのビルドで `private_registered_tb1_pending_freeze --ignored --test-threads=1 --nocapture` を逐次実行。登録tokenizer、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1` と `MISAKA_PRIVATE_TB1_END_CASE=1` で、2席が発見した別々の開示要求が受理され、署名済み不一致通知からCourt裁定まで11.19秒で成功。`MISAKA_PRIVATE_TB1_COURT_EXPIRY=notice` の場合は支払保留と期限後のUnverifiedまで18.98秒で成功。選外、二重要求、期限、古いtip、要求deltaの巻戻しを検査した。DB再オープン後は、Original本文を除いた状態でも未使用の席を識別し、その席の署名入口がWouldBlockを返した。End指定を外し `MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=burn` でMAD2の既存登録・採否世代・有償停止解除・A→B→Aを再検査（8.08秒、成功）。

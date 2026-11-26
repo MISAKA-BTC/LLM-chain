@@ -5,6 +5,52 @@ use super::terminal_case::{LocalTerminalCase, TerminalOutcome};
 use super::*;
 use kaspa_consensus_core::palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES, Qf1TerminalContext};
 
+use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+
+#[derive(Clone, Copy)]
+pub enum EndOpening {
+    LastReadoutChunk,
+    End,
+}
+
+/// Prepare both carriers of a material request from a local EXEC slot and seat key.
+/// The selected ledger supplies the Original, draw and one-request-per-actor status.
+pub fn end_material_request(
+    native: &dyn ConsensusApi,
+    close: Hash64,
+    slot: u64,
+    opening: EndOpening,
+    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    entropy: [u8; 32],
+) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
+    use kaspa_consensus_core::palw_tb1::{
+        panel_material::{MATERIAL_REQUEST_DOMAIN, encode_material_request, material_request_message},
+        panel_reply_carrier::actor_id,
+    };
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    let tip = native.get_sink();
+    let actor = actor_id(&key.verification_key);
+    let Some(draw) = native.palw_qf1_material_duty(tip, close, slot, actor)? else { return Ok(None) };
+    let block = super::original::read_accepted_block(native, draw.original_block)?;
+    let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
+    if (reference.close, reference.slot, reference.claim) != (close, slot, draw.original) {
+        return Err(invalid("QF1 material request differs from the admitted EXEC slot"));
+    }
+    let (body, _) = super::original::decode_published_qf1_original(&block)?;
+    let offset = match opening {
+        EndOpening::LastReadoutChunk => 2,
+        EndOpening::End => 1,
+    };
+    let index = body.counts[3].checked_sub(offset).ok_or_else(|| invalid("QF1 terminal opening outside trace"))?;
+    let message = material_request_message(&draw, actor, index);
+    let signature = libcrux_ml_dsa::ml_dsa_65::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
+        .map_err(|_| invalid("QF1 material request signing failed"))?;
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(Some((encode_material_request(&key.verification_key, index, &signature), reference)))
+}
+
 impl LocalOriginal<'_, '_> {
     /// Both records and their Merkle paths come from the producer's original trace pass.
     pub fn end_disclosure(&self) -> io::Result<Vec<u8>> {

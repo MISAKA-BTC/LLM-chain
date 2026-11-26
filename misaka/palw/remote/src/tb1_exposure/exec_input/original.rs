@@ -29,7 +29,11 @@ pub struct LocalOriginalBody {
 
 pub(super) fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
     use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
-    let block = native.get_block(hash).map_err(io::Error::other)?;
+    use kaspa_consensus_core::errors::consensus::ConsensusError;
+    let block = native.get_block(hash).map_err(|e| match e {
+        ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, e),
+        other => io::Error::other(other),
+    })?;
     kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
         Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
         Decode(()) => invalid("QF1 retained history differs from the accepted block"),

@@ -1459,6 +1459,22 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_qf1_material_duty(
+        &self, tip: BlockHash, close: BlockHash, slot: u64, actor: BlockHash,
+    ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelReplayDuty>> {
+        self.read_holder_state(tip, |state, _| {
+            let duty = state.qf1_material_duty_for_slot(close, slot, actor)?;
+            let params = &self.config.params;
+            let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash),
+            );
+            if duty.as_ref().is_some_and(|draw| draw.chain != network.as_bytes()) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "QF1 PANEL draw network mismatch"));
+            }
+            Ok(duty)
+        })
+    }
+
     fn palw_tb1_certified_exec(
         &self, tip: BlockHash, close: BlockHash,
     ) -> std::io::Result<(kaspa_consensus_core::palw_tb1::moe2_exec_close::Moe2ExecCloseReceipt,

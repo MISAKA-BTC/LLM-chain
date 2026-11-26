@@ -498,6 +498,12 @@ pub trait ConsensusApi: Send + Sync {
         })
     }
 
+    fn palw_qf1_material_duty(
+        &self, _tip: BlockHash, _close: BlockHash, _slot: u64, _actor: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_tb1::panel_reply_carrier::PanelReplayDuty>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Accepted EXEC freeze and seed from the requested selected ledger, including after body pruning.
     fn palw_tb1_certified_exec(
         &self, _tip: BlockHash, _close: BlockHash,

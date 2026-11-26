@@ -2618,11 +2618,29 @@ async fn exercise_prepared_exec_certificate(
             stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
         };
         let payload = encode_material_request(request_key, index, &signature);
-        let template = material_template(node, payload);
+        use misaka_palw_remote::tb1_exposure::exec_input::end_case::{EndOpening, end_material_request};
+        let request_for = |node: &Rig, opening, key: &ml_dsa_65::MLDSA65KeyPair, entropy| {
+            end_material_request(node.api().as_ref(), close.hash(), slot.slot, opening, key, entropy).unwrap()
+        };
+        let template = if end_case {
+            assert!(request_for(node, EndOpening::LastReadoutChunk, outsider, [100; 32]).is_none());
+            let (request, discovered) = request_for(node, EndOpening::LastReadoutChunk, selected[0], [100; 32]).unwrap();
+            assert_eq!((&request, discovered), (&payload, reference));
+            let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
+            stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
+        } else { material_template(node, payload) };
         assert_eq!(read_marker(&template), Some(marker));
         let request = node.take(template, "selected PANEL request for a trace opening").await;
         await_certificate_fixture_checkpoint(node, &request.header).await;
         let (_, missing) = node.chain.tip_state();
+        if end_case {
+            assert_eq!(node.api().palw_qf1_material_duty(approval.hash(), close.hash(), slot.slot, actor)
+                .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(request.hash()).unwrap();
+            let previous = revert_delta_v2(&missing, &delta, &node.bundle.state).unwrap();
+            assert_eq!(previous.qf1_material_duty_for_slot(close.hash(), slot.slot, actor).unwrap(), Some(draw.clone()));
+            assert!(missing.qf1_material_duty_for_slot(close.hash(), slot.slot, actor).unwrap().is_none());
+        }
         assert!(missing.qf1_panel_material_pending(original));
         assert!(missing.qf1_terminal_blocks_award(original));
         if native_court_expiry() == Some(CourtExpiry::Material) {
@@ -2632,6 +2650,11 @@ async fn exercise_prepared_exec_certificate(
         let mut expired = kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2::from_state(&missing);
         expired.last_point.as_mut().unwrap().daa_score = draw.deadline;
         let expired = expired.into_state(&node.bundle.state, None).unwrap();
+        if end_case {
+            let other = actor_id(&selected[1].verification_key);
+            assert!(missing.qf1_material_duty_for_slot(close.hash(), slot.slot, other).unwrap().is_some());
+            assert!(expired.qf1_material_duty_for_slot(close.hash(), slot.slot, other).unwrap().is_none());
+        }
         assert_eq!(expired.qf1_original_verification(original), Some(Qf1OriginalVerification::Unverified));
 
         let mut wrong_record = record.to_vec();
@@ -2658,6 +2681,14 @@ async fn exercise_prepared_exec_certificate(
             assert!(cold.get_block(original_block).is_err());
             let (tip, reopened) = vp.palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
             assert_eq!((tip, reopened.state_root()), (request.hash(), missing.state_root()));
+            if end_case {
+                let first = actor_id(&selected[0].verification_key);
+                let second = actor_id(&selected[1].verification_key);
+                assert!(cold.palw_qf1_material_duty(tip, close.hash(), slot.slot, first).unwrap().is_none());
+                assert_eq!(cold.palw_qf1_material_duty(tip, close.hash(), slot.slot, second).unwrap().unwrap().original, original);
+                assert_eq!(end_material_request(cold.as_ref(), close.hash(), slot.slot, EndOpening::End, selected[1], [101; 32])
+                    .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            }
             assert!(reopened.qf1_terminal_blocks_award(original));
             let candidate = template.clone().to_immutable();
             assert_eq!(reopened.qf1_material_reply_marker(original, tip, &candidate), Some(marker));
@@ -2681,7 +2712,12 @@ async fn exercise_prepared_exec_certificate(
             let index = trace_count - 1;
             let marker = material_request_message(&draw, actor, index);
             let signature = ml_dsa_65::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [101; 32]).unwrap();
-            let template = material_template(node, encode_material_request(&other.verification_key, index, &signature));
+            assert!(request_for(node, EndOpening::End, selected[0], [101; 32]).is_none());
+            let (payload, discovered) = request_for(node, EndOpening::End, other, [101; 32]).unwrap();
+            assert_eq!(payload, encode_material_request(&other.verification_key, index, &signature));
+            assert_eq!(discovered, reference);
+            let txs = stable_panel::evidence_transactions(node, [payload, discovered.encode().to_vec()]);
+            let template = stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs);
             let request = node.take(template, "PANEL request for End").await;
             await_certificate_fixture_checkpoint(node, &request.header).await;
             let template = material_template(node, encode_material_reply(actor, &end, &end_path).unwrap());

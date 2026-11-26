@@ -266,6 +266,28 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'D', &original.as_bytes()))
     }
 
+    /// Find the selected actor's unused material request on an indexed EXEC slot.
+    /// The slot has at most one admitted Original; seek directly to its intake row.
+    pub fn qf1_material_duty_for_slot(&self, close: Hash64, slot: u64, actor: Hash64) -> std::io::Result<Option<PanelReplayDuty>> {
+        let Some(mut prefix) = self.qf1_panel_intake_prefix(close) else { return Ok(None) };
+        prefix.extend_from_slice(&slot.to_be_bytes());
+        let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent selected QF1 intake");
+        let route = self.kernel_route.as_ref().ok_or_else(malformed)?;
+        let mut rows = route.aux.range((TABLE, prefix.clone())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix));
+        let Some(((_, key), bytes)) = rows.next() else { return Ok(None) };
+        if rows.next().is_some() { return Err(malformed()); }
+        let original = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| malformed())?);
+        let intake: Qf1PanelOriginal = borsh::from_slice(bytes)?;
+        let Some(draw) = self.qf1_panel_draw(original) else { return Ok(None) };
+        if draw.original != original || (draw.original_block, draw.deadline) != (intake.original_block, intake.deadline)
+            || self.qf1_original_receipt(original) != Some((draw.original_block, draw.deadline)) {
+            return Err(malformed());
+        }
+        Ok((self.last_point().ok_or_else(malformed)?.daa_score < draw.deadline && draw.selected.contains(&actor)
+            && !self.qf1_material_request_exists(original, actor) && !self.qf1_court_status(original).refuted).then_some(draw))
+    }
+
     pub fn qf1_panel_reply_for_candidate(
         &self,
         chain: [u8; 64],
