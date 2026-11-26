@@ -423,29 +423,7 @@ impl ReadyFees {
     }
 
     fn fund(&self, config: &Config, point: TransactionOutpoint, entry: &UtxoEntry, packet: Vec<u8>) -> io::Result<Transaction> {
-        let payer = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
-            &kaspa_hashes::blake2b_512_address_payload(self.payer.verification_key.as_ref()).as_bytes(),
-        );
-        if entry.script_public_key != payer {
-            return Err(invalid("TB1 Ready funding does not belong to configured payer"));
-        }
-        let tx = crate::palw_panel::palw_carrier_fees::finish_signed_carrier_v1(
-            config,
-            &self.payer,
-            packet,
-            SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
-            0,
-            &[],
-            point,
-            entry,
-            None,
-        )
-        .map_err(invalid)?;
-        let fee = entry.amount.checked_sub(tx.outputs[0].value).ok_or_else(|| invalid("invalid Ready change"))?;
-        if fee > self.cap {
-            return Err(invalid("TB1 Ready relay fee exceeds authorized cap"));
-        }
-        Ok(tx)
+        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, &self.payer, point, entry, packet, self.cap).map_err(invalid)
     }
 
     pub(super) fn transaction(

@@ -2020,3 +2020,9 @@ Rust 1.93.0、locked/offline、evmで、kaspa-consensus-coreの `tir_catalog_tie
 前節の読取りプロセスが、それぞれ開いたcheckpointの選択UTXOを使い、資料と決済参照を運ぶ2取引にも署名する。要求側にはfixtureが指定した2入力を渡す。応答側には先に別々に収録された2取引の元入力を渡し、本人が発見した要求のブロック以降で、同じ開示・参照を払った直接の釣銭を照合する。役割ごとに異なるfixture支払鍵を使い、出力の所有者、未担保、非coinbase、残高を検査する。署名済み取引を受け取った親は選択UTXOから各手数料が2,000,000 sompiで釣銭が元のscriptへ戻ることを検査して、そのまま提出する。
 
 前節と同じ登録tokenizer・split request/answer・relay genesisの短時間fixtureで、process pair・fresh IBD・within-window reorgを有効にした `private_registered_tb1_pending_freeze` が13.13秒で成功した。要求と応答で同じOriginalを発見し、それぞれの署名済み2取引がTCPで相手のmempoolに届き、テンプレートに収録され、双方で選択された。PrunedのIBD・再起動・A→B→Aで選択状態とstate root、UTXO全行をArchivalと照合した。従来の単一プロセスの署名入口も同じテストを別実行し12.84秒で成功。各プロセスの署名は隔離fixtureの固定手数料方式を使う。常駐kaspad holderの手数料見積り・自動提出・受理を2台で一続きに観測する条件は残る。
+
+### 第22回　常駐holderと同じ手数料計算でEnd要求・応答を配送
+
+kaspadの有償carrier署名処理とholderの手数料上限・支払鍵照合をkaspa-pq-validator-coreに移し、常駐holderと前節の2プロセスが同じ関数を使用する。署名と同じ長さのscriptでcompute massを見積もり、relay手数料を差し引いて元のscriptに釣銭を戻す。試験の親は、各署名済み取引の入力UTXOと釣銭から実額を読み、完成した取引のcompute massから再計算した額と照合した。
+
+前節と同じprocess pair・fresh IBD・within-window reorgの `private_registered_tb1_pending_freeze` が13.18秒で成功。徴収額はEnd要求293,475 sompi、要求の参照250,000 sompi、End応答250,000 sompi、応答の参照250,000 sompiで、いずれも指定上限2,000,000 sompi以内。受信側が取引を収録し、Prunedの新規IBD・再起動・A→B→Aで選択状態・state root・仮想UTXO全行を照合した。Rust 1.93.0、locked/offlineで `cargo test -p kaspad --features private-integration-config --lib` のフィルタ `palw_tb1_holder`（9件）、`palw_carrier_fees`（5件）、`a_proof_replaces_only_a_lane_carrier_and_pays_above_it`（1件）も成功。署名プロセスはfixtureが起動し、親が各ペアを送信入口に渡した。常駐2台がそれぞれのサービスループから自動提出して受理される条件は残る。

@@ -9,6 +9,7 @@
 //! [`PalwAttemptJournalStore`]) and the wallet (native send / consolidate) share the same key
 //! and signing path. No consensus surface — this is a node-local helper crate.
 
+pub mod palw_carrier;
 mod palw_fp_answer_accounting;
 mod protected_original_v3;
 pub use protected_original_v3::{build_protected_original_carrier_v3_with, build_quoted_protected_original_carrier_v1_with};

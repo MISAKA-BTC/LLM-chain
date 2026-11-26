@@ -3459,16 +3459,8 @@ pub(crate) fn palw_carrier_keeps_its_turn_v1(tx: &Transaction, unconfirmed_daa: 
     })
 }
 
-/// **The fee a replacement pays** so the pool takes it over the carrier it replaces: the relay floor,
-/// and above `replaced_feerate` (sompi a gram) by a sixteenth plus one sompi over `mass` — the pool
-/// replaces only at a strictly higher feerate. A sixteenth, not more: a proof that replaces a proof
-/// of its own that did not land either compounds it, and fifteen replacements are then 2.5× the
-/// floor, not 28×.
-pub(crate) fn palw_replacement_fee_v1(relay_floor: u64, replaced_feerate: f64, mass: u64) -> u64 {
-    let over = (replaced_feerate.max(0.0) * (1.0 + 1.0 / 16.0) * mass as f64).ceil();
-    let over = if over.is_finite() && over < u64::MAX as f64 { over as u64 } else { u64::MAX };
-    relay_floor.max(over.saturating_add(1))
-}
+#[cfg(test)]
+use kaspa_pq_validator_core::palw_carrier::palw_replacement_fee_v1;
 
 /// **The round a court move is de-duplicated under** (ADR-0093 as built). One session runs three
 /// sequences of moves — the ladder's rounds, the fused terminal's root claim, and the dissection's

@@ -63,12 +63,21 @@ pub(super) fn produce(node: &Rig, actor: Hash64, disclosure: Option<(Hash64, &[u
         let [output] = tx.outputs.as_slice() else { panic!("expected one change output") };
         let coin = node.api().get_virtual_utxo_entry(input.previous_outpoint).unwrap();
         assert_eq!(output.script_public_key, coin.script_public_key);
-        coin.amount.checked_sub(output.value).unwrap()
+        let p = &node.config.params;
+        let calc = kaspa_consensus_core::mass::MassCalculator::new(
+            p.mass_per_tx_byte,
+            p.mass_per_script_pub_key_byte,
+            p.mass_per_sig_op,
+            p.storage_mass_parameter,
+        );
+        let fee = coin.amount.checked_sub(output.value).unwrap();
+        assert_eq!(fee, kaspa_pq_validator_core::relay_fee_for_compute_mass(calc.calc_non_contextual_masses(tx).compute_mass));
+        assert!((1..=2_000_000).contains(&fee));
+        fee
     });
-    assert_eq!(paid, [2_000_000; 2]);
     let reference = Moe2AwardReference::decode(&pair[1].payload).unwrap();
     peer_log!(
-        "QF1 process signer pid={pid} request={} tip={tip} original={}",
+        "QF1 process signer pid={pid} request={} tip={tip} fees={paid:?} original={}",
         matches!(input.funding, Funding::Request(_)),
         reference.claim
     );
@@ -116,7 +125,8 @@ pub(super) fn read_if_requested(config: &Config, bundle: &PalwConsensusParamsV2)
         assert!(!utxo.is_coinbase && utxo.amount > 2_000_000);
         assert_eq!(utxo.script_public_key, card_payout_spk(card));
         assert!(cold.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_none());
-        stable_panel::evidence_spend(config, point, utxo, payload, card)
+        let payer = TestConsensus::palw_v2_registry_keypair(card as u64);
+        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, payer, point, &utxo, payload, 2_000_000).unwrap()
     };
     let signed = [sign(packet, cards[0], pair.0), sign(reference, cards[1], pair.1.encode().to_vec())];
     borsh::to_writer(&mut File::create_new(root.join("signed.borsh")).unwrap(), &(std::process::id(), signed)).unwrap();
