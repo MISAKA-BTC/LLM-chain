@@ -2349,6 +2349,59 @@ impl FlowContext {
         Ok(insertion.removed)
     }
 
+    /// Publish the resident holder's two funded carriers under the selected tip and import epoch
+    /// used to prepare them. A previously admitted member can survive a partial submission.
+    pub async fn submit_qf1_material_pair(
+        &self,
+        session: &ConsensusProxy,
+        tip: BlockHash,
+        epoch: u64,
+        pair: [Transaction; 2],
+    ) -> std::io::Result<()> {
+        use kaspa_mining::model::tx_query::TransactionQuery;
+        use std::io;
+        let pool = self.mining_manager();
+        if pair.iter().any(|tx| tx.inputs.len() != 1) || pair[0].inputs[0].previous_outpoint == pair[1].inputs[0].previous_outpoint {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected distinct funded PANEL carriers"));
+        }
+        for tx in &pair {
+            if pool.outpoint_is_spent_in_mempool(&tx.inputs[0].previous_outpoint)
+                && !pool.clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await
+            {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "another transaction uses a PANEL funding input"));
+            }
+        }
+        for tx in pair {
+            if pool.clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await {
+                continue;
+            }
+            let manager = self.consensus_manager.clone();
+            let guard: kaspa_mining::manager::LocalTransactionSubmissionGuard = Box::new(move |api| {
+                let (s, stable) = api.pruning_import_status().map_err(|err| err.to_string())?;
+                if !stable || s.epoch != epoch || s.active.is_some() || s.utxos_started || s.utxos_imported {
+                    return Err("PANEL material import epoch changed".into());
+                }
+                // The native sink is an atomic snapshot. Check it again under
+                // the mempool write lock without taking a consensus lock.
+                let manager = manager.clone();
+                Ok(Box::new(move |api| {
+                    if api.get_sink() != tip || !manager.is_current_consensus_v1(api) {
+                        return Err("PANEL material selected parent changed".into());
+                    }
+                    Ok(())
+                }))
+            });
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                self.submit_rpc_transaction_guarded(session, tx, RbfPolicy::Forbidden, guard),
+            )
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
     /// Returns true if the time has come for running the task cleaning mempool transactions.
     async fn should_run_mempool_scanning_task(&self) -> bool {
         self.transactions_spread.write().await.should_run_mempool_scanning_task()

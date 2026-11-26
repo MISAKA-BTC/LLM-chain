@@ -1159,7 +1159,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     original: Hash64,
     seat: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
 ) -> kaspa_consensus_core::block::MutableBlock {
-    use kaspa_mining::{mempool::tx::RbfPolicy, model::tx_query::TransactionQuery};
+    use kaspa_mining::model::tx_query::TransactionQuery;
     let actor = kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&seat.verification_key);
     assert_eq!(pair.len(), 2);
     let tip = prefix.get_sink();
@@ -1236,21 +1236,28 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         while !source.flow.hub().has_peers() || !target.flow.hub().has_peers() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let epoch = session.with_consensus_api_v1(|api| api.pruning_import_status().unwrap().0.epoch);
+        let carriers = || std::array::from_fn(|i| pair[i].clone());
+        for (stale_tip, stale_epoch, reason) in [
+            (tip, epoch + 1, "PANEL material import epoch changed"),
+            (cfg.params.genesis.hash, epoch, "PANEL material selected parent changed"),
+        ] {
+            let error = source.flow.submit_qf1_material_pair(&session, stale_tip, stale_epoch, carriers()).await.unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            for tx in pair {
+                assert!(!source.flow.mining_manager().clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await);
+            }
+        }
         for tx in pair {
             assert!(!target.flow.mining_manager().clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await);
-            source
-                .flow
-                .submit_rpc_transaction_guarded(
-                    &session,
-                    tx.clone(),
-                    RbfPolicy::Forbidden,
-                    Box::new(move |_| {
-                        Ok(Box::new(move |api| (api.get_sink() == tip).then_some(()).ok_or("relay fixture tip changed".into())))
-                    }),
-                )
-                .await
-                .unwrap();
         }
+        if answering {
+            // Resume with the reply already admitted locally, before its reference was submitted.
+            source.flow.submit_rpc_transaction(&session, pair[0].clone(), kaspa_mining::mempool::tx::Orphan::Forbidden).await.unwrap();
+            assert!(!source.flow.mining_manager().clone().has_transaction(pair[1].id(), TransactionQuery::TransactionsOnly).await);
+        }
+        source.flow.submit_qf1_material_pair(&session, tip, epoch, carriers()).await.unwrap();
+        source.flow.submit_qf1_material_pair(&session, tip, epoch, carriers()).await.unwrap();
         for tx in pair {
             loop {
                 if let Some(received) =

@@ -347,43 +347,7 @@ impl HolderService {
             })
             .await?;
         let Some((tip, epoch, pair)) = prepared else { return Ok(()) };
-        let pool = self.flow.mining_manager();
-        for tx in &pair {
-            if pool.outpoint_is_spent_in_mempool(&tx.inputs[0].previous_outpoint)
-                && !pool.clone().has_transaction(tx.id(), kaspa_mining::model::tx_query::TransactionQuery::TransactionsOnly).await
-            {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "another transaction uses a PANEL funding input"));
-            }
-        }
-        for tx in pair {
-            if pool.clone().has_transaction(tx.id(), kaspa_mining::model::tx_query::TransactionQuery::TransactionsOnly).await {
-                continue;
-            }
-            let manager = self.manager.clone();
-            let guard: kaspa_mining::manager::LocalTransactionSubmissionGuard = Box::new(move |api| {
-                let (s, stable) = api.pruning_import_status().map_err(|err| err.to_string())?;
-                if !stable || s.epoch != epoch || s.active.is_some() || s.utxos_started || s.utxos_imported {
-                    return Err("PANEL material import epoch changed".into());
-                }
-                // The native sink is an atomic snapshot. Check it again under
-                // the mempool write lock without taking a consensus lock.
-                let manager = manager.clone();
-                Ok(Box::new(move |api| {
-                    if api.get_sink() != tip || !manager.is_current_consensus_v1(api) {
-                        return Err("PANEL material selected parent changed".into());
-                    }
-                    Ok(())
-                }))
-            });
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                self.flow.submit_rpc_transaction_guarded(&session, tx, kaspa_mining::mempool::tx::RbfPolicy::Forbidden, guard),
-            )
-            .await
-            .map_err(io::Error::other)?
-            .map_err(io::Error::other)?;
-        }
-        Ok(())
+        self.flow.submit_qf1_material_pair(&session, tip, epoch, pair).await
     }
 
     async fn publish_funded(&self, last_warning: &mut Option<Instant>) {

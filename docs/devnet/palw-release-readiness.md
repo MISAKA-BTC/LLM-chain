@@ -1966,3 +1966,13 @@ python3 -B scripts/drills/qf1_material_holder_peers.py "$private_node" "$schedul
 各peerが返したP2P IDで相互の接続を確認する。手数料入力は通常のRPCで選択先端のvirtual UTXOを読み、4出力の金額・支払先script・非coinbaseを照合する。登録時点の台帳には選出済みの仕事がないため、応答設定に指定した既知のReady取引IDについて資料要求は成立しない。両peerのmempool（orphanを含む）で当該入力の支出の有無も確認する。
 
 初回とコールド再起動後の2回とも、両台は同じ選択先端（前節の541b0a37…）・仮想DAA 9に一致した。要求側の2出力は各999,628,475 sompi、応答側の2出力は各2,499,478,475 sompi。4出力とも各支払鍵のscriptに一致し、試験中の両回の観測点でmempoolに支出はなかった。2回とも両プロセスが正常終了した。これにより常駐試験の手数料資金と候補鍵の条件を確認した。対象Originalの登録、候補からの席の選出、有償の要求とEnd応答の自動配送はこの実行では未検証。
+
+### 第22回　常駐holderの送信処理を使った有償の要求・End応答のTCP配送
+
+holderが準備した2取引の送信をFlowContext::submit_qf1_material_pairに集約した。異なる手数料入力、既存mempoolとの競合、個々の取引がすでに受理されているかを照合する。各新規挿入時にpruning importの世代と安定状態を調べ、poolの書込みロック内で選択先端とconsensus instanceを照合する。既存のRPC経由の取引検証・P2P告知を呼ぶ。要求と参照が別々に採掘された場合の回復には前節までの釣銭規則を用いる。
+
+これまでTCP fixtureの送信側が独自に組み立てていた簡略な検査を、常駐holderと同じ入口に置き換えた。古い先端と異なるimport世代でそれぞれ対応する理由で拒否し、どちらの取引も送信側poolに入らなかった。正しい状態では要求と参照が受信側のpoolに届き、受信側が同じ2取引を収録した。End応答のケースでは応答だけを先に送信側poolに入れ、同じholder入口が参照の配送を完了した。両方とも、同じペアの再提出が成功し、受信側の選択ブロックと状態を送信側で照合した。
+
+検証にはRust 1.93.0、前掲の登録tokenizer、native certificate、split request・answer、fresh IBD、within-window reorgを使用した。relay genesisの時刻を実行直前に指定し、`cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1 --nocapture` が11.21秒で成功した。Prunedの新規IBD・再起動・A→B→A後もArchivalと一致した。この試験はfixtureが準備した署名済み取引を2つのconsensus manager間で配送する。別々の常駐プロセスが選出席を発見して署名するところから受理までを一続きに観測する条件は引き続き残る。
+
+変更後のkaspadでも `cargo test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder -- --test-threads=1` が9件成功した（8.91秒）。
