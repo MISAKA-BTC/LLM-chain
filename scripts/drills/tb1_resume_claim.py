@@ -2,12 +2,14 @@
 import argparse
 from contextlib import ExitStack, closing
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
 import socket
 import subprocess
 import time
+from tempfile import NamedTemporaryFile
 
 from copy_closed_rocksdb import copy_closed_db
 from palw_devnet_reorg import agreed, connect
@@ -15,6 +17,24 @@ from protected_claim_observation import block_read, require
 from protected_historical_clock import ProtectedHistoricalClock
 from protected_private_registration_run import wait_until
 from tb1_exec_window import anchor_history
+
+
+def save_evidence(path, value):
+    with NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(value, stream, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def capture_capacity(directory):
@@ -238,7 +258,7 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
                 peers=[{k: s[k] for k in ('producerBond','draws','producedBlocks','networkLost','panelRunning')} for s in statuses],
                 panelAssignments=panel_states, claimId=row['claimId'], observations=observed, history=history,
                 producer={k: status[k] for k in ('draws','producedBlocks','producerReason')}, nodeExitCodes=exits)
-    (work / 'peer-observation.json').write_text(json.dumps(observation, indent=2) + '\n')
+    save_evidence(work / 'peer-observation.json', observation)
     replay = replay_retained_attempt(replay_generator or generator, config, block_file, accepted, capture)
     files = retained_peer_files(work, row['claimId'], capture.read_bytes())
     return dict(**observation, replay=replay, retainedFiles=files)
@@ -255,5 +275,5 @@ if __name__ == '__main__':
                         help='resume all four enrolled holders with their existing custody and observe settlement at the EXEC close')
     args = parser.parse_args()
     result = run(**vars(args))
-    (args.work / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    save_evidence(args.work / 'result.json', result)
     (args.work / 'peer-observation.json').unlink()
