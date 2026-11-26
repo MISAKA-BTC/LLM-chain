@@ -907,6 +907,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 utxoindex_db_dir: utxoindex_db_dir.clone(),
                 log_dir: runtime.log_dir.as_ref().map(PathBuf::from),
                 wal_dir: wal_dir.clone(),
+                #[cfg(unix)]
+                qf1_holder_dir: args.palw_tb1_holder_dir.as_ref().map(PathBuf::from),
             },
         )),
         Ok(None) => None,

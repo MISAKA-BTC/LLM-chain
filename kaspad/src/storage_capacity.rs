@@ -79,6 +79,8 @@ pub struct ManagedPaths {
     pub utxoindex_db_dir: PathBuf,
     pub log_dir: Option<PathBuf>,
     pub wal_dir: Option<PathBuf>,
+    #[cfg(unix)]
+    pub qf1_holder_dir: Option<PathBuf>,
 }
 
 /// Build, assign, install and measure the budget. Returns it (the daemon keeps the handle for the
@@ -88,6 +90,8 @@ pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths)
         warn!("[storage] {w}");
     }
     let root = config.root.clone();
+    #[cfg(unix)]
+    let config = StorageBudgetConfig { qf1_holder_dir: paths.qf1_holder_dir.clone(), ..config };
     let budget = StorageBudget::new(config);
     budget.assign_path(paths.consensus_db_dir.clone(), StorageCategory::ActiveDb);
     budget.assign_path(paths.meta_db_dir.clone(), StorageCategory::ActiveDb);

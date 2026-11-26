@@ -60,6 +60,57 @@ mod tests {
     use kaspa_utils::storage_budget::StorageBudgetConfig;
 
     #[test]
+    fn reopened_node_charges_disclosures_published_by_two_processes() {
+        use std::{env, fs, process::Command};
+        const HOLDER: &str = "MISAKA_TEST_SHARED_QF1_HOLDER";
+        const WRITER: &str = "MISAKA_TEST_QF1_WRITER_ID";
+        let node = tempfile::tempdir().unwrap();
+        let open = |dir: &Path| {
+            let mut config = StorageBudgetConfig::for_cap(node.path().to_owned(), 1 << 20);
+            config.qf1_holder_dir = Some(dir.to_owned());
+            StorageBudget::new(config)
+        };
+        if let Some(dir) = env::var_os(HOLDER) {
+            let dir = Path::new(&dir);
+            let id: u8 = env::var(WRITER).unwrap().parse().unwrap();
+            let budget = open(dir);
+            persist_end(dir, Hash64::from_bytes([id; 64]), &vec![id; 16384], Some(&budget)).unwrap();
+            return;
+        }
+
+        let holder = tempfile::tempdir().unwrap();
+        let observer = open(holder.path());
+        assert_eq!(observer.refresh().charge_total, 0);
+        let mut children = Vec::new();
+        for id in [1, 2] {
+            children.push(
+                Command::new(env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap(), "--test-threads=1"])
+                    .env(HOLDER, holder.path())
+                    .env(WRITER, id.to_string())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let mut expected = 0;
+        for id in [1, 2] {
+            let path = holder.path().join(format!("{}.end", Hash64::from_bytes([id; 64])));
+            assert_eq!(fs::read(&path).unwrap(), vec![id; 16384]);
+            expected += kaspa_utils::storage_budget::allocated_bytes(&fs::metadata(path).unwrap());
+        }
+        assert!(expected > 0);
+        let measured = observer.refresh();
+        assert!(measured.usage_known);
+        assert_eq!(measured.scanned[StorageCategory::PalwRetained.index()], expected);
+        assert_eq!(measured.charge_total, expected);
+        drop(observer);
+        assert_eq!(open(holder.path()).refresh().charge_total, expected);
+    }
+
+    #[test]
     fn enforces_free_space_on_the_disclosure_volume_before_creating_a_file() {
         let node = tempfile::tempdir().unwrap();
         let holder = tempfile::tempdir().unwrap();

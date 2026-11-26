@@ -39,6 +39,7 @@ assigns (longest path prefix wins).
 | `datadir/meta/` | meta DB: multi-consensus metadata, address store, chain participation, `PalwEconomicsLedgerV1` (230) | active-db | small; the economics ledger has no GC by design (only with the class ledger configured) | — |
 | `datadir/utxoindex/` (`--utxoindex`) | UTXO index | active-db | current state only | — |
 | external `--rocksdb-wal-dir/<db>/` | RocksDB WAL | wal-maintenance (measured where it lives) | as WAL above | as WAL above |
+| `<palw-tb1-holder-dir>/<128 lowercase hex>.end` | private QF1 holder (Unix) | palw-retained | direct regular files, including external directories; measured by allocated blocks on startup and each scan; hard links charged once | retained for Original disclosure; no automatic removal |
 | `palw-retention/<claim>.material`, `.answer`, `*.partial` | producer, panel | palw-retained | per claim; owed captures pinned while the chain can demand them | janitor (time rule + space rule; G14: space rule against the budget, never owed material) |
 | `palw-retention/foreign/<claim>.material` | panel | palw-retained | 72 h + 4096-file cap | panel; janitor space rule (unowed) |
 | `palw-retention/public-prefix-owned/`, `records/`, `references`, flat/float public files | panel | palw-retained | lease expiry at the pruning point — **only while the panel runs** | panel |

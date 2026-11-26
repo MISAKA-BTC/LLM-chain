@@ -165,6 +165,9 @@ pub fn default_safety_margin(cap: u64) -> u64 {
 pub struct StorageBudgetConfig {
     /// The managed root (`<appdir>/<network>`).
     pub root: PathBuf,
+    /// Optional Unix holder directory. Only direct, regular Original End disclosures are managed here.
+    #[cfg(unix)]
+    pub qf1_holder_dir: Option<PathBuf>,
     pub cap_bytes: u64,
     pub budgets: [u64; STORAGE_CATEGORY_COUNT],
     /// Under this much headroom the node pauses write intake; reservations never use it.
@@ -181,6 +184,8 @@ impl StorageBudgetConfig {
         let safety = default_safety_margin(cap_bytes);
         Self {
             root,
+            #[cfg(unix)]
+            qf1_holder_dir: None,
             cap_bytes,
             budgets: budgets_for_cap(cap_bytes),
             safety_margin_bytes: safety,
@@ -809,20 +814,30 @@ impl StorageBudget {
     fn scan(&self) -> std::io::Result<[u64; STORAGE_CATEGORY_COUNT]> {
         let paths = self.paths.lock().clone();
         let mut out = [0u64; STORAGE_CATEGORY_COUNT];
+        #[cfg(unix)]
+        let disclosures =
+            scan_holder_disclosures(self.config.qf1_holder_dir.as_deref(), &mut out[StorageCategory::PalwRetained.index()])?;
         // An external assignment may itself contain other assignments or the managed root.
         // Walk each outermost tree once, still attributing files by the longest prefix.
         for (top, _) in &paths {
             if paths.iter().any(|(other, _)| other != top && top.starts_with(other)) {
                 continue;
             }
-            let mut charge = |file: &Path, bytes| {
+            let mut charge = |file: &Path, meta: &std::fs::Metadata| {
+                #[cfg(unix)]
+                if !disclosures.is_empty() {
+                    use std::os::unix::fs::MetadataExt;
+                    if disclosures.contains(&(meta.dev(), meta.ino())) {
+                        return;
+                    }
+                }
                 let category = classify(&paths, file);
-                out[category.index()] = out[category.index()].saturating_add(bytes);
+                out[category.index()] = out[category.index()].saturating_add(allocated_bytes(meta));
             };
             if top != &self.config.root {
                 match std::fs::metadata(top) {
                     Ok(meta) if meta.is_file() => {
-                        charge(top, allocated_bytes(&meta));
+                        charge(top, &meta);
                         continue;
                     }
                     Ok(_) => {}
@@ -834,6 +849,31 @@ impl StorageBudget {
         }
         Ok(out)
     }
+}
+
+/// Account for durable End disclosures even when the configured holder is outside the managed tree.
+#[cfg(unix)]
+fn scan_holder_disclosures(directory: Option<&Path>, bytes: &mut u64) -> std::io::Result<std::collections::HashSet<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut files = std::collections::HashSet::new();
+    let Some(dir) = directory else { return Ok(files) };
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".end")) else { continue };
+        if id.len() != 128 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(entry.path()) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if meta.is_file() && files.insert((meta.dev(), meta.ino())) {
+            *bytes = bytes.saturating_add(allocated_bytes(&meta));
+        }
+    }
+    Ok(files)
 }
 
 /// The category of a file: the longest assigned prefix; RocksDB WAL and info-log files of the
@@ -851,7 +891,7 @@ fn classify(paths: &[(PathBuf, StorageCategory)], file: &Path) -> StorageCategor
 
 /// Do not follow descendant symlinks. A missing entry is normal during compaction,
 /// and optional assigned paths may not exist yet. Other errors invalidate the scan.
-fn walk(top: &Path, f: &mut impl FnMut(&Path, u64)) -> std::io::Result<()> {
+fn walk(top: &Path, f: &mut impl FnMut(&Path, &std::fs::Metadata)) -> std::io::Result<()> {
     use std::{fs, io::ErrorKind};
     let mut dirs = vec![top.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -870,7 +910,7 @@ fn walk(top: &Path, f: &mut impl FnMut(&Path, u64)) -> std::io::Result<()> {
             if meta.is_dir() {
                 dirs.push(path);
             } else if meta.is_file() {
-                f(&path, allocated_bytes(&meta));
+                f(&path, &meta);
             }
         }
     }
@@ -897,7 +937,7 @@ pub fn disk_usage(path: &Path) -> u64 {
         return allocated_bytes(&meta);
     }
     let mut total = 0u64;
-    let _ = walk(path, &mut |_, b| total = total.saturating_add(b));
+    let _ = walk(path, &mut |_, meta| total = total.saturating_add(allocated_bytes(meta)));
     total
 }
 
@@ -1164,6 +1204,45 @@ mod tests {
         let log_bytes = allocated_bytes(&std::fs::metadata(log).unwrap());
         assert_eq!(snap.scanned[StorageCategory::Logs.index()], log_bytes);
         assert_eq!(snap.charge_total, court_bytes + wal_bytes + log_bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn holder_disclosures_charge_existing_and_new_files_across_restart() {
+        let dir = tempdir("holder-disclosures");
+        let root = dir.join("node");
+        let holder = dir.join("holder");
+        let first = holder.join(format!("{}.end", "a".repeat(128)));
+        let second = holder.join(format!("{}.end", "b".repeat(128)));
+        write_file(&first, MB);
+        write_file(&holder.join("unrelated.end"), MB);
+        write_file(&holder.join("subdir").join(second.file_name().unwrap()), MB);
+        std::os::unix::fs::symlink(&first, holder.join(format!("{}.end", "c".repeat(128)))).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::hard_link(&first, root.join("alias")).unwrap();
+        let bytes = allocated_bytes(&std::fs::metadata(&first).unwrap());
+        let mut config = StorageBudgetConfig::for_cap(root, bytes * 2);
+        config.qf1_holder_dir = Some(holder.clone());
+        let open = || StorageBudget::with_probe(config.clone(), Arc::new(|_| Some(100 * MB)));
+        let budget = open();
+        let initial = budget.refresh();
+        assert!(initial.usage_known && !initial.paused);
+        assert_eq!(initial.scanned[StorageCategory::PalwRetained.index()], bytes);
+        assert_eq!(initial.charge_total, bytes);
+        write_file(&second, MB);
+        let measured = budget.refresh();
+        assert_eq!(measured.charge_total, bytes + allocated_bytes(&std::fs::metadata(second).unwrap()));
+        assert!(measured.paused);
+        drop(budget);
+        let reopened = open();
+        assert_eq!(reopened.refresh(), measured);
+        std::fs::rename(&holder, dir.join("moved-holder")).unwrap();
+        let unavailable = reopened.refresh();
+        assert!(!unavailable.usage_known && unavailable.paused);
+        assert_eq!(unavailable.scanned, measured.scanned);
+        std::fs::rename(dir.join("moved-holder"), &holder).unwrap();
+        assert_eq!(reopened.refresh(), measured);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

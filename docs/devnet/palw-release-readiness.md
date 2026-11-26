@@ -1675,3 +1675,7 @@ holderは現在の選択枝の未回答・期限内の要求を読み、その�
 追加第2回の容量診断では、`scripts/palw-devnet storage --home HOME --holder-dir HOLDER` で外部holder直下のOriginal IDに対応するEnd開示資料を指定できる。holderは複数指定可能。現在世代・snapshotも同じ名前の資料を分類する。重なる計測範囲とhardlinkを合わせた合計、holder別の内訳を返す。容量診断の短時間テスト3件、および外部holderの7 Bを計上するCLI試験が成功した。常駐ノードの書込予算と実媒体のピーク測定は未検証。
 
 追加第2回のEnd資料保存では、ノードの容量予算が有効なプロセスで、holderの実際の保存先の物理空きとPalwRetainedの予約を一時ファイル作成前に検査する。容量拒否はWouldBlockで返り、呼出元のOriginal発行は進まない。同一資料の再同期と不一致資料の上書き拒否は予算消尽時も動作する。Rust 1.93.0の独立libtestでend_storeの2件が成功し、既存依存を使ったprivate-tb1-tirライブラリ全体のmetadata型検査が成功。通常のおもな再現コマンドは `cargo test --locked --offline -p misaka-palw-remote --features private-tb1-tir --lib end_store::`。今回はconsensus-coreの既存rlibが約491 MB、ビルド媒体の空きが349 MiBのため、Cargo経由の再リンクを中止した。プロセス間での予約、外部holderの累積使用量に対する常駐予算、同時書込み時の媒体ピークの検証は残る。
+
+追加第2回の外部holder容量計上を常駐予算に接続した。Unixで容量上限とholderを設定したノードは、起動時と15秒ごとのスキャンで、holder直下のOriginal End資料の割当済みバイト数をPalwRetainedに加える。デバイスとinodeが一致する管理領域内の別名は一回計上する。設定ディレクトリを読めない場合は最後の完全な測定値を保持し、使用量不明として受付を停止する。自動削除は追加していない。
+
+Rust 1.93.0で `cargo test --locked --offline -p kaspa-utils --lib storage_budget:: -- --test-threads=1` の16件が成功。縮小した上限での停止、保存済み資料を残した予算の再作成、holderを移動して戻した場合の状態復帰を確認した。同じ版のutilsをリンクしたend_storeの独立libtestは3件成功。2つの子プロセスが共有holderに別々の16 KiB資料を保存し、親で両方のバイト列と割当済み容量を照合、予算を再作成して同じ合計を読み戻した。これは保存後の計測であり、同時書込み中のピーク・プロセス横断の予約上限・kaspad実機再起動の検証は残る。
