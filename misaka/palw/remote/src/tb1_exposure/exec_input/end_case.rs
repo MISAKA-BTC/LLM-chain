@@ -22,6 +22,65 @@ impl LocalOriginal<'_, '_> {
     }
 }
 
+impl BranchExecInput<'_> {
+    /// Recover the final Readout chunk and End from selected material replies,
+    /// then authenticate both openings and sign only a contradictory End.
+    pub fn signed_panel_end_from_history(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        max_blocks: usize,
+        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+        entropy: [u8; 32],
+    ) -> io::Result<(Vec<u8>, [u8; 64])> {
+        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation};
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let (original_block, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing native QF1 Original"))?;
+        let point = state.last_point().ok_or_else(|| invalid("missing native PANEL parent"))?;
+        if point.block != self.parent || native.get_sink() != self.parent {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if point.daa_score >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing native PANEL draw"))?;
+        if !draw.selected.contains(&kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&key.verification_key)) {
+            return Err(invalid("signer is outside the native PANEL draw"));
+        }
+        let mut openings = [None, None];
+        let mut cursor = self.parent;
+        for _ in 0..max_blocks {
+            if cursor == draw.certificate {
+                break;
+            }
+            let block = super::original::read_accepted_block(native, cursor)?;
+            for (slot, (from_end, size)) in openings.iter_mut().zip([(2, LAST_CHUNK_BYTES), (1, END_BYTES)]) {
+                if slot.is_none()
+                    && let Some((record, path)) = state.qf1_answered_trace_opening(original, &block, from_end)
+                    && record.len() == size
+                {
+                    *slot = Some([record, path].concat());
+                }
+            }
+            if openings.iter().all(Option::is_some) {
+                break;
+            }
+            cursor = native.get_ghostdag_data(cursor).map_err(io::Error::other)?.selected_parent;
+        }
+        let [Some(chunk), Some(end)] = openings else {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "QF1 End openings unavailable in selected PANEL history"));
+        };
+        let disclosure = [chunk, end].concat();
+        let carrier = Qf1TerminalCarrier { original_block, relation: Qf1TerminalRelation::End, disclosure: &disclosure };
+        let signed = self.signed_panel_mismatch(native, state, original, carrier, key, entropy)?;
+        if crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(signed)
+    }
+}
+
 fn judge(attempt: [u8; 32], body: &LocalOriginalBody, limit: u32, wire: &[u8]) -> io::Result<TerminalOutcome> {
     Qf1TerminalContext { attempt, counts: body.counts, roots: &body.roots, decode_limit: limit }.judge_end(wire)
 }

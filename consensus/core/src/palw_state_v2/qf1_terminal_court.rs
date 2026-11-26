@@ -412,6 +412,14 @@ impl PalwChainStateV2 {
             .any(|(_, bytes)| borsh::from_slice::<PanelMaterialCase>(bytes).map_or(true, |case| case.pending))
     }
 
+    pub fn qf1_answered_trace_opening<'a>(
+        &self, original: Hash64, reply: &'a crate::block::Block, from_end: u64,
+    ) -> Option<(&'a [u8], &'a [u8])> {
+        let actor = material_reply_actor(reply)?;
+        let case = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, actor))?;
+        crate::palw_tb1::panel_material::answered_opening(reply, original, &case, from_end)
+    }
+
     pub fn qf1_material_reply_marker(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<[u8; 64]> {
         let (actor, case) = self.material_reply_case(original, parent, candidate)?;
         crate::palw_tb1::panel_material::checked_material_reply(original, actor, &case, parent, candidate).map(|(_, marker)| marker)

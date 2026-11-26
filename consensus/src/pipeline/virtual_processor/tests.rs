@@ -17045,6 +17045,7 @@ mod t53_drill_isolation;
 // fence, judged as that build judges it — the same verdicts, skips, refusals, roots and UTXO set on an unarmed and an armed-far node.
 mod t12_a2u_new_kinds_uniform;
 
+mod qf1_terminal_records;
 // RFC-0012: the private zero-DNS acceptance matrix (lane X12). It drives the EVM lane (deposits, sells, withdrawals), so it builds
 // with the `evm` feature only, like `p2_evm_twin`.
 #[cfg(feature = "evm")]

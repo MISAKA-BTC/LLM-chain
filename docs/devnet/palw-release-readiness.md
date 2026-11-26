@@ -1582,3 +1582,13 @@ Round 16測定器の開始前検査で実媒体の空きは3,908,993,024 B。12 
 低容量時のobsolete consensus世代回収は、従来、管理DBを走査して読めなかった行を候補判定から外していた。このため管理下の旧世代を孤立ディレクトリとして削除する可能性があった。現在は走査・復号・管理キーと行の照合・activeとstagingの参照確認を済ませてから候補を返す。ディレクトリ列挙が失敗しても部分結果を使わず、規定の世代名を持つ実ディレクトリだけを対象とする。
 
 第18回と同じRust 1.93.0・locked/offline・evmの設定で、consensusの `g14_orphan_dir_tests -- --test-threads=1` が0.07秒で成功。実際のFactory回収入口で、管理行が復号不能の場合とstaging参照先が欠けた場合に回収量0で対象ファイルが残った。行の修復後に旧世代001だけが削除され、002内の保存ファイルと004のstagingディレクトリが残った。続けて `registered_market_pruned_node_catches_up_over_tcp -- --test-threads=1` が2.02秒で成功した。S3の保存世代に対する削除・書込みは行っていない。
+
+### 第16回の残件　選択枝の資料応答からQF1 Endの不一致を通知する
+
+リモートPANELの署名入口 `signed_panel_end_from_history` は、選択枝で受理された資料要求と応答から最終readoutとEndを取得し、署名済みOriginalとの不一致を確認する。要求と応答の対応、選択席、期限、親とimport世代を検査する。履歴の探索上限が足りない場合は再試行可能な `WouldBlock` を返す。
+
+第11回と同じ登録tokenizerとRust設定で、`private_registered_tb1_pending_freeze --ignored --test-threads=1 --nocapture` に `MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_END_CASE=1` を設定した。2席の応答を含む直近3ブロックで署名が成立し、2ブロックでは待機に戻った。通知と参照の各取引による2,000,000 sompiの手数料、支払保留、巻戻しを照合した。`MISAKA_PRIVATE_TB1_COURT_EXPIRY=notice` を加えた試験は19.01秒で期限後のUnverifiedを確認。期限切れ指定を外した試験は11.37秒でEndのCourt裁定とDB再オープンを確認した。
+
+Original、資金UTXO、当番の起動、取引のブロックへの投入は短時間fixtureが用意した。常駐PANELによる対象の自動発見・取引配送、MAD2のkernel採用は残る。保存S3の実受賞決済は第1回の証跡を参照。第15〜20回の未達条件は元の枠で追跡する。
+
+同じバイナリでStop、EarlyEosの期限切れ試験と private_moe2_three_process_registration を逐次実行し、各1件成功（18.57秒、18.59秒、3.22秒）。

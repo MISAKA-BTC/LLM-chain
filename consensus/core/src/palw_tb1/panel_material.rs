@@ -198,16 +198,10 @@ pub(crate) fn checked_material_reply(
         return None;
     }
     let bytes = payload(candidate, REPLY_TAG)?;
-    let (who, fields) = bytes.split_first_chunk::<64>()?;
-    if who != &actor.as_bytes() {
+    let (who, record, path) = material_opening(bytes)?;
+    if who != actor {
         return None;
     }
-    let (len, fields) = fields.split_first_chunk::<2>()?;
-    let len = usize::from(u16::from_be_bytes(*len));
-    if len == 0 || len > MAX_TRACE_RECORD_BYTES {
-        return None;
-    }
-    let (record, path) = fields.split_at_checked(len)?;
     let root = TreeRoot::from_claimed_digest(case.attempt, TreeKind::Trace, case.count, case.root.as_bytes()).ok()?;
     let depth = case.count.next_power_of_two().ilog2() as usize;
     if path.len() != depth * 64 {
@@ -219,4 +213,38 @@ pub(crate) fn checked_material_reply(
         return None;
     }
     Some((MaterialCaseAnswered { block: candidate.hash(), parent, original, actor, request: case.request }, marker))
+}
+
+fn material_opening(bytes: &[u8]) -> Option<(Hash64, &[u8], &[u8])> {
+    let (who, fields) = bytes.split_first_chunk::<64>()?;
+    let (len, fields) = fields.split_first_chunk::<2>()?;
+    let len = usize::from(u16::from_be_bytes(*len));
+    if !(1..=MAX_TRACE_RECORD_BYTES).contains(&len) {
+        return None;
+    }
+    let (record, path) = fields.split_at_checked(len)?;
+    if path.len() % 64 != 0 || path.len() > 63 * 64 {
+        return None;
+    }
+    Some((Hash64::from_bytes(*who), record, path))
+}
+
+/// Read the marked reply for this resolved request. The signer also checks the
+/// position and both paths against the selected Original before using them.
+pub(crate) fn answered_opening<'a>(
+    block: &'a Block, original: Hash64, case: &PanelMaterialCase, from_end: u64,
+) -> Option<(&'a [u8], &'a [u8])> {
+    if Moe2AwardReference::from_transactions(block.transactions.iter()).ok()?.claim != original {
+        return None;
+    }
+    if case.pending || case.index.checked_add(from_end)? != case.count || block.header.daa_score >= case.deadline {
+        return None;
+    }
+    let bytes = payload(block, REPLY_TAG)?;
+    let (_, record, path) = material_opening(bytes)?;
+    let marker = material_reply_marker(original, case.request, &[REPLY_TAG.as_slice(), bytes].concat());
+    if qf1_marker(block)? != marker {
+        return None;
+    }
+    Some((record, path))
 }

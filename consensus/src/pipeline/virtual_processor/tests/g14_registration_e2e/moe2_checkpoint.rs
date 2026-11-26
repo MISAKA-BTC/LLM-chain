@@ -457,8 +457,7 @@ pub(super) async fn check_exec_settlement_rewind(
         use kaspa_consensus_core::{
             palw_qf1::{
                 TreeBuilder, TreeKind, TreeRoot,
-                readout_chunks::{CHUNK_BYTES, encoded_len, record_count},
-                terminal::{END_BYTES, LAST_CHUNK_BYTES},
+                readout_chunks::record_count,
                 ticket,
             },
             palw_state_v2::{Qf1OriginalVerification, Qf1TerminalUpdate},
@@ -474,7 +473,6 @@ pub(super) async fn check_exec_settlement_rewind(
         let chain = vp.palw_network_domain_v2().as_bytes();
         let token = 151645u32.to_le_bytes();
         let chunks = record_count(1).unwrap();
-        let bytes = encoded_len(1).unwrap();
         let trace_count = u64::from(chunks) + 4;
         let stop_index = trace_count - 2 - u64::from(chunks);
         let input = 1u32.to_le_bytes();
@@ -489,26 +487,9 @@ pub(super) async fn check_exec_settlement_rewind(
         stop[9..13].copy_from_slice(&1u32.to_le_bytes());
         stop[13..17].copy_from_slice(&token);
         stop[17] = 1; // contradicts the committed EOS token
-        let mut chunk = vec![4];
-        chunk.extend_from_slice(&((LAST_CHUNK_BYTES - 5) as u32).to_le_bytes());
-        chunk.extend_from_slice(&(chunks - 1).to_le_bytes());
-        chunk.extend_from_slice(&u64::from(bytes).to_le_bytes());
-        chunk.extend_from_slice(&((bytes - (chunks - 1) * CHUNK_BYTES as u32) as u16).to_le_bytes());
-        chunk.push(1);
-        chunk.extend_from_slice(&readout);
-        let mut end = vec![5];
-        end.extend_from_slice(&((END_BYTES - 5) as u32).to_le_bytes());
-        for root in [&input_root, &answer_root, &readout_root] {
-            end.extend_from_slice(root.digest.as_slice());
-        }
-        for field in [1u32; 3] {
-            end.extend_from_slice(&field.to_le_bytes());
-        }
-        end.extend_from_slice(&0u64.to_le_bytes());
-        end.extend_from_slice(&1u32.to_le_bytes());
-        end.extend_from_slice(&chunks.to_le_bytes());
-        end.extend_from_slice(&trace_count.to_le_bytes());
-        end.extend_from_slice(&readout);
+        let (chunk, end) = crate::pipeline::virtual_processor::tests::qf1_terminal_records::single_token_end(
+            [&input_root, &answer_root, &readout_root], &readout,
+        );
         let mut trace = TreeBuilder::with_openings(
             attempt,
             TreeKind::Trace,
