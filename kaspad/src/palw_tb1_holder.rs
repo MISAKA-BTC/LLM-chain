@@ -133,21 +133,25 @@ pub(super) struct HolderService {
     manager: Arc<ConsensusManager>,
     config: Arc<Config>,
     flow: Arc<FlowContext>,
-    holder: Arc<Mutex<Holder>>,
+    holder: Arc<Mutex<ConfiguredHolder>>,
     shutdown: SingleTrigger,
 }
 impl Holder {
-    pub(super) fn open(params: &Params, root: &Path) -> io::Result<Self> {
-        if params.private_tb1_bootstrap_plan().is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires an isolated bootstrap genesis"));
+    #[cfg(test)]
+    fn open(params: &Params, root: &Path) -> io::Result<Self> {
+        match ConfiguredHolder::open(params, root)?.worker {
+            Worker::Bootstrap(holder) => Ok(holder),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
         }
+    }
+
+    fn open_bootstrap(params: &Params, root: &Path, fees: Option<ReadyFees>) -> io::Result<Self> {
         let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
         let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
         let storage = read_key(&root.join("storage.key"))?;
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
         let exchange = VssExchange::open(root, params, &plan, &key)?;
-        let fees = ReadyFees::open(root)?;
         if let Some(panel) = fees.as_ref().and_then(|f| f.panel_close.as_ref())
             && params.private_tb1_panel_policy() != Some(panel.policy.id())
         {
@@ -158,6 +162,49 @@ impl Holder {
         }
         Ok(Self { fees, duties, key, storage, plan, outbox, exchange, last_exchange_warning: None, errors: [None, None] })
     }
+}
+
+pub(super) struct ConfiguredHolder {
+    worker: Worker,
+    _material_lease: Option<std::fs::File>,
+}
+
+enum Worker {
+    Bootstrap(Holder),
+    Material { fees: ReadyFees },
+}
+
+impl ConfiguredHolder {
+    pub(super) fn open(params: &Params, root: &Path) -> io::Result<Self> {
+        if params.private_tb1_bootstrap_plan().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires an isolated bootstrap genesis"));
+        }
+        let mut fees = ReadyFees::open(root)?;
+        let lease = if fees.as_ref().is_some_and(|f| !f.material_tasks().is_empty()) {
+            let file = std::fs::File::open(root)?;
+            misaka_palw_remote::monetary_material::try_exclusive_lease(&file)?;
+            Some(file)
+        } else {
+            None
+        };
+        let worker = if let Some(material) = fees.take_if(|plan| plan.material_only_genesis.is_some()) {
+            if params.private_tb1_panel_policy().is_none()
+                || material.material_only_genesis != Some(params.genesis.hash)
+                || material.requires_exchange()
+                || material.material_tasks().is_empty()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "material-only holder requires its pinned PANEL genesis and material funding",
+                ));
+            }
+            Worker::Material { fees: material }
+        } else {
+            Worker::Bootstrap(Holder::open_bootstrap(params, root, fees)?)
+        };
+        Ok(Self { worker, _material_lease: lease })
+    }
+
     pub(super) fn service(self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
         HolderService { manager, config, flow, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
     }
@@ -176,6 +223,16 @@ impl AsyncService for HolderService {
                 let (exchange_open, fees_open, material_tasks) = session
                     .spawn_blocking(move |api| {
                         let mut holder = holder.lock().unwrap();
+                        let holder = match &mut holder.worker {
+                            Worker::Material { fees, .. } => {
+                                return (
+                                    false,
+                                    false,
+                                    if api.is_consensus_in_transitional_ibd_state() { vec![] } else { fees.material_tasks() },
+                                );
+                            }
+                            Worker::Bootstrap(holder) => holder,
+                        };
                         holder.poll(api);
                         if api.is_consensus_in_transitional_ibd_state() {
                             return (false, false, Vec::new());
@@ -213,7 +270,8 @@ impl AsyncService for HolderService {
                     let holder = self.holder.clone();
                     tokio::task::spawn_blocking(move || {
                         let mut holder = holder.lock().unwrap();
-                        let Holder { duties, key, storage, plan, exchange, last_exchange_warning, .. } = &mut *holder;
+                        let Worker::Bootstrap(holder) = &mut holder.worker else { unreachable!() };
+                        let Holder { duties, key, storage, plan, exchange, last_exchange_warning, .. } = holder;
                         let exchange = exchange.as_mut().unwrap();
                         if let Err(e) = exchange.tick(plan, duties, key, storage) {
                             // A missing peer and its missing dealer records can alternate on
@@ -259,7 +317,13 @@ impl HolderService {
             .clone()
             .spawn_blocking(move |api| {
                 let mut h = holder.lock().unwrap();
-                let Some(fees) = &mut h.fees else { return Ok(None) };
+                let fees = match &mut h.worker {
+                    Worker::Material { fees, .. } => fees,
+                    Worker::Bootstrap(holder) => {
+                        let Some(fees) = &mut holder.fees else { return Ok(None) };
+                        fees
+                    }
+                };
                 let tip = api.get_sink();
                 let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
                 if !stable
@@ -355,7 +419,8 @@ impl HolderService {
                 .clone()
                 .spawn_blocking(move |api| {
                     let mut h = holder.lock().unwrap();
-                    let Holder { fees, plan, duties, storage, outbox, .. } = &mut *h;
+                    let Worker::Bootstrap(holder) = &mut h.worker else { return Ok(None) };
+                    let Holder { fees, plan, duties, storage, outbox, .. } = holder;
                     let Some(fees) = fees else { return Ok(None) };
                     let tip = api.get_sink();
                     let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
@@ -494,6 +559,48 @@ mod tests {
         plan.ready_blue += 1;
         std::fs::write(dir.join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
         assert_eq!(Holder::open(&params, dir).err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn material_source_requires_matching_panel_genesis_and_exclusive_funding_role() {
+        use kaspa_consensus_core::{
+            Hash64,
+            config::params::{ForkActivation, PALW_T12_G14_MODEL_TIER_ENTRY},
+            palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis,
+        };
+        let salt = kaspa_consensus_core::config::drill::PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+        let mut params = kaspa_consensus_core::config::params::palw_t12_drill_params_v1(&salt);
+        params.palw_model_market = Some(ForkActivation::new(1));
+        (PALW_T12_G14_MODEL_TIER_ENTRY.set)(&mut params, Some(ForkActivation::new(1)));
+        let id = Hash64::from_u64_word;
+        let mut no_panel = params.clone();
+        no_panel.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_genesis(&params.genesis, id(14)).unwrap();
+        params.genesis = palw_private_moe2_tb1_panel_genesis(&params.genesis, id(14), id(15)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("ready-fee.seed");
+        std::fs::write(&key, [9; 32]).unwrap();
+        std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut spec = serde_json::json!({"maximum_fee_sompi":1000,"outpoints":[[null,null,null,null],[null,null,null,null]],
+            "panel_answers":[{"original":id(1),"actor":id(2),"outpoints":[format!("{}:0",id(3)),format!("{}:0",id(4))]}]});
+        let open = |spec: &serde_json::Value| {
+            std::fs::write(dir.path().join("ready-fees.json"), serde_json::to_vec(spec).unwrap()).unwrap();
+            ConfiguredHolder::open(&params, dir.path())
+        };
+        assert_eq!(open(&spec).err().unwrap().kind(), io::ErrorKind::NotFound);
+        spec["material_only_genesis"] = serde_json::json!(id(22));
+        assert_eq!(open(&spec).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        spec["material_only_genesis"] = serde_json::json!(params.genesis.hash);
+        let active = open(&spec).unwrap();
+        assert!(matches!(active.worker, Worker::Material { .. }));
+        assert_eq!(open(&spec).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        drop(active);
+        drop(open(&spec).unwrap());
+        spec["material_only_genesis"] = serde_json::json!(no_panel.genesis.hash);
+        std::fs::write(dir.path().join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+        assert_eq!(ConfiguredHolder::open(&no_panel, dir.path()).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        spec["material_only_genesis"] = serde_json::json!(params.genesis.hash);
+        spec["outpoints"][0][0] = format!("{}:0", id(5)).into();
+        assert_eq!(open(&spec).err().unwrap().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

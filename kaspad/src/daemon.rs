@@ -699,7 +699,7 @@ pub(crate) fn create_core_with_runtime_inner(
     });
 
     let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
-        crate::palw_tb1_holder::Holder::open(&config.params, std::path::Path::new(dir))
+        crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
     });
     let app_dir = get_app_dir_from_args(args);

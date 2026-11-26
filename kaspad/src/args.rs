@@ -3362,7 +3362,7 @@ pub fn cli() -> Command {
                 .help("PALW (lane ROLES): with --palw-kernel-register-class, only log the class id, root and bond; submit nothing."),
         )
         .arg(
-            Arg::new("palw-tb1-holder-dir").long("palw-tb1-holder-dir").require_equals(true).value_parser(clap::value_parser!(String)).help("Run the enrolled release holder for this isolated TB1 bootstrap plan."),
+            Arg::new("palw-tb1-holder-dir").long("palw-tb1-holder-dir").require_equals(true).value_parser(clap::value_parser!(String)).help("Run an enrolled TB1 release holder or a genesis-pinned QF1 material holder on an isolated network."),
         )
         .arg(
             Arg::new("palw-kernel-export-dir")

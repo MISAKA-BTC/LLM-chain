@@ -1935,3 +1935,21 @@ Rust 1.93.0、locked/offline、evm付きの kaspa-consensus-core libtest で tir
 短時間fixtureでは追加モデルの登録、EXEC予約とclaimの受付を済ませたbookをcheckpointから復元した。受賞位置から同じモデルIDとartifact rootを指定する年次カタログをfixtureの設定に与え、旧市場が残る状態で決済を呼んだ。UnknownRegistrationで拒否し、呼出し前後のstate root、book全体、delta全体が一致した。元の設定で同じ予約を決済でき、snapshot復元とdelta巻戻しの検査も通った。
 
 Rust 1.93.0の cargo test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture を既存のdev profileで実行し、親試験は3.65秒で成功。登録ブロックを再生した子2プロセスでも同じ決済ブロックを確認した。経済分類の切替はfixtureのカタログ入力であり、BFT票からfork登録と分類を確定させる入口は未検証。
+
+### 第22回　QF1の資料要求側・応答側を独立した常駐holderとして起動する
+
+隔離PANELネットワークの `--palw-tb1-holder-dir` で、`ready-fees.json` の `material_only_genesis` に対象genesisを指定できる。要求側は `panel_material` と座席の `panel-material.seed`、応答側は `panel_answers` で担当するOriginalとactorを指定する。各側が自分の `ready-fee.seed` と手数料入力を使う。これで資料担当者にTB1 releaseの署名鍵やcustodyを配る必要がなくなった。従来の設定は従来どおりbootstrapの登録を確認する。資料担当を含む常駐holderはそのディレクトリを終了まで排他利用する。
+
+短時間fixtureは閉じた4台の登録履歴から2台分を一時領域にコピーし、一方を要求専用、他方を応答専用として起動する。両側のdirectory leaseを外側から確認し、loopbackで接続し、両側が同じgenesis・rulesetと保存時の先端を返すことを調べる。正常停止後に同じコピーからもう一度起動する。起動待ち30秒で一度タイムアウトした際、スタックはRPC listen前の組み込みcourt検査を実行中だった。起動待ちだけを最大180秒にし、接続と先端照合の待ちは各30秒に保った。
+
+再現は private-integration-config 付きの misaka-rfc12-private-node と停止済み scheduled-native-close のディレクトリを指定する。
+
+```sh
+python3 -B scripts/drills/qf1_material_holder_peers.py "$private_node" "$scheduled_native_close"
+```
+
+このfixtureの入力は費消不能なテスト用outpointで、対象のOriginalと選出されたPANELの仕事を含まない。実際の要求・応答の署名、自動配送、選択枝への受理を常駐2プロセスで一続きに確認する条件は残る。
+
+11月26日の実行では、初回（PID 35799・36163）と再起動後（36341・36379）の双方で、要求側が返した仮想DAAは9、両側の選択先端は保存時の `541b0a37e10a4889b6f3e75d5a1b41dcdb19d7b9b6b95cb4cc7e5170ea356083aa34b8417bd2f6440eacfd2180f383d59754168e63fdc42bc0128895eb0c81f5` と一致した。各回とも両方のholderの排他取得を確認し、両ノードの終了コードは0だった。
+
+Rust 1.93.0で `cargo test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder -- --test-threads=1` を実行し、9件成功（8.76秒）。追加した回帰試験は、明示指定のない設定でcustodyが必要なこと、genesis不一致、PANEL規則の欠落、他業務との資金設定の混在、同一holderディレクトリの二重使用を検査した。終了後の再取得も成功した。

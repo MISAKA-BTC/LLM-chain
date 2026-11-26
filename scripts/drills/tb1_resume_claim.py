@@ -17,11 +17,13 @@ from protected_private_registration_run import wait_until
 from tb1_exec_window import anchor_history
 
 
-def restore_peer(source, target):
+def restore_peer(source, target, *, indexed=True):
     net = Path('misaka-testnet-12')
     data = net / 'datadir'
     (target / data / 'consensus').mkdir(parents=True)
-    databases = [data / 'meta', data / 'utxoindex']
+    databases = [data / 'meta']
+    if indexed:
+        databases.append(data / 'utxoindex')
     databases.extend(data / 'consensus' / db.name for db in (source / data / 'consensus').iterdir())
     for db in databases:
         copy_closed_db(source / db, target / db)

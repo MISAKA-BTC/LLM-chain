@@ -929,7 +929,7 @@ pub(crate) fn acquire_provider_lease(path: &Path) -> Result<File, String> {
 }
 
 #[cfg(unix)]
-pub(crate) fn try_exclusive_lease(lease: &File) -> std::io::Result<()> {
+pub fn try_exclusive_lease(lease: &File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: flock uses the live File's descriptor; no pointers or aliasing.
     if unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {

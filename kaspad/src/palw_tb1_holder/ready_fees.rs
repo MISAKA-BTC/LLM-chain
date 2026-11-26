@@ -13,6 +13,7 @@ use std::collections::HashSet;
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Funding {
+    material_only_genesis: Option<kaspa_consensus_core::Hash64>,
     maximum_fee_sompi: u64,
     outpoints: [[Option<String>; 4]; 2],
     preparation: Option<PreparationFunding>,
@@ -91,6 +92,7 @@ struct PreparationFunding {
     dealer_masks: [u8; 2],
 }
 pub(super) struct ReadyFees {
+    pub(super) material_only_genesis: Option<kaspa_consensus_core::Hash64>,
     material_view: Option<(std::sync::Weak<dyn ConsensusApi>, u64)>,
     pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
     publication: Option<Publication>,
@@ -199,6 +201,7 @@ impl ReadyFees {
             return Err(invalid("missing Ready fee input or cap"));
         }
         Ok(Some(Self {
+            material_only_genesis: spec.material_only_genesis,
             material_view: None,
             cap: spec.maximum_fee_sompi,
             preparation,
