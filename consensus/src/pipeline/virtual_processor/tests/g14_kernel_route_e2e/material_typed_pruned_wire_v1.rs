@@ -1117,3 +1117,83 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     drop(cold);
     source.stop().await;
 }
+
+/// Relay a funded material pair before either carrier has entered a block.
+/// Each peer opens its own checkpoint, pool, consensus manager and TCP adaptor.
+pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
+    prefix: &TestConsensus,
+    cfg: &Config,
+    pair: &[kaspa_consensus_core::tx::Transaction],
+) {
+    use kaspa_mining::{mempool::tx::RbfPolicy, model::tx_query::TransactionQuery};
+    assert_eq!(pair.len(), 2);
+    let tip = prefix.get_sink();
+    let timestamp = prefix.get_header(tip).unwrap().timestamp;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let (_, _, premine, _) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
+    let start = |role: &str, listen| {
+        let root = dir.path().join(role);
+        std::fs::create_dir(&root).unwrap();
+        let management = ConnBuilder::default().with_files_limit(20).with_db_path(root.join("management")).build().unwrap();
+        prefix.checkpoint_database(&reserve_existing_entry_v1(management.clone(), &root));
+        let (tx, _rx) = async_channel::unbounded();
+        let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
+        let factory = Factory::retained_wire_fixture_v1(
+            management,
+            cfg,
+            root.clone(),
+            notifications.clone(),
+            &premine,
+            cfg.params.genesis.hash,
+            &cfg.params.consensus_params_id().to_string(),
+            FixtureClockV1::new(timestamp),
+        );
+        WireNode::start(factory, cfg, notifications, root.join("addresses"), listen)
+    };
+    let source = start("payer", true);
+    let target = start("recipient", false);
+    let session = source.manager.consensus().unguarded_session();
+    let remote = target.manager.consensus().unguarded_session();
+    assert!(target.flow.is_nearly_synced(&remote).await, "relay fixture needs a current sink");
+    target.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !source.flow.hub().has_peers() || !target.flow.hub().has_peers() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for tx in pair {
+            assert!(!target.flow.mining_manager().clone().has_transaction(tx.id(), TransactionQuery::TransactionsOnly).await);
+            source
+                .flow
+                .submit_rpc_transaction_guarded(
+                    &session,
+                    tx.clone(),
+                    RbfPolicy::Forbidden,
+                    Box::new(move |_| {
+                        Ok(Box::new(move |api| (api.get_sink() == tip).then_some(()).ok_or("relay fixture tip changed".into())))
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        for tx in pair {
+            loop {
+                if let Some(received) =
+                    target.flow.mining_manager().clone().get_transaction(tx.id(), TransactionQuery::TransactionsOnly).await
+                {
+                    assert_eq!(received.tx.as_ref(), tx);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await
+    .expect("payer's two signed transactions reach recipient pool before mining");
+    let template = target.flow.mining_manager().clone().get_block_template(&remote, new_miner_data()).await.unwrap();
+    assert!(pair.iter().all(|tx| template.block.transactions.iter().skip(1).any(|included| included == tx)));
+    assert_eq!(remote.with_consensus_api_v1(|api| api.get_sink()), tip);
+    eprintln!("QF1 remote template selected both TCP carriers at {tip}: {} {}", pair[0].id(), pair[1].id());
+    drop((session, remote));
+    target.stop().await;
+    source.stop().await;
+}

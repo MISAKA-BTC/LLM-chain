@@ -2698,6 +2698,9 @@ async fn exercise_prepared_exec_certificate(
                     stable_panel::evidence_change_spend(node, first, retry),
                     stable_panel::evidence_change_spend(node, second, current.encode().to_vec()),
                 ];
+                if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some() {
+                    super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs).await;
+                }
                 peer_log!("QF1 split request and reference each paid; selected seat retry uses live fee inputs");
                 stable_panel::heartbeat_from_pool(node, manager, txs)
             } else {
@@ -2873,6 +2876,9 @@ async fn exercise_prepared_exec_certificate(
                     stable_panel::evidence_change_spend(node, a, reply),
                     stable_panel::evidence_change_spend(node, b, packet.to_vec()),
                 ];
+                if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some() {
+                    super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs).await;
+                }
                 stable_panel::heartbeat_from_pool(node, manager, txs)
             } else {
                 source_template(node, actor, expected)
@@ -3176,7 +3182,15 @@ async fn run(stable: bool, registered: bool) {
     });
     let parts = if registered {
         let (mut config, _, premine, floats) = parts_custom(Some(FENCE), false, |p| {
-            let base = p.genesis.clone();
+            let mut base = p.genesis.clone();
+            // All child processes inherit one timestamp for the private relay fixture.
+            // Live P2P mempool admission uses wall time to reject stale tips.
+            if let Ok(stamp) = std::env::var("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS") {
+                assert!(native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_END_CASE").is_some());
+                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_REQUEST").is_some() && std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").is_some());
+                base.timestamp = stamp.parse().unwrap();
+                base.hash = Header::from(&base).hash;
+            }
             arm_private_registration(p, true);
             if native_certificate_fixture() {
                 // The registered QF1 fixture still supplies its verified preparation
