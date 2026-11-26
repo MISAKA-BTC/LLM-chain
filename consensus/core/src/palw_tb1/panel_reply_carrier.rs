@@ -153,6 +153,14 @@ pub struct PanelReplayDuty {
     pub selected: Vec<Hash64>,
 }
 
+/// A bounded scan of the selected ledger. Continue after the last inspected
+/// Original even when this page contained no work for the actor.
+#[derive(Debug, Default)]
+pub struct PanelMaterialDuties {
+    pub draws: Vec<PanelReplayDuty>,
+    pub next_after: Option<Hash64>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublishedPanelApproval {
     original: Hash64,

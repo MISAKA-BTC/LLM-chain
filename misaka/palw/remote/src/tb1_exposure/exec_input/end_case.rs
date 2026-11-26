@@ -23,18 +23,42 @@ pub fn end_material_request(
     key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
     entropy: [u8; 32],
 ) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
+    let tip = native.get_sink();
+    let actor = kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&key.verification_key);
+    let Some(draw) = native.palw_qf1_material_duty(tip, close, slot, actor)? else { return Ok(None) };
+    let signed = end_material_request_for_draw(native, tip, &draw, opening, key, entropy)?;
+    if (signed.1.close, signed.1.slot) != (close, slot) {
+        return Err(invalid("QF1 material request differs from the admitted EXEC slot"));
+    }
+    Ok(Some(signed))
+}
+
+/// Prepare a request discovered by scanning the selected draw rows. Resolve the
+/// slot and close from the accepted Original and recheck the duty before signing.
+pub fn end_material_request_for_draw(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    draw: &kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelReplayDuty,
+    opening: EndOpening,
+    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    entropy: [u8; 32],
+) -> io::Result<(Vec<u8>, Moe2AwardReference)> {
     use kaspa_consensus_core::palw_tb1::{
         panel_material::{MATERIAL_REQUEST_DOMAIN, encode_material_request, material_request_message},
         panel_reply_carrier::actor_id,
     };
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
-    let tip = native.get_sink();
+    if native.get_sink() != tip {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let actor = actor_id(&key.verification_key);
-    let Some(draw) = native.palw_qf1_material_duty(tip, close, slot, actor)? else { return Ok(None) };
     let block = super::original::read_accepted_block(native, draw.original_block)?;
     let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
-    if (reference.close, reference.slot, reference.claim) != (close, slot, draw.original) {
-        return Err(invalid("QF1 material request differs from the admitted EXEC slot"));
+    if reference.claim != draw.original {
+        return Err(invalid("QF1 material request differs from the admitted Original"));
+    }
+    if native.palw_qf1_material_duty(tip, reference.close, reference.slot, actor)?.as_ref() != Some(draw) {
+        return Err(invalid("QF1 material duty is no longer assigned to this seat"));
     }
     let (body, _) = super::original::decode_published_qf1_original(&block)?;
     let offset = match opening {
@@ -42,13 +66,13 @@ pub fn end_material_request(
         EndOpening::End => 1,
     };
     let index = body.counts[3].checked_sub(offset).ok_or_else(|| invalid("QF1 terminal opening outside trace"))?;
-    let message = material_request_message(&draw, actor, index);
+    let message = material_request_message(draw, actor, index);
     let signature = libcrux_ml_dsa::ml_dsa_65::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
         .map_err(|_| invalid("QF1 material request signing failed"))?;
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(Some((encode_material_request(&key.verification_key, index, &signature), reference)))
+    Ok((encode_material_request(&key.verification_key, index, &signature), reference))
 }
 
 impl LocalOriginal<'_, '_> {

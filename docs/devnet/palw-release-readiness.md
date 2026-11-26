@@ -1616,3 +1616,9 @@ Original、資金UTXO、当番の起動、取引のブロックへの投入は�
 MAD2の受入条件はpreのRFC-0067（`7ad72a9e0`）§4–7に従う。KERNEL_AUTOには該当する自動検査が必要。BFT_DECISIONで正規のYESを受理する条件にはG-COST/G-USEの測定合格を加えない。共通技術条件、現行policy・世代、停止、各claimの独立検証は両方で必要になる。現在のT12のQf1BallotIntentは有償予約入口でREVIEW_HOLDを返す。古いQF1の保留、追加モデルのkernel自動採用、fork指定の経済反映はそれぞれ別に追跡する。
 
 第18回と同じRust 1.93.0・locked/offline・evmのビルドで `private_registered_tb1_pending_freeze --ignored --test-threads=1 --nocapture` を逐次実行。登録tokenizer、`MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1` と `MISAKA_PRIVATE_TB1_END_CASE=1` で、2席が発見した別々の開示要求が受理され、署名済み不一致通知からCourt裁定まで11.19秒で成功。`MISAKA_PRIVATE_TB1_COURT_EXPIRY=notice` の場合は支払保留と期限後のUnverifiedまで18.98秒で成功。選外、二重要求、期限、古いtip、要求deltaの巻戻しを検査した。DB再オープン後は、Original本文を除いた状態でも未使用の席を識別し、その席の署名入口がWouldBlockを返した。End指定を外し `MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=burn` でMAD2の既存登録・採否世代・有償停止解除・A→B→Aを再検査（8.08秒、成功）。
+
+### 追加第2回の継続　担当slotを知らないPANEL席の資料要求
+
+native読取り `palw_qf1_material_duties` は、選択親のPANEL抽選記録をOriginal順に走査する。一回に調べる行数を1〜64に制限し、残りがある場合は最後に調べたOriginalを返す。席に該当する行がないページも続行できる。継続位置は同じ選択親に対して使用する。署名側は該当Originalの受理済み本文からEXEC close・slot・参照を読み直し、その親でまだ要求できる席であることを確認する。再起動用の別の永続索引は不要。
+
+前節のEnd試験で、2席の資料要求と不一致通知の3回について、各回2件の署名済み取引を同じMiningManagerにLow優先度・Orphan禁止・RBF禁止で投入した。標準relay設定とPQ支払検査を使い、プールの選択器が両方を収録したテンプレートを取得した。先行要求の収録は同じプールへ通知した。席鍵から両要求を発見し、選外鍵の直接署名、古い親での照会、要求済み席への再割当を拒否した。End裁定まで2回成功（11.18秒、11.22秒）。期限切れは18.74秒で支払保留からDAA 61のUnverifiedを確認した。各試験のdrawは1件。起動・鍵・開示選択・fee入力・資料応答はfixtureが用意している。常駐プロセスと別ノードへのP2P配送、混雑時に2件が別々に収録された後の再配送は未検証。

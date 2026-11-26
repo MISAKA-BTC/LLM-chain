@@ -44,6 +44,48 @@ pub(super) fn heartbeat_with_transactions(
     b
 }
 
+pub(super) fn panel_mempool(node: &Rig) -> kaspa_mining::manager::MiningManager {
+    use kaspa_mining::{AttestationMempoolPolicy, MiningCounters, manager::MiningManager};
+    let params = &node.config.params;
+    MiningManager::new_with_extended_config(
+        params.target_time_per_block(), false, params.max_block_mass, node.config.ram_scale, node.config.block_template_cache_lifetime,
+        std::sync::Arc::new(MiningCounters::default()), true, params.palw_model_market.is_some(), params.palw_activation_pool_fence().is_some(),
+        None, params.dns_params.as_ref().map_or_else(AttestationMempoolPolicy::disabled, AttestationMempoolPolicy::from_dns_params),
+        kaspa_mining::mempool::config::palw_h1_carrier_priority_for(params),
+    ).with_native_queue_v30(params.palw_native_final_v27.as_ref()
+        .filter(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
+        .map(|f| f.policy.queue_policy.clone())).unwrap()
+}
+
+/// Let the standard-policy mempool select both funded carriers for a heartbeat.
+pub(super) fn heartbeat_from_pool(
+    node: &mut Rig, manager: &kaspa_mining::manager::MiningManager, txs: Vec<kaspa_consensus_core::tx::Transaction>,
+) -> MutableBlock {
+    use kaspa_mining::mempool::tx::{Orphan, Priority, RbfPolicy};
+    let ids: Vec<_> = txs.iter().map(|tx| tx.id()).collect();
+    for tx in txs {
+        let id = tx.id();
+        let inserted = manager.validate_and_insert_transaction(node.api().as_ref(), tx, Priority::Low, Orphan::Forbidden, RbfPolicy::Forbidden)
+            .expect("funded PANEL carrier admitted under standard relay policy");
+        assert!(inserted.accepted.iter().any(|tx| tx.id() == id));
+    }
+    if clocked(node) {
+        node.chain.ctx.simulated_time += node.config.params.target_time_per_block();
+        arm(node);
+    }
+    let mut template = manager.get_block_template(node.api().as_ref(), &new_miner_data()).unwrap();
+    assert!(ids.iter().all(|id| template.block.transactions.iter().skip(1).any(|tx| tx.id() == *id)));
+    node.nonce += 1;
+    template.block.header.nonce = node.nonce;
+    template.block.header.finalize();
+    let (template, _) = node.vp().heartbeat_adapt_block_template(template).unwrap();
+    if clocked(node) {
+        node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(template.block.header.timestamp);
+        arm(node);
+    }
+    template.block
+}
+
 pub(super) fn evidence_template(node: &mut Rig, miner: MinerData, payload: Vec<u8>) -> MutableBlock {
     let txs = evidence_transactions(node, [payload]);
     heartbeat_with_transactions(node, miner, txs)

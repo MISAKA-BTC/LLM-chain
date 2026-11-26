@@ -266,6 +266,36 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'D', &original.as_bytes()))
     }
 
+    fn material_duty_available(&self, draw: &PanelReplayDuty, actor: Hash64, daa: u64) -> bool {
+        daa < draw.deadline && draw.selected.contains(&actor) && !self.qf1_material_request_exists(draw.original, actor)
+            && !self.qf1_court_status(draw.original).refuted
+    }
+
+    pub fn qf1_material_duties(&self, actor: Hash64, after: Option<Hash64>, limit: usize)
+        -> std::io::Result<crate::palw_tb1::panel_reply_carrier::PanelMaterialDuties>
+    {
+        use std::ops::Bound::{Excluded, Included};
+        use crate::palw_tb1::panel_reply_carrier::PanelMaterialDuties;
+        if !(1..=64).contains(&limit) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "QF1 draw scan limit outside 1..=64"));
+        }
+        let mut page = PanelMaterialDuties::default();
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(page) };
+        let daa = self.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
+        let low = after.map_or_else(|| Included((TABLE, vec![b'D'])), |id| Excluded((TABLE, key(b'D', &id.as_bytes()))));
+        let mut rows = route.aux.range((low, Excluded((TABLE, vec![b'E'])))).peekable();
+        for ((_, key), bytes) in rows.by_ref().take(limit) {
+            let draw: PanelReplayDuty = borsh::from_slice(bytes)?;
+            if key.get(1..) != Some(draw.original.as_byte_slice()) || self.qf1_original_receipt(draw.original) != Some((draw.original_block, draw.deadline)) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent selected QF1 draw"));
+            }
+            page.next_after = Some(draw.original);
+            if self.material_duty_available(&draw, actor, daa) { page.draws.push(draw); }
+        }
+        if rows.peek().is_none() { page.next_after = None; }
+        Ok(page)
+    }
+
     /// Find the selected actor's unused material request on an indexed EXEC slot.
     /// The slot has at most one admitted Original; seek directly to its intake row.
     pub fn qf1_material_duty_for_slot(&self, close: Hash64, slot: u64, actor: Hash64) -> std::io::Result<Option<PanelReplayDuty>> {
@@ -284,8 +314,7 @@ impl PalwChainStateV2 {
             || self.qf1_original_receipt(original) != Some((draw.original_block, draw.deadline)) {
             return Err(malformed());
         }
-        Ok((self.last_point().ok_or_else(malformed)?.daa_score < draw.deadline && draw.selected.contains(&actor)
-            && !self.qf1_material_request_exists(original, actor) && !self.qf1_court_status(original).refuted).then_some(draw))
+        Ok(self.material_duty_available(&draw, actor, self.last_point().ok_or_else(malformed)?.daa_score).then_some(draw))
     }
 
     pub fn qf1_panel_reply_for_candidate(

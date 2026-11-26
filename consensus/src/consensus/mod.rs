@@ -1459,6 +1459,12 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_qf1_material_duties(
+        &self, tip: BlockHash, actor: BlockHash, after: Option<BlockHash>, limit: usize,
+    ) -> std::io::Result<kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelMaterialDuties> {
+        self.read_holder_state(tip, |state, _| state.qf1_material_duties(actor, after, limit))
+    }
+
     fn palw_qf1_material_duty(
         &self, tip: BlockHash, close: BlockHash, slot: u64, actor: BlockHash,
     ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelReplayDuty>> {

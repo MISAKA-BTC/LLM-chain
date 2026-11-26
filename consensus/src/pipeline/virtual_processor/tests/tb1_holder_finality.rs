@@ -2618,23 +2618,39 @@ async fn exercise_prepared_exec_certificate(
             stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
         };
         let payload = encode_material_request(request_key, index, &signature);
-        use misaka_palw_remote::tb1_exposure::exec_input::end_case::{EndOpening, end_material_request};
+        use misaka_palw_remote::tb1_exposure::exec_input::end_case::{EndOpening, end_material_request, end_material_request_for_draw};
+        let pool = end_case.then(|| stable_panel::panel_mempool(node));
         let request_for = |node: &Rig, opening, key: &ml_dsa_65::MLDSA65KeyPair, entropy| {
-            end_material_request(node.api().as_ref(), close.hash(), slot.slot, opening, key, entropy).unwrap()
+            let api = node.api().as_ref();
+            let tip = api.get_sink();
+            let page = api.palw_qf1_material_duties(tip, actor_id(&key.verification_key), None, 1).unwrap();
+            assert!(page.next_after.is_none());
+            page.draws.first().map(|duty| end_material_request_for_draw(api, tip, duty, opening, key, entropy).unwrap())
         };
         let template = if end_case {
+            let api = node.api().as_ref();
+            assert!(api.palw_qf1_material_duties(api.get_sink(), actor, Some(original), 1).unwrap().draws.is_empty());
+            assert!(api.palw_qf1_material_duties(api.get_sink(), actor, None, 0).is_err());
+            assert!(api.palw_qf1_material_duties(api.get_sink(), actor, None, 65).is_err());
+            assert_eq!(end_material_request_for_draw(api, api.get_sink(), &draw, EndOpening::End, outsider, [101; 32])
+                .unwrap_err().kind(), std::io::ErrorKind::InvalidData);
             assert!(request_for(node, EndOpening::LastReadoutChunk, outsider, [100; 32]).is_none());
             let (request, discovered) = request_for(node, EndOpening::LastReadoutChunk, selected[0], [100; 32]).unwrap();
             assert_eq!((&request, discovered), (&payload, reference));
             let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
-            stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
+            stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
         } else { material_template(node, payload) };
         assert_eq!(read_marker(&template), Some(marker));
         let request = node.take(template, "selected PANEL request for a trace opening").await;
+        if let Some(manager) = &pool {
+            manager.handle_new_block_transactions(node.api().as_ref(), request.header.daa_score, &request.transactions).unwrap();
+        }
         await_certificate_fixture_checkpoint(node, &request.header).await;
         let (_, missing) = node.chain.tip_state();
         if end_case {
             assert_eq!(node.api().palw_qf1_material_duty(approval.hash(), close.hash(), slot.slot, actor)
+                .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert_eq!(node.api().palw_qf1_material_duties(approval.hash(), actor, None, 1)
                 .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
             let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(request.hash()).unwrap();
             let previous = revert_delta_v2(&missing, &delta, &node.bundle.state).unwrap();
@@ -2717,8 +2733,9 @@ async fn exercise_prepared_exec_certificate(
             assert_eq!(payload, encode_material_request(&other.verification_key, index, &signature));
             assert_eq!(discovered, reference);
             let txs = stable_panel::evidence_transactions(node, [payload, discovered.encode().to_vec()]);
-            let template = stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs);
+            let template = stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs);
             let request = node.take(template, "PANEL request for End").await;
+            pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), request.header.daa_score, &request.transactions).unwrap();
             await_certificate_fixture_checkpoint(node, &request.header).await;
             let template = material_template(node, encode_material_reply(actor, &end, &end_path).unwrap());
             let reply = node.take(template, "authenticated End opening").await;
@@ -2763,7 +2780,10 @@ async fn exercise_prepared_exec_certificate(
             } else {
                 (payload, marker)
             };
-            let template = material_template(node, payload);
+            let template = if end_case {
+                let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
+                stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
+            } else { material_template(node, payload) };
             assert_eq!(read_marker(&template), Some(marker));
             {
                 let checkpoint = kaspa_database::utils::get_kaspa_tempdir();
