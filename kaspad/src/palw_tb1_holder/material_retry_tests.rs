@@ -22,6 +22,7 @@ struct Selected {
     blocks: Vec<Block>,
     side: Option<Block>,
     pruned_body: Option<Hash64>,
+    refilled: bool,
     coins: HashMap<TransactionOutpoint, UtxoEntry>,
     draw: PanelReplayDuty,
     reference: Moe2AwardReference,
@@ -64,6 +65,12 @@ impl ConsensusApi for Selected {
     fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
         self.coins.get(&point).cloned()
     }
+    fn palw_qf1_retained_original(&self, tip: Hash64, claim: Hash64, block: Hash64)
+        -> io::Result<Option<kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial>> {
+        assert_eq!((tip, claim, block), (self.get_sink(), self.draw.original, self.draw.original_block));
+        if !self.refilled { return Ok(None); }
+        Ok(kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial::from_accepted(&self.blocks[0], block).unwrap())
+    }
     fn palw_qf1_original_block(&self, tip: Hash64, original: Hash64) -> io::Result<Option<Hash64>> {
         assert_eq!((tip, original), (self.get_sink(), self.reference.claim));
         Ok(Some(self.draw.original_block))
@@ -78,10 +85,10 @@ impl ConsensusApi for Selected {
         assert!(self.draw.selected.contains(&actor));
         Ok(self.case.clone())
     }
-    fn palw_qf1_material_duties(&self, tip: Hash64, actor: Hash64, _: Option<Hash64>, _: usize) -> io::Result<PanelMaterialDuties> {
+    fn palw_qf1_material_duties(&self, tip: Hash64, actor: Hash64, after: Option<Hash64>, _: usize) -> io::Result<PanelMaterialDuties> {
         assert_eq!(tip, self.get_sink());
         assert!(self.draw.selected.contains(&actor));
-        Ok(PanelMaterialDuties { draws: vec![self.draw.clone()], next_after: None })
+        Ok(PanelMaterialDuties { draws: if after.is_none() { vec![self.draw.clone()] } else { vec![] }, next_after: None })
     }
     fn palw_qf1_material_duty(&self, tip: Hash64, close: Hash64, slot: u64, actor: Hash64) -> io::Result<Option<PanelReplayDuty>> {
         assert_eq!((tip, close, slot), (self.get_sink(), self.reference.close, self.reference.slot));
@@ -155,6 +162,7 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
     let before = Selected {
         side: None,
         pruned_body: None,
+        refilled: false,
         blocks: vec![origin],
         coins: fund.map(|p| (p, initial.clone())).into(),
         draw,
@@ -169,6 +177,14 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
     detached.side = Some(side);
     assert_eq!(fees.material_pair(&detached, &config, detached.get_sink()).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     let [request, reference_tx] = prepare(&mut fees, &before).unwrap();
+    let mut scanner = configure(false, None).unwrap().unwrap();
+    let mut cold = before.clone();
+    cold.pruned_body = Some(cold.draw.original_block);
+    assert!(prepare(&mut scanner, &cold).is_none());
+    assert!(prepare(&mut scanner, &cold).is_none());
+    cold.refilled = true;
+    let [retrieved, binding] = prepare(&mut scanner, &cold).expect("resupplied draw on the same tip");
+    assert_eq!((retrieved.payload, binding.payload), (request.payload.clone(), reference_tx.payload.clone()));
     let expected = [request.id(), reference_tx.id()].map(|id| TransactionOutpoint::new(id, 0));
     let mut split = before.clone();
     split.include(request);
@@ -239,6 +255,7 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     let mut reader = Selected {
         side: None,
         pruned_body: None,
+        refilled: false,
         blocks: vec![request],
         coins: points.map(|p| (p, coin.clone())).into(),
         draw,

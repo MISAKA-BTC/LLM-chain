@@ -61,20 +61,24 @@ pub fn end_material_request_for_draw(
     if !on_material_branch(native, draw.original_block, tip)? {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    let block = read_accepted_block(native, draw.original_block)?;
-    let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
+    let (reference, count) = match material_reference::available_body(native, draw.original_block)? {
+        Some(block) => {
+            let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
+            (reference, decode_published_qf1_original(&block)?.0.counts[3])
+        }
+        None => material_reference::retained_terms(native, tip, draw.original, draw.original_block)?,
+    };
     if reference.claim != draw.original {
         return Err(invalid("QF1 material request differs from the admitted Original"));
     }
     if native.palw_qf1_material_duty(tip, reference.close, reference.slot, actor)?.as_ref() != Some(draw) {
         return Err(invalid("QF1 material duty is no longer assigned to this seat"));
     }
-    let (body, _) = decode_published_qf1_original(&block)?;
     let offset = match opening {
         EndOpening::LastReadoutChunk => 2,
         EndOpening::End => 1,
     };
-    let index = body.counts[3].checked_sub(offset).ok_or_else(|| invalid("QF1 terminal opening outside trace"))?;
+    let index = count.checked_sub(offset).ok_or_else(|| invalid("QF1 terminal opening outside trace"))?;
     let message = material_request_message(draw, actor, index);
     let signature = libcrux_ml_dsa::ml_dsa_65::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
         .map_err(|_| invalid("QF1 material request signing failed"))?;
@@ -99,7 +103,7 @@ pub fn end_material_reply<D: AsRef<[u8]>>(
         return Ok(None);
     }
     let Some(reply) = case.end_reply(actor, load()?.as_ref())? else { return Ok(None) };
-    let reference = material_reply_reference(native, case.request_block(), original, case.attempt(), || {
+    let reference = material_reply_reference(native, tip, case.request_block(), original, case.attempt(), || {
         let Some(block) = native.palw_qf1_original_block(tip, original)? else { return Ok(None) };
         Ok(on_material_branch(native, block, tip)?.then_some(block))
     })?;

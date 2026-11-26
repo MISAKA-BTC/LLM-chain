@@ -1469,6 +1469,17 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, _| Ok(state.qf1_original_receipt(original).map(|(block, _)| block)))
     }
 
+    fn palw_qf1_retained_original(&self, tip: BlockHash, claim: BlockHash, block: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial>> {
+        self.read_holder_state(tip, |state, _| {
+            let Some((selected, deadline)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            let daa = state.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
+            if selected != block || daa >= deadline { return Ok(None); }
+            Ok(self.virtual_processor.qf1_imported_material.read().get(&block)
+                .filter(|(until, _)| *until == deadline).map(|(_, material)| *material))
+        })
+    }
+
     fn palw_qf1_missing_original_page(&self, tip: BlockHash, after: Option<BlockHash>)
         -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
         if tip == self.config.params.genesis.hash || self.config.params.private_tb1_panel_policy().is_none() {

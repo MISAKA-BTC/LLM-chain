@@ -57,6 +57,7 @@ struct PanelMaterial {
     points: [TransactionOutpoint; 2],
     seat: MLDSA65KeyPair,
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
+    deferred_draw: bool,
     scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
 }
 #[derive(serde::Deserialize)]
@@ -181,7 +182,7 @@ impl ReadyFees {
                 }
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
                 let seat = ml_dsa_65::generate_key_pair(read_key(&root.join("panel-material.seed"))?);
-                Ok(PanelMaterial { spec, points, seat, retry_inputs: None, scan: None })
+                Ok(PanelMaterial { spec, points, seat, retry_inputs: None, scan: None, deferred_draw: false })
             })
             .transpose()?;
         let mut answers = Vec::new();
@@ -223,6 +224,7 @@ impl ReadyFees {
         }
         if let Some(plan) = &mut self.panel_material {
             plan.scan = None;
+            plan.deferred_draw = false;
             plan.retry_inputs = None;
         }
         for answer in &mut self.answers {
@@ -326,11 +328,16 @@ impl ReadyFees {
         let after = match plan.scan {
             Some((head, None)) if head == tip => return Ok(None),
             Some((head, after)) if head == tip => after,
-            _ => None,
+            _ => {
+                plan.deferred_draw = false;
+                None
+            }
         };
         let page = native.palw_qf1_material_duties(tip, actor, after, 64)?;
         let Some(draw) = page.draws.iter().find(|draw| plan.spec.original.is_none_or(|id| id == draw.original)) else {
-            plan.scan = Some((tip, page.next_after));
+            // A peer may resupply a missing body without advancing the sink.
+            // Finish this pass before revisiting skipped draws on the next tick.
+            plan.scan = if plan.deferred_draw && page.next_after.is_none() { None } else { Some((tip, page.next_after)) };
             return Ok(None);
         };
         let opening = if plan.spec.end_record { EndOpening::End } else { EndOpening::LastReadoutChunk };
@@ -340,6 +347,7 @@ impl ReadyFees {
             Ok(pair) => pair,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
                 // A pruned Original must not starve other eligible seats on this tip.
+                plan.deferred_draw = true;
                 plan.scan = Some((tip, Some(draw.original)));
                 return Ok(None);
             }

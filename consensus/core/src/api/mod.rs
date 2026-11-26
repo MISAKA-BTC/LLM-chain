@@ -509,6 +509,12 @@ pub trait ConsensusApi: Send + Sync {
         Ok(None)
     }
 
+    /// Imported, authenticated Original for a live receipt on the selected chain.
+    fn palw_qf1_retained_original(&self, _tip: BlockHash, _claim: BlockHash, _block: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::panel_material::OriginalMaterial>> {
+        Ok(None)
+    }
+
     fn palw_qf1_missing_original_page(&self, _tip: BlockHash, _after: Option<BlockHash>)
         -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
         Ok((Vec::new(), None))

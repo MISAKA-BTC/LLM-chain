@@ -2699,7 +2699,7 @@ async fn exercise_prepared_exec_certificate(
                     stable_panel::evidence_change_spend(node, second, current.encode().to_vec()),
                 ];
                 peer_log!("QF1 split request and reference each paid; selected seat retry uses live fee inputs");
-                material_retry_block(node, manager, txs, original, actor).await
+                material_retry_block(node, manager, txs, original, selected[0]).await
             } else {
                 let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
                 stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
@@ -2800,6 +2800,11 @@ async fn exercise_prepared_exec_certificate(
                 assert!(cold.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some());
                 assert_eq!(end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained))
                     .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+                cold.palw_qf1_import_original(tip, original, node.api().get_block(original_block).unwrap()).unwrap();
+                let (packet, binding) = end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap().unwrap();
+                assert_eq!(binding, reference);
+                assert_eq!(material_reply_marker(original, request.hash(), &packet), marker);
+                assert!(cold.get_block(request.hash()).is_err() && cold.get_block(original_block).is_err());
                 // Restore only the authenticated Original body in this isolated checkpoint.
                 let mut restore = rocksdb::WriteBatch::default();
                 vp.block_transactions_store.insert_batch(&mut restore, original_block,
@@ -2873,7 +2878,7 @@ async fn exercise_prepared_exec_certificate(
                     stable_panel::evidence_change_spend(node, a, reply),
                     stable_panel::evidence_change_spend(node, b, packet.to_vec()),
                 ];
-                material_retry_block(node, manager, txs, original, actor).await
+                material_retry_block(node, manager, txs, original, other).await
             } else {
                 source_template(node, actor, expected)
             };
@@ -3147,12 +3152,12 @@ async fn material_retry_block(
     manager: &kaspa_mining::manager::MiningManager,
     txs: Vec<kaspa_consensus_core::tx::Transaction>,
     original: Hash64,
-    actor: Hash64,
+    seat: &ml_dsa_65::MLDSA65KeyPair,
 ) -> kaspa_consensus_core::block::MutableBlock {
     if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_none() {
         return stable_panel::heartbeat_from_pool(node, manager, txs);
     }
-    let block = super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs, original, actor).await;
+    let block = super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs, original, seat).await;
     node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(block.header.timestamp);
     stable_panel::arm(node);
     block

@@ -62,6 +62,10 @@ impl OriginalMaterial {
         Ok(Self::decode(original))
     }
 
+    pub fn request_terms(&self, block: Hash64, claim: Hash64) -> Option<(Moe2AwardReference, u64)> {
+        (self.block == block && self.reference.claim == claim).then_some((self.reference, self.count))
+    }
+
     fn decode(original: &Block) -> Option<Self> {
         let reference = Moe2AwardReference::from_transactions(original.transactions.iter()).ok()?;
         let body = Qf1OriginalCarrier::from_block(original).ok()?.body;

@@ -1157,9 +1157,10 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     cfg: &Config,
     pair: &[kaspa_consensus_core::tx::Transaction],
     original: Hash64,
-    actor: Hash64,
+    seat: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
 ) -> kaspa_consensus_core::block::MutableBlock {
     use kaspa_mining::{mempool::tx::RbfPolicy, model::tx_query::TransactionQuery};
+    let actor = kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&seat.verification_key);
     assert_eq!(pair.len(), 2);
     let tip = prefix.get_sink();
     let timestamp = prefix.get_header(tip).unwrap().timestamp;
@@ -1449,6 +1450,20 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
                     }
                     state
                 };
+                if !answering {
+                    use misaka_palw_remote::tb1_exposure::exec_input::material_request::{end_material_request, EndOpening};
+                    use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+                    let reference = Moe2AwardReference::from_transactions(pair.iter()).unwrap();
+                    let sign = |api: &dyn ConsensusApi| end_material_request(api, reference.close, reference.slot,
+                        EndOpening::LastReadoutChunk, seat, [102; 32]).unwrap();
+                    let origin = reopened.palw_qf1_original_block(end, original).unwrap().unwrap();
+                    assert!(reopened.get_block(origin).is_err());
+                    let signed = sign(reopened.as_ref());
+                    assert_eq!(signed, sign(payer.as_ref()));
+                    if on_a { assert!(signed.is_none()); } else {
+                        assert_eq!(signed.unwrap(), (pair[0].payload.clone(), reference));
+                    }
+                }
                 let archived = load(&payer);
                 let pruned = load(&reopened);
                 assert_eq!(archived.state_root(), pruned.state_root());
