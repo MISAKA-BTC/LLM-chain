@@ -750,8 +750,25 @@ pub(super) async fn check_exec_settlement_rewind(
     let before = child.state_root();
     {
         let mut old_state = child.clone();
-        let mut old_book = book.clone();
+        let reserved_root = reserved.state_root();
+        let (digest, bytes) = book.checkpoint(reserved_root);
+        let mut old_book = Moe2SettlementBook::from_checkpoint(reserved_root, digest, &bytes, bytes.len()).unwrap();
+        assert_eq!(old_book, book);
         let mut old_delta = award_delta.clone();
+        // The new edition names this registered model exactly at the award.
+        // The stored additional-market book must not authorize either economic
+        // leg while the selected catalog and the live market disagree.
+        let mut fork_config = config.clone();
+        let fence = fork_config.palw_model_tier_v1.as_mut().unwrap();
+        let entry = kaspa_consensus_core::palw_annual_catalog_v1::ApprovedModelV1::of(quote.model, quote.artifact_root);
+        fence.catalogs = fence.catalogs.clone().with_edition(position.point.daa_score, vec![entry]);
+        fork_config.sync_palw_model_tier_v1();
+        assert_eq!(
+            old_state.settle_private_moe2_exec_slot(&fork_config, &mut old_book, &mut old_delta, claim,
+                position, release, &slot, payees, &award_block, worker_start),
+            Err(Moe2SettlementError::UnknownRegistration),
+        );
+        assert_eq!((old_state.state_root(), &old_book, &old_delta), (before, &book, &award_delta));
         old_state
             .settle_private_moe2_exec_slot(
                 config,

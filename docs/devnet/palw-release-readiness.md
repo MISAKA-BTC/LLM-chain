@@ -1927,3 +1927,11 @@ TIRモデルは台帳にinventory rootで登録され、forkカタログには�
 短時間fixtureで実際のTIR bindingをfoldし、次のDAAでそのコンテナrootを指定する年次カタログを構成した。市場・bond予算は試験入力とした。市場がある場合は発効直前の予算要求が通り、発効位置ではUnknownRegistrationになった。市場がない場合は逆の境界となり、発効後の見積りはMiner 1000 sompi、Panel 0、Option配分なしだった。同じ先端に市場が残る場合は見積りも拒否した。これはカタログ適用後の予約条件の検査であり、BFTのYESがfork登録・カタログ・採用根拠を原子的に作成する遷移、市場のdrain、実際の支払はこのfixtureの対象外。
 
 Rust 1.93.0、locked/offline、evm付きの kaspa-consensus-core libtest で tir_catalog_tier_reaches が1件（0.17秒）、moe2_ が3件、palw_model_market_v1::moe2:: が8件成功した。旧実装での誤った予約許可も同じコンテナを用いた回帰試験で確認した。
+
+### 第22回　保存会計台帳を使うEXEC決済とfork指定の照合
+
+通常の受賞foldは受賞DAAの選択状態からモデルの経済分類を取得する。保存済みのMoe2SettlementBookを渡すEXEC決済入口でも同じ読取りを使い、モデルID・artifact root・登録DAA・所有者・市場と分類が一致することを支払前に確認するようにした。
+
+短時間fixtureでは追加モデルの登録、EXEC予約とclaimの受付を済ませたbookをcheckpointから復元した。受賞位置から同じモデルIDとartifact rootを指定する年次カタログをfixtureの設定に与え、旧市場が残る状態で決済を呼んだ。UnknownRegistrationで拒否し、呼出し前後のstate root、book全体、delta全体が一致した。元の設定で同じ予約を決済でき、snapshot復元とdelta巻戻しの検査も通った。
+
+Rust 1.93.0の cargo test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture を既存のdev profileで実行し、親試験は3.65秒で成功。登録ブロックを再生した子2プロセスでも同じ決済ブロックを確認した。経済分類の切替はfixtureのカタログ入力であり、BFT票からfork登録と分類を確定させる入口は未検証。

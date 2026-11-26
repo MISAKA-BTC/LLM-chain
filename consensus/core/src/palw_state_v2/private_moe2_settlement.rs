@@ -779,6 +779,12 @@ impl PalwChainStateV2 {
         worker_start: usize,
     ) -> Result<(Moe2SettledReward, Moe2SettlementUndo), Moe2SettlementError> {
         self.check_moe2_award_coinbase(config, delta.point, position, release, payees, block, worker_start)?;
+        // A reopened book can still describe the additional market after a fork
+        // designation. Check it against the same selected view as the native award fold.
+        let selected = project_award_model(config, self, &slot.quote, position.point.daa_score)?;
+        if book.model(&slot.quote.model) != Some(&selected) {
+            return Err(Moe2SettlementError::UnknownRegistration);
+        }
         self.settle_private_moe2_funding(config, book, delta, claim, position, release, Some(slot), work)
     }
 
