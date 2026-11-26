@@ -329,7 +329,7 @@ class DevnetTests(unittest.TestCase):
             store = home.parent / '.home.snapshots'
 
             def failed_publication(path):
-                if path == store:
+                if path == store and len(list(store.glob('*/rolling.json'))) == 3:
                     raise OSError('simulated directory sync failure')
                 sync_path(path)
 
@@ -338,6 +338,91 @@ class DevnetTests(unittest.TestCase):
                     snapshot(home, rolling=True)
             for identifier in old:
                 self.assertEqual((store / identifier / 'data/held-claim').read_bytes(), b'pending court')
+
+    def test_snapshot_crash_reclaims_only_owned_data_and_finishes_rotation(self):
+        import subprocess
+        from unittest.mock import patch
+        from palw_devnet_snapshot import lifecycle_lock, snapshot
+
+        child = """
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+import palw_devnet_snapshot as snap
+home, phase = Path(sys.argv[1]), sys.argv[2]
+sync, rename, remove = snap.sync_path, Path.rename, snap.shutil.rmtree
+def on_sync(path):
+    sync(path)
+    if phase == 'copy' and path.name == 'journal' and path.parent.name == 'data':
+        os._exit(77)
+def on_rename(path, dest):
+    result = rename(path, dest)
+    if phase == 'published' and path.name == 'image':
+        os._exit(77)
+    return result
+def on_remove(path, *args, **kwargs):
+    if phase == 'retiring' and path.name == 'retired':
+        (path / 'data/journal').unlink()
+        os._exit(77)
+    return remove(path, *args, **kwargs)
+with patch.object(snap, 'stopped', return_value={'profile':'tfo3'}), patch.object(snap, 'sync_path', on_sync), patch.object(Path, 'rename', on_rename), patch.object(snap.shutil, 'rmtree', on_remove):
+    with snap.lifecycle_lock(home):
+        snap.snapshot(home, rolling=True)
+"""
+        for phase in ('copy', 'published', 'retiring'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / 'home'
+                home.mkdir()
+                journal = home / 'journal'
+                journal.write_bytes(b'protected award')
+                with patch('palw_devnet_snapshot.stopped', return_value={'profile':'tfo3'}):
+                    milestone = snapshot(home)['snapshot']
+                    old = []
+                    for content in (b'previous', b'required'):
+                        journal.write_bytes(content)
+                        old.append(snapshot(home, rolling=True)['snapshot'])
+                store = home.parent / '.home.snapshots'
+                unknown = store / 'tmp-unowned'
+                unknown.mkdir()
+                (unknown / 'evidence').write_bytes(b'keep')
+                journal.write_bytes(b'unsettled' * 8192)
+                status = subprocess.run([sys.executable, '-c', child, str(home), phase],
+                                        cwd=Path(__file__).resolve().parents[1], timeout=15)
+                self.assertEqual(status.returncode, 77)
+                scratch = store / '.snapshot-work-v1'
+                self.assertTrue(scratch.is_dir())
+                if phase == 'copy':
+                    self.assertGreater((scratch / 'image/data/journal').stat().st_blocks, 0)
+                elif phase == 'published':
+                    plan = scratch / 'rotate.json'
+                    original = plan.read_bytes()
+                    wrong = json.loads(original)
+                    wrong['directory'][1] += 1
+                    plan.write_text(json.dumps(wrong))
+                    with self.assertRaisesRegex(ValueError, 'publication changed'), lifecycle_lock(home):
+                        self.fail('unexpected admission while publication identity is uncertain')
+                    for identifier in [*old, milestone, wrong['id']]:
+                        self.assertTrue((store / identifier / 'data/journal').is_file())
+                    plan.write_bytes(original)
+                elif phase == 'retiring':
+                    self.assertTrue((scratch / 'retired').is_dir())
+                    self.assertFalse((store / old[0]).exists())
+                for _ in range(2):
+                    with lifecycle_lock(home):
+                        self.assertFalse(scratch.exists())
+                self.assertEqual(journal.read_bytes(), b'unsettled' * 8192)
+                self.assertEqual((store / milestone / 'data/journal').read_bytes(), b'protected award')
+                self.assertEqual((unknown / 'evidence').read_bytes(), b'keep')
+                rolling = {p.parent.name for p in store.glob('*/rolling.json')}
+                self.assertEqual(len(rolling), 2)
+                self.assertIn(old[-1], rolling)
+                self.assertEqual((store / old[-1] / 'data/journal').read_bytes(), b'required')
+                if phase == 'copy':
+                    self.assertEqual(rolling, set(old))
+                else:
+                    self.assertNotIn(old[0], rolling)
+                    successor, = rolling - {old[-1]}
+                    self.assertEqual((store / successor / 'data/journal').read_bytes(), journal.read_bytes())
 
     def test_killed_restore_recovers_at_next_lifecycle_lock(self):
         import subprocess

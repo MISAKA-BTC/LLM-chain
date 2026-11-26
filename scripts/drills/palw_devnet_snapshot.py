@@ -10,7 +10,6 @@ import re
 import shutil
 import stat
 import sys
-import tempfile
 import uuid
 
 from palw_devnet_run import latest, resume_options, verify_inputs
@@ -28,6 +27,7 @@ def lifecycle_lock(home):
         except BlockingIOError as exc:
             raise ValueError('devnet is running or being restored') from exc
         recover_restore(home)
+        recover_snapshot_workspace(home.parent / ('.' + home.name + '.snapshots'))
         yield
 
 
@@ -257,12 +257,79 @@ def rolling_generations(store, home, identity):
             continue
         # Only generations created explicitly for rotation carry this marker.
         marker = path / 'rolling.json'
-        if not marker.is_file():
+        try:
+            mode = marker.lstat().st_mode
+        except FileNotFoundError:
             continue
+        if not stat.S_ISREG(mode):
+            raise ValueError(f'invalid rolling marker: {marker}')
         record = json.loads(marker.read_bytes())
         if record['home'] == str(home) and record['identity'] == identity:
-            generations.append((record['generation'], path))
+            number = record['generation']
+            if type(number) is not int or number < 1:
+                raise ValueError(f'invalid rolling generation: {marker}')
+            generations.append((number, path))
     return sorted(generations)
+
+
+def recover_snapshot_workspace(store):
+    """Discard only an interrupted copy or a generation already detached for retirement."""
+    if directory_id(store) is None:
+        return
+    scratch = store / '.snapshot-work-v1'
+    if directory_id(scratch) is None:
+        return
+    entries = {p.name for p in scratch.iterdir()}
+    owner = scratch / 'owner-v1'
+    if entries and ('owner-v1' not in entries or not entries <= {'owner-v1', 'image', 'retired', 'rotate.tmp', 'rotate.json'}
+                    or directory_id(owner) is None or any(owner.iterdir())):
+        raise ValueError(f'unrecognized snapshot workspace: {scratch}')
+    # Validate all top-level entries before removing anything. A partially
+    # removed payload is still owned after a second interruption.
+    payloads = [p for p in (scratch / 'image', scratch / 'retired') if directory_id(p) is not None]
+    plan = scratch / 'rotate.json'
+    expired = []
+    if 'rotate.json' in entries:
+        if not stat.S_ISREG(plan.lstat().st_mode):
+            raise ValueError('invalid rolling snapshot publication record')
+        record = json.loads(plan.read_bytes())
+        if not re.fullmatch('[0-9a-f]{32}', record['id']):
+            raise ValueError('invalid rolling snapshot identifier')
+        published = store / record['id']
+        generation_id = directory_id(published)
+        if generation_id is not None:
+            if generation_id != record['directory'] or 'image' in entries:
+                raise ValueError('rolling snapshot publication changed')
+            home = Path(record['home'])
+            if store != home.parent / ('.' + home.name + '.snapshots'):
+                raise ValueError('rolling snapshot home changed')
+            generations = rolling_generations(store, home, record['identity'])
+            if not generations or generations[-1][1] != published or len({n for n, _ in generations}) != len(generations):
+                raise ValueError('ambiguous rolling snapshot order')
+            expired = [path for _, path in generations[:-2]]
+        elif 'retired' in entries:
+            raise ValueError('replacement snapshot missing during retirement')
+    elif 'retired' in entries:
+        raise ValueError('missing rolling snapshot publication record')
+    # Make the replacement and any completed detach durable before reclamation.
+    sync_path(store)
+    sync_path(scratch)
+    for path in payloads:
+        shutil.rmtree(path)
+    for path in expired:
+        retired = scratch / 'retired'
+        path.rename(retired)
+        sync_path(store)
+        sync_path(scratch)
+        shutil.rmtree(retired)
+    sync_path(scratch)
+    for name in ('rotate.tmp', 'rotate.json'):
+        (scratch / name).unlink(missing_ok=True)
+    sync_path(scratch)
+    if 'owner-v1' in entries:
+        owner.rmdir()
+    scratch.rmdir()
+    sync_path(store)
 
 
 def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
@@ -270,12 +337,18 @@ def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
     marker = registration_marker(home, identity) if registered else None
     store = home.parent / ('.' + home.name + '.snapshots')
     store.mkdir(mode=0o700, exist_ok=True)
+    directory_id(store)
     sync_path(home.parent)
     check_copy_space(store, min_free_bytes)
     previous = rolling_generations(store, home, identity) if rolling else []
     identifier = uuid.uuid4().hex
-    with tempfile.TemporaryDirectory(dir=store) as scratch:
-        work = Path(scratch) / 'image'
+    scratch = store / '.snapshot-work-v1'
+    scratch.mkdir(mode=0o700)
+    try:
+        (scratch / 'owner-v1').mkdir(mode=0o700)
+        sync_path(scratch)
+        sync_path(store)
+        work = scratch / 'image'
         work.mkdir(mode=0o700)
         records = inventory(home, home)
         copy_stopped_tree(home, work / 'data', min_free_bytes=min_free_bytes)
@@ -292,11 +365,17 @@ def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
             sync_path(work / 'rolling.json')
         sync_path(work)
         check_copy_space(store, min_free_bytes)
+        if rolling:
+            pending = scratch / 'rotate.tmp'
+            pending.write_text(json.dumps(dict(id=identifier, directory=directory_id(work), home=str(home), identity=identity)))
+            sync_path(pending)
+            pending.rename(scratch / 'rotate.json')
+            sync_path(scratch)
         work.rename(store / identifier)
         sync_path(store)
-    # The verified replacement is visible before retiring any generation.
-    for _, expired in previous[:-1]:
-        shutil.rmtree(expired)
+        sync_path(scratch)
+    finally:
+        recover_snapshot_workspace(store)
     result = dict(snapshot=identifier, identity=identity, files=len(records))
     if marker:
         result['registration'] = marker

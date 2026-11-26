@@ -1901,3 +1901,11 @@ DAA 8703の3ピアそれぞれで、前節と同じ保存世代のconsensus-001�
 全3件で完了後の入力SSTの割当は0 Bとなり、新しいSSTとWALが残った。DBを閉じて再オープンし、独立再生した参照DBと全キー・値を比較した。peer順に692・692・718行が一致し、各値は保存台帳とも一致した。上表は隔離DBのファイル割当で、測定は各ピア順次。DB全体にはWAL・SST以外の管理ファイルも含む。
 
 再現は前節と同じピア別の MISAKA_S3_WAL_FIXTURE・MISAKA_S3_WAL_FIRST を指定し、Rust 1.93.0で cargo test --locked --offline -p kaspa-database --test sealed_wal_replay -- --exact sealed_wal_compaction_overlap --ignored --nocapture --test-threads=1 を実行する。3件とも成功（13.97秒、15.07秒、15.97秒）。観測間の瞬間最大、S3の既存全SSTとblobを抱えた通常運転時のcompaction、IBD stagingとの三者重複、公開用30 GB予算の充足は未検証。
+
+### 停止snapshotの作成中断とrolling世代の回収
+
+snapshot作成に使っていた匿名の一時ディレクトリは、コピー中にプロセスが終了すると次回のライフサイクル操作で識別できず、割当が残った。また旧世代の削除中に終了すると、その世代の公開名から不完全なデータが見え得た。
+
+通常のsnapshot入口はストア内の専用作業領域に未公開コピーを置く。rollingでは新世代のID、ディレクトリのdevice/inode、元のhomeとidentityを持つ世代交代記録を同期してから公開名へrenameする。次回のライフサイクルロック取得時に公開状態を照合し、中断したコピーを回収する。公開済みの場合は同じhome・identityの最新2世代を残し、期限の来たrolling世代を作業領域にrenameしてから削除する。milestone・復元前バックアップは対象外。所有者や公開先の識別が矛盾すると回収を止める。旧版の匿名ディレクトリの所有権は推定しない。
+
+短時間の子プロセス試験でファイル同期後のコピー中、公開rename直後、旧世代内のファイルを1個削除した直後にプロセスを終了させた。次のロック取得で復旧し、2回目の取得でも未決済データ、milestone、必要なrolling世代、無関係な一時ディレクトリの内容が保たれた。公開先inodeの不一致を注入した場合は全公開世代を保持した。test_palw_devnet.pyは31件成功。別のscratchで measure_s3_retained_snapshots.py を実行し、保存済み3世代のpeer-0の実資料でrolling 2世代とmilestone 1件を保持し、DAA 8667・8602の復元内容が原本と一致した。80回のディレクトリ同期時の最大観測割当は56,307,712 B。実媒体の電源断とS3全DBの復元ピークは未検証。
