@@ -143,8 +143,18 @@ impl<Path, StatsPeriod, FDLimit> ConnBuilder<Path, true, StatsPeriod, FDLimit> {
     }
 }
 
+impl<const STATS_ENABLED: bool, StatsPeriod, FDLimit> ConnBuilder<PathBuf, STATS_ENABLED, StatsPeriod, FDLimit> {
+    fn prepare_wal_dir(&self) -> std::io::Result<Option<PathBuf>> {
+        let Some(base) = &self.wal_dir else { return Ok(None) };
+        let name = self.db_path.file_name().ok_or_else(|| std::io::Error::other("missing database directory name"))?;
+        let path = base.join(name);
+        std::fs::create_dir_all(&path)?;
+        Ok(Some(path))
+    }
+}
+
 macro_rules! default_opts {
-    ($self: expr) => {{
+    ($self:expr, $wal_dir:expr) => {{
         let mut opts = rocksdb::Options::default();
 
         // Apply the preset configuration (includes parallelism and compaction settings)
@@ -153,24 +163,8 @@ macro_rules! default_opts {
             bounds.apply_to_options(&mut opts);
         }
 
-        // Configure WAL directory if specified (for RAM cache / tmpfs)
-        // Auto-generate unique subdirectory from database path to avoid conflicts
-        if let Some(ref wal_base) = $self.wal_dir {
-            let db_name = $self
-                .db_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .expect(&format!("Invalid database path: {}", $self.db_path.display()));
-            let wal_subdir = wal_base.join(db_name);
-
-            // Create subdirectory if needed (each DB gets its own WAL space)
-            std::fs::create_dir_all(&wal_subdir).expect(&format!(
-                "Failed to create WAL subdirectory {}: {}",
-                wal_subdir.display(),
-                "error"
-            ));
-
-            opts.set_wal_dir(&wal_subdir);
+        if let Some(path) = $wal_dir {
+            opts.set_wal_dir(path);
         }
 
         let guard = kaspa_utils::fd_budget::acquire_guard($self.files_limit)?;
@@ -182,15 +176,16 @@ macro_rules! default_opts {
 
 impl ConnBuilder<PathBuf, false, Unspecified, i32> {
     /// Used for transient stores where failure to open the directory must abort the operation.
-    pub(crate) fn try_build(self) -> std::io::Result<Arc<DB>> {
-        let options = (|| -> Result<_, kaspa_utils::fd_budget::Error> { default_opts!(self) })();
+    pub fn try_build(self) -> std::io::Result<Arc<DB>> {
+        let wal_dir = self.prepare_wal_dir()?;
+        let options = (|| -> Result<_, kaspa_utils::fd_budget::Error> { default_opts!(self, wal_dir) })();
         let (opts, guard) = options.map_err(std::io::Error::other)?;
         let inner = <DBWithThreadMode<MultiThreaded>>::open(&opts, &self.db_path).map_err(std::io::Error::other)?;
         Ok(Arc::new(DB::new_from_native_directory_factory_v1(inner, guard, self.wal_dir.is_none())))
     }
 
     pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
-        let (opts, guard) = default_opts!(self)?;
+        let (opts, guard) = default_opts!(self, self.prepare_wal_dir().expect("create database WAL directory"))?;
         let db = Arc::new(DB::new_from_native_directory_factory_v1(
             <DBWithThreadMode<MultiThreaded>>::open(&opts, self.db_path.to_str().unwrap()).unwrap(),
             guard,
@@ -202,7 +197,7 @@ impl ConnBuilder<PathBuf, false, Unspecified, i32> {
 
 impl ConnBuilder<PathBuf, true, Unspecified, i32> {
     pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
-        let (mut opts, guard) = default_opts!(self)?;
+        let (mut opts, guard) = default_opts!(self, self.prepare_wal_dir().expect("create database WAL directory"))?;
         opts.enable_statistics();
         let db = Arc::new(DB::new_from_native_directory_factory_v1(
             <DBWithThreadMode<MultiThreaded>>::open(&opts, self.db_path.to_str().unwrap()).unwrap(),
@@ -215,7 +210,7 @@ impl ConnBuilder<PathBuf, true, Unspecified, i32> {
 
 impl ConnBuilder<PathBuf, true, u32, i32> {
     pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
-        let (mut opts, guard) = default_opts!(self)?;
+        let (mut opts, guard) = default_opts!(self, self.prepare_wal_dir().expect("create database WAL directory"))?;
         opts.enable_statistics();
         opts.set_report_bg_io_stats(true);
         opts.set_stats_dump_period_sec(self.stats_period);

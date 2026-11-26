@@ -157,24 +157,36 @@ impl MultiConsensusManagementStore {
     }
 
     pub fn new_staging_consensus_entry(&mut self) -> StoreResult<ConsensusEntry> {
-        let mut metadata = self.metadata.read()?;
+        self.allocate_staging_entry(None)
+    }
 
+    fn allocate_staging_entry(&mut self, root: Option<&std::path::Path>) -> StoreResult<ConsensusEntry> {
+        let mut metadata = self.metadata.read()?;
         if metadata.staging_consensus_key.is_some() {
             return Err(StoreError::DataInconsistency("previous staging consensus still registered".into()));
         }
-        metadata.max_key_used += 1;
-        let new_key = metadata.max_key_used;
-        metadata.staging_consensus_key = Some(new_key);
+        let new_key = metadata
+            .max_key_used
+            .checked_add(1)
+            .ok_or_else(|| StoreError::DataInconsistency("consensus generation keys exhausted".into()))?;
         let new_entry = ConsensusEntry::from_key(new_key);
-
+        if let Some(root) = root {
+            let path = root.join(&new_entry.directory_name);
+            match fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(StoreError::LocalResourceUnavailable(e.to_string())),
+                Ok(_) => {
+                    return Err(StoreError::DataInconsistency(format!("unregistered generation already exists at {}", path.display())));
+                }
+            }
+        }
+        metadata.max_key_used = new_key;
+        metadata.staging_consensus_key = Some(new_key);
         let mut batch = WriteBatch::default();
+        self.entries
+            .write_many_without_cache(BatchDbWriter::new(&mut batch), &mut std::iter::once((new_key.into(), new_entry.clone())))?;
         self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
-        self.entries.write(BatchDbWriter::new(&mut batch), new_key.into(), new_entry.clone())?;
-        self.db.write(batch)?;
-        // Write-ahead: the staging key is durable before its directory exists, so a crash at any later point leaves an
-        // entry the next start recognises as staging and deletes (never an unreferenced directory nobody reclaims).
-        self.sync_metadata()?;
-
+        self.write_generation_batch(batch)?;
         Ok(new_entry)
     }
 
@@ -212,6 +224,10 @@ impl MultiConsensusManagementStore {
             metadata.staging_consensus_key = None;
             self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
         }
+        self.write_generation_batch(batch)
+    }
+
+    fn write_generation_batch(&self, batch: WriteBatch) -> StoreResult<()> {
         let mut options = rocksdb::WriteOptions::default();
         options.set_sync(true);
         let result = self.db.write_opt(batch, &options);
@@ -639,7 +655,13 @@ impl ConsensusFactory for Factory {
             }
             None => None,
         };
-        let entry = self.management_store.write().new_staging_consensus_entry().unwrap();
+        let open_error = |error: &dyn std::fmt::Display| {
+            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                "staging consensus database creation",
+                &error.to_string(),
+            )
+        };
+        let entry = self.management_store.write().allocate_staging_entry(Some(&self.db_root_dir)).map_err(|e| open_error(&e))?;
         let dir = self.db_root_dir.join(entry.directory_name);
         if let (Some(reservation), Some(budget)) = (reservation, kaspa_utils::storage_budget::global()) {
             budget.assign_path(dir.clone(), kaspa_utils::storage_budget::StorageCategory::StagingDb);
@@ -653,8 +675,11 @@ impl ConsensusFactory for Factory {
             .with_wal_dir(self.wal_dir.clone())
             .with_cache_budget(self.consensus_cache_budget())
             .with_storage_bounds(self.consensus_storage_bounds())
-            .build()
-            .unwrap();
+            .try_build()
+            .map_err(|error| {
+                self.delete_staging_entry();
+                open_error(&error)
+            })?;
         Self::register_low_space_flush(&db);
 
         // A privately armed test fixture was fingerprinted before constructing
@@ -829,10 +854,31 @@ mod g14_orphan_dir_tests {
         fs::remove_dir(&legacy_dir).unwrap();
         factory.delete_staging_entry();
         drop(factory);
+        let mut factory = open();
+        let next = legacy.key + 1;
+        let unowned = root.join(format!("consensus-{next:03}"));
+        fs::create_dir(&unowned).unwrap();
+        fs::write(unowned.join("capture"), b"unknown owner").unwrap();
+        assert!(factory.new_staging_consensus().is_err());
+        assert_eq!(fs::read(unowned.join("capture")).unwrap(), b"unknown owner");
+        assert_eq!(factory.management_store.read().metadata.read().unwrap().max_key_used, legacy.key);
+        fs::rename(&unowned, temp.path().join("preserved-capture")).unwrap();
+        let wal = temp.path().join("wal");
+        fs::write(&wal, b"unavailable WAL mount").unwrap();
+        factory.wal_dir = Some(wal.clone());
+        assert!(factory.new_staging_consensus().is_err());
+        assert_eq!(fs::read(wal).unwrap(), b"unavailable WAL mount");
+        drop(factory);
         let factory = open();
         let mut store = factory.management_store.write();
         assert!(store.staging_consensus_entry().is_none());
-        assert!(store.new_staging_consensus_entry().unwrap().key > legacy.key);
+        assert!(!store.entries.has(next.into()).unwrap());
+        drop(store);
+        let (instance, ctl) = factory.new_staging_consensus().unwrap();
+        assert_eq!(factory.management_store.write().staging_consensus_entry().unwrap().key, next + 1);
+        drop((instance, ctl));
+        factory.delete_staging_entry();
+        assert!(factory.management_store.write().staging_consensus_entry().is_none());
         assert_eq!(fs::read(active_dir.join("claim")).unwrap(), b"pending");
     }
 
