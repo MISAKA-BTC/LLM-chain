@@ -2103,3 +2103,11 @@ DB側の `stage_moe3_reservation` は、原資ブロックとfold後のrootを�
 復元には、所有側が選択履歴から認証した原資ブロック・root・予約digestが必要になる。別枝の行は残しても、行の存在から支払資格を導出できない。通常のUTXO commitには採択ブロックの差分と役務資料を同じバッチに書く箇所がある。新profileの実引落し・重み・役務planをそこで認証して予約へ渡す経路と、未払・再編成の責任期限を照合した行回収、pruned IBDでのdigestと行本体の引渡しは未接続。
 
 Rust 1.93.0で `cargo test --locked --offline -p kaspa-consensus --features evm --lib moe3_tip_and_reservation -- --test-threads=1` が1件成功（0.10秒）。同じバイナリで `model::stores::palw_state_v2::tests::` は新規分を含む15件成功。読み取り専用RocksDBがバッチを拒否した後、tip・差分・予約行はいずれも未保存だった。同じ親のA→B→Aで差分を切り替え、A再適用時の予約追加は0バイト。DBを閉じ、別プロセスが同じディレクトリを開いて選択状態と予約配分を復元した。別root・同一原資の異なる条件は拒否した。ENOSPC、電源断、実媒体quota発動時のピークは未検証。
+
+### 第21回の追試　保存EXECでの4台のholder再起動
+
+11月26日、panel-anchor-pacingの4台分の閉鎖DBを空き17 GiBの別ディレクトリに復元し、scheduled-native-closeの元のcustodyと登録済みVSSアドレスで再開した。対象は保存S3と異なるtb1-short-v1。履歴時計に対応した保存ノードを使用した。4台のモデル初期化が従来のRPC待機60秒を超えたため、既存のtb1_ready_peersと同じ全台共有150秒の起動期限を適用した。観測枠は別の150秒。
+
+OSのLISTENソケットと所有PID、各プロセスのappdir・holder引数を照合し、4つの登録ポートすべてで対応するholderの待受けを確認した。4台のRPCで同じEXEC close（DAA 8）が選択枝にあり、共通tipはDAA 43。決済snapshotは全台一致し、frontier・safe・finalizedは空、停止理由はfrontierNotCovered。全台が終了コード0で閉じた。終了後は各holderにexposure journalが2本、releaseファイルが0件。最初のbond年齢適格DAA 5040への到達、成熟後のEXEC/PANEL share配送とcertificate受理は引き続き未達。
+
+4台の終了後、旧generatorがanswer付きの再実行引数を拒否したため、当初のdrill全体は失敗終了した。新generatorで同じ保存ブロック・capture・answerをオフライン再実行し、元のoutput root、capture 1,599,245 B、answer 112 Bが一致した。監視中にはretention空き下限の不足警告も観測した。これは長期の容量合格判定には使わない。再現には上記第3回のresumeコマンドに `--with-holders` を指定し、履歴時計対応nodeとanswer対応generatorを組み合わせる。drillは今後、再実行の前に4台の観測を保存し、最終resultを書き終えたら中間ファイルを回収する。[入力ハッシュ・4台のRPCとソケット・再実行結果](../evidence/palw/tb1-four-holder-reopen-2026-11-26.json)

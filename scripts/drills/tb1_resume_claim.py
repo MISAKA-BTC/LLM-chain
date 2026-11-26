@@ -145,7 +145,15 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
             args.extend(f'--{key}=127.0.0.1:{port}' for key, port in zip(('listen','rpclisten','rpclisten-json'), ports[i::4]))
             clock.start_peer(f'peer-{i}', node, args)
         clock.seal(timeout=60)
-        clients = [stack.enter_context(closing(wait_until(time.monotonic()+60, lambda: connect(port)))) for port in ports[8:]]
+        # Each peer checks the enrolled model before opening RPC. Give the
+        # four concurrent cold starts one shared deadline; surface an actual
+        # peer exit immediately rather than waiting on a refused socket.
+        def ready_client(port):
+            clock._alive()
+            return connect(port)
+
+        startup_deadline = time.monotonic() + 150
+        clients = [stack.enter_context(closing(wait_until(startup_deadline, lambda: ready_client(port)))) for port in ports[8:]]
         for c in clients[1:]:
             c.call('addPeer', dict(peerAddress=dict(ip='127.0.0.1', port=ports[0]), isPermanent=True))
         wait_until(time.monotonic()+30, lambda: all(c.call('getConnectedPeerInfo')['peerInfo'] for c in clients) or None)
@@ -195,6 +203,17 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
             peer['child'].send_signal(signal.SIGINT)
         exits = [p['child'].wait(timeout=20) for p in clock.peers.values()]
         require(exits == [0] * 4, 'peer shutdown failed')
+    holder_evidence = {}
+    if with_holders:
+        holder_evidence = dict(verifierCut=cut, previousHolderReleaseFiles=[sorted(names) for names in prior_releases],
+                               newHolderReleaseFiles=[sorted(after - before)
+                                                      for before, after in zip(prior_releases, release_files(holders))])
+    observation = dict(**expected, **holder_evidence, source=saved['source'], acceptedAttempt=accepted, bond=saved['bond'],
+                independentPanels=saved['independentPanels'], producerPeer=producer_peer,
+                peers=[{k: s[k] for k in ('producerBond','draws','producedBlocks','networkLost','panelRunning')} for s in statuses],
+                panelAssignments=panel_states, claimId=row['claimId'], observations=observed, history=history,
+                producer={k: status[k] for k in ('draws','producedBlocks','producerReason')}, nodeExitCodes=exits)
+    (work / 'peer-observation.json').write_text(json.dumps(observation, indent=2) + '\n')
     replay_args = [generator, '--replay-attempt', config, block_file, row['acceptedBlock'], row['claimId'], capture]
     answer = capture.with_suffix('.answer')
     if answer.is_file():
@@ -203,16 +222,7 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
     require(replay['matchedBytes'] == accepted['retainedBytes'] and replay['outputRoot'] == accepted['outputRoot'],
             'replay differs from original four-peer acceptance')
     files = retained_peer_files(work, row['claimId'], capture.read_bytes())
-    holder_evidence = {}
-    if with_holders:
-        holder_evidence = dict(verifierCut=cut, previousHolderReleaseFiles=[sorted(names) for names in prior_releases],
-                               newHolderReleaseFiles=[sorted(after - before)
-                                                      for before, after in zip(prior_releases, release_files(holders))])
-    return dict(**expected, **holder_evidence, source=saved['source'], acceptedAttempt=accepted, bond=saved['bond'],
-                independentPanels=saved['independentPanels'], producerPeer=producer_peer, retainedFiles=files,
-                peers=[{k: s[k] for k in ('producerBond','draws','producedBlocks','networkLost','panelRunning')} for s in statuses],
-                panelAssignments=panel_states, claimId=row['claimId'], observations=observed, history=history, replay=replay,
-                producer={k: status[k] for k in ('draws','producedBlocks','producerReason')}, nodeExitCodes=exits)
+    return dict(**observation, replay=replay, retainedFiles=files)
 
 
 if __name__ == '__main__':
@@ -226,3 +236,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     result = run(**vars(args))
     (args.work / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    (args.work / 'peer-observation.json').unlink()
