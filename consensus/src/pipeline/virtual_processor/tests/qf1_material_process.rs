@@ -9,6 +9,7 @@ const DIRECTORY: &str = "MISAKA_PRIVATE_QF1_MATERIAL_READER";
 #[derive(Serialize, Deserialize)]
 enum Funding {
     Request([TransactionOutpoint; 2]),
+    Answer([TransactionOutpoint; 2]),
     SplitAnswer([TransactionOutpoint; 2]),
 }
 
@@ -25,24 +26,27 @@ struct Input {
 pub(super) async fn produce(
     node: &Rig,
     actor: Hash64,
-    disclosure: Option<(Hash64, &[u8], [TransactionOutpoint; 2])>,
+    disclosure: Option<(Hash64, &[u8], Option<[TransactionOutpoint; 2]>)>,
 ) -> (Vec<Transaction>, Option<kaspa_consensus_core::block::MutableBlock>) {
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let root = dir.path();
     let (tip, state) = node.chain.tip_state();
     node.api().checkpoint_database(&root.join("db"));
-    let funding = if let Some((original, bytes, points)) = disclosure {
-        std::fs::write(root.join(format!("{original}.end")), bytes).unwrap();
-        Funding::SplitAnswer(points)
-    } else {
+    let fee_points = |cards: [usize; 2]| {
         let coins = node.api().get_virtual_utxos(None, 1_000_000, false);
-        Funding::Request([2, 3].map(|card| {
+        cards.map(|card| {
             coins
                 .iter()
                 .find(|(_, entry)| !entry.is_coinbase && entry.amount > 2_000_000 && entry.script_public_key == card_payout_spk(card))
-                .expect("fixture request fee float")
+                .expect("fixture holder fee float")
                 .0
-        }))
+        })
+    };
+    let funding = if let Some((original, bytes, prior_points)) = disclosure {
+        std::fs::write(root.join(format!("{original}.end")), bytes).unwrap();
+        prior_points.map_or_else(|| Funding::Answer(fee_points([0, 1])), Funding::SplitAnswer)
+    } else {
+        Funding::Request(fee_points([2, 3]))
     };
     let input = Input {
         tip,
@@ -112,23 +116,27 @@ pub(super) async fn read_if_requested(config: &Config, bundle: &PalwConsensusPar
                 let pair = end_material_request_for_draw(native, tip, draw, EndOpening::End, &key, [101; 32]).unwrap();
                 (pair, points.map(|point| (point, native.get_virtual_utxo_entry(point).unwrap())), [2, 3])
             }
-            Funding::SplitAnswer(points) => {
+            Funding::Answer(points) | Funding::SplitAnswer(points) => {
                 let (pending, _) = native.palw_qf1_pending_material_page(tip, input.actor, None).unwrap();
                 let [id] = pending.as_slice() else { panic!("expected one outstanding request") };
                 let pair = end_material_reply(native, tip, *id, input.actor, || std::fs::read(root.join(format!("{id}.end"))))
                     .unwrap()
                     .unwrap();
-                let case = native.palw_qf1_pending_material_case(tip, *id, input.actor).unwrap().unwrap();
-                let change = misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs(
-                    native,
-                    tip,
-                    case.request_block(),
-                    points,
-                    [&pair.0, &pair.1.encode()],
-                )
-                .unwrap()
-                .expect("each input must be unspent or have authenticated direct change");
-                (pair, change, [0, 1])
+                let funding = if matches!(input.funding, Funding::Answer(_)) {
+                    points.map(|point| (point, native.get_virtual_utxo_entry(point).unwrap()))
+                } else {
+                    let case = native.palw_qf1_pending_material_case(tip, *id, input.actor).unwrap().unwrap();
+                    misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs(
+                        native,
+                        tip,
+                        case.request_block(),
+                        points,
+                        [&pair.0, &pair.1.encode()],
+                    )
+                    .unwrap()
+                    .expect("each input must be unspent or have authenticated direct change")
+                };
+                (pair, funding, [0, 1])
             }
         };
         let [packet, reference] = funding;

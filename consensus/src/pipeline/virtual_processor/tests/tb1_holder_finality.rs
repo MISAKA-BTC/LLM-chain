@@ -2852,7 +2852,7 @@ async fn exercise_prepared_exec_certificate(
             let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
             assert!(!reply_only || process_pair);
             let (txs, received) = if process_pair {
-                assert!(split_answer && std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
+                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
                 material_process::produce(node, actor, None).await
             } else {
                 let (payload, discovered) = request_for(node, EndOpening::End, other, [101; 32]).unwrap();
@@ -2890,7 +2890,7 @@ async fn exercise_prepared_exec_certificate(
                 let (discovered, next) = api.palw_qf1_pending_material_page(tip, actor, None).unwrap();
                 assert_eq!((discovered.as_slice(), next), ([original].as_slice(), None));
                 let (txs, received) = if process_pair {
-                    material_process::produce(node, actor, Some((original, &retained, points))).await
+                    material_process::produce(node, actor, Some((original, &retained, Some(points)))).await
                 } else {
                     let (reply, binding) = end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap();
                     assert_eq!(binding, reference);
@@ -2904,6 +2904,11 @@ async fn exercise_prepared_exec_certificate(
                 assert_eq!(txs[0].payload, expected);
                 assert_eq!(txs[1].payload, packet);
                 material_retry_block(node, manager, txs, original, other, None, received).await
+            } else if process_pair {
+                let (txs, received) = material_process::produce(node, actor, Some((original, &retained, None))).await;
+                assert_eq!(txs[0].payload, expected);
+                assert_eq!(txs[1].payload, reference.encode());
+                material_retry_block(node, pool.as_ref().unwrap(), txs, original, other, None, received).await
             } else {
                 source_template(node, actor, expected)
             };
@@ -3229,7 +3234,8 @@ async fn run(stable: bool, registered: bool) {
             // Live P2P mempool admission uses wall time to reject stale tips.
             if let Ok(stamp) = std::env::var("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS") {
                 assert!(native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_END_CASE").is_some());
-                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_REQUEST").is_some() && std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").is_some());
+                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_REQUEST").is_some());
+                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").is_some() || std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some());
                 base.timestamp = stamp.parse().unwrap();
                 base.hash = Header::from(&base).hash;
             }
