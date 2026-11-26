@@ -153,7 +153,7 @@ impl Holder {
         {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "PANEL publisher policy differs from genesis"));
         }
-        if fees.is_some() && exchange.is_none() {
+        if fees.as_ref().is_some_and(ReadyFees::requires_exchange) && exchange.is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Ready fee publication requires VSS peers"));
         }
         Ok(Self { fees, duties, key, storage, plan, outbox, exchange, last_exchange_warning: None, errors: [None, None] })
@@ -173,31 +173,41 @@ impl AsyncService for HolderService {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
                 let holder = self.holder.clone();
-                let (exchange_open, fees_open) = session
+                let (exchange_open, fees_open, material_open) = session
                     .spawn_blocking(move |api| {
                         let mut holder = holder.lock().unwrap();
                         holder.poll(api);
-                        if holder.exchange.is_none() || api.is_consensus_in_transitional_ibd_state() {
-                            return (false, false);
+                        if api.is_consensus_in_transitional_ibd_state() {
+                            return (false, false, false);
                         }
                         let Ok(head) = api.get_header(api.get_sink()) else {
-                            return (false, false);
+                            return (false, false, false);
                         };
                         (
-                            head.blue_score < holder.plan.exchange_blue,
+                            holder.exchange.is_some() && head.blue_score < holder.plan.exchange_blue,
                             holder.fees.as_ref().is_some_and(|fees| {
-                                (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score)
+                                (fees.requires_exchange()
+                                    && (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score))
                                     || (head.blue_score == holder.plan.ready_blue && fees.preparation.is_some())
                                     || (fees.panel_close.is_some() && panel_close_due(api, &holder.plan, head.blue_score))
                                     || holder.plan.rounds.iter().enumerate().any(|(i, times)| {
                                         fees.batch_point(i).is_some() && (times[1]..times[2]).contains(&head.daa_score)
                                     })
                             }),
+                            holder.fees.as_ref().and_then(ReadyFees::material_points).is_some(),
                         )
                     })
                     .await;
                 if fees_open {
                     self.publish_funded(&mut last_fee_warning).await;
+                }
+                if material_open {
+                    if let Err(e) = self.publish_material().await {
+                        if last_fee_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+                            warn!("[palw-tb1-holder] PANEL material request: {e}");
+                            last_fee_warning = Some(Instant::now());
+                        }
+                    }
                 }
                 let delay = if exchange_open {
                     let holder = self.holder.clone();
@@ -238,6 +248,74 @@ impl AsyncService for HolderService {
 }
 
 impl HolderService {
+    async fn publish_material(&self) -> io::Result<()> {
+        let instance = self.manager.consensus();
+        let session = instance.session().await;
+        let holder = self.holder.clone();
+        let config = self.config.clone();
+        let flow = self.flow.clone();
+        let prepared = session
+            .clone()
+            .spawn_blocking(move |api| {
+                let mut h = holder.lock().unwrap();
+                let Some(fees) = &mut h.fees else { return Ok(None) };
+                let Some(points) = fees.material_points() else { return Ok(None) };
+                if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
+                    return Ok(None);
+                }
+                let tip = api.get_sink();
+                let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
+                if !stable
+                    || status.active.is_some()
+                    || status.utxos_started
+                    || status.utxos_imported
+                    || api.is_consensus_in_transitional_ibd_state()
+                {
+                    return Ok(None);
+                }
+                Ok::<_, io::Error>(fees.material_pair(api, &config, tip)?.map(|pair| (tip, status.epoch, pair)))
+            })
+            .await?;
+        let Some((tip, epoch, pair)) = prepared else { return Ok(()) };
+        let pool = self.flow.mining_manager();
+        for tx in &pair {
+            if pool.outpoint_is_spent_in_mempool(&tx.inputs[0].previous_outpoint)
+                && !pool.clone().has_transaction(tx.id(), kaspa_mining::model::tx_query::TransactionQuery::TransactionsOnly).await
+            {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "another transaction uses a PANEL funding input"));
+            }
+        }
+        for tx in pair {
+            if pool.clone().has_transaction(tx.id(), kaspa_mining::model::tx_query::TransactionQuery::TransactionsOnly).await {
+                continue;
+            }
+            let manager = self.manager.clone();
+            let guard: kaspa_mining::manager::LocalTransactionSubmissionGuard = Box::new(move |api| {
+                let (s, stable) = api.pruning_import_status().map_err(|err| err.to_string())?;
+                if !stable || s.epoch != epoch || s.active.is_some() || s.utxos_started || s.utxos_imported {
+                    return Err("PANEL material import epoch changed".into());
+                }
+                // The native sink is an atomic snapshot. Check it again under
+                // the mempool write lock without taking a consensus lock.
+                let manager = manager.clone();
+                Ok(Box::new(move |api| {
+                    if api.get_sink() != tip || !manager.is_current_consensus_v1(api) {
+                        return Err("PANEL material selected parent changed".into());
+                    }
+                    Ok(())
+                }))
+            });
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                self.flow.submit_rpc_transaction_guarded(&session, tx, kaspa_mining::mempool::tx::RbfPolicy::Forbidden, guard),
+            )
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
     async fn publish_funded(&self, last_warning: &mut Option<Instant>) {
         let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
             if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {

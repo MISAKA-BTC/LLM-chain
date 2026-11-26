@@ -1624,3 +1624,26 @@ native読取り `palw_qf1_material_duties` は、選択親のPANEL抽選記録�
 前節のEnd試験で、2席の資料要求と不一致通知の3回について、各回2件の署名済み取引を同じMiningManagerにLow優先度・Orphan禁止・RBF禁止で投入した。標準relay設定とPQ支払検査を使い、プールの選択器が両方を収録したテンプレートを取得した。先行要求の収録は同じプールへ通知した。席鍵から両要求を発見し、選外鍵の直接署名、古い親での照会、要求済み席への再割当を拒否した。End裁定まで2回成功（11.18秒、11.22秒）。期限切れは18.74秒で支払保留からDAA 61のUnverifiedを確認した。各試験のdrawは1件。起動・鍵・開示選択・fee入力・資料応答はfixtureが用意している。常駐プロセスと別ノードへのP2P配送、混雑時に2件が別々に収録された後の再配送は未検証。
 
 追加第2回で、同じEnd試験に `MISAKA_PRIVATE_QF1_SPLIT_REQUEST=1` を追加した。最初の席の要求と参照を順番に同じmempoolへ投入し、別々のブロックで採掘した。各入力が消費され、各2,000,000 sompiの手数料を差し引いた釣銭が元の支払先に残った。どちらの単独収録でも要求と支払保留が発生しないことを照合した。その後、席が同じ対象を再発見し、fixtureで新たに資金を付けた対を収録した。通常のCourt裁定まで11.66秒、期限切れのUnverifiedまで18.85秒で各1件成功。常駐プロセスの自動再配送・追加手数料の管理・混雑時のP2P伝播は未検証。計画上は引き続き追加第2回内の部分合格。
+
+### 追加第2回の継続　隔離holderからQF1のEnd資料を要求する
+
+隔離genesisに登録済みのholderで、起動前に `ready-fees.json` の任意項目 `panel_material` と専用の `panel-material.seed`（32バイト、所有者だけがアクセスできる通常ファイル）を設定する。席鍵と手数料鍵は別々に読み込む。PANEL資料要求だけの構成ではVSS peerの設定を省略できる。
+
+```json
+{
+  "maximum_fee_sompi": 2000000,
+  "outpoints": [[null, null, null, null], [null, null, null, null]],
+  "panel_material": {
+    "outpoints": ["<request fee txid>:0", "<reference fee txid>:0"],
+    "end_record": false
+  }
+}
+```
+
+この設定は、台帳から発見した適格な1件に対して、指定した2入力から各取引の上限までの手数料を支払う許可になる。`panel_material.original` を指定するとそのOriginalだけが対象。`end_record` がfalseの席は最終readout chunk、trueの席はEndを要求する。席ごとに異なる開示を設定する。入力はどちらも既存の手数料鍵に属し、他の設定済み支出と重複できない。
+
+常駐処理は1回に最大64行を読み、同じ選択親では続きから探索する。席の署名時にOriginalの本文と現在の当番を照合する。取引ごとに通常のmempool検証とピアへの告知を使う。要求と参照は独立に収録され得る。片方がすでに採掘された場合、同じ2入力による再支出は終了する。追加の手数料を要する再配送には別の資金指定が必要になる。
+
+Rust 1.93.0、第18回のprofile指定で `cargo test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder:: -- --test-threads=1` は6件成功（6.20秒）。今回のテストでは空の先頭ページからの継続、走査終了後の同一tipでの休止、A→B→Aでの再探索、2入力の重複拒否、専用資金だけでの設定読込を検査した。常駐ノード2台間の受信、資料応答、常駐席による不一致通知、再配送用の追加手数料の自動管理は未検証。
+
+同じ署名入口を使うconsensus fixtureも再ビルドし、前節の分割収録を有効にして再実行した。1件成功（11.53秒）。別収録からの再要求とEndのCourt裁定を確認した。ここで2件目の資金と配送を用意するのはfixtureである。

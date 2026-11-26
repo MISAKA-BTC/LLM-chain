@@ -29,6 +29,7 @@ use std::{
     sync::Arc,
 };
 
+pub mod material_request;
 pub mod moe2;
 use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote;
 pub use kaspa_consensus_core::palw_tb1::qualification::QualifiedExecPanel;

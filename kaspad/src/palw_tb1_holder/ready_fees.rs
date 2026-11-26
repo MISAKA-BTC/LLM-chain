@@ -18,6 +18,20 @@ struct Funding {
     preparation: Option<PreparationFunding>,
     publication: Option<BatchFunding>,
     panel_close: Option<PanelCloseFunding>,
+    panel_material: Option<PanelMaterialFunding>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PanelMaterialFunding {
+    original: Option<kaspa_consensus_core::Hash64>,
+    outpoints: [String; 2],
+    end_record: bool,
+}
+struct PanelMaterial {
+    spec: PanelMaterialFunding,
+    points: [TransactionOutpoint; 2],
+    seat: MLDSA65KeyPair,
+    scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +67,7 @@ pub(super) struct ReadyFees {
     pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
     publication: Option<Publication>,
     pub(super) panel_close: Option<PanelClose>,
+    panel_material: Option<PanelMaterial>,
     cap: u64,
     points: [[Option<TransactionOutpoint>; 4]; 2],
     payer: ml_dsa_87::MLDSA87KeyPair,
@@ -130,6 +145,14 @@ impl ReadyFees {
                 })
             })
             .transpose()?;
+        let panel_material = spec
+            .panel_material
+            .map(|spec| -> io::Result<_> {
+                let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
+                let seat = ml_dsa_65::generate_key_pair(read_key(&root.join("panel-material.seed"))?);
+                Ok(PanelMaterial { spec, points, seat, scan: None })
+            })
+            .transpose()?;
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
         }
@@ -137,10 +160,66 @@ impl ReadyFees {
             cap: spec.maximum_fee_sompi,
             preparation,
             panel_close,
+            panel_material,
             publication,
             points,
             payer: ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?),
         }))
+    }
+
+    pub(super) fn requires_exchange(&self) -> bool {
+        self.points.iter().flatten().any(Option::is_some)
+            || self.preparation.is_some()
+            || self.publication.is_some()
+            || self.panel_close.is_some()
+    }
+
+    pub(super) fn material_points(&self) -> Option<[TransactionOutpoint; 2]> {
+        self.panel_material.as_ref().map(|p| p.points)
+    }
+
+    pub(super) fn material_pair(
+        &mut self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: kaspa_consensus_core::Hash64,
+    ) -> io::Result<Option<[Transaction; 2]>> {
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
+        use misaka_palw_remote::tb1_exposure::exec_input::material_request::{EndOpening, end_material_request_for_draw};
+        let Some(plan) = &mut self.panel_material else { return Ok(None) };
+        let [a, b] = plan.points;
+        let (Some(input), Some(reference_input)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else {
+            return Ok(None);
+        };
+        let actor = actor_id(&plan.seat.verification_key);
+        // A completed scan stays idle until a new selected tip. A partial scan
+        // resumes on the same tip; every signed draw is also checked by slot.
+        let after = match plan.scan {
+            Some((head, None)) if head == tip => return Ok(None),
+            Some((head, after)) if head == tip => after,
+            _ => None,
+        };
+        let page = native.palw_qf1_material_duties(tip, actor, after, 64)?;
+        let Some(draw) = page.draws.iter().find(|draw| plan.spec.original.is_none_or(|id| id == draw.original)) else {
+            plan.scan = Some((tip, page.next_after));
+            return Ok(None);
+        };
+        let opening = if plan.spec.end_record { EndOpening::End } else { EndOpening::LastReadoutChunk };
+        // Deterministic ML-DSA signing lets a restarted seat recognize the
+        // same pending transaction while its paired input is still available.
+        let (packet, reference) = match end_material_request_for_draw(native, tip, draw, opening, &plan.seat, [0; 32]) {
+            Ok(pair) => pair,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
+                // A pruned Original must not starve other eligible seats on this tip.
+                plan.scan = Some((tip, Some(draw.original)));
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(Some([
+            self.fund_unbonded(native, config, a, &input, packet)?,
+            self.fund_unbonded(native, config, b, &reference_input, reference.encode().to_vec())?,
+        ]))
     }
 
     pub(super) fn point(&self, round: usize, dealer: usize) -> Option<TransactionOutpoint> {
@@ -309,6 +388,50 @@ mod tests {
     };
     use std::{fs, os::unix::fs::PermissionsExt};
     #[test]
+    fn panel_material_resumes_empty_pages_and_restarts_at_new_tip() {
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelMaterialDuties;
+        struct Reader {
+            scans: Mutex<Vec<(Hash64, Option<Hash64>)>>,
+            cursor: Hash64,
+        }
+        impl ConsensusApi for Reader {
+            fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
+                Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
+            }
+            fn palw_qf1_material_duties(
+                &self,
+                tip: Hash64,
+                _: Hash64,
+                after: Option<Hash64>,
+                limit: usize,
+            ) -> io::Result<PanelMaterialDuties> {
+                assert_eq!(limit, 64);
+                self.scans.lock().unwrap().push((tip, after));
+                Ok(PanelMaterialDuties { draws: vec![], next_after: after.is_none().then_some(self.cursor) })
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let a = Hash64::from_u64_word(8);
+        let b = Hash64::from_u64_word(9);
+        let cursor = Hash64::from_u64_word(10);
+        for name in ["panel-material.seed", "ready-fee.seed"] {
+            let path = d.path().join(name);
+            fs::write(&path, [8; 32]).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":[[null,null,null,null],[null,null,null,null]],
+            "panel_material":{"outpoints":[format!("{a}:0"),format!("{b}:0")],"end_record":false}});
+        fs::write(d.path().join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+        let mut fees = ReadyFees::open(d.path()).unwrap().unwrap();
+        let reader = Reader { scans: Default::default(), cursor };
+        let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
+        for tip in [a, a, a, b, a] {
+            assert!(fees.material_pair(&reader, &config, tip).unwrap().is_none());
+        }
+        assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (a, Some(cursor)), (b, None), (a, None)]);
+    }
+
+    #[test]
     fn ready_fee_uses_only_the_named_input_and_payer_change_within_cap() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
@@ -387,6 +510,22 @@ mod tests {
                 "publication":{"outboxes":["a","b","c","d"],"batch_outpoints":[batch,null],"certificate_outpoints":certificates}});
             fs::write(p.join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
             assert_eq!(ReadyFees::open(p).is_ok(), valid);
+        }
+        let panel_key = p.join("panel-material.seed");
+        fs::write(&panel_key, [11; 32]).unwrap();
+        fs::set_permissions(panel_key, fs::Permissions::from_mode(0o600)).unwrap();
+        let funds = [[None::<String>, None, None, None], Default::default()];
+        for (second, valid) in [(prep.clone(), false), (batch.clone(), true)] {
+            let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":funds,
+                "panel_material":{"outpoints":[prep,second],"original":point.transaction_id,
+                "end_record":true}});
+            fs::write(p.join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+            let loaded = ReadyFees::open(p);
+            assert_eq!(loaded.is_ok(), valid);
+            if let Ok(Some(fees)) = loaded {
+                assert_eq!(fees.material_points().unwrap()[0], other);
+                assert!(!fees.requires_exchange());
+            }
         }
         rows[0][1] = rows[1][2].clone();
         write(&rows);

@@ -1,0 +1,103 @@
+//! Selected PANEL material requests use the committed Original envelope and seat key.
+use super::{ConsensusApi, Hash64, MLDSA65Signature, invalid, io};
+use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+use kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy)]
+pub enum EndOpening {
+    LastReadoutChunk,
+    End,
+}
+
+/// Prepare both carriers of a material request from a local EXEC slot and seat key.
+/// The selected ledger supplies the Original, draw and one-request-per-actor status.
+pub fn end_material_request(
+    native: &dyn ConsensusApi,
+    close: Hash64,
+    slot: u64,
+    opening: EndOpening,
+    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    entropy: [u8; 32],
+) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
+    let tip = native.get_sink();
+    let actor = kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&key.verification_key);
+    let Some(draw) = native.palw_qf1_material_duty(tip, close, slot, actor)? else { return Ok(None) };
+    let signed = end_material_request_for_draw(native, tip, &draw, opening, key, entropy)?;
+    if (signed.1.close, signed.1.slot) != (close, slot) {
+        return Err(invalid("QF1 material request differs from the admitted EXEC slot"));
+    }
+    Ok(Some(signed))
+}
+
+/// Prepare a request discovered by scanning the selected draw rows. Resolve the
+/// slot and close from the accepted Original and recheck the duty before signing.
+pub fn end_material_request_for_draw(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    draw: &kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelReplayDuty,
+    opening: EndOpening,
+    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    entropy: [u8; 32],
+) -> io::Result<(Vec<u8>, Moe2AwardReference)> {
+    use kaspa_consensus_core::palw_tb1::{
+        panel_material::{MATERIAL_REQUEST_DOMAIN, encode_material_request, material_request_message},
+        panel_reply_carrier::actor_id,
+    };
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    if native.get_sink() != tip {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    let actor = actor_id(&key.verification_key);
+    let block = read_accepted_block(native, draw.original_block)?;
+    let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
+    if reference.claim != draw.original {
+        return Err(invalid("QF1 material request differs from the admitted Original"));
+    }
+    if native.palw_qf1_material_duty(tip, reference.close, reference.slot, actor)?.as_ref() != Some(draw) {
+        return Err(invalid("QF1 material duty is no longer assigned to this seat"));
+    }
+    let (body, _) = decode_published_qf1_original(&block)?;
+    let offset = match opening {
+        EndOpening::LastReadoutChunk => 2,
+        EndOpening::End => 1,
+    };
+    let index = body.counts[3].checked_sub(offset).ok_or_else(|| invalid("QF1 terminal opening outside trace"))?;
+    let message = material_request_message(draw, actor, index);
+    let signature = libcrux_ml_dsa::ml_dsa_65::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
+        .map_err(|_| invalid("QF1 material request signing failed"))?;
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok((encode_material_request(&key.verification_key, index, &signature), reference))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalOriginalBody {
+    pub counts: [u64; 4],
+    pub roots: [Hash64; 4],
+    pub ticket: [u8; 32],
+}
+
+pub(super) fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
+    use kaspa_consensus_core::errors::consensus::ConsensusError;
+    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
+    let block = native.get_block(hash).map_err(|e| match e {
+        ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, e),
+        other => io::Error::other(other),
+    })?;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
+        Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
+        Decode(()) => invalid("QF1 retained history differs from the accepted block"),
+    })?;
+    Ok(block)
+}
+
+pub(super) fn decode_published_qf1_original(
+    source: &kaspa_consensus_core::block::Block,
+) -> io::Result<(LocalOriginalBody, MLDSA65Signature)> {
+    let carrier = Qf1OriginalCarrier::from_block(source)
+        .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 Original carrier: {why:?}")))?;
+    Ok((borsh::from_slice(carrier.body)?, MLDSA65Signature::new(*carrier.signature)))
+}

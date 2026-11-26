@@ -11,7 +11,6 @@ use kaspa_consensus_core::{
     palw_tir_class_v1::PalwTirClassV1,
 };
 use misaka_palw_tir_exec::node::qf1::LocalTrace;
-use serde::{Deserialize, Serialize};
 
 pub const LOCAL_ORIGINAL_DOMAIN: &[u8] = b"MISAKA/private/QF1/local-original-signature/v1";
 
@@ -19,27 +18,8 @@ fn invalid_work(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LocalOriginalBody {
-    pub counts: [u64; 4],
-    pub roots: [Hash64; 4],
-    pub ticket: [u8; 32],
-}
-
-pub(super) fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
-    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
-    use kaspa_consensus_core::errors::consensus::ConsensusError;
-    let block = native.get_block(hash).map_err(|e| match e {
-        ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, e),
-        other => io::Error::other(other),
-    })?;
-    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
-        Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
-        Decode(()) => invalid("QF1 retained history differs from the accepted block"),
-    })?;
-    Ok(block)
-}
+pub use super::material_request::LocalOriginalBody;
+pub(super) use super::material_request::{decode_published_qf1_original, read_accepted_block};
 
 pub(super) fn read_published_qf1_original(
     native: &dyn ConsensusApi,
@@ -47,14 +27,6 @@ pub(super) fn read_published_qf1_original(
 ) -> io::Result<(LocalOriginalBody, MLDSA65Signature)> {
     let source = read_accepted_block(native, block)?;
     decode_published_qf1_original(&source)
-}
-
-pub(super) fn decode_published_qf1_original(
-    source: &kaspa_consensus_core::block::Block,
-) -> io::Result<(LocalOriginalBody, MLDSA65Signature)> {
-    let carrier = Qf1OriginalCarrier::from_block(source)
-        .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 Original carrier: {why:?}")))?;
-    Ok((borsh::from_slice(carrier.body)?, MLDSA65Signature::new(*carrier.signature)))
 }
 
 /// The envelope, target evaluation and numerical work identity on a
