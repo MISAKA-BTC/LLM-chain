@@ -1118,6 +1118,38 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     source.stop().await;
 }
 
+async fn qf1_heartbeat_suffix(
+    node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64,
+) -> Vec<kaspa_consensus_core::block::Block> {
+    let mut suffix = Vec::new();
+    for offset in 0..2 {
+        let parent = node.get_sink();
+        clock.advance(node.get_header(parent).unwrap().timestamp + step);
+        // Pruning publishes its snapshot after virtual acceptance. The template
+        // reader may temporarily decline while that writer owns its generation.
+        let mut template = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match node.build_block_template(new_miner_data(), Box::new(OnetimeTxSelector::new(vec![])), TemplateBuildMode::Standard) {
+                    Ok(template) => break template,
+                    Err(kaspa_consensus_core::errors::block::RuleError::LocalNativeStateContextUnavailable(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                    )) => tokio::time::sleep(Duration::from_millis(20)).await,
+                    Err(why) => panic!("QF1 fork {nonce:x} template {offset}: {why}"),
+                }
+            }
+        }).await.unwrap_or_else(|_| panic!("QF1 fork {nonce:x} template {offset} history unavailable at {parent}"));
+        template.block.header.nonce = nonce + offset;
+        template.block.header.finalize();
+        let (template, _) = node.heartbeat_adapt_block_template(template).unwrap();
+        let block = template.block.to_immutable();
+        clock.advance(block.header.timestamp);
+        node.validate_and_insert_block(block.clone()).virtual_state_task.await.unwrap();
+        assert_eq!(node.get_sink(), block.hash());
+        suffix.push(block);
+    }
+    suffix
+}
+
 /// Relay a funded material pair before either carrier has entered a block.
 /// Each peer opens its own checkpoint, pool, consensus manager and TCP adaptor.
 pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
@@ -1291,28 +1323,28 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         let mut sampled_peak = 0;
         let mut samples = 0;
         tokio::time::timeout(Duration::from_secs(30), async {
-        while source.flow.hub().peers_query(false) < 2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        source.announce(hash).await;
-        loop {
-            if let Some(bytes) = measure("fresh", "sampling", &fresh.factory) {
-                sampled_peak = sampled_peak.max(bytes);
-                samples += 1;
+            while source.flow.hub().peers_query(false) < 2 || !fresh.flow.hub().has_peers() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            let active = fresh.factory.retained_fixture_active_consensus_v1();
-            if active.get_sink() == hash && active.is_pruning_utxoset_stable() && !fresh.flow.is_ibd_running() {
-                break;
+            source.announce(hash).await;
+            loop {
+                if let Some(bytes) = measure("fresh", "sampling", &fresh.factory) {
+                    sampled_peak = sampled_peak.max(bytes);
+                    samples += 1;
+                }
+                let active = fresh.factory.retained_fixture_active_consensus_v1();
+                if active.get_sink() == hash && active.is_pruning_utxoset_stable() && !fresh.flow.is_ibd_running() {
+                    break;
+                }
+                if !fresh.flow.is_ibd_running() && fresh.reset.0.load(Ordering::Relaxed) > 0 && active.is_pruning_utxoset_stable() {
+                    let sink = active.get_sink();
+                    let origin = prefix.palw_qf1_original_block(tip, original).unwrap().unwrap();
+                    panic!("fresh peer stopped at {sink} before material block {hash}; Original {origin} header present {}, body present {}", active.get_header(origin).is_ok(), active.get_block(origin).is_ok());
+                }
+                assert!(fresh.flow.hub().has_peers(), "fresh QF1 peer disconnected during IBD");
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if !fresh.flow.is_ibd_running() && fresh.reset.0.load(Ordering::Relaxed) > 0 && active.is_pruning_utxoset_stable() {
-                let sink = active.get_sink();
-                let origin = prefix.palw_qf1_original_block(tip, original).unwrap().unwrap();
-                panic!("fresh peer stopped at {sink} before material block {hash}; Original {origin} header present {}, body present {}", active.get_header(origin).is_ok(), active.get_block(origin).is_ok());
-            }
-            assert!(fresh.flow.hub().has_peers(), "fresh QF1 peer disconnected during IBD");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }).await.expect("fresh QF1 node must catch up over TCP");
+        }).await.expect("fresh QF1 node must catch up over TCP");
         if samples > 0 {
             eprintln!("QF1 fresh IBD answer={answering} observations={samples} max_observed_allocated={sampled_peak}");
         }
@@ -1367,6 +1399,68 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             compare(&reopened);
         }
         measure("fresh", "reopened", &cold.factory);
+        if std::env::var("MISAKA_PRIVATE_QF1_MATERIAL_REORG").as_deref() == Ok("within-window") {
+            if answering {
+                cold.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+            }
+            // A already contains the paid pair. B starts one block earlier, before that pair.
+            let (fork, _fork_notifications) = start("fork", false, cfg, false);
+            let fork_miner = fork.factory.retained_fixture_active_consensus_v1();
+            assert_eq!(fork_miner.get_sink(), tip);
+            let step = cfg.params.target_time_per_block();
+            let b_blocks = qf1_heartbeat_suffix(&fork_miner, &clock, step, 0xb000).await;
+            let (a_miner, _a_notifications) = start("continued", false, cfg, false);
+            let continued = a_miner.factory.retained_fixture_active_consensus_v1();
+            continued.validate_and_insert_block(block.clone().to_immutable()).virtual_state_task.await.unwrap();
+            let a_blocks = qf1_heartbeat_suffix(&continued, &clock, step, 0xa000).await;
+            drop(continued);
+            a_miner.stop().await;
+            let mut previous = hash;
+            for (on_a, suffix) in [(false, b_blocks), (true, a_blocks)] {
+                let end = suffix.last().unwrap().hash();
+                for next in suffix {
+                    payer.validate_and_insert_block(next).virtual_state_task.await.unwrap();
+                }
+                assert_eq!(payer.get_sink(), end, "archival fork selection");
+                source.announce(end).await;
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while reopened.get_sink() != end {
+                        assert!(cold.flow.hub().has_peers());
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }).await.expect("cold Pruned node must select the competing suffix over TCP");
+                let path = reopened.get_virtual_chain_from_block(previous, None).unwrap();
+                assert!(path.removed.contains(&previous) && path.added.contains(&end));
+                let load = |node: &crate::consensus::Consensus| {
+                    let (at, state) = node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
+                    assert_eq!(at, end);
+                    let pending = state.qf1_pending_material_case(original, actor).unwrap();
+                    assert_eq!(state.qf1_panel_material_pending(original), on_a != answering);
+                    assert_eq!(pending.is_some(), on_a != answering);
+                    if let Some(case) = pending {
+                        let expected = if answering {
+                            prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().unwrap().request_block()
+                        } else { hash };
+                        assert_eq!(case.request_block(), expected);
+                    }
+                    if answering {
+                        let reply = node.get_block(hash).expect("retained End response during the fork");
+                        assert_eq!(state.qf1_answered_trace_opening(original, &reply, 1).is_some(), on_a);
+                    }
+                    state
+                };
+                let archived = load(&payer);
+                let pruned = load(&reopened);
+                assert_eq!(archived.state_root(), pruned.state_root());
+                assert!(archived == pruned);
+                let rows = wire_rows(&payer);
+                assert_eq!(rows, wire_rows(&reopened));
+                eprintln!("QF1 reorg answer={answering} on_a={on_a} removed={} added={} utxos={}", path.removed.len(), path.added.len(), rows.len());
+                previous = end;
+            }
+            drop(fork_miner);
+            fork.stop().await;
+        }
         drop(reopened);
         cold.stop().await;
     }

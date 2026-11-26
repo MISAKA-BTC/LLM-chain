@@ -3239,7 +3239,13 @@ async fn run(stable: bool, registered: bool) {
         });
         if native_certificate_fixture() {
             // The burn fixture switches a two-block spend and acceptance pair below finality.
-            config.params.blockrate.finality_depth = if config.params.private_mad2_burn_policy().is_some() { 8 } else { 1 };
+            config.params.blockrate.finality_depth = if config.params.private_mad2_burn_policy().is_some() {
+                8
+            } else if std::env::var("MISAKA_PRIVATE_QF1_MATERIAL_REORG").as_deref() == Ok("within-window") {
+                // Allow a two-block sibling to be displaced in this separate private fork profile.
+                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_FRESH_IBD").is_some());
+                3
+            } else { 1 };
             // The native certificate fixture supplies maturity outside a block transition.
             // Keep those fixture inputs below the imported point for the QF1 suffix test.
             config.params.blockrate.pruning_depth = if std::env::var_os("MISAKA_PRIVATE_QF1_FRESH_IBD").is_some() {
