@@ -2119,3 +2119,5 @@ OSのLISTENソケットと所有PID、各プロセスのappdir・holder引数を
 RFC-0067 §3の自動判定には既存の `consensus/core/src/palw_mas1.rs` の `Assessment::decision` がある。実行、衝突、対象scopeの費用、用途、構造、現行規則・資料を評価し、不明項目を保留にする。通常接続に残るのは、選択状態にある対象artifact・kernel契約・policy・世代に対応する検査結果を集め、採用根拠のdigestを同じ状態遷移に記録し、切断時に戻す箇所。登録成功だけではこれらの入力を満たさない。
 
 既存の `mad2_reads_yes_and_no_from_separate_native_proposals` をevm付きkaspa-consensus libtestで実行し1件成功（0.59秒）。4席中3署名のYES・NO、署名不足・重複、より重い枝への切替後の旧票拒否を検査した。このfixtureの対象は旧ForkDesignated提案で、票のcommitmentを載せたheartbeatを読む。MOE3の共通モデル採用行・市場・発行予算の変化を観測する試験は未達。
+
+費用判定の照合では、consensus-coreの `palw_mas1` を直列で実行し4件成功（0.04秒）。cutoff・入力スケジュールの差替え、過去の失敗事例を除いた再審、入力・経路の不足、期限後の採用を検査した。保存QF1の `g-cost-online-calibrated-repeat.json` と `g-cost-repeated-job-one-pass.json` の判定はともにUNKNOWN。現行の `misaka/palw/remote/src/tb1_exposure/qf1.rs` は有償入口で既定の未評価Assessmentを使う。この2件の測定記録から自動採用の成功例は得られず、QF1のREVIEW_HOLDを維持する。別モデルへのKERNEL_AUTO接続には、そのモデルに結合された検査結果が必要。
