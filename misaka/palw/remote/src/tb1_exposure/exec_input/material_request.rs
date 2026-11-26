@@ -162,7 +162,7 @@ pub struct LocalOriginalBody {
     pub ticket: [u8; 32],
 }
 
-pub(super) use material_reference::read_accepted_block;
+pub(super) use crate::tb1_exposure::read_accepted_block;
 
 pub(super) fn decode_published_qf1_original(
     source: &kaspa_consensus_core::block::Block,

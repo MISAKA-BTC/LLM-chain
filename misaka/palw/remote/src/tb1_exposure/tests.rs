@@ -251,8 +251,30 @@ fn custody_process() {
         assert!(matches!(resumed.err().as_ref().map(custody_cause), Some(Tb1CustodyError::Halted)));
         return;
     }
+    if mode == "expect-torn-marker" {
+        assert!(matches!(resumed.err().as_ref().map(custody_cause), Some(Tb1CustodyError::Corrupt(_))));
+        return;
+    }
     let mut journal = resumed.unwrap();
     match mode.as_str() {
+        "partial-abort" => {
+            journal.reserve_signing_message(&A, freeze(context), &QUALIFIED, &row, LIMIT).unwrap();
+            let size = journal.file.metadata().unwrap().len();
+            let limit = libc::rlimit { rlim_cur: size + 1, rlim_max: size + 1 };
+            // SAFETY: signal disposition and file limits apply only to this disposable child.
+            unsafe {
+                assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_IGN), libc::SIG_ERR);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+            for error in [
+                journal.observe_branch(&B).unwrap_err(),
+                journal.sign_release(&A, freeze(context), &QUALIFIED, &row, LIMIT, &KEYS[slot], [53; 32]).err().unwrap(),
+            ] {
+                assert_eq!(custody_cause(&error).action(), Tb1CustodyAction::KeepHalted);
+                assert!(matches!(custody_cause(&error), Tb1CustodyError::HaltPersistenceFailed(source) if source.raw_os_error() == Some(libc::EFBIG)));
+            }
+            assert_eq!(journal.file.metadata().unwrap().len(), size + 1);
+        }
         "kill-before-signature" => {
             journal.reserve_signing_message(&A, freeze(context), &qualified(), &row, LIMIT).unwrap();
             // SAFETY: SIGKILL terminates only this disposable test subprocess.
@@ -630,6 +652,14 @@ fn custody_errors_keep_their_action_and_transport_kind() {
     let raw = E::Io(Error::from_raw_os_error(libc::ENOSPC));
     assert_eq!(raw.action(), InspectStorage);
     assert_eq!(io::Error::from(raw).raw_os_error(), Some(libc::ENOSPC));
+}
+
+#[test]
+fn interrupted_abort_write_stays_halted_and_refuses_cold_resume() {
+    let dir = tempdir().unwrap();
+    Tb1ExposureJournal::provision(dir.path(), ROUND, &PUBLIC[0], 0).unwrap();
+    child(dir.path(), 0, "partial-abort");
+    child(dir.path(), 0, "expect-torn-marker");
 }
 
 #[test]

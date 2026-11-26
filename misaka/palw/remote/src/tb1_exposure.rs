@@ -146,6 +146,23 @@ fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidData, message)
 }
 
+fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
+    let block = native.get_block(hash).map_err(|e| match e {
+        ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, e),
+        other => io::Error::other(other),
+    })?;
+    verify_accepted_block(block, hash)
+}
+
+fn verify_accepted_block(block: kaspa_consensus_core::block::Block, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
+    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
+        Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
+        Decode(()) => io::Error::new(io::ErrorKind::InvalidData, "retained history differs from the accepted block"),
+    })?;
+    Ok(block)
+}
+
 fn binding(round: &[u8], key: &MLDSA65VerificationKey) -> Result<[u8; 64], Tb1CustodyError> {
     let length = u32::try_from(round.len()).map_err(|_| Tb1CustodyError::InvalidRound)?;
     if length == 0 {

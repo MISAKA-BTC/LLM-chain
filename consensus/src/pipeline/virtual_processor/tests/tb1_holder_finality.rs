@@ -980,6 +980,27 @@ async fn native_preparation(profile: PreparationFixture) {
         let input = batch.transactions[1].inputs[0].previous_outpoint;
         let reference = (0..16).find_map(|_| duty.certificate_reference(node.api().as_ref(), input).unwrap()).unwrap();
         assert_eq!(reference, payload);
+        // The accepted funding transaction and coinbase still parse if an unrelated
+        // transaction is appended. Recovery must authenticate the entire stored body.
+        let remove_batch_body = || {
+            let mut update = rocksdb::WriteBatch::default();
+            node.vp().block_transactions_store.delete_batch(&mut update, parent).unwrap();
+            node.vp().db.write(update).unwrap();
+        };
+        let put_batch_body = |body| {
+            let mut update = rocksdb::WriteBatch::default();
+            node.vp().block_transactions_store.insert_batch(&mut update, parent, body).unwrap();
+            node.vp().db.write(update).unwrap();
+        };
+        remove_batch_body();
+        assert_eq!(duty.certificate_reference(node.api().as_ref(), input).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let mut damaged = batch.transactions.to_vec();
+        damaged.push(batch.transactions[0].clone());
+        put_batch_body(damaged.into());
+        assert_eq!(duty.certificate_reference(node.api().as_ref(), input).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        remove_batch_body();
+        put_batch_body(batch.transactions.clone());
+        assert_eq!(duty.certificate_reference(node.api().as_ref(), input).unwrap(), Some(payload.clone()));
         let preflight = |node: &Rig, tx: &kaspa_consensus_core::tx::Transaction| {
             misaka_palw_remote::tb1_exposure::worker::certificate::certificate_ready(node.api().as_ref(), parent, tx).unwrap()
         };

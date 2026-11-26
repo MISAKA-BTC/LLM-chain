@@ -27,7 +27,7 @@ impl BootstrapReleaseDuty {
                 self.batch_cursor = None;
                 return Ok(None);
             }
-            let block = native.get_block(at).map_err(Tb1CustodyError::NativeRead)?;
+            let block = crate::tb1_exposure::read_accepted_block(native, at)?;
             if let Some(tx) = block.transactions.iter().find(|tx| {
                 tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
                     && tx.payload.starts_with(b"TB1REL01")
