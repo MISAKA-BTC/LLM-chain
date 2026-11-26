@@ -1163,77 +1163,118 @@ fn holder_wire_peer(prefix: &TestConsensus, cfg: &Config, root: &std::path::Path
     WireNode::start(factory, cfg, notifications, root.join("addresses"), listen)
 }
 
-/// The signer submits its own carriers and observes the receiving peer's accepted block.
+/// Run the daemon holder loop until its peer has mined the complete exchange.
 pub(in crate::pipeline::virtual_processor::tests) async fn send_holder_pair(
-    prefix: &TestConsensus, cfg: &Config, address: SocketAddr,
-    prepare: impl FnOnce(&dyn ConsensusApi) -> [kaspa_consensus_core::tx::Transaction; 2],
+    prefix: &TestConsensus,
+    cfg: &Config,
+    address: SocketAddr,
+    holder_dir: &std::path::Path,
 ) {
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let node = holder_wire_peer(prefix, cfg, dir.path(), false);
     let session = node.manager.consensus().unguarded_session();
     let tip = prefix.get_sink();
     node.adaptor.connect_peer_with_retries(address.to_string(), 10, Duration::from_millis(20)).await.unwrap();
-    let (epoch, signed) = session.with_consensus_api_v1(|native| {
-        assert_eq!(native.get_sink(), tip);
-        let (status, stable) = native.pruning_import_status().unwrap();
-        assert!(stable && status.active.is_none() && !status.utxos_started && !status.utxos_imported);
-        (status.epoch, prepare(native))
-    });
-    let ids = signed.each_ref().map(|tx| tx.id());
-    node.flow.submit_qf1_material_pair(&session, tip, epoch, signed).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(15), async {
+    let service = kaspad_lib::private_integration::private_holder_service(
+        holder_dir,
+        node.manager.clone(),
+        Arc::new(cfg.clone()),
+        node.flow.clone(),
+    )
+    .unwrap();
+    let worker = tokio::spawn(service.clone().start());
+    let count: usize = std::env::var("MISAKA_PRIVATE_QF1_DELIVERY_BLOCKS").unwrap().parse().unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let head = session.with_consensus_api_v1(|api| api.get_sink());
-            if head != tip {
-                let block = session.with_consensus_api_v1(|api| api.get_block(head)).unwrap();
-                assert!(ids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
+            let observed = session.with_consensus_api_v1(|api| {
+                let mut head = api.get_sink();
+                for _ in 0..count {
+                    if head == tip {
+                        return false;
+                    }
+                    assert_eq!(api.get_block(head).unwrap().transactions.len(), 3);
+                    head = api.get_ghostdag_data(head).unwrap().selected_parent;
+                }
+                assert_eq!(head, tip);
+                true
+            });
+            if observed {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("signing process must select the recipient's block");
+    })
+    .await
+    .expect("holder must select the receiving peer's blocks");
+    service.signal_exit();
+    worker.await.unwrap().unwrap();
     drop(session);
     node.stop().await;
 }
 
-/// Receive both transactions exclusively through P2P and mine them before waiting for the signer to exit.
-pub(in crate::pipeline::virtual_processor::tests) async fn receive_holder_pair(
-    prefix: &TestConsensus, cfg: &Config, launch: impl FnOnce(SocketAddr) -> std::process::Child,
-) -> (u32, kaspa_consensus_core::block::MutableBlock) {
+/// Mine only P2P-delivered pairs, with every assigned holder connected before the first block.
+pub(in crate::pipeline::virtual_processor::tests) async fn receive_holder_pair<const N: usize>(
+    prefix: &TestConsensus,
+    cfg: &Config,
+    launch: impl FnOnce(SocketAddr) -> [std::process::Child; N],
+) -> [kaspa_consensus_core::block::MutableBlock; N] {
     use kaspa_mining::model::tx_query::TransactionQuery;
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let node = holder_wire_peer(prefix, cfg, dir.path(), true);
     let session = node.manager.consensus().unguarded_session();
     let pool = node.flow.mining_manager();
-    let mut child = launch(node.address.unwrap());
-    let pid = child.id();
+    let mut children = launch(node.address.unwrap());
+    eprintln!("QF1 resident holders {:?}", children.each_ref().map(|c| c.id()));
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            if let Some(status) = child.try_wait().unwrap() { panic!("signer exited before peer admission: {status}") }
-            let (pending, _) = pool.clone().get_all_transactions(TransactionQuery::TransactionsOnly).await;
-            if pending.len() == 2 { break; }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut blocks = Vec::new();
+        for _ in 0..N {
+            loop {
+                for child in &mut children {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        panic!("holder exited before peer admission: {status}")
+                    }
+                }
+                let (pending, _) = pool.clone().get_all_transactions(TransactionQuery::TransactionsOnly).await;
+                if pending.len() == 2 && node.flow.hub().peers_query(false) == N {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let template = pool.clone().get_block_template(&session, new_miner_data()).await.unwrap();
+            let api = node.factory.retained_fixture_active_consensus_v1();
+            let (template, _) = api.heartbeat_adapt_block_template(template).unwrap();
+            let block = template.block;
+            assert_eq!(block.transactions.len(), 3);
+            let hash = block.header.hash;
+            api.validate_and_insert_block(block.clone().to_immutable()).virtual_state_task.await.unwrap();
+            assert_eq!(api.get_sink(), hash);
+            assert_eq!(api.block_status(hash), BlockStatus::StatusUTXOValid);
+            pool.clone()
+                .handle_new_block_transactions(&session, block.header.daa_score, block.transactions.clone().into())
+                .await
+                .unwrap();
+            node.announce(hash).await;
+            blocks.push(block);
         }
-        let template = pool.clone().get_block_template(&session, new_miner_data()).await.unwrap();
-        let api = node.factory.retained_fixture_active_consensus_v1();
-        let (template, _) = api.heartbeat_adapt_block_template(template).unwrap();
-        let block = template.block;
-        assert_eq!(block.transactions.len(), 3);
-        let hash = block.header.hash;
-        api.validate_and_insert_block(block.clone().to_immutable()).virtual_state_task.await.unwrap();
-        assert_eq!(api.get_sink(), hash);
-        assert_eq!(api.block_status(hash), BlockStatus::StatusUTXOValid);
-        node.announce(hash).await;
-        loop {
-            if let Some(status) = child.try_wait().unwrap() { assert!(status.success()); break; }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        for child in &mut children {
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
-        block
-    }).await;
-    if result.is_err() { let _ = child.kill(); let _ = child.wait(); }
+        blocks.try_into().ok().unwrap()
+    })
+    .await;
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     drop(session);
     node.stop().await;
-    (pid, result.expect("cross-process holder delivery timed out"))
+    result.expect("cross-process holder delivery timed out")
 }
 
 /// Relay a funded material pair before either carrier has entered a block.

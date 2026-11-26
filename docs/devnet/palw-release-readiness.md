@@ -2050,3 +2050,14 @@ kaspadの `palw_tb1_holder` 9件成功（9.08秒）。要求と応答の両方�
 常駐holderの資金設定では1つの ready-fee.seed が資料取引と参照取引の両方を支払う。独立プロセス試験でも、通常の署名済み送金をmempool経由でブロックに収録し、要求側の鍵へ2出力、別の応答側の鍵へ2出力を作るようにした。各プロセスにその役割のoutpointを明示し、2入力の所有者、選択UTXO、担保ロック、手数料と釣銭を検査する。片方または両方を先行収録する場合も同じ送金の出力から始める。
 
 前節と同じ process pair・fresh IBD・within-window reorg の private_registered_tb1_pending_freeze で、MISAKA_PRIVATE_QF1_SPLIT_ANSWER を未設定、reply-only、1とする3通りが成功。初回応答、片方の釣銭からの再送、両方の釣銭からの再送でそれぞれTCP受理とPruned側の選択状態・state root・UTXO一致を確認した。両役割のプロセスはfixtureが順番に起動し、署名鍵はテスト用の決定論的な鍵を使う。常駐kaspadのサービスループによる2台同時の要求発見・応答・収録は引き続き未検証。
+
+### 第22回　常駐holder 2プロセスの自動要求・応答とTCP収録
+
+隔離fixtureの同一選択台帳から、要求側・応答側それぞれに独立したDB、ConsensusManager、mempool、TCP接続、holderディレクトリを用意した。各プロセスがkaspadの ConfiguredHolder と HolderService を起動し、自身の ready-fees.json と ready-fee.seed を読み込む。要求側には当番鍵、応答側にはactorと保存済みEnd資料を渡す。初回配送ではどちらの設定にも対象Originalを指定しない。両サービスの接続後に、別の受信ピアがmempoolに届いた要求・参照を収録する。応答側はこの選択ブロックから要求を発見し、End応答・参照を自動提出する。両サービスが応答までの2ブロックを選択してから停止した。
+
+Rust 1.93.0、locked/offline、前節と同じ登録tokenizer・ビルド設定で private_registered_tb1_pending_freeze を実行した。MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1、MISAKA_PRIVATE_TB1_END_CASE=1、MISAKA_PRIVATE_QF1_SPLIT_REQUEST=1、MISAKA_PRIVATE_QF1_PROCESS_PAIR=1、MISAKA_PRIVATE_QF1_FRESH_IBD=1、MISAKA_PRIVATE_QF1_MATERIAL_REORG=within-window とし、MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS は起動時の現在時刻（ミリ秒）とした。
+
+- MISAKA_PRIVATE_QF1_SPLIT_ANSWER 未設定で初回配送が13.61秒で成功（PID 44824・44825）。要求と参照の手数料は293,475・250,000 sompi、応答と参照は各250,000 sompi。同じOriginalの要求解消とEnd資料を照合した。実際に収録された両ブロックで、Prunedの新規IBD・再起動・A→B→A後にArchivalの選択状態・state root・仮想UTXO全行と一致した。
+- reply-only（13.82秒）と1（13.60秒）では先行収録後の台帳から指定Originalで常駐holderを起動し、片側または両側の釣銭から再送できた。
+
+この試験は実際の常駐サービスをlibtestプロセスに組み込む。TCPピアと署名・収録を含む自動配送を検証した。kaspadのCLIからの2台起動・再起動は別の既存試験であり、同一の実行でCLI起動から有償応答までを通す確認は残る。MAD2のkernel採用とfork経済反映はこの試験の対象外。

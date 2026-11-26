@@ -32,6 +32,17 @@ mod bootstrap;
 mod tb1_bootstrap;
 pub use tb1_bootstrap::{private_tb1_native_params, private_tb1_params, private_tb1_short_params};
 pub use crate::palw_tb1_holder::enroll_private_tb1_holder;
+
+/// Construct the daemon's holder on an isolated fixture's live consensus and relay services.
+pub fn private_holder_service(
+    root: &std::path::Path,
+    manager: std::sync::Arc<kaspa_consensusmanager::ConsensusManager>,
+    config: std::sync::Arc<kaspa_consensus_core::config::Config>,
+    flow: std::sync::Arc<kaspa_p2p_flows::flow_context::FlowContext>,
+) -> std::io::Result<std::sync::Arc<dyn kaspa_core::task::service::AsyncService>> {
+    let holder = crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, root)?;
+    Ok(std::sync::Arc::new(holder.service(manager, config, flow)))
+}
 /// The G14 collusion drill's private rulesets (`g14-v1`).
 pub mod g14_drill_factory;
 mod protected_claim_factory_v3;

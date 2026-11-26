@@ -2854,22 +2854,34 @@ async fn exercise_prepared_exec_certificate(
             let actor = actor_id(&other.verification_key);
             let index = trace_count - 1;
             let marker = material_request_message(&draw, actor, index);
-            let signature = ml_dsa_65::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [101; 32]).unwrap();
-            assert!(request_for(node, EndOpening::End, selected[0], [101; 32]).is_none());
+            let signature = ml_dsa_65::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [0; 32]).unwrap();
+            assert!(request_for(node, EndOpening::End, selected[0], [0; 32]).is_none());
             let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
             assert!(!reply_only || process_pair);
             let role_points = |indices: [u32; 2]| indices.map(|i| kaspa_consensus_core::tx::TransactionOutpoint::new(holder_funding.unwrap(), i));
+            use material_process::{Assignment, ANSWER_PAYER, REQUEST_PAYER};
+            let mut resident_answer = None;
             let (txs, received) = if process_pair {
                 assert!(std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
-                material_process::produce(node, actor, role_points([0, 1]), None).await
+                let requester = Assignment { points: role_points([0, 1]), disclosure: None };
+                let block = if split_answer {
+                    let [request] = material_process::deliver(node, actor, [requester]).await;
+                    request
+                } else {
+                    let responder = Assignment { points: role_points([2, 3]), disclosure: Some((original, &retained, false)) };
+                    let [request, answer] = material_process::deliver(node, actor, [requester, responder]).await;
+                    resident_answer = Some(answer);
+                    request
+                };
+                (material_process::verified_pair(node, &block, REQUEST_PAYER), Some(block))
             } else {
-                let (payload, discovered) = request_for(node, EndOpening::End, other, [101; 32]).unwrap();
+                let (payload, discovered) = request_for(node, EndOpening::End, other, [0; 32]).unwrap();
                 (stable_panel::evidence_transactions(node, [payload, discovered.encode().to_vec()]), None)
             };
             assert_eq!(txs[0].payload, encode_material_request(&other.verification_key, index, &signature));
             assert_eq!(txs[1].payload, reference.encode());
             let template = if process_pair {
-                material_retry_block(node, pool.as_ref().unwrap(), txs, original, other, Some((EndOpening::End, 101)), received).await
+                material_retry_block(node, pool.as_ref().unwrap(), txs, original, other, Some((EndOpening::End, 0)), received).await
             } else {
                 stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
             };
@@ -2904,7 +2916,8 @@ async fn exercise_prepared_exec_certificate(
                 let (discovered, next) = api.palw_qf1_pending_material_page(tip, actor, None).unwrap();
                 assert_eq!((discovered.as_slice(), next), ([original].as_slice(), None));
                 let (txs, received) = if process_pair {
-                    material_process::produce(node, actor, points, Some((original, &retained, true))).await
+                    let [answer] = material_process::deliver(node, actor, [Assignment { points, disclosure: Some((original, &retained, true)) }]).await;
+                    (material_process::verified_pair(node, &answer, ANSWER_PAYER), Some(answer))
                 } else {
                     let (reply, binding) = end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap();
                     assert_eq!(binding, reference);
@@ -2918,8 +2931,9 @@ async fn exercise_prepared_exec_certificate(
                 assert_eq!(txs[0].payload, expected);
                 assert_eq!(txs[1].payload, packet);
                 material_retry_block(node, manager, txs, original, other, None, received).await
-            } else if process_pair {
-                let (txs, received) = material_process::produce(node, actor, role_points([2, 3]), Some((original, &retained, false))).await;
+            } else if let Some(answer) = resident_answer {
+                let txs = material_process::verified_pair(node, &answer, ANSWER_PAYER);
+                let received = Some(answer);
                 assert_eq!(txs[0].payload, expected);
                 assert_eq!(txs[1].payload, reference.encode());
                 material_retry_block(node, pool.as_ref().unwrap(), txs, original, other, None, received).await
