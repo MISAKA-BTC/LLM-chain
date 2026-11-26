@@ -1953,3 +1953,16 @@ python3 -B scripts/drills/qf1_material_holder_peers.py "$private_node" "$schedul
 11月26日の実行では、初回（PID 35799・36163）と再起動後（36341・36379）の双方で、要求側が返した仮想DAAは9、両側の選択先端は保存時の `541b0a37e10a4889b6f3e75d5a1b41dcdb19d7b9b6b95cb4cc7e5170ea356083aa34b8417bd2f6440eacfd2180f383d59754168e63fdc42bc0128895eb0c81f5` と一致した。各回とも両方のholderの排他取得を確認し、両ノードの終了コードは0だった。
 
 Rust 1.93.0で `cargo test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder -- --test-threads=1` を実行し、9件成功（8.76秒）。追加した回帰試験は、明示指定のない設定でcustodyが必要なこと、genesis不一致、PANEL規則の欠落、他業務との資金設定の混在、同一holderディレクトリの二重使用を検査した。終了後の再取得も成功した。
+
+### 第22回　保存したReadyの釣銭で独立したQF1 holderを起動する
+
+前節の常駐2台fixtureの手数料入力を、停止済みscheduled-native-closeで受理済みのReadyの出力に切り替えた。要求側と応答側はそれぞれ別の支払鍵を使う。tb1-ready-fixtureの `--material-holder` は公開planとpolicyから隔離genesisを復元し、fixtureの要求鍵が候補集合に含まれることを確認してから一時領域に役割ごとの鍵を書く。応答側に要求側の署名鍵は置かない。
+
+```sh
+cargo build --locked --offline -p kaspad --features private-integration-clock --example tb1-ready-fixture
+python3 -B scripts/drills/qf1_material_holder_peers.py "$private_node" "$scheduled_native_close" --fixture-generator "$generator"
+```
+
+各peerが返したP2P IDで相互の接続を確認する。手数料入力は通常のRPCで選択先端のvirtual UTXOを読み、4出力の金額・支払先script・非coinbaseを照合する。登録時点の台帳には選出済みの仕事がないため、応答設定に指定した既知のReady取引IDについて資料要求は成立しない。両peerのmempool（orphanを含む）で当該入力の支出の有無も確認する。
+
+初回とコールド再起動後の2回とも、両台は同じ選択先端（前節の541b0a37…）・仮想DAA 9に一致した。要求側の2出力は各999,628,475 sompi、応答側の2出力は各2,499,478,475 sompi。4出力とも各支払鍵のscriptに一致し、試験中の両回の観測点でmempoolに支出はなかった。2回とも両プロセスが正常終了した。これにより常駐試験の手数料資金と候補鍵の条件を確認した。対象Originalの登録、候補からの席の選出、有償の要求とEnd応答の自動配送はこの実行では未検証。

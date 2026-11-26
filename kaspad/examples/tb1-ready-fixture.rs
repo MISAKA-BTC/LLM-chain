@@ -317,6 +317,37 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--material-holder") {
+        let args = std::env::args().skip(2).collect::<Vec<_>>();
+        let [config, role, directory] = args.as_slice() else { return Err("expected CONFIG request|answer NEW_DIRECTORY".into()) };
+        let slot = match role.as_str() {
+            "request" => 0,
+            "answer" => 1,
+            _ => return Err("unknown fixture material role".into()),
+        };
+        let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+        let config = Path::new(config);
+        let params = private_tb1_short_params(&salt, config)?;
+        let policy: Tb1PanelPolicy = borsh::from_slice(&fs::read(config.join("panel.borsh"))?)?;
+        let seed = [5; 32]; // First candidate in the fixture's key schedule.
+        let actor = actor_id(&libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed).verification_key);
+        if Some(policy.id()) != params.private_tb1_panel_policy() || !policy.candidates.iter().any(|&(id, weight)| id == actor && weight > 0) {
+            return Err("material seat is absent from the pinned PANEL policy".into());
+        }
+        let payer = PalwDrillKeyV1::derive(&salt, PalwDrillKeyRoleV1::Bond, slot);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payer.payload);
+        let dir = Path::new(directory);
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(dir)?;
+        let write = |name, bytes: &[u8]| fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join(name))?.write_all(bytes);
+        write("ready-fee.seed", &payer.seed)?;
+        if slot == 0 {
+            write("panel-material.seed", &seed)?;
+        }
+        println!("{}", serde_json::json!({"actor":actor,"genesisHash":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
+            "scriptPublicKey":script}));
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--replay-attempt") {
         return replay_attempt(&std::env::args().skip(2).collect::<Vec<_>>());
     }
