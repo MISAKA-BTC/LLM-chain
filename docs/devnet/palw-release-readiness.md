@@ -1976,3 +1976,13 @@ holderが準備した2取引の送信をFlowContext::submit_qf1_material_pairに
 検証にはRust 1.93.0、前掲の登録tokenizer、native certificate、split request・answer、fresh IBD、within-window reorgを使用した。relay genesisの時刻を実行直前に指定し、`cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1 --nocapture` が11.21秒で成功した。Prunedの新規IBD・再起動・A→B→A後もArchivalと一致した。この試験はfixtureが準備した署名済み取引を2つのconsensus manager間で配送する。別々の常駐プロセスが選出席を発見して署名するところから受理までを一続きに観測する条件は引き続き残る。
 
 変更後のkaspadでも `cargo test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder -- --test-threads=1` が9件成功した（8.91秒）。
+
+### 第22回　Pruned再起動時のQF1 Original再取得とpruning importの競合
+
+Prunedノードの最初のピア接続が不安定なpruning importと重なると、従来のIBDフローはOriginalを取得せず、ノード全体の初回取得を完了と記録していた。同じ先端にいるピアとの間では、新たなIBDを起こすブロックが届くまで必要な資料が欠けたままになり得る。
+
+隔離PANELで動くPrunedノードは、ピア接続時と既存のIBD待機ループ（アイドル時3秒）で取得を再試行する。取得前に安定フラグ、進行中のimport、UTXO取込状態を読み、選択先端を固定して資料を要求する。取得後も同じ先端・import世代で安定している場合に、そのconsensusインスタンスの初回取得を完了と記録する。同時取得は1件に制限し、他のピアはその取得を待たずに通常のIBDを続ける。インスタンスを置き換えると新たに確認する。完了記録はDBを保持しない弱参照で、同じインスタンスの完了後はこのチェックで資料を再走査しない。
+
+Rust 1.93.0の `cargo test --locked --offline -p kaspa-p2p-flows --lib cold_original -- --test-threads=1` が1件成功した。制御したimport状態と先端を返すConsensusProxyを使い、不安定状態・有効なimport tokenで取得しないこと、取得中のキャンセル・取得エラー・世代変更・先端変更後にやり直せること、安定した完了後は同じインスタンスで重複取得せず、別インスタンスで取得することを検査した。
+
+前節と同じ `private_registered_tb1_pending_freeze` のTCP fixture（fresh IBD、within-window reorg）も11.10秒で成功した。Pruned再起動後にはOriginalを持たないピアに続いて、同じ先端のArchivalピアから実際にOriginalを再取得した。要求・応答の両ケースでA→B→Aの各枝の選択状態・state root・仮想UTXO全行が一致した。importの不安定期間とピア接続の重なりは上の制御試験で検査した。実デーモン同士でそのタイミングを再現し、同じ仕事の選出・署名から決済までを観測する条件は残る。

@@ -237,20 +237,15 @@ impl IbdFlow {
     }
 
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
-        // A restarted node at the same sink as its peers may never enter IBD.
-        // Refill the volatile Original cache even when there are no missing suffix blocks.
-        // A failed or cancelled fetch leaves the next peer eligible to supply the data.
-        if !self.ctx.config.is_archival && self.ctx.config.params.private_tb1_panel_policy().is_some() {
-            let ctx = self.ctx.clone();
-            ctx.qf1_cold_material.get_or_try_init(|| async {
-                let session = ctx.consensus().unguarded_session();
-                if session.async_is_pruning_utxoset_stable().await {
-                    self.sync_qf1_original_material(&session).await?;
-                }
-                Ok::<(), ProtocolError>(())
-            }).await?;
-        }
+        let refill_originals = !self.ctx.config.is_archival && self.ctx.config.params.private_tb1_panel_policy().is_some();
         loop {
+            if refill_originals {
+                // A cold peer can already share our sink. The idle recheck below also wakes us
+                // after an overlapping pruning import, without requiring another announcement.
+                let ctx = self.ctx.clone();
+                let session = ctx.consensus().unguarded_session();
+                ctx.qf1_cold_material.refill(&session, |tip| self.sync_qf1_original_material(&session, tip)).await?;
+            }
             // Two things can wake this flow. Its peer offering a chain to sync from, or a
             // nomination to go check what some peer is claiming. Only one IBD runs at a time, but
             // every other peer's flow is idle meanwhile — and idle is what let the node adopt a
@@ -1807,7 +1802,7 @@ impl IbdFlow {
             }
         }
 
-        self.sync_qf1_original_material(&session).await.map_err(|error| {
+        self.sync_qf1_original_material(&session, session.async_get_sink().await).await.map_err(|error| {
             if error.is_local_native_resource_unavailable() || error.is_local_consensus_exiting() {
                 error
             } else {
@@ -3106,8 +3101,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         }
         Ok(())
     }
-    async fn sync_qf1_original_material(&mut self, consensus: &ConsensusProxy) -> Result<(), ProtocolError> {
-        let tip = consensus.async_get_sink().await;
+    async fn sync_qf1_original_material(&mut self, consensus: &ConsensusProxy, tip: BlockHash) -> Result<(), ProtocolError> {
         let mut after = None;
         loop {
             let (missing, next) = consensus.clone().spawn_blocking(move |c| c.palw_qf1_missing_original_page(tip, after)).await
