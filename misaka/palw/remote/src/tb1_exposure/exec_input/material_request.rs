@@ -101,7 +101,7 @@ pub fn end_material_reply<D: AsRef<[u8]>>(
 pub fn material_pair_change(
     native: &dyn ConsensusApi,
     tip: Hash64,
-    original_block: Hash64,
+    history_boundary: Hash64,
     points: [TransactionOutpoint; 2],
     packets: [&[u8]; 2],
 ) -> io::Result<Option<[(TransactionOutpoint, UtxoEntry); 2]>> {
@@ -113,10 +113,15 @@ pub fn material_pair_change(
     if points[0] == points[1] || points.iter().any(|point| native.get_virtual_utxo_entry(*point).is_some()) {
         return Ok(None);
     }
+    // The bounded walk can find both inputs before it reaches its lower bound.
+    // Establish that the bound is on this selected chain before trusting those matches.
+    if !native.is_chain_ancestor_of(history_boundary, tip).map_err(io::Error::other)? {
+        return Ok(None);
+    }
     let mut found = [None, None];
     let mut cursor = tip;
     for _ in 0..32 {
-        if cursor == original_block {
+        if cursor == history_boundary {
             break;
         }
         let block = read_accepted_block(native, cursor)?;

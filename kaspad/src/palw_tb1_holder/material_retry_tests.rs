@@ -20,6 +20,7 @@ use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt};
 #[derive(Clone)]
 struct Selected {
     blocks: Vec<Block>,
+    side: Option<Block>,
     coins: HashMap<TransactionOutpoint, UtxoEntry>,
     draw: PanelReplayDuty,
     reference: Moe2AwardReference,
@@ -34,7 +35,11 @@ impl ConsensusApi for Selected {
         Ok((Default::default(), true))
     }
     fn get_block(&self, hash: Hash64) -> ConsensusResult<Block> {
-        Ok(self.blocks.iter().find(|b| b.hash() == hash).unwrap().clone())
+        Ok(self.blocks.iter().chain(self.side.iter()).find(|b| b.hash() == hash).unwrap().clone())
+    }
+    fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
+        let index = |hash| self.blocks.iter().position(|block| block.hash() == hash);
+        Ok(matches!((index(low), index(high)), (Some(lo), Some(hi)) if lo <= hi))
     }
     fn get_ghostdag_data(&self, hash: Hash64) -> ConsensusResult<ExternalGhostdagData> {
         let block = self.get_block(hash)?;
@@ -134,7 +139,8 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
         deadline: 100,
         duty: [2; 64],
     };
-    let before = Selected { blocks: vec![origin], coins: fund.map(|p| (p, initial.clone())).into(), draw, reference, case: None };
+    let before =
+        Selected { side: None, blocks: vec![origin], coins: fund.map(|p| (p, initial.clone())).into(), draw, reference, case: None };
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
     let prepare = |fees: &mut ReadyFees, chain: &Selected| fees.material_pair(chain, &config, chain.get_sink()).unwrap();
     let [request, reference_tx] = prepare(&mut fees, &before).unwrap();
@@ -200,7 +206,8 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
         duty: [2; 64],
     };
     let request_id = request.hash();
-    let mut reader = Selected { blocks: vec![request], coins: points.map(|p| (p, coin.clone())).into(), draw, reference, case: None };
+    let mut reader =
+        Selected { side: None, blocks: vec![request], coins: points.map(|p| (p, coin.clone())).into(), draw, reference, case: None };
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
     let prepare = |fees: &mut ReadyFees, reader: &Selected| fees.answer_pair(0, reader, &config, reader.get_sink());
     assert!(prepare(&mut fees, &reader).unwrap().is_none());
@@ -232,6 +239,16 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     spec["panel_answers"][0]["retry_from_change"] = true.into();
     write(&spec);
     let mut restarted = ReadyFees::open(d.path()).unwrap().unwrap();
+    // Matching inputs and payloads on another fork cannot authorize a retry against
+    // a request block outside that fork, even if both change UTXOs are live.
+    let mut other_request = reader.clone();
+    let side = block(id(90), before.blocks[0].transactions.iter().cloned().collect());
+    let side_id = side.hash();
+    let row = borsh::to_vec(&(side_id, 100u64, reference.attempt, Hash64::from_bytes(root.digest), 2u64, 1u64, true)).unwrap();
+    other_request.case = Some(borsh::from_slice(&row).unwrap());
+    // The node can serve the side block's accepted body without selecting its branch.
+    other_request.side = Some(side);
+    assert!(prepare(&mut restarted, &other_request).unwrap().is_none());
     let mut answered = reader.clone();
     answered.case = None;
     assert!(prepare(&mut restarted, &answered).unwrap().is_none());
