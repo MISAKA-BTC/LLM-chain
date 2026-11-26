@@ -1,0 +1,86 @@
+"""Sample physical allocations of the archival and pruned TCP fixture on a chosen volume."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+
+
+TEST = 'registered_market_pruned_node_catches_up_over_tcp'
+
+
+def sample(root):
+    by_role = {'archive': 0, 'pruned': 0, 'other': 0}
+    seen = set()
+    def walk_error(error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+    for folder, _, names in os.walk(root, onerror=walk_error):
+        parts = Path(folder).relative_to(root).parts
+        role_dir = parts[2] if len(parts) >= 3 and parts[0] == 'rusty-kaspa' else ''
+        if role_dir in ('archive', 'archive-management', 'src-addresses'):
+            role = 'archive'
+        elif role_dir in ('pruned', 'pruned-management', 'dst-addresses'):
+            role = 'pruned'
+        else:
+            role = 'other'
+        for name in names:
+            try:
+                info = (Path(folder) / name).lstat()
+            except FileNotFoundError:
+                continue  # compaction or fixture teardown
+            inode = info.st_dev, info.st_ino
+            if stat.S_ISREG(info.st_mode) and inode not in seen:
+                by_role[role] += info.st_blocks * 512
+                seen.add(inode)
+    return by_role
+
+
+def measure(binary, parent):
+    with binary.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    with tempfile.TemporaryDirectory(dir=parent) as temp:
+        root = Path(temp)
+        log = root / 'fixture.log'
+        samples = []
+        with log.open('xb') as stream:
+            start = time.monotonic()
+            free = shutil.disk_usage(root).free
+            worker = subprocess.Popen([binary, TEST, '--nocapture', '--test-threads=1'],
+                                      stdout=stream, stderr=subprocess.STDOUT,
+                                      env=dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864'))
+            try:
+                while worker.poll() is None:
+                    elapsed = time.monotonic() - start
+                    if elapsed > 90:
+                        raise TimeoutError(TEST)
+                    samples.append(dict(seconds=round(elapsed, 3), **sample(root)))
+                    time.sleep(0.05)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                worker.wait()
+        output = log.read_text()
+        comparisons = [line for line in output.splitlines() if line.startswith('market TCP tip=')]
+        if worker.returncode or '1 passed; 0 failed' not in output or len(comparisons) < 5:
+            raise RuntimeError(output[-4000:])
+        peaks = {role: max(row[role] for row in samples) for role in ('archive', 'pruned', 'other')}
+        if not peaks['archive'] or not peaks['pruned']:
+            raise RuntimeError('missed node directories during sampling')
+        return dict(test=TEST, binarySha256=digest, freeBytesAtStart=free,
+                    sampledPeakAllocatedBytes=peaks,
+                    sampledCombinedPeakBytes=max(sum(row[r] for r in peaks) for row in samples),
+                    comparisons=comparisons, samples=samples)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary', type=Path)
+    parser.add_argument('scratch_parent', type=Path)
+    args = parser.parse_args()
+    print(json.dumps(measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True)), indent=2))
