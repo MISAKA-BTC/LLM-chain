@@ -47,6 +47,31 @@ pub fn encode_material_request(key: &MLDSA65VerificationKey, index: u64, signatu
     [REQUEST_TAG.as_slice(), &index.to_be_bytes(), key.as_slice(), signature.as_slice()].concat()
 }
 
+/// Fields used by material requests, extracted after native header and body authentication.
+#[derive(Clone, Copy)]
+pub struct OriginalMaterial {
+    block: Hash64,
+    reference: Moe2AwardReference,
+    count: u64,
+    root: Hash64,
+}
+
+impl OriginalMaterial {
+    pub fn from_accepted(original: &Block, expected: Hash64) -> Result<Option<Self>, crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
+        super::verify_accepted_body(original, expected)?;
+        Ok(Self::decode(original))
+    }
+
+    fn decode(original: &Block) -> Option<Self> {
+        let reference = Moe2AwardReference::from_transactions(original.transactions.iter()).ok()?;
+        let body = Qf1OriginalCarrier::from_block(original).ok()?.body;
+        let count = u64::from_le_bytes(body[24..32].try_into().ok()?);
+        let root = Hash64::from_bytes(body[224..288].try_into().ok()?);
+        TreeRoot::from_claimed_digest(reference.attempt, TreeKind::Trace, count, root.as_bytes()).ok()?;
+        Some(Self { block: original.hash(), reference, count, root })
+    }
+}
+
 pub struct VerifiedMaterialRequest {
     block: Hash64,
     parent: Hash64,
@@ -95,17 +120,13 @@ impl VerifiedMaterialRequest {
     }
 
     pub fn bind_original(self, original: &Block, reference: Moe2AwardReference) -> Option<MaterialCaseOpened> {
-        if original.hash() != self.original_block
-            || reference.claim != self.original
-            || Moe2AwardReference::from_transactions(original.transactions.iter()).ok()? != reference
-        {
-            return None;
-        }
-        let body = Qf1OriginalCarrier::from_block(original).ok()?.body;
-        let count = u64::from_le_bytes(body[24..32].try_into().ok()?);
-        let root = Hash64::from_bytes(body[224..288].try_into().ok()?);
-        TreeRoot::from_claimed_digest(reference.attempt, TreeKind::Trace, count, root.as_bytes()).ok()?;
-        if self.index >= count {
+        let material = OriginalMaterial::decode(original)?;
+        self.bind_material(material, reference)
+    }
+
+    pub fn bind_material(self, material: OriginalMaterial, reference: Moe2AwardReference) -> Option<MaterialCaseOpened> {
+        let OriginalMaterial { block, reference: accepted, count, root } = material;
+        if block != self.original_block || reference.claim != self.original || accepted != reference || self.index >= count {
             return None;
         }
         Some(MaterialCaseOpened {

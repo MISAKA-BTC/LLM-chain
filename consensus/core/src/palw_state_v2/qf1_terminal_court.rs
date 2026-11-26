@@ -266,6 +266,24 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'D', &original.as_bytes()))
     }
 
+    /// Page over receipt rows, including before the associated PANEL draw exists.
+    pub fn qf1_live_original_page(&self, after: Option<Hash64>) -> std::io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
+        use std::ops::Bound::{Excluded, Included};
+        let Some(route) = self.kernel_route.as_ref() else { return Ok((Vec::new(), None)) };
+        let daa = self.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
+        let low = after.map_or_else(|| Included((TABLE, vec![b'R'])), |id| Excluded((TABLE, key(b'R', &id.as_bytes()))));
+        let mut rows = route.aux.range((low, Excluded((TABLE, vec![b'S'])))).peekable();
+        let mut result = Vec::new();
+        let mut last = None;
+        for ((_, key), bytes) in rows.by_ref().take(64) {
+            let claim = Hash64::from_bytes(key[1..].try_into().map_err(|_| std::io::ErrorKind::InvalidData)?);
+            let (block, deadline): (Hash64, u64) = borsh::from_slice(bytes)?;
+            if daa < deadline { result.push((claim, block)); }
+            last = Some(claim);
+        }
+        Ok((result, if rows.peek().is_some() { last } else { None }))
+    }
+
     fn material_duty_available(&self, draw: &PanelReplayDuty, actor: Hash64, daa: u64) -> bool {
         daa < draw.deadline && draw.selected.contains(&actor) && !self.qf1_material_request_exists(draw.original, actor)
             && !self.qf1_court_status(draw.original).refuted

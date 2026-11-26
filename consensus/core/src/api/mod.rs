@@ -509,6 +509,15 @@ pub trait ConsensusApi: Send + Sync {
         Ok(None)
     }
 
+    fn palw_qf1_missing_original_page(&self, _tip: BlockHash, _after: Option<BlockHash>)
+        -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
+        Ok((Vec::new(), None))
+    }
+
+    fn palw_qf1_import_original(&self, _tip: BlockHash, _claim: BlockHash, _block: Block) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_qf1_material_duties(
         &self, _tip: BlockHash, _actor: BlockHash, _after: Option<BlockHash>, _limit: usize,
     ) -> std::io::Result<crate::palw_tb1::panel_reply_carrier::PanelMaterialDuties> {

@@ -1469,6 +1469,50 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, _| Ok(state.qf1_original_receipt(original).map(|(block, _)| block)))
     }
 
+    fn palw_qf1_missing_original_page(&self, tip: BlockHash, after: Option<BlockHash>)
+        -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
+        if tip == self.config.params.genesis.hash || self.config.params.private_tb1_panel_policy().is_none() {
+            return Ok((Vec::new(), None));
+        }
+        self.read_holder_state(tip, |state, _| {
+            let (page, next) = state.qf1_live_original_page(after)?;
+            let mut missing = Vec::new();
+            for (claim, block) in page {
+                if !self.virtual_processor.qf1_imported_material.read().contains_key(&block)
+                    && !self.storage.block_transactions_store.has(block).map_err(std::io::Error::other)? {
+                    missing.push((claim, block));
+                }
+            }
+            Ok((missing, next))
+        })
+    }
+
+    fn palw_qf1_import_original(&self, tip: BlockHash, claim: BlockHash, block: Block) -> std::io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial;
+        use std::io::{Error, ErrorKind};
+        if self.config.params.private_tb1_panel_policy().is_none() { return Err(ErrorKind::Unsupported.into()); }
+        self.read_holder_state(tip, |state, _| {
+            let (expected, deadline) = state.qf1_original_receipt(claim).ok_or(ErrorKind::InvalidData)?;
+            let daa = state.last_point().ok_or(ErrorKind::InvalidData)?.daa_score;
+            if daa >= deadline { return Err(ErrorKind::WouldBlock.into()); }
+            if self.storage.headers_store.get_header(expected).map_err(Error::other)?.hash != block.hash() {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            let material = OriginalMaterial::from_accepted(&block, expected).map_err(|error| match error {
+                NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "QF1 Original body commitment mismatch"),
+                NativeDecodeErrorV1::Resource(why) => Error::other(why.to_string()),
+            })?.ok_or(ErrorKind::InvalidData)?;
+            let mut cache = self.virtual_processor.qf1_imported_material.write();
+            if cache.len() >= 4096 && !cache.contains_key(&expected) {
+                cache.retain(|_, (until, _)| *until > daa);
+                if cache.len() >= 4096 { return Err(Error::other("QF1 imported material capacity reached")); }
+            }
+            cache.insert(expected, (deadline, material));
+            Ok(())
+        })
+    }
+
     fn palw_qf1_material_duties(
         &self, tip: BlockHash, actor: BlockHash, after: Option<BlockHash>, limit: usize,
     ) -> std::io::Result<kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelMaterialDuties> {

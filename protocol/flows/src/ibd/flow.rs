@@ -421,7 +421,7 @@ impl IbdFlow {
                             self.ctx.finish_ibd_after_local_resource_failure();
                             return Err(e);
                         }
-                        let sidecar_shortfall = matches!(e, ProtocolError::PruningSidecarUnavailable(..));
+                        let sidecar_shortfall = matches!(e, ProtocolError::PruningSidecarUnavailable(..) | ProtocolError::Qf1OriginalUnavailable(_));
                         if self.ctx.finish_ibd_after_failure_kind(sidecar_shortfall) {
                             warn!(
                                 "IBD with {} failed AFTER the active consensus had already been replaced. This node is now on a \
@@ -432,7 +432,7 @@ impl IbdFlow {
                         }
                         if sidecar_shortfall {
                             warn!(
-                                "IBD with {} could not obtain a pruning-point snapshot: {}. The node can retry with another peer.",
+                                "IBD with {} could not obtain required pruning data: {}. The node can retry with another peer.",
                                 self.router, e
                             );
                             return Err(e);
@@ -1794,6 +1794,14 @@ impl IbdFlow {
             }
         }
 
+        self.sync_qf1_original_material(&session).await.map_err(|error| {
+            if error.is_local_native_resource_unavailable() || error.is_local_consensus_exiting() {
+                error
+            } else {
+                ProtocolError::Qf1OriginalUnavailable(error.to_string())
+            }
+        })?;
+
         // Sync missing bodies in the past of syncer sink (virtual selected parent)
         self.sync_missing_block_bodies(&session, negotiation_output.syncer_virtual_selected_parent).await?;
 
@@ -3085,6 +3093,35 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         }
         Ok(())
     }
+    async fn sync_qf1_original_material(&mut self, consensus: &ConsensusProxy) -> Result<(), ProtocolError> {
+        let tip = consensus.async_get_sink().await;
+        let mut after = None;
+        loop {
+            let (missing, next) = consensus.clone().spawn_blocking(move |c| c.palw_qf1_missing_original_page(tip, after)).await
+                .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}")))?;
+            if !missing.is_empty() {
+                self.router.enqueue(make_message!(Payload::RequestIbdBlocks, RequestIbdBlocksMessage {
+                    hashes: missing.iter().map(|(_, hash)| hash.into()).collect()
+                })).await?;
+                for (claim, expected) in missing {
+                    let msg = dequeue_with_timeout!(self.incoming_route, Payload::IbdBlock)?;
+                    let block: Block = Versioned(self.header_format, msg).try_into()?;
+                    if block.hash() != expected || block.is_header_only() {
+                        return Err(ProtocolError::Other("incorrect QF1 Original body"));
+                    }
+                    crate::evm_payload_delivery::check_delivered_evm_payload(&block)?;
+                    consensus.clone().spawn_blocking(move |c| c.palw_qf1_import_original(tip, claim, block)).await
+                        .map_err(|error| match error.kind() {
+                            std::io::ErrorKind::InvalidData => ProtocolError::OtherOwned(format!("invalid QF1 Original: {error}")),
+                            _ => ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original import: {error}")),
+                        })?;
+                }
+            }
+            if next.is_none() { return Ok(()); }
+            after = next;
+        }
+    }
+
     async fn sync_missing_trusted_bodies_full_blocks(
         &mut self,
         consensus: &ConsensusProxy,

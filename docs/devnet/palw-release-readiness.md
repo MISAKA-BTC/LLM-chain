@@ -1819,3 +1819,11 @@ Rust 1.93.0、locked/offlineで kaspa-p2p-flows のlibtestを使用。idle_nativ
 深さ4の隔離fixtureでは成熟入力が取得済みsnapshotに入り、その後の資料要求の再生に進んだ。stagingを採用してUTXOを取り込んだ後、prepare_qf1_material_request が選択済みOriginalのヘッダーを読み、BlockTransactionsの本文キー欠落を検出した。受信ノードは仮想状態の解決を保留し、接続を維持した。RUST_LOG=kaspa_consensus::pipeline::virtual_processor::utxo_validation=debug,kaspa_p2p_flows::ibd=info で元ブロック、欠落したストアキー、IBD保留を確認できる。Rust 1.93.0、evm付き、locked/offlineの新規IBD試験は12.19秒で失敗。要求に続くEnd応答の新規IBD検査には到達していない。同じバイナリで追加変数を外した既存2台の配送・ブロック生成・End裁定は12.92秒で成功した。
 
 公開条件には、期限内に必要なOriginalの認証可能な資料を新規ノードに配送し、再起動・再編成後にも必要期間だけ参照できることが残る。今回の変更は取得失敗の分類と再現まで。
+
+### QF1資料要求とEnd応答の新規Pruned IBD（2026-11-26）
+
+深さ4のprivate fixtureで、選択済み台帳のOriginal受理行を64行ずつ走査し、要求期限内で本文が欠けたブロックだけを既存のRequestIbdBlocksで取得した。受信側は選択台帳のブロックID、ヘッダーの再計算ハッシュ、取引Merkle rootを検査する。資料要求の再生には元の受賞参照・trace root・件数を使う。DB世代に付随するメモリ上の保持上限は4096件で、満杯のときは期限切れを除き、空きがなければローカル容量エラーとする。プロセス終了でこの補助資料は失われる。再取得には該当本文を供給できるピアが必要となる。
+
+直前節の3台構成で private_registered_tb1_pending_freeze をRust 1.93.0、locked/offline、evm付きで実行し、1件成功（14.69秒）。要求時と応答時それぞれで新規Prunedノードがstagingを採用した。要求時の3台のPALW rootは 2de29822295f、End応答時は b8260af5c562（先頭12桁）。要求時には履歴ブロックの通常取得ができないままcaseが開き、元ヘッダーと別ブロックの取引を組み合わせた補助入力がInvalidDataとなり、正規本文の再取込み後もrootが一致した。応答時にはcase終了と保存された認証済みEnd開示の読戻しを3台で確認した。元のfixtureでもEnd裁定まで完了した。
+
+この試験は前節に記載したprivate成熟入力をsnapshotから取り込む。新規ノードでのプロセス再起動・reorg後の再取得、供給元ピア切替え、全資料の保持期間と物理容量予算、全公開経路の総合試験は未検証。

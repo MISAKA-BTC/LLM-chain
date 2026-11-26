@@ -2737,13 +2737,21 @@ impl VirtualStateProcessor {
             PalwLocalTransitionFaultV1::Context(fault)
         };
         let header = self.headers_store.get_header(draw.original_block).map_err(|error| read_fault("header", error))?;
-        let body = self.block_transactions_store.get(draw.original_block).map_err(|error| read_fault("body", error))?;
-        let original = kaspa_consensus_core::block::Block::from_arcs(header, body);
-        kaspa_consensus_core::palw_tb1::verify_accepted_body(&original, draw.original_block).map_err(|e| match e {
-            NativeDecodeErrorV1::Resource(why) => PalwLocalTransitionFaultV1::Resource(why),
-            NativeDecodeErrorV1::Decode(()) => PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
-        })?;
-        Ok(request.bind_original(&original, reference).map(|case| (case, marker)))
+        let material = match self.block_transactions_store.get(draw.original_block) {
+            Ok(body) => {
+                let original = kaspa_consensus_core::block::Block::from_arcs(header, body);
+                kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial::from_accepted(&original, draw.original_block)
+                    .map_err(|e| match e {
+                        NativeDecodeErrorV1::Resource(why) => PalwLocalTransitionFaultV1::Resource(why),
+                        NativeDecodeErrorV1::Decode(()) => PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
+                    })?
+            }
+            Err(error @ kaspa_database::prelude::StoreError::KeyNotFound(_)) => {
+                Some(self.qf1_imported_material.read().get(&draw.original_block).ok_or_else(|| read_fault("body", error))?.1)
+            }
+            Err(error) => return Err(read_fault("body", error)),
+        };
+        Ok(material.and_then(|material| request.bind_material(material, reference)).map(|case| (case, marker)))
     }
 
     fn private_qf1_award_sources(

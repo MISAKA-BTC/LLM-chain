@@ -56,6 +56,9 @@ pub enum ProtocolError {
     #[error("peer cannot serve the {0} snapshot for pruning point {1}; another peer may still have it")]
     PruningSidecarUnavailable(&'static str, String),
 
+    #[error("peer could not deliver authenticated QF1 Original evidence: {0}")]
+    Qf1OriginalUnavailable(String),
+
     #[error("expected message type/s {0} but got {1:?}")]
     UnexpectedMessage(&'static str, Option<KaspadMessagePayloadType>),
 

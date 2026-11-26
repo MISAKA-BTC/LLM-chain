@@ -1274,6 +1274,15 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         let imported = fresh.factory.retained_fixture_active_consensus_v1();
         assert_eq!(imported.pruning_point(), payer.pruning_point());
         assert_eq!(root, checked_root(&imported));
+        if !answering {
+            let origin = payer.palw_qf1_original_block(hash, original).unwrap().unwrap();
+            assert!(imported.get_block(origin).is_err(), "auxiliary import must preserve historical block status");
+            let original_header = imported.get_header(origin).unwrap();
+            let wrong_body = kaspa_consensus_core::block::Block::from_arcs(original_header, payer.get_block(hash).unwrap().transactions);
+            assert_eq!(imported.palw_qf1_import_original(hash, original, wrong_body).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            imported.palw_qf1_import_original(hash, original, payer.get_block(origin).unwrap()).unwrap();
+            assert_eq!(root, checked_root(&imported));
+        }
         eprintln!("QF1 fresh Pruned IBD reached {hash} at point {}, root {root}", imported.pruning_point());
         drop(imported);
         fresh.stop().await;
