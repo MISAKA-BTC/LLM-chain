@@ -198,9 +198,25 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
     let [retrieved, binding] = prepare(&mut scanner, &cold).expect("resupplied draw on the same tip");
     assert_eq!((retrieved.payload, binding.payload), (request.payload.clone(), reference_tx.payload.clone()));
     let expected = [request.id(), reference_tx.id()].map(|id| TransactionOutpoint::new(id, 0));
+    let mut unrelated = before.clone();
+    let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([12; 32]);
+    let other = kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(
+        &config, &payer, fund[0], &initial, reference_tx.payload.clone(), 2_000_000,
+    ).unwrap();
+    unrelated.include(other);
+    assert!(prepare(&mut fees, &unrelated).is_none());
     let mut split = before.clone();
+    let mut reference_first = before.clone();
+    reference_first.include(reference_tx.clone());
+    let retry = prepare(&mut fees, &reference_first).unwrap();
+    assert_eq!(retry.each_ref().map(|tx| tx.inputs[0].previous_outpoint), [fund[0], expected[1]]);
+    assert_eq!(retry[0], request);
+    let mut replacement = configure(true, Some(reference.claim)).unwrap().unwrap();
+    assert_eq!(prepare(&mut replacement, &reference_first).unwrap(), retry);
     split.include(request);
-    assert!(prepare(&mut fees, &split).is_none());
+    let retry = prepare(&mut fees, &split).unwrap();
+    assert_eq!(retry.each_ref().map(|tx| tx.inputs[0].previous_outpoint), [expected[0], fund[1]]);
+    assert_eq!(retry[1], reference_tx);
     split.include(reference_tx);
     let mut disabled = configure(false, Some(reference.claim)).unwrap().unwrap();
     assert!(prepare(&mut disabled, &split).is_none());
@@ -328,11 +344,20 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     let change = [reply.id(), binding.id()].map(|id| TransactionOutpoint::new(id, 0));
     reader.include(reply);
     assert!(prepare(&mut fees, &reader).unwrap().is_none());
+    let mut partial = reader.clone();
+    let mut reference_first = before.clone();
+    reference_first.include(binding.clone());
     reader.include(binding);
     assert!(prepare(&mut fees, &reader).unwrap().is_none());
     spec["panel_answers"][0]["retry_from_change"] = true.into();
     write(&spec);
     let mut restarted = ReadyFees::open(d.path()).unwrap().unwrap();
+    for (branch, expected) in [(&partial, [change[0], points[1]]), (&reference_first, [points[0], change[1]])] {
+        let retry = prepare(&mut restarted, branch).unwrap().unwrap();
+        assert_eq!(retry.each_ref().map(|tx| tx.inputs[0].previous_outpoint), expected);
+    }
+    partial.coins.remove(&change[0]);
+    assert!(prepare(&mut restarted, &partial).unwrap().is_none());
     // Matching inputs and payloads on another fork cannot authorize a retry against
     // a request block outside that fork, even if both change UTXOs are live.
     let mut other_request = reader.clone();

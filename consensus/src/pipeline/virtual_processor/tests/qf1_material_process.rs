@@ -108,7 +108,7 @@ pub(super) fn read_if_requested(config: &Config, bundle: &PalwConsensusParamsV2)
                 .unwrap()
                 .unwrap();
             let case = cold.palw_qf1_pending_material_case(tip, *id, input.actor).unwrap().unwrap();
-            let change = misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change(
+            let change = misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs(
                 cold.as_ref(),
                 tip,
                 case.request_block(),
@@ -116,7 +116,7 @@ pub(super) fn read_if_requested(config: &Config, bundle: &PalwConsensusParamsV2)
                 [&pair.0, &pair.1.encode()],
             )
             .unwrap()
-            .expect("both split carriers must have spendable direct change");
+            .expect("each input must be unspent or have authenticated direct change");
             (pair, change, [0, 1])
         }
     };

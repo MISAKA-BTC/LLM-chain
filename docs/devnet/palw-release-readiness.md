@@ -2026,3 +2026,9 @@ Rust 1.93.0、locked/offline、evmで、kaspa-consensus-coreの `tir_catalog_tie
 kaspadの有償carrier署名処理とholderの手数料上限・支払鍵照合をkaspa-pq-validator-coreに移し、常駐holderと前節の2プロセスが同じ関数を使用する。署名と同じ長さのscriptでcompute massを見積もり、relay手数料を差し引いて元のscriptに釣銭を戻す。試験の親は、各署名済み取引の入力UTXOと釣銭から実額を読み、完成した取引のcompute massから再計算した額と照合した。
 
 前節と同じprocess pair・fresh IBD・within-window reorgの `private_registered_tb1_pending_freeze` が13.18秒で成功。徴収額はEnd要求293,475 sompi、要求の参照250,000 sompi、End応答250,000 sompi、応答の参照250,000 sompiで、いずれも指定上限2,000,000 sompi以内。受信側が取引を収録し、Prunedの新規IBD・再起動・A→B→Aで選択状態・state root・仮想UTXO全行を照合した。Rust 1.93.0、locked/offlineで `cargo test -p kaspad --features private-integration-config --lib` のフィルタ `palw_tb1_holder`（9件）、`palw_carrier_fees`（5件）、`a_proof_replaces_only_a_lane_carrier_and_pays_above_it`（1件）も成功。署名プロセスはfixtureが起動し、親が各ペアを送信入口に渡した。常駐2台がそれぞれのサービスループから自動提出して受理される条件は残る。
+
+### 第22回　QF1有償ペアの片方だけが収録されたときの再送
+
+常駐holderでOriginalを指定して `retry_from_change` を有効にしたとき、従来は手数料入力が2つとも消費済みになるまで再送を組み立てられなかった。片方だけが選択枝で収録された場合も、使われた入力は同じ資料または参照を載せた取引の直接の釣銭、残りは元の未使用入力と照合し、2取引を組み立て直す。対象のOriginalまたは要求ブロック以降の直近32ブロックで照合できる範囲に限る。再送の入力は従来どおり支払鍵・手数料上限・担保・成熟条件を通す。
+
+kaspadの `palw_tb1_holder` 9件成功（9.08秒）。要求と応答の両方についてどちらの入力が先に使われても正しい組み合わせを選び、別ペイロードで使われた元入力や既に消費された釣銭からの再送を拒否した。前節のprocess pair・fresh IBD・within-window reorgの `private_registered_tb1_pending_freeze` で `MISAKA_PRIVATE_QF1_SPLIT_ANSWER=reply-only` を設定し13.38秒で成功。End応答だけを収録後に応答側プロセスが台帳を開き、応答の直接の釣銭と未使用の参照入力を使った2取引がTCPで受理された。各250,000 sompiで、台帳とstate root、仮想UTXO全行がPrunedの新規IBD・再起動・A→B→A後もArchivalと一致した。両取引を別々に先行収録する従来設定も13.28秒で成功。常駐2台の自動提出を通した実証は残る。

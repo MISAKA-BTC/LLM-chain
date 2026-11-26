@@ -2840,6 +2840,7 @@ async fn exercise_prepared_exec_certificate(
         assert!(reverted.qf1_panel_material_pending(original));
 
         let split_answer = std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").is_some();
+        let reply_only = std::env::var("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").as_deref() == Ok("reply-only");
         let mut reply_tip = answered.hash();
         if end_case {
             let other = selected[1];
@@ -2849,6 +2850,7 @@ async fn exercise_prepared_exec_certificate(
             let signature = ml_dsa_65::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [101; 32]).unwrap();
             assert!(request_for(node, EndOpening::End, selected[0], [101; 32]).is_none());
             let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
+            assert!(!reply_only || process_pair);
             let txs = if process_pair {
                 assert!(split_answer && std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
                 material_process::produce(node, actor, None)
@@ -2874,7 +2876,8 @@ async fn exercise_prepared_exec_certificate(
                 let packet = reference.encode();
                 let split = stable_panel::evidence_transactions(node, [expected.clone(), packet.to_vec()]);
                 let points = [split[0].inputs[0].previous_outpoint, split[1].inputs[0].previous_outpoint];
-                for tx in split {
+                let reply_change = kaspa_consensus_core::tx::TransactionOutpoint::new(split[0].id(), 0);
+                for tx in split.into_iter().take(if reply_only { 1 } else { 2 }) {
                     let single = stable_panel::heartbeat_from_pool(node, manager, vec![tx]);
                     assert!(read_marker(&single).is_none());
                     let block = node.take(single, "separately mined QF1 End response carrier").await;
@@ -2894,6 +2897,10 @@ async fn exercise_prepared_exec_certificate(
                     let [a, b] = material_pair_change(api, tip, request.hash(), points, [&reply, &packet]).unwrap().unwrap();
                     vec![stable_panel::evidence_change_spend(node, a, reply), stable_panel::evidence_change_spend(node, b, packet.to_vec())]
                 };
+                if reply_only {
+                    assert_eq!(txs[0].inputs[0].previous_outpoint, reply_change);
+                    assert_eq!(txs[1].inputs[0].previous_outpoint, points[1]);
+                }
                 assert_eq!(txs[0].payload, expected);
                 assert_eq!(txs[1].payload, packet);
                 material_retry_block(node, manager, txs, original, other, None).await
@@ -2936,7 +2943,7 @@ async fn exercise_prepared_exec_certificate(
                 Qf1TerminalCarrier { disclosure: &disclosure[1..], ..carrier }, selected[0], [99; 32]).is_err());
             let (payload, marker) = branch.signed_panel_mismatch(api, &before_notice, original, carrier, selected[0], [99; 32]).unwrap();
             let (payload, marker) = if end_case {
-                let depth = if split_answer { 5 } else { 3 };
+                let depth = if reply_only { 4 } else if split_answer { 5 } else { 3 };
                 assert_eq!(branch.signed_panel_end_from_history(api, &before_notice, original, depth - 1, selected[0], [99; 32]).unwrap_err().kind(),
                     std::io::ErrorKind::WouldBlock);
                 let signed = branch.signed_panel_end_from_history(api, &before_notice, original, depth, selected[0], [99; 32]).unwrap();

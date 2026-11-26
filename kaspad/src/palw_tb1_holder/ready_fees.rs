@@ -274,7 +274,7 @@ impl ReadyFees {
         let [a, b] = answer.points;
         let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
             (Some(first), Some(second)) => Some([(a, first), (b, second)]),
-            (None, None) if answer.spec.retry_from_change => None,
+            _ if answer.spec.retry_from_change => None,
             _ => return Ok(None),
         };
         let original = if let Some(original) = answer.spec.original {
@@ -330,11 +330,11 @@ impl ReadyFees {
         let [(a, first), (b, second)] = if let Some(funding) = funding {
             funding
         } else {
-            use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
+            use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs;
             let Some(case) = native.palw_qf1_pending_material_case(tip, original, answer.spec.actor)? else {
                 return Ok(None);
             };
-            let Some(change) = material_pair_change(native, tip, case.request_block(), answer.points, [&reply, &reference])? else {
+            let Some(change) = material_pair_retry_inputs(native, tip, case.request_block(), answer.points, [&reply, &reference])? else {
                 return Ok(None);
             };
             answer.retry_inputs = Some((tip, [change[0].0, change[1].0]));
@@ -366,7 +366,7 @@ impl ReadyFees {
         let [a, b] = plan.points;
         let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
             (Some(x), Some(y)) => Some([(a, x), (b, y)]),
-            (None, None) if plan.spec.retry_from_change => None,
+            _ if plan.spec.retry_from_change => None,
             _ => return Ok(None),
         };
         let actor = actor_id(&plan.seat.verification_key);
@@ -404,8 +404,8 @@ impl ReadyFees {
         let [(a, input), (b, reference_input)] = if let Some(funding) = funding {
             funding
         } else {
-            use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
-            let Some(change) = material_pair_change(native, tip, draw.original_block, plan.points, [&packet, &reference])? else {
+            use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs;
+            let Some(change) = material_pair_retry_inputs(native, tip, draw.original_block, plan.points, [&packet, &reference])? else {
                 plan.scan = Some((tip, None));
                 return Ok(None);
             };

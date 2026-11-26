@@ -126,12 +126,37 @@ pub fn material_pair_change(
     points: [TransactionOutpoint; 2],
     packets: [&[u8]; 2],
 ) -> io::Result<Option<[(TransactionOutpoint, UtxoEntry); 2]>> {
+    recover_pair_inputs(native, tip, history_boundary, points, packets, false)
+}
+
+/// Rebuild an explicitly authorized pair after at least one input was spent.
+/// Keep an untouched input and recover only direct change of a matching selected carrier.
+pub fn material_pair_retry_inputs(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    history_boundary: Hash64,
+    points: [TransactionOutpoint; 2],
+    packets: [&[u8]; 2],
+) -> io::Result<Option<[(TransactionOutpoint, UtxoEntry); 2]>> {
+    recover_pair_inputs(native, tip, history_boundary, points, packets, true)
+}
+
+fn recover_pair_inputs(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    history_boundary: Hash64,
+    points: [TransactionOutpoint; 2],
+    packets: [&[u8]; 2],
+    allow_unspent: bool,
+) -> io::Result<Option<[(TransactionOutpoint, UtxoEntry); 2]>> {
     use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     if native.get_sink() != tip {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    if points[0] == points[1] || points.iter().any(|point| native.get_virtual_utxo_entry(*point).is_some()) {
+    let mut found = points.map(|point| native.get_virtual_utxo_entry(point).map(|utxo| (point, utxo)));
+    let untouched = found.iter().filter(|point| point.is_some()).count();
+    if points[0] == points[1] || untouched == 2 || (!allow_unspent && untouched != 0) {
         return Ok(None);
     }
     // The bounded walk can find both inputs before it reaches its lower bound.
@@ -139,7 +164,6 @@ pub fn material_pair_change(
     if !on_material_branch(native, history_boundary, tip)? {
         return Ok(None);
     }
-    let mut found = [None, None];
     let mut cursor = tip;
     for _ in 0..32 {
         if cursor == history_boundary {
@@ -149,7 +173,7 @@ pub fn material_pair_change(
         for tx in block.transactions.iter() {
             let ([input], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { continue };
             let Some(i) = points.iter().position(|p| *p == input.previous_outpoint) else { continue };
-            if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.payload != packets[i] || !tx.id_is_current() {
+            if found[i].is_some() || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.payload != packets[i] || !tx.id_is_current() {
                 return Ok(None);
             }
             let change = TransactionOutpoint::new(tx.id(), 0);
