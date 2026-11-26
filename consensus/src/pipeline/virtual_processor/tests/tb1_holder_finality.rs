@@ -2640,6 +2640,14 @@ async fn exercise_prepared_exec_certificate(
             if std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_REQUEST").is_some() {
                 let manager = pool.as_ref().unwrap();
                 let split = stable_panel::evidence_transactions(node, [request.clone(), discovered.encode().to_vec()]);
+                use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
+                let points = [split[0].inputs[0].previous_outpoint, split[1].inputs[0].previous_outpoint];
+                let reference_packet = discovered.encode();
+                let change_for = |node: &Rig, signed: &[u8]| {
+                    let api = node.api().as_ref();
+                    material_pair_change(api, api.get_sink(), draw.original_block, points, [signed, &reference_packet]).unwrap()
+                };
+                assert!(change_for(node, &request).is_none());
                 for tx in split {
                     let input = tx.inputs[0].previous_outpoint;
                     let coin = node.api().get_virtual_utxo_entry(input).unwrap();
@@ -2653,6 +2661,9 @@ async fn exercise_prepared_exec_certificate(
                     let remaining = node.api().get_virtual_utxo_entry(change).unwrap();
                     assert_eq!(coin.amount - remaining.amount, 2_000_000);
                     assert_eq!(coin.script_public_key, remaining.script_public_key);
+                    if input == points[0] {
+                        assert!(change_for(node, &request).is_none());
+                    }
                     let (_, live) = node.chain.tip_state();
                     assert!(!live.qf1_material_request_exists(original, actor));
                     assert!(!live.qf1_panel_material_pending(original));
@@ -2660,7 +2671,12 @@ async fn exercise_prepared_exec_certificate(
                 let (retry, current) = request_for(node, EndOpening::LastReadoutChunk, selected[0], [102; 32]).unwrap();
                 assert_ne!(request, retry);
                 assert_eq!(current, discovered);
-                let txs = stable_panel::evidence_transactions(node, [retry, current.encode().to_vec()]);
+                assert!(change_for(node, &retry).is_none());
+                let [first, second] = change_for(node, &request).expect("selected carriers have both live change outputs");
+                let txs = vec![
+                    stable_panel::evidence_change_spend(node, first, retry),
+                    stable_panel::evidence_change_spend(node, second, current.encode().to_vec()),
+                ];
                 peer_log!("QF1 split request and reference each paid; selected seat retry uses live fee inputs");
                 stable_panel::heartbeat_from_pool(node, manager, txs)
             } else {

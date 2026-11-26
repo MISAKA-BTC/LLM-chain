@@ -2,6 +2,7 @@
 use super::{ConsensusApi, Hash64, MLDSA65Signature, invalid, io};
 use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
 use kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier;
+use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
@@ -70,6 +71,57 @@ pub fn end_material_request_for_draw(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok((encode_material_request(&key.verification_key, index, &signature), reference))
+}
+
+/// Find the two direct change outputs of an authorized request pair in recent
+/// selected history. Never follow descendants of change or search the wallet.
+pub fn material_pair_change(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    original_block: Hash64,
+    points: [TransactionOutpoint; 2],
+    packets: [&[u8]; 2],
+) -> io::Result<Option<[(TransactionOutpoint, UtxoEntry); 2]>> {
+    use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    if native.get_sink() != tip {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    if points[0] == points[1] || points.iter().any(|point| native.get_virtual_utxo_entry(*point).is_some()) {
+        return Ok(None);
+    }
+    let mut found = [None, None];
+    let mut cursor = tip;
+    for _ in 0..32 {
+        if cursor == original_block {
+            break;
+        }
+        let block = read_accepted_block(native, cursor)?;
+        for tx in block.transactions.iter() {
+            let ([input], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { continue };
+            let Some(i) = points.iter().position(|p| *p == input.previous_outpoint) else { continue };
+            if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.payload != packets[i] || !tx.id_is_current() {
+                return Ok(None);
+            }
+            let change = TransactionOutpoint::new(tx.id(), 0);
+            let Some(utxo) = native.get_virtual_utxo_entry(change) else { return Ok(None) };
+            if utxo.is_coinbase || utxo.amount != output.value || utxo.script_public_key != output.script_public_key {
+                return Ok(None);
+            }
+            found[i] = Some((change, utxo));
+        }
+        if found.iter().all(Option::is_some) {
+            break;
+        }
+        cursor = native.get_ghostdag_data(cursor).map_err(io::Error::other)?.selected_parent;
+    }
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(match found {
+        [Some(a), Some(b)] => Some([a, b]),
+        _ => None,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]

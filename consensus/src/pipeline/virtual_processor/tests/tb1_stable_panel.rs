@@ -95,10 +95,6 @@ pub(super) fn evidence_transactions(
     node: &Rig,
     payloads: impl IntoIterator<Item = Vec<u8>>,
 ) -> Vec<kaspa_consensus_core::tx::Transaction> {
-    use kaspa_consensus_core::{
-        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-        tx::{Transaction, TransactionInput, TransactionOutput},
-    };
     let spendable = node.api().get_virtual_utxos(None, 1_000_000, false);
     let mut funds = (0..4).filter_map(|card| {
         let script = card_payout_spk(card);
@@ -111,24 +107,48 @@ pub(super) fn evidence_transactions(
         .into_iter()
         .map(|payload| {
             let (card, (outpoint, utxo)) = funds.next().expect("unspent fixture fee float for the TB1 evidence carrier");
-            let mut tx = Transaction::new(
-                crate::constants::TX_VERSION,
-                vec![TransactionInput::new(*outpoint, vec![], 0, 1)],
-                vec![TransactionOutput::new(utxo.amount - 2_000_000, card_payout_spk(card))],
-                0,
-                SUBNETWORK_ID_PALW_LIFECYCLE,
-                0,
-                payload,
-            );
-            super::super::super::t12_round_lane_e2e::sign_spend(
-                &mut tx,
-                utxo.clone(),
-                card,
-                node.config.params.storage_mass_parameter,
-            );
-            tx
+            evidence_spend(node, *outpoint, utxo.clone(), payload, card)
         })
         .collect()
+}
+
+pub(super) fn evidence_change_spend(
+    node: &Rig,
+    funding: (kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry),
+    payload: Vec<u8>,
+) -> kaspa_consensus_core::tx::Transaction {
+    let (point, utxo) = funding;
+    let card = (0..4).find(|&card| card_payout_spk(card) == utxo.script_public_key).expect("known fixture payer");
+    evidence_spend(node, point, utxo, payload, card)
+}
+
+fn evidence_spend(
+    node: &Rig,
+    outpoint: kaspa_consensus_core::tx::TransactionOutpoint,
+    utxo: kaspa_consensus_core::tx::UtxoEntry,
+    payload: Vec<u8>,
+    card: usize,
+) -> kaspa_consensus_core::tx::Transaction {
+    use kaspa_consensus_core::{
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::{Transaction, TransactionInput, TransactionOutput},
+    };
+    let mut tx = Transaction::new(
+        crate::constants::TX_VERSION,
+        vec![TransactionInput::new(outpoint, vec![], 0, 1)],
+        vec![TransactionOutput::new(utxo.amount - 2_000_000, card_payout_spk(card))],
+        0,
+        SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        payload,
+    );
+    super::super::super::t12_round_lane_e2e::sign_spend(
+        &mut tx,
+        utxo,
+        card,
+        node.config.params.storage_mass_parameter,
+    );
+    tx
 }
 
 pub(super) async fn arrive(node: &mut Rig, b: Block, label: &str) {

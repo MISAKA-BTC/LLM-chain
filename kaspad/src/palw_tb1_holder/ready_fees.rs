@@ -26,11 +26,14 @@ struct PanelMaterialFunding {
     original: Option<kaspa_consensus_core::Hash64>,
     outpoints: [String; 2],
     end_record: bool,
+    #[serde(default)]
+    retry_from_change: bool,
 }
 struct PanelMaterial {
     spec: PanelMaterialFunding,
     points: [TransactionOutpoint; 2],
     seat: MLDSA65KeyPair,
+    retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
 }
 #[derive(serde::Deserialize)]
@@ -148,9 +151,12 @@ impl ReadyFees {
         let panel_material = spec
             .panel_material
             .map(|spec| -> io::Result<_> {
+                if spec.retry_from_change && spec.original.is_none() {
+                    return Err(invalid("PANEL retry funding requires a named Original"));
+                }
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
                 let seat = ml_dsa_65::generate_key_pair(read_key(&root.join("panel-material.seed"))?);
-                Ok(PanelMaterial { spec, points, seat, scan: None })
+                Ok(PanelMaterial { spec, points, seat, retry_inputs: None, scan: None })
             })
             .transpose()?;
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
@@ -178,6 +184,14 @@ impl ReadyFees {
         self.panel_material.as_ref().map(|p| p.points)
     }
 
+    pub(super) fn pending_material_points(&self, tip: kaspa_consensus_core::Hash64) -> Option<[TransactionOutpoint; 2]> {
+        let plan = self.panel_material.as_ref()?;
+        Some(match plan.retry_inputs {
+            Some((parent, points)) if parent == tip => points,
+            _ => plan.points,
+        })
+    }
+
     pub(super) fn material_pair(
         &mut self,
         native: &dyn ConsensusApi,
@@ -188,8 +202,10 @@ impl ReadyFees {
         use misaka_palw_remote::tb1_exposure::exec_input::material_request::{EndOpening, end_material_request_for_draw};
         let Some(plan) = &mut self.panel_material else { return Ok(None) };
         let [a, b] = plan.points;
-        let (Some(input), Some(reference_input)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else {
-            return Ok(None);
+        let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
+            (Some(x), Some(y)) => Some([(a, x), (b, y)]),
+            (None, None) if plan.spec.retry_from_change => None,
+            _ => return Ok(None),
         };
         let actor = actor_id(&plan.seat.verification_key);
         // A completed scan stays idle until a new selected tip. A partial scan
@@ -216,9 +232,21 @@ impl ReadyFees {
             }
             Err(e) => return Err(e),
         };
+        let reference = reference.encode();
+        let [(a, input), (b, reference_input)] = if let Some(funding) = funding {
+            funding
+        } else {
+            use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
+            let Some(change) = material_pair_change(native, tip, draw.original_block, plan.points, [&packet, &reference])? else {
+                plan.scan = Some((tip, None));
+                return Ok(None);
+            };
+            plan.retry_inputs = Some((tip, [change[0].0, change[1].0]));
+            change
+        };
         Ok(Some([
             self.fund_unbonded(native, config, a, &input, packet)?,
-            self.fund_unbonded(native, config, b, &reference_input, reference.encode().to_vec())?,
+            self.fund_unbonded(native, config, b, &reference_input, reference.to_vec())?,
         ]))
     }
 
@@ -532,3 +560,7 @@ mod tests {
         assert!(ReadyFees::open(p).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "material_retry_tests.rs"]
+mod material_retry_tests;

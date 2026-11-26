@@ -259,11 +259,11 @@ impl HolderService {
             .spawn_blocking(move |api| {
                 let mut h = holder.lock().unwrap();
                 let Some(fees) = &mut h.fees else { return Ok(None) };
-                let Some(points) = fees.material_points() else { return Ok(None) };
+                let tip = api.get_sink();
+                let Some(points) = fees.pending_material_points(tip) else { return Ok(None) };
                 if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);
                 }
-                let tip = api.get_sink();
                 let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
                 if !stable
                     || status.active.is_some()
