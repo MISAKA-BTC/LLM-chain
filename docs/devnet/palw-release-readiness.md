@@ -1873,3 +1873,17 @@ scripts/drills/measure_s3_wal_archive.py に停止snapshotの親とscratchディ
 | 8703 | 12 | 777,453,639 | 777,482,240 | 0 | 308,718,956 |
 
 30本の内容はすべて異なり、ファイル全体のSHA-256による世代・ピア間の重複排除で削れるWALは0本だった。圧縮で論理969,697,040 Bが384,497,813 Bになり、独立した保存媒体に書くペイロードは60.35%減る。8703の元WALは共有extent上にあるため、現行世代を圧縮するだけで同量の空きが戻るとは見積もれない。測定対象は停止ファイルの外側の圧縮であり、ノード内のnative WAL圧縮の削減率、SST・blob、全世代の復元に要する空き容量は別途計測する。[再現結果](../evidence/palw/pruned-ibd-2026-11-25/s3-sealed-wal-compression.json)
+
+### DAA 8703の3ピアの実WriteBatchでnative WAL圧縮と再起動を照合
+
+保存世代 bda15b77344d4277b7a1a63c690da3a1 の各peerのconsensus-001を同一ボリュームの一時領域にcloneし、全通常ファイルのSHA-256を世代manifestと照合した（peer順に169・165・162ファイル）。各コピーをread-onlyで開き、最古の保持WALの開始sequenceからDBのlatest sequenceまでをRocksDBのget_updates_sinceで取得した。バッチ間のsequence連続性を確認し、各バッチをそのまま2個の空DBに書いた。片方はStorageDbBounds::CONSENSUS、もう片方はPRUNED_PALW。両者とも512 MiBのwrite bufferを使用した。2個ともWALを同期し、DBの終了処理前に子プロセスを終了させた。再オープン前にはSST・blobがないことを確認した。
+
+| peer | sequence範囲（両端含む） | バッチ数 | 書込み操作 | 復旧後の行数 | 通常WAL割当（B） | 圧縮WAL割当（B） |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 3872598〜3877074 | 97 | 4477 | 692 | 255,348,736 | 118,390,784 |
+| 1 | 3873321〜3878057 | 101 | 4737 | 692 | 269,107,200 | 118,267,904 |
+| 2 | 3876238〜3880877 | 101 | 4640 | 718 | 268,574,720 | 118,140,928 |
+
+復旧ごとに、有効な全キーと値をWALを無効にして独立再生した参照DBと順序付きで全件照合し、各値を保存元の台帳にも照合した。範囲削除を含むバッチもnativeのまま再生した。Rust 1.93.0、locked/offlineのkaspa-database integration test sealed_wal_replay をピア別に順次実行し、25.00秒・29.59秒・31.60秒で成功。再現には MISAKA_S3_WAL_FIXTURE に使い捨てのコピー、MISAKA_S3_WAL_FIRST に表の開始sequenceを指定する。
+
+これは3ピアで保持されていたWAL末尾の再生である。過去から残る全SSTを含む台帳の再構築、物理電源断、実負荷でのcompactionとWALの同時ピーク、公開運用の長期容量予算は未検証。
