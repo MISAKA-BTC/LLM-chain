@@ -2637,8 +2637,36 @@ async fn exercise_prepared_exec_certificate(
             assert!(request_for(node, EndOpening::LastReadoutChunk, outsider, [100; 32]).is_none());
             let (request, discovered) = request_for(node, EndOpening::LastReadoutChunk, selected[0], [100; 32]).unwrap();
             assert_eq!((&request, discovered), (&payload, reference));
-            let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
-            stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
+            if std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_REQUEST").is_some() {
+                let manager = pool.as_ref().unwrap();
+                let split = stable_panel::evidence_transactions(node, [request.clone(), discovered.encode().to_vec()]);
+                for tx in split {
+                    let input = tx.inputs[0].previous_outpoint;
+                    let coin = node.api().get_virtual_utxo_entry(input).unwrap();
+                    let change = kaspa_consensus_core::tx::TransactionOutpoint::new(tx.id(), 0);
+                    let template = stable_panel::heartbeat_from_pool(node, manager, vec![tx]);
+                    assert_eq!(read_marker(&template), None);
+                    let single = node.take(template, "separately mined PANEL carrier").await;
+                    manager.handle_new_block_transactions(node.api().as_ref(), single.header.daa_score, &single.transactions).unwrap();
+                    await_certificate_fixture_checkpoint(node, &single.header).await;
+                    assert!(node.api().get_virtual_utxo_entry(input).is_none());
+                    let remaining = node.api().get_virtual_utxo_entry(change).unwrap();
+                    assert_eq!(coin.amount - remaining.amount, 2_000_000);
+                    assert_eq!(coin.script_public_key, remaining.script_public_key);
+                    let (_, live) = node.chain.tip_state();
+                    assert!(!live.qf1_material_request_exists(original, actor));
+                    assert!(!live.qf1_panel_material_pending(original));
+                }
+                let (retry, current) = request_for(node, EndOpening::LastReadoutChunk, selected[0], [102; 32]).unwrap();
+                assert_ne!(request, retry);
+                assert_eq!(current, discovered);
+                let txs = stable_panel::evidence_transactions(node, [retry, current.encode().to_vec()]);
+                peer_log!("QF1 split request and reference each paid; selected seat retry uses live fee inputs");
+                stable_panel::heartbeat_from_pool(node, manager, txs)
+            } else {
+                let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
+                stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
+            }
         } else { material_template(node, payload) };
         assert_eq!(read_marker(&template), Some(marker));
         let request = node.take(template, "selected PANEL request for a trace opening").await;
