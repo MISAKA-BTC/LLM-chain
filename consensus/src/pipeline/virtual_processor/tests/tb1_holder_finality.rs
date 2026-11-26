@@ -4491,10 +4491,10 @@ async fn run(stable: bool, registered: bool) {
             prediction::check(r.tokens(), terms.decode_tokens, answer);
             assert_eq!(answer.tokens, [7, 151643]);
         }
-        let (body, sig, stop_material, end_material) = if let Some(s) = parent_socket.as_mut() {
+        let (body, sig, stop_material, end_material, payload) = if let Some(s) = parent_socket.as_mut() {
             let (body, bytes, stop, end) =
                 receive::<(misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody, Vec<u8>, Vec<u8>, Vec<u8>)>(s);
-            (body, ml_dsa_65::MLDSA65Signature::new(bytes.as_slice().try_into().unwrap()), stop, end)
+            (body, ml_dsa_65::MLDSA65Signature::new(bytes.as_slice().try_into().unwrap()), stop, end, Vec::new())
         } else {
             let mut body = replay.body();
             if inconsistent_readout_fixture() {
@@ -4517,20 +4517,33 @@ async fn run(stable: bool, registered: bool) {
             .unwrap();
             let stop = replay.stop_witness().unwrap().encode();
             let end = replay.end_disclosure().unwrap();
+            let payload = if inconsistent_readout_fixture() {
+                body.publication_payload(&sig)
+            } else {
+                let conflict = kaspa_database::utils::get_kaspa_tempdir();
+                let dest = conflict.path().join(format!("{id}.end"));
+                std::fs::write(&dest, b"older conflicting file").unwrap();
+                assert_eq!(replay.retained_publication(api, &sig, conflict.path()).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+                assert_eq!(std::fs::read(dest).unwrap(), b"older conflicting file");
+                let payload = replay.retained_publication(api, &sig, dir.path()).unwrap();
+                assert_eq!(std::fs::read(dir.path().join(format!("{id}.end"))).unwrap(), end);
+                payload
+            };
             for (_, s) in &mut peers {
                 send(s, &(&body, sig.as_slice().to_vec(), &stop, &end));
             }
-            (body, sig, stop, end)
+            (body, sig, stop, end, payload)
         };
         assert!(r.verify_qf1_stop_disclosure(api, &body, &sig, &[]).is_err());
         assert!(r.verify_qf1_end_disclosure(api, &body, &sig, &[]).is_err());
-        let (end_original, end_disposition) = r.verify_qf1_end_disclosure(api, &body, &sig, &end_material).unwrap();
+        let (end_original, end_disposition) = r.retain_qf1_end_disclosure(api, &body, &sig, &end_material, dir.path()).unwrap();
         let (original, disposition) = r.verify_qf1_stop_disclosure(api, &body, &sig, &stop_material).unwrap();
         // Preserve what the owner committed before comparing it to this peer's inference.
         assert_eq!(original, end_original);
-        for (suffix, material) in [("stop", &stop_material), ("end", &end_material)] {
-            let mut file = File::create_new(dir.path().join(format!("{original}.{suffix}"))).unwrap();
-            file.write_all(material).unwrap();
+        assert_eq!(std::fs::read(dir.path().join(format!("{original}.end"))).unwrap(), end_material);
+        {
+            let mut file = File::create_new(dir.path().join(format!("{original}.stop"))).unwrap();
+            file.write_all(&stop_material).unwrap();
             file.sync_all().unwrap();
         }
         File::open(dir.path()).unwrap().sync_all().unwrap();
@@ -4585,7 +4598,7 @@ async fn run(stable: bool, registered: bool) {
             assert_eq!(receive::<(Vec<u32>, u32, Hash64)>(socket), report);
             assert_eq!(receive::<Vec<u32>>(socket), r.tokens());
         }
-        retained_qf1 = Some((r, body, sig, original));
+        retained_qf1 = Some((r, body, sig, original, payload));
     }
     let ids = request.tokens().to_vec();
     peer_log!(
@@ -4608,7 +4621,7 @@ async fn run(stable: bool, registered: bool) {
     if let Some(run) = &execution {
         peer_log!("TB1 TIR inference pid {} {}", std::process::id(), serde_json::to_string(run).unwrap());
     }
-    let original_receipt = if let Some((r, body, sig, id)) = &retained_qf1 {
+    let original_receipt = if let Some((r, body, sig, id, payload)) = &retained_qf1 {
         let certificate_settlement = api.get_native_settlement_snapshot().unwrap().unwrap();
         let block = if !stable {
             local_carrier(&mut node, &mut parent_socket, &mut peers, 6, id.as_bytes(), "local Original receipt").await
@@ -4619,7 +4632,7 @@ async fn run(stable: bool, registered: bool) {
                 &mut peers,
                 6,
                 id.as_bytes(),
-                body.publication_payload(sig),
+                payload.clone(),
                 "QF1 Original publication",
             )
             .await
@@ -4972,7 +4985,7 @@ async fn run(stable: bool, registered: bool) {
     if let Some((_, closed, cut)) = &original_receipt {
         assert!(cut.resolve(node.api().as_ref(), closed.hash(), &panel_q).is_err());
     }
-    if let Some((r, body, sig, _)) = &retained_qf1 {
+    if let Some((r, body, sig, _, _)) = &retained_qf1 {
         assert!(r.read_qf1_original(node.api().as_ref(), later.hash(), body, sig).is_err());
         assert!(
             matches!(r.replay_qf1_local(node.api().as_ref(), instance.as_ref().unwrap()), Err(e) if e.contains("live certificate"))

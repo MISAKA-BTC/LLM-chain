@@ -8,6 +8,20 @@ use kaspa_consensus_core::palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES, Qf1T
 pub use super::material_request::{EndOpening, end_material_request, end_material_request_for_draw};
 
 impl LocalOriginal<'_, '_> {
+    /// Prepare the Original carrier only after its authenticated End openings
+    /// are durable in the material responder's directory.
+    pub fn retained_publication(
+        &self, native: &dyn ConsensusApi, signature: &MLDSA65Signature, directory: &std::path::Path,
+    ) -> io::Result<Vec<u8>> {
+        let body = self.body();
+        let wire = self.end_disclosure()?;
+        let (_, outcome) = self.input.retain_qf1_end_disclosure(native, &body, signature, &wire, directory)?;
+        if outcome != TerminalOutcome::ChallengeNotEstablished {
+            return Err(invalid("produced QF1 End contradicts the Original"));
+        }
+        Ok(body.publication_payload(signature))
+    }
+
     /// Both records and their Merkle paths come from the producer's original trace pass.
     pub fn end_disclosure(&self) -> io::Result<Vec<u8>> {
         let mut wire = Vec::new();
@@ -83,11 +97,51 @@ impl BranchExecInput<'_> {
     }
 }
 
+fn persist_end(directory: &std::path::Path, original: Hash64, wire: &[u8]) -> io::Result<()> {
+    use std::{fs::{File, OpenOptions}, io::{Read, Write}, os::unix::fs::OpenOptionsExt};
+    let path = directory.join(format!("{original}.end"));
+    let existing = || -> io::Result<()> {
+        let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+        if !file.metadata()?.is_file() { return Err(invalid("expected regular retained QF1 End file")); }
+        let mut bytes = Vec::new();
+        (&mut file).take(wire.len() as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes != wire { return Err(invalid("conflicting retained QF1 End disclosure")); }
+        file.sync_all()
+    };
+    match existing() {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+            pending.write_all(wire)?;
+            pending.as_file().sync_all()?;
+            match pending.persist_noclobber(&path) {
+                Ok(_) => (),
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => existing()?,
+                Err(e) => return Err(e.error),
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    File::open(directory)?.sync_all()
+}
+
 fn judge(attempt: [u8; 32], body: &LocalOriginalBody, limit: u32, wire: &[u8]) -> io::Result<TerminalOutcome> {
     Qf1TerminalContext { attempt, counts: body.counts, roots: &body.roots, decode_limit: limit }.judge_end(wire)
 }
 
 impl<'t> DerivedExecInput<'t> {
+    /// Retain an authenticated disclosure even when it establishes a challenge.
+    /// The Original ID includes the EXEC context and all four signed roots.
+    pub fn retain_qf1_end_disclosure(
+        &self, native: &dyn ConsensusApi, body: &LocalOriginalBody, owner: &MLDSA65Signature,
+        wire: &[u8], directory: &std::path::Path,
+    ) -> io::Result<(Hash64, TerminalOutcome)> {
+        let checked = self.verify_qf1_end_disclosure(native, body, owner, wire)?;
+        persist_end(directory, checked.0, wire)?;
+        self.check_live(native)?;
+        Ok(checked)
+    }
+
     pub fn verify_qf1_end_disclosure(
         &self,
         native: &dyn ConsensusApi,
