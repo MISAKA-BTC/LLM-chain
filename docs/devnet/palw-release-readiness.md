@@ -2121,3 +2121,7 @@ RFC-0067 §3の自動判定には既存の `consensus/core/src/palw_mas1.rs` の
 既存の `mad2_reads_yes_and_no_from_separate_native_proposals` をevm付きkaspa-consensus libtestで実行し1件成功（0.59秒）。4席中3署名のYES・NO、署名不足・重複、より重い枝への切替後の旧票拒否を検査した。このfixtureの対象は旧ForkDesignated提案で、票のcommitmentを載せたheartbeatを読む。MOE3の共通モデル採用行・市場・発行予算の変化を観測する試験は未達。
 
 費用判定の照合では、consensus-coreの `palw_mas1` を直列で実行し4件成功（0.04秒）。cutoff・入力スケジュールの差替え、過去の失敗事例を除いた再審、入力・経路の不足、期限後の採用を検査した。保存QF1の `g-cost-online-calibrated-repeat.json` と `g-cost-repeated-job-one-pass.json` の判定はともにUNKNOWN。現行の `misaka/palw/remote/src/tb1_exposure/qf1.rs` は有償入口で既定の未評価Assessmentを使う。この2件の測定記録から自動採用の成功例は得られず、QF1のREVIEW_HOLDを維持する。別モデルへのKERNEL_AUTO接続には、そのモデルに結合された検査結果が必要。
+
+### S3実受賞の決済境界を実媒体に再構築
+
+保存DBを起動せず、上記のcheck_s3_award_transition.pyをホストAPFS上の新規scratchで再実行した。DAA 8602・8667の各3ピアでは未決済。8703世代の各3ピアで後続Gate C認証、frontier 7866→8247、受付7867の同一UTXO（320,084,650,080 sompi）の決済が一致した。全件で元DBのファイル名・サイズ・mtimeを前後照合した。fixtureのflush済みSST割当は各1,363,968 B。これは決済境界の再構築で使用したSSTの割当で、ノード全体やcompaction中のピークは含まない。[実媒体の再実行結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-settlement-apfs-replay.json)
