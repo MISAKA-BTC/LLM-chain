@@ -1229,9 +1229,19 @@ fn check_fork_catalog_quote(state: &PalwChainStateV2, mut fork: PalwChainStateV2
     let PalwConsensusMode::ConsensusV2(bundle) = &mut config.palw_consensus_mode else { unreachable!() };
     bundle.state = params.with_bond_budget(Some(PalwBondBudgetMirrorV1 { from_daa: 0, policy, allocation: None }));
     config.sync_palw_model_tier_v1();
+    config.palw_tir_v1 = Some(crate::palw_tir_v1::PalwTirFenceV1::testnet12_v1(ForkActivation::always()));
     let ask = |state: &PalwChainStateV2, daa| quote.budget_ask_at(&config, state, daa);
     let market = PalwModelMarketV1::open_virtual_v2(0, 100_000);
     selected.model_markets.insert(class, market);
+    let ballot = crate::palw_qf1::readout_court::ReadoutRegistration {
+        class, artifact: inventory, tokenizer: selected.tir_class_v1(&class).unwrap().tokenizer_id,
+        descriptor: Hash64::default(), max_leaves: 1,
+    };
+    assert_eq!(ballot.additional_kernel_contract(&selected, &config, &[]), Err("missing QF1 Readout layout length"));
+    assert_eq!(
+        ballot.additional_kernel_contract_at(&selected, &config, &[], activation),
+        Err("MAD2 additional proposal requires a registered additional model")
+    );
     ask(&selected, activation - 1).expect("registered additional model before the fork");
     assert_eq!(ask(&selected, activation), Err(Moe2SettlementError::UnknownRegistration));
     assert_eq!(selected.model_market(&class), Some(&market));

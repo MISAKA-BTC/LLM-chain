@@ -464,6 +464,24 @@ pub(super) fn check_mining_intent(
             let close = checked.unwrap();
             assert_eq!(close.quoted_slots()[0].registration, key);
             assert_eq!(close.into_mining_reservation().err().unwrap().to_string(), "QF1 mining intent remains on REVIEW_HOLD");
+            // The same signed close crosses the scheduled designation only in the second configuration.
+            assert_eq!(state.last_point().unwrap().daa_score + 1, point.daa_score);
+            for activation in [point.daa_score + 1, point.daa_score] {
+                let mut config = node.config.params.clone();
+                let fence = config.palw_model_tier_v1.as_mut().unwrap();
+                let designation = kaspa_consensus_core::palw_annual_catalog_v1::ApprovedModelV1::of(terms.class_id, terms.model_root);
+                fence.catalogs = fence.catalogs.clone().with_edition(activation, vec![designation]);
+                config.sync_palw_model_tier_v1();
+                let result = verify_moe2_exec_close_candidate(
+                    node.api().as_ref(), &config, &point, &candidate, parent,
+                    |_, expected| Ok(marker.as_ref() == Some(expected)), rounds, &state, quote_state, 1, 16,
+                );
+                if activation == point.daa_score {
+                    assert_eq!(result.err().unwrap().to_string(), "MAD2 additional proposal requires a registered additional model");
+                } else {
+                    assert_eq!(result.unwrap().quoted_slots()[0].registration, key);
+                }
+            }
         }
     }
     peer_log!("MAD2 dual-signed mining intent checked at EXEC close; local signatures, wrong vote and altered disclosure refused");

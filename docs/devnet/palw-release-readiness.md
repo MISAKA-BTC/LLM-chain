@@ -1998,3 +1998,11 @@ Rust 1.93.0の `cargo test --locked --offline -p kaspa-p2p-flows --lib cold_orig
 kaspadの `cargo test --locked --offline -p kaspad --features private-integration-config --lib palw_tb1_holder -- --test-threads=1` が9件成功（9.83秒）。holderの読取りfixtureで、最初のページにその席の要求がなく次ページに要求がある場合、ファイルが届くまで支出せず、同じ先端で後から供給すると個別指定と全バイト同じ2取引を生成した。設定を開き直しても同じ2取引になった。自動探索に釣銭を指定した設定、IDを記入し忘れた設定、異なる入力を使って同一席に個別割当を重ねた設定を拒否した。
 
 更新後のprivateノードをビルドし、前節の `qf1_material_holder_peers.py` で保存済みscheduled-native-closeのコピーを開いた。今回は要求・応答の双方にOriginalの事前指定がない。初回・再起動とも両ノードは同一先端・DAA 9に一致し、各回で4個の指定出力が未使用、両mempoolにその支出がないことを確認した。4プロセスとも正常終了。この保存台帳に選出済みOriginalは含まれず、常駐2台で同じ仕事の要求からEnd応答の受理までを観測する条件は残る。
+
+### 第22回　fork指定がEXEC閉鎖と同時に発効する境界
+
+隔離MAD2の署名済みEXEC採掘意図では、準備と閉鎖の両方で同じ現行YESを必要とする。従来は各ブロックが確約する親状態のDAAでkernel契約・追加モデル区分・burn停止を評価していた。閉鎖ブロックのDAAでfork指定が発効するとき、追加モデル用YESが1ブロック余分に使える判定になっていた。各ブロックが確約する親の行と投票世代を読み、予定済みの規則は準備ヘッダーと閉鎖ヘッダーそれぞれのDAAで評価する。選択先端についての既存の照会は引き続き、その先端のDAAで回答する。
+
+Rust 1.93.0、locked/offline、evmで、kaspa-consensus-coreの `tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only` が1件成功（0.18秒）。選択親で有効な追加モデルのコンテナが次のDAAからfork指定になる場合、同じ親の行に対する追加モデル用kernel契約の検査が発効時に拒否を返した。
+
+登録tokenizerと `MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT=pre-draw MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_COURT_EXPIRY=clear MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT=1`で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --nocapture --test-threads=1` が1件成功（3.96秒）。初回のfixtureでは親と閉鎖が同一DAAだったため、正規のheartbeatを準備前に1個受理し、模擬時計を進めた。親DAA 3・閉鎖DAA 4を観測し、回帰試験で両者の差1を必須にした。登録済みモデルへの3署名YESをcold reopen後にも照合し、同じ署名・同じ閉鎖候補を用いて、指定がDAA 5なら採掘意図の検査に成功し、DAA 4なら追加モデル区分の不一致で拒否した。候補検査に渡すforkカタログの発効時期を変更した試験であり、BFT票の包含がforkカタログ・経済状態を原子的に更新する経路とkernel自動採用は未検証。QF1有償予約ではREVIEW_HOLDを確認した。

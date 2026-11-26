@@ -77,10 +77,21 @@ impl ReadoutRegistration {
         params: &crate::config::params::Params,
         disclosure: &[u8],
     ) -> Result<Hash64, &'static str> {
+        let daa = state.last_point().ok_or("missing MAD2 selected parent")?.daa_score;
+        self.additional_kernel_contract_at(state, params, disclosure, daa)
+    }
+
+    /// Read committed model rows from the parent and scheduled rules at the effect's DAA.
+    pub(crate) fn additional_kernel_contract_at(
+        &self,
+        state: &PalwChainStateV2,
+        params: &crate::config::params::Params,
+        disclosure: &[u8],
+        daa: u64,
+    ) -> Result<Hash64, &'static str> {
         use crate::palw_mode_v2::PalwConsensusMode;
         use crate::palw_model_tier_v1::palw_model_tier_at_v1;
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("MAD2 requires ConsensusV2") };
-        let daa = state.last_point().ok_or("missing MAD2 selected parent")?.daa_score;
         let fence = params.palw_tir_v1_fence().filter(|f| f.activation.is_active(daa)).ok_or("inactive MAD2 TIR contract")?;
         if !bundle.state.model_tier_v1().is_some_and(|catalog| catalog.active_at(daa)) {
             return Err("inactive MAD2 model catalog");
@@ -113,12 +124,23 @@ impl ReadoutRegistration {
         params: &crate::config::params::Params,
         disclosure: &[u8],
     ) -> Result<Option<(Hash64, crate::palw_tb1::mad2_quorum::VerifiedBallot)>, &'static str> {
+        let daa = state.last_point().ok_or("missing MAD2 selected parent")?.daa_score;
+        self.latest_additional_ballot_at(state, params, disclosure, daa)
+    }
+
+    pub(crate) fn latest_additional_ballot_at(
+        &self,
+        state: &PalwChainStateV2,
+        params: &crate::config::params::Params,
+        disclosure: &[u8],
+        daa: u64,
+    ) -> Result<Option<(Hash64, crate::palw_tb1::mad2_quorum::VerifiedBallot)>, &'static str> {
         use crate::palw_tb1::mad2_proposal::{ModelClass::Additional, generation_scope};
         if !params.private_mad2_generations() {
             return Err("MAD2 quorum generations unavailable");
         }
         let authority = state.mad2_admission_authority().ok_or("MAD2 authority unavailable")?;
-        let kernel = self.additional_kernel_contract(state, params, disclosure)?;
+        let kernel = self.additional_kernel_contract_at(state, params, disclosure, daa)?;
         let scope = generation_scope(self.descriptor, kernel, Additional, Additional, authority.policy, authority.version);
         Ok(state.mad2_latest_quorum(scope))
     }

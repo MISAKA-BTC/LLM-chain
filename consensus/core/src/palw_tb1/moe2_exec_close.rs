@@ -268,12 +268,11 @@ pub fn verify_exec_close_with_rules(
             let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
                 return Err(invalid("EXEC mining intent requires native model rules"));
             };
-            for branch in [preparation_state, parent] {
-                let daa = branch.last_point().ok_or_else(|| invalid("missing EXEC branch point"))?.daa_score;
+            for (branch, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
                 if crate::palw_model_pause_v1::blocks_new_effect(branch, &bundle.state, model.class, daa) {
                     return Err(invalid("EXEC mining intent targets a burn-paused additional model"));
                 }
-                let latest = model.latest_additional_ballot(branch, config, program).map_err(invalid)?;
+                let latest = model.latest_additional_ballot_at(branch, config, program, daa).map_err(invalid)?;
                 if !latest.is_some_and(|(head, vote)| head == accepted && vote.yes) {
                     return Err(invalid("EXEC mining intent requires the signed current YES at preparation and close"));
                 }

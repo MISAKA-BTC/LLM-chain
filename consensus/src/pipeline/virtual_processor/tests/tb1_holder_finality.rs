@@ -3351,6 +3351,11 @@ async fn run(stable: bool, registered: bool) {
                 max_leaves: exec_input::terms(fold).max_leaves,
             };
             early_vote = Some(mad2_registered_qf1::vote_before_preparation(&mut node, dir.path(), mad2_registered_qf1::enrollment().1, &model, &program).await);
+            node.chain.ctx.simulated_time += kaspa_consensus_core::palw_heartbeat_v1::HEARTBEAT_RECOVERY_INTERVAL_MS;
+            stable_panel::arm(&mut node);
+            let heartbeat = stable_panel::heartbeat(&mut node, new_miner_data());
+            let prefix = node.take(heartbeat, "accepted heartbeat before the fork boundary fixture").await;
+            await_certificate_fixture_checkpoint(&node, &prefix.header).await;
         }
         let (_, state) = node.chain.tip_state();
         registered_quote = Some(super::super::g14_registration_e2e::private_moe2::moe2_reservation::registration_quote(
@@ -3415,6 +3420,11 @@ async fn run(stable: bool, registered: bool) {
     } else {
         let mut miner = new_miner_data();
         miner.extra_data = rounds.commitment().to_vec();
+        if early_vote.is_some() {
+            // Make preparation eligible to advance DAA when the close template merges it.
+            node.chain.ctx.simulated_time += kaspa_consensus_core::palw_heartbeat_v1::HEARTBEAT_RECOVERY_INTERVAL_MS;
+            stable_panel::arm(&mut node);
+        }
         let t = stable_panel::heartbeat(&mut node, miner);
         let block = node.take(t, "joint EXEC/PANEL qualification").await;
         serde_json::to_writer(File::create_new(dir.path().join("preparation.json")).unwrap(), &RpcRawBlock::from(&block)).unwrap();
