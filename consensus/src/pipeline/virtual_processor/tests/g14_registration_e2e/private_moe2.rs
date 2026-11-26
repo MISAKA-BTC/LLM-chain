@@ -110,7 +110,7 @@ async fn market_branch(
 /// registration already on the selected chain below the advertised pruning point.
 pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
     path: &std::path::Path,
-) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], Hash64, [MarketBranch; 3]) {
+) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], [Hash64; 2], [MarketBranch; 3]) {
     let (mut cfg, bundle, premine, floats) = registration_config();
     cfg.is_archival = true;
     cfg.params.blockrate.finality_depth = 8;
@@ -176,12 +176,17 @@ pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
     let [ac, bc] = [&a, &b].map(|tx| TransactionOutpoint::new(tx.id(), 0));
     // An economic tie may switch only within two DAA of the common parent.
     // Three blocks of B win over two on A and leave B inside that window.
+    let mut first = market_branch(&mut env.chain, Some(a), 1, ac, bc).await;
+    let (block, branch_claim) = env.chain.attempt(0, step, vec![], &|_| true).await;
+    assert_ne!(branch_claim, claim);
+    first.blocks.push(block);
+    first.root = env.chain.tip_state().1.state_root();
     let phases = [
-        market_branch(&mut env.chain, Some(a), 2, ac, bc).await,
+        first,
         market_branch(&mut fork, Some(b), 3, bc, ac).await,
         market_branch(&mut env.chain, None, 3, ac, bc).await,
     ];
-    (env.config, env.bundle, env.premine, env.floats, [mined.class_id, second], claim, phases)
+    (env.config, env.bundle, env.premine, env.floats, [mined.class_id, second], [claim, branch_claim], phases)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

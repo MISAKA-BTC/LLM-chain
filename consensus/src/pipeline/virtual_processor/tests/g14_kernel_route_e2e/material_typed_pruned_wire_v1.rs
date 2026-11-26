@@ -831,7 +831,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         (management, root, db)
     };
     let (source_management, source_root, source_path) = setup("archive");
-    let (mut cfg, bundle, premine, floats, [class, branch_class], claim, branches) = market_wire_source(&source_path).await;
+    let (mut cfg, bundle, premine, floats, [class, branch_class], [claim, branch_claim], branches) = market_wire_source(&source_path).await;
     let genesis = cfg.params.genesis.hash;
     let (target_management, target_root, target_path) = setup("pruned");
     let (source_tx, _source_rx) = async_channel::unbounded();
@@ -906,7 +906,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     .await
     .expect("fresh node must reach the advertised tip over TCP");
     assert!(clock.staging_created() > 0 && target.reset.0.load(Ordering::Relaxed) > 0, "the receiver must adopt a staging consensus");
-    let compare = |peer: &Factory, tip, point| {
+    let compare = |peer: &Factory, tip, point, branch_claim_selected: bool| {
         let a = source_factory.retained_fixture_active_consensus_v1();
         let b = peer.retained_fixture_active_consensus_v1();
         let (sa, left) = a.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
@@ -927,6 +927,13 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
                 palw_attempt_v2::{PalwAttemptEnvelopeV2, attempt_id_v2},
                 palw_security_certification_v1::{checked_pruning_progress_ceiling_v1, palw_claim_certification_status_v1},
             };
+            // A cold GC reader can defer. It must never authorize deletion of this claim.
+            assert_ne!(node.palw_material_retention_owed_v1(claim), Ok(false));
+            let (_, detail) = node.palw_claim_detail_v1(claim).unwrap().unwrap();
+            assert!(detail.is_some());
+            assert_eq!(node.palw_material_retention_owed_v1(claim), Ok(true));
+            assert_eq!(state.claim(&branch_claim).is_some(), branch_claim_selected);
+            assert_eq!(node.palw_material_retention_owed_v1(branch_claim).unwrap(), branch_claim_selected);
             let row = state.claim(&claim).unwrap();
             assert_eq!(palw_claim_certification_status_v1(state, &bundle.state, &claim, row), "pending");
             assert_eq!(checked_pruning_progress_ceiling_v1(state, &bundle.state), Ok(Some(row.accepted_blue_score - 1)));
@@ -956,7 +963,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         );
         left.state_root()
     };
-    compare(&target_factory, tip, point);
+    compare(&target_factory, tip, point, false);
     let (_, prefix_state) = target_factory
         .retained_fixture_active_consensus_v1()
         .storage
@@ -1028,7 +1035,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         eprintln!("market branch {phase}: removed={} added={} change={}", path.removed.len(), path.added.len(), branch.change);
         assert!(peer.get_virtual_utxo_entry(branch.change).is_some());
         assert!(peer.get_virtual_utxo_entry(branch.displaced).is_none());
-        assert_eq!(compare(&target_factory, end, end_point), branch.root);
+        assert_eq!(compare(&target_factory, end, end_point, phase != 1), branch.root);
     }
     let directory = target_factory.retained_fixture_active_directory_v1();
     target.stop().await;
@@ -1052,7 +1059,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     );
     let manager = ConsensusManager::new(cold.clone()).unwrap();
     assert_eq!(cold.retained_fixture_active_directory_v1(), directory);
-    compare(&cold, end, end_point);
+    compare(&cold, end, end_point, true);
     drop(manager);
     drop(cold);
     source.stop().await;

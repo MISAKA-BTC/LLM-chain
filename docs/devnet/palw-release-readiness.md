@@ -1709,3 +1709,9 @@ Rust 1.93.0、空のtarget、locked/offline、kaspa-consensusのevm付きlibtest
 ### 保存S3実決済のcold rollback・再適用（2026-11-26）
 
 Rust 1.93.0で現行の tfo3-consumed-receipt を再ビルドし、上記 check_s3_award_transition.py の一時領域に実ディスクを指定した。DAA 8703の各ピアについて、閉じて開き直した一時DBの決済差分を親→子→親→子と適用した。各段でPALW全状態とUTXO全2,259行を照合し、UTXO commitmentも一致した。受取スクリプト・金額・outpoint・受理ブロック・決済先端を実走時の記録と照合した。DAA 8602と8667は各3ピアで未決済、8703でfrontierが7866から8247へ進んだ。これは保存済み実決済の1遷移の再現で、ノード間で競合枝を伝播させる試験は含まない。原本は読取り専用で開き、各DBファイルのサイズ・更新時刻が前後で一致した。
+
+### Pruned IBD後のA→B→Aとclaim別の資料保持義務（2026-11-26）
+
+登録市場のTCP fixtureにA枝だけの署名済みattemptを追加した。共通の未決claimでは、両ノードのjanitorが参照する保持義務APIは5地点とも削除を許可せず、通常のclaim詳細照会後に保持義務ありと回答した。A枝のclaimでは、枝分かれ前は台帳行なし、Aであり、Bでなし、再選択したAとPruned DBの再起動後はありとなった。各地点で台帳行の有無と保持義務を両ノードで照合し、両者の全PALW状態とUTXO全行が一致した。初回の試行では、IBD直後のキャッシュが空のときに保持義務APIがエラーを返した。これは削除保留であり、回帰試験では通常のclaim読取りによる復帰も確認する。
+
+Rust 1.93.0のlocked/offline、kaspa-consensus、evm付きlibtestで registered_market_pruned_node_catches_up_over_tcp が2.16秒で成功。measure_pruned_market_fixture.py による再実行も5地点一致。実行資料本体の複製・削除、未決CourtのP2P同期、長期容量予算はこの試験の対象外。[2回目の状態比較と物理割当](../evidence/palw/pruned-ibd-2026-11-25/market-tcp-branch-claim.json)
