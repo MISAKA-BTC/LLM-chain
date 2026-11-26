@@ -1572,3 +1572,13 @@ Rust 1.93.0で `cargo +1.93.0 --config 'profile.dev.package.kaspa-consensus-core
 未決Court、Final後のGate C投票待ち、未消費Ticket、決済待ちの実受賞について、状態ごとに同じTCP参加・reorg・再起動を通す検証は残る。今回のclaimは分岐前の共通親にあり、登録とUTXOが枝ごとに切り替わる間も保持された。
 
 第18回と同じCargo設定・evm構成で `registered_market_pruned_node_catches_up_over_tcp -- --test-threads=1 --nocapture` が2.03秒で成功した。保持上限は両ノードともclaim受付blue scoreの一つ前。両側で受付ブロックの本文を読み、ヘッダーに収録されたattemptからclaim ID・trace root・execution rootを照合した。別途、第11回に記載した `s3_cold_pruning_frames_preserve_awarded_and_covering_claims` を読取り専用で実行（11.58秒）。DAA 8602・8667・8703の各3台で世代内のフレームが一致し、保存した受賞claimの85,938葉と後続claimの5,560葉の資料を検証した。S3の保存フレームは今回のTCP試験には供給していない。
+
+### 第20回　保存S3のactive DB予算と低容量時の世代回収
+
+DAA 8602・8667・8703の3世代×3ピアで、停止DBの通常ファイルを読取り専用で再計測した。各ピアのdatadirにあるconsensus、meta、utxoindexから、末尾が.log、または名前がLOG、LOG.oldで始まるinfo logを除く（分類の実装はstorage_budget.rsのclassify）。st_blocks×512を合計したactive DBは11,049,250,816〜11,456,856,064 Bで、9件すべてが30 GB構成のactive DB設計配分10,497,346,816 Bを551,904,000〜959,509,248 B超えた。active DBは自然増加を許す加算型なので、走査量が設計配分を超えただけでノードが停止することはない。受信側stagingがどこまで増えるか、compactionと世代切替時に30 GBへ収まるかは別途実測が必要。共有extentを含む世代別の割当を世代間で足して物理使用量とはしない。[ピア別測定値](../evidence/palw/pruned-ibd-2026-11-25/s3-active-db-budget.json)
+
+Round 16測定器の開始前検査で実媒体の空きは3,908,993,024 B。12 GiBの下限を8,975,908,864 B下回り、受信DB、ログ、子プロセスの作成前に停止した。第20回のIBD・compaction・世代切替のピーク測定は未達。第19回の残件と各機能の通常経路もあるため、第21回の最終総合試験の開始条件は未充足。
+
+低容量時のobsolete consensus世代回収は、従来、管理DBを走査して読めなかった行を候補判定から外していた。このため管理下の旧世代を孤立ディレクトリとして削除する可能性があった。現在は走査・復号・管理キーと行の照合・activeとstagingの参照確認を済ませてから候補を返す。ディレクトリ列挙が失敗しても部分結果を使わず、規定の世代名を持つ実ディレクトリだけを対象とする。
+
+第18回と同じRust 1.93.0・locked/offline・evmの設定で、consensusの `g14_orphan_dir_tests -- --test-threads=1` が0.07秒で成功。実際のFactory回収入口で、管理行が復号不能の場合とstaging参照先が欠けた場合に回収量0で対象ファイルが残った。行の修復後に旧世代001だけが削除され、002内の保存ファイルと004のstagingディレクトリが残った。続けて `registered_market_pruned_node_catches_up_over_tcp -- --test-threads=1` が2.02秒で成功した。S3の保存世代に対する削除・書込みは行っていない。
