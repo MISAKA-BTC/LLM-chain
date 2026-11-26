@@ -21,6 +21,7 @@ use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt};
 struct Selected {
     blocks: Vec<Block>,
     side: Option<Block>,
+    pruned_body: Option<Hash64>,
     coins: HashMap<TransactionOutpoint, UtxoEntry>,
     draw: PanelReplayDuty,
     reference: Moe2AwardReference,
@@ -35,7 +36,15 @@ impl ConsensusApi for Selected {
         Ok((Default::default(), true))
     }
     fn get_block(&self, hash: Hash64) -> ConsensusResult<Block> {
-        Ok(self.blocks.iter().chain(self.side.iter()).find(|b| b.hash() == hash).unwrap().clone())
+        if self.pruned_body == Some(hash) {
+            return Err(kaspa_consensus_core::errors::consensus::ConsensusError::MissingData(hash));
+        }
+        self.blocks
+            .iter()
+            .chain(self.side.iter())
+            .find(|b| b.hash() == hash)
+            .cloned()
+            .ok_or(kaspa_consensus_core::errors::consensus::ConsensusError::BlockNotFound(hash))
     }
     fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
         let index = |hash| self.blocks.iter().position(|block| block.hash() == hash);
@@ -54,6 +63,10 @@ impl ConsensusApi for Selected {
     }
     fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
         self.coins.get(&point).cloned()
+    }
+    fn palw_qf1_original_block(&self, tip: Hash64, original: Hash64) -> io::Result<Option<Hash64>> {
+        assert_eq!((tip, original), (self.get_sink(), self.reference.claim));
+        Ok(Some(self.draw.original_block))
     }
     fn palw_qf1_pending_material_case(
         &self,
@@ -139,10 +152,22 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
         deadline: 100,
         duty: [2; 64],
     };
-    let before =
-        Selected { side: None, blocks: vec![origin], coins: fund.map(|p| (p, initial.clone())).into(), draw, reference, case: None };
+    let before = Selected {
+        side: None,
+        pruned_body: None,
+        blocks: vec![origin],
+        coins: fund.map(|p| (p, initial.clone())).into(),
+        draw,
+        reference,
+        case: None,
+    };
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
     let prepare = |fees: &mut ReadyFees, chain: &Selected| fees.material_pair(chain, &config, chain.get_sink()).unwrap();
+    let mut detached = before.clone();
+    let side = block(id(99), before.blocks[0].transactions.to_vec());
+    detached.draw.original_block = side.hash();
+    detached.side = Some(side);
+    assert_eq!(fees.material_pair(&detached, &config, detached.get_sink()).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     let [request, reference_tx] = prepare(&mut fees, &before).unwrap();
     let expected = [request.id(), reference_tx.id()].map(|id| TransactionOutpoint::new(id, 0));
     let mut split = before.clone();
@@ -152,12 +177,17 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
     let mut disabled = configure(false, Some(reference.claim)).unwrap().unwrap();
     assert!(prepare(&mut disabled, &split).is_none());
     let mut restarted = configure(true, Some(reference.claim)).unwrap().unwrap();
+    let instance: Arc<dyn ConsensusApi> = Arc::new(split.clone());
+    restarted.bind_material_view(Arc::downgrade(&instance), 1);
     let retry = prepare(&mut restarted, &split).unwrap();
     assert_eq!(restarted.pending_material_points(split.get_sink()), Some(expected));
     assert_eq!(restarted.pending_material_points(before.get_sink()), Some(fund));
     assert_eq!(retry.each_ref().map(|tx| tx.inputs[0].previous_outpoint), expected);
     assert_eq!(prepare(&mut restarted, &before).unwrap().map(|tx| tx.inputs[0].previous_outpoint), fund);
     assert_eq!(prepare(&mut restarted, &split).unwrap().map(|tx| tx.id()), retry.each_ref().map(|tx| tx.id()));
+    restarted.bind_material_view(Arc::downgrade(&instance), 2);
+    assert_eq!(restarted.pending_material_points(split.get_sink()), Some(fund));
+    assert_eq!(prepare(&mut restarted, &split).unwrap().each_ref().map(|tx| tx.id()), retry.each_ref().map(|tx| tx.id()));
     for tx in retry {
         split.include(tx);
     }
@@ -206,8 +236,15 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
         duty: [2; 64],
     };
     let request_id = request.hash();
-    let mut reader =
-        Selected { side: None, blocks: vec![request], coins: points.map(|p| (p, coin.clone())).into(), draw, reference, case: None };
+    let mut reader = Selected {
+        side: None,
+        pruned_body: None,
+        blocks: vec![request],
+        coins: points.map(|p| (p, coin.clone())).into(),
+        draw,
+        reference,
+        case: None,
+    };
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
     let prepare = |fees: &mut ReadyFees, reader: &Selected| fees.answer_pair(0, reader, &config, reader.get_sink());
     assert!(prepare(&mut fees, &reader).unwrap().is_none());
@@ -249,17 +286,31 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     // The node can serve the side block's accepted body without selecting its branch.
     other_request.side = Some(side);
     assert!(prepare(&mut restarted, &other_request).unwrap().is_none());
+    other_request.coins = before.coins.clone();
+    assert!(prepare(&mut restarted, &other_request).unwrap().is_none());
+    // A pruned selected request cannot borrow its reference from a detached Original.
+    let mut missing_request = before.clone();
+    missing_request.pruned_body = Some(request_id);
+    missing_request.draw.original_block = side_id;
+    missing_request.side = other_request.side.clone();
+    assert_eq!(prepare(&mut restarted, &missing_request).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     let mut answered = reader.clone();
     answered.case = None;
     assert!(prepare(&mut restarted, &answered).unwrap().is_none());
     let mut missing_change = reader.clone();
     missing_change.coins.remove(&change[0]);
     assert!(prepare(&mut restarted, &missing_change).unwrap().is_none());
+    let instance: Arc<dyn ConsensusApi> = Arc::new(reader.clone());
+    restarted.bind_material_view(Arc::downgrade(&instance), 1);
     let retry = prepare(&mut restarted, &reader).unwrap().unwrap();
     assert_eq!(retry.each_ref().map(|tx| tx.inputs[0].previous_outpoint), change);
     assert_eq!(restarted.task_points(reader.get_sink(), MaterialTask::Answer(0)), Some(change));
     assert_eq!(prepare(&mut restarted, &before).unwrap().unwrap().map(|tx| tx.inputs[0].previous_outpoint), points);
     assert_eq!(prepare(&mut restarted, &reader).unwrap().unwrap().map(|tx| tx.id()), retry.each_ref().map(|tx| tx.id()));
+    let replacement: Arc<dyn ConsensusApi> = Arc::new(reader.clone());
+    restarted.bind_material_view(Arc::downgrade(&replacement), 1);
+    assert_eq!(restarted.task_points(reader.get_sink(), MaterialTask::Answer(0)), Some(points));
+    assert_eq!(prepare(&mut restarted, &reader).unwrap().unwrap().each_ref().map(|tx| tx.id()), retry.each_ref().map(|tx| tx.id()));
     for tx in retry {
         reader.include(tx);
     }

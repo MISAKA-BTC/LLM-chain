@@ -254,16 +254,13 @@ impl HolderService {
         let holder = self.holder.clone();
         let config = self.config.clone();
         let flow = self.flow.clone();
+        let material_instance = session.weak_consensus_api_v1();
         let prepared = session
             .clone()
             .spawn_blocking(move |api| {
                 let mut h = holder.lock().unwrap();
                 let Some(fees) = &mut h.fees else { return Ok(None) };
                 let tip = api.get_sink();
-                let Some(points) = fees.task_points(tip, task) else { return Ok(None) };
-                if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
-                    return Ok(None);
-                }
                 let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
                 if !stable
                     || status.active.is_some()
@@ -271,6 +268,11 @@ impl HolderService {
                     || status.utxos_imported
                     || api.is_consensus_in_transitional_ibd_state()
                 {
+                    return Ok(None);
+                }
+                fees.bind_material_view(material_instance, status.epoch);
+                let Some(points) = fees.task_points(tip, task) else { return Ok(None) };
+                if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);
                 }
                 let pair = match task {

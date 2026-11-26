@@ -11,6 +11,14 @@ pub enum EndOpening {
     End,
 }
 
+fn on_material_branch(native: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<bool> {
+    use kaspa_consensus_core::errors::consensus::ConsensusError;
+    native.is_chain_ancestor_of(block, tip).map_err(|error| match error {
+        ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, error),
+        other => io::Error::other(other),
+    })
+}
+
 /// Prepare both carriers of a material request from a local EXEC slot and seat key.
 /// The selected ledger supplies the Original, draw and one-request-per-actor status.
 pub fn end_material_request(
@@ -50,6 +58,9 @@ pub fn end_material_request_for_draw(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     let actor = actor_id(&key.verification_key);
+    if !on_material_branch(native, draw.original_block, tip)? {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let block = read_accepted_block(native, draw.original_block)?;
     let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
     if reference.claim != draw.original {
@@ -84,9 +95,13 @@ pub fn end_material_reply<D: AsRef<[u8]>>(
 ) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let Some(case) = native.palw_qf1_pending_material_case(tip, original, actor)? else { return Ok(None) };
+    if !on_material_branch(native, case.request_block(), tip)? {
+        return Ok(None);
+    }
     let Some(reply) = case.end_reply(actor, load()?.as_ref())? else { return Ok(None) };
     let reference = material_reply_reference(native, case.request_block(), original, case.attempt(), || {
-        native.palw_qf1_original_block(tip, original)
+        let Some(block) = native.palw_qf1_original_block(tip, original)? else { return Ok(None) };
+        Ok(on_material_branch(native, block, tip)?.then_some(block))
     })?;
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -117,7 +132,7 @@ pub fn material_pair_change(
     }
     // The bounded walk can find both inputs before it reaches its lower bound.
     // Establish that the bound is on this selected chain before trusting those matches.
-    if !native.is_chain_ancestor_of(history_boundary, tip).map_err(io::Error::other)? {
+    if !on_material_branch(native, history_boundary, tip)? {
         return Ok(None);
     }
     let mut found = [None, None];

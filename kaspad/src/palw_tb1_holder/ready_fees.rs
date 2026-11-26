@@ -90,6 +90,7 @@ struct PreparationFunding {
     dealer_masks: [u8; 2],
 }
 pub(super) struct ReadyFees {
+    material_view: Option<(std::sync::Weak<dyn ConsensusApi>, u64)>,
     pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
     publication: Option<Publication>,
     pub(super) panel_close: Option<PanelClose>,
@@ -197,6 +198,7 @@ impl ReadyFees {
             return Err(invalid("missing Ready fee input or cap"));
         }
         Ok(Some(Self {
+            material_view: None,
             cap: spec.maximum_fee_sompi,
             preparation,
             panel_close,
@@ -213,6 +215,20 @@ impl ReadyFees {
             || self.preparation.is_some()
             || self.publication.is_some()
             || self.panel_close.is_some()
+    }
+
+    pub(super) fn bind_material_view(&mut self, instance: std::sync::Weak<dyn ConsensusApi>, epoch: u64) {
+        if self.material_view.as_ref().is_some_and(|(prior, e)| prior.ptr_eq(&instance) && *e == epoch) {
+            return;
+        }
+        if let Some(plan) = &mut self.panel_material {
+            plan.scan = None;
+            plan.retry_inputs = None;
+        }
+        for answer in &mut self.answers {
+            answer.retry_inputs = None;
+        }
+        self.material_view = Some((instance, epoch));
     }
 
     pub(super) fn material_tasks(&self) -> Vec<MaterialTask> {
@@ -548,12 +564,25 @@ mod tests {
             "panel_material":{"outpoints":[format!("{a}:0"),format!("{b}:0")],"end_record":false}});
         fs::write(d.path().join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
         let mut fees = ReadyFees::open(d.path()).unwrap().unwrap();
-        let reader = Reader { scans: Default::default(), cursor };
+        let reader = Arc::new(Reader { scans: Default::default(), cursor });
+        let instance: Arc<dyn ConsensusApi> = reader.clone();
+        fees.bind_material_view(Arc::downgrade(&instance), 1);
         let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
         for tip in [a, a, a, b, a] {
-            assert!(fees.material_pair(&reader, &config, tip).unwrap().is_none());
+            assert!(fees.material_pair(reader.as_ref(), &config, tip).unwrap().is_none());
         }
         assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (a, Some(cursor)), (b, None), (a, None)]);
+        // An equal tip can survive both a pruning import and adoption of a new DB.
+        fees.bind_material_view(Arc::downgrade(&instance), 1);
+        fees.material_pair(reader.as_ref(), &config, a).unwrap();
+        fees.bind_material_view(Arc::downgrade(&instance), 2);
+        fees.material_pair(reader.as_ref(), &config, a).unwrap();
+        assert_eq!(&reader.scans.lock().unwrap()[4..], &[(a, Some(cursor)), (a, None)]);
+        let replaced = Arc::new(Reader { scans: Default::default(), cursor });
+        let replacement: Arc<dyn ConsensusApi> = replaced.clone();
+        fees.bind_material_view(Arc::downgrade(&replacement), 2);
+        fees.material_pair(replaced.as_ref(), &config, a).unwrap();
+        assert_eq!(*replaced.scans.lock().unwrap(), [(a, None)]);
     }
 
     #[test]
