@@ -1124,14 +1124,18 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     prefix: &TestConsensus,
     cfg: &Config,
     pair: &[kaspa_consensus_core::tx::Transaction],
-) {
+    original: Hash64,
+    actor: Hash64,
+) -> kaspa_consensus_core::block::MutableBlock {
     use kaspa_mining::{mempool::tx::RbfPolicy, model::tx_query::TransactionQuery};
     assert_eq!(pair.len(), 2);
     let tip = prefix.get_sink();
     let timestamp = prefix.get_header(tip).unwrap().timestamp;
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let (_, _, premine, _) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
-    let start = |role: &str, listen| {
+    let clock = FixtureClockV1::new(timestamp);
+    let answering = prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some();
+    let start = |role: &str, listen, cfg: &Config| {
         let root = dir.path().join(role);
         std::fs::create_dir(&root).unwrap();
         let management = ConnBuilder::default().with_files_limit(20).with_db_path(root.join("management")).build().unwrap();
@@ -1146,12 +1150,15 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             &premine,
             cfg.params.genesis.hash,
             &cfg.params.consensus_params_id().to_string(),
-            FixtureClockV1::new(timestamp),
+            clock.clone(),
         );
         WireNode::start(factory, cfg, notifications, root.join("addresses"), listen)
     };
-    let source = start("payer", true);
-    let target = start("recipient", false);
+    assert!(cfg.is_archival);
+    let source = start("payer", true, cfg);
+    let mut pruned = cfg.clone();
+    pruned.is_archival = false;
+    let target = start("recipient", false, &pruned);
     let session = source.manager.consensus().unguarded_session();
     let remote = target.manager.consensus().unguarded_session();
     assert!(target.flow.is_nearly_synced(&remote).await, "relay fixture needs a current sink");
@@ -1189,11 +1196,50 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     })
     .await
     .expect("payer's two signed transactions reach recipient pool before mining");
+    clock.advance(timestamp + cfg.params.target_time_per_block());
     let template = target.flow.mining_manager().clone().get_block_template(&remote, new_miner_data()).await.unwrap();
     assert!(pair.iter().all(|tx| template.block.transactions.iter().skip(1).any(|included| included == tx)));
     assert_eq!(remote.with_consensus_api_v1(|api| api.get_sink()), tip);
-    eprintln!("QF1 remote template selected both TCP carriers at {tip}: {} {}", pair[0].id(), pair[1].id());
+    let recipient = target.factory.retained_fixture_active_consensus_v1();
+    let payer = source.factory.retained_fixture_active_consensus_v1();
+    let (template, _) = recipient.heartbeat_adapt_block_template(template).unwrap();
+    let block = template.block;
+    let hash = block.header.hash;
+    clock.advance(block.header.timestamp);
+    recipient.validate_and_insert_block(block.clone().to_immutable()).virtual_state_task.await.unwrap();
+    target.announce(hash).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while payer.get_sink() != hash {
+            assert!(source.flow.hub().has_peers(), "payer disconnected during block relay");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("payer must select recipient's block over TCP");
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
+        unreachable!()
+    };
+    let roots = [&recipient, &payer].map(|node| {
+        assert_eq!(node.block_status(hash), BlockStatus::StatusUTXOValid);
+        let (selected, state) = node.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
+        assert_eq!(selected, hash);
+        let case = state.qf1_pending_material_case(original, actor).unwrap();
+        if answering {
+            assert!(case.is_none());
+            let stored = node.get_block(hash).unwrap();
+            let (record, _) =
+                state.qf1_answered_trace_opening(original, &stored, 1).expect("authenticated End survives on both peers");
+            assert_eq!(record.len(), kaspa_consensus_core::palw_qf1::terminal::END_BYTES);
+        } else {
+            assert_eq!(case.expect("material case opened").request_block(), hash);
+        }
+        state.state_root()
+    });
+    assert_eq!(roots[0], roots[1]);
+    eprintln!("QF1 remote block {hash} from {tip} selected by both peers, root {}", roots[0]);
+    drop((recipient, payer));
     drop((session, remote));
     target.stop().await;
     source.stop().await;
+    block
 }

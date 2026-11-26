@@ -2698,11 +2698,8 @@ async fn exercise_prepared_exec_certificate(
                     stable_panel::evidence_change_spend(node, first, retry),
                     stable_panel::evidence_change_spend(node, second, current.encode().to_vec()),
                 ];
-                if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some() {
-                    super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs).await;
-                }
                 peer_log!("QF1 split request and reference each paid; selected seat retry uses live fee inputs");
-                stable_panel::heartbeat_from_pool(node, manager, txs)
+                material_retry_block(node, manager, txs, original, actor).await
             } else {
                 let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
                 stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
@@ -2876,10 +2873,7 @@ async fn exercise_prepared_exec_certificate(
                     stable_panel::evidence_change_spend(node, a, reply),
                     stable_panel::evidence_change_spend(node, b, packet.to_vec()),
                 ];
-                if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some() {
-                    super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs).await;
-                }
-                stable_panel::heartbeat_from_pool(node, manager, txs)
+                material_retry_block(node, manager, txs, original, actor).await
             } else {
                 source_template(node, actor, expected)
             };
@@ -3146,6 +3140,22 @@ async fn exercise_prepared_exec_certificate(
             decision.hash()
         );
     }
+}
+
+async fn material_retry_block(
+    node: &mut Rig,
+    manager: &kaspa_mining::manager::MiningManager,
+    txs: Vec<kaspa_consensus_core::tx::Transaction>,
+    original: Hash64,
+    actor: Hash64,
+) -> kaspa_consensus_core::block::MutableBlock {
+    if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_none() {
+        return stable_panel::heartbeat_from_pool(node, manager, txs);
+    }
+    let block = super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs, original, actor).await;
+    node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(block.header.timestamp);
+    stable_panel::arm(node);
+    block
 }
 
 async fn run(stable: bool, registered: bool) {
