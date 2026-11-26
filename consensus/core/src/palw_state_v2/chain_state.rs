@@ -3955,6 +3955,9 @@ impl PalwChainStateV2 {
                         || self.last_point.is_none_or(|tip| {
                             row.position.point.blue_score > tip.blue_score || row.position.point.daa_score > tip.daa_score
                         })
+                        // The budget can retire an expired row before its receipt.
+                        || self.bond_budget.as_ref().and_then(|budget| budget.claim_row(&row.reservation))
+                            .is_some_and(|reservation| !row.matches_consumed_reservation(reservation))
                         || !row.has_consistent_reward()
                 })
             {

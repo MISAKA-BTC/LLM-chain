@@ -24866,11 +24866,7 @@ fn apply_delta_entry(state: &mut PalwChainStateV2, entry: &PalwDeltaEntryV2, rev
                 return Err(PalwStateV2Error::DeltaMismatch("private MOE2 EXEC settlement has the wrong block or market state"));
             }
             let reserved = state.bond_budget.as_ref().and_then(|budget| budget.claim_row(&record.reservation));
-            if reserved.is_none_or(|row| {
-                row.consumed.claims != 1
-                    || row.model.map(|(model, _)| model) != Some(record.model)
-                    || Some(row.consumed.reward_sompi) != record.total_reward()
-            }) {
+            if reserved.is_none_or(|row| !record.matches_consumed_reservation(row)) {
                 return Err(PalwStateV2Error::DeltaMismatch("private MOE2 EXEC settlement lacks its consumed reservation"));
             }
             if revert {

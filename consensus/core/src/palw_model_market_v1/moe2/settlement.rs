@@ -474,6 +474,12 @@ pub struct Moe2NativeExecSettlement {
 }
 
 impl Moe2NativeExecSettlement {
+    pub(crate) fn matches_consumed_reservation(&self, row: &crate::palw_bond_budget_v1::PalwBudgetClaimRowV1) -> bool {
+        row.consumed.claims == 1
+            && row.model.map(|(model, _)| model) == Some(self.model)
+            && Some(row.consumed.reward_sompi) == self.total_reward()
+    }
+
     pub(crate) fn has_matching_reservation_key(&self) -> bool {
         Moe2ExecSlot::reservation_key_for_digest(self.signed_slot) == self.reservation
     }

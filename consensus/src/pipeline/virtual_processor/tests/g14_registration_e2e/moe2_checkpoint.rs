@@ -1262,6 +1262,22 @@ pub(super) async fn check_exec_settlement_rewind(
     competing_parent.private_moe2_exec_settlements.insert(alias_claim, prior);
     competing_parent.private_moe2_attempt_uses.insert(attempt, other_work);
     competing_parent.private_moe2_work_uses.insert(other_work, alias_claim);
+    use kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetDimV1;
+    let reject_unmatched = |snapshot: &PalwStateCarriageV2| {
+        assert!(matches!(snapshot.clone().into_state(params, None),
+            Err(PalwStateV2Error::CarriageInconsistent(reason)) if reason == "inconsistent private MOE2 EXEC settlement"));
+    };
+    reject_unmatched(&competing_parent);
+    let key = alias_slot.reservation_key();
+    let consumed = recovered.bond_budget().unwrap().claim_row(&slot.reservation_key()).unwrap().consumed.reward_sompi;
+    assert!(consumed > 0);
+    let debit = |snapshot: &mut PalwStateCarriageV2, dim, amount| {
+        assert_eq!(snapshot.bond_budget.as_mut().unwrap().consume(&key, dim, amount, true, &mut Vec::new()), Some(Ok(amount)));
+    };
+    debit(&mut competing_parent, PalwBudgetDimV1::Claims, 1);
+    debit(&mut competing_parent, PalwBudgetDimV1::Reward, u128::from(consumed - 1));
+    reject_unmatched(&competing_parent);
+    debit(&mut competing_parent, PalwBudgetDimV1::Reward, 1);
     let competing_parent = competing_parent.into_state(params, None).unwrap();
     let competing_root = competing_parent.state_root();
     assert!(matches!(
@@ -1357,8 +1373,7 @@ pub(super) async fn check_exec_settlement_rewind(
     );
     assert_eq!((native.state_root(), &native_delta), (before_duplicate.0, &before_duplicate.1));
     assert_eq!(revert_delta_v2(&native, &native_delta, params).unwrap().state_root(), restored.state_root());
-    // A parent can hold both an old receipt and an apparently live budget row
-    // for its reservation. A new claim/work pair must not pay that slot again.
+    // Reject a receipt alongside an unspent reservation during import.
     let mut carried = PalwStateCarriageV2::from_state(&restored);
     let mut historical = child.private_moe2_exec_settlement(&claim).unwrap().clone();
     historical.claim = alias_claim;
@@ -1368,13 +1383,7 @@ pub(super) async fn check_exec_settlement_rewind(
         lp.position = historical.position;
     }
     carried.private_moe2_exec_settlements.insert(alias_claim, historical.clone());
-    let competing = carried.clone().into_state(params, None).unwrap();
-    let competing_root = competing.state_root();
-    assert!(matches!(
-        apply_delta_v2(&competing, &award_delta, params),
-        Err(PalwStateV2Error::DeltaMismatch("duplicate private MOE2 EXEC reservation"))
-    ));
-    assert_eq!(competing.state_root(), competing_root);
+    reject_unmatched(&carried);
     historical.claim = claim;
     if let Some(lp) = &mut historical.permanent_liquidity {
         lp.claim = claim;

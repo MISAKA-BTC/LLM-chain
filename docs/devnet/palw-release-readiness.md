@@ -1552,3 +1552,13 @@ private_tb1_certifies_pruned_panel_from_native_ready が26.64秒で成功。EXEC
 最終ビルドで実長は2。申告1と申告3は各9.45秒で、再構成した四つの件数・rootとTicketが独立に生成したOriginalと一致した。通常の一致試験は23.44秒で成功し、PANEL drawをGate Cの担当に渡す負例はモデル取得前に拒否された。投票取引fixtureは0.16秒で成功。一致票と不一致票に別の支払鍵を使い、各取引で手数料250,000 sompiとお釣りを照合した。お釣りを1 sompi変更した取引は資金入力の署名検証に失敗した。これは既知のdrawとローカルUTXOを与える署名試験で、mempoolや台帳に手数料を支払った実績ではない。
 
 第17回の有償通常経路は未達。実装上の3登録profileは引き続き有償予約に進めず、保存した評価記録はG-COSTがUNKNOWN、採用判定がpending。常駐サービスからのモデル取得・配送、同じ仕事での有償予約、成功Final後の独立認証、価格確定・一回消費を通した実績は得られていない。第18回の受賞・決済の判定にもこの依存が残る。
+
+### 第18回　MOE2決済記録と消費済み予約の復元
+
+Pruned用snapshotの復元時にも、残っているEXEC予約の消費件数が1で、モデルと消費済み報酬額が決済記録に一致することを要求する。delta適用・巻戻しと同じ判定を使う。期限経過後は予算行の方が先に回収され得るため、存在しない行に対する照合はできない。期待する状態rootを指定した復元と、決済記録・予約鍵・仕事・attemptの既存検査も継続する。
+
+保存S3の4件のJSONを第12回の条件で再照合した。DAA 8602・8667は3台とも未決済、8703では同じ受取script・outpointに320084650080 sompiを計上し、reorg往復前後で3台とも消費済みindexは0。S3上の新規支払は発生させていない。
+
+通常MOE2の価格確定は未達。RFC-0064のRは認証済みcanonical claimの仕事価格・tier・資本配分・発行上限を反映した額で、予約上限からは確定しない。通常ノードのaward検査は価格状態復元後にPrivateMoe2AwardUnresolvedを返す。第17回の有償仕事から同一claimの支払までを通す条件は残る。第19回のPruned全対象比較、第20回の実媒体検証については第14回終了時の順序を維持する。第18回時点で12 GiB以上の空きがあるマウント済みファイルシステムはなかった。
+
+Rust 1.93.0で `cargo +1.93.0 --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' --config 'profile.dev.package.kaspa-consensus.opt-level=0' test --locked --offline -p kaspa-consensus --features evm --lib private_moe2_three_process_registration -- --test-threads=1 --nocapture` が成功（親試験3.32秒）。未消費、1 sompi不足、正しく消費した予約を照合し、3プロセスで同じブロックと決済後rootを再現した。試験内でsnapshot復元、delta巻戻し・再適用、同じattemptの再使用拒否、期限経過後の復元を確認した。仕事とrelease額は会計fixtureから与えた。
