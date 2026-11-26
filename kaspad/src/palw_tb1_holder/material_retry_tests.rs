@@ -177,7 +177,7 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     let mut spec = serde_json::json!({"maximum_fee_sompi":2_000_000,"outpoints":[[null,null,null,null],[null,null,null,null]],"panel_answers":[entry]});
     let write = |spec: &serde_json::Value| fs::write(d.path().join("ready-fees.json"), serde_json::to_vec(spec).unwrap()).unwrap();
     write(&spec);
-    let fees = ReadyFees::open(d.path()).unwrap().unwrap();
+    let mut fees = ReadyFees::open(d.path()).unwrap().unwrap();
     assert!(!fees.requires_exchange());
     assert!(matches!(fees.material_tasks()[..], [MaterialTask::Answer(0)]));
     let coin = UtxoEntry::new(
@@ -202,8 +202,8 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     let request_id = request.hash();
     let mut reader = Selected { blocks: vec![request], coins: points.map(|p| (p, coin.clone())).into(), draw, reference, case: None };
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
-    let prepare = |reader: &Selected| fees.answer_pair(0, reader, &config, reader.get_sink());
-    assert!(prepare(&reader).unwrap().is_none());
+    let prepare = |fees: &mut ReadyFees, reader: &Selected| fees.answer_pair(0, reader, &config, reader.get_sink());
+    assert!(prepare(&mut fees, &reader).unwrap().is_none());
     let chunk = [1; LAST_CHUNK_BYTES];
     let end = [2; END_BYTES];
     let mut tree = TreeBuilder::with_openings(reference.attempt, TreeKind::Trace, 2, 2, [Some(0), Some(1)]).unwrap();
@@ -213,18 +213,40 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     // This reader supplies the stored Borsh row normally created by native request admission.
     let row = borsh::to_vec(&(request_id, 100u64, reference.attempt, Hash64::from_bytes(root.digest), 2u64, 1u64, true)).unwrap();
     reader.case = Some(borsh::from_slice(&row).unwrap());
-    assert_eq!(prepare(&reader).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(prepare(&mut fees, &reader).unwrap_err().kind(), io::ErrorKind::NotFound);
     let file = d.path().join(format!("{}.end", reference.claim));
     let wire = [chunk.as_slice(), p0.as_flattened(), end.as_slice(), p1.as_flattened()].concat();
     fs::write(&file, &wire[1..]).unwrap();
-    assert_eq!(prepare(&reader).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(prepare(&mut fees, &reader).unwrap_err().kind(), io::ErrorKind::InvalidData);
     fs::write(&file, wire).unwrap();
-    let [reply, binding] = prepare(&reader).unwrap().unwrap();
+    let [reply, binding] = prepare(&mut fees, &reader).unwrap().unwrap();
     assert_eq!(reply.payload, kaspa_consensus_core::palw_tb1::panel_material::encode_material_reply(actor, &end, &p1).unwrap());
     assert_eq!(binding.payload, reference.encode());
     assert_eq!([reply.inputs[0].previous_outpoint, binding.inputs[0].previous_outpoint], points);
+    let before = reader.clone();
+    let change = [reply.id(), binding.id()].map(|id| TransactionOutpoint::new(id, 0));
     reader.include(reply);
-    assert!(prepare(&reader).unwrap().is_none());
+    assert!(prepare(&mut fees, &reader).unwrap().is_none());
+    reader.include(binding);
+    assert!(prepare(&mut fees, &reader).unwrap().is_none());
+    spec["panel_answers"][0]["retry_from_change"] = true.into();
+    write(&spec);
+    let mut restarted = ReadyFees::open(d.path()).unwrap().unwrap();
+    let mut answered = reader.clone();
+    answered.case = None;
+    assert!(prepare(&mut restarted, &answered).unwrap().is_none());
+    let mut missing_change = reader.clone();
+    missing_change.coins.remove(&change[0]);
+    assert!(prepare(&mut restarted, &missing_change).unwrap().is_none());
+    let retry = prepare(&mut restarted, &reader).unwrap().unwrap();
+    assert_eq!(retry.each_ref().map(|tx| tx.inputs[0].previous_outpoint), change);
+    assert_eq!(restarted.task_points(reader.get_sink(), MaterialTask::Answer(0)), Some(change));
+    assert_eq!(prepare(&mut restarted, &before).unwrap().unwrap().map(|tx| tx.inputs[0].previous_outpoint), points);
+    assert_eq!(prepare(&mut restarted, &reader).unwrap().unwrap().map(|tx| tx.id()), retry.each_ref().map(|tx| tx.id()));
+    for tx in retry {
+        reader.include(tx);
+    }
+    assert!(prepare(&mut restarted, &reader).unwrap().is_none());
     spec["panel_answers"].as_array_mut().unwrap().push(entry);
     write(&spec);
     assert!(ReadyFees::open(d.path()).is_err());

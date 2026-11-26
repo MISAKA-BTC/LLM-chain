@@ -34,11 +34,14 @@ struct PanelMaterialFunding {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PanelAnswerFunding {
+    #[serde(default)]
+    retry_from_change: bool,
     original: kaspa_consensus_core::Hash64,
     actor: kaspa_consensus_core::Hash64,
     outpoints: [String; 2],
 }
 struct PanelAnswer {
+    retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     spec: PanelAnswerFunding,
     points: [TransactionOutpoint; 2],
     disclosure: std::path::PathBuf,
@@ -188,7 +191,7 @@ impl ReadyFees {
             }
             let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
             let disclosure = root.join(format!("{}.end", spec.original));
-            answers.push(PanelAnswer { spec, points, disclosure });
+            answers.push(PanelAnswer { spec, points, disclosure, retry_inputs: None });
         }
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
@@ -219,12 +222,15 @@ impl ReadyFees {
     pub(super) fn task_points(&self, tip: kaspa_consensus_core::Hash64, task: MaterialTask) -> Option<[TransactionOutpoint; 2]> {
         match task {
             MaterialTask::Request => self.pending_material_points(tip),
-            MaterialTask::Answer(i) => Some(self.answers.get(i)?.points),
+            MaterialTask::Answer(i) => {
+                let answer = self.answers.get(i)?;
+                Some(answer.retry_inputs.filter(|(parent, _)| *parent == tip).map_or(answer.points, |(_, points)| points))
+            }
         }
     }
 
     pub(super) fn answer_pair(
-        &self,
+        &mut self,
         i: usize,
         native: &dyn ConsensusApi,
         config: &Config,
@@ -232,10 +238,12 @@ impl ReadyFees {
     ) -> io::Result<Option<[Transaction; 2]>> {
         use kaspa_consensus_core::palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES};
         use misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_reply;
-        let answer = &self.answers[i];
+        let answer = &mut self.answers[i];
         let [a, b] = answer.points;
-        let (Some(first), Some(second)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else {
-            return Ok(None);
+        let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
+            (Some(first), Some(second)) => Some([(a, first), (b, second)]),
+            (None, None) if answer.spec.retry_from_change => None,
+            _ => return Ok(None),
         };
         let Some((reply, reference)) = end_material_reply(native, tip, answer.spec.original, answer.spec.actor, || {
             let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&answer.disclosure)?;
@@ -253,9 +261,23 @@ impl ReadyFees {
         else {
             return Ok(None);
         };
+        let reference = reference.encode();
+        let [(a, first), (b, second)] = if let Some(funding) = funding {
+            funding
+        } else {
+            use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_change;
+            let Some(case) = native.palw_qf1_pending_material_case(tip, answer.spec.original, answer.spec.actor)? else {
+                return Ok(None);
+            };
+            let Some(change) = material_pair_change(native, tip, case.request_block(), answer.points, [&reply, &reference])? else {
+                return Ok(None);
+            };
+            answer.retry_inputs = Some((tip, [change[0].0, change[1].0]));
+            change
+        };
         Ok(Some([
             self.fund_unbonded(native, config, a, &first, reply)?,
-            self.fund_unbonded(native, config, b, &second, reference.encode().to_vec())?,
+            self.fund_unbonded(native, config, b, &second, reference.to_vec())?,
         ]))
     }
 
