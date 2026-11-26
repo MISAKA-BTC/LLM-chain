@@ -2849,15 +2849,15 @@ async fn exercise_prepared_exec_certificate(
             let signature = ml_dsa_65::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [101; 32]).unwrap();
             assert!(request_for(node, EndOpening::End, selected[0], [101; 32]).is_none());
             let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
-            let (payload, discovered) = if process_pair {
+            let txs = if process_pair {
                 assert!(split_answer && std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
                 material_process::produce(node, actor, None)
             } else {
-                request_for(node, EndOpening::End, other, [101; 32]).unwrap()
+                let (payload, discovered) = request_for(node, EndOpening::End, other, [101; 32]).unwrap();
+                stable_panel::evidence_transactions(node, [payload, discovered.encode().to_vec()])
             };
-            assert_eq!(payload, encode_material_request(&other.verification_key, index, &signature));
-            assert_eq!(discovered, reference);
-            let txs = stable_panel::evidence_transactions(node, [payload, discovered.encode().to_vec()]);
+            assert_eq!(txs[0].payload, encode_material_request(&other.verification_key, index, &signature));
+            assert_eq!(txs[1].payload, reference.encode());
             let template = if process_pair {
                 material_retry_block(node, pool.as_ref().unwrap(), txs, original, other, Some((EndOpening::End, 101))).await
             } else {
@@ -2886,17 +2886,16 @@ async fn exercise_prepared_exec_certificate(
                 let tip = api.get_sink();
                 let (discovered, next) = api.palw_qf1_pending_material_page(tip, actor, None).unwrap();
                 assert_eq!((discovered.as_slice(), next), ([original].as_slice(), None));
-                let (reply, binding) = if process_pair {
-                    material_process::produce(node, actor, Some((original, &retained)))
+                let txs = if process_pair {
+                    material_process::produce(node, actor, Some((original, &retained, points)))
                 } else {
-                    end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap()
+                    let (reply, binding) = end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap();
+                    assert_eq!(binding, reference);
+                    let [a, b] = material_pair_change(api, tip, request.hash(), points, [&reply, &packet]).unwrap().unwrap();
+                    vec![stable_panel::evidence_change_spend(node, a, reply), stable_panel::evidence_change_spend(node, b, packet.to_vec())]
                 };
-                assert_eq!((&reply, binding), (&expected, reference));
-                let [a, b] = material_pair_change(api, tip, request.hash(), points, [&reply, &packet]).unwrap().unwrap();
-                let txs = vec![
-                    stable_panel::evidence_change_spend(node, a, reply),
-                    stable_panel::evidence_change_spend(node, b, packet.to_vec()),
-                ];
+                assert_eq!(txs[0].payload, expected);
+                assert_eq!(txs[1].payload, packet);
                 material_retry_block(node, manager, txs, original, other, None).await
             } else {
                 source_template(node, actor, expected)

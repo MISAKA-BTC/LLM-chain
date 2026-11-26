@@ -107,7 +107,7 @@ pub(super) fn evidence_transactions(
         .into_iter()
         .map(|payload| {
             let (card, (outpoint, utxo)) = funds.next().expect("unspent fixture fee float for the TB1 evidence carrier");
-            evidence_spend(node, *outpoint, utxo.clone(), payload, card)
+            evidence_spend(&node.config, *outpoint, utxo.clone(), payload, card)
         })
         .collect()
 }
@@ -119,11 +119,11 @@ pub(super) fn evidence_change_spend(
 ) -> kaspa_consensus_core::tx::Transaction {
     let (point, utxo) = funding;
     let card = (0..4).find(|&card| card_payout_spk(card) == utxo.script_public_key).expect("known fixture payer");
-    evidence_spend(node, point, utxo, payload, card)
+    evidence_spend(&node.config, point, utxo, payload, card)
 }
 
-fn evidence_spend(
-    node: &Rig,
+pub(super) fn evidence_spend(
+    config: &Config,
     outpoint: kaspa_consensus_core::tx::TransactionOutpoint,
     utxo: kaspa_consensus_core::tx::UtxoEntry,
     payload: Vec<u8>,
@@ -146,7 +146,7 @@ fn evidence_spend(
         &mut tx,
         utxo,
         card,
-        node.config.params.storage_mass_parameter,
+        config.params.storage_mass_parameter,
     );
     tx
 }

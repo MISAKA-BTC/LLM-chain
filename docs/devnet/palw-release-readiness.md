@@ -2014,3 +2014,9 @@ Rust 1.93.0、locked/offline、evmで、kaspa-consensus-coreの `tir_catalog_tie
 前掲の登録tokenizer、native certificate、End、split request・answerと現在時刻のrelay genesisに、`MISAKA_PRIVATE_QF1_PROCESS_PAIR=1 MISAKA_PRIVATE_QF1_FRESH_IBD=1 MISAKA_PRIVATE_QF1_MATERIAL_REORG=within-window` を追加。Rust 1.93.0で `cargo test --locked --offline -p kaspa-consensus --features evm --lib private_registered_tb1_pending_freeze -- --ignored --test-threads=1 --nocapture` が13.38秒で成功した。要求側と応答側のPIDは41640と41642。TCP受信側のブロック受理、Pruned新規IBD・コールド再起動、A→B→Aの各枝でArchivalとの選択状態・state root・仮想UTXO全行を照合した。reorg後の再署名チェックでは、fixtureが固定していた最終Readout chunk用の要求に加え、End用の要求も元の署名条件で全バイトを照合する。
 
 このDBは隔離consensus fixtureのcheckpointで、仕事量の一部をfixtureが供給し、手数料取引の署名とノードへの提出は親のfixtureが担う。独立した2台の常駐kaspad holderが同じ仕事で、探索・支払い・提出・相手での受理まで自動実行する条件は残る。
+
+### 第22回　要求側と応答側の各プロセスで手数料取引に署名
+
+前節の読取りプロセスが、それぞれ開いたcheckpointの選択UTXOを使い、資料と決済参照を運ぶ2取引にも署名する。要求側にはfixtureが指定した2入力を渡す。応答側には先に別々に収録された2取引の元入力を渡し、本人が発見した要求のブロック以降で、同じ開示・参照を払った直接の釣銭を照合する。役割ごとに異なるfixture支払鍵を使い、出力の所有者、未担保、非coinbase、残高を検査する。署名済み取引を受け取った親は選択UTXOから各手数料が2,000,000 sompiで釣銭が元のscriptへ戻ることを検査して、そのまま提出する。
+
+前節と同じ登録tokenizer・split request/answer・relay genesisの短時間fixtureで、process pair・fresh IBD・within-window reorgを有効にした `private_registered_tb1_pending_freeze` が13.13秒で成功した。要求と応答で同じOriginalを発見し、それぞれの署名済み2取引がTCPで相手のmempoolに届き、テンプレートに収録され、双方で選択された。PrunedのIBD・再起動・A→B→Aで選択状態とstate root、UTXO全行をArchivalと照合した。従来の単一プロセスの署名入口も同じテストを別実行し12.84秒で成功。各プロセスの署名は隔離fixtureの固定手数料方式を使う。常駐kaspad holderの手数料見積り・自動提出・受理を2台で一続きに観測する条件は残る。
