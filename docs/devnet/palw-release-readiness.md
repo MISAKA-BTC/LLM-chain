@@ -1745,3 +1745,19 @@ private_registered_tb1_pending_freeze に MISAKA_PRIVATE_QF1_SPLIT_ANSWER=1 を�
 ### QF1の個別裁定を保存履歴から復元する際の本文検査
 
 read_published_terminal_verdict は事件と裁定の両ブロックで取引本文をヘッダーのMerkle rootと照合し、その本文のcoinbaseから各markerを確認する。登録tokenizerを指定し、Rust 1.93.0のevm付きkaspa-consensus libtestで private_tb1_stable_panel --ignored --test-threads=1 --nocapture を実行。通常入力と MISAKA_PRIVATE_QF1_INCONSISTENT_READOUT=1 の両方で、再オープンした各プロセスの試験DBから事件・裁定を一方ずつ取り除くと、個別読取りと履歴走査はいずれもWouldBlockになった。元のmarkerを保持したまま取引を1件追加した本文は、どちらもInvalidDataになった。元の本文を戻すと元の裁定に一致した。対象はローカルDBの保存履歴であり、欠落本文のネットワーク取得と全状態のPruned IBDは未検証。
+
+### 管理ディレクトリ消失時の受付停止と、Pruned同期後のモデル制御判定
+
+容量管理の変更 c26947fa6 では、走査終了時に管理ディレクトリを開けることを確かめる。親ボリュームに空きがあっても、管理先が見つからない間は直近の完全な計測値を保持する。回収付き予約はUnknownUsageを返し、監視tickで受付が停止する。ディレクトリを復帰させた後は同じ使用量で受付を再開した。kaspa-utils の storage_budget::tests:: は18件成功した。
+
+Rust 1.93.0、locked/offline、evm付きkaspa-consensusで、MISAKA_PRIVATE_MARKET_STORAGE_CAP=1 を設定し registered_market_pruned_node_catches_up_over_tcp -- --test-threads=1 --nocapture を実行した。TCP同期直後、枝A、枝B、枝Aへの再編成、Prunedノードの再起動後の5地点で、Archival・Pruned双方の通常APIがgenesisモデルを制御対象外、共通履歴の追加登録モデルを対象と判定した。枝Aで追加したモデルは枝Bでは未登録として拒否され、再選択後に対象に戻った。全PALW状態、UTXO、未決claimの保持義務も照合し、2.36秒で成功した。
+
+| 測定点 | Archival consensus 割当 B | Pruned consensus 割当 B | 試験全体の予算計上 B |
+| --- | ---: | ---: | ---: |
+| TCP同期後 | 565248 | 299008 | 1093632 |
+| A | 667648 | 405504 | 1306624 |
+| B | 798720 | 516096 | 1548288 |
+| A再選択 | 929792 | 581632 | 1744896 |
+| Pruned再起動 | 929792 | 651264 | 1859584 |
+
+各行は状態一致を確認した時点の計測。30 GBの予算は試験プロセス内で共有した。独立した各実ノードのstaging・compaction中のピーク、保存S3全履歴のPruned IBD、停止・解除の全裁定は別途検証を要する。

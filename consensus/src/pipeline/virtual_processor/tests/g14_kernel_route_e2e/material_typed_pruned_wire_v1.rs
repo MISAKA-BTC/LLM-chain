@@ -946,6 +946,21 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
             let row = state.claim(&claim).unwrap();
             assert_eq!(palw_claim_certification_status_v1(state, &bundle.state, &claim, row), "pending");
             assert_eq!(checked_pruning_progress_ceiling_v1(state, &bundle.state), Ok(Some(row.accepted_blue_score - 1)));
+            // Exercise the selected-state model-control reader after IBD, detach, reattach and reopen.
+            let base = bundle.state.base_class_id();
+            let genesis_artifact = state.class(&base).unwrap().artifact_root;
+            assert_eq!(node.palw_non_genesis_control_target_v1(tip, base, genesis_artifact), Ok(false));
+            assert_eq!(node.palw_non_genesis_control_target_v1(tip, class, state.class(&class).unwrap().artifact_root), Ok(true));
+            if branch_claim_selected {
+                let artifact = state.class(&branch_class).unwrap().artifact_root;
+                assert_eq!(node.palw_non_genesis_control_target_v1(tip, branch_class, artifact), Ok(true));
+            } else {
+                assert!(state.class(&branch_class).is_none());
+                assert_eq!(
+                    node.palw_non_genesis_control_target_v1(tip, branch_class, genesis_artifact).unwrap_err(),
+                    "model-control class missing from selected state"
+                );
+            }
             let block = node.get_block(row.accepted_block).expect("retained attempt block body");
             assert!(!block.transactions.is_empty());
             let signed = PalwAttemptEnvelopeV2::decode_wire(&block.header.palw_commitment).unwrap();
@@ -970,6 +985,19 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
             rows.len(),
             clock.staging_created()
         );
+        if capped {
+            use kaspa_utils::storage_budget::{StorageBudget, StorageBudgetConfig, global};
+            let budget = global().unwrap();
+            let combined = budget.refresh();
+            assert!(combined.usage_known && !combined.paused && combined.charge_total <= combined.cap_bytes);
+            for role in ["archive", "pruned"] {
+                let consensus = StorageBudget::new(StorageBudgetConfig::for_cap(dir.path().join(role), combined.cap_bytes));
+                let measured = consensus.snapshot();
+                let allocated = measured.scanned.iter().sum::<u64>();
+                assert!(measured.usage_known && allocated > 0);
+                eprintln!("market budget role={role} tip={tip} consensus_allocated={allocated} combined_charge={}", combined.charge_total);
+            }
+        }
         left.state_root()
     };
     if capped {
