@@ -1,5 +1,7 @@
 //! RFC-0068 integer accounting, independent of the legacy whole-POSITION market.
 //! The caller authenticates the coinbase source, model weights and pre-draw limits.
+pub mod reservation;
+
 use crate::Hash64;
 use kaspa_math::Uint256;
 use std::collections::BTreeMap;

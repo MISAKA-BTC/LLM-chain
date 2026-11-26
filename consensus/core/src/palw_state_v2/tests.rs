@@ -27439,6 +27439,65 @@ mod model_benefits {
     }
 
     #[test]
+    fn moe3_source_reservation_is_once_per_selected_block_and_survives_market_refusal() {
+        use crate::palw_model_market_v1::moe3::{
+            MarketAmounts, QuoteLimits, Refusal,
+            reservation::{ReservationBook, ReservationError as ErrKind, VerificationRole},
+        };
+        let (params, parent, model) = chain();
+        let a = apply_b(&parent, &params, &PalwBlockContextV2 { subsidy: 101, ..ctx(3, 251, 3) }, &[]);
+        let b = apply_b(&parent, &params, &PalwBlockContextV2 { subsidy: 101, ..ctx(4, 251, 3) }, &[]);
+        let source = a.last_point().unwrap().block;
+        let weights = [(model, 1)];
+        let panel = (VerificationRole::Panel, h64(88), 2);
+        let gate = (VerificationRole::GateC, h64(88), 3);
+        let mut book = ReservationBook::default();
+        assert_eq!(book.reserve(&a, 102, &weights, None), Err(ErrKind::Accounting(Refusal::OutsideQuote)));
+        assert_eq!(book.reserve(&a, 101, &weights, Some(&[panel])), Err(ErrKind::VerificationPlanMismatch));
+        assert_eq!(book.reserve(&a, 101, &weights, Some(&[panel, panel])), Err(ErrKind::VerificationPlanMismatch));
+        book.reserve(&a, 0, &weights, None).unwrap();
+        assert!(book.get(source).is_none());
+        book.reserve(&a, 101, &weights, Some(&[panel, gate])).unwrap();
+        let allocated = book.get(source).unwrap();
+        let (digest, data) = allocated.checkpoint();
+        let limits = QuoteLimits {
+            max_purchase: 0,
+            max_lp_cash: 20,
+            min_miner_atoms: 1,
+            max_gross_atoms: u128::MAX,
+            max_lp_atoms: u128::MAX,
+            expected_gross_atoms: None,
+        };
+        let market = MarketAmounts { virtual_cash: 1, real_cash: 0, seed_floor: 0, inventory: 500, holders: 0, retired: 0, issued: 500 };
+        assert_eq!(allocated.quote_market(model, &market, limits), Err(ErrKind::Accounting(Refusal::OutsideQuote)));
+        assert_eq!(allocated.quote_market(h64(77), &market, limits), Err(ErrKind::UnknownModel));
+        let budget = allocated.allocation().models[&model];
+        assert_eq!((allocated.allocation().verification, allocated.allocation().bft, budget.purchase(), budget.lp_leg()), (5, 5, 71, 20));
+        assert_eq!(allocated.verification_plan().unwrap()[&(gate.0, gate.1)], 3);
+        assert_eq!(allocated.checkpoint(), (digest, data.clone()));
+        assert_eq!(book.reserve(&a, 1, &[(h64(77), 1)], None), Err(ErrKind::SourceAlreadyAllocated));
+        let mut cold = ReservationBook::default();
+        assert_eq!(cold.restore_source(b.last_point().unwrap().block, a.state_root(), digest, &data), Err(ErrKind::SourceMismatch));
+        assert_eq!(cold.restore_source(source, a.state_root(), digest, &data[..data.len() - 1]), Err(ErrKind::SourceMismatch));
+        assert_eq!(cold.restore_source(source, h64(100), digest, &data), Err(ErrKind::SourceMismatch));
+        cold.restore_source(source, a.state_root(), digest, &data).unwrap();
+        assert_eq!(cold.get(source), book.get(source));
+        assert_eq!(cold.reserve(&a, 101, &weights, None), Err(ErrKind::SourceAlreadyAllocated));
+        assert_eq!(cold.disconnect_source(&b, digest), Err(ErrKind::MissingSource));
+        assert_eq!(cold.disconnect_source(&a, h64(99)), Err(ErrKind::SourceMismatch));
+        cold.disconnect_source(&a, digest).unwrap();
+        cold.reserve(&b, 101, &weights, None).unwrap();
+        let row_b = cold.get(b.last_point().unwrap().block).unwrap();
+        assert!(row_b.verification_plan().is_none());
+        assert_eq!(row_b.allocation().verification, 5);
+        let b_digest = row_b.checkpoint().0;
+        assert_ne!(b_digest, digest);
+        cold.disconnect_source(&b, b_digest).unwrap();
+        cold.reserve(&a, 101, &weights, Some(&[gate, panel])).unwrap();
+        assert_eq!(cold.get(source).unwrap().checkpoint(), (digest, data));
+    }
+
+    #[test]
     fn moe3_quote_reads_folded_whole_market_and_restored_positions() {
         use crate::palw_model_market_v1::{
             PALW_MODEL_SEED_MIN_SOMPI_V1,

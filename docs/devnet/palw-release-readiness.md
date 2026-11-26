@@ -2083,3 +2083,15 @@ Rust 1.93.0、locked/offline、前節と同じ登録tokenizer・ビルド設定�
 consensus-coreのMOE3配分器は、1つのcoinbase予算上限とモデル別重みを受け取る。BFT・検証役務の5%ずつを一度だけ計算し、2本のLP脚には同一の最大剰余配分を使う。Miner購入額はモデルごとのLP脚の2倍と残額の按分から求める。購入見積りではu256の積と実購入予算比を使い、正の割当で片脚がdustになる場合、供給不一致、seed下限違反、上限超過を拒否する。旧市場の読取りは実際のholder行を集計してPOSITIONだけを小数8桁のatomsに換算し、既存のMISAKA準備金・seedを引き継ぐ。
 
 Rust 1.93.0で cargo test --locked --offline -p kaspa-consensus-core --features evm --lib moe3 -- --test-threads=1 が4件成功。旧市場のseed・購入をfoldし、台帳snapshotのrootを照合して復元した後にも同一数量を取得した。holder行を欠落させた状態は拒否。7,920ケースの小整数格子では購入成立4,325件・dust拒否3,355件・ゼロ配分240件で配布版の参照計算と一致した。Pythonのcheck_moe3.pyも26件成功。これは配分と見積りの検証で、原資の認証・一回予約、モデル別資産の永続移行、受賞と払出しを同じjournalに記録する通常経路、実S3決済は次の検証対象になる。
+
+### MOE3の原資予約と検証・BFT役務の保持
+
+RFC-0068 §4.2–4.4の隔離会計では、選択ブロックを原資の単位とした。所有側が確定させた対象原資Cをブロック自身のcoinbase subsidyで上限検査し、モデル別weightから同じCを一度だけ配分する。受取先が未確定の検証枠は全額を予約する。明示したplanはPanel/Gate Cの役割と受取先の組ごとに一意で、合計が検証枠に一致する場合に受け付ける。市場見積りは予約を読み取るだけなのでdust・上限違反によってP/Fを取り消さない。
+
+予約は原資ごとにcheckpoint化する。原資ブロック・その選択状態root・期待digestを照合し、保存した原資額、重み、役務planから配分を再計算する。復元には所有側が認証して保持するcheckpointとdigestを要する。古いcheckpointへのロールバックや予約bookの喪失をまたぐ一回性はこの部品だけでは保証できない。
+
+短時間fixtureは同一親から2枝の状態をfoldする。101 sompiの原資からP=5、F=5、市場購入71、MISAKA側LP=20を予約し、市場拒否後も同じcheckpointを返すことを検査する。重複原資、subsidy超過、重複受取行、plan総額不一致、checkpoint欠損・参照不一致を拒否する。Aの切断、Bの予約・切断、Aへの復帰後に元と同一の予約bytesを照合する。再現は Rust 1.93.0 の cargo test --locked --offline -p kaspa-consensus-core --features evm --lib moe3 -- --test-threads=1。
+
+この原資キーは隔離試験用。新profileの所有側で発行予算・weight・役務planの認証と元のcoinbaseからの実引落し、ブロックDBとの原子的な保存、受賞から実資産払出しまでの接続が残る。
+
+実行結果はRustのMOE3関連5件が成功（試験本体0.04秒）、配布版check_moe3.pyの参照試験26件が成功。
