@@ -384,6 +384,10 @@ impl Tb1ExposureJournal {
     }
 
     pub fn resume(dir: &Path, round: &[u8], key: &MLDSA65VerificationKey, slot: u32) -> io::Result<Self> {
+        Self::resume_with_anchor(dir, round, key, slot).map(|(journal, _)| journal)
+    }
+
+    fn resume_with_anchor(dir: &Path, round: &[u8], key: &MLDSA65VerificationKey, slot: u32) -> io::Result<(Self, Option<Hash64>)> {
         let id = binding(round, key)?;
         let path = std::path::absolute(location(dir, &id))?;
         let file = options().open(&path)?;
@@ -393,8 +397,8 @@ impl Tb1ExposureJournal {
         try_exclusive_lease(&file)
             .map_err(|error| if error.kind() == ErrorKind::WouldBlock { Tb1CustodyError::JournalInUse } else { error.into() })?;
         let mut journal = Self { halt: None, file, path, directory: File::open(dir)?, id, key: key.clone(), slot };
-        journal.read_record()?;
-        Ok(journal)
+        let anchor = journal.read_record()?.as_ref().map(Self::record_anchor);
+        Ok((journal, anchor))
     }
 
     fn check_journal_path(&self) -> io::Result<()> {
@@ -499,8 +503,12 @@ impl Tb1ExposureJournal {
         Ok(())
     }
 
+    fn record_anchor(body: &[u8; BODY]) -> Hash64 {
+        Hash64::from_bytes(body[..64].try_into().expect("fixed anchor width"))
+    }
+
     fn check_exposed(&mut self, native: &dyn ConsensusApi, body: &[u8; BODY], epoch: u64) -> Result<u64, Tb1CustodyError> {
-        let anchor = Hash64::from_bytes(body[..64].try_into().expect("fixed anchor width"));
+        let anchor = Self::record_anchor(body);
         let (state, daa, _) = custody_anchor_state(native, anchor, epoch)?;
         match state {
             AnchorState::Finalized => Ok(daa),

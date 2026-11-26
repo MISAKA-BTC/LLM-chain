@@ -1596,3 +1596,13 @@ Original、資金UTXO、当番の起動、取引のブロックへの投入は�
 ### 第20回後の残工数見積り
 
 第20回の到達目標は未達。ここから通常経路・全対象状態・容量予算の合格判定まで追加6セッションを割り当てる。作業は単独・直列で、順に (1) TB1同一genesis成熟と4台配送、(2) QF1常駐PANELとMAD2 kernel採用・fork経済反映、(3) FOW1の有償適格性と独立再実行・成功Final、(4) 同一仕事のMOE2価格・受賞・一回決済、(5) 全対象を非空にしたPruned/Archivalの同期・reorg・再起動照合、(6) 実媒体のピーク容量測定を扱う。各枠の受入証跡は上の第15〜20回の表を引き継ぐ。各回終了時に合格した条件、未達条件、次の依存を記録する。最終総合試験はこの6枠の外に1枠を確保し、すべて合格してから着手する。有償profileの適格性と媒体空きは現時点で未充足であり、完了時期の確約はできない。
+
+### 追加第1回　TB1 holderの再起動と古いcloseへの配送
+
+署名済みのholderは、再起動時に排他leaseを取って読み直したcustodyレコードのanchorを、選択枝探索の開始位置に使う。公開前に現在の枝でfinality、期限、資格、pruning import世代を再検査する。未署名のroundは従来どおり選択親から探索する。journal形式は既存のものを使う。
+
+第18回のCargo設定で `private_tb1_certifies_pruned_panel_from_native_ready -- --test-threads=1` が43.61秒で成功。隔離fixtureのPANELはclose blue 64・release開始DAA 144とし、署名時の選択枝で直近64ヘッダーの外にcloseがあることを実測した。EXEC・PANELとも3席が各journalを閉じて再オープンし、最初のpollで同じcloseへの配送が成立した。再署名後もoutboxは最初の署名バイトを保持し、両certificateが受理され、チェックポイントの再オープン後もseedと状態rootが一致した。成熟仕事量はfixtureから供給した。
+
+同一genesis・rulesの保存証跡で確認できた最大DAAは43、bond年齢が適格になる最初のDAAは5040。4台再開の実媒体空きは3,186,176,000 Bで、既存の12 GiB開始下限に届かない。追加第1回の自然成熟と4台実配送は未達として残す。
+
+同じRust設定で `cargo test --locked --offline -p misaka-palw-remote --lib tb1_exposure:: -- --test-threads=1` が15件成功（4.38秒）。A→B→A、子プロセスからの再開、停止マーカーの追加・既存マーカーの同期失敗を含む。停止の記録が永続媒体に残らなかった場合、新プロセスに停止を引き継ぐには独立した隔離記録が必要になる。

@@ -210,7 +210,9 @@ async fn native_preparation(profile: PreparationFixture) {
         ready_blue: 13,
         // Leave room for the EXEC close to reach the pruning boundary and
         // for its two publication blocks before the PANEL close score.
-        rounds: [[17, 25, 48], [64, 78, 120]],
+        // In the retained PANEL case, release starts more than one 64-header
+        // worker scan after close. A restarted exposed holder must deliver on its first poll.
+        rounds: [[17, 25, 48], if matches!(profile, PreparationFixture::RetainedPanel) { [64, 144, 200] } else { [64, 78, 120] }],
     };
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let (plan, enrollment_payload) = if with_intent {
@@ -841,6 +843,13 @@ async fn native_preparation(profile: PreparationFixture) {
             let accepted = stable_panel::next(node, 0).await;
             capture(node, accepted.header.pruning_point).await;
         };
+        if round.purpose == Tb1MiningPurpose::Panel && node.config.params.private_retained_panel_draw() && !node.config.params.private_retained_exec_roots() {
+            let mut cursor = observation_tip.hash();
+            for _ in 0..64 {
+                assert_ne!(cursor, close.hash(), "the close must be outside a fresh worker's first scan");
+                cursor = node.api().get_ghostdag_data(cursor).unwrap().selected_parent;
+            }
+        }
         publish_holder_fixture_maturity(node, &observation_tip);
         let state = node.vp().palw_candidate_state_v2_checked(observation_tip.hash()).unwrap();
         let observation = node.vp().native_selected_branch_settlement(state).unwrap().unwrap();
@@ -912,18 +921,13 @@ async fn native_preparation(profile: PreparationFixture) {
             ).unwrap();
             let reopened = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(&paths[slot]).unwrap();
             let mut redelivered = false;
-            for _ in 0..8 {
-                restarted[i].poll(node.api().as_ref(), plan, key, &storage_keys[slot], |r, s, found, packet| {
-                    assert_eq!(found, close.hash());
-                    assert_ne!(packet, stored);
-                    reopened.publish_signed_release(&r.id(), s, &key.verification_key, packet)?;
-                    redelivered = true;
-                    Ok(())
-                }).unwrap();
-                if redelivered {
-                    break;
-                }
-            }
+            restarted[i].poll(node.api().as_ref(), plan, key, &storage_keys[slot], |r, s, found, packet| {
+                assert_eq!(found, close.hash());
+                assert_ne!(packet, stored);
+                reopened.publish_signed_release(&r.id(), s, &key.verification_key, packet)?;
+                redelivered = true;
+                Ok(())
+            }).unwrap();
             assert!(redelivered);
             assert_eq!(stored, reopened.read(&round.id(), slot as u32, stored.len()).unwrap());
             packets.push(stored);

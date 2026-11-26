@@ -44,8 +44,10 @@ impl BootstrapReleaseDuty {
         let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
         let [exec, panel] = plan.rounds(domain.as_bytes())?;
         let open = |round: Tb1MiningRound| -> io::Result<Self> {
-            let journal = Tb1ExposureJournal::resume(directory, &round.id(), &key.verification_key, slot as u32)?;
-            Ok(Self { round, journal, ready_ends: [None; 4], cursor: None, batch_cursor: None, delivered: false })
+            // Resume the walk at the previously exposed close. Every publication still
+            // observes finality and validates the cursor against the current selected parent.
+            let (journal, cursor) = Tb1ExposureJournal::resume_with_anchor(directory, &round.id(), &key.verification_key, slot as u32)?;
+            Ok(Self { round, journal, ready_ends: [None; 4], cursor, batch_cursor: None, delivered: false })
         };
         Ok([open(exec)?, open(panel)?])
     }
