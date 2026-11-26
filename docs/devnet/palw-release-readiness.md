@@ -1,5 +1,21 @@
 # Testnet公開候補の接続・検証台帳
 
+## 2026-11-26 改訂後の公開候補設計
+
+11月26日配布の [RFC-0068（MOE3）](../rfc/0068-fractional-position-miner-rewards.md) と [RFC-0069（BMR1）](../rfc/0069-bft-model-retirement-and-role-bonds.md) は採択済み・未有効化。[RFC-0070（MWA1）](../rfc/0070-model-work-accounting-and-exec-credit.md) は提案段階。以下の作業順で第22〜27回の合格条件を更新する。これ以前の実測・決済証跡は当時のprofileに属する。
+
+| 回 | 改訂後の実装・検証方針 |
+|---|---|
+| 22 | MAD2のkernel自動採用とBFT採用を検証。MOE3では元genesisを含む全モデルを共通管理し、係数1.0、一意市場とする。新規のfork特別区分・元genesisの管理免除は廃止。BMR1の恒久廃止では対象モデルの登録者・採掘bondと、Panel・Gate Cの個別Court責任を区別して検証する。QF1の常駐配送証跡と公開保留を引き継ぐ。 |
+| 23 | 同一仕事でFOW1の有償適格性・独立再実行・成功Finalを確認。MWA1の仕事量・報酬・EXEC credit案は別に参照検証し、価格・量子・targetの提案値を公開条件へ組み込むには採択を要する。 |
+| 24 | 新規経済経路はMOE3。POSITIONは小数8桁。原資Cの50%は採掘報酬用POSITION購入、20%は永久LP用POSITION購入、20%はMISAKA側永久LP、5%はPanel・Gate C、5%はBFT。genesisのcreator不在を含む一回決済・端数・供給保存を同じ仕事で照合。旧MOE2の未決済分は元契約で完了させる。 |
+| 25–26 | 移行前後の市場、POSITION残高、永久LP、用途別bond、廃止・slash・未決済receiptを対象状態に含め、PrunedとArchivalのIBD・reorg・再起動後の一致、保持義務、媒体ピークと回収量を測定する。既存市場を再初期化しない。 |
+| 27 | 全対象の短時間検証後に総合試験。保存S3のDAA 8602の受賞・残決済は旧条件で照合し、MOE3新規経路の結果と個別に記録する。公開有効化・QF1 REVIEW_HOLD解除・VPS配備には別途承認を要する。 |
+
+BMR1のBFT恒久廃止では対象モデルに拘束された該当資産を規定どおりburnする。Courtの個別slashは別の回収であり、新規則では実回収MISAKAの49%がPanel・Gate C、残余51%がburnとなる。各移行の発効条件と旧権利の扱いは[MOE3移行契約](../governance/fractional-position-economics-transition.md)・[BMR1移行契約](../governance/model-retirement-transition.md)に従う。日程は到達目標であり、改訂仕様のnative接続・実媒体検証は未達。
+
+## 11月25日時点の接続表と以後の試験履歴
+
 2026-11-25。S3の基準はT12作業ブランチの ad3016e40、MAD2の規範は採択commit 7ad72a9e0 にある。下表の既存試験には隔離profileでの結果を含む。公開候補全体の INTEGRATION VERIFIED と RELEASE READY は未達。公開有効化・VPS配備は承認待ち。
 
 | 経路・SPEC | 確認した実装入口 | 拒否・保持条件 | 残る公開候補の検証 |

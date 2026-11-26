@@ -39,7 +39,6 @@ assigns (longest path prefix wins).
 | `datadir/meta/` | meta DB: multi-consensus metadata, address store, chain participation, `PalwEconomicsLedgerV1` (230) | active-db | small; the economics ledger has no GC by design (only with the class ledger configured) | — |
 | `datadir/utxoindex/` (`--utxoindex`) | UTXO index | active-db | current state only | — |
 | external `--rocksdb-wal-dir/<db>/` | RocksDB WAL | wal-maintenance (measured where it lives) | as WAL above | as WAL above |
-| `<palw-tb1-holder-dir>/<128 lowercase hex>.end` | private QF1 holder (Unix) | palw-retained | direct regular files, including external directories; measured by allocated blocks on startup and each scan; hard links charged once | retained for Original disclosure; no automatic removal |
 | `palw-retention/<claim>.material`, `.answer`, `*.partial` | producer, panel | palw-retained | per claim; owed captures pinned while the chain can demand them | janitor (time rule + space rule; G14: space rule against the budget, never owed material) |
 | `palw-retention/foreign/<claim>.material` | panel | palw-retained | 72 h + 4096-file cap | panel; janitor space rule (unowed) |
 | `palw-retention/public-prefix-owned/`, `records/`, `references`, flat/float public files | panel | palw-retained | lease expiry at the pruning point — **only while the panel runs** | panel |
@@ -109,8 +108,6 @@ Design budget for a 30 GB cap (G14 brief; sums to exactly 30,000,000,000; `DESIG
 Planned transient bound of the bounded active DBs (`StorageDbBounds::transient_bound`): consensus 2.85 GB + 3 small
 DBs 0.70 GB = 3.56 GB ≤ the 4 GB WAL/maintenance budget (tested). Summing configuration values is not a guarantee —
 §8 measures it.
-
-Under a storage cap, the default RocksDB preset uses Zstandard for new consensus WAL files on both archival and pruned PALW ConsensusV2 nodes. The pruned profile also uses Zstandard level 12 for bottommost tables. RocksDB reads the compression type from each WAL during recovery, including files written before the change.
 
 ## 4. The budget manager
 

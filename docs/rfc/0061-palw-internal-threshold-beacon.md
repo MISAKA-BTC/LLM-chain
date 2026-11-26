@@ -1,5 +1,19 @@
 # RFC-0061 — PALW内部閾値beaconと用途別乱数契約
 
+<!-- MAD2-ADOPTED-20261123-BEGIN -->
+## 2026-11-23 後続採択 — 二経路モデル採用 MAD2
+
+**ADOPTED_DESIGN_NOT_ACTIVATED**。[RFC0067](0067-model-admission-kernel-auto-and-bft-decision.md)／[ADR0235](../adr/0235-model-admission-kernel-auto-and-bft-decision.md)／[適用・移行](../governance/model-admission-dual-route-transition.md)を、MAD2対象のモデル採用について優先する。KERNEL_AUTOは対応kernelへの自動分解と採択済み審査、BFT_DECISIONは証明提出を要求しない所定quorumのYES/NOである。
+
+G-COLLの定理・G-COST/G-USEの証拠が未完成でも、共通の技術互換とq YESがあればBFT承認を記録できる。元のUNKNOWN/FAILを数学的PASSへ改変しない。未知kernel、壊れた実行仕様、個別claimの不正はYESで免除しない。Panel/Court、Final、独立Gate C、Ticket、一回会計、TB1、MOE2は維持する。
+
+以下の旧「UNKNOWNは一律採掘不可」「BFTは停止専用」「全モデルに定理・費用審査を必須」とする条項は、旧profileの履歴及びMAD2のKERNEL_AUTO側として読む。BFT_DECISIONへ再適用しない。実投票・native実装・公開activationの完了を意味せず、既存QF1のREVIEW_HOLDを文書だけで解除しない。
+
+**モデル管理の範囲。** 元のGENESIS_ORIGINALはBFTの採用・変更・停止・解除の対象外とする。ADDITIONALは自動/BFTの採用経路にかかわらずBFT管理対象。BFT YESでFORK_DESIGNATEDを追加でき、genesis同様のOptionなし・Miner=Rを適用するが、BFT停止・正規解除の対象である。停止免除を後付けGENESIS指定やaliasから作らず、個別claimの検証は全分類で維持する。
+
+<!-- MAD2-ADOPTED-20261123-END -->
+
+
 <!-- MAS1-ADOPTED-20261120-BEGIN -->
 ## 2026-11-20 後続採択 — MAS1の構造・実用性検査とBFT安全停止
 
@@ -15,7 +29,7 @@
 - Scheme: **PALW-TB1 / TB1-BGW-PQ**（設計識別名。native wire tagの割当ではない）
 - 対応ADR: [ADR-0229](../adr/0229-palw-internal-threshold-beacon.md)
 - 実行契約: [AN1](0059-palw-an1-input-binding-and-panel-court.md)、[MOR1](0060-model-registration-and-attempt-output-binding.md)、[FOW1](0062-palw-function-output-and-work-admissibility.md)
-- 規範所有先: [06 Panel](../rfc-v2/0006-panels-and-probabilistic-verification.md)、[10 合意・schedule](../rfc-v2/0010-dag-consensus-and-native-settlement.md)、[16 original](../rfc-v2/0016-miner-execution-commit-and-material-supply.md)、[20 Final](../rfc-v2/0020-verification-gated-final-and-adversarial-models.md)
+- 規範所有先: [06 Panel](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0006-panels-and-probabilistic-verification.md)、[10 合意・schedule](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0010-dag-consensus-and-native-settlement.md)、[16 original](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0016-miner-execution-commit-and-material-supply.md)、[20 Final](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0020-verification-gated-final-and-adversarial-models.md)
 
 ## 0. 採択範囲と来歴
 

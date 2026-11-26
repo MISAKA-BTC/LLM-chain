@@ -1,5 +1,64 @@
 # MISAKAの設計前提 — 不可侵原則
 
+<!-- BMR1-ADOPTED-20261126-BEGIN -->
+## 2026-11-26 最終訂正 — BFT継続5%・モデル恒久廃止と用途別bond
+
+**ADOPTED_DESIGN_NOT_ACTIVATED**。[RFC0069](rfc/0069-bft-model-retirement-and-role-bonds.md)／[ADR0237](adr/0237-bft-model-retirement-and-role-bonds.md)／[BMR1移行](governance/model-retirement-transition.md)をBFTの継続報酬・恒久廃止・用途別bond処理の正本とする。最新配分は同一coinbase原資Cの50/20/20/5/5であり、BFTの通常継続報酬は**`F=floor(50C/1000)`（5%）**、Panel/Gate CのMISAKA枠は**`P=floor(50C/1000)`（5%）**。同日途中の10%と可変W/P前段を撤回する。残るPOSITION購入70%とMISAKA LP20%はRFC0068の同じ一回分割・残差規則に従い、5%をさらに二重控除しない。検証者5%内の役割配分は既存の正規planで決める。
+
+正規BFTによるモデル廃止を可逆Pauseと区別した恒久終端にする。モデル廃止と個人の有罪判定を分け、次のscopeだけを処理する。
+
+| 対象 | BMR1のモデル廃止時 | 個人不正との関係 |
+| --- | --- | --- |
+| 当該モデルの永久LP内MISAKA | 認証済みactual reserveを100%burn | V・receipt累計・別pool残高を実資産に数えない |
+| 当該モデルの登録者責任bond | 対象の責任lotを100%burn | 無関係なwallet/別model資産へ拡張しない |
+| 当該モデルのmining bond | MINING用途lotを100%burn | 同じ人がPanelを兼任しても用途を分ける |
+| 当該モデルの未確定mining報酬 | 100%失効/burn | 未発行予約失効と実資産burnを二重計上しない |
+| 全Panel/Gate C verification bond | **一律にBFT廃止burnから保護** | 不正者も同じ保護。個人不正はCourtの個別slashで処理 |
+| 正当に成立した検証報酬 | MISAKAで支払を維持 | 廃止を理由に成立済み役務対価を横取りしない |
+| 他モデルの資産・bond・報酬 | 影響なし | 同一address・同一参加者という理由で混ぜない |
+
+兼任者は用途別lotで管理する。MINING6,000/PANEL4,000なら前者6,000だけをburn、検証用途4,000は保護する。同じ元本の重複担保と責任中の用途変更を禁止し、廃止直前の付替えでburn又は保護を迂回しない。
+
+通常の永久LP withdraw/redeem・管理者引出し禁止を維持し、BMR1 canonical廃止だけにactual MISAKA reserveの宛先なし消却を認める。**BFTは没収を受け取らず、廃止bountyは0**。継続5%を廃止件数や没収額に連動させない。RETIREDを通常Resume/BurnResumeで戻さず、台帳finality・fork choice・任意残高処分の権限を追加しない。
+
+旧「BFTは停止だけ」「永久LPを一切burnできない」等は、この明示的な廃止scopeだけで置換する。旧claim/旧profileの義務・履歴・wire・実装/過去試験を保全し、BMR1 native接続・移行実行・公開activationを今回完了扱いしない。
+
+**個別Court slashの実回収額は別会計。** 対象offenceから実際に回収したMISAKAをSとし、Panel/Gate C合計の報酬を`E=floor(490S/1000)`、残り`T=S-E`をburnとする（名目49%/51%、端数はburn）。49%は両役割の合計であり、それぞれ49%ではない。不正発見・立証の資格を認証したplanで一回配分し、不正本人の自己slash受領と同一offenceの二重報酬を禁止する。BFTモデル廃止の100%burn資産をSへ加えず、BFTの没収受取・廃止bountyは0のまま。検証bondがBFT一律burnから保護されることは、本人のCourt個別slash免除ではない。
+<!-- BMR1-ADOPTED-20261126-END -->
+
+<!-- MOE3-ADOPTED-20261126-BEGIN -->
+## 2026-11-26 最終訂正 — 全モデル統一・小数POSITION・50/20/20/5/5
+
+**ADOPTED_DESIGN_NOT_ACTIVATED**。[RFC0068](rfc/0068-fractional-position-miner-rewards.md)／[ADR0236](adr/0236-fractional-position-miner-rewards.md)／[MOE3適用・移行](governance/fractional-position-economics-transition.md)を新経済の正本とする。ユーザーの最新指定は、対象coinbase原資Cの**50%をMiner用POSITION購入、20%をLP用POSITION購入、20%をMISAKAのLP、5%をPanel/Gate CへMISAKA、5%をBFTへMISAKA**である。Minerと検証者の受取資産を分け、5%枠内のPanel/Gate C配分は認証済みplanに従う。新しい半々配分等を暗黙設定しない。
+
+整数分割は`F=floor(50C/1000)`、`P=floor(50C/1000)`、`A=floor(200C/1000)`、`J=floor(200C/1000)`、`D=C-F-P-A-J`、`B=D+J`。FがBFT、Pが検証者、AがLP用MISAKA、JがLP用POSITION購入原価、DがMiner用購入原価であり、**通貨の全丸め残差はD**へ置く。B（名目70%）を一括購入し、購入qから`ell=floor(q*J/B)`をLP、`m=q-ell`をMinerへ配る（B>0）。単一モデルにC全額を割り当て、かつCが20の倍数の例ならell=floor(2q/7)で名目2/7 LP・5/7 Minerとなるが、端数時も無条件に2q/7としない。`C=B+A+P+F`、`q=ell+m`を保つ。POSITIONの50%/20%相当は取得原価の按分であり、換金額の保証ではない。
+
+全モデルを係数1.0・各モデルの一意市場・MAD2管理へ統一する。新fork特別区分、追加モデル専用κ、coreの市場/報酬免除、genesisのBFT管理免除を継承しない。originは履歴として保存し、genesisの差は正規creatorがいない点だけとする。POSITIONは小数8桁、`1 POSITION=100,000,000 atoms`として固定精度整数で計算する。
+
+通常AMMはburn5%を維持し、creatorありの総手数料1%/名目net94%、正規genesisのcreatorなしは0%/名目net95%とする。不存在creatorの1%を徴収・追加burnしない。内部購入・LP・配布の追加AMM feeは0。通常の永久LP撤去禁止・claim検証・共通発行/資本/責任capを維持し、BMR1正規廃止の限定burnは後続規範に従う。
+
+本書の旧§9・§16と先行MOE1/MOE2/MAD2のうち、二階層係数・登録専用枠・core免除・genesis管理免除・fork特別区分をこの後続採択で置換する。同日途中の「80%購入・q/4 LP・60%相当Miner」「Wから可変Panel枠を引いてRへ」「BFT10%」は**今回の固定50/20/20/5/5に置換済み**であり、新規受理に使わない。旧MOE1/MOE2のwhole数量・30/20/50・owner3%・旧claim/wire/native/過去試験は元profileの記録として保持する。MOE3のnative接続・移行実行・本番有効化の完了ではない。
+
+
+burn-pauseも全モデル共通とし、Pauseには正規支払者署名・規定停止burnを要する。Resumeはnative登録者正規認証OR専用BFT BurnResume承認に加えて、どちらも規定解除burnを必要とする。登録者不在genesisにも同じBFT経路を使い、通常採用YESを流用しない。旧確定PAUSEDのsequence/前操作を保持し、旧pendingは元policyでdrainする。独立BFT safety stop・原期限・RETIREDはBurnResumeで解除しない。具体的burn額を今回ゼロや任意額に変更しない（RFC0068 §2.4）。
+
+一般/複数モデルでは、RFC0068 §4.3で一度分割したCの各legを結合按分し、各モデルの実予算比`floor(q_i J_i/B_i)`でLP数量を求める。Cが20で割り切れるだけでは各モデルの比率が2/7になるとは限らない。
+<!-- MOE3-ADOPTED-20261126-END -->
+
+<!-- MAD2-ADOPTED-20261123-BEGIN -->
+## 2026-11-23 後続採択 — 二経路モデル採用 MAD2
+
+**ADOPTED_DESIGN_NOT_ACTIVATED**。[RFC0067](rfc/0067-model-admission-kernel-auto-and-bft-decision.md)／[ADR0235](adr/0235-model-admission-kernel-auto-and-bft-decision.md)／[適用・移行](governance/model-admission-dual-route-transition.md)を、MAD2対象のモデル採用について優先する。KERNEL_AUTOは対応kernelへの自動分解と採択済み審査、BFT_DECISIONは証明提出を要求しない所定quorumのYES/NOである。
+
+G-COLLの定理・G-COST/G-USEの証拠が未完成でも、共通の技術互換とq YESがあればBFT承認を記録できる。元のUNKNOWN/FAILを数学的PASSへ改変しない。未知kernel、壊れた実行仕様、個別claimの不正はYESで免除しない。Panel/Court、Final、独立Gate C、Ticket、一回会計、TB1、MOE2は維持する。
+
+以下の旧「UNKNOWNは一律採掘不可」「BFTは停止専用」「全モデルに定理・費用審査を必須」とする条項は、旧profileの履歴及びMAD2のKERNEL_AUTO側として読む。BFT_DECISIONへ再適用しない。実投票・native実装・公開activationの完了を意味せず、既存QF1のREVIEW_HOLDを文書だけで解除しない。
+
+**モデル管理の範囲。** 元のGENESIS_ORIGINALはBFTの採用・変更・停止・解除の対象外とする。ADDITIONALは自動/BFTの採用経路にかかわらずBFT管理対象。BFT YESでFORK_DESIGNATEDを追加でき、genesis同様のOptionなし・Miner=Rを適用するが、BFT停止・正規解除の対象である。停止免除を後付けGENESIS指定やaliasから作らず、個別claimの検証は全分類で維持する。
+
+<!-- MAD2-ADOPTED-20261123-END -->
+
+
 <!-- MAS1-ADOPTED-20261120-BEGIN -->
 ## 2026-11-20 後続採択 — MAS1の構造・実用性検査とBFT安全停止
 
@@ -422,7 +481,7 @@ mainnet 後に、機能別の実装・試験・影響・互換性・移行とレ
 <a id="model-free-adversarial-verification"></a>
 ## 13. モデル非保有Node・公開資料・一人の正直な検証者 — 2026-11-09限定改定
 
-本節はユーザーの明示指示に基づく新claim/profileへの限定改定である。[ADR-0215](adr/0215-model-free-node-noninteractive-positive-and-adversarial-availability.md)のモデル非保有・検証先行Final、[RFC-0049](rfc/0049-palw-execution-integrity-and-unilateral-refutation.md)と[ADR-0217](adr/0217-palw-execution-integrity-and-unilateral-refutation.md)の反証完全性・一人の異議・経済効果を維持し、[RFC-0050](rfc/0050-public-materials-and-one-honest-panel.md)と[ADR-0218](adr/0218-public-materials-and-one-honest-panel.md)により公開資料、cold取得、最低一件の完全承認、条件付き正常完了を採択する。詳細の所有者は[RFC-v2-0016〜0020](rfc-v2/README.md)。新profileに限り§0、§1–2、2026-10-15の§0追記、§10、旧Positive Court R2の衝突箇所に優先する。旧claim、旧profile、model-epoch配分を遡及変更しない。
+本節はユーザーの明示指示に基づく新claim/profileへの限定改定である。[ADR-0215](adr/0215-model-free-node-noninteractive-positive-and-adversarial-availability.md)のモデル非保有・検証先行Final、[RFC-0049](rfc/0049-palw-execution-integrity-and-unilateral-refutation.md)と[ADR-0217](adr/0217-palw-execution-integrity-and-unilateral-refutation.md)の反証完全性・一人の異議・経済効果を維持し、[RFC-0050](rfc/0050-public-materials-and-one-honest-panel.md)と[ADR-0218](adr/0218-public-materials-and-one-honest-panel.md)により公開資料、cold取得、最低一件の完全承認、条件付き正常完了を採択する。詳細の所有者は[RFC-v2-0016〜0020](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/README.md)。新profileに限り§0、§1–2、2026-10-15の§0追記、§10、旧Positive Court R2の衝突箇所に優先する。旧claim、旧profile、model-epoch配分を遡及変更しない。
 
 ### 13.1 Nodeのモデル非保有
 
@@ -432,7 +491,7 @@ Nodeが扱うのは固定claim・root・有界な実行定義、選出・署名�
 
 ### 13.2 Minerの主張と反証の完全性
 
-Minerはモデル・program・入力・規則・seed・依存・出力と、canonical executionのWellFormed・初期状態・全遷移・終端を初回に署名固定する。全ての計算関係が有界なnative検査へ接続され、誤った実行なら少なくとも一つの元claimに結び付いた関係を反証できるprofileだけを受理する。関係の省略、後付けの細分trace、巨大演算の名称だけによる有界性を認めない。[16](rfc-v2/0016-miner-execution-commit-and-material-supply.md)と[19](rfc-v2/0019-model-free-node-and-bounded-evidence.md)が定義する。
+Minerはモデル・program・入力・規則・seed・依存・出力と、canonical executionのWellFormed・初期状態・全遷移・終端を初回に署名固定する。全ての計算関係が有界なnative検査へ接続され、誤った実行なら少なくとも一つの元claimに結び付いた関係を反証できるprofileだけを受理する。関係の省略、後付けの細分trace、巨大演算の名称だけによる有界性を認めない。[16](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0016-miner-execution-commit-and-material-supply.md)と[19](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0019-model-free-node-and-bounded-evidence.md)が定義する。
 
 この「計算証明」は固定されたLLM実行の整合性と、その反証・認証の契約を意味する。Miner本人または各Panel本人が特定GPUで新規に全演算を実行した物理的行為、非外注、非共有、実作業時間を証明しない。
 
@@ -448,17 +507,17 @@ claim固有資料は独立provider・cache・再配布者から認証付きchunk
 
 global poolからclaim固定後の乱数で選出し、モデル事前保有や取得成功者だけへ母集団を狭めない。選出者はcold取得を含め必要資料を取得し、全体を独立再実行する。この新profileに限り§1–2の通常全量再実行不要という一般方針を置き換える。全Nodeの再実行義務にはせず、旧sampled profileは保持する。少人数への任意委任・layer分担で一人の全体coverageを失わない。
 
-正常時の資料・承認は[17](rfc-v2/0017-noninteractive-positive-verification.md)に従い一括提出できる。必要資料を取得し所定の検証を完了できなければ肯定しない。資料公開をモデル登録時審査・登録取消・tier昇格へ変換しない。
+正常時の資料・承認は[17](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0017-noninteractive-positive-verification.md)に従い一括提出できる。必要資料を取得し所定の検証を完了できなければ肯定しない。資料公開をモデル登録時審査・登録取消・tier昇格へ変換しない。
 
 ### 13.4 一人の異議と有効な反証の優先
 
-一人の適格notice・資料要求はnative未解決状態を作り、他Panelの肯定署名数にかかわらず解決まで成功を止める。資料要求に算術反証を前提としない。資料供給履行と検査完了を分け、InspectionPendingを同じCaseId・scope・原時計で継続する。一人の完成反証がnative検査で成立すれば、元claimを無効化する。Minerの再署名・通常Panelの許可・悪意側の共同提出・追加quorumを必要としない。[18](rfc-v2/0018-interactive-negative-court-and-defaults.md)が入口・対話・直接証拠・帰責を所有する。
+一人の適格notice・資料要求はnative未解決状態を作り、他Panelの肯定署名数にかかわらず解決まで成功を止める。資料要求に算術反証を前提としない。資料供給履行と検査完了を分け、InspectionPendingを同じCaseId・scope・原時計で継続する。一人の完成反証がnative検査で成立すれば、元claimを無効化する。Minerの再署名・通常Panelの許可・悪意側の共同提出・追加quorumを必要としない。[18](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0018-interactive-negative-court-and-defaults.md)が入口・対話・直接証拠・帰責を所有する。
 
 root不一致、私的未受信申告、未認証資料は算術有罪としない。反証成立、客観的な供給義務違反、偽異議、Panel停止、未検証終了を区別する。一人の合法経路を他者の先着予約・重複claimで排除しない。無効packetの棄却で既存caseを閉じず、共有資料のIDで申立人ごとの権利を吸収しない。
 
 ### 13.5 最低一件の完全承認と検証先行Final
 
-今回採択した新profileのlogicalな最低肯定数を **k_min = 1** とする。選出された有資格者の完全検証承認一件以上、必須局所検査、cold取得から全体検査・異議提出までの機会、Qの解消、依存・資金・原期限がそろった場合だけ、[20](rfc-v2/0020-verification-gated-final-and-adversarial-models.md)の単一gateで成功Finalへ進む。一件の署名直後に成功へ進めず、全員の受領・署名を別名で必須条件へ戻さない。最低承認数1はPanel人数1の採択ではない。旧75／41、旧抽選上限、旧署名と稼働設定を変更しない。
+今回採択した新profileのlogicalな最低肯定数を **k_min = 1** とする。選出された有資格者の完全検証承認一件以上、必須局所検査、cold取得から全体検査・異議提出までの機会、Qの解消、依存・資金・原期限がそろった場合だけ、[20](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0020-verification-gated-final-and-adversarial-models.md)の単一gateで成功Finalへ進む。一件の署名直後に成功へ進めず、全員の受領・署名を別名で必須条件へ戻さない。最低承認数1はPanel人数1の採択ではない。旧75／41、旧抽選上限、旧署名と稼働設定を変更しない。
 
 資料不足や検証未完了は、反証を完成できなくても成功不可である。規定期限で未検証Abortと契約別精算へ進め、計算不正と推定しない。原受理a、notice a+3,120、係争hard a+10,000を維持し、取得・receipt・交代で時計をresetしない。収集と保持は別の義務である。
 
@@ -489,14 +548,14 @@ cache、固定後抽選の有限batch、初回commitされた上限付き計算�
 EXEC_TXの生成目標を1 BPS、slot幅を1,000 ms、global slotの正規ブロックを最大1つとする。
 有効credit、事前公開schedule、適格producer、検証・伝播・包含容量を前提とする。
 modelごと・producerごとの1 BPSを合算せず、重複候補・再送を達成数へ数えない。
-目標は[10](rfc-v2/0010-dag-consensus-and-native-settlement.md)の運用条件と測定分母を付けて評価する。
+目標は[10](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0010-dag-consensus-and-native-settlement.md)の運用条件と測定分母を付けて評価する。
 
 1 BPS、TPS、暫定実行の遅延、本体受理の遅延、不可逆決済の遅延は別の指標である。
 既存の本体／Heartbeat、DAA、報酬周期、court期限を1秒へ置き換えない。
 
 ### 14.2 PALW仕事から有限creditへ
 
-[07](rfc-v2/0007-claims-exec-and-answer-accounting.md)の単一gateで、成功Final、有効認証、
+[07](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0007-claims-exec-and-answer-accounting.md)の単一gateで、成功Final、有効認証、
 成熟、依存、資本・bond予算、失効を確認して期限付きExecCreditを一度だけ発行する。
 Finalの一覧・snapshot・slice・scheduleを別の発行根拠にしない。
 空slotや供給不足を解消するために、未認証仕事や期限切れの権利を復活させない。
@@ -516,7 +575,7 @@ validatorの包含規則はlocalな受信秒から独立させ、1秒の署名�
 
 ### 14.4 courtとEXECを合算した資源計画
 
-[05](rfc-v2/0005-bounded-resources-and-long-context.md)に従い、依存DAGの最長経路、
+[05](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0005-bounded-resources-and-long-context.md)に従い、依存DAGの最長経路、
 全合法分岐・複数claimの総需要、保証供給、期限内に実行可能な予約scheduleを同時に確認する。
 owner専有枠の順番待ちを公開者の必須経路にせず、認証共通資料と独立処理の並列化を使う。
 真の依存、cold取得、包含、reorg・再起動、保持義務は残す。

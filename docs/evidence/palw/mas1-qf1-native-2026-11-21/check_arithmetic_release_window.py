@@ -3,8 +3,6 @@ import argparse
 import hashlib
 import json
 import re
-import subprocess
-from contextlib import contextmanager
 from itertools import chain
 from pathlib import Path
 
@@ -120,22 +118,6 @@ def verify(root, window, log):
                 blocks=count, window_sha256=digest.hexdigest(), observations=observations)
 
 
-@contextmanager
-def open_holder_replay(root):
-    """Read the supplied combined history, including any holder extension."""
-    plain = root / "combined.jsonl"
-    if plain.exists() or plain.is_symlink():
-        with plain.open("rb") as stream:
-            yield stream
-        return
-    with (root / "combined.jsonl.zst").open("rb") as source, subprocess.Popen(
-        ["zstd", "-dc"], stdin=source, stdout=subprocess.PIPE
-    ) as decoder:
-        with decoder.stdout as stream:
-            yield stream
-        require(decoder.wait() == 0, "invalid compressed holder history")
-
-
 def publication_parent(root, window):
     """Check holder zero's extension of the terminal window against the five readers' common input."""
     terminal = window["observations"][-1]
@@ -144,7 +126,7 @@ def publication_parent(root, window):
     blue = terminal["blue"]
     count = window["blocks"]
     digest = hashlib.sha256()
-    with open_holder_replay(root) as combined, (root / "extension.jsonl").open("rb") as extension:
+    with (root / "combined.jsonl").open("rb") as combined, (root / "extension.jsonl").open("rb") as extension:
         for _ in range(count):
             line = combined.readline()
             require(line.endswith(b"\n"), "truncated certified window")

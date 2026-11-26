@@ -1,5 +1,44 @@
 # RFC-0063 — 追加モデル限定MisakaOption・50%買上げ・5%/3%手数料・直接移転
 
+<!-- BMR1-ADOPTED-20261126-BEGIN -->
+## 2026-11-26 最終訂正 — BFT継続5%・モデル恒久廃止と用途別bond
+
+**ADOPTED_DESIGN_NOT_ACTIVATED**。[RFC0069](0069-bft-model-retirement-and-role-bonds.md)／[ADR0237](../adr/0237-bft-model-retirement-and-role-bonds.md)／[BMR1移行](../governance/model-retirement-transition.md)をBFTの継続報酬・恒久廃止・用途別bond処理の正本とする。最新配分は同一coinbase原資Cの50/20/20/5/5であり、BFTの通常継続報酬は**`F=floor(50C/1000)`（5%）**、Panel/Gate CのMISAKA枠は**`P=floor(50C/1000)`（5%）**。同日途中の10%と可変W/P前段を撤回する。残るPOSITION購入70%とMISAKA LP20%はRFC0068の同じ一回分割・残差規則に従い、5%をさらに二重控除しない。検証者5%内の役割配分は既存の正規planで決める。
+
+正規BFTのモデル恒久廃止で、当該永久LP内actual MISAKA・登録者責任bond・MINING用途bond・未確定mining報酬を100%burn/失効させる。**全Panel/Gate C検証用途bondは、不正者も含め一律にBFT廃止burnから保護**し、個人不正はCourtの個別slashへ分離する。正当に成立した検証報酬の支払を維持し、他モデル資産へ影響させない。兼任は用途別lot（MINING6,000だけburn、PANEL4,000は保護）とし、重複担保・責任中の用途変更は禁止する。
+
+通常のLP撤去禁止を維持し、canonical廃止のactual reserve burnだけを限定例外にする。BFTの没収受取・廃止bountyは0。継続5%報酬を没収額に連動させない。可逆Pause/Resumeと区別し、旧停止専用・LP絶対不処分の記述をこのscopeだけ置換する。旧profile/native/履歴を保持し、BMR1実装・移行・有効化は別工程とする。
+
+**個別Court slashの実回収額は別会計。** 対象offenceから実際に回収したMISAKAをSとし、Panel/Gate C合計の報酬を`E=floor(490S/1000)`、残り`T=S-E`をburnとする（名目49%/51%、端数はburn）。49%は両役割の合計であり、それぞれ49%ではない。不正発見・立証の資格を認証したplanで一回配分し、不正本人の自己slash受領と同一offenceの二重報酬を禁止する。BFTモデル廃止の100%burn資産をSへ加えず、BFTの没収受取・廃止bountyは0のまま。検証bondがBFT一律burnから保護されることは、本人のCourt個別slash免除ではない。
+<!-- BMR1-ADOPTED-20261126-END -->
+
+<!-- MOE3-ADOPTED-20261126-BEGIN -->
+## 2026-11-26 最終訂正 — 全モデル統一・小数POSITION・50/20/20/5/5
+
+**ADOPTED_DESIGN_NOT_ACTIVATED**。[RFC0068](0068-fractional-position-miner-rewards.md)／[ADR0236](../adr/0236-fractional-position-miner-rewards.md)／[MOE3適用・移行](../governance/fractional-position-economics-transition.md)を新経済の正本とする。ユーザーの最新指定は、対象coinbase原資Cの**50%をMiner用POSITION購入、20%をLP用POSITION購入、20%をMISAKAのLP、5%をPanel/Gate CへMISAKA、5%をBFTへMISAKA**である。Minerと検証者の受取資産を分け、5%枠内のPanel/Gate C配分は認証済みplanに従う。新しい半々配分等を暗黙設定しない。
+
+整数分割は`F=floor(50C/1000)`、`P=floor(50C/1000)`、`A=floor(200C/1000)`、`J=floor(200C/1000)`、`D=C-F-P-A-J`、`B=D+J`。FがBFT、Pが検証者、AがLP用MISAKA、JがLP用POSITION購入原価、DがMiner用購入原価であり、**通貨の全丸め残差はD**へ置く。B（名目70%）を一括購入し、購入qから`ell=floor(q*J/B)`をLP、`m=q-ell`をMinerへ配る（B>0）。単一モデルにC全額を割り当て、かつCが20の倍数の例ならell=floor(2q/7)で名目2/7 LP・5/7 Minerとなるが、端数時も無条件に2q/7としない。`C=B+A+P+F`、`q=ell+m`を保つ。POSITIONの50%/20%相当は取得原価の按分であり、換金額の保証ではない。
+
+全モデルを係数1.0・各モデルの一意市場・MAD2管理へ統一する。新fork特別区分、追加モデル専用κ、coreの市場/報酬免除、genesisのBFT管理免除を継承しない。originは履歴として保存し、genesisの差は正規creatorがいない点だけとする。POSITIONは小数8桁、`1 POSITION=100,000,000 atoms`として固定精度整数で計算する。
+
+通常AMMはburn5%を維持し、creatorありの総手数料1%/名目net94%、正規genesisのcreatorなしは0%/名目net95%とする。不存在creatorの1%を徴収・追加burnしない。内部購入・LP・配布の追加AMM feeは0。通常の永久LP撤去禁止・claim検証・共通発行/資本/責任capを維持し、BMR1正規廃止の限定burnは後続規範に従う。
+
+同日途中の「80%購入・q/4 LP・60%相当Miner」「Wから可変Panel枠を引いてRへ」「BFT10%」は**今回の固定50/20/20/5/5に置換済み**であり、新規受理に使わない。旧MOE1/MOE2のwhole数量・30/20/50・owner3%・旧claim/wire/native/過去試験は元profileの記録として保持する。MOE3のnative接続・移行実行・本番有効化の完了ではない。
+
+一般/複数モデルでは、RFC0068 §4.3で一度分割したCの各legを結合按分し、各モデルの実予算比`floor(q_i J_i/B_i)`でLP数量を求める。Cが20で割り切れるだけでは各モデルの比率が2/7になるとは限らない。
+<!-- MOE3-ADOPTED-20261126-END -->
+
+<!-- MAD2-ADOPTED-20261123-BEGIN -->
+## 2026-11-23 後続採択 — MAD2の採用経路とBFT管理範囲
+
+[RFC0067](0067-model-admission-kernel-auto-and-bft-decision.md)をモデル採用・管理の後続正本とする。追加モデルはkernel自動審査又は証明提出なしのBFT YES/NOで採用する。旧一律UNKNOWN禁止・BFT停止専用規則はAUTO側と旧profileの履歴に限定する。
+
+**モデル管理の範囲。** 元のGENESIS_ORIGINALはBFTの採用・変更・停止・解除の対象外とする。ADDITIONALは自動/BFTの採用経路にかかわらずBFT管理対象。BFT YESでFORK_DESIGNATEDを追加でき、genesis同様のOptionなし・Miner=Rを適用するが、BFT停止・正規解除の対象である。停止免除を後付けGENESIS指定やaliasから作らず、個別claimの検証は全分類で維持する。
+
+経済比率・永久LP・過去claimは保持する。状態はADOPTED_DESIGN_NOT_ACTIVATEDであり、実装・投票・公開activationの完了ではない。
+<!-- MAD2-ADOPTED-20261123-END -->
+
+
 <!-- MOE2-ADOPTED-20261120-BEGIN -->
 ## 2026-11-20 後続採択 — MOE2の30%購入・20%永久流動性・50%残余
 
@@ -15,8 +54,8 @@
 - 状態: **ADOPTED_DESIGN_NOT_ACTIVATED**。経済規範の採択であり、native/EVM実装、検証、既存市場の移行、公開有効化の完了ではない。
 - 論理profile: **MOE1**（MisakaOption Economics）。wire値、object tag、fence、activation heightは未割当。
 - 判断記録: [ADR-0231](../adr/0231-additional-model-option-economics.md)
-- 現行会計の正本: [RFC-v2-0011](../rfc-v2/0011-bond-budgets-fees-and-payments.md)
-- 接続: [モデル階層04](../rfc-v2/0004-model-tiers-and-annual-catalog.md)、[会計07](../rfc-v2/0007-claims-exec-and-answer-accounting.md)、[Final20](../rfc-v2/0020-verification-gated-final-and-adversarial-models.md)、[TB1](0061-palw-internal-threshold-beacon.md)、[FOW1](0062-palw-function-output-and-work-admissibility.md)
+- 現行会計の正本: [RFC-v2-0011](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0011-bond-budgets-fees-and-payments.md)
+- 接続: [モデル階層04](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0004-model-tiers-and-annual-catalog.md)、[会計07](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0007-claims-exec-and-answer-accounting.md)、[Final20](https://github.com/MISAKA-BTC/misakas/blob/7ad72a9e0795586d50e0d1b9cbb99a222c500a33/docs/rfc-v2/0020-verification-gated-final-and-adversarial-models.md)、[TB1](0061-palw-internal-threshold-beacon.md)、[FOW1](0062-palw-function-output-and-work-admissibility.md)
 
 ## 0. 採択する経済契約
 
@@ -48,8 +87,8 @@ MisakaOption / ModelPositionを有効にする対象は**追加登録モデル�
 
 `ModelEconomicsClass`はnativeの登録identityと有効なcatalogから解決する論理分類であり、callerが任意に指定するenumではない。
 
-1. `GENESIS`: 固定model IDとartifact rootがgenesis editionに一致する。
-2. `FORK_DESIGNATED`: genesis以外で、有効化済みの正式catalogが同じmodel IDとartifact rootを指定する。softforkおよび既存制度の年次fork指定を含み、正式指定の1.0モデルを追加モデル扱いにしない。
+1. `GENESIS`: chain開始時の不変manifest entry、固定model ID、artifact rootがgenesis editionに一致する。BFTによる追加・変更・停止・解除の対象外であり、開始後のGENESIS追加や再分類を禁止する。
+2. `FORK_DESIGNATED`: genesis以外で、有効化済みの正式catalogが同じmodel IDとartifact rootを指定する。MAD2ではRFC0067のBFT YESで新しいforkモデルを指定でき、元genesisと同じOption対象外・Miner=Rを適用する。BFT停止・解除の対象であり、genesis免除は与えない。旧softfork/年次catalogは明示移行で根拠を保持し、正式指定の1.0モデルを追加モデル扱いにしない。
 3. `ADDITIONAL`: 有効な追加登録であり、上記二集合のいずれにも属さない。
 4. 不明なidentity、root不一致、未認証catalog、未知版は拒否する。ADDITIONAL又はGENESISへ推測で分類しない。
 
@@ -211,7 +250,7 @@ GENESIS/FORK_DESIGNATEDはMisakaOptionのmembership対象ではない。モデ�
 - ADDITIONALの既存残高・retired量・実reserve・元seed・既存支払権利は保存し、移行の前後で保存則を照合する。移行時点で全対象に§1.3の一意市場不変条件を確認する。旧snapshotに欠落があれば、明示したmigration検証・修復を有効化前に完了し、正常な後付け市場作成待ちへ移さない。過去の非譲渡残高を二重発行せず、新しい移転機能から同じnative残高を扱う。
 - **GENESIS/FORK_DESIGNATEDにはOption市場・残高・allowance・未清算義務を持ち越さない。** 旧状態にそれらがある場合は、明示した移行計画で既存権利と資金を清算し、その完了を新経済規則のactivation gateにする。未完了なら該当切替は有効化しない。
 - coreモデルの旧市場をsell-onlyとして新profileで残すこと、未知価格で保有者を強制償還すること、無同意の没収、reserve不足を新規発行で埋めることを本RFCから許可しない。旧履歴のread-only表示は保持できる。
-- ADDITIONALが将来FORK_DESIGNATEDになる場合も、正式指定が経済上有効になる前に旧additional claim・pair・holder/allowance・役務義務のdrainを完了する。未完了の正式指定を先に適用し、後で100%例外を作らない。
+- GENESISへの後付け指定は認めない。ADDITIONALが将来BFT指定によりFORK_DESIGNATEDになる場合も、正式指定が経済上有効になる前に旧additional claim・pair・holder/allowance・役務義務のdrainを完了する。未完了の正式指定を先に適用し、後で100%例外を作らない。
 
 直接移転、native/EVM原子実行、全consumer、資源・支払原資、既存残高移行、復旧を実装・検証するまでMOE1は未有効化である。各stageの実装・測定・採択・activationを別に記録する。
 

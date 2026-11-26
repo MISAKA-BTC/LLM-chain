@@ -45,13 +45,13 @@ status[('rfc','0061')]='ADOPTED_DESIGN_NOT_ACTIVATED / TB1用途別乱数'
 status[('rfc','0062')]='ADOPTED_DESIGN_NOT_ACTIVATED / FOW1コア出力・費用適格性'
 status[('adr','0229')]='ADOPTED_DESIGN_NOT_ACTIVATED / TB1選択・移行'
 status[('adr','0230')]='ADOPTED_DESIGN_NOT_ACTIVATED / FOW1登録・一回会計'
-status[('rfc','0063')]='旧MOE1記録 / 新規30%買付・20%永久LPはRFC0064/ADR0232優先、未有効化'
-status[('adr','0231')]='旧MOE1判断記録 / 新規30%買付・20%永久LPはRFC0064/ADR0232優先、未有効化'
-status[('rfc','0064')]='ADOPTED_DESIGN_NOT_ACTIVATED / MOE2整数買付・永久流動性・余剰burn'
-status[('adr','0232')]='ADOPTED_DESIGN_NOT_ACTIVATED / MOE2非償還receipt・有限終端・分類制約'
-for n in ['0087','0089','0091','0095','0101','0114','0124','0177','0179']:
- status[('adr',n)]='ADOPTED_DESIGN_NOT_ACTIVATED / MOE2経済条項適用・旧採択と実装履歴は別保存'
-moe2_notice='> **経済条件の後続正本。** [MOE2適用・移行契約](../governance/model-option-economics-transition.md)とRFC0064/ADR0232を優先します。追加モデルの30%買付・20%永久LP・余剰Position burn、整数残差のworker配分、追加登録時の市場原子生成、coreのR全額Miner配分を採択済み・未有効化として扱います。通常AMMの5%/3%、直接移転とTB1/FOW1の正当性・乱数・採掘適格性・Court条件は維持します。旧MOE1の50%取得・全retireと過去実装は[保存原本と改訂記録](../maintenance/revisions/2026-11-20-permanent-liquidity/README.md)で追跡し、新規MOE2のfallbackにしません。\n\n'
+status[('rfc','0063')]='旧MOE1記録 / 新経済はRFC0068/ADR0236のMOE3優先、未有効化'
+status[('adr','0231')]='旧MOE1判断記録 / 新経済はRFC0068/ADR0236のMOE3優先、未有効化'
+status[('rfc','0064')]='旧MOE2記録 / MOE3の精度・配分・feeはRFC0068優先'
+status[('adr','0232')]='旧MOE2判断記録 / MOE3はADR0236、永久LP保護を継承'
+for n in ['0087','0089','0090','0091','0095','0101','0114','0124','0162','0177','0179']:
+ status[('adr',n)]='MOE3経済はRFC0068/ADR0236優先 / 旧採択・実装履歴を保持'
+moe2_notice='> **モデル・経済条件の最新正本。** [MOE3適用・移行](../governance/fractional-position-economics-transition.md)とRFC0068/ADR0236の最終50/20/20/5/5を適用します。同一CからMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA LP20%、Panel/Gate C MISAKA5%、BFT MISAKA5%。F/P/A/Jをfloor、Dを残差、B=D+Jで70%一括購入、LP量floor(qJ/B)・Miner残差。全モデル1.0・一意市場・小数8桁・MAD2管理、通常burn5%/creator1%又は0%を維持します。同日途中の80/20/q4・W/P前段・BFT10%は置換済みです。設計採択・未native有効化。\n\n'
 status[('rfc','0065')]='ADOPTED_DESIGN_NOT_ACTIVATED / MAS1構造・実用性検査・BFT安全停止'
 status[('adr','0233')]='ADOPTED_DESIGN_NOT_ACTIVATED / MAS1限定停止権限・UNKNOWN閉鎖'
 status[('adr','0180')]='台帳BFT禁止を維持 / ADR0233のモデル安全停止を限定追加'
@@ -61,6 +61,28 @@ status[('rfc','0066')]='ADOPTED_DESIGN_NOT_ACTIVATED / QF1 Qwen3整数実行・3
 status[('adr','0234')]='ADOPTED_DESIGN_NOT_ACTIVATED / QF1位置・codec固定、費用・品質未認定'
 qf1_notice='> **Qwen向け具体profile。** [QF1適用・移行](../governance/qwen-fow1-profile-transition.md)とRFC0066/ADR0234が36層Qwen3の整数実行・37-vector Readoutを固定します。費用定理・G-USE・native有効化は未完で、MAS1のUNKNOWN停止を維持します。\n\n'
 moe2_notice=qf1_notice+moe2_notice
+status[('rfc','0067')]='ADOPTED_DESIGN_NOT_ACTIVATED / MAD2自動kernel採用又はBFT YES/NO・証明提出不要'
+status[('adr','0235')]='ADOPTED_DESIGN_NOT_ACTIVATED / MAD2二経路・技術互換とclaim検証を維持'
+status[('rfc','0065')]='MAS1自動審査・停止 / MAD2のBFT採用はRFC0067優先'
+status[('adr','0233')]='MAS1の履歴 / BFT採用の追加はADR0235優先'
+status[('adr','0180')]='台帳BFT禁止を維持 / モデル採用と停止はADR0235/0233'
+moe2_notice='> **モデル採用経路の継承。** [MAD2適用・移行](../governance/model-admission-dual-route-transition.md)のkernel自動採用/BFT YES・NOを継承します。MOE3ではgenesisを含む全モデルを同じ管理対象とし、旧GENESIS免除とforkの特別経済区分は旧profileに限定します。技術互換・個別claim検証を維持します。\n\n'+moe2_notice
+status[('rfc','0017')]='旧二階層の記録 / MOE3全モデル1.0はRFC0068優先'
+status[('rfc','0019')]='旧年次fork制度の記録 / MOE3は同じ追加手続'
+status[('rfc','0067')]='MAD2二経路を継承 / MOE3はgenesisを含め管理対象、RFC0068優先'
+status[('adr','0235')]='MAD2採用経路を継承 / origin別免除はMOE3で廃止'
+status[('rfc','0053')]='旧burn停止規則 / MOE3全モデル・専用BFT ResumeはRFC0068 §2.4優先'
+status[('adr','0221')]='旧追加限定burn停止 / 共通化と解除権限はADR0236優先'
+status[('rfc','0068')]='ADOPTED_DESIGN_NOT_ACTIVATED / 全モデル1.0・小数POSITION・最終50/20/20/5/5'
+status[('adr','0236')]='ADOPTED_DESIGN_NOT_ACTIVATED / 固定5leg・合計70%購入・取得原価比LP・creator1%又は0%'
+status[('rfc','0069')]='ADOPTED_DESIGN_NOT_ACTIVATED / BMR1継続BFT5%・恒久廃止・用途別bond'
+status[('adr','0237')]='ADOPTED_DESIGN_NOT_ACTIVATED / 検証bond保護・Court個別slash・廃止bountyなし'
+moe2_notice='> **BFT継続報酬・恒久廃止の後続正本。** [BMR1移行](../governance/model-retirement-transition.md)とRFC0069/ADR0237を優先します。BFTは共通C分割の5%継続報酬、Panel/Gate Cは5% MISAKA。正規モデル廃止で対象LP内actual MISAKA・登録者責任bond・MINING bond・未確定mining報酬を100%burn/失効。全検証bondは不正者も一律BFTburn対象外、個人不正はCourt個別slash、実回収MISAKAの49%をPanel/Gate C合計・残差51%burn。自己slash受領と同一offence二重報酬を禁止。正当な検証報酬と他モデルを保護、用途別lot分離・重複担保/責任中用途変更禁止。BFTは没収を受け取らず廃止bounty0。旧10%と可変W/P前段は置換済みです。\n\n'+moe2_notice
+status[('adr','0027')]='旧slash規則を保持 / 新個別Court49/51はRFC0069優先'
+status[('adr','0032')]='旧報酬/escrow記録 / 新Panel・Gate C合計49%とburn51%はADR0237優先'
+status[('rfc','0014')]='個別反証責任を継承 / 新回収分配49/51はRFC0069優先'
+status[('rfc','0070')]='PROPOSED_DESIGN_NOT_ACTIVATED / MWA1モデル仕事量・FOW1報酬・EXEC credit'
+status[('adr','0238')]='PROPOSED_DESIGN_NOT_ACTIVATED / 共通meter・固定target・比例原資'
 existing_catalog=D/'maintenance/decision-catalog.json'
 if existing_catalog.exists():
  for row in json.loads(existing_catalog.read_text()).get('records',[]):
@@ -69,7 +91,7 @@ records=[]
 for kind in ['adr','rfc']:
  files=sorted(p for p in (D/kind).glob('*.md') if re.match(r'^\d{4}-',p.name));groups=defaultdict(list)
  index='# '+kind.upper()+' 番号順索引\n\n[入口](README.md) / [トピック別](TOPICS.md) / [番号台帳](../maintenance/numbering.md)。自動生成の探索用索引です。原文の過去のStatusを現在の稼働保証へ昇格させません。\n\n'
- index+='> **旧番号の履歴索引と後続採択。** 現行の閲覧・更新先は ['+kind.upper()+' v2](../'+kind+'-v2/README.md)。[旧→新対応表](../'+kind+'-v2/MAPPING.md)。新規採掘の後続正本は [TB1/FOW1移行契約](../governance/palw-tb1-fow1-transition.md)。RFC61/62・ADR229/230は設計採択済み・未有効化であり、旧sourceを新規受付へfallbackしない。\n\n'
+ index+='> 新規採掘は [TB1/FOW1移行契約](../governance/palw-tb1-fow1-transition.md) を参照してください。\n\n'
  index+=moe2_notice
  index+='**画像・動画（RFC-0003）とモデル改善（RFC-0004）はmainnet後へ延期・当面無効。** [現行方針](../governance/post-mainnet-scope.md)。\n\n| 番号 | 文書 | 状態の入口 |\n| --- | --- | --- |\n'
  for p in files:
@@ -78,7 +100,7 @@ for kind in ['adr','rfc']:
   index+='| '+kind.upper()+'-'+n+' | '+ref('docs/'+kind+'/INDEX.md',p,short[:90]+('…' if len(short)>90 else ''))+' | '+st+' |\n'
  (D/kind/'INDEX.md').write_text(index)
  text='# '+kind.upper()+' トピック別索引\n\n[番号順](INDEX.md) / [入口](README.md)。分類は探索用で、採用状態・権威の順位ではありません。\n\n'
- text+='> **旧番号の履歴索引と後続採択。** 現行の閲覧・更新先は ['+kind.upper()+' v2](../'+kind+'-v2/README.md)。[旧→新対応表](../'+kind+'-v2/MAPPING.md)。新規採掘は [TB1/FOW1移行契約](../governance/palw-tb1-fow1-transition.md) を優先する。\n\n'
+ text+='> 新規採掘は [TB1/FOW1移行契約](../governance/palw-tb1-fow1-transition.md) を参照してください。\n\n'
  text+=moe2_notice
  for top,items in sorted(groups.items()):
   text+='## '+top+'\n\n'+'\n'.join('- '+ref('docs/'+kind+'/TOPICS.md',p,kind.upper()+'-'+n+' — '+short[:100]) for p,n,short in items)+'\n\n'
