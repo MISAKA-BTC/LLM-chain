@@ -1887,3 +1887,17 @@ scripts/drills/measure_s3_wal_archive.py に停止snapshotの親とscratchディ
 復旧ごとに、有効な全キーと値をWALを無効にして独立再生した参照DBと順序付きで全件照合し、各値を保存元の台帳にも照合した。範囲削除を含むバッチもnativeのまま再生した。Rust 1.93.0、locked/offlineのkaspa-database integration test sealed_wal_replay をピア別に順次実行し、25.00秒・29.59秒・31.60秒で成功。再現には MISAKA_S3_WAL_FIXTURE に使い捨てのコピー、MISAKA_S3_WAL_FIRST に表の開始sequenceを指定する。
 
 これは3ピアで保持されていたWAL末尾の再生である。過去から残る全SSTを含む台帳の再構築、物理電源断、実負荷でのcompactionとWALの同時ピーク、公開運用の長期容量予算は未検証。
+
+### S3実WriteBatchの再生中にWAL・compaction入力・出力が重なる割当
+
+DAA 8703の3ピアそれぞれで、前節と同じ保存世代のconsensus-001をscratchにcloneし、全ファイルのSHA-256をmanifestと照合した。各コピーの保持WAL末尾をPRUNED_PALW設定の空DBに再生した。バッチ数の先頭約3分の2を3回に分けてflushして入力SSTを作り、自動compactionを停止した状態で手動compactionを開始した。RocksDBがcompaction実行中と報告してから残りのバッチを書き、WALを同期した。1回のディレクトリ走査の前後でnative counterが正、かつWAL・元の入力SST・新しい出力SSTの割当がすべて正の観測を集計した。
+
+| peer | 重なりの観測数 | 最大観測時DB全体（B） | 同時点のWAL（B） | 入力SST（B） | 出力SST（B） | 完了後DB全体（B） |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 735 | 110,157,824 | 37,445,632 | 63,631,360 | 9,011,200 | 46,534,656 |
+| 1 | 739 | 109,735,936 | 37,019,648 | 63,635,456 | 9,011,200 | 46,108,672 |
+| 2 | 944 | 120,942,592 | 37,449,728 | 73,355,264 | 10,067,968 | 47,595,520 |
+
+全3件で完了後の入力SSTの割当は0 Bとなり、新しいSSTとWALが残った。DBを閉じて再オープンし、独立再生した参照DBと全キー・値を比較した。peer順に692・692・718行が一致し、各値は保存台帳とも一致した。上表は隔離DBのファイル割当で、測定は各ピア順次。DB全体にはWAL・SST以外の管理ファイルも含む。
+
+再現は前節と同じピア別の MISAKA_S3_WAL_FIXTURE・MISAKA_S3_WAL_FIRST を指定し、Rust 1.93.0で cargo test --locked --offline -p kaspa-database --test sealed_wal_replay -- --exact sealed_wal_compaction_overlap --ignored --nocapture --test-threads=1 を実行する。3件とも成功（13.97秒、15.07秒、15.97秒）。観測間の瞬間最大、S3の既存全SSTとblobを抱えた通常運転時のcompaction、IBD stagingとの三者重複、公開用30 GB予算の充足は未検証。
