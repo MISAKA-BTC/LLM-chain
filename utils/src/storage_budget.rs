@@ -858,6 +858,9 @@ impl StorageBudget {
             }
             walk(top, &mut charge)?;
         }
+        // Compaction may remove optional descendants during a walk. The managed
+        // root itself must still be readable, even if an outer assignment covered it.
+        std::fs::read_dir(&self.config.root)?;
         Ok(out)
     }
 }
@@ -1315,6 +1318,30 @@ mod tests {
         let recovered = budget.refresh();
         assert!(recovered.usage_known && !recovered.paused);
         assert_eq!(recovered.scanned, normal.scanned);
+        assert!(budget.reserve(StorageCategory::Logs, 1).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_managed_root_preserves_usage_until_it_returns() {
+        let dir = tempdir("missing-root");
+        let root = dir.join("home");
+        let offline = dir.join("offline");
+        write_file(&root.join("court"), MB);
+        let budget = budget_50mb(&root, 100 * MB);
+        let before = budget.refresh();
+        assert!(before.usage_known && before.charge_total > 0);
+        budget.register_reclaimer(FnReclaimer::new("unexpected collection", |_| panic!("missing root triggered deletion")));
+        std::fs::rename(&root, &offline).unwrap();
+        assert_eq!(budget.reserve_after_reclaim(StorageCategory::Logs, 1).unwrap_err().reason, StorageRefusalReason::UnknownUsage);
+        let missing = budget.refresh();
+        assert!(missing.paused && !missing.usage_known);
+        assert_eq!((missing.scanned, missing.headroom), (before.scanned, 0));
+        assert!(budget.reserve(StorageCategory::Logs, 1).is_err());
+        std::fs::rename(offline, &root).unwrap();
+        let restored = budget.refresh();
+        assert!(restored.usage_known && !restored.paused);
+        assert_eq!(restored.scanned, before.scanned);
         assert!(budget.reserve(StorageCategory::Logs, 1).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
