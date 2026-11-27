@@ -568,7 +568,22 @@ pub fn palw_private_fow1_public_final_genesis(
     plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan,
     panel: Hash64,
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
-    mad2_ledger_genesis(base, plan, panel, PUBLIC_FINAL_MARKER)
+    if plan.isolation == Hash64::default() {
+        return Err("empty private assignment");
+    }
+    palw_private_fow1_public_final_genesis_for_ids(base, plan.id(), panel)
+}
+
+/// Reconstruct the private network identity from the two verified genesis commitments.
+pub fn palw_private_fow1_public_final_genesis_for_ids(
+    base: &crate::config::genesis::GenesisBlock,
+    plan: Hash64,
+    panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    if panel == Hash64::default() {
+        return Err("empty private panel policy");
+    }
+    isolated_g14_genesis(base, plan, &[PUBLIC_FINAL_MARKER, panel.as_byte_slice()].concat())
 }
 
 fn mad2_ledger_genesis(

@@ -7,7 +7,7 @@ use kaspa_consensus_core::{
     palw_tb1::{bootstrap::Tb1BootstrapPlan, panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id},
 };
 use kaspad_lib::private_integration::{
-    enroll_private_tb1_holder, private_tb1_native_params, private_tb1_params, private_tb1_short_params,
+    enroll_private_tb1_holder, private_fow1_public_final_params, private_tb1_native_params, private_tb1_params, private_tb1_short_params,
 };
 use std::{
     fs,
@@ -23,6 +23,7 @@ fn fixture_params(
 ) -> Result<kaspa_consensus_core::config::params::Params, String> {
     match profile {
         "tb1-v1" => private_tb1_params(salt, config),
+        "fow1-public-final-v1" => private_fow1_public_final_params(salt, config),
         "tb1-short-v1" => private_tb1_short_params(salt, config),
         "tb1-native-v1" => private_tb1_native_params(salt, config),
         _ => Err("unknown TB1 fixture profile".into()),

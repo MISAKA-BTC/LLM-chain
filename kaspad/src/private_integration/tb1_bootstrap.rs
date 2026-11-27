@@ -16,11 +16,14 @@ pub(super) enum Tb1Profile {
     Legacy,
     Native,
     Short,
+    PublicFinal,
 }
 
 impl Tb1Profile {
     pub(super) fn of_params(params: &Params) -> Self {
-        if params.palw_dns_retirement.is_none() {
+        if params.private_fow1_public_final() {
+            Self::PublicFinal
+        } else if params.palw_dns_retirement.is_none() {
             Self::Legacy
         } else if params.private_moe2_registration_from() == Some(1) {
             Self::Short
@@ -42,23 +45,29 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         .coinbase_payload
         .strip_suffix(b"misaka-palw-t12-drill")
         .ok_or("TB1 requires an ordinary drill salt without another private genesis profile")?;
+    let short_schedule = matches!(profile, Tb1Profile::Short | Tb1Profile::PublicFinal);
     if profile != Tb1Profile::Legacy {
         // Commit the choice of native-settlement rules into the genesis as well
         // as the consensus fingerprint. The original enrollment cannot reopen here.
         params.genesis.coinbase_payload = Box::leak(
-            [params.genesis.coinbase_payload, if profile == Tb1Profile::Short { b"TB1SHT1" } else { b"TB1NAT1" }]
+            [params.genesis.coinbase_payload, if short_schedule { b"TB1SHT1" } else { b"TB1NAT1" }]
                 .concat()
                 .into_boxed_slice(),
         );
     }
-    params.genesis = palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel).map_err(str::to_owned)?;
+    params.genesis = if profile == Tb1Profile::PublicFinal {
+        kaspa_consensus_core::palw_g14_gates_v1::palw_private_fow1_public_final_genesis_for_ids(&params.genesis, plan, panel)
+    } else {
+        palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel)
+    }
+    .map_err(str::to_owned)?;
     if params.genesis.coinbase_payload.len() > params.max_coinbase_payload_len {
         return Err("TB1 genesis exceeds coinbase payload limit".into());
     }
     if params.private_tb1_bootstrap_plan() != Some(plan) || params.private_tb1_panel_policy() != Some(panel) {
         return Err("TB1 genesis did not commit the exact plan and PANEL policy".into());
     }
-    if profile == Tb1Profile::Short {
+    if short_schedule {
         use kaspa_consensus_core::config::params::{
             ForkActivation, PALW_T12_FULL_BOND_BUDGET_ENTRY, PALW_T12_FULL_GATE_C_ENTRY, PALW_T12_FULL_MODEL_TIER_ENTRY,
             PALW_T12_FULL_PROBABILISTIC_CONSTRAINTS_ENTRY, PALW_T12_G14_GATE_C_ATTESTOR_LIABILITY_ENTRY, PALW_T12_G14_MODEL_BOND_ALLOCATION_ENTRY,
@@ -114,9 +123,16 @@ pub fn private_tb1_short_params(salt: &PalwDrillSaltV1, directory: &Path) -> Res
     bootstrap_params(salt, directory, Tb1Profile::Short)
 }
 
+pub fn private_fow1_public_final_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    bootstrap_params(salt, directory, Tb1Profile::PublicFinal)
+}
+
 fn bootstrap_params(salt: &PalwDrillSaltV1, directory: &Path, profile: Tb1Profile) -> Result<Params, String> {
     let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
     let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
+    if profile == Tb1Profile::PublicFinal && (plan.isolation == Hash64::default() || policy.seats != 1) {
+        return Err("public Final requires an isolated TB1 plan and one selected replay seat".into());
+    }
     let params = params_for_ids(salt, plan.id(), policy.id(), profile)?;
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     plan.rounds(domain.as_bytes()).map_err(|e| e.to_string())?;
@@ -173,6 +189,18 @@ mod tests {
         let p = private_tb1_params(&salt, path).unwrap();
         let native = private_tb1_native_params(&salt, path).unwrap();
         let short = private_tb1_short_params(&salt, path).unwrap();
+        assert!(private_fow1_public_final_params(&salt, path).is_err());
+        let mut one_seat = policy.clone();
+        one_seat.seats = 1;
+        std::fs::write(&panel_file, borsh::to_vec(&one_seat).unwrap()).unwrap();
+        let final_profile = private_fow1_public_final_params(&salt, path).unwrap();
+        assert!(final_profile.private_fow1_public_final());
+        assert!(!short.private_fow1_public_final());
+        assert_ne!(short.genesis.hash, final_profile.genesis.hash);
+        assert_eq!(final_profile.private_tb1_panel_policy(), Some(one_seat.id()));
+        let reconstructed = params_for_ids(&salt, plan.id(), one_seat.id(), Tb1Profile::of_params(&final_profile)).unwrap();
+        assert_eq!(reconstructed.consensus_params_id(), final_profile.consensus_params_id());
+        std::fs::write(&panel_file, borsh::to_vec(&policy).unwrap()).unwrap();
         assert_eq!(short.private_moe2_registration_from(), Some(1));
         for older in [&native, &p] {
             assert!(older.private_moe2_registration_from().unwrap() > 1);
