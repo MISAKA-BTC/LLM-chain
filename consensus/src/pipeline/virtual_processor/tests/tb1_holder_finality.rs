@@ -2668,6 +2668,7 @@ async fn exercise_prepared_exec_certificate(
             assert_eq!(tip, supplied.hash());
             assert_eq!(before.qf1_answered_trace_opening(original, &supplied, 2), Some((chunk.as_slice(), chunk_path.as_flattened())));
             assert!(!before.qf1_terminal_blocks_award(original));
+            assert_eq!(before.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
             assert!(public_end_material_request(node.api().as_ref(), tip, original, chunk_record).unwrap().is_none());
             let packets = public_end_material_request(node.api().as_ref(), tip, claims[0].0, record).unwrap().unwrap();
             let mut invalid = packets.clone();
@@ -2702,6 +2703,7 @@ async fn exercise_prepared_exec_certificate(
             let (_, pending) = node.chain.tip_state();
             assert!(pending.qf1_pending_material_case(original, key).unwrap().is_some());
             assert!(pending.qf1_terminal_blocks_award(original));
+            assert_eq!(pending.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
             let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(opened.hash()).unwrap();
             assert_eq!(revert_delta_v2(&pending, &delta, &node.bundle.state).unwrap().state_root(), before.state_root());
             assert!(public_end_material_request(node.api().as_ref(), opened.hash(), original, record).unwrap().is_none());
@@ -2747,6 +2749,7 @@ async fn exercise_prepared_exec_certificate(
                 pool.handle_new_block_transactions(node.api().as_ref(), case.header.daa_score, &case.transactions).unwrap();
                 let (_, pending) = node.chain.tip_state();
                 assert!(pending.qf1_terminal_blocks_award(original));
+                assert_eq!(pending.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
                 let api = node.api().as_ref();
                 let branch = inputs.derive_native_at_parent(api, &pending, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
                 let request = branch.public_terminal_verdict_request(api, &pending, original, case.hash()).unwrap();
