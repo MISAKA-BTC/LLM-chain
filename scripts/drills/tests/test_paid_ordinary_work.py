@@ -21,11 +21,16 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
             tip = str(daa)
             work.observe = Mock(return_value=dict(daa=daa, lifecycle='Probation', reason='', freshSeats=[],
                                                   epochBudget=1, epochUsed=1, opportunity=True, admitted=False))
-            claim = dict(phase=phase, securityCertification='pending', voidReason=None)
+            claim = dict(phase=phase, securityCertification='pending', voidReason=None, reboundDaa=None,
+                         phaseDeadlineDaa=371 if phase == 'provisional' else 952)
+            detail = dict(tipBlock=tip, claim=claim, bindBackstopDaa=951 if phase == 'provisional' else None)
             for peer in peers:
-                peer.call.return_value = dict(available=True, found=True, viewJson=json.dumps(dict(tipBlock=tip, claim=claim)))
+                peer.call.return_value = dict(available=True, found=True, viewJson=json.dumps(detail))
             work.turn(None, peers, {}, dict(sink=tip), None)
         events = work.record.call_args_list
         self.assertEqual([e.args[0] for e in events], ['productionReadiness', 'claimStatus', 'claimStatus'])
         self.assertEqual(events[-1].kwargs['candidateDaa'], 352)
         self.assertEqual(events[-1].kwargs['phase'], 'panel_bound')
+        self.assertEqual(events[1].kwargs['phaseDeadlineDaa'], 371)
+        self.assertEqual(events[1].kwargs['bindBackstopDaa'], 951)
+        self.assertIsNone(events[-1].kwargs['bindBackstopDaa'])

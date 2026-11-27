@@ -106,15 +106,18 @@ class OrdinaryWork:
                     'ordinary claim availability differs across peers')
             if replies[0]['found']:
                 docs = [json.loads(r['viewJson']) for r in replies]
-                require(all(d['tipBlock'] == view['sink'] and d['claim'] == docs[0]['claim'] for d in docs),
+                backstop = docs[0]['bindBackstopDaa']
+                require(all(d['tipBlock'] == view['sink'] and d['claim'] == docs[0]['claim']
+                            and d['bindBackstopDaa'] == backstop for d in docs),
                         'ordinary claim lifecycle differs at the selected parent')
                 row = docs[0]['claim']
-                phase = (row['phase'], row['securityCertification'], row['voidReason'])
+                phase = dict(phase=row['phase'], certification=row['securityCertification'], voidReason=row['voidReason'],
+                             reboundDaa=row['reboundDaa'], phaseDeadlineDaa=row['phaseDeadlineDaa'], bindBackstopDaa=backstop)
             else:
-                phase = ('absent', None, None)
+                phase = dict(phase='absent', certification=None, voidReason=None, reboundDaa=None,
+                             phaseDeadlineDaa=None, bindBackstopDaa=None)
             if phase != self.last_claim_phase:
-                self.record('claimStatus', claim=self.first_claim, tip=view['sink'], phase=phase[0],
-                            certification=phase[1], voidReason=phase[2], candidateDaa=state['daa'])
+                self.record('claimStatus', claim=self.first_claim, tip=view['sink'], candidateDaa=state['daa'], **phase)
                 self.last_claim_phase = phase
         if not self.first_claim:
             height = block_read(clients[0], view['sink'])['header']['blueScore']
