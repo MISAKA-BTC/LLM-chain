@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub const TAG: &[u8; 8] = b"TB1QFW01";
+/// Request the successful Final for the separately carried source and work disclosure.
+pub const FINAL_TAG: &[u8; 8] = b"FOW1FN01";
 const MAX_DISCLOSURE_BYTES: usize =
     MAX_PROGRAM_DISCLOSURE_BYTES + 4 * CONTEXT as usize + crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES;
 

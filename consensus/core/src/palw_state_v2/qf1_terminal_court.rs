@@ -108,6 +108,41 @@ pub struct Fow1SuccessfulFinalV1 {
     pub(super) subject: Fow1CertificationSubjectV1,
 }
 
+impl Qf1TerminalUpdate {
+    /// Resolve a Final request against authenticated EXEC work and the candidate clock.
+    pub fn successful_fow1_final(
+        state: &PalwChainStateV2,
+        params: &PalwStateParamsV2,
+        parent: Hash64,
+        point: PalwBlockContextV2,
+        work: &crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
+    ) -> Option<([u8; 64], Self)> {
+        let subject = work.certification_subject();
+        let (work_parent, _, _) = work.registered_readout();
+        if work_parent != parent || !subject.closes_replayed_original(state, parent, point.daa_score)
+            || !state.common_model_mining_authorized(subject.class, point.daa_score)
+            || !params.rfc0018_v1().is_some_and(|m| m.gate_c_governs(point.daa_score))
+            || state.qf1_final_work_owner(subject.work).is_some()
+            || state.qf1_final_attempt_owner(&subject.source.attempt).is_some()
+            || state.private_moe2_work_claim(&subject.work).is_some()
+        {
+            return None;
+        }
+        let producer = subject.producer()?;
+        let bond = state.bond(&producer)?;
+        let reservation = subject.source.parent_reservation(state, point.daa_score).ok()?;
+        subject.source.check_parent_unspent(state).ok()?;
+        if !matches!(bond.status, PalwBondStatusV2::Active)
+            || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, bond.payout_payload) != subject.beneficiary
+            || !reservation.model.is_some_and(|(model, _)| model == subject.class)
+            || u64::try_from(reservation.liability_sompi).ok()? == 0
+        {
+            return None;
+        }
+        Some((*subject.id(), Self::SuccessFinal(Fow1SuccessfulFinalV1 { parent, point, subject })))
+    }
+}
+
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     if key.len() == 129 && key[0] == b'U' { return PalwBondKeyV2::scan_native_wire_v1(frame); }
     if key.len() == 133 && key[0] == b'f' { return super::bmr1::formula::Exposure::scan_native_wire_v1(frame); }

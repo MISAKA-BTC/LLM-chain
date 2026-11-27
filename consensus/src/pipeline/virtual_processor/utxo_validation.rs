@@ -2644,6 +2644,9 @@ impl VirtualStateProcessor {
         let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else {
             return Ok(None);
         };
+        if let Some((expected, update)) = self.prepare_fow1_success_final(state, selected_parent, &candidate)? {
+            return Ok((marker == expected).then_some(update));
+        }
         let chain = self.palw_network_domain_v2().as_bytes();
         if self.private_tb1_panel_policy.is_some() {
             let original = source.reference.claim;
@@ -2736,6 +2739,48 @@ impl VirtualStateProcessor {
                 Qf1TerminalUpdate::Open(ruling)
             }
         }))
+    }
+
+    pub(super) fn prepare_fow1_success_final(
+        &self,
+        state: &PalwChainStateV2,
+        parent: BlockHash,
+        candidate: &kaspa_consensus_core::block::Block,
+    ) -> Result<Option<([u8; 64], kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate)>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::{
+            palw_state_v2::{PalwBlockContextV2, Qf1TerminalUpdate},
+            palw_tb1::{candidate_carriage::profile_transition_tag, qf1_work_carrier::{FINAL_TAG, work_disclosure}},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        };
+        if !self.private_common_admission || !candidate.transactions.iter().any(|tx| {
+            tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == FINAL_TAG
+        }) || profile_transition_tag(&candidate.transactions, true, true, self.private_public_material).ok() != Some(Some(FINAL_TAG)) {
+            return Ok(None);
+        }
+        let Some(params) = self.palw_state_params_v2.as_ref() else { return Ok(None) };
+        let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
+        let daa = candidate.header.daa_score;
+        let Some((_, deadline)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
+        if !state.last_point().is_some_and(|p| p.block == parent && p.daa_score < deadline)
+            || daa < deadline || source.reference.check_parent_reservation(state, daa).is_err()
+            || state.tb1_exec_certificate(source.reference.close).is_none()
+        {
+            return Ok(None);
+        }
+        let Ok(wire) = work_disclosure(&candidate.transactions) else { return Ok(None) };
+        let (close, original) = self.private_qf1_award_sources(state, source)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+        let work = match self.decode_private_moe2_award_work(state, source, wire, &close, &original) {
+            Ok(work) => work,
+            Err(LocalNativeCapacityUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why)),
+            Err(LocalNativeStateContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),
+            Err(_) => return Ok(None),
+        };
+        let point = PalwBlockContextV2 {
+            block: candidate.hash(), daa_score: daa, blue_score: candidate.header.blue_score,
+            subsidy: self.coinbase_manager.calc_block_subsidy(daa),
+        };
+        Ok(Qf1TerminalUpdate::successful_fow1_final(state, params, parent, point, &work))
     }
 
     pub(super) fn prepare_qf1_material_request(

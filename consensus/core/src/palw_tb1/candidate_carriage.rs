@@ -52,6 +52,7 @@ pub fn profile_transition_tag(transactions: &[Transaction], mad2_assigned: bool,
         .filter_map(|tx| tx.payload.first_chunk::<8>())
         .filter(|tag| {
             TRANSITION_TAGS.contains(tag)
+                || (common && *tag == super::qf1_work_carrier::FINAL_TAG)
                 || (public_material && *tag == panel_material::PUBLIC_END_REQUEST_TAG)
                 || (common && [super::mad2_admission::PROPOSAL_TAG, super::mad2_admission::QUORUM_TAG, super::mad2_admission::control::TAG, super::mad2_admission::review::TAG, super::mad2_admission::retirement::TAG].contains(tag))
                 || (mad2_assigned

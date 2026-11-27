@@ -280,6 +280,14 @@ impl VirtualStateProcessor {
             None
         };
         let state = parent_state()?;
+        if tag == kaspa_consensus_core::palw_tb1::qf1_work_carrier::FINAL_TAG {
+            if let Some((marker, _)) = self.prepare_fow1_success_final(&state, parent, &candidate)
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
+            {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG {
             use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
             use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRuling};
