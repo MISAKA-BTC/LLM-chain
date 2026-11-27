@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 
 mod pipeline_cache;
+mod projection;
 use pipeline_cache::PipelineCache;
 use std::sync::{Arc, Mutex};
 
@@ -118,6 +119,15 @@ impl GpuDevice {
             .map_err(|error| format!("wgpu argmax startup check unavailable: {error:?}"))?;
         if command.finish()[0] != 0 || self.download(&winner).to_i128s() != [63] {
             return Err(format!("wgpu argmax startup check failed on {}", self.describe()));
+        }
+        // Both signed extrema and a dot product exceeding the i32 accumulator.
+        let x = [i16::MIN; 1024];
+        let mut w = [i8::MIN; 2048];
+        w[1024..].fill(i8::MAX);
+        let mut projections = [0; 2];
+        self.projection_tile(&w, &x, &mut projections)?;
+        if projections != [4_294_967_296, -4_261_412_864] {
+            return Err(format!("wgpu projection startup check failed on {}", self.describe()));
         }
         Ok(())
     }

@@ -72,7 +72,7 @@ mod tests {
         *dev.pipelines.get_mut().unwrap() = PipelineCache::new(1, 4 << 20);
         dev.check_integer_kernels().unwrap();
         dev.check_integer_kernels().unwrap();
-        assert_eq!(dev.pipeline_count(), 6);
+        assert_eq!(dev.pipeline_count(), 8);
         let src = "@compute @workgroup_size(1) fn main() {}";
         let a = format!("{src} //a");
         let b = format!("{src} //b");
