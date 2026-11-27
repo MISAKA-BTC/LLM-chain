@@ -28,6 +28,7 @@ def sample(root, private_bytes):
     by_role = {'archive': 0, 'pruned': 0, 'other': 0}
     logical = dict.fromkeys(by_role, 0)
     breakdown = {role: {} for role in by_role}
+    category_private = {role: {} for role in by_role}
     private = dict.fromkeys(by_role, 0)
     seen = set()
     combined_allocated = 0
@@ -70,13 +71,13 @@ def sample(root, private_bytes):
                 combined_allocated += info.st_blocks * 512
             if inode not in role_inodes[role]:
                 role_inodes[role].add(inode)
+                exclusive = private_bytes(Path(folder) / name)
                 if private[role] is not None:
-                    exclusive = private_bytes(Path(folder) / name)
                     private[role] = None if exclusive is None else private[role] + exclusive
                 allocated = info.st_blocks * 512
                 by_role[role] += allocated
                 logical[role] += info.st_size
-                if 'palw-retention' in parts:
+                if 'palw-retention' in parts or 'palw-panel' in parts:
                     kind = 'retainedMaterial'
                 elif name.endswith('.blob'):
                     kind = 'rocksdbBlob'
@@ -88,11 +89,21 @@ def sample(root, private_bytes):
                     kind = 'rocksdbTable'
                 else:
                     kind = 'otherFiles'
+                previous = category_private[role].get(kind, 0)
+                category_private[role][kind] = None if previous is None or exclusive is None else previous + exclusive
                 totals = breakdown[role].setdefault(kind, [0, 0])
                 totals[0] += info.st_size
                 totals[1] += allocated
     generations = {name: sum(files.values()) for name, files in pruned_generations.items()}
-    return by_role, logical, breakdown, generations, unique_generation_bytes, private, combined_allocated
+    return by_role, logical, breakdown, generations, unique_generation_bytes, private, combined_allocated, category_private
+
+
+def update_category_peaks(peaks, breakdown):
+    for role, categories in breakdown.items():
+        for kind, (logical, allocated) in categories.items():
+            previous = peaks.setdefault(role, {}).setdefault(kind, [0, 0])
+            previous[0] = max(previous[0], logical)
+            previous[1] = max(previous[1], allocated)
 
 
 def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', handoff=None, timeout=None, retire_model=None):
@@ -122,6 +133,8 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
         boundaries = observed['boundaries']
         private_bytes = private_extent_reader()
         at_peak = {}
+        category_peaks = {}
+        phase_category_peaks = {op: {} for op in operations}
         overlap_peak = None
         with log.open('xb') as stream:
             start = time.monotonic()
@@ -160,7 +173,10 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                     index = len(boundaries)
                     pending = expected[index] if index < len(expected) else None
                     waiting = pending is not None and (probe / f'{pending}.ready').is_file()
-                    allocated, logical, breakdown, generations, unique_bytes, private, combined_allocated = sample(root, private_bytes)
+                    allocated, logical, breakdown, generations, unique_bytes, private, combined_allocated, category_private = sample(root, private_bytes)
+                    update_category_peaks(category_peaks, breakdown)
+                    if pending and (pending.endswith('-end') or waiting):
+                        update_category_peaks(phase_category_peaks[pending.split('-')[0]], breakdown)
                     volume_free = shutil.disk_usage(root).free
                     if volume_free < floor or free - volume_free >= growth:
                         raise RuntimeError(f'media run exceeded its disk budget at {volume_free} free bytes')
@@ -179,6 +195,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                         boundaries[pending] = dict(sampleIndex=len(samples) - 1, volumeFreeBytes=volume_free,
                                                    logicalBytes=logical, inodeAllocatedBytes=allocated,
                                                    filePrivateBytes=private, files=breakdown,
+                                                   categoryFilePrivateBytes=category_private,
                                                    prunedGenerations=generations)
                         (probe / f'{pending}.sampled').touch(exist_ok=False)
                     time.sleep(0.05)
@@ -237,6 +254,11 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
             before, after = (boundaries[f'{phase}-{edge}'] for edge in ('start', 'end'))
             window = samples[before['sampleIndex']:after['sampleIndex'] + 1]
             phases[phase] = dict(
+                categorySampledPeaks=phase_category_peaks[phase],
+                categoryChange={role: {kind: [end - start for start, end in zip(
+                    before['files'][role].get(kind, [0, 0]), after['files'][role].get(kind, [0, 0]))]
+                    for kind in sorted(before['files'][role].keys() | after['files'][role].keys())}
+                    for role in after['files']},
                 volumeFreeChangeBytes=after['volumeFreeBytes'] - before['volumeFreeBytes'],
                 peakVolumeUsedIncreaseBytes=before['volumeFreeBytes'] - min(row['volumeFreeBytes'] for row in window),
                 sampledPrunedPeakAllocatedBytes=max(row['pruned'] for row in window),
@@ -273,7 +295,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                     binarySha256=digest, freeBytesAtStart=free, volumeDevice=observed['volumeDevice'],
                     sampledPeakAllocatedBytes=peaks,
                     sampledCombinedPeakBytes=max(row['uniqueAllocatedBytes'] for row in samples),
-                    categoryByteOrder=['logical', 'allocated'], atRoleAllocationPeak=at_peak,
+                    categoryByteOrder=['logical', 'allocated'], categorySampledPeaks=category_peaks, atRoleAllocationPeak=at_peak,
                     sampledPrunedGenerationOverlapPeak=overlap_peak,
                     comparisons=comparisons, checkpoints=checkpoints, samples=samples)
 
