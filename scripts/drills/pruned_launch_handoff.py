@@ -1,0 +1,73 @@
+"""Prepare a stopped Step 5 consensus DB for the Step 4 TCP restore fixture.
+
+The handoff JSON contains version=1, profile="fow1-paid-qf1-v1", salt,
+tb1Directory (public bootstrap files), archiveDb (active consensus-N directory),
+genesis, consensusParamsId, tip, stateRoot, claim, awardBlock. Paths may be
+relative to the handoff. tip/stateRoot are the agreed Step 5 cut. awardBlock
+is the block bearing the MOE3 award transaction. The fixture verifies the
+identities against the copied DB before starting a network or mining a fork.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+
+
+def prepare_handoff(path, scratch, resources, minimum_free):
+    if path.stat().st_size > 65536:
+        raise ValueError('launch handoff exceeds 64 KiB')
+    manifest = json.loads(path.read_text())
+    fields = {'version', 'profile', 'salt', 'tb1Directory', 'archiveDb', 'genesis',
+              'consensusParamsId', 'tip', 'stateRoot', 'claim', 'awardBlock'}
+    if not isinstance(manifest, dict) or set(manifest) != fields:
+        raise ValueError(f'launch handoff requires exactly {sorted(fields)}')
+    if manifest['version'] != 1 or manifest['profile'] != 'fow1-paid-qf1-v1':
+        raise ValueError('expected the Step 5 private paid QF1 launch handoff')
+    def referenced(key):
+        return (path.parent / manifest[key]).resolve(strict=True)
+    source = referenced('archiveDb')
+    config = referenced('tb1Directory')
+    if source.stat().st_dev != scratch.stat().st_dev or scratch.is_relative_to(source):
+        raise ValueError('use a separate scratch directory on the stopped DB volume')
+    if not config.is_dir():
+        raise ValueError('missing public TB1 bootstrap directory')
+    for name in ('CURRENT', 'LOCK'):
+        if not stat.S_ISREG((source / name).lstat().st_mode):
+            raise ValueError(f'expected {name} in an existing RocksDB directory')
+    # RocksDB uses POSIX fcntl write locking. Keep a conflicting read lock
+    # while holding links to the stopped archival generation.
+    lock = resources.enter_context((source / 'LOCK').open('rb'))
+    fcntl.lockf(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    target = scratch / 'stopped-input'
+    target.mkdir(mode=0o700)
+    linked = mutable = 0
+    for member in source.iterdir():
+        name = member.name
+        immutable = member.suffix in ('.sst', '.ldb', '.blob')
+        metadata = name in ('CURRENT', 'IDENTITY') or name.startswith(('MANIFEST-', 'OPTIONS-'))
+        wal = member.suffix == '.log' and member.stem.isdigit()
+        if not (immutable or metadata or wal):
+            continue
+        info = member.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f'unexpected member in RocksDB: {name}')
+        destination = target / name
+        if immutable:
+            os.link(member, destination, follow_symlinks=False)
+            linked += info.st_size
+        else:
+            if shutil.disk_usage(scratch).free - info.st_size <= minimum_free:
+                raise ValueError('copy of mutable RocksDB metadata/WAL would exhaust the run budget')
+            with member.open('rb') as reader, destination.open('xb') as writer:
+                shutil.copyfileobj(reader, writer, length=1 << 20)
+            mutable += info.st_size
+    if shutil.disk_usage(scratch).free <= minimum_free:
+        raise ValueError('stopped DB preparation exhausted the run budget')
+    del manifest['archiveDb']
+    manifest['tb1Directory'] = str(config)
+    (scratch / 'launch-input.json').write_text(json.dumps(manifest))
+    return dict(archiveDb=str(source), linkedImmutableLogicalBytes=linked, copiedMutableLogicalBytes=mutable,
+                sourceTip=manifest['tip'], sourceRoot=manifest['stateRoot'], claim=manifest['claim'],
+                awardBlock=manifest['awardBlock'], genesis=manifest['genesis'], consensusParamsId=manifest['consensusParamsId'])

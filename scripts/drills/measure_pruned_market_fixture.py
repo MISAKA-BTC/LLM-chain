@@ -13,6 +13,7 @@ import time
 
 from palw_devnet_storage import private_extent_reader
 from palw_devnet_volume import volume_writer
+from pruned_launch_handoff import prepare_handoff
 from rfc12_acceptance_observe import sha256_file
 
 TEST = 'registered_market_pruned_node_catches_up_over_tcp'
@@ -25,6 +26,8 @@ def sample(root, private_bytes):
     breakdown = {role: {} for role in by_role}
     private = dict.fromkeys(by_role, 0)
     seen = set()
+    combined_allocated = 0
+    role_inodes = {role: set() for role in by_role}
     pruned_generations = {}
     generation_inodes = set()
     unique_generation_bytes = 0
@@ -59,6 +62,10 @@ def sample(root, private_bytes):
                     unique_generation_bytes += info.st_blocks * 512
                     generation_inodes.add(inode)
             if inode not in seen:
+                seen.add(inode)
+                combined_allocated += info.st_blocks * 512
+            if inode not in role_inodes[role]:
+                role_inodes[role].add(inode)
                 if private[role] is not None:
                     exclusive = private_bytes(Path(folder) / name)
                     private[role] = None if exclusive is None else private[role] + exclusive
@@ -80,14 +87,15 @@ def sample(root, private_bytes):
                 totals = breakdown[role].setdefault(kind, [0, 0])
                 totals[0] += info.st_size
                 totals[1] += allocated
-                seen.add(inode)
     generations = {name: sum(files.values()) for name, files in pruned_generations.items()}
-    return by_role, logical, breakdown, generations, unique_generation_bytes, private
+    return by_role, logical, breakdown, generations, unique_generation_bytes, private, combined_allocated
 
 
-def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
-    test = RETIREMENT_TEST if fixture == 'retirement' else TEST
-    operations = ('ibd', 'compaction') if fixture == 'retirement' else ('ibd', 'gc', 'compaction')
+def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', handoff=None, timeout=None):
+    economic = fixture in ('retirement', 'stopped')
+    test = {'market': TEST, 'retirement': RETIREMENT_TEST, 'stopped': 'stopped_paid_launch_ledger_pruned_wire'}[fixture]
+    operations = ('ibd', 'compaction') if economic else ('ibd', 'gc', 'compaction')
+    timeout = timeout or (3600 if fixture == 'stopped' else 90)
     expected = tuple(f'{op}-{edge}' for op in operations for edge in ('start', 'end'))
     observed = dict(test=test, exitCode=None, minimumFreeBytes=floor, growthBudgetBytes=growth,
                     boundaries={}, samples=[])
@@ -117,23 +125,32 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
             env = dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864', MISAKA_PRIVATE_MARKET_PROBE=str(probe))
             if fixture == 'retirement':
                 env['MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD'] = '1'
-            else:
+            elif fixture == 'market':
                 env['MISAKA_PRIVATE_MARKET_STORAGE_CAP'] = '1'
-            worker = subprocess.Popen([binary, test, '--nocapture', '--test-threads=1'],
+            extra = []
+            if fixture == 'stopped':
+                if not handoff:
+                    return dict(observed, error='a stopped Step 5 launch handoff is required')
+                try:
+                    observed['handoff'] = prepare_handoff(handoff, root, resources, max(floor, free - growth))
+                except (OSError, ValueError, TypeError) as error:
+                    return dict(observed, error=str(error))
+                extra.append('--ignored')
+            worker = subprocess.Popen([binary, test, *extra, '--nocapture', '--test-threads=1'],
                                       stdout=stream, stderr=subprocess.STDOUT,
                                       env=env)
             failure = None
             try:
                 while worker.poll() is None:
                     elapsed = time.monotonic() - start
-                    if elapsed > 90:
+                    if elapsed > timeout:
                         raise TimeoutError(test)
                     # Check for a waiting fixture before scanning. A boundary published
                     # during the scan gets a fresh, stationary sample on the next pass.
                     index = len(boundaries)
                     pending = expected[index] if index < len(expected) else None
                     waiting = pending is not None and (probe / f'{pending}.ready').is_file()
-                    allocated, logical, breakdown, generations, unique_bytes, private = sample(root, private_bytes)
+                    allocated, logical, breakdown, generations, unique_bytes, private, combined_allocated = sample(root, private_bytes)
                     volume_free = shutil.disk_usage(root).free
                     if volume_free < floor or free - volume_free >= growth:
                         raise RuntimeError(f'media run exceeded its disk budget at {volume_free} free bytes')
@@ -146,7 +163,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
                         if role not in at_peak or size > at_peak[role]['allocatedBytes']:
                             at_peak[role] = dict(seconds=round(elapsed, 3), allocatedBytes=size,
                                                  logicalBytes=logical[role], files=breakdown[role])
-                    row = dict(seconds=round(elapsed, 3), volumeFreeBytes=volume_free, **allocated)
+                    row = dict(seconds=round(elapsed, 3), volumeFreeBytes=volume_free, uniqueAllocatedBytes=combined_allocated, **allocated)
                     samples.append(row)
                     if waiting:
                         boundaries[pending] = dict(sampleIndex=len(samples) - 1, volumeFreeBytes=volume_free,
@@ -168,9 +185,9 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
         comparisons = [line for line in output.splitlines() if line.startswith('market TCP tip=')]
         if worker.returncode or '1 passed; 0 failed' not in output or (fixture == 'market' and len(comparisons) != 5):
             return dict(observed, error='fixture failed or expected comparisons missing', logTail=output[-4000:])
-        prefix = 'launch economy ' if fixture == 'retirement' else 'market comparison '
+        prefix = 'launch economy ' if economic else 'market comparison '
         checkpoints = [json.loads(line.removeprefix(prefix)) for line in output.splitlines() if line.startswith(prefix)]
-        if fixture == 'retirement':
+        if economic:
             if [point['stage'] for point in checkpoints] != ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply']:
                 return dict(observed, error='missing accepted economic transition, cold reopen or fork checkpoints', checkpoints=checkpoints)
         else:
@@ -186,7 +203,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
             return dict(observed, error=f'missing media observation boundaries: {set(expected) - boundaries.keys()}', checkpoints=checkpoints)
         # The rollback can legitimately remove the tested record. All positive
         # classes must coexist on A, on cold reopen, and again after reapply.
-        same_ledger = fixture == 'retirement' and all(
+        same_ledger = economic and all(
             bool(point['inventory']) and all(count > 0 for count in point['inventory'].values())
             for point in checkpoints if point['stage'] in ('fresh-ibd', 'cold-reopen', 'reapply'))
         phases = {}
@@ -206,13 +223,13 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
             phases['gc']['retainedMaterialAllocationReleasedBytes'] = released
             physical_reclaim = released > 0 and phases['gc']['volumeFreeChangeBytes'] > 0
         return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger, boundaries=boundaries, phases=phases,
-                    minimumFreeBytes=floor, growthBudgetBytes=growth,
+                    minimumFreeBytes=floor, growthBudgetBytes=growth, handoff=observed.get('handoff'),
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
                     accounting='physical allocations sampled by inode; volume free includes concurrent activity',
                     binarySha256=digest, freeBytesAtStart=free, volumeDevice=observed['volumeDevice'],
                     sampledPeakAllocatedBytes=peaks,
-                    sampledCombinedPeakBytes=max(sum(row[r] for r in peaks) for row in samples),
+                    sampledCombinedPeakBytes=max(row['uniqueAllocatedBytes'] for row in samples),
                     categoryByteOrder=['logical', 'allocated'], atRoleAllocationPeak=at_peak,
                     sampledPrunedGenerationOverlapPeak=overlap_peak,
                     comparisons=comparisons, checkpoints=checkpoints, samples=samples)
@@ -222,21 +239,30 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('scratch_parent', type=Path)
-    parser.add_argument('--fixture', choices=('market', 'retirement', 'all'), default='market')
+    parser.add_argument('--fixture', choices=('market', 'retirement', 'stopped', 'all'), default='market')
+    parser.add_argument('--handoff', type=Path, help='stopped Step 5 archival input (see pruned_launch_handoff.py)')
+    parser.add_argument('--growth-bytes', type=int, default=256 << 20, help='peak growth allowed on the scratch volume')
+    parser.add_argument('--timeout-seconds', type=int, help='wall-clock limit per fixture including normal PoW')
     parser.add_argument('--require-all-assets', action='store_true',
                         help='require all launch asset classes on the same restored and reapplied ledger')
     parser.add_argument('--require-physical-reclaim', action='store_true',
                         help='require both released material allocation and an observed increase in volume free space during GC')
     parser.add_argument('--output', type=Path, help='write complete evidence to a new JSON file')
     args = parser.parse_args()
+    if (args.fixture == 'stopped' and not args.handoff) or (args.handoff and args.fixture not in ('stopped', 'all')):
+        parser.error('--handoff requires --fixture stopped or all')
+    if args.growth_bytes <= 0 or (args.timeout_seconds is not None and args.timeout_seconds <= 0):
+        parser.error('growth and timeout must be positive')
     if args.require_all_assets and args.fixture == 'market':
         parser.error('--require-all-assets requires an economic transition fixture')
-    if args.require_physical_reclaim and args.fixture == 'retirement':
+    if args.require_physical_reclaim and args.fixture in ('retirement', 'stopped'):
         parser.error('--require-physical-reclaim requires the market retention fixture')
     runs = {}
-    for name in (('market', 'retirement') if args.fixture == 'all' else (args.fixture,)):
+    economic_source = 'stopped' if args.handoff else 'retirement'
+    for name in (('market', economic_source) if args.fixture == 'all' else (args.fixture,)):
         try:
-            runs[name] = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), fixture=name)
+            runs[name] = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), growth=args.growth_bytes, fixture=name,
+                                 handoff=args.handoff, timeout=args.timeout_seconds)
         except (OSError, ValueError) as error:
             runs[name] = dict(test=name, exitCode=None, error=str(error))
         if 'error' in runs[name]:
@@ -251,7 +277,7 @@ if __name__ == '__main__':
     for run in runs.values():
         if 'error' in run:
             raise SystemExit(run['error'])
-    if args.require_all_assets and not runs['retirement']['fullEconomicInventory']:
+    if (args.require_all_assets or args.handoff) and not runs[economic_source]['fullEconomicInventory']:
         raise SystemExit('incomplete economic inventory; see checkpoint counts')
     if args.require_physical_reclaim and not runs['market']['physicalReclaimObserved']:
         raise SystemExit('physical space recovery was not observed in the GC window; see boundary measurements')

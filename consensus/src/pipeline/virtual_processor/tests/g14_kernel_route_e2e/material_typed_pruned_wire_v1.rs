@@ -1262,8 +1262,15 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
 async fn qf1_heartbeat_suffix(
     node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64,
 ) -> Vec<kaspa_consensus_core::block::Block> {
+    launch_heartbeat_blocks(node, clock, step, nonce, 2, None).await
+}
+
+async fn launch_heartbeat_blocks(
+    node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64, count: u64,
+    pow: Option<(&str, u32)>,
+) -> Vec<kaspa_consensus_core::block::Block> {
     let mut suffix = Vec::new();
-    for offset in 0..2 {
+    for offset in 0..count {
         let parent = node.get_sink();
         clock.advance(node.get_header(parent).unwrap().timestamp + step);
         // Pruning publishes its snapshot after virtual acceptance. The template
@@ -1281,7 +1288,17 @@ async fn qf1_heartbeat_suffix(
         }).await.unwrap_or_else(|_| panic!("QF1 fork {nonce:x} template {offset} history unavailable at {parent}"));
         template.block.header.nonce = nonce + offset;
         template.block.header.finalize();
-        let (template, _) = node.heartbeat_adapt_block_template(template).unwrap();
+        let (mut template, _) = node.heartbeat_adapt_block_template(template).unwrap();
+        if let Some((network, work)) = pow {
+            let header = template.block.header.clone();
+            let network = network.to_owned();
+            template.block.header.nonce = tokio::task::spawn_blocking(move || {
+                let state = kaspa_pow::StateLayer0::with_heartbeat_work(&header, network.as_bytes(), work);
+                (header.nonce..=u64::MAX).find(|&n| state.check_pow_layer0(n).expect("configured heartbeat algorithm").0)
+                    .expect("nonce space exhausted")
+            }).await.unwrap();
+            template.block.header.finalize();
+        }
         let block = template.block.to_immutable();
         clock.advance(block.header.timestamp);
         node.validate_and_insert_block(block.clone()).virtual_state_task.await.unwrap();
