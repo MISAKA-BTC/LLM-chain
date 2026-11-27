@@ -698,3 +698,13 @@ guard drops. On return or error the last guard reaps the child before
 releasing its execution reservation. The final report preserves the worker
 memory sample from Stop/Readout and says whether a helper is still live
 after execution. Progress samples describe the live process at that phase.
+
+The separate 1,024-token Original producer matched every token, Stop and
+Readout from numerical replay. Its sealed trace contains 20,334,597 records.
+The archive's logical length was exactly the planned 6,141,867,874 bytes.
+The filesystem charged 6,141,956,096 bytes after sealing. A separate process
+opened the first input, last answer, Readout and last two trace records
+against the external roots and Ticket. Both local terminal checks returned
+`ChallengeNotEstablished`.
+
+[Maximum-generation archive and local openings](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)

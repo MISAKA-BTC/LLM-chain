@@ -1181,5 +1181,208 @@
       "routed_read_bytes": 0,
       "whole_reads": 0
     }
+  },
+  "retained_original": {
+    "scope": "Second full 8B generation with GPU required and durable Original material. Compared every output token, stop and final Readout to the numerical replay. Separate reader authenticated the openings and checked the two terminal relations without weights.",
+    "output_ids_sha256_le_u32": "598752a9ea198ba20fd04c1c8b7b4a0f5e075298c59d88828facda267a22b236",
+    "planned_retained_file_bytes": 6141867874,
+    "model_free_openings": {
+      "input-0": {
+        "record_bytes": 4,
+        "siblings": 0
+      },
+      "answer-1023": {
+        "record_bytes": 4,
+        "siblings": 10
+      },
+      "readout-0": {
+        "record_bytes": 64,
+        "siblings": 0
+      },
+      "trace-20334595": {
+        "record_bytes": 84,
+        "siblings": 25
+      },
+      "trace-20334596": {
+        "record_bytes": 297,
+        "siblings": 25
+      }
+    },
+    "local_terminal_relations": {
+      "end": "ChallengeNotEstablished",
+      "scope": "local_qf1_terminal_relations",
+      "stop": "ChallengeNotEstablished"
+    },
+    "result": {
+      "artifact_bytes": 8833559232,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+      "committed_gpu_kernels": 1958444,
+      "cpu_retry": null,
+      "decode_limit": 1024,
+      "execution_ms": 5021115,
+      "generation_timing": {
+        "decode_after_first_us": 4953922506,
+        "decode_positions_after_first": 1023,
+        "decode_tokens_per_s": 0.206503028387962,
+        "prefill_positions": 0,
+        "prefill_positions_per_s": null,
+        "prefill_us": 62,
+        "time_to_first_token_us": 4326846
+      },
+      "gpu_required": true,
+      "graph_ir_root": "006e9a624990b0f994deb373df58950b335c257439224f6fe9b042e5ef722105b631216ad5cd6e18260ab10cf57814f68c359c61f296df8329cbbbfad3f50895",
+      "input_positions": 1,
+      "inventory_leaves": 1721967,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 150994944,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 150994944,
+        "host_payload_quote_bytes": 6553600,
+        "prefill_batches": 0,
+        "read_bytes": 77233913856,
+        "read_pages": 331200,
+        "verified_rows": 37711872,
+        "written_bytes": 150994944,
+        "written_pages": 73728
+      },
+      "kv_spill_budgets": {
+        "disk_bytes": 150994944,
+        "host_payload_bytes": 6553600
+      },
+      "layout_digest": "7f138b1fa15e708ef66fa4fcd8580d996ed05067fb945af37cf3124116f693eba0364db448e4f021165293fa455bf6797c265f0adebc6711c6831359da942ef8",
+      "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "metal_buffer_heap": {
+        "allocations": 380760,
+        "budget_bytes": 1048576,
+        "gemv_buffer_reuses": 9016320,
+        "peak_allocated_bytes": 1048576,
+        "peak_reserved_bytes": 1048576,
+        "refused": 0,
+        "retained_gemv_heap_bytes": 0
+      },
+      "metal_command_metrics": {
+        "gpu_time_ns": 456431704406,
+        "host_to_shared_copy_bytes": 7832766457256,
+        "max_gpu_command_ns": 370375,
+        "p95_gpu_time_upper_ns": 131072,
+        "shared_to_host_copy_bytes": 19527769712,
+        "timed_commands": 9397080
+      },
+      "metal_device_memory": {
+        "allocated_bytes": 393216,
+        "recommended_working_set_bytes": 26800603136,
+        "sampled_peak_bytes": 1441792,
+        "samples": 36795
+      },
+      "metal_dispatches": 9397072,
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "metal_exp_dispatches": 36,
+      "metal_fallbacks": 0,
+      "metal_kernel_checks": {
+        "gemv_i8_i16": true,
+        "gqa_scores": true,
+        "gqa_values": true,
+        "int_exp_q24": true,
+        "l2_unit_q15": true,
+        "rms_norm_wide_q36": true,
+        "rms_unit_q24": true
+      },
+      "metal_score_dispatches": 61632,
+      "metal_value_dispatches": 60012,
+      "open_ms": 32215,
+      "parameter_instances": 909,
+      "process_host_budget_bytes": 2147483648,
+      "process_host_peak_reserved_bytes": 1784287511,
+      "process_memory": {
+        "after_execution": {
+          "lifetime_peak_physical_footprint_bytes": 110068504,
+          "physical_footprint_bytes": 77136688,
+          "resident_bytes": 137789440,
+          "system_memory_pressure_level": 1
+        },
+        "after_open": {
+          "lifetime_peak_physical_footprint_bytes": 34308816,
+          "physical_footprint_bytes": 34308816,
+          "resident_bytes": 52215808,
+          "system_memory_pressure_level": 1
+        }
+      },
+      "process_storage_io": {
+        "execution": {
+          "read_bytes": 33815240704,
+          "write_bytes": 5266051072
+        },
+        "open": {
+          "read_bytes": 1222303744,
+          "write_bytes": 0
+        }
+      },
+      "processed_positions": 1024,
+      "prompt_token_ids_root": "d79de5b7cc8d26c4a4a061dbd70ae6ea50607b0c82585c41f4e76c8907b8baf8d2dcb02aa4dee527886f311d43e09c86375c4d0d90dd489301e6251f63cec965",
+      "purpose": "fow1-conformance",
+      "readout_z": "eacffcddcab3e2b4f3d0a6e3a05d367fc81721ec446bfd50d908e3f4e5594adaf51c91e6006d0e9c9e21507696fc636bb93ec763a535817c298aff7a71b5787a",
+      "stop": "Limit",
+      "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+      "weight_budget_bytes": 67108864,
+      "weight_store": {
+        "execution_logical_read_bytes": 7749758885888,
+        "gathered_read_bytes": 27271168,
+        "logical_read_bytes": 7758592412416,
+        "open_logical_read_bytes": 8833526528,
+        "pinned_bytes": 15359744,
+        "projection_cache_bytes": 0,
+        "projection_read_bytes": 7749731614720,
+        "projection_served_from_cache_bytes": 0,
+        "projection_tile_bytes": 4194304,
+        "routed_cache_evictions": 0,
+        "routed_cache_hits": 0,
+        "routed_cache_misses": 0,
+        "routed_read_bytes": 0,
+        "whole_reads": 0
+      },
+      "trace": {
+        "attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+        "body_replay_us": 53239952,
+        "kv_io": {
+          "allocated_file_bytes_at_reservation": 150994944,
+          "batched_positions": 0,
+          "disk_reserved_bytes": 150994944,
+          "host_payload_quote_bytes": 6553600,
+          "prefill_batches": 0,
+          "read_bytes": 77233913856,
+          "read_pages": 331200,
+          "verified_rows": 37711872,
+          "written_bytes": 150994944,
+          "written_pages": 73728
+        },
+        "merkle_seal_us": 9225722,
+        "publish_us": 202276,
+        "retained_files": {
+          "allocated_bytes_after_seal": 6141956096,
+          "logical_bytes": 6141867874
+        },
+        "roots": [
+          "b80bfd37a02f7659fed597e5c1f4ae44d60717d2988f82104f6a6f544d661b3c6aef393503b37bd20de61983b84345242781f07e7ae45ea30d0c1740b158d834",
+          "577269cd7cfdbae6b0bdf89ba54e744fed2083e7031f10b1dd2293cc3c4ef4d105a05d8bc1ae3b89b3aa838027e7718516808cfc6312ff846d5f9ef8c7b962b9",
+          "4fde653b9571cf945f03ab17f32c248924931eb030ae3368f51abff2658a30a8d1254d913cf7be1596fc700b7b32b4d866dd85d346bcfc1358a3049b6c64bb1d",
+          "67bbe4aa13bf99d2a118b8424103399d40f1e91936eaba93f14d11f23da995d179d439c3576763e9115031caafa675455176b7d5cb716f1f8bc443f9650df332"
+        ],
+        "spool_allocated_file_bytes_at_reservation": 0,
+        "spool_file_backed": true,
+        "spool_reserved_bytes": 3369990379,
+        "spool_shares_retained_records": true,
+        "spool_written_bytes": 3369990379,
+        "trace_count": 20334597,
+        "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57"
+      }
+    }
   }
 }
