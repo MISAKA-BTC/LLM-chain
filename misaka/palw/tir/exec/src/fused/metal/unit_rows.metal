@@ -270,3 +270,38 @@ kernel void gemv_i8_i16(device const char *w [[buffer(0)]], device const short *
     }
     if (lane == 0) out[group.x] = sums[0];
 }
+
+// Q is [kv_head, group, width], K is [position, kv_head, width].
+// Each query in a group reads the same key row without duplicating the history.
+kernel void gqa_scores(device const short *q [[buffer(0)]], device const short *keys [[buffer(1)]],
+                       device long *scores [[buffer(2)]], constant uint4 &shape [[buffer(3)]],
+                       uint2 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]
+#if PGM_SIMD_GEMV
+                       , uint simd_width [[threads_per_simdgroup]]
+#endif
+                       ) {
+    uint pos = group.x, head = group.y;
+    uint width = shape.x, kv_heads = shape.y, queries_per_key = shape.z, positions = shape.w;
+    uint q_base = head * width, k_base = (pos * kv_heads + head / queries_per_key) * width;
+    long sum = 0;
+    for (uint i = lane; i < width; i += 32)
+        sum += long(q[q_base + i]) * long(keys[k_base + i]);
+#if PGM_SIMD_GEMV
+    // For width <= 2^16, sum(abs(products)) <= 2^46, so the sum of
+    // signed high words and the sum of 32 unsigned low words each fit i32.
+    if (simd_width == 32 && width <= 65536) {
+        int high = simd_sum(int(sum >> 16));
+        uint low = simd_sum(uint(sum) & 65535u);
+        if (!lane) scores[head * positions + pos] = long(high) * 65536L + long(low);
+        return;
+    }
+#endif
+    threadgroup long partial[32];
+    partial[lane] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint stride = 16; stride; stride >>= 1) {
+        if (lane < stride) partial[lane] += partial[lane + stride];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (!lane) scores[head * positions + pos] = partial[0];
+}

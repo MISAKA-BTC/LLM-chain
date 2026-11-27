@@ -33,6 +33,18 @@ use misaka_palw_tir_exec::node::{TirResidencyDeclinedV1, TirResidencyPolicyV1, T
 
 pub use misaka_palw_tir_exec::fused::metal::set_metal_buffer_budget;
 
+/// Configure the physical backend once, before model loading and resource quotation.
+pub fn select_standalone_backend(name: &str) -> Result<bool, String> {
+    let metal = match name {
+        "cpu" => false,
+        "metal" | "metal-gqa" => true,
+        _ => return Err("backend must be cpu, metal or metal-gqa".into()),
+    };
+    set_tir_metal_v1(metal)?;
+    misaka_palw_tir_exec::fused::metal::set_metal_scores_enabled(name == "metal-gqa");
+    Ok(metal)
+}
+
 /// Install standalone process limits before the first model opens. When Metal
 /// shares a host budget, default to the 1 MiB tiled heap exercised on QF1.
 pub fn standalone_memory_limits(

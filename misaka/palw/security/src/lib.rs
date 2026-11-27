@@ -55,7 +55,7 @@ mod linux;
 /// | `MISAKA_PALW_TIR_HOST_BUDGET_BYTES` | standalone TIR host reservation limit |
 /// | `MISAKA_PALW_TIR_METAL_BUFFER_BYTES` | unified Metal heap limit |
 /// | `MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES` | optional local weight residency budget |
-/// | `MISAKA_PALW_TIR_BACKEND` | local integer backend selection (cpu or metal) |
+/// | `MISAKA_PALW_TIR_BACKEND` | local integer backend selection (cpu, metal or metal-gqa) |
 /// | `MISAKA_PALW_TIR_CLASS_ID` | the selected TIR class's public ID |
 /// | `MISAKA_PALW_TIR_SEMANTICS` | the public tokenizer declaration file for that class |
 /// | `MISAKA_PALW_MODEL_ID` | the Qwen3.6 free-prompt worker's registered model id |

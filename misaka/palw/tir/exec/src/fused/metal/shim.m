@@ -11,7 +11,7 @@ static id<MTLDevice> g_device;
 static id<MTLCommandQueue> g_queue;
 static id<MTLComputePipelineState> g_pipe;
 static id<MTLComputePipelineState> g_pipe_gdn;
-static id<MTLComputePipelineState> g_gemv;
+static id<MTLComputePipelineState> g_gemv, g_scores;
 static NSLock* g_lock;
 static int g_state; // 0 = untried, 1 = ready, -1 = unavailable
 
@@ -38,6 +38,8 @@ static int ensure(void) {
         g_pipe_gdn = gf ? [g_device newComputePipelineStateWithFunction:gf error:&err] : nil;
         id<MTLFunction> gemv = [lib newFunctionWithName:@"gemv_i8_i16"];
         g_gemv = gemv ? [g_device newComputePipelineStateWithFunction:gemv error:&err] : nil;
+        id<MTLFunction> scores = [lib newFunctionWithName:@"gqa_scores"];
+        g_scores = scores ? [g_device newComputePipelineStateWithFunction:scores error:&err] : nil;
         g_state = (g_pipe && g_pipe_gdn) ? 1 : -1;
     }
     return g_state;
@@ -137,19 +139,19 @@ static id<MTLBuffer> buffer(id<MTLHeap> heap, const void *src, NSUInteger length
     return result;
 }
 
-static BOOL fits_rows(NSUInteger rows, NSUInteger k) {
-    NSUInteger lengths[] = {rows * k, k * sizeof(int16_t), rows * sizeof(int64_t)};
+static BOOL fits_rows(NSUInteger rows, NSUInteger row_bytes, NSUInteger common_bytes, NSUInteger result_bytes) {
+    NSUInteger lengths[] = {rows * row_bytes, common_bytes, rows * result_bytes};
     NSUInteger size = heap_size(lengths, 3);
     return size && size <= g_budget;
 }
 
-uint32_t tir_metal_gemv_rows(uint32_t max_rows, uint32_t k) {
+uint32_t tir_metal_fit_rows(uint32_t max_rows, size_t row_bytes, size_t common_bytes, size_t result_bytes) {
     @synchronized([NSObject class]) {
-        if (!g_budget || fits_rows(max_rows, k)) return max_rows;
+        if (!g_budget || fits_rows(max_rows, row_bytes, common_bytes, result_bytes)) return max_rows;
         NSUInteger lo = 0, hi = max_rows;
         while (lo < hi) {
             NSUInteger mid = lo + (hi - lo + 1) / 2;
-            if (fits_rows(mid, k)) lo = mid;
+            if (fits_rows(mid, row_bytes, common_bytes, result_bytes)) lo = mid;
             else hi = mid - 1;
         }
         if (!lo) ++g_refusals;
@@ -276,6 +278,47 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
             if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
             completed(cmd);
             memcpy(out, y.contents, lengths[2]);
+            g_host_copies_out += lengths[2];
+            return 0;
+        }
+    }
+}
+
+// One packed K position tile, copied once across all queries. The host score
+// rows have their original full-history stride, including for the final tile.
+int tir_metal_scores(const int16_t *q, const int16_t *keys, int64_t *scores,
+                     uint32_t width, uint32_t kv, uint32_t group, uint32_t positions, size_t stride) {
+    @synchronized([NSObject class]) {
+        if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_scores || g_scores.maxTotalThreadsPerThreadgroup < 32) return 1;
+        @autoreleasepool {
+            NSUInteger heads = (NSUInteger)kv * group;
+            NSUInteger lengths[] = {(NSUInteger)positions * kv * width * sizeof(*keys), heads * width * sizeof(*q),
+                                    heads * positions * sizeof(*scores)};
+            id<MTLHeap> heap = nil;
+            int rc = admit(lengths, 3, &heap);
+            if (rc) return rc;
+            id<MTLBuffer> history = buffer(heap, keys, lengths[0]);
+            id<MTLBuffer> queries = buffer(heap, q, lengths[1]);
+            id<MTLBuffer> out = buffer(heap, NULL, lengths[2]);
+            if (!queries || !history || !out) return -2;
+            id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!enc) return -3;
+            uint32_t shape[] = {width, kv, group, positions};
+            [enc setComputePipelineState:g_scores];
+            [enc setBuffer:queries offset:0 atIndex:0];
+            [enc setBuffer:history offset:0 atIndex:1];
+            [enc setBuffer:out offset:0 atIndex:2];
+            [enc setBytes:shape length:sizeof(shape) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(positions, heads, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
+            completed(cmd);
+            const int64_t *result = out.contents;
+            for (NSUInteger head = 0; head < heads; ++head)
+                memcpy(scores + head * stride, result + head * positions, positions * sizeof(*scores));
             g_host_copies_out += lengths[2];
             return 0;
         }

@@ -227,6 +227,14 @@ fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], check: &dyn Fn()
     {
         return Ok(());
     }
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    if crate::fused::metal::metal_enabled()
+        && crate::fused::metal::metal_scores_enabled()
+        && let (Slice::I16(q), Slice::I16(keys)) = (a, b)
+        && crate::fused::metal::gqa_scores(q, keys, g, res, check)?
+    {
+        return Ok(());
+    }
     // Join a bounded batch of CPU dot products before admitting the next one.
     // A single dot stays intact when the contraction itself exceeds the batch.
     let batch_outputs = ((4 << 20) / g.k.max(1)).max(1);

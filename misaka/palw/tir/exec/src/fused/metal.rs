@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 static ON: AtomicBool = AtomicBool::new(false);
 /// Calls the GPU answered, and calls it handed back (a row beyond its word): for the gate and the operator's log.
 static ANSWERED: AtomicUsize = AtomicUsize::new(0);
+static SCORES_ON: AtomicBool = AtomicBool::new(false);
+static SCORE_COMMANDS: AtomicUsize = AtomicUsize::new(0);
 static HANDED_BACK: AtomicUsize = AtomicUsize::new(0);
 static MIN_ELEMS: AtomicUsize = AtomicUsize::new(DEFAULT_MIN_ELEMS);
 
@@ -28,10 +30,20 @@ pub const DEFAULT_MIN_ELEMS: usize = 1 << 15;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod ffi {
     unsafe extern "C" {
+        pub fn tir_metal_scores(
+            q: *const i16,
+            keys: *const i16,
+            scores: *mut i64,
+            width: u32,
+            kv: u32,
+            group: u32,
+            positions: u32,
+            stride: usize,
+        ) -> i32;
         pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32) -> i32;
         pub fn tir_metal_set_budget(bytes: u64) -> i32;
         pub fn tir_metal_memory_stats(out: *mut u64);
-        pub fn tir_metal_gemv_rows(max_rows: u32, k: u32) -> u32;
+        pub fn tir_metal_fit_rows(max_rows: u32, row_bytes: usize, common_bytes: usize, result_bytes: usize) -> u32;
         pub fn tir_metal_available() -> i32;
         pub fn tir_metal_gdn(
             s_now: *const i32,
@@ -140,6 +152,20 @@ pub fn set_metal_backend(on: bool) -> Result<(), String> {
 /// `(answered by the GPU, handed back to the CPU)` since the process started.
 pub fn metal_counts() -> (usize, usize) {
     (ANSWERED.load(Ordering::Relaxed), HANDED_BACK.load(Ordering::Relaxed))
+}
+
+/// Opt into the grouped score kernel during backend configuration.
+pub fn set_metal_scores_enabled(enabled: bool) {
+    SCORES_ON.store(enabled, Ordering::Relaxed);
+}
+
+pub fn metal_scores_enabled() -> bool {
+    SCORES_ON.load(Ordering::Relaxed)
+}
+
+/// Completed grouped Q·Kᵀ commands, excluding the device self-test.
+pub fn metal_score_dispatches() -> usize {
+    SCORE_COMMANDS.load(Ordering::Relaxed)
 }
 
 pub fn metal_enabled() -> bool {
@@ -360,9 +386,9 @@ fn projection_available() -> TirResult<bool> {
     Ok(*PASSED.get_or_init(|| passed))
 }
 
-/// Payload quota for all three shared buffers of a projection dispatch.
+/// Payload quota for the three shared buffers of one Metal MatMul dispatch.
 #[cfg(all(feature = "metal", target_os = "macos"))]
-pub(crate) const GEMV_TILE_BYTES: usize = 4 << 20;
+pub(crate) const MATMUL_TILE_BYTES: usize = 4 << 20;
 
 // Fail one submitted command in this test thread after the configured number of
 // successful projection tiles. Production builds have no fault injection path.
@@ -392,7 +418,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
     let k = x.len();
     if !metal_enabled()
         || k == 0
-        || k > GEMV_TILE_BYTES / 3
+        || k > MATMUL_TILE_BYTES / 3
         || weights.len() < MIN_ELEMS.load(Ordering::Relaxed)
         || out.len().checked_mul(k) != Some(weights.len())
         || out.is_empty()
@@ -404,9 +430,9 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         return Ok(false);
     }
     // x is copied once per tile; each row adds k weight bytes and one i64 result.
-    let rows = (GEMV_TILE_BYTES - k * size_of::<i16>()) / (k + size_of::<i64>());
-    // SAFETY: both dimensions are bounded by GEMV_TILE_BYTES above.
-    let rows = unsafe { ffi::tir_metal_gemv_rows(rows.min(out.len()) as u32, k as u32) } as usize;
+    let rows = (MATMUL_TILE_BYTES - k * size_of::<i16>()) / (k + size_of::<i64>());
+    // SAFETY: both dimensions are bounded by MATMUL_TILE_BYTES above.
+    let rows = unsafe { ffi::tir_metal_fit_rows(rows.min(out.len()) as u32, k, k * size_of::<i16>(), size_of::<i64>()) } as usize;
     if rows == 0 {
         HANDED_BACK.fetch_add(1, Ordering::Relaxed);
         return Ok(false);
@@ -429,6 +455,107 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
                 return Ok(false);
             }
             _ => return Err(device_error(status)),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn scores_available() -> TirResult<bool> {
+    static PASSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&passed) = PASSED.get() {
+        return Ok(passed);
+    }
+    // Non-multiple width, signed wide results, distinct key heads and a host stride gap.
+    let q: [i16; 4 * 7] = std::array::from_fn(|i| if i / 7 == 1 { i16::MAX } else { i16::MIN + i as i16 });
+    let keys: [i16; 3 * 2 * 7] = std::array::from_fn(|i| if i / 7 % 2 == 0 { i16::MAX } else { i16::MIN + i as i16 });
+    let mut out = [77i64; 4 * 5];
+    // SAFETY: four queries, two keys per position, three positions and five slots per output row.
+    let rc = unsafe { ffi::tir_metal_scores(q.as_ptr(), keys.as_ptr(), out.as_mut_ptr(), 7, 2, 2, 3, 5) };
+    let passed = match rc {
+        0 => out.chunks_exact(5).enumerate().all(|(head, row)| {
+            row[3..] == [77, 77]
+                && (0..3).all(|pos| {
+                    row[pos] == (0..7).map(|d| i64::from(q[head * 7 + d]) * i64::from(keys[(pos * 2 + head / 2) * 7 + d])).sum::<i64>()
+                })
+        }),
+        1 => false,
+        2 => return Ok(false),
+        _ => return Err(device_error(rc)),
+    };
+    Ok(*PASSED.get_or_init(|| passed))
+}
+
+/// Fast64 Q·Kᵀ for the packed time-major grouped-key layout, including offset views.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) fn gqa_scores(
+    q: &[i16],
+    keys: &[i16],
+    g: &crate::kernels::matmul::Geo,
+    out: &mut [i64],
+    check: &dyn Fn() -> TirResult<()>,
+) -> TirResult<bool> {
+    let kv = g.batch.len();
+    let Some(&(q0, k0)) = g.batch.first() else { return Ok(false) };
+    let Some(heads) = kv.checked_mul(g.m) else { return Ok(false) };
+    let Some(q_len) = heads.checked_mul(g.k) else { return Ok(false) };
+    if q_len == 0
+        || q_len >= MATMUL_TILE_BYTES / 2
+        || g.n == 0
+        || g.n > u32::MAX as usize
+        || g.a_k != 1
+        || g.b_k != 1
+        || g.a_m != g.k
+        || g.b_n != kv * g.k
+        || heads.checked_mul(g.n) != Some(out.len())
+        || out.len().saturating_mul(g.k) < MIN_ELEMS.load(Ordering::Relaxed)
+        || !g
+            .batch
+            .iter()
+            .enumerate()
+            .all(|(h, &(a, b))| a.checked_sub(q0) == Some(h * g.m * g.k) && b.checked_sub(k0) == Some(h * g.k))
+    {
+        return Ok(false);
+    }
+    let Some(q) = q.get(q0..).and_then(|tail| tail.get(..q_len)) else { return Ok(false) };
+    let Some(keys) = keys.get(k0..).and_then(|tail| tail.get(..g.b_n.checked_mul(g.n)?)) else { return Ok(false) };
+    let max_positions = g.n.min((MATMUL_TILE_BYTES - 2 * q_len) / (2 * g.b_n + 8 * heads));
+    // SAFETY: these three buffer sizes sum to at most MATMUL_TILE_BYTES at max_positions.
+    let mut tile = unsafe { ffi::tir_metal_fit_rows(max_positions as u32, 2 * g.b_n, 2 * q_len, 8 * heads) } as usize;
+    if tile == 0 || !scores_available()? {
+        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        return Ok(false);
+    }
+    let mut pos = 0;
+    while pos < g.n {
+        check()?;
+        let n = tile.min(g.n - pos);
+        // SAFETY: each bounded tile contains n complete key rows. The destination
+        // spans heads rows with original stride g.n, starting at column pos.
+        let rc = unsafe {
+            ffi::tir_metal_scores(
+                q.as_ptr(),
+                keys[pos * g.b_n..].as_ptr(),
+                out[pos..].as_mut_ptr(),
+                g.k as u32,
+                kv as u32,
+                g.m as u32,
+                n as u32,
+                g.n,
+            )
+        };
+        match rc {
+            0 => {
+                ANSWERED.fetch_add(1, Ordering::Relaxed);
+                SCORE_COMMANDS.fetch_add(1, Ordering::Relaxed);
+                pos += n;
+            }
+            2 if n > 1 => tile = n / 2,
+            1 | 2 => {
+                HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+                return Ok(false);
+            }
+            _ => return Err(device_error(rc)),
         }
     }
     Ok(true)

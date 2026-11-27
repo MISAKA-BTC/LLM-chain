@@ -37,13 +37,6 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
     let start = std::time::Instant::now();
-    if let Some(backend) = std::env::var_os("MISAKA_PALW_TIR_BACKEND") {
-        match backend.to_str() {
-            Some("cpu") => (),
-            Some("metal") => misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?,
-            _ => return Err("MISAKA_PALW_TIR_BACKEND must be cpu or metal".into()),
-        }
-    }
     let network = std::env::var("MISAKA_PALW_NETWORK_ID").map_err(|why| why.to_string())?;
     let court = fp_worker::fp_worker_court_params_v1(&network)?;
     let form = fp_worker::fp_worker_prompt_ids_form_v1(&network)?;
@@ -156,7 +149,8 @@ fn run() -> Result<(), String> {
     let heap = std::env::var_os("MISAKA_PALW_TIR_METAL_BUFFER_BYTES")
         .map(|v| v.to_str().and_then(|s| s.parse().ok()).ok_or("invalid MISAKA_PALW_TIR_METAL_BUFFER_BYTES"))
         .transpose()?;
-    let metal = std::env::var("MISAKA_PALW_TIR_BACKEND").as_deref() == Ok("metal");
+    let backend = std::env::var_os("MISAKA_PALW_TIR_BACKEND").unwrap_or_else(|| "cpu".into());
+    let metal = misaka_palw_sdk::lineages::tir::select_standalone_backend(backend.to_str().ok_or("invalid MISAKA_PALW_TIR_BACKEND")?)?;
     misaka_palw_sdk::lineages::tir::standalone_memory_limits(host, metal, heap)?;
 
     let args: Vec<_> = std::env::args().skip(1).collect();

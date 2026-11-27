@@ -135,7 +135,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, archive: Option<&Path
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
-            "backend": if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
+            "backend": if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
             "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
             "streamed_retained_execution_host_bytes": retained.execution_host_bytes,
             "streamed_retained_process_host_bytes":total_host, "retained_run_logical_file_bytes":disk, "storage_volumes":volume_rows,
@@ -308,7 +308,7 @@ fn replay(
                 "attempt": kaspa_hashes::Hash::from_bytes(state.attempt).to_string(),
                 "elapsed_ms": now.duration_since(exec_start).as_millis(),
                 "phase": state.phase.as_str(), "position_committed": state.position_committed,
-                "backend": if configured_metal && state.cpu_retry.is_none() { "metal-projections" } else { "cpu" },
+                "backend": if !configured_metal || state.cpu_retry.is_some() { "cpu" } else if metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" },
                 "memory_mode": if weight_budget.is_some() { "streamed" } else { "mapped" },
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
                 "process_host_budget_bytes": host_capacity, "process_host_reserved_bytes": host_usage.map(|u|u.reserved_bytes),
@@ -384,7 +384,7 @@ fn replay(
                 "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
                 "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns
             })),
-            "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
+            "metal_score_dispatches":misaka_palw_tir_exec::fused::metal::metal_score_dispatches(), "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
             "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
             "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
             "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
@@ -562,11 +562,11 @@ fn main() -> Result<()> {
             match backend {
                 [] => (),
                 [name] if name == "cpu" => (),
-                [name, heap] if name == "metal" => {
+                [name, heap] if name == "metal" || name == "metal-gqa" => {
                     misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(heap.parse()?)?;
-                    misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?;
+                    misaka_palw_sdk::lineages::tir::select_standalone_backend(name)?;
                 }
-                _ => return Err("plan backend must be cpu or metal <heap-budget-bytes>".into()),
+                _ => return Err("plan backend must be cpu, metal <heap-budget-bytes> or metal-gqa <heap-budget-bytes>".into()),
             }
             plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, archive)
         }
@@ -574,19 +574,15 @@ fn main() -> Result<()> {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, RunOptions::default())
         }
         [cmd, file, ids, limit, cap, bytes, backend, kv_args @ ..] if cmd == "trace" || cmd == "replay" => {
-            match backend.as_str() {
-                "metal" => misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?,
-                "cpu" => (),
-                _ => return Err("backend must be cpu or metal".into()),
-            }
+            misaka_palw_sdk::lineages::tir::select_standalone_backend(backend)?;
             let budget = if bytes == "mapped" { None } else { Some(bytes.parse()?) };
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, cmd == "trace", RunOptions::parse(kv_args)?)
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
-            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|metal <heap-budget-bytes>] [--storage <archive-parent>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--storage <archive-parent>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",
