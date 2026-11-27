@@ -178,9 +178,9 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 | 担当 | コード上の進捗（未検証） | 残件 |
 | --- | --- | --- |
-| Step 2・FOW1 | `706bb4ab8`、`8a64cddcd`、`eede8d44c`。選択親の有償予約、当選Ticket、Panel承認、元のCourt期限、モデルの停止状態を照合する成功Finalをテンプレート・受理に接続。 | 現行3 profileの有償入口に制約があり、有償の同一jobを通した実績はない。QF1はREVIEW_HOLDを維持。 |
-| Step 3・MOE3 | `f1ab255e1`、`fe722d54b`、`382d08d76`。POSITIONのatoms単位の価格計算、価格上限付き署名plan、通常候補foldの市場・支払予約を接続。 | BFT役務支払・通常売買・統合fixtureを実装中。 |
-| Step 4・Pruned / Archival | `a37451f59`。TCP同期、cold reopen、compaction、GCの各境界に容量と状態の計測を接続。 | 全経済状態が非空のcheckpointと、共有volumeでの実測が必要。 |
+| Step 2・FOW1 | `08288b79d`、`4ebb4b7af`、`145729d7f`、`03a754755`。隔離有償profile、実QwenのOriginal生成、選出Panel席での再実行、期限後Final、3台の仕事・attempt所有者照合。 | 3台での初期BFT登録・TB1準備を接続中。同一jobの実行は一括検証待ち。 |
+| Step 3・MOE3 | `1ad132dcd`。Finalと選択済み資金元を照合し、受賞用取引3件を通常受付に投入。旧MOE2はreader互換、旧配分とvesting境界、二重支払および新plan拒否の回帰コードを追加（`5820d5ba5`、`cc1a04a68`）。 | 実未決済の旧MOE2は0件。旧回帰と新規MOE3の受賞・一回決済・支払UTXOの合否は一括検証待ち。 |
+| Step 4・Pruned / Archival | `62982074e`、`6d5fbb2cf`。停止済みArchivalの同一tipからfresh TCP IBD、再起動、枝切替、全仮想UTXO比較。`970ebfc5b` で短時間fixtureに実入金POSITION、未使用receipt、担保、別モデルの廃止を同居。 | 残る経済分類を短時間台帳へ接続中。実媒体ピークと物理回収量は一括検証待ち。 |
 
 ### Step 5 一括検証の準備（実走前）
 
