@@ -186,6 +186,7 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 - `3f7c0f62f`。ローカル3ピアの選択tipを固定し、親・state root・carriageの長さとSHA-256を照合する読取コマンドを追加した。Rust側は指定したclaim・attempt・work・model・reservationに対し、市場処理が終端した受賞と、資金元・work・attemptの消費先がすべて同一claimであることを読む。atomsと未配分額を個別に出力する。追補 `184360299` で隔離profileの設定から状態を再構成し、carriageのrootと各ピアのブロックヘッダーのRule E commitmentを照合する。支払UTXO確認は別途必要。
 - 一括ビルド後のコマンドは `python3 scripts/drills/check_moe3_award.py READER CONFIG CLAIM ATTEMPT WORK MODEL RESERVATION --ports PORT1 PORT2 PORT3`。READERは `tb1-ready-fixture`、CONFIGは当該devnetのbootstrapディレクトリ。今回の静的な構文・差分確認は終了コード0、実行結果は未取得。
+- `b3c1b6ec0`。3ピアから採取した受賞記録の `selectedTip` で各ノードを停止し、`tfo3-consumed-receipt --compare-virtual-utxos SELECTED_TIP STOPPED_DB1 STOPPED_DB2 STOPPED_DB3` を実行する読取経路を追加。各DBのvirtualの親集合・DAA・MuHashを確認し、全outpointとUTXO値を順に照合する。全行から再計算したMuHash・照合行数を出力する。DBコピーは不要。今回の確認はRust構文と差分検査までで、3ピア実測値・実行終了コードは未取得。
 - Step 2の隔離起動profileは `23ba17aae`、Step 3の署名済み注文の再見積りは `43b13908a`。有償profileを使った同一jobでの決済と、全経済状態を含むStep 4の復元確認は引き続き未完。
 
 ### Step 1（Round 22）進行中
