@@ -1172,9 +1172,10 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
                artifact, tokenizer, frame, jobs, framed_spec["digest"], "--court-checker", binaries / "palw-check-ticket-tile",
                "--limit", "1", "--panel-weight-bytes", str(1 << 20), "--kv-host-bytes", str(1 << 20),
                "--kv-disk-bytes", str(4 << 20), "--readout-sample", "1,0,0"]
-        trial_pool = work / "candidate-retained-pool"
-        trial_pool.mkdir()
-        cmd += ["--retained-pool-directory", trial_pool, "--retained-pool-bytes", str(1 << 20)]
+        for pool, capacity in (("retained", 1 << 20), ("host", 8 << 20), ("scratch", 8 << 20)):
+            directory = work / f"candidate-{pool}-pool"
+            directory.mkdir()
+            cmd += [f"--{pool}-pool-directory", directory, f"--{pool}-pool-bytes", str(capacity)]
         trial = json.loads(subprocess.check_output(cmd, env=dict(os.environ, RAYON_NUM_THREADS="2"), stderr=subprocess.PIPE))
         assert all(u["logical_bytes"] == u["retained_charge_bytes"] for u in trial["published_storage"].values())
         sample = trial["sampled_readout"]

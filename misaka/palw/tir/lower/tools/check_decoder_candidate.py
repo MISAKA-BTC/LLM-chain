@@ -123,8 +123,15 @@ def measure(args, work):
     require(description["tokenizer_id"] == tokenizer_id, "candidate tokenizer differs from artifact")
     common += ["--trace-positions", "--expect-decoder", args.spec, "--kv-host-bytes", str(args.kv_host_bytes),
                "--kv-disk-bytes", str(args.kv_disk_bytes)]
-    if args.retained_pool_directory is not None:
-        common += ["--retained-pool-directory", args.retained_pool_directory, "--retained-pool-bytes", str(args.retained_pool_bytes)]
+    placement_limits = {}
+    for pool in ("host", "scratch", "retained"):
+        directory = getattr(args, pool + "_pool_directory")
+        capacity = getattr(args, pool + "_pool_bytes")
+        require((directory is None) == (capacity is None), f"supply both {pool} pool directory and capacity")
+        if directory is not None:
+            require(capacity > 0, f"{pool} pool capacity must be positive")
+            common.extend([f"--{pool}-pool-directory", directory, f"--{pool}-pool-bytes", str(capacity)])
+            placement_limits[pool + "_pool_bytes"] = capacity
     if args.record_resources:
         common.append("--record-resources")
     if args.fixed_target is not None:
@@ -195,6 +202,14 @@ def measure(args, work):
     # The replay worker compares each row to the submission and publishes its verified report.
     verified_hash = hashlib.sha256()
     replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
+    for role, metadata in (("producer", original), ("panel", replay)):
+        if args.host_pool_bytes is not None:
+            host = metadata["host_placement"]
+            require(host["pool_capacity_bytes"] == args.host_pool_bytes
+                    and 0 < host["worker_peak_reserved_bytes"] <= args.host_pool_bytes
+                    and host["worker_remaining_reserved_bytes"] == 0, f"{role} host placement or release differs")
+        if args.scratch_pool_bytes is not None:
+            require(metadata["scratch_pool_capacity_bytes"] == args.scratch_pool_bytes, f"{role} scratch pool differs")
     for role, (path, expected_hash) in helper_hashes.items():
         metadata = original if role == "producer" else replay
         require(metadata["projection_worker"]["acknowledged_dispatches"] > 0, f"{role} helper did not execute a projection")
@@ -243,10 +258,11 @@ def measure(args, work):
         "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
         "artifact_sha256": model_hash, "runtime_sha256": binary_hash, "tokenizer_sha256": tokenizer_sha256,
         "jobs_sha256": file_hash(jobs), "frame_sha256": file_hash(frame), "decoder_spec": description,
-        "worker_limits": {"kv_host_bytes": args.kv_host_bytes, "kv_disk_bytes": args.kv_disk_bytes,
+        "worker_limits": {**placement_limits, "kv_host_bytes": args.kv_host_bytes, "kv_disk_bytes": args.kv_disk_bytes,
                           "deadline_ms": args.deadline_ms, "retained_pool_bytes": args.retained_pool_bytes,
                           "rayon_num_threads": os.environ.get("RAYON_NUM_THREADS"), "record_resources": args.record_resources},
         "terminal_checks": terminals,
+        "host_placement": {role: metadata.get("host_placement") for role, metadata in (("producer", original), ("panel", replay))},
         "published_storage": storage,
         "sampled_readout": {"record": selected, "decision": decision, "position": position, "first_lane": lane, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
@@ -281,6 +297,9 @@ if __name__ == "__main__":
         parser.add_argument(f"--{role}-projection-tile-bytes", type=int)
         parser.add_argument(f"--{role}-projection-cache-bytes", type=int, help=f"retain projection rows inside the {role} weight budget")
         parser.add_argument(f"--{role}-output-bytes", type=int, help=f"limit total logical bytes published by the {role}")
+    for pool in ("host", "scratch"):
+        parser.add_argument(f"--{pool}-pool-directory", type=Path, help=f"shared {pool} ledger for both workers")
+        parser.add_argument(f"--{pool}-pool-bytes", type=int, help=f"capacity of the shared {pool} ledger")
     parser.add_argument("--retained-pool-directory", type=Path, help="shared ledger for both completed worker outputs")
     parser.add_argument("--retained-pool-bytes", type=int, help="logical retained payload capacity shared with other jobs")
     parser.add_argument("--producer-weight-bytes", type=int, help="limit weight placement for CPU description and production")
@@ -292,8 +311,6 @@ if __name__ == "__main__":
                         help="check the 64-lane Readout tile at this zero-based batch coordinate")
     parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory and staged output sizes at record boundaries to stderr")
     args = parser.parse_args()
-    if (args.retained_pool_directory is None) != (args.retained_pool_bytes is None):
-        parser.error("supply both retained pool directory and capacity")
     with tempfile.TemporaryDirectory(prefix="palw-candidate-") as temporary:
         try:
             result = measure(args, Path(temporary))
