@@ -226,6 +226,13 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 `c4b9045ee`。Step 1の期限切れ・kernel不一致のcarrierで、通常ブロック適用後に選択台帳の申請・決定・モデル・市場・登録者lotが作られないことを検査するようにした。Step 5の集約では、fresh IBD・コールド再起動・rollback・reapplyの4点を同じ受賞と停止cutに結び付け、初期2点のroot・UTXO件数・全行digestと、切替後のtipを照合する。コード追加分は未ビルド。
 
+### 11月28日 実装の再監査と追加接続
+
+- Step 2 `f1eff222a`。新規workのjob JSONで `stop_at_mature=true` とすると、真正な同一jobのEXEC・PANEL証明書、Original、抽選、選択cutを照合し、3ピア正常終了後に成熟点を保存する。再開は同じ入力で `stop_at_mature=false` にし、`--resume-paid 元run --work 新規記録先` を渡す。元3 DBと署名journalを再利用し、同一genesis・job・tip・期限を再確認する。実checkpointの現物は未確認。
+- Step 3 `393449a4c`、`7be8062d8`、`27036478f`。旧MOE2の二形式で未決済のwireを読み、元価格で決済、重複拒否、逆適用のバイト一致を照合するfixtureを追加した。旧決済の入口でMOE3消費済みclaim・仕事キーを拒否する。停止済み有償台帳のfixtureは実受賞まで差分を戻し、予約を復元して通常の一回消費状態へ再適用する。
+- Step 4 `8f717cc80`、`81e8ffdf0`、`886ecc8cb`。実台帳の資料保持判断と分類別物理使用量をIBD・再起動・reorgで照合する。通常GCを同じ有償台帳で測るには `measure_pruned_market_fixture.py` の `--fixture all --handoff HANDOFF.json --paid-materials HELD.material EXPIRED.material --require-all-assets --require-physical-reclaim` を指定する。同一genesis・台帳の保護中と期限切れのFPC1入力をscratchに複製し、期限・job pin・root・元のmtimeを検証する。元台帳の実回収済みCourt資産と両資料の現物が必要。
+- Step 5 `369a6bb02`、`52987c80e`、`6561ca9d7`。同じ実受賞の逆適用・再適用の証跡を最終集約に含める。物理回収は同じ有償台帳の停止cutから取得したGC結果を使い、市場fixtureの回収測定も比較用に保存する。実際の継続負荷での回収と公開判定は未達。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
