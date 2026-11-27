@@ -79,6 +79,20 @@ python3 -B misaka/palw/tir/lower/tools/check_decoder_work.py producer.json "$pan
 
 学習済みモデルの試験では同一の外部試行値を与え、CPU 生成・重み予算付き Metal 全面再実行・Python による四 Root と Ticket の照合を行った。試行値は試験で固定したもの。署名済み EXEC からの導出、native での claim 受付、受賞は次節の接続条件に従う。[モデル別の実入力・出力・所要時間](../../../evidence/palw/pgm1-common-runtime/hex64-work.json)
 
+### Ticket から局所 Trace タイルを開く
+
+Dense・MoE 共通の `hex64-work-v1` では、検査者が元ジョブで固定した decoder digest、試行値、Ticket と、調べたい位置・タイル番号を使う。資料を持つ側は、そのタイルを指定した全面再実行の report から `PALWTOP1` ファイルを生成する。検査側で必要な資料は最大 6,519 バイトで、モデル重み、全 Trace、全 Readout は不要。コマンドは成功時に、その Ticket に格納された指定タイルの正規バイトを hex で返す。
+
+```sh
+# 生成側。panel.json は --open-trace-tile RECORD,POSITION,INDEX 付きの再実行結果
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json tile.bin
+# 局所検査側
+cargo build --locked -p misaka-palw-tir-exec --features node --bin palw-check-ticket-tile
+target/debug/palw-check-ticket-tile tile.bin "$digest" "$attempt" "$ticket" "$position" "$index"
+```
+
+検査器は四組の件数・Root から Ticket を照合し、指定位置のレコードから TRACE Root までの経路と、数値タイルから位置別 Root までの経路を順に検査する。これで元の試行が記録した値を取り出せる。算術裁定にはさらに、登録済み演算と、その入力タイルと出力タイルを同じ試行に結び付けた再計算が必要になる。[実モデル二系列の開示資料](../../../evidence/palw/pgm1-common-runtime/ticket-position-tiles.json)
+
 ### チェーン担当への接続条件
 
 この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)

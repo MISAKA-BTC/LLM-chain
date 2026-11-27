@@ -119,3 +119,97 @@ impl DecoderWork {
         Ok(DecoderWorkResult { roots, counts, ticket: h.finalize().as_bytes().try_into().expect("32-byte work ticket"), eos: stopped })
     }
 }
+
+/// Check one numerical tile against a caller-pinned local work ticket. The witness contains
+/// only the four tree headers, a position path and a tile path. No weights or full report.
+pub fn open_ticket_tile<'a>(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    pos: u32,
+    index: u32,
+    mut witness: &'a [u8],
+) -> Result<&'a [u8], String> {
+    use super::decoder_trace::{TILE_DOMAIN, verify_tile};
+    use kaspa_consensus_core::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1, artifact_node_v1};
+
+    fn take<'b>(input: &mut &'b [u8], n: usize) -> Result<&'b [u8], String> {
+        let (v, rest) = input.split_at_checked(n).ok_or("truncated ticket opening")?;
+        *input = rest;
+        Ok(v)
+    }
+    fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], String> {
+        Ok(take(input, N)?.try_into().expect("exact length"))
+    }
+
+    if witness.len() > MAX_TICKET_TILE_BYTES || take(&mut witness, 8)? != b"PALWTOP1" {
+        return Err("invalid ticket opening header".into());
+    }
+    let mut counts = [0u64; 4];
+    let mut roots = [Hash64::from_bytes([0; 64]); 4];
+    let mut h = blake2b_simd::Params::new().hash_length(32).key(b"MISAKA/PALW/TIR/hex64-work/ticket/v1").to_state();
+    h.update(spec).update(attempt);
+    for (n, root) in counts.iter_mut().zip(&mut roots) {
+        let bytes = array(&mut witness)?;
+        *n = u64::from_le_bytes(bytes);
+        *root = Hash64::from_bytes(array(&mut witness)?);
+        h.update(&bytes).update(&root.as_bytes());
+    }
+    if h.finalize().as_bytes() != ticket || counts.contains(&0) || counts[0].checked_add(counts[1]) != Some(counts[3]) {
+        return Err("work headers differ from fixed ticket or decoder geometry".into());
+    }
+    let count = counts[3];
+    if u64::from(pos) >= count - 1 || count > u64::from(u32::MAX) + 1 {
+        return Err("selected position outside trace".into());
+    }
+    let tiles = u32::from_le_bytes(array(&mut witness)?);
+    let position_root = Hash64::from_bytes(array(&mut witness)?);
+    let decision = u64::from(pos) >= counts[0] - 1;
+    let marker = take(&mut witness, 1)?;
+    if marker != [u8::from(decision)] {
+        return Err("incorrect decision marker".into());
+    }
+    let first = if decision { take(&mut witness, 8)? } else { &[] };
+    if index >= tiles || (decision && u64::from_le_bytes(first.try_into().expect("8 bytes")) >= u64::from(tiles)) {
+        return Err("tile outside position".into());
+    }
+    let mut at = u64::from(pos);
+    let mut node = hash(
+        b"MISAKA/PALW/TIR/hex64-work/leaf/v1",
+        &[
+            &[4],
+            &at.to_le_bytes(),
+            &[1],
+            &pos.to_le_bytes(),
+            &u64::from(tiles).to_le_bytes(),
+            &position_root.as_bytes(),
+            marker,
+            first,
+        ],
+    );
+    let mut width = count;
+    while width > 1 {
+        if (at ^ 1) < width {
+            let sibling = Hash64::from_bytes(array(&mut witness)?);
+            node = if at.is_multiple_of(2) { artifact_node_v1(&node, &sibling) } else { artifact_node_v1(&sibling, &node) };
+        }
+        at /= 2;
+        width = width.div_ceil(2);
+    }
+    if hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[4], &count.to_le_bytes(), &node.as_bytes()]) != roots[3] {
+        return Err("position differs from ticket Trace root".into());
+    }
+    let len = u16::from_le_bytes(array(&mut witness)?) as usize;
+    if len > 2048 || witness.len() < len || !(witness.len() - len).is_multiple_of(64) || (witness.len() - len) / 64 > 32 {
+        return Err("invalid numerical tile or sibling length".into());
+    }
+    let bytes = take(&mut witness, len)?;
+    let siblings = witness.chunks_exact(64).map(|s| Hash64::from_bytes(s.try_into().expect("64-byte sibling"))).collect();
+    let operand = PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: bytes.to_vec() };
+    let proof = PalwArtifactMultiproofV1 { leaf_count: tiles, opened: vec![(index, operand)], siblings };
+    verify_tile(spec, pos, index, position_root, &proof).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+/// Header, two paths of at most 32 siblings each and at most 2048 bytes of tile data.
+pub const MAX_TICKET_TILE_BYTES: usize = 8 + 4 * 72 + 4 + 64 + 1 + 8 + 2 * 32 * 64 + 2 + 2048;

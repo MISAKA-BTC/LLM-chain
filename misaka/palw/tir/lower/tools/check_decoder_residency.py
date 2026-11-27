@@ -18,7 +18,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def check_family(binaries, work, model, metal_budget):
+def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     def run(command, *args, threads=2, should_pass=True):
         result = subprocess.run(
             [binaries / command, *map(str, args)], capture_output=True, text=True,
@@ -152,6 +152,30 @@ def check_family(binaries, work, model, metal_budget):
     assert generate(*framed_replay)["records"] == products["records"]
     first, second = products["records"]
     assert first["input_ids"] != second["input_ids"] and first["work"]["ticket"] != second["work"]["ticket"]
+    if ticket_tiles:
+        from export_ticket_tile import export
+        path = work / "ticket-tile.bin"
+        positions = second["trace_positions"]
+        for position, index in [(0, 0), (len(positions)-1, positions[-1]["readout_first_tile"])]:
+            opened = generate(*framed_replay, "--open-trace-tile", f"1,{position},{index}")
+            witness = export(opened)
+            path.write_bytes(witness)
+            args = [path, framed_spec["digest"], attempts[1], second["work"]["ticket"], position, index]
+            checker = "palw-check-ticket-tile"
+            assert run(checker, *args).stdout.strip() == opened["trace_opening"]["tile_hex"]
+            for arg, replacement in [(1, "00"*64), (2, attempts[0]), (3, first["work"]["ticket"]),
+                                     (4, position+1), (5, index+1)]:
+                changed = args.copy()
+                changed[arg] = replacement
+                run(checker, *changed, should_pass=False)
+            for offset in [8, 20, 300, 367, len(witness)-1]:
+                corrupt = bytearray(witness)
+                corrupt[offset] ^= 1
+                path.write_bytes(corrupt)
+                run(checker, *args, should_pass=False)
+            for invalid in [witness[:-1], witness + bytes(64), bytes(8192)]:
+                path.write_bytes(invalid)
+                run(checker, *args, should_pass=False)
     jobs.write_text(json.dumps({"records":list(reversed(fixed_jobs["records"]))}))
     assert "attempt or job differs" in generate(*framed_replay, should_pass=False)
     jobs.write_text(json.dumps(fixed_jobs))
@@ -243,12 +267,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, help="directory with palw-tir-convert and the node-runtime palw-tir-generate")
     parser.add_argument("--metal-buffer-bytes", type=int, help="also compare Metal in both placements")
+    parser.add_argument("--ticket-tiles", action="store_true", help="also test bounded openings with palw-check-ticket-tile")
     args = parser.parse_args()
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/hf"
     reports = []
     for family in ("llama", "mixtral"):
         with tempfile.TemporaryDirectory() as work:
-            reports.append(check_family(args.binaries.resolve(), Path(work), fixtures / family, args.metal_buffer_bytes))
+            reports.append(check_family(args.binaries.resolve(), Path(work), fixtures / family, args.metal_buffer_bytes, args.ticket_tiles))
     print(json.dumps(reports, indent=2))
 
 

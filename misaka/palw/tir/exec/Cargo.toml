@@ -78,3 +78,8 @@ rocksdb.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "palw-check-ticket-tile"
+path = "src/bin/palw-check-ticket-tile.rs"
+required-features = ["node"]
