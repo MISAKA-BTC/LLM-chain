@@ -479,9 +479,10 @@ The `root_only_producer` plan reports the host reservation and temporary
 file bytes needed to compute all four roots without retaining the Original.
 A single prediction streams its body directly. Multiple predictions need a
 body spool sized at the registered limit. Check `fits_default_body_spool_limit`
-before using the default 1 GiB cap. With `--storage DIR`, root-only production,
-numerical replay and verification each report their scratch-volume shortfall.
-Retained production also counts the archive on its destination volume.
+before using the default 1 GiB cap. Pass `--check-scratch` to check the local
+temporary volume for root-only production, numerical replay and verification.
+Each mode reports its own shortfall in bytes. The `--storage DIR` option
+includes this check and counts the retained archive on its destination volume.
 These disk figures use logical file lengths and the free space observed at planning time.
 
 Both the native Metal path and the external projection worker reserve a TRACE

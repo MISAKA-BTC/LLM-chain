@@ -67,6 +67,7 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
 #[derive(Default)]
 struct PlanOptions<'a> {
     archive: Option<&'a Path>,
+    check_scratch: bool,
     verification_length: Option<u32>,
     projection_tile: Option<std::num::NonZeroUsize>,
     cache_limit: Option<u64>,
@@ -76,7 +77,13 @@ struct PlanOptions<'a> {
 impl<'a> PlanOptions<'a> {
     fn parse(mut args: &'a [String]) -> Result<Self> {
         let mut options = Self::default();
-        while let [flag, value, rest @ ..] = args {
+        while let [flag, tail @ ..] = args {
+            if flag == "--check-scratch" && !options.check_scratch {
+                options.check_scratch = true;
+                args = tail;
+                continue;
+            }
+            let [value, rest @ ..] = tail else { return Err("invalid QF1 plan option or missing value".into()); };
             match flag.as_str() {
                 "--wgpu-projection-tile-bytes" if options.projection_tile.is_none() => options.projection_tile = Some(value.parse()?),
                 "--storage" if options.archive.is_none() => options.archive = Some(Path::new(value)),
@@ -87,7 +94,6 @@ impl<'a> PlanOptions<'a> {
             }
             args = rest;
         }
-        if !args.is_empty() { return Err("expected a QF1 plan option value".into()); }
         Ok(options)
     }
 }
@@ -189,12 +195,15 @@ fn plan(
     let kv_host_shortfall = kv_limits.map(|(host, _)| kv_placement.host_payload_bytes.saturating_sub(host));
     let kv_disk_shortfall = kv_limits.map(|(_, disk)| kv_placement.disk_bytes.saturating_sub(disk));
     // All transient files use the same tempfile volume. An empty plan needs no capacity query.
-    let scratch_available = if options.archive.is_some() && root_scratch > 0 {
+    let check_scratch = options.check_scratch || options.archive.is_some();
+    let scratch_available = if check_scratch && root_scratch > 0 {
         misaka_palw_tir_exec::node::qf1::storage_capacity(root_scratch, None)?.first().map(|volume| volume.available_bytes)
     } else { None };
-    let scratch_shortfall = |bytes: u64| options.archive.and_then(|_| {
-        if bytes == 0 { Some(0) } else { scratch_available.map(|available| bytes.saturating_sub(available)) }
-    });
+    let scratch_shortfall = |bytes: u64| if bytes == 0 {
+        check_scratch.then_some(0)
+    } else {
+        scratch_available.map(|available| bytes.saturating_sub(available))
+    };
     let pager_traffic = |decisions| {
         (scratch_kv > 0).then(|| {
             misaka_palw_tir_exec::node::qf1::kv_spill_traffic(&exec, prompt, decisions, batch as usize).map(|io| json!({
@@ -286,6 +295,7 @@ fn plan(
         "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
     });
     report["kv_spill_logical_io_at_limit"] = json!(pager_traffic(limit)?);
+    report["scratch_volume_available_bytes"] = json!(scratch_available);
     report["root_only_producer"] = root_only;
     report["numerical_replay"] = json!({
         "process_host_bytes":replay_total,"host_shortfall_bytes":config.map(|c|replay_total.saturating_sub(c.host.get())),
@@ -1105,10 +1115,10 @@ fn main() -> Result<()> {
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact check-backend <metal|metal-gqa> <heap-budget-bytes> | ",
-            "plan <model> <input-length> <decode-limit> --runtime-config <file> [--storage <dir>] [--verify-answer-length <positions>] | ",
+            "plan <model> <input-length> <decode-limit> --runtime-config <file> [--check-scratch] [--storage <dir>] [--verify-answer-length <positions>] | ",
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
-            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
