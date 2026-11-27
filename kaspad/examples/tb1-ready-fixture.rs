@@ -337,6 +337,9 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--read-moe3-funding") {
+        return moe3_award::funding(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     if std::env::args().nth(1).as_deref() == Some("--material-holder") {
         let args = std::env::args().skip(2).collect::<Vec<_>>();
         let (config, profile, role, directory) = match args.as_slice() {

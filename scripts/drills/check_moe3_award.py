@@ -28,6 +28,24 @@ def read_state(args, peers, block, command, fields):
     return capture, result
 
 
+def funding_output(args, peers, award):
+    source, block = hash64(award['source']), hash64(award['awardBlock'])
+    bodies = []
+    for block_hash in (source, block):
+        body = block_read(peers[0], block_hash, transactions=True)
+        if block_hash == block:
+            require(body['verboseData']['selectedParentHash'] == source, 'award does not select funding source')
+        bodies.append([body['header'], body['transactions']])
+    raw = subprocess.check_output([
+        args.reader.resolve(), '--read-moe3-funding', args.config.resolve(), source, block, args.claim, args.attempt,
+        args.reservation, str(award['coinbaseSompi'])
+    ], input=json.dumps(bodies, separators=(',', ':')).encode(), timeout=60)
+    for peer in peers[1:]:
+        require(block_read(peer, block)['verboseData']['selectedParentHash'] == source,
+                'peer disagrees on award funding parent')
+    return json.loads(raw)
+
+
 def check_trade(before, after, award):
     purchase, lp_cash = award['purchaseSompi'], award['lpCashSompi']
     inventory = int(before['inventory'])
@@ -69,9 +87,12 @@ def observe(args):
         before_cut, before = read_state(args, peers, terminal, '--read-moe3-market', fields)
         after_cut, after = read_state(args, peers, path[0], '--read-moe3-market', fields)
         require(after_cut['parent'] == terminal, 'missing immediate market settlement edge')
+        require(terminal == award['awardBlock'] or before_cut['parent'] == award['awardBlock'],
+                'market fill is outside the original award or its single retry block')
         check_trade(before, after, award)
+        funding = funding_output(args, peers, award)
         require(sinks() == selected, 'selected tip moved during capture')
-        return dict(ports=args.ports, selectedTip=tip, carriage=capture, award=award,
+        return dict(ports=args.ports, selectedTip=tip, carriage=capture, award=award, funding=funding,
                     marketTransition=dict(block=terminal, child=path[0], beforeCarriage=before_cut, before=before,
                                           afterCarriage=after_cut, after=after))
 
