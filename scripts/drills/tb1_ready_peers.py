@@ -214,8 +214,14 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         if metal:
             worker = Path(__file__).with_name('tfo3-heartbeat-metal') / 'worker.py'
             gpu_log = stack.enter_context((work / 'nonce-worker.log').open('w'))
+            # At workLog2=24, 2^32 hashes buys about 256 average heartbeats.
+            # Budget for the remaining paid run, including variance, within the worker's limit.
+            hash_limit = 1 << 32
+            if paid:
+                remaining_blocks = paid.max_total_blue - (paid.checkpoint['state']['blueScore'] if paid.checkpoint else 0)
+                hash_limit = min(1 << 62, max(hash_limit, remaining_blocks * (2 << 24)))
             gpu = stack.enter_context(subprocess.Popen([sys.executable, worker, '--dir', nonce_dir, '--seconds', str(paid.job['timeout']) if paid else ('230' if resume else '150'),
-                                     '--hash-limit', str(1 << 32)], stdout=gpu_log, stderr=gpu_log))
+                                     '--hash-limit', str(hash_limit)], stdout=gpu_log, stderr=gpu_log))
             stack.callback(gpu.terminate)
         # H2 may withhold a second heartbeat in the same DAA relay slot.
         # Reoffer only a retained direct child through the ordinary RPC validator.
@@ -226,6 +232,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                            and (not before or v['sink'] != before['sink']))
             retry_retained_sink(clients, views, relay_missing=True)
         def step(view, transaction_id=None):
+            if metal and gpu.poll() is not None:
+                raise RuntimeError(f'heartbeat nonce worker exited with status {gpu.returncode}; see {work / "nonce-worker.log"}')
             if paid:
                 paid.check_head(clients[0], view)
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
