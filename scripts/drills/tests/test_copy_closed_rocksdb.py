@@ -88,7 +88,31 @@ class ClosedDbCopyTest(unittest.TestCase):
         material = retained / 'claim.material'
         material.write_bytes(b'original')
         os.link(material, retained / 'claim.answer')
-        restore_peer(peer, self.target, indexed=False)
+        # Lose headroom at the second DB after the first was already copied.
+        from tb1_resume_claim import scratch_reserve
+        from palw_devnet_volume import S3_FREE_FLOOR
+        self.assertEqual(scratch_reserve(Path.home()), S3_FREE_FLOOR)
+        expected_floor = scratch_reserve(self.target.parent)
+        def lose_room(src, dst, reserve):
+            self.assertEqual(reserve, expected_floor)
+            if src.name == 'gen-0':
+                raise ValueError('fixture volume lost headroom')
+            copy_closed_db(src, dst, 0)
+        with patch('tb1_resume_claim.copy_closed_db', side_effect=lose_room):
+            with self.assertRaisesRegex(ValueError, 'lost headroom'):
+                restore_peer(peer, self.target, indexed=False)
+        self.assertFalse(self.target.exists())
+        self.assertTrue((net / 'datadir/meta/CURRENT').is_file())
+        # Only peer 3 has an index in the saved four-peer archive. Omitted
+        # indices can be rebuilt, but a present broken index must fail.
+        index = net / 'datadir/utxoindex'
+        index.mkdir()
+        with patch('tb1_resume_claim.scratch_reserve', return_value=0):
+            with self.assertRaises(FileNotFoundError):
+                restore_peer(peer, self.target)
+            self.assertFalse(self.target.exists())
+            index.rmdir()
+            restore_peer(peer, self.target)
         restored = self.target / material.relative_to(peer)
         self.assertFalse(os.path.samefile(material, restored))
         self.assertTrue(os.path.samefile(restored, restored.with_suffix('.answer')))

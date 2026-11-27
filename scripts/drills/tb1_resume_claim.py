@@ -13,7 +13,8 @@ from tempfile import NamedTemporaryFile
 
 from copy_closed_rocksdb import copy_closed_db
 from palw_devnet_reorg import agreed, connect
-from palw_devnet_snapshot import copy_stopped_tree
+from palw_devnet_snapshot import copy_regular_file, copy_stopped_tree
+from palw_devnet_volume import S3_FREE_FLOOR, volume_writer
 from protected_claim_observation import block_read, require
 from protected_historical_clock import ProtectedHistoricalClock
 from protected_private_registration_run import wait_until
@@ -47,23 +48,36 @@ def capture_capacity(directory):
                 missingForFirstByte=max(0, reserve + 1 - free))
 
 
-def restore_peer(source, target, *, indexed=True):
+def scratch_reserve(directory):
+    # A scratch directory on the host volume shares the host's operating floor.
+    return S3_FREE_FLOOR if directory.stat().st_dev == Path.home().stat().st_dev else 512 << 20
+
+
+def restore_peer(source, target, *, indexed=None):
+    reserve = scratch_reserve(target.parent)
     net = Path('misaka-testnet-12')
     data = net / 'datadir'
     retained = source / net / 'palw-retention'
     if retained.is_symlink() or any(path.is_symlink() for path in retained.rglob('*')):
         raise ValueError('retained claim materials must be local to the sealed peer')
-    (target / data / 'consensus').mkdir(parents=True)
-    databases = [data / 'meta']
-    if indexed:
-        databases.append(data / 'utxoindex')
-    databases.extend(data / 'consensus' / db.name for db in (source / data / 'consensus').iterdir())
-    for db in databases:
-        copy_closed_db(source / db, target / db)
-    for path in ('rfc12-private-probe-v1.json', net / 'palw-drill-genesis'):
-        shutil.copyfile(source / path, target / path)
-    if retained.exists():
-        copy_stopped_tree(retained, target / net / 'palw-retention', min_free_bytes=512 << 20)
+    target.mkdir(mode=0o700)
+    try:
+        (target / data / 'consensus').mkdir(parents=True)
+        databases = [data / 'meta']
+        # Some saved peers omit the rebuildable UTXO index. The node still
+        # starts with --utxoindex; any index present must pass the DB checks.
+        if indexed or (indexed is None and os.path.lexists(source / data / 'utxoindex')):
+            databases.append(data / 'utxoindex')
+        databases.extend(data / 'consensus' / db.name for db in (source / data / 'consensus').iterdir())
+        for db in databases:
+            copy_closed_db(source / db, target / db, reserve=reserve)
+        for path in ('rfc12-private-probe-v1.json', net / 'palw-drill-genesis'):
+            copy_regular_file(source / path, target / path, reserve)
+        if retained.exists():
+            copy_stopped_tree(retained, target / net / 'palw-retention', min_free_bytes=reserve)
+    except BaseException:
+        shutil.rmtree(target)
+        raise
 
 
 def retained_peer_files(work, claim, capture):
@@ -134,6 +148,11 @@ def replay_retained_attempt(generator, config, block_file, accepted, capture):
 
 
 def run(node, generator, close, source, work, producer_peer=3, with_holders=False, replay_generator=None):
+    with volume_writer(work.parent, scratch_reserve(work.parent)):
+        return _run(node, generator, close, source, work, producer_peer, with_holders, replay_generator)
+
+
+def _run(node, generator, close, source, work, producer_peer, with_holders, replay_generator):
     saved = json.loads((source / 'result.json').read_bytes())
     require(saved['nodeExitCodes'] == [0] * 4, 'source peers did not close cleanly')
     accepted = saved['acceptedAttempt']
@@ -155,6 +174,12 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
     work.mkdir(mode=0o700)
     close_row = json.loads((close / 'result.json').read_bytes())['execClose']
     current = json.loads((source / 'clock/clock.json').read_bytes())['timestampMs']
+    with ExitStack() as copies:
+        for i in range(4):
+            db = work / f'db-{i}'
+            restore_peer(source / f'db-{i}', db)
+            copies.callback(shutil.rmtree, db)
+        copies.pop_all()
     with ExitStack() as stack:
         clock = stack.enter_context(ProtectedHistoricalClock(work / 'clock', meta['genesis'], meta['genesisMs'],
                                                             current, profile='tb1-short-v1'))
@@ -169,7 +194,6 @@ def run(node, generator, close, source, work, producer_peer=3, with_holders=Fals
         ports = [s.getsockname()[1] for s in sockets]
         for i, index in enumerate((5, 6, 7, 4)):
             db = work / f'db-{i}'
-            restore_peer(source / f'db-{i}', db)
             seed = work / f'seat-{index}.seed'
             seat = json.loads(subprocess.check_output([
                 generator, '--prepare-producer', config, 'tb1-short-v1', close / 'close.borsh',
