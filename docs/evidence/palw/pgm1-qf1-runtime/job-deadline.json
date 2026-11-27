@@ -67,5 +67,42 @@
     "matching_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
     "complete_replay": true,
     "observation": "Three fresh CLI processes in order. Wall times include startup before the job deadline. Each exited with deadline exceeded and emitted no result. A fourth process with a 240000 ms deadline completed and reproduced the reference output IDs, Stop, Readout and four roots."
+  },
+  "contended_shared_host_ledger": {
+    "scope": "A second process held the local directory lock through each refusal. The first wall time includes CLI process startup. During the execution test the lock was acquired at the final inventory progress event. The same pool then served a fresh independent 8B CPU replay that matched all output IDs, Stop, Readout, four roots and Ticket.",
+    "cases": [
+      {
+        "phase": "pool initialization",
+        "job_timeout_ms": 450,
+        "wall_ms": 2609,
+        "exit_code": 1,
+        "leases_after": 0,
+        "created_capacity": false
+      },
+      {
+        "phase": "execution reservation",
+        "execution_timeout_ms": 550,
+        "job_timeout_ms": 90000,
+        "wall_ms_from_lock": 564,
+        "phases": [
+          "model_open",
+          "model_open",
+          "preflight",
+          "preflight"
+        ],
+        "error": "Error: \"tir-qf1-local: QF1 execution deadline exceeded\"",
+        "leases_at_lock": 1,
+        "leases_after": 0,
+        "exit_code": 1
+      },
+      {
+        "phase": "fresh independent replay",
+        "exit_code": 0,
+        "leases_after": 0,
+        "ticket": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+        "execution_ms": 6935,
+        "open_ms": 32225
+      }
+    ]
   }
 }

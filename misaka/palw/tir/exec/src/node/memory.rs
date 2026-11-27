@@ -20,6 +20,8 @@ use misaka_palw_tir::program::StateKind;
 use super::{evidence::TirRetainedJobV1, run::TirResumePointV1};
 use crate::TirPlan;
 
+/// Cooperative stop check for a standalone process waiting on its shared admission ledger.
+pub type AdmissionCheck = Arc<dyn Fn() -> Result<(), &'static str> + Send + Sync>;
 pub type TirMemoryLeaseV1 = Box<dyn Send + Sync>;
 pub type TirMemoryReserverV1 = Arc<dyn Fn(&'static str, Hash64, Hash64, u64) -> Result<TirMemoryLeaseV1, String> + Send + Sync>;
 struct HostReserver {

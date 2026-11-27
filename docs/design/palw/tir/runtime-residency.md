@@ -798,7 +798,10 @@ parameter binding and polls after at most 4 MiB of hashing within one tensor.
 A page fault or read already in progress can finish after the deadline. The same absolute
 deadline bounds subsequent numerical execution and Original publication.
 The existing `--timeout-ms` starts after model binding. When both are
-supplied, execution uses whichever deadline expires first.
+supplied, execution uses whichever deadline expires first. Shared host pool
+initialization and allocation check the active deadline while waiting for the
+ledger lock and scanning live reservations. A waiting CLI process can exit
+and release its weight lease while another process still holds the ledger lock.
 [8B deadline checks during loading and after binding](../../../evidence/palw/pgm1-qf1-runtime/job-deadline.json)
 
 The model-free commands `open-trace`, `open-original` and `check-terminal`

@@ -575,7 +575,17 @@ fn replay(
         TirResidencyPolicyV1::PageCache => "mapped",
         _ => "streamed",
     };
-    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool)?;
+    use misaka_palw_tir_exec::node::{memory::AdmissionCheck, qf1::RunControl};
+    use std::sync::{Arc, OnceLock};
+    let execution_control = Arc::new(OnceLock::<RunControl>::new());
+    let ledger_check: Option<AdmissionCheck> = if options.host_pool.is_some() && (job_deadline.is_some() || options.timeout_ms.is_some()) {
+        let execution = Arc::clone(&execution_control);
+        let opening = open_control.clone();
+        Some(Arc::new(move || execution.get().or(opening.as_ref()).map_or(Ok(()), RunControl::check)))
+    } else { None };
+    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool_check(
+        options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool, ledger_check,
+    )?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
     let thermal_start = misaka_palw_tir_exec::fused::metal::host_thermal_state();
     let io_start = process_storage_io();
@@ -644,7 +654,8 @@ fn replay(
     let execution_deadline = options.timeout_ms.map(|ms| exec_start
         .checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")).transpose()?;
     if let Some(deadline) = job_deadline.into_iter().chain(execution_deadline).min() {
-        local = local.with_run_control(misaka_palw_tir_exec::node::qf1::RunControl::new(Some(deadline)));
+        let control = execution_control.get_or_init(|| RunControl::new(Some(deadline)));
+        local = local.with_run_control(control.clone());
     }
     if options.progress_ms.is_some() || provider.is_some() {
         use misaka_palw_tir_exec::{fused::metal, node::qf1::RunPhase};

@@ -13,10 +13,11 @@ use tempfile::{Builder, NamedTempFile};
 pub(super) struct SharedBudget {
     dir: PathBuf,
     capacity: u64,
+    check: Option<super::AdmissionCheck>,
 }
 
 impl SharedBudget {
-    pub(super) fn open(parent: &Path, capacity: u64) -> io::Result<Self> {
+    pub(super) fn open(parent: &Path, capacity: u64, check: Option<super::AdmissionCheck>) -> io::Result<Self> {
         let dir = parent.canonicalize()?.join("pgm1-host-pool-v1");
         match DirBuilder::new().mode(0o700).create(&dir) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
@@ -27,7 +28,7 @@ impl SharedBudget {
         if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
             return Err(io::Error::other("host pool requires a private local directory owned by this user"));
         }
-        let pool = Self { dir, capacity };
+        let pool = Self { dir, capacity, check };
         let _lock = pool.lock()?;
         let config = pool.dir.join("capacity");
         match File::open(&config) {
@@ -51,9 +52,28 @@ impl SharedBudget {
         Ok(pool)
     }
 
+    fn check_wait(&self) -> io::Result<()> {
+        if let Some(check) = &self.check {
+            check().map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
     fn lock(&self) -> io::Result<File> {
         let dir = File::open(&self.dir)?;
-        flock(&dir, FlockOperation::LockExclusive)?;
+        if self.check.is_none() {
+            flock(&dir, FlockOperation::LockExclusive)?;
+            return Ok(dir);
+        }
+        loop {
+            self.check_wait()?;
+            match flock(&dir, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => break,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(rustix::io::Errno::WOULDBLOCK) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(e) => return Err(e.into()),
+            }
+        }
         Ok(dir)
     }
 
@@ -61,6 +81,7 @@ impl SharedBudget {
         let _lock = self.lock()?;
         let mut free = self.capacity;
         for entry in fs::read_dir(&self.dir)? {
+            self.check_wait()?;
             let entry = entry?;
             if !entry.file_name().as_encoded_bytes().starts_with(b"lease-") {
                 continue;
@@ -95,6 +116,7 @@ impl SharedBudget {
                 self.capacity
             )));
         }
+        self.check_wait()?;
         let mut record = Builder::new().prefix("lease-").tempfile_in(&self.dir)?;
         flock(record.as_file(), FlockOperation::LockExclusive)?;
         record.write_all(&bytes.to_le_bytes())?;
@@ -113,6 +135,46 @@ mod tests {
     };
 
     #[test]
+    fn cancelled_wait_for_admission_creates_no_lease_and_preserves_existing_owners() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let owner = SharedBudget::open(temp.path(), 11, None).unwrap();
+        let existing = owner.reserve(7).unwrap();
+        let (polled, polling) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let waiter = SharedBudget::open(
+            temp.path(),
+            11,
+            Some(Arc::new(move || {
+                let _ = polled.try_send(());
+                if stop.load(Ordering::Acquire) { Err("job stopped") } else { Ok(()) }
+            })),
+        )
+        .unwrap();
+        polling.try_recv().unwrap(); // initialization also checks the control
+        std::thread::scope(|scope| {
+            let locked = owner.lock().unwrap();
+            let (done, result) = mpsc::channel();
+            scope.spawn(move || done.send(waiter.reserve(4)).unwrap());
+            polling.recv_timeout(Duration::from_secs(5)).unwrap();
+            cancelled.store(true, Ordering::Release);
+            let outcome = result.recv_timeout(Duration::from_secs(5));
+            drop(locked);
+            assert_eq!(outcome.unwrap().unwrap_err().to_string(), "job stopped");
+        });
+        let four = owner.reserve(4).unwrap();
+        assert!(owner.reserve(1).is_err());
+        drop((existing, four));
+        owner.reserve(11).unwrap();
+    }
+
+    #[test]
     fn workers_share_capacity_and_recover_after_process_death() {
         const CHILD: &str = "MISAKA_TEST_SHARED_TIR_HOST_DIR";
         let cap = NonZeroU64::new(11).unwrap();
@@ -127,8 +189,8 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let pool = SharedBudget::open(temp.path(), cap.get()).unwrap();
-        assert!(SharedBudget::open(temp.path(), 12).is_err());
+        let pool = SharedBudget::open(temp.path(), cap.get(), None).unwrap();
+        assert!(SharedBudget::open(temp.path(), 12, None).is_err());
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "node::memory::shared_budget::tests::workers_share_capacity_and_recover_after_process_death"])
             .env(CHILD, temp.path())

@@ -105,6 +105,17 @@ pub fn standalone_memory_limits_with_pool(
     heap: Option<u64>,
     directory: Option<&std::path::Path>,
 ) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    standalone_memory_limits_with_pool_check(host, metal, heap, directory, None)
+}
+
+/// Single-job workers can interrupt shared-ledger waits during loading and execution.
+pub fn standalone_memory_limits_with_pool_check(
+    host: Option<std::num::NonZeroU64>,
+    metal: bool,
+    heap: Option<u64>,
+    directory: Option<&std::path::Path>,
+    check: Option<misaka_palw_tir_exec::node::memory::AdmissionCheck>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
     if directory.is_some() && host.is_none() {
         return Err("shared host pool requires a host budget".into());
     }
@@ -121,7 +132,7 @@ pub fn standalone_memory_limits_with_pool(
     }
     use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
     host.map(|cap| match directory {
-        Some(dir) => ProcessMemoryBudget::install_shared(cap, dir),
+        Some(dir) => ProcessMemoryBudget::install_shared_checked(cap, dir, check),
         None => ProcessMemoryBudget::install(cap),
     })
     .transpose()

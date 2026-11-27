@@ -54,14 +54,24 @@ impl ProcessMemoryBudget {
 
     /// Share the same total capacity with standalone workers using this directory.
     pub fn install_shared(capacity: NonZeroU64, directory: &std::path::Path) -> Result<Arc<Self>, String> {
+        Self::install_shared_checked(capacity, directory, None)
+    }
+
+    /// Apply the process owner's control on shared-ledger initialization and on
+    /// each later allocation. Dropping a lease always releases it.
+    pub fn install_shared_checked(
+        capacity: NonZeroU64,
+        directory: &std::path::Path,
+        check: Option<super::AdmissionCheck>,
+    ) -> Result<Arc<Self>, String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let shared = super::shared_budget::SharedBudget::open(directory, capacity.get()).map_err(|e| e.to_string())?;
+            let shared = super::shared_budget::SharedBudget::open(directory, capacity.get(), check).map_err(|e| e.to_string())?;
             Self::install_pool(Arc::new(Self { capacity: capacity.get(), shared: Some(shared), usage: Mutex::default() }))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (capacity, directory);
+            let _ = (capacity, directory, check);
             Err("shared standalone host pool requires Linux or macOS".into())
         }
     }
