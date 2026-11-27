@@ -248,6 +248,15 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                     return dict(observed, error=f'{stage} has no economic inventory', checkpoints=checkpoints)
                 missing_assets[stage] = sorted(asset for asset in REQUIRED_ASSETS
                                               if type(inventory.get(asset)) is not int or inventory[asset] <= 0)
+        if stopped and not extension:
+            import re
+            for point in checkpoints:
+                obligations = point.get('retention') or {}
+                if (type(obligations.get('heldClaims')) is not int or obligations['heldClaims'] < 0
+                        or not re.fullmatch('[0-9a-f]{128}', str(obligations.get('decisionsSha3_512', '')))):
+                    return dict(observed, error='missing authoritative retention decisions at ' + point['stage'])
+                if point['stage'] != 'rollback' and not obligations['heldClaims']:
+                    missing_assets[point['stage']].append('heldMaterialObligation')
         same_ledger = economic and not any(missing_assets.values())
         phases = {}
         for phase in operations:

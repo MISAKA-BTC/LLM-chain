@@ -204,11 +204,39 @@ async fn compare_launch_ledger(
         assert_eq!(rows, wire_rows(&receiver));
         let inventory = economic_inventory(&left);
         assert_eq!(inventory, economic_inventory(&right));
+        // Consult the same reader the material janitor will use on both peers.
+        // A cold cache may defer its first answer. Warm it through the public
+        // state reader once and require an authoritative answer at this cut.
+        let mut obligations = Sha3_512::new();
+        let mut held = 0usize;
+        let mut oldest = None;
+        for (id, row) in left.claims_iter() {
+            let owes = |node: &crate::consensus::Consensus| {
+                node.palw_material_retention_owed_v1(*id).or_else(|_| {
+                    node.palw_claim_detail_v1(*id)?;
+                    node.palw_material_retention_owed_v1(*id)
+                }).expect("missing material retention decision on stable cut")
+            };
+            let owed = owes(&archive);
+            assert_eq!(owed, owes(&receiver), "different GC decisions for {id}");
+            let courts = left.open_courts_of(id);
+            if courts != 0 || !row.phase.is_terminal() {
+                assert!(owed, "required Court or pending claim material released: {id}");
+            }
+            if owed {
+                held += 1;
+                let deadline = (row.trace_retention_daa, *id);
+                oldest = Some(oldest.map_or(deadline, |prior| std::cmp::min(prior, deadline)));
+            }
+            obligations.update(borsh::to_vec(&(*id, row.trace_root, row.trace_retention_daa, courts, owed)).unwrap());
+        }
+        let retention = serde_json::json!({"heldClaims":held, "earliestHeldTraceDeadlineAndClaim":oldest,
+            "decisionsSha3_512":Hash64::from_bytes(obligations.finalize().into())});
         let digest = Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(&rows).unwrap()).into());
         eprintln!("launch economy {}", serde_json::json!({
             "sourceTip": common_parent, "stage": stage, "economic": economic, "inventory": inventory, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
             "utxoRows": rows.len(), "allUtxoRowsSha3_512": digest,
-            "archiveJournal": market_journal_usage(&archive), "prunedJournal": market_journal_usage(&receiver),
+            "retention": retention, "archiveJournal": market_journal_usage(&archive), "prunedJournal": market_journal_usage(&receiver),
         }));
     };
 
