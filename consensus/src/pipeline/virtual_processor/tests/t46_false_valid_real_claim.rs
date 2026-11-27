@@ -3295,11 +3295,23 @@ async fn t46s_a_court_default_convicts_no_seat() {
 /// residual's fix must leave it standing.
 #[tokio::test]
 async fn t46t_a_proven_court_fraud_still_convicts() {
+    court_fraud_with_reporter_share(harness(true));
+}
+
+#[tokio::test]
+async fn court_fraud_renders_49_percent_of_collected_principal_once() {
+    let mut h = harness(true);
+    // Exercise the proposed share in this isolated fold. Public network params keep their own fence.
+    h.bundle.state = h.sp().clone().with_reporter_share_v2_from_daa(Some(0));
+    assert_eq!(h.sp().reporter_reward_bps_at(0), 4_900);
+    court_fraud_with_reporter_share(h);
+}
+
+fn court_fraud_with_reporter_share(h: H) {
     use kaspa_consensus_core::palw_shard_court_v1::{
         PALW_SHARD_COURT_MLDSA87_ACCUSE_CONTEXT, PALW_SHARD_COURT_VERSION_V1, PalwShardCourtAccusationV1,
         palw_shard_court_session_id_v1,
     };
-    let h = harness(true);
     let (mut walk, claim, licence) = h.licensed(Fault::Step);
     let id = claim.claim_id;
     let (carried, prompt_ids_opening) = h.carried(claim.contradiction());
@@ -3356,6 +3368,31 @@ async fn t46t_a_proven_court_fraud_still_convicts() {
         (PalwOffenceKindV1::PanelFalseValidV2, Hash64::default()),
         "a named void forfeits no root"
     );
+    let pending = walk.state.reward_pending(&key).copied().expect("Court reporter reserve");
+    let share = h.sp().reporter_reward_bps_at(voided_daa);
+    let award = (u128::from(kind6.collected) * u128::from(share) / 10_000) as u64;
+    assert!(award > 0);
+    assert_eq!(pending.amount, award);
+    assert_eq!(pending.best.unwrap().reporter, h.cards[BYSTANDER]);
+    let row_key = kaspa_consensus_core::palw_vesting_v1::palw_reporter_payout_key_v1(&key);
+    let payee = Hash64::from_bytes(kaspa_hashes::blake2b_512_address_payload(&card_pubkey(BYSTANDER)).as_bytes());
+    let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payee.as_bytes());
+    let point = walk.at(pending.reveal_until + 1);
+    let next = h.fold(&walk.state, &point, &[]).expect("sweep the reserve");
+    walk.advance(&point, next);
+    let payout = walk.state.pending_payout(&row_key).unwrap();
+    assert_eq!((payout.amount, payout.payload), (award, payee));
+    let outputs = crate::processes::coinbase::palw_pending_payout_outputs_v2(&walk.state).unwrap();
+    assert_eq!(outputs.iter().filter(|out| out.script_public_key == script && out.value == award).count(), 1);
+    h.restarts(point.block, &walk.state);
+    let (queued, delta) = h.carry(&mut walk, vec![]);
+    assert!(walk.state.pending_payout(&row_key).is_none() && walk.state.reward_pending(&key).is_none());
+    let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&walk.state, &delta, h.sp()).unwrap();
+    assert_eq!(restored.state_root(), queued.state_root());
+    assert_eq!(crate::processes::coinbase::palw_pending_payout_outputs_v2(&restored).unwrap().as_ref(), outputs.as_ref());
+    assert!(crate::processes::coinbase::palw_pending_payout_outputs_v2(&walk.state).unwrap().iter().all(|out| out.script_public_key != script || out.value != award));
+    eprintln!("Court share {share} bps: producer debit {}, reporter {award}, residual {}, panel debit {s4}, queue root {}",
+              kind6.collected, kind6.collected - award, queued.state_root());
 }
 
 // ---------------------------------------------------------------------------------------------
