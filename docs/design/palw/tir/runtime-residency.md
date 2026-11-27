@@ -733,3 +733,12 @@ offsets and sibling levels. One index returns the existing JSON object.
 Multiple indices return an array in caller order, including duplicates.
 An invalid index or an expired request produces no partial output.
 [All 1,024 Answer records and paths checked against an independently built tree](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
+
+The wgpu projection provider can retain one uploaded activation during an
+admitted job. Its cache key compares all signed i16 values in order.
+Matching tiles reuse the same immutable device tensor. A changed value
+replaces the entry, and the last active job drops it. In-flight submissions
+hold their own device handles through readback. Little-endian hosts borrow
+the input bytes for the socket write and read directly into the worker's
+i16 vector. The wire representation remains little-endian on all hosts.
+[Three-position 8B independent replay with activation reuse](../../../evidence/palw/pgm1-qf1-runtime/gathered-row-cache.json)

@@ -1,6 +1,6 @@
 //! Execute a host-resident QF1 projection tile on this adapter.
 use super::GpuDevice;
-use crate::{Form, Recorder};
+use crate::{DevTensor, Form, Recorder};
 use misaka_palw_tir::{DType, Prim, interval::Interval};
 use misaka_palw_tir_exec::{
     Slice,
@@ -11,8 +11,50 @@ use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use misaka_palw_tir_exec::kernels::matmul::ProjectionKernel;
 use std::{
     num::NonZeroUsize,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Mutex, atomic::{AtomicU64, Ordering}},
 };
+
+#[derive(Default)]
+struct ProjectionActivation {
+    state: Mutex<ActivationState>,
+}
+
+#[derive(Default)]
+struct ActivationState {
+    users: usize,
+    resident: Option<(Box<[i16]>, DevTensor)>,
+}
+
+struct ActivationGuard<'a>(&'a ProjectionActivation);
+
+impl Drop for ActivationGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.users -= 1;
+        if state.users == 0 { state.resident = None; }
+    }
+}
+
+impl ProjectionActivation {
+    fn guard(&self) -> ActivationGuard<'_> {
+        self.state.lock().unwrap().users += 1;
+        ActivationGuard(self)
+    }
+
+    fn upload(&self, device: &GpuDevice, values: &[i16]) -> DevTensor {
+        let mut state = self.state.lock().unwrap();
+        let slot = &mut state.resident;
+        if let Some((stored, tensor)) = slot.as_ref() && stored.as_ref() == values {
+            return tensor.clone();
+        }
+        // Release our prior references before allocating the replacement. Each
+        // in-flight command keeps its own handle until its readback fence.
+        *slot = None;
+        let tensor = device.upload(Slice::I16(values), Form::S32, &[values.len(), 1]);
+        *slot = Some((values.into(), tensor.clone()));
+        tensor
+    }
+}
 
 /// One adapter used by the ordinary TIR executor for exact projection dots.
 /// Each submission uploads at most the specified number of weight bytes.
@@ -20,11 +62,12 @@ pub struct ProjectionProvider<'a> {
     device: &'a GpuDevice,
     weight_tile_bytes: NonZeroUsize,
     completed_tiles: AtomicU64,
+    activation: ProjectionActivation,
 }
 
 impl<'a> ProjectionProvider<'a> {
     pub fn new(device: &'a GpuDevice, weight_tile_bytes: NonZeroUsize) -> Self {
-        Self { device, weight_tile_bytes, completed_tiles: AtomicU64::new(0) }
+        Self { device, weight_tile_bytes, completed_tiles: AtomicU64::new(0), activation: ProjectionActivation::default() }
     }
 
     pub fn completed_tiles(&self) -> u64 {
@@ -45,10 +88,13 @@ impl ProjectionProvider<'_> {
             return Ok((0, None));
         }
         let calls = out.len().div_ceil(rows) as u64;
+        let _activation_guard = self.activation.guard();
         let mut time_ns = None;
         for (w, dst) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
             check()?;
-            time_ns = self.device.projection_tile_sample(w, activation, dst, sample && calls == 1).map_err(|e| TirError::new(TirErrorKind::Missing, e))?;
+            time_ns = self.device
+                .projection_tile_sample(w, activation, dst, sample && calls == 1, Some(&self.activation))
+                .map_err(|e| TirError::new(TirErrorKind::Missing, e))?;
             self.completed_tiles.fetch_add(1, Ordering::Relaxed);
         }
         Ok((calls, time_ns))
@@ -62,6 +108,8 @@ impl ProjectionKernel for ProjectionProvider<'_> {
 }
 
 impl misaka_palw_tir_exec::kernels::matmul::GpuProjectionKernel for ProjectionProvider<'_> {
+    fn job_guard(&self) -> Option<Box<dyn Send + '_>> { Some(Box::new(self.activation.guard())) }
+
     fn project_sample(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<(u64, Option<u64>)> {
         self.run(weights, activation, out, check, true)
     }
@@ -81,11 +129,11 @@ impl GpuDevice {
     /// Compute complete i8 weight rows times one i16 activation, accumulating in i64.
     /// Publish the caller's output only after the command status and readback succeed.
     pub fn projection_tile(&self, weights: &[i8], activation: &[i16], output: &mut [i64]) -> Result<(), String> {
-        self.projection_tile_sample(weights, activation, output, false).map(|_| ())
+        self.projection_tile_sample(weights, activation, output, false, None).map(|_| ())
     }
 
     /// A sampled single-dispatch tile can also return elapsed device nanoseconds.
-    fn projection_tile_sample(&self, weights: &[i8], activation: &[i16], output: &mut [i64], sample: bool) -> Result<Option<u64>, String> {
+    fn projection_tile_sample(&self, weights: &[i8], activation: &[i16], output: &mut [i64], sample: bool, cache: Option<&ProjectionActivation>) -> Result<Option<u64>, String> {
         let rows = output.len();
         let k = activation.len();
         if rows == 0 || k == 0 || rows.checked_mul(k) != Some(weights.len()) || weights.len() > u32::MAX as usize {
@@ -99,7 +147,10 @@ impl GpuDevice {
             }
         }
         let w = self.upload(Slice::I8(weights), Form::P8, &[rows, k]);
-        let x = self.upload(Slice::I16(activation), Form::S32, &[k, 1]);
+        let x = match cache {
+            Some(cache) => cache.upload(self, activation),
+            None => self.upload(Slice::I16(activation), Form::S32, &[k, 1]),
+        };
         let mut plan = NodePlan::for_kernel(Prim::MatMul, DType::I64, Acc::Fast64);
         plan.in_ivs = vec![Interval::of(DType::I8), Interval::of(DType::I16)];
         let mut recorder = Recorder::new(self, 1);
@@ -154,6 +205,28 @@ impl GpuDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_reuse_compares_values_and_preserves_signed_results() {
+        let Ok(dev) = GpuDevice::new() else { return };
+        let provider = ProjectionProvider::new(&dev, NonZeroUsize::new(4).unwrap());
+        let guard = provider.activation.guard();
+        let mut values = [i16::MIN, i16::MAX, -3, 2];
+        let weights = [1i8, -2, 3, -4];
+        let mut out = [0i64];
+        let project = |x: &[i16], out: &mut [i64]| {
+            provider.project(&weights, x, out, &|| Ok(())).unwrap();
+            assert_eq!(out[0], weights.iter().zip(x).map(|(&w,&a)| i64::from(w)*i64::from(a)).sum::<i64>());
+            provider.activation.state.lock().unwrap().resident.as_ref().unwrap().1.buf.clone()
+        };
+        let first = project(&values, &mut out);
+        let other_owner = values.to_vec();
+        assert!(std::sync::Arc::ptr_eq(&first, &project(&other_owner, &mut out)));
+        values[3] = -12;
+        assert!(!std::sync::Arc::ptr_eq(&first, &project(&values, &mut out)));
+        drop(guard);
+        assert!(provider.activation.state.lock().unwrap().resident.is_none());
+    }
 
     #[test]
     fn tile_boundaries_and_signed_accumulation_match_scalar_dots() {

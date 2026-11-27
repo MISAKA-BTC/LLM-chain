@@ -38,6 +38,7 @@ fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let provider = ProjectionProvider::new(&device, cap);
+    let _job = provider.job_guard();
     let wants_info = std::env::var_os(projection_process::INFO_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
     let info = wants_info.then(|| {
         let adapter = &device.info;

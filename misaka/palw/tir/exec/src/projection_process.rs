@@ -60,6 +60,33 @@ fn signed_bytes_mut(data: &mut [i8]) -> &mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast(), data.len()) }
 }
 
+/// Borrow the native i16 bytes when their representation matches the wire.
+#[cfg(unix)]
+fn activation_bytes(values: &[i16]) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: i16 has no padding, u8 accepts every bit pattern, and the
+        // immutable slice borrows exactly the initialized input storage.
+        let bytes = unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values)) };
+        std::borrow::Cow::Borrowed(bytes)
+    }
+    #[cfg(target_endian = "big")]
+    std::borrow::Cow::Owned(values.iter().flat_map(|v| v.to_le_bytes()).collect())
+}
+
+fn read_activation(reader: &mut impl Read, len: usize) -> io::Result<Vec<i16>> {
+    let mut values = vec![0i16; len];
+    // SAFETY: the exclusive byte borrow covers this initialized allocation.
+    // Every two-byte pattern is valid for i16, including on a partial read.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(values.as_slice())) };
+    reader.read_exact(bytes)?;
+    #[cfg(target_endian = "big")]
+    for v in &mut values {
+        *v = i16::from_le(*v);
+    }
+    Ok(values)
+}
+
 /// Report device initialization or budget refusal on the same bounded startup channel.
 pub fn startup_refusal(writer: &mut impl Write, reason: &str) -> io::Result<()> {
     writer.write_all(START_FAILED)?;
@@ -119,9 +146,7 @@ pub fn serve_observed(
         let bytes = k.checked_mul(rows).filter(|n| *n > 0 && *n <= cap).ok_or_else(invalid)?;
         let mut weights = vec![0i8; bytes];
         reader.read_exact(signed_bytes_mut(&mut weights))?;
-        let mut encoded = vec![0; k * 2];
-        reader.read_exact(&mut encoded)?;
-        let x: Vec<_> = encoded.chunks_exact(2).map(|v| i16::from_le_bytes(v.try_into().unwrap())).collect();
+        let x = read_activation(reader, k)?;
         let mut output = vec![0; rows];
         let (calls, sample_ns) = if timing && requests.is_multiple_of(SAMPLE_INTERVAL) {
             kernel.project_sample(&weights, &x, &mut output, &|| Ok(()))
@@ -485,7 +510,7 @@ impl ProjectionKernel for ProjectionProcess {
             if rows == 0 {
                 return Ok(0);
             }
-            let x_bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let x_bytes = activation_bytes(x);
             let mut slot = self.connection_slot(check)?;
             let connection = slot.as_mut().ok_or_else(|| TirError::new(TirErrorKind::Missing, "projection helper unavailable"))?;
             let mut total = 0;

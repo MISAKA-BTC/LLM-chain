@@ -372,5 +372,32 @@
         "host_reserved_bytes": 0
       }
     }
+  },
+  "packed_activation_verifier": {
+    "scope": "One-position full independent QF1 replay on Apple M1 Max with direct little-endian activation I/O and one job-scoped activation buffer. Other long GPU jobs were active.",
+    "execution_ms": 18304,
+    "committed_gpu_kernels": 7686,
+    "wgpu_projection_transfers": {
+      "completed_requests": 7686,
+      "gpu_pass_time": {
+        "max_ns": 145541,
+        "mean_ns": 66198,
+        "p95_upper_ns": 131072,
+        "sample_every_requests": 64,
+        "samples": 121
+      },
+      "max_round_trip_us": 12004,
+      "reply_bytes": 12545120,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 16608875
+    },
+    "wgpu_worker_memory": {
+      "lifetime_peak_physical_footprint_bytes": 20398704,
+      "physical_footprint_bytes": 15860336,
+      "resident_bytes": 30638080,
+      "system_memory_pressure_level": 1
+    },
+    "cpu_retry": null,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
   }
 }
