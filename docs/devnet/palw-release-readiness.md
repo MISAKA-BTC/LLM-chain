@@ -30,6 +30,8 @@ DAA 1,000で同一tipを挟んで3ピアと8検証bondの `getPalwClaims` を照
 
 第2の通常8K仕事。07:33:54 JSTにpeer 1がblock `3167f0e4…bbdccd` を生成し、同じgenesisで2件目の非base claim `1311d3dc…51a553` がDAA 1,000で受理された。DAA 1,019の同一tipで3ピアに両claimと仕事ヘッダーを再問い合わせした。先行claimは2回目のpanel_bound、新claimはprovisional。両方ともGate C pending、quanta付与・使用は各0、支払待ち額の行はnull。ヘッダーの選択親と仕事方式6も3台一致。これは通常8Kの未認証状態の観測であり、FOW1のReplayVerifiedや有償受賞の合格判定は引き続き必要。証跡は `reopen.TjyugHHg/two-ordinary-claims.json` と `work/ordinary-8k.jsonl`。
 
+DAA 1,239で3ピアの同一tipを照合し、決済が最初に待っているblockを各DBの公開RPCで特定した。`getPalwSettlement` の `nativeReadiness.blocking` と `getBlock` のヘッダーは3台とも `755fa5e7…64ceb8`（blue 1、DAA 0）。対象行のopen claim・sessionは各0、anchor・成熟済みfact・保留factも各0。必要深度は1に対し0、必要workは1に対し0、frontierはblue 0。判定対象はこのblockの決済条件で、他のclaimの保持義務と物理GCは別途追跡する。全応答の対象行とヘッダーは同runの `reopen.TjyugHHg/frontier-blocking-header.json` に保存した（終了0）。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
