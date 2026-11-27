@@ -243,6 +243,19 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 現行リンク済みreaderで旧S3タスクの報酬UTXO（受付DAA 7867）を再照合。上記保存世代 `ef7c7a37e92c440fa3ef4f487455f1b8/data` と停止中の `network-s3` について、各3ピアの `run-1795508221092963000/peer-N/misaka-testnet-12/datadir/consensus/consensus-001` を `--cold-settlement DB IMAGE/bootstrap/protected-policy.json SALT 7867` で読取。SALTは各IMAGEの `run.json` の `.registration.salt`。双方とも終了コード0×3、世代内の全応答一致。DAA 8602ではfrontier 7866、settled=false。DAA 8703ではfrontier 8247、settled=true、state root `83da1432c4fafbb1e6843db755ed74846323047d4b4f962a2b8b33c591bbc660718dfa7e1a251721ee577caa1127bb9683592fc183a79f65eaaa25f1b392577f`。現行版での再起動・追加世代は0件。旧S3の証跡はホスト上の `~/.local/share/misaka-devnet-maintenance/s3-cold-settlement-recheck-2026-11-28.json` に保存した。
 
+Rust短時間fixtureの一括リンクは `cargo +1.93.0 test --locked --offline --config profile.test.opt-level=0 --config profile.test.package.kaspa-consensus-core.opt-level=0 --config profile.test.package.kaspa-consensus.opt-level=0 -p kaspa-consensus-core -p kaspa-consensus --features private-integration-config,evm --lib --no-run`。同じdebug無効・incremental無効・2 worker、監視下限12 GiB、増加枠9 GiB。8分20秒、終了0、最大空き減少6,487,994,368 B、最低19,055,570,944 B。生成先は `target/debug/deps/kaspa_consensus-44da767ddc291312` と `target/debug/deps/kaspa_consensus_core-ae9bb0ca336b8f9d`。
+
+両libtestを `RUST_MIN_STACK=67108864 BINARY FILTER --test-threads=1 --nocapture` で順に実行し、下記27件すべて終了0。試験中の最大空き減少10,199,040 B。Step 2だけは `--ignored` を追加し、登録済みQwen tokenizerを `MISAKA_PRIVATE_QF1_TOKENIZER`、native certificate/replayを `MISAKA_PRIVATE_TB1_NATIVE_CERTIFICATE=1 MISAKA_PRIVATE_TB1_NATIVE_REPLAY=1` で指定した。
+
+| Step | 実行フィルタ | 成功数 |
+|---|---|---|
+| 1 | `common_model_registration`、`court_fraud_renders_49_percent_of_collected_principal_once`、core `bmr1` | 16 |
+| 2 | `private_registered_tb1_pending_freeze` | 1 |
+| 3 | core `pending_legacy_wire_contracts_complete_once_at_their_original_price`、core `palw_model_market_v1::moe3`、`moe3_tip_and_reservation_survive_reopen_and_rejected_batch` | 8 |
+| 4 | `stopped_reader_uses_active_generation_while_staging_exists`、`registered_market_pruned_node_catches_up_over_tcp` | 2 |
+
+物理回収の市場fixture。 `python3 scripts/drills/measure_pruned_market_fixture.py target/debug/deps/kaspa_consensus-44da767ddc291312 target --fixture market --growth-bytes 268435456 --timeout-seconds 90 --require-physical-reclaim --output NEW.json`。2.822秒、終了0。合算inode割当ピーク4,849,664 B、volume最大使用増分17,657,856 B。GCで資料割当1,048,576 Bを解放し、同区間のvolume実空き増加は1,044,480 B。IBDのvolumeピーク増分2,244,608 B、compactionは12,288 B。測定結果はホスト上の `~/.local/share/misaka-devnet-maintenance/pruned-market-physical-2026-11-28.json`。新規有償v9元台帳の全11分類・実資料の物理回収は未実施。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
