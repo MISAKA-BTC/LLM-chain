@@ -552,6 +552,8 @@ python3 -B "$tools/check_decoder_work.py" producer/report.json jobs.json produce
   --fixed-target "$target" --target-candidates
 ```
 
+SmolLM2-360M の Metal Miner が 2 件を生成し、閾値と等しい Ticket を除いた 1 件を CPU Panel が独立再実行した。落選した末尾レコードの Readout を 1 ビット変えた試験では、そのレコードの不一致を報告し、先頭の候補も出力しなかった。[候補と照合記録](../../../evidence/palw/pgm1-common-runtime/target-candidates-360m.json)
+
 Panel がバッチ内の特定 claim を割り当てられた場合は、割り当て元で固定した decoder・attempt・Ticket と独立の jobs を渡す。次のコマンドは提出レコードを順に読み、担当 claim の Readout 範囲だけを切り出して四 Root と Ticket を再構成する。成功時に出力する元レコード番号と、切り出した資料内の番号（0）で開示位置を対応づける。残りの claim は推論も認証も行わない。学習済み SmolLM2-360M の 32 件の末尾（元番号 31）をこの経路で Metal 再実行し、全 8 判断と元のレコードが一致した。誤った Ticket と、末尾の Readout 1 ビットを改変した入力は、資料の公開前に拒否された。固定 target 付きの claim では両コマンドに同じ `--fixed-target` が必要になる。
 
 ```sh
