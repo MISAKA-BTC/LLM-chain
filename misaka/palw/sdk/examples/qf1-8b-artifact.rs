@@ -563,7 +563,7 @@ fn replay(
         return Err("QF1 requires a GPU for this run".into());
     }
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
-    let ids = prompt::open(input, limit)?;
+    let ids = prompt::open(input, limit, job_deadline)?;
     let prompt = u32::try_from(ids.len())?;
     let batch = options.prefill_batch.map_or(1, |b| b.get()).min(prompt.saturating_sub(1)).max(1);
     let policy = standalone_weight_policy(weight_budget, options.projection_cache, batch, options.host_bytes)?;
@@ -842,7 +842,7 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>) -> Result<()> {
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     use misaka_palw_tir_exec::{NoSink, Slice, TirExecutor};
     use sha2::{Digest, Sha256};
-    let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit).map(|ids| (ids, limit))).transpose()?;
+    let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit, None).map(|ids| (ids, limit))).transpose()?;
     let parent = TirArtifactV1::open(Path::new(parent))?;
     let candidate = Candidate::over(&parent)?;
     let section = Path::new(section);

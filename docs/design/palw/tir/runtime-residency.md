@@ -812,8 +812,10 @@ clock across model loading and execution.
 
 The standalone `replay` and `trace` commands accept `--job-timeout-ms N`
 to start one monotonic deadline at job entry, after CLI backend selection
-and before opening the prompt and model. Budgeted
-weight loading polls during pinned reads, between inventory chunks and
+and before opening the prompt and model. The prompt parser checks the deadline
+between 4 KiB reads. On Unix, a timed run opens a FIFO without blocking and
+uses the remaining deadline while waiting for the writer, further bytes, or
+end-of-file. Budgeted weight loading polls during pinned reads, between inventory chunks and
 before returning the authenticated artifact. Mapped loading checks each
 parameter binding and polls after at most 4 MiB of hashing within one tensor.
 A page fault or read already in progress can finish after the deadline. The same absolute

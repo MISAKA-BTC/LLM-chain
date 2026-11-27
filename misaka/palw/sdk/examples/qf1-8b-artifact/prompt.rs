@@ -4,10 +4,97 @@ use std::{
     fs::File,
     io::{self, Read},
     path::Path,
+    time::{Duration, Instant},
 };
 
-pub(super) fn open(path: &Path, limit: u32) -> io::Result<Vec<u32>> {
-    read_ids(File::open(path)?, limit)
+struct DeadlineReader {
+    file: File,
+    deadline: Instant,
+    #[cfg(unix)]
+    stream: bool,
+    #[cfg(unix)]
+    connected: bool,
+}
+
+impl DeadlineReader {
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "QF1 execution deadline exceeded"))
+    }
+
+    #[cfg(unix)]
+    fn wait(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        loop {
+            let left = self.remaining()?;
+            // Darwin need not report POLLHUP on a drained FIFO. Once data has
+            // arrived, periodically retry the nonblocking read to detect EOF.
+            let interval = if self.connected { left.min(Duration::from_millis(25)) } else { left };
+            let millis = interval.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+            let mut descriptor = libc::pollfd { fd: self.file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: this file owns the descriptor and poll receives one entry.
+            let ready = unsafe { libc::poll(&mut descriptor, 1, millis) };
+            if ready > 0 || (ready == 0 && self.connected) {
+                return Ok(());
+            }
+            if ready < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        if self.stream {
+            if !self.connected {
+                self.wait()?;
+            }
+            loop {
+                self.remaining()?;
+                match self.file.read(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.wait()?,
+                    Ok(count) => {
+                        self.connected |= count > 0;
+                        return Ok(count);
+                    }
+                    other => return other,
+                }
+            }
+        }
+        self.remaining()?;
+        self.file.read(buf)
+    }
+}
+
+pub(super) fn open(path: &Path, limit: u32, deadline: Option<Instant>) -> io::Result<Vec<u32>> {
+    let Some(deadline) = deadline else {
+        return read_ids(File::open(path)?, limit);
+    };
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    let stream = !file.metadata()?.is_file();
+    let mut reader = DeadlineReader {
+        file,
+        deadline,
+        #[cfg(unix)]
+        stream,
+        #[cfg(unix)]
+        connected: false,
+    };
+    let ids = read_ids(&mut reader, limit)?;
+    reader.remaining()?;
+    Ok(ids)
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -95,6 +182,38 @@ mod tests {
             assert!(read_ids(&mut reader, limit).unwrap_err().to_string().contains("context"));
             assert!(reader.position() < excess.len() as u64);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deadline_reader_waits_for_split_fifo_input_and_observes_writer_close() {
+        use std::{
+            ffi::CString,
+            io::Write,
+            os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a NUL-terminated path in our private test directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let end = Instant::now() + Duration::from_millis(30);
+        assert_eq!(open(&path, 1, Some(end)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        // This extra reader allows writer startup even if the test scheduler
+        // delays the actual parser. A reader does not keep the write end live.
+        let _reader = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
+        std::thread::scope(|scope| {
+            let writer = File::options().write(true).open(&path).unwrap();
+            scope.spawn(move || {
+                let mut writer = writer;
+                writer.write_all(b"[15").unwrap();
+                std::thread::sleep(Duration::from_millis(15));
+                writer.write_all(b"1644]").unwrap();
+                std::thread::sleep(Duration::from_millis(30));
+            });
+            assert_eq!(open(&path, 1, Some(Instant::now() + Duration::from_secs(3))).unwrap(), [151644]);
+        });
     }
 
     #[test]
