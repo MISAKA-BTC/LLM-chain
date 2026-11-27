@@ -221,7 +221,7 @@ fn plan(
     println!(
         "{}",
         json!({
-            "scope":"qf1_original_capacity","configured_retention":configured,"verification":verifier,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
+            "scope":"qf1_original_capacity","gpu_required":config.is_some_and(|c|c.gpu_required),"configured_retention":configured,"verification":verifier,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
@@ -243,6 +243,7 @@ fn plan(
 
 #[derive(Default)]
 struct RunOptions<'a> {
+    gpu_required: bool,
     kv: Option<(u64, u64)>,
     retention: Option<(&'a Path, u64)>,
     body_bytes: Option<usize>,
@@ -297,6 +298,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, ms, rest @ ..] if flag == "--progress-ms" && options.progress_ms.is_none() => {
                     options.progress_ms = Some(ms.parse()?);
+                    rest
+                }
+                [flag, rest @ ..] if flag == "--require-gpu" && !options.gpu_required => {
+                    options.gpu_required = true;
                     rest
                 }
                 [flag, ms, rest @ ..] if flag == "--timeout-ms" && options.timeout_ms.is_none() => {
@@ -414,6 +419,9 @@ fn replay(
     if options.prefill_batch.is_some_and(|b| b.get() > 1) && options.kv.is_none() {
         return Err("--prefill-batch requires KV spill budgets".into());
     }
+    if options.gpu_required && !misaka_palw_tir_exec::fused::metal::metal_enabled() {
+        return Err("QF1 requires a GPU for this run".into());
+    }
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
     let ids = prompt::open(input, limit)?;
     let prompt = u32::try_from(ids.len())?;
@@ -425,7 +433,7 @@ fn replay(
     let io_start = process_storage_io();
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
-    let mut local = bind(&a)?;
+    let mut local = bind(&a)?.with_gpu_required(options.gpu_required);
     let kv = options.kv;
     if let Some(batch) = options.prefill_batch { local = local.with_prefill_batch(batch); }
     if let Some((dir, bytes)) = options.retention {
@@ -574,7 +582,7 @@ fn replay(
                 "allocations":metal.heap_allocations,"gemv_buffer_reuses":metal.gemv_buffer_reuses,
                 "retained_gemv_heap_bytes":metal.retained_gemv_heap_bytes
             })),
-            "metal_environment":metal_environment(),
+            "gpu_required":options.gpu_required,"committed_gpu_kernels":answer.gpu_kernels,"metal_environment":metal_environment(),
             "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
             "metal_command_metrics": (metal_launches > 0).then(||json!({
                 "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
@@ -799,8 +807,8 @@ fn main() -> Result<()> {
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",

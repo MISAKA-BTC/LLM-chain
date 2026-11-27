@@ -229,18 +229,32 @@ enum AttemptMode {
 }
 
 thread_local! {
+    static KERNELS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ATTEMPT: std::cell::Cell<AttemptMode> = const { std::cell::Cell::new(AttemptMode::Outside) };
 }
 
 /// A synchronous QF1 attempt can replay an interrupted position on this thread.
 pub(crate) struct AttemptDevice {
     previous: AttemptMode,
+    completed: std::cell::Cell<u64>,
     thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 impl AttemptDevice {
     pub(crate) fn enter() -> Self {
         let mode = if metal_enabled() { AttemptMode::Armed } else { AttemptMode::Cpu };
-        Self { previous: ATTEMPT.replace(mode), thread_bound: std::marker::PhantomData }
+        Self { previous: ATTEMPT.replace(mode), completed: std::cell::Cell::new(0), thread_bound: std::marker::PhantomData }
+    }
+    /// Only successful numerical steps and batches contribute. Probes, work on
+    /// other threads, and discarded GPU work before a CPU retry are excluded.
+    pub(crate) fn measure<T>(&self, run: impl FnOnce() -> TirResult<T>) -> TirResult<T> {
+        if !self.can_retry() { return run(); }
+        let before = KERNELS.get();
+        let result = run()?;
+        self.completed.set(self.completed.get().saturating_add(KERNELS.get().saturating_sub(before)));
+        Ok(result)
+    }
+    pub(crate) fn completed_kernels(&self) -> u64 {
+        self.completed.get()
     }
     pub(crate) fn can_retry(&self) -> bool {
         ATTEMPT.get() == AttemptMode::Armed
@@ -306,6 +320,7 @@ pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<Ti
         match rc {
             0 => {
                 ANSWERED.fetch_add(1, Ordering::Relaxed);
+                KERNELS.set(KERNELS.get().saturating_add(1));
                 Some(Ok(out.into_iter().map(i128::from).collect()))
             }
             1 | 2 => {
@@ -386,6 +401,7 @@ pub(crate) fn gdn_step(
             return Some(Err(device_error(rc)));
         }
         ANSWERED.fetch_add(1, Ordering::Relaxed);
+        KERNELS.set(KERNELS.get().saturating_add(1));
         Some(Ok((s_next, out.into_iter().map(i128::from).collect())))
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -517,6 +533,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
             _ => return Err(device_error(status)),
         }
     }
+    KERNELS.set(KERNELS.get().saturating_add(1));
     Ok(true)
 }
 
@@ -731,6 +748,7 @@ fn dispatch_gqa_tiles(
             status => return Err(device_error(status)),
         }
     }
+    KERNELS.set(KERNELS.get().saturating_add(1));
     Ok(true)
 }
 

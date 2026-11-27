@@ -650,14 +650,14 @@ pub(super) fn step(
             None => &mut no_sink,
         };
         let mut observed = Observed { pos, trace, control, inner: sink };
-        match pager.as_deref_mut() {
+        device.measure(|| match pager.as_deref_mut() {
             Some(pager) => {
                 let result = pager.step(exec, id, &mut observed, post);
                 progress.state.kv_spill = Some(pager.usage);
                 result
             }
             None => exec.step_opt(id, &mut observed, post),
-        }
+        })
     };
     match run(trace.as_deref_mut(), progress) {
         Ok(()) => Ok(()),

@@ -30,10 +30,12 @@ enum Backend {
     Cpu,
     Metal,
     MetalGqa,
+    GpuRequired,
 }
 
 pub(super) struct RuntimeConfig {
     pub backend: &'static str,
+    pub gpu_required: bool,
     pub host: NonZeroU64,
     pub weight: u64,
     pub device: Option<u64>,
@@ -56,10 +58,11 @@ impl RuntimeConfig {
         if cfg.schema != 1 {
             return Err("unsupported PGM1 runtime configuration schema".into());
         }
+        let gpu_required = matches!(cfg.backend, Backend::GpuRequired);
         let backend = match cfg.backend {
             Backend::Auto | Backend::Cpu => "cpu",
             Backend::Metal => "metal",
-            Backend::MetalGqa => "metal-gqa",
+            Backend::MetalGqa | Backend::GpuRequired => "metal-gqa",
         };
         let host = cfg.host_budget_mib.get();
         if cfg.weight_budget_mib.get() > host {
@@ -81,6 +84,7 @@ impl RuntimeConfig {
         };
         Ok(Self {
             backend,
+            gpu_required,
             host: NonZeroU64::new(bytes(host)?).unwrap(),
             weight: bytes(cfg.weight_budget_mib.get())?,
             device: cfg.device_budget_mib.map(|n| bytes(n.get())).transpose()?,
@@ -91,7 +95,8 @@ impl RuntimeConfig {
     }
 
     pub fn configure_run(&self, options: &mut RunOptions<'_>) -> Result<()> {
-        if options.kv.is_some()
+        if options.gpu_required
+            || options.kv.is_some()
             || options.host_bytes.is_some()
             || options.projection_cache.is_some()
             || options.metal_bytes.is_some()
@@ -99,6 +104,7 @@ impl RuntimeConfig {
         {
             return Err("resource options overlap --runtime-config".into());
         }
+        options.gpu_required = self.gpu_required;
         options.kv = self.kv;
         options.host_bytes = Some(self.host);
         options.projection_cache = self.cache;

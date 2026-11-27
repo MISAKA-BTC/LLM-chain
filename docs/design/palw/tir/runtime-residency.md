@@ -452,3 +452,14 @@ unified-memory flag, macOS build, the SIMD compiler option and the SHA-256 of
 the source passed to the Metal compiler. CPU runs return null. Kernel checks
 are cached only in the running process.
 [Device and shader comparison across separate processes](../../../evidence/palw/pgm1-qf1-runtime/metal-environment.json)
+
+Set `backend = "gpu-required"` in the TOML policy to select the Metal GQA
+route and require numerical GPU participation. For a positional Metal run,
+`--require-gpu` applies the same requirement. The runtime checks device
+availability and kernel usability, then counts complete GPU kernel calls
+inside successful positions or prefill batches. Startup probes, abandoned
+tiles and a failed position replayed on CPU earn zero calls. The result
+reports `committed_gpu_kernels`. Mixed CPU/GPU execution is valid when at
+least one successful numerical position used the GPU. A run with no such
+position refuses the answer before publishing its Original.
+[Required-GPU success and refusal](../../../evidence/palw/pgm1-qf1-runtime/gpu-required.json)

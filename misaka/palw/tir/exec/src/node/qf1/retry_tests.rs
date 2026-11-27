@@ -34,6 +34,7 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     set_metal_backend(false).unwrap();
     let cpu = produce();
     assert_eq!(cpu.answer.tokens.len(), 2);
+    assert_eq!(cpu.answer.gpu_kernels, 0);
     set_metal_backend(true).unwrap();
     command_fault::FAIL_STARTUP.set(true);
     let startup_retry = produce();
@@ -54,6 +55,7 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
         } else {
             produce()
         };
+        assert!(run.answer.gpu_kernels > 0);
         assert_eq!(run.answer.cpu_retry, Some(CpuRetry { position: 2, reason: crate::fused::metal::MetalFailure::Command }));
         let events = events.lock().unwrap();
         let decisions = events.iter().filter(|p| p.phase == RunPhase::Decision).map(|p| p.position_committed).collect::<Vec<_>>();
@@ -92,6 +94,7 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     set_metal_backend(true).unwrap();
     command_fault::AFTER.set(Some(0));
     let retried = one();
+    assert_eq!(retried.answer.gpu_kernels, 0);
     assert_eq!(retried.answer.cpu_retry.unwrap().position, 1);
     assert!(retried.spool.is_none() && retried.timings.body_replay.is_none());
     assert_eq!(retried.roots, reference.roots);
@@ -99,6 +102,12 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     let baseline = reference.retained_generation.unwrap();
     let actual = retried.retained_generation.unwrap();
     assert_same_generation(&baseline, &actual);
+    let required = instance.with_gpu_required(true);
+    let files_before = dir.path().read_dir().unwrap().count();
+    command_fault::AFTER.set(Some(0));
+    let error = required.produce_trace(&input, 1, 400000, id, [3; 32], id, None).err().unwrap();
+    assert_eq!(error, "QF1 required GPU completed no kernel in a committed position");
+    assert_eq!(dir.path().read_dir().unwrap().count(), files_before);
     set_metal_backend(false).unwrap();
 }
 

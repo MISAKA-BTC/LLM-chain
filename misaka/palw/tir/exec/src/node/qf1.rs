@@ -73,6 +73,7 @@ pub struct LocalInstance<'a> {
     archive: Option<(std::path::PathBuf, u64)>,
     kv_spill: Option<(u64, u64)>,
     prefill_batch: usize,
+    gpu_required: bool,
     control: RunControl,
     observer: Option<progress::ProgressObserver<'a>>,
     work_model: OnceLock<Result<WorkModel, String>>,
@@ -105,6 +106,8 @@ pub struct GenerationTimings {
 }
 
 pub struct LocalAnswer {
+    /// Complete GPU kernel calls in successful positions and batches of this execution.
+    pub gpu_kernels: u64,
     /// Numerical probes of the selected Metal route after admission, before executing positions.
     pub metal_kernel_checks: Option<Vec<(&'static str, bool)>>,
     pub timings: GenerationTimings,
@@ -169,10 +172,17 @@ impl<'a> LocalInstance<'a> {
             archive: None,
             kv_spill: None,
             prefill_batch: 1,
+            gpu_required: false,
             control: RunControl::new(None),
             observer: None,
             work_model,
         })
+    }
+
+    /// Require GPU participation in successful numerical work before returning an answer or sealing an Original.
+    pub fn with_gpu_required(mut self, required: bool) -> Self {
+        self.gpu_required = required;
+        self
     }
 
     /// Limit the encoded Original body. Unknown final lengths require a spool;
@@ -319,6 +329,9 @@ impl<'a> LocalInstance<'a> {
     ) -> Result<LocalAnswer, String> {
         self.control.check()?;
         let device = crate::fused::metal::AttemptDevice::enter();
+        if self.gpu_required && !device.can_retry() {
+            return Err("QF1 requires a GPU for this run".into());
+        }
         self.artifact.check_weights_unmodified()?;
         let len = u32::try_from(prompt.len()).map_err(|_| "QF1 input length")?;
         palw_qf1::check_capacity(len, limit)?;
@@ -379,9 +392,6 @@ impl<'a> LocalInstance<'a> {
             0
         };
         storage::check_storage(spool.checked_add(kv_disk).ok_or("QF1 scratch volume size overflow")?, retained)?;
-        if let Some(trace) = trace.as_deref_mut() {
-            trace.open_spool(prompt)?;
-        }
         self.control.check()?;
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.
@@ -393,6 +403,26 @@ impl<'a> LocalInstance<'a> {
         if let Some(state) = verified_prefix {
             exec.import_state(state).map_err(|e| e.to_string())?;
         }
+        progress.state.position_committed = exec.pos();
+        let metal_kernel_checks = if device.can_retry() {
+            match crate::fused::metal::qf1_kernel_checks() {
+                Ok(checks) => Some(checks),
+                Err(error) if self.gpu_required => return Err(error),
+                Err(error) => {
+                    let reason = device.resume_cpu().ok_or(error)?;
+                    progress.state.cpu_retry = Some(CpuRetry { position: exec.pos(), reason });
+                    progress.record(RunPhase::RetryCpu);
+                    None
+                }
+            }
+        } else { None };
+        if self.gpu_required && !metal_kernel_checks.as_ref().is_some_and(|checks| checks.iter().any(|(_, passed)| *passed)) {
+            return Err("QF1 required GPU has no usable kernel under the selected budget".into());
+        }
+        self.control.check()?;
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.open_spool(prompt)?;
+        }
         let pager = self
             .kv_spill
             .map(|(host, disk)| {
@@ -403,19 +433,6 @@ impl<'a> LocalInstance<'a> {
         let mut pager = pager.map_err(|e| e.to_string())?;
         progress.state.kv_spill = pager.as_ref().map(|p| p.usage);
         let mut token = last;
-        progress.state.position_committed = exec.pos();
-        let metal_kernel_checks = if device.can_retry() {
-            match crate::fused::metal::qf1_kernel_checks() {
-                Ok(checks) => Some(checks),
-                Err(error) => {
-                    let reason = device.resume_cpu().ok_or(error)?;
-                    progress.state.cpu_retry = Some(CpuRetry { position: exec.pos(), reason });
-                    progress.record(RunPhase::RetryCpu);
-                    None
-                }
-            }
-        } else { None };
-        self.control.check()?;
         let prefill_start = Instant::now();
         let prefill_positions = (len - 1).checked_sub(exec.pos()).ok_or("QF1 checkpoint beyond prefill")?;
         if prefill_positions > 0 {
@@ -428,12 +445,12 @@ impl<'a> LocalInstance<'a> {
                 let check = || self.control.check_execution();
                 let mut records =
                     trace.as_ref().map(|_| trace::prefill::PrefillRecords::new(&self.space, exec.pos(), ids.len())).transpose()?;
-                let result = match &mut records {
+                let result = device.measure(|| match &mut records {
                     Some(stage) => pager.prefill_observed(&mut exec, ids, &check, &mut |pos, v| {
                         stage.observe(pos, v, &self.control).map_err(|s| TirError::new(TirErrorKind::Operand, s))
                     }),
                     None => pager.prefill_batch(&mut exec, ids, &check),
-                };
+                });
                 progress.state.kv_spill = Some(pager.usage);
                 if result.is_ok() {
                     if let (Some(records), Some(t)) = (records, trace.as_deref_mut()) {
@@ -505,10 +522,15 @@ impl<'a> LocalInstance<'a> {
                 break (first, committed);
             }
         };
+        let gpu_kernels = device.completed_kernels();
+        if self.gpu_required && gpu_kernels == 0 {
+            return Err("QF1 required GPU completed no kernel in a committed position".into());
+        }
         progress.record(RunPhase::StopReadout);
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
         let answer = LocalAnswer {
+            gpu_kernels,
             metal_kernel_checks,
             timings: GenerationTimings {
                 time_to_first_token: first_commit.duration_since(progress.started),
