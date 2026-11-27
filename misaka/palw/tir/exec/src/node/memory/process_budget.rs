@@ -120,7 +120,7 @@ impl ProcessMemoryBudget {
     }
 
     /// Hold a placement or scratch reservation for the owner's full lifetime.
-    pub(in crate::node) fn reserve(self: &Arc<Self>, role: &'static str, bytes: u64) -> Result<TirMemoryLeaseV1, String> {
+    pub fn reserve(self: &Arc<Self>, role: &'static str, bytes: u64) -> Result<TirMemoryLeaseV1, String> {
         let mut usage = self.usage.lock().unwrap();
         let free = self.capacity - usage.reserved_bytes;
         if bytes > free {

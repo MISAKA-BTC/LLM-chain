@@ -313,6 +313,15 @@ ceilings are 3328 MiB for the bound producer, 3584 MiB for the Panel and
 3200 MiB for new jobs. The `plan` command reports these ceilings in bytes.
 At execution, live reservations also count against each priority band.
 
+The retained-material commands `open-original`, `open-trace`, `export-tokens`,
+`export-terminal` and `check-terminal` also accept `--runtime-config <file>`.
+They reserve 256 KiB for disclosure scratch at Court priority before opening
+the archive and release it after writing the result. The reservation covers
+up to sixteen bounded authentication paths or a complete QF1 token sequence.
+A disclosure needs the saved generation and claim fields. It opens no model
+or GPU device. The optional `--timeout-ms` also applies while waiting for
+the pool lock. [Four concurrent readers of a sealed 8B Original](../../../evidence/palw/pgm1-qf1-runtime/shared-host-budget.json)
+
 ## 11. Batched QF1 prefill
 
 The `replay`, `trace` and `replay-tiles` commands stream the JSON array of

@@ -87,5 +87,24 @@
     "all_counts_and_roots_matched": true,
     "reference": "external-trace-context.json / installed_binary_handoff.bound_worker.compact_response",
     "commands": "plan using --verify-answer-length 1; trace of the bound input with --retain (New), then --retain and --worker-retained-original (Ongoing), then --verify-original, --verify-trace-count and --worker-original-body (Panel)."
+  },
+  "court_material_readers": {
+    "worker_sha256": "2aaca602c703077da029e2a66c422e4ad03db5c3161a0556c69d0f7118207a67",
+    "trace_count": 19862,
+    "ticket": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "pool_bytes": 1048576,
+    "concurrent_court_readers": 4,
+    "reserved_bytes_per_reader": 262144,
+    "remaining_leases": 0,
+    "timeout_while_pool_locked": "Error: \"QF1 execution deadline exceeded\"",
+    "fifth_reader_refusal": "Error: \"qf1-court-material: shared TIR host pool priority Court requested 262144 bytes, 0 available of 1048576\"",
+    "compared_bytes_to_previous_binary": {
+      "open-original": 47,
+      "open-trace": 40008,
+      "export-tokens": 9,
+      "export-terminal": 2301,
+      "check-terminal": 106
+    },
+    "method": "Four open-trace processes held their output sockets under backpressure while serving 16 authenticated openings each. A fifth check-terminal joined after the readers drained. A separate 25 ms deadline check held the pool directory lock."
   }
 }

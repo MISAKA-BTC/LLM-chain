@@ -167,6 +167,23 @@ impl RuntimeConfig {
         self.host.get() - protected
     }
 
+    pub fn reserve_disclosure(&self, control: &misaka_palw_tir_exec::node::qf1::RunControl)
+        -> Result<misaka_palw_tir_exec::node::memory::TirMemoryLeaseV1>
+    {
+        use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
+        let pool = match &self.host_pool {
+            Some((directory, bands)) => {
+                let control = control.clone();
+                ProcessMemoryBudget::install_shared_admission(self.host, directory, Some(std::sync::Arc::new(move || control.check())),
+                    Some(SharedHostAdmission { priority: HostPriority::Court, reserved_bytes: *bands }))?
+            }
+            None => ProcessMemoryBudget::install(self.host)?,
+        };
+        // At most 16 authentication paths of 63 hashes, records <= 297 bytes,
+        // one JSON row at a time, or a token vector of <= 8192 u32 values.
+        Ok(pool.reserve("qf1-court-material", 256 << 10)?)
+    }
+
     pub fn configure_run<'a>(&'a self, options: &mut RunOptions<'a>) -> Result<()> {
         if self.host_pool.is_some() && (options.host_pool.is_some() || options.host_admission.is_some()) {
             return Err("shared host pool options overlap --runtime-config".into());
