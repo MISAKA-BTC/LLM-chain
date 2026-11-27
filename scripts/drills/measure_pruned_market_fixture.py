@@ -14,7 +14,7 @@ import time
 from palw_devnet_storage import private_extent_reader
 
 TEST = 'registered_market_pruned_node_catches_up_over_tcp'
-BOUNDARIES = ('ibd-start', 'ibd-end', 'gc-start', 'gc-end', 'compaction-start', 'compaction-end')
+RETIREMENT_TEST = 'common_model_registration_creates_one_market_without_measurement'
 
 
 def sample(root, private_bytes):
@@ -83,7 +83,10 @@ def sample(root, private_bytes):
     return by_role, logical, breakdown, generations, unique_generation_bytes, private
 
 
-def measure(binary, parent, floor=12 << 30, growth=256 << 20):
+def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
+    test = RETIREMENT_TEST if fixture == 'retirement' else TEST
+    operations = ('ibd', 'compaction') if fixture == 'retirement' else ('ibd', 'gc', 'compaction')
+    expected = tuple(f'{op}-{edge}' for op in operations for edge in ('start', 'end'))
     with binary.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     with tempfile.TemporaryDirectory(dir=parent) as temp:
@@ -101,19 +104,23 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20):
             free = shutil.disk_usage(root).free
             if free < floor + growth:
                 raise RuntimeError(f'media run requires {floor + growth} free bytes, observed {free}')
-            worker = subprocess.Popen([binary, TEST, '--nocapture', '--test-threads=1'],
+            env = dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864', MISAKA_PRIVATE_MARKET_PROBE=str(probe))
+            if fixture == 'retirement':
+                env['MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD'] = '1'
+            else:
+                env['MISAKA_PRIVATE_MARKET_STORAGE_CAP'] = '1'
+            worker = subprocess.Popen([binary, test, '--nocapture', '--test-threads=1'],
                                       stdout=stream, stderr=subprocess.STDOUT,
-                                      env=dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864',
-                                               MISAKA_PRIVATE_MARKET_PROBE=str(probe), MISAKA_PRIVATE_MARKET_STORAGE_CAP='1'))
+                                      env=env)
             try:
                 while worker.poll() is None:
                     elapsed = time.monotonic() - start
                     if elapsed > 90:
-                        raise TimeoutError(TEST)
+                        raise TimeoutError(test)
                     # Check for a waiting fixture before scanning. A boundary published
                     # during the scan gets a fresh, stationary sample on the next pass.
                     index = len(boundaries)
-                    pending = BOUNDARIES[index] if index < len(BOUNDARIES) else None
+                    pending = expected[index] if index < len(expected) else None
                     waiting = pending is not None and (probe / f'{pending}.ready').is_file()
                     allocated, logical, breakdown, generations, unique_bytes, private = sample(root, private_bytes)
                     volume_free = shutil.disk_usage(root).free
@@ -143,21 +150,24 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20):
                 worker.wait()
         output = log.read_text()
         comparisons = [line for line in output.splitlines() if line.startswith('market TCP tip=')]
-        if worker.returncode or '1 passed; 0 failed' not in output or len(comparisons) < 5:
+        if worker.returncode or '1 passed; 0 failed' not in output or (fixture == 'market' and len(comparisons) != 5):
             raise RuntimeError(output[-4000:])
-        checkpoints = [json.loads(line.removeprefix('market comparison ')) for line in output.splitlines()
-                       if line.startswith('market comparison ')]
-        if len(checkpoints) != 5:
-            raise RuntimeError('expected exactly five full-row checkpoint comparisons')
-        for checkpoint, stage in zip(checkpoints, ('ibd', 'branch-a', 'branch-b', 'branch-a-reapplied', 'cold-reopen'), strict=True):
-            checkpoint['stage'] = stage
+        prefix = 'launch economy ' if fixture == 'retirement' else 'market comparison '
+        checkpoints = [json.loads(line.removeprefix(prefix)) for line in output.splitlines() if line.startswith(prefix)]
+        if fixture == 'retirement':
+            if [point['stage'] for point in checkpoints] != ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply']:
+                raise RuntimeError('missing accepted economic transition, cold reopen or fork checkpoints')
+        else:
+            stages = ('ibd', 'branch-a', 'branch-b', 'branch-a-reapplied', 'cold-reopen')
+            for checkpoint, stage in zip(checkpoints, stages, strict=True):
+                checkpoint['stage'] = stage
         peaks = {role: max(row[role] for row in samples) for role in ('archive', 'pruned', 'other')}
         if not peaks['archive'] or not peaks['pruned']:
             raise RuntimeError('missed node directories during sampling')
-        if tuple(boundaries) != BOUNDARIES:
-            raise RuntimeError(f'missing media observation boundaries: {set(BOUNDARIES) - boundaries.keys()}')
+        if tuple(boundaries) != expected:
+            raise RuntimeError(f'missing media observation boundaries: {set(expected) - boundaries.keys()}')
         phases = {}
-        for phase in ('ibd', 'gc', 'compaction'):
+        for phase in operations:
             before, after = (boundaries[f'{phase}-{edge}'] for edge in ('start', 'end'))
             window = samples[before['sampleIndex']:after['sampleIndex'] + 1]
             phases[phase] = dict(
@@ -165,10 +175,11 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20):
                 peakVolumeUsedIncreaseBytes=before['volumeFreeBytes'] - min(row['volumeFreeBytes'] for row in window),
                 sampledPrunedPeakAllocatedBytes=max(row['pruned'] for row in window),
                 prunedAllocatedChangeBytes=after['inodeAllocatedBytes']['pruned'] - before['inodeAllocatedBytes']['pruned'])
-        return dict(test=TEST, exitCode=worker.returncode, boundaries=boundaries, phases=phases,
+        return dict(test=test, exitCode=worker.returncode, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth,
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
-                    allocationProbe='1 MiB per material file; physical allocations sampled by inode; volume free includes concurrent activity',
+                    allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
+                    accounting='physical allocations sampled by inode; volume free includes concurrent activity',
                     binarySha256=digest, freeBytesAtStart=free,
                     sampledPeakAllocatedBytes=peaks,
                     sampledCombinedPeakBytes=max(sum(row[r] for r in peaks) for row in samples),
@@ -181,9 +192,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('scratch_parent', type=Path)
+    parser.add_argument('--fixture', choices=('market', 'retirement'), default='market')
     parser.add_argument('--output', type=Path, help='write complete evidence to a new JSON file')
     args = parser.parse_args()
-    report = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True))
+    report = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), fixture=args.fixture)
     encoded = json.dumps(report, indent=2)
     if args.output:
         with args.output.open('x') as stream:

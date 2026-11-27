@@ -841,6 +841,10 @@ fn market_journal_usage(native: &crate::consensus::Consensus) -> serde_json::Val
     serde_json::json!({"deltaRows": rows, "storedDeltaValueBytes": stored_bytes, "stagedCourtDeltaBorshBytes": court_bytes})
 }
 
+#[path = "launch_economy_pruned_wire.rs"]
+mod launch_economy;
+pub(in crate::pipeline::virtual_processor::tests) use launch_economy::compare_launch_transition;
+
 /// Synchronize physical samples with the operation under measurement. The
 /// scratch wrapper owns the rendezvous, direct libtest runs skip it.
 fn storage_boundary(name: &str) {

@@ -55,6 +55,13 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         unreachable!()
     };
     parts.1 = bundle.clone();
+    let wire = std::env::var_os("MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD").is_some();
+    if wire {
+        assert!(std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").is_some(), "use the scratch volume sampler");
+        parts.0.is_archival = true;
+        parts.0.params.blockrate.finality_depth = 8;
+        parts.0.params.blockrate.pruning_depth = 16;
+    }
     let mut rig = Rig::new(&parts, 0x12_c522_0000);
     stable_panel::arm(&mut rig);
     while rig.chain.tip_state().1.last_point().unwrap().daa_score < 1 {
@@ -463,6 +470,11 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     let approvals = keys[..3].iter().enumerate().map(|(i, k)| sign_retirement(i as u32, k, &ballot).unwrap()).collect::<Vec<_>>();
     let rows = approvals.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
     let payload = roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, &rows).unwrap();
+    let fork_prefix = wire.then(|| {
+        let path = dir.path().join("before-retirement");
+        rig.api().checkpoint_database(&path);
+        stable_panel::reopen_checkpoint(&rig.config, &path)
+    });
     let terminal = publish(&mut rig, vec![payload.clone()]).await;
     let (_, retired) = rig.chain.tip_state();
     let record = retired.bmr1_retirement(identity.class).unwrap();
@@ -489,5 +501,26 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
     assert_eq!(reopened.bmr1_retirement(identity.class), Some(record));
     assert_eq!(reopened.state_root(), replay.state_root());
+    if let Some(prefix) = fork_prefix {
+        let block = rig.api().get_block(terminal).unwrap();
+        crate::pipeline::virtual_processor::tests::g14_kernel_route_e2e::compare_launch_transition(
+            &prefix, &rig.config, block, |state, terminal_selected| {
+                assert_eq!(state.bmr1_retirement(identity.class), terminal_selected.then_some(record));
+                assert_eq!(state.bond(&lot.funding), Some(if terminal_selected { new } else { old }));
+                assert_eq!(state.moe3_market(genesis_model), before.moe3_market(genesis_model));
+                assert_eq!(state.moe3_market(identity.class),
+                    if terminal_selected { None } else { before.moe3_market(identity.class) });
+                let opening = state.bmr1_opening_assets(terms.case_id).unwrap();
+                assert_eq!(before.bmr1_opening_assets(terms.case_id), Some(opening));
+                let backing = state.bond(&lot.funding).unwrap();
+                serde_json::json!({
+                    "retirementSelected": terminal_selected, "caseId": terms.case_id, "model": identity.class,
+                    "openingBlock": opening.review.block, "deadline": terms.deadline, "retirementBlock": terminal,
+                    "registrantLotIndex": lot.index, "funding": lot.funding.0, "collateral": backing.collateral,
+                    "slashed": backing.slashed, "genesisMarketUnchanged": true,
+                })
+            },
+        ).await;
+    }
 
 }
