@@ -482,6 +482,16 @@ nine-position verification below compares all roots, the Ticket and output
 IDs with the paged execution and records the planned and acquired leases.
 [Resident KV verification](../../../evidence/palw/pgm1-qf1-runtime/resident-kv-verification.json)
 
+For the native Metal backend, `metal_device_memory` reports the device's
+current allocation charge for this process, its sampled peak, the sample
+count and the recommended working set. The runtime samples at progress and
+final reports and on the first completed command and every 256 commands
+thereafter. The reported peak can miss brief allocations between samples.
+The per-heap reservation and allocation counters remain available in
+`metal_buffer_heap`. The GPU timing report includes the longest observed
+command in nanoseconds, alongside cumulative time and the p95 bucket.
+[Metal device and heap measurements from an 8B execution](../../../evidence/palw/pgm1-qf1-runtime/metal-device-memory.json)
+
 ### wgpu cell worker startup
 
 The separate wgpu cell worker exercises its signed 64-bit division and

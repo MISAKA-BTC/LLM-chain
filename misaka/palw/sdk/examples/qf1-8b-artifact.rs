@@ -378,6 +378,14 @@ fn storage_delta(start: Option<(u64, u64)>, end: Option<(u64, u64)>) -> Option<s
     Some(json!({"read_bytes": r1.checked_sub(r0)?, "write_bytes": w1.checked_sub(w0)?}))
 }
 
+fn metal_device_memory() -> Option<serde_json::Value> {
+    let usage = misaka_palw_tir_exec::fused::metal::metal_device_memory()?;
+    Some(json!({
+        "allocated_bytes":usage.allocated_bytes, "sampled_peak_bytes":usage.sampled_peak_bytes,
+        "recommended_working_set_bytes":usage.recommended_working_set_bytes, "samples":usage.samples
+    }))
+}
+
 fn metal_environment() -> Option<serde_json::Value> {
     use misaka_palw_tir_exec::fused::metal;
     if !metal::metal_enabled() { return None; }
@@ -482,6 +490,7 @@ fn replay(
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
                 "process_host_budget_bytes": host_capacity, "process_host_reserved_bytes": host_usage.map(|u|u.reserved_bytes),
                 "process_host_peak_reserved_bytes": host_usage.map(|u|u.peak_reserved_bytes),
+                "metal_device_memory":configured_metal.then(metal_device_memory).flatten(),
                 "process_metal_heap_budget_bytes": heap_budget,
                 "process_metal_heap_peak_reserved_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_reserved_bytes),
                 "process_metal_heap_peak_allocated_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_allocated_bytes),
@@ -571,6 +580,7 @@ fn replay(
             "process_storage_io":{"open":storage_delta(io_start,io_open),"execution":storage_delta(io_open,io_end)},
             "process_memory":{"after_open":memory_open,"after_execution":memory_end},
             "open_ms":open_millis,"execution_ms":exec_millis,"generation_timing":generation_timing,"weight_store":weights,
+            "metal_device_memory":metal_enabled.then(metal_device_memory).flatten(),
             "metal_buffer_heap":heap_budget.map(|_|json!({
                 "budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,
                 "peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused,
@@ -581,7 +591,7 @@ fn replay(
             "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
             "metal_command_metrics": (metal_launches > 0).then(||json!({
                 "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
-                "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns
+                "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
             })),
             "metal_exp_dispatches":misaka_palw_tir_exec::fused::metal::metal_exp_dispatches(), "metal_value_dispatches":misaka_palw_tir_exec::fused::metal::metal_value_dispatches(), "metal_score_dispatches":misaka_palw_tir_exec::fused::metal::metal_score_dispatches(), "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
             "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),

@@ -98,10 +98,32 @@ void tir_metal_finish_gemv(uintptr_t owner) {
     }
 }
 
-static uint64_t g_gpu_samples, g_gpu_ns, g_gpu_histogram[64];
+static uint64_t g_gpu_samples, g_gpu_ns, g_gpu_max_ns, g_gpu_histogram[64];
+
+// Driver-accounted allocations on this process's Metal device, including
+// allocations outside the bounded buffer heap. Caller holds the command lock.
+static uint64_t g_memory_sample_count, g_sampled_device_peak, g_completed_commands;
+static uint64_t sample_device_allocations(void) {
+    uint64_t bytes = g_device.currentAllocatedSize;
+    g_sampled_device_peak = MAX(g_sampled_device_peak, bytes);
+    ++g_memory_sample_count;
+    return bytes;
+}
+
+int tir_metal_device_memory(uint64_t out[4]) {
+    @synchronized([NSObject class]) {
+        if (!g_device) return -1;
+        out[0] = sample_device_allocations();
+        out[1] = g_sampled_device_peak;
+        out[2] = g_device.recommendedMaxWorkingSetSize;
+        out[3] = g_memory_sample_count;
+        return 0;
+    }
+}
 
 // Aggregate completed command durations in power-of-two nanosecond buckets.
 static void completed(id<MTLCommandBuffer> cmd) {
+    if ((g_completed_commands++ % 256) == 0) sample_device_allocations();
     double ns = (cmd.GPUEndTime - cmd.GPUStartTime) * 1e9;
     if (!isfinite(ns) || ns < 1 || ns >= (double)(UINT64_C(1) << 63)) return;
     uint64_t ticks = (uint64_t)ceil(ns);
@@ -109,6 +131,7 @@ static void completed(id<MTLCommandBuffer> cmd) {
     if (UINT64_MAX - g_gpu_ns < ticks) return;
     ++g_gpu_samples;
     g_gpu_ns += ticks;
+    g_gpu_max_ns = MAX(g_gpu_max_ns, ticks);
     ++g_gpu_histogram[bucket];
 }
 
@@ -137,6 +160,7 @@ void tir_metal_memory_stats(uint64_t *out) {
         out[9] = g_heap_allocations;
         out[10] = g_gemv_reuses;
         out[11] = g_gemv_heap ? g_gemv_heap.size : 0;
+        out[12] = g_gpu_max_ns;
         uint64_t target = g_gpu_samples - g_gpu_samples / 20;
         for (unsigned i = 0; i < 64 && target; ++i) {
             if (g_gpu_histogram[i] >= target) { out[8] = UINT64_C(1) << i; break; }

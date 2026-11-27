@@ -61,6 +61,7 @@ mod ffi {
         pub fn tir_metal_finish_gemv(owner: usize);
         pub fn tir_metal_set_budget(bytes: u64) -> i32;
         pub fn tir_metal_memory_stats(out: *mut u64);
+        pub fn tir_metal_device_memory(out: *mut u64) -> i32;
         pub fn tir_metal_fit_rows(max_rows: u32, row_bytes: usize, common_bytes: usize, result_bytes: usize) -> u32;
         pub fn tir_metal_available() -> i32;
         pub fn tir_metal_environment(
@@ -108,17 +109,40 @@ pub struct MetalBufferStats {
     pub timed_commands: u64,
     pub gpu_time_ns: u64,
     pub p95_gpu_time_upper_ns: u64,
+    pub max_gpu_command_ns: u64,
     pub heap_allocations: u64,
     pub gemv_buffer_reuses: u64,
     pub retained_gemv_heap_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct MetalDeviceMemory {
+    pub allocated_bytes: u64,
+    pub sampled_peak_bytes: u64,
+    pub recommended_working_set_bytes: u64,
+    pub samples: u64,
+}
+
+/// Observe Metal's process-wide allocation counter on the already opened device.
+pub fn metal_device_memory() -> Option<MetalDeviceMemory> {
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    {
+        let mut out = [0; 4];
+        // SAFETY: the shim writes four u64 fields under its device lock.
+        if unsafe { ffi::tir_metal_device_memory(out.as_mut_ptr()) } == 0 {
+            let [allocated_bytes, sampled_peak_bytes, recommended_working_set_bytes, samples] = out;
+            return Some(MetalDeviceMemory { allocated_bytes, sampled_peak_bytes, recommended_working_set_bytes, samples });
+        }
+    }
+    None
 }
 
 /// Cumulative high-water marks for the configured heap path.
 pub fn metal_buffer_stats() -> MetalBufferStats {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
-        let mut words = [0; 12];
-        // SAFETY: the bridge writes twelve counters while holding the dispatch lock.
+        let mut words = [0; 13];
+        // SAFETY: the bridge writes thirteen counters while holding the dispatch lock.
         unsafe { ffi::tir_metal_memory_stats(words.as_mut_ptr()) };
         let [
             budget_bytes,
@@ -133,6 +157,7 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             heap_allocations,
             gemv_buffer_reuses,
             retained_gemv_heap_bytes,
+            max_gpu_command_ns,
         ] = words;
         MetalBufferStats {
             budget_bytes,
@@ -147,6 +172,7 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             heap_allocations,
             gemv_buffer_reuses,
             retained_gemv_heap_bytes,
+            max_gpu_command_ns,
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
