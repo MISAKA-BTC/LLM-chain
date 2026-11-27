@@ -18,6 +18,7 @@ pub mod evidence;
 pub mod inventory;
 pub mod mapped;
 pub mod memory;
+pub mod process_memory;
 mod own_source;
 /// Opt-in owned parameter source; no native/backend activation.
 pub mod owned_artifact_params_v2;

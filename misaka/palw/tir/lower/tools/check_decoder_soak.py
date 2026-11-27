@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Build a repeated HEX64 workload from a measured quality suite and audit its completed candidate trial."""
+import argparse
+import hashlib
+import json
+import statistics
+from pathlib import Path
+
+from check_decoder_work import require
+
+
+def workload(quality, frame, count):
+    cases = quality["framed"]
+    require(0 < len(cases) <= count, "count must cover all reference attempts")
+    records = []
+    for i in range(count):
+        case = cases[i % len(cases)]
+        attempt = case["attempt"]
+        prefix = frame["prefix"] + [frame["hex_digits"][int(c, 16)] for c in attempt] + frame["middle"]
+        end = len(case["input_ids"]) - len(frame["suffix"])
+        tokens = case["input_ids"][len(prefix):end]
+        require(tokens and prefix + tokens + frame["suffix"] == case["input_ids"], "reference input differs from frame")
+        if i >= len(cases):
+            attempt = hashlib.sha256(b"PALW local soak attempt\0" + bytes.fromhex(attempt) + i.to_bytes(8, "little")).hexdigest()
+        records.append({"attempt": attempt, "input_ids": tokens})
+    require(len({r["attempt"] for r in records}) == count, "duplicate workload attempt")
+    return {"records": records}
+
+
+def boundary_usage(rows):
+    durations = [right["elapsed_ms"] - left["elapsed_ms"] for left, right in zip(rows, rows[1:])]
+    require(all(delta >= 0 for delta in durations), "elapsed time moved backwards")
+    def span(values):
+        measured = [value for value in values if value is not None]
+        return {"first": values[0], "last": values[-1], "sampled_max": max(measured, default=None),
+                "available_samples": len(measured)}
+    return {
+        "record_intervals_ms": {"sum": sum(durations), "median": statistics.median(durations), "max": max(durations)},
+        "resident_bytes": span([(row["process_memory"] or {}).get("resident_bytes") for row in rows]),
+        "metal_allocated_bytes": span([row["metal_allocated_bytes"] for row in rows]),
+    }
+
+
+def audit(quality, jobs, trial, log):
+    require(trial["decoder_spec"]["digest"] == quality["decoder_spec"], "different decoder")
+    records = jobs["records"]
+    attempts = trial["attempts"]
+    require(len(attempts) == len(records) == len(trial["terminal_checks"]), "incomplete trial")
+    for index, (job, result, terminal) in enumerate(zip(records, attempts, trial["terminal_checks"], strict=True)):
+        require(job["attempt"] == result["attempt"] and terminal["record"] == index and
+                terminal["answer_length"] == len(result["output_ids"]) and terminal["stop"] == result["work"]["stop"],
+                f"attempt or End check differs at record {index}")
+        if index < len(quality["framed"]):
+            ref = quality["framed"][index]
+            require(ref["ticket"] == result["work"]["ticket"] and ref["integer"]["ids"] == result["output_ids"],
+                    f"historical reference differs at record {index}")
+    samples = {"producer": [], "panel": []}
+    with log.open() as source:
+        for line in source:
+            if line.startswith("decoder resources "):
+                row = json.loads(line.removeprefix("decoder resources "))
+                role = row["role"]
+                require(role in samples and row["completed_records"] == len(samples[role]) and
+                        row["total_records"] == len(records), "missing or out-of-order resource sample")
+                samples[role].append(row)
+    for role, rows in samples.items():
+        require(len(rows) == len(records) + 1, f"incomplete {role} samples")
+    return {"records": len(records), "matched_reference_tickets": len(quality["framed"]),
+            "decisions": sum(len(result["output_ids"]) for result in attempts),
+            "positions": sum(result["input_tokens"] + len(result["output_ids"]) - 1 for result in attempts),
+            "boundaries": {role: boundary_usage(rows) for role, rows in samples.items()}, "samples": samples}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="action", required=True)
+    make = modes.add_parser("jobs")
+    check = modes.add_parser("audit")
+    for mode in (make, check):
+        mode.add_argument("quality", type=Path)
+        mode.add_argument("frame", type=Path)
+        mode.add_argument("count", type=int)
+    check.add_argument("trial", type=Path)
+    check.add_argument("log", type=Path)
+    args = parser.parse_args()
+    try:
+        quality = json.loads(args.quality.read_bytes())
+        jobs = workload(quality, json.loads(args.frame.read_bytes()), args.count)
+        wire = (json.dumps(jobs) + "\n").encode()
+        if args.action == "jobs":
+            print(wire.decode().rstrip())
+        else:
+            trial = json.loads(args.trial.read_bytes())
+            require(trial["jobs_sha256"] == hashlib.sha256(wire).hexdigest(), "trial jobs differ from generated workload")
+            require(trial["frame_sha256"] == hashlib.sha256(args.frame.read_bytes()).hexdigest(), "different frame")
+            print(json.dumps(audit(quality, jobs, trial, args.log), indent=2))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
+        parser.exit(1, f"soak check failed: {error}\n")

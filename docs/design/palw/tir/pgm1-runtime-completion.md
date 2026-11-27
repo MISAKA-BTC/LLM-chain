@@ -406,6 +406,25 @@ worker は各未保存レコードについて、推論と KV 予約の前に、
 
 M1 Max 上で SmolLM2 と日本語 Mixtral の実重みを使い、各系列で異なる試行と入力を 2 件ずつ実行した。各レコードの生成上限は 8。2 件目の 4 判断目で生成側・Panel をそれぞれ強制終了した。新しいプロセスは 1 件目を保存資料から再構成し、2 件目の残り 4 判断を計算した。復帰から公開まで Dense は生成 3.32 秒・Panel 3.09 秒、MoE は生成 2.43 秒・Panel 3.32 秒。全レコードと Readout を中断なしの Metal 実行および独立 codec で照合した。2 件分の完了レコード保存量は Dense 66,904 バイト、MoE 65,288 バイト。2 件すべて完了済みの場合は KV の RAM・ディスク予算を各 0 バイトにしても復元した。これらは QF1 実行と同じ実機で測った短いジョブの値である。[強制終了・全件復元・並列再開の記録](../../../evidence/palw/pgm1-common-runtime/batch-restart.json)
 
+### 連続する推論と独立再実行の測定
+
+`palw-tir-generate --record-resources` は、管理ジョブの最初の推論前、各レコードの間、最後のレコードを解放した直後に、標準エラーへ `decoder resources` で始まる JSON を 1 行ずつ出す。各サンプルには完了レコード数、総数、生成／Panel の役割、経過時間、OS が観測したプロセスメモリが入る。Metal 指定時はデバイスが報告できる現在の割当バイト数も採取する。OS の値は QF1 と同じ取得処理を使い、取得不能な値は null になる。バッチの最終サンプル取得後に Readout の終端検査と公開処理が続くため、完了判定には worker の成功と公開成果物の両方を使用する。
+
+長時間試験では、品質測定の 6 入力・試行値を先頭に置き、その後は同じ 3 問の試行値を決定論的に変更する。以下は 1 系列を 32 件で実行する例。両系列を並行して実行する場合はそれぞれ別の作業ディレクトリに出力する。
+
+```sh
+tools=misaka/palw/tir/lower/tools
+python3 -B "$tools/check_decoder_soak.py" jobs "$quality" "$frame" 32 > jobs.json
+RAYON_NUM_THREADS=3 python3 -B "$tools/check_decoder_candidate.py" \
+  target/debug/palw-tir-generate "$artifact" "$tokenizer" "$frame" jobs.json "$digest" \
+  --court-checker target/debug/palw-check-ticket-tile --limit 8 --eos 2 \
+  --producer-weight-bytes 104857600 --panel-weight-bytes 104857600 --metal-buffer-bytes 8388608 \
+  --kv-host-bytes 16777216 --kv-disk-bytes 67108864 --record-resources > trial.json 2> worker.log
+python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.json worker.log > samples.json
+```
+
+`quality` は該当系列の `quality-dense.json` または `quality-moe.json`。審査ツールは全件の独立再実行・四 Root・Ticket・End を確認する。監査コマンドは workload とフレームの同一性、既測定 6 件の出力 ID と Ticket、両 worker の観測列に欠けや重複がないことを照合する。メモリの増減と運転時間は測定値として読む。
+
 ### BFT モデル審査担当に渡せる実測値
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。

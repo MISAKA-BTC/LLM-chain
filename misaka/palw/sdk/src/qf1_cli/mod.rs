@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod benchmark;
 mod prompt;
-mod process_memory;
+use misaka_palw_tir_exec::node::process_memory;
 mod runtime_config;
 mod target;
 use runtime_config::RuntimeConfig;

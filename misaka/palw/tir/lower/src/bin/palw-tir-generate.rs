@@ -130,6 +130,10 @@ struct Args {
     /// Emit a progress line on stderr after each N completed positions of a managed record.
     #[arg(long, requires = "publish_job")]
     progress_every: Option<std::num::NonZeroU32>,
+    /// Write process and Metal memory samples to stderr before and between jobs and after the last job.
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires = "publish_job")]
+    record_resources: bool,
     /// Reserve an individual temporary KV file for each record within this disk budget.
     #[arg(long,requires_all=["publish_job","kv_host_bytes"])]
     kv_disk_bytes: Option<u64>,
@@ -558,6 +562,21 @@ fn greedy(exec: &DecoderSession<'_>) -> u32 {
     best as u32
 }
 
+#[cfg(feature = "node-runtime")]
+fn report_record_resources(a: &Args, completed: usize, total: usize, start: Instant) {
+    if !a.record_resources {
+        return;
+    }
+    let gpu = a.metal_buffer_bytes.and_then(|_| misaka_palw_tir_exec::fused::metal::metal_device_memory());
+    let sample = serde_json::json!({
+        "completed_records": completed, "total_records": total, "elapsed_ms": start.elapsed().as_millis(),
+        "role": if a.replay_readout.is_some() { "panel" } else { "producer" },
+        "process_memory": misaka_palw_tir_exec::node::process_memory::sample(),
+        "metal_allocated_bytes": gpu.map(|m| m.allocated_bytes),
+    });
+    eprintln!("decoder resources {sample}");
+}
+
 fn run_loaded(
     a: &Args,
     plan: &TirPlan,
@@ -674,7 +693,10 @@ fn run_loaded(
     {
         return Err("select one checkpoint record in the batch".into());
     }
-    for record in 0..recs.len() {
+    let record_count = recs.len();
+    for record in 0..record_count {
+        #[cfg(feature = "node-runtime")]
+        report_record_resources(a, record, record_count, t0);
         let parsed: serde_json::Value = recs.consume(record, control)?;
         let r = &parsed;
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
@@ -1034,6 +1056,8 @@ fn run_loaded(
             out.push(rec);
         }
     }
+    #[cfg(feature = "node-runtime")]
+    report_record_resources(a, record_count, record_count, t0);
     check_weights()?;
     let pf = prefill_n as f64 / prefill_s.max(1e-9);
     let dc = decode_n as f64 / decode_s.max(1e-9);

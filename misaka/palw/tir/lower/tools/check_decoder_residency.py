@@ -746,10 +746,15 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             assert failed.returncode == 124 and not published.exists()
         finally:
             os.close(ledger_fd)
-        run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget)
+        observed = run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget, "--record-resources")
         assert json.loads((published / "report.json").read_bytes())["metal"]["shared_pool_capacity_bytes"] == metal_budget
     else:
-        run(worker, *produce)
+        observed = run(worker, *produce, "--record-resources")
+    samples = [json.loads(line.removeprefix("decoder resources ")) for line in observed.stderr.splitlines()
+               if line.startswith("decoder resources ")]
+    count = len(fixed_jobs["records"])
+    assert [s["completed_records"] for s in samples] == list(range(count + 1))
+    assert all(s["role"] == "producer" and s["total_records"] == count and s["process_memory"]["resident_bytes"] > 0 for s in samples)
     assert published.stat().st_mode & 0o077 == 0
     sealed = json.loads((published / "report.json").read_bytes())
     assert sealed["records"] == products["records"] and (published / "readout.i32le").read_bytes() == rows.read_bytes()

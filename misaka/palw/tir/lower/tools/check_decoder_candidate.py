@@ -73,6 +73,8 @@ def measure(args, work):
     require(description["tokenizer_id"] == tokenizer_id, "candidate tokenizer differs from artifact")
     common += ["--trace-positions", "--expect-decoder", args.spec, "--kv-host-bytes", str(args.kv_host_bytes),
                "--kv-disk-bytes", str(args.kv_disk_bytes)]
+    if args.record_resources:
+        common.append("--record-resources")
     if args.fixed_target is not None:
         common += ["--fixed-target", args.fixed_target]
     if args.deadline_ms is not None:
@@ -161,6 +163,7 @@ if __name__ == "__main__":
     parser.add_argument("--deadline-ms", type=int, help="apply this deadline separately to each publication worker")
     parser.add_argument("--producer-weight-bytes", type=int, help="limit weight placement for CPU description and production")
     parser.add_argument("--metal-buffer-bytes", type=int, help="require a Metal Panel with at least one GPU operation")
+    parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory at record boundaries to stderr")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="palw-candidate-") as temporary:
         try:
