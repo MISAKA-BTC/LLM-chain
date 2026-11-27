@@ -1,6 +1,8 @@
 //! An operator may dedicate one existing fee input to each Ready row. This
 //! bounds each row to one spend on the selected chain, including after restart.
 use super::*;
+#[path = "public_scan.rs"]
+mod public_scan;
 use kaspa_consensus_core::{
     config::Config,
     palw_state_v2::PalwBondKeyV2,
@@ -60,6 +62,7 @@ pub(super) enum MaterialTask {
 }
 
 struct PanelMaterial {
+    public_scan: Option<public_scan::PublicScan>,
     spec: PanelMaterialFunding,
     points: [TransactionOutpoint; 2],
     seat: Option<MLDSA65KeyPair>,
@@ -190,7 +193,8 @@ impl ReadyFees {
                 }
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
                 let seat = if spec.public_request { None } else { Some(ml_dsa_65::generate_key_pair(read_key(&root.join("panel-material.seed"))?)) };
-                Ok(PanelMaterial { spec, points, seat, retry_inputs: None, scan: None, deferred_draw: false })
+                let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
+                Ok(PanelMaterial { public_scan, spec, points, seat, retry_inputs: None, scan: None, deferred_draw: false })
             })
             .transpose()?;
         let mut answers = Vec::new();
@@ -237,6 +241,7 @@ impl ReadyFees {
             return;
         }
         if let Some(plan) = &mut self.panel_material {
+            if self.material_view.is_some() && let Some(scan) = &mut plan.public_scan { scan.invalidate(); }
             plan.scan = None;
             plan.deferred_draw = false;
             plan.retry_inputs = None;
@@ -408,6 +413,17 @@ impl ReadyFees {
             use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::public_end_material_request;
             let record = if plan.spec.end_record { PublicEndRecord::End } else { PublicEndRecord::LastChunk };
+            let scan = plan.public_scan.as_mut().expect("public request has a page cursor");
+            let scope = public_scan::Scope { genesis: config.params.genesis.hash, points: plan.points,
+                original: plan.spec.original, end_record: plan.spec.end_record };
+            let (start, after, revisit) = scan.resume(scope, tip, |prior, current| {
+                use kaspa_consensus_core::errors::consensus::ConsensusError;
+                match native.is_chain_ancestor_of(prior, current) {
+                    Ok(on_branch) => Ok(on_branch),
+                    Err(ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_)) => Ok(false),
+                    Err(error) => Err(io::Error::other(error)),
+                }
+            })?;
             let (claims, next) = native.palw_qf1_live_original_page(tip, after)?;
             let mut request = None;
             for (claim, block) in claims {
@@ -420,7 +436,9 @@ impl ReadyFees {
                 }
             }
             let Some(request) = request else {
-                plan.scan = if plan.deferred_draw && next.is_none() { None } else { Some((tip, next)) };
+                let revisit = revisit || plan.deferred_draw || start != tip;
+                scan.advance(scope, start, tip, next, revisit)?;
+                plan.scan = if revisit && next.is_none() { None } else { Some((tip, next)) };
                 return Ok(None);
             };
             request
@@ -596,6 +614,14 @@ mod tests {
             fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
                 Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
             }
+            fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
+                Ok(low == Hash64::from_u64_word(8) && high == Hash64::from_u64_word(9))
+            }
+            fn palw_qf1_live_original_page(&self, tip: Hash64, after: Option<Hash64>)
+                -> io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
+                self.scans.lock().unwrap().push((tip, after));
+                Ok((vec![], after.is_none().then_some(self.cursor)))
+            }
             fn palw_qf1_material_duties(
                 &self,
                 tip: Hash64,
@@ -640,6 +666,21 @@ mod tests {
         fees.bind_material_view(Arc::downgrade(&replacement), 2);
         fees.material_pair(replaced.as_ref(), &config, a).unwrap();
         assert_eq!(*replaced.scans.lock().unwrap(), [(a, None)]);
+
+        let mut spec = spec;
+        spec["panel_material"]["public_request"] = true.into();
+        fs::write(d.path().join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+        reader.scans.lock().unwrap().clear();
+        let mut public = ReadyFees::open(d.path()).unwrap().unwrap();
+        public.material_pair(reader.as_ref(), &config, a).unwrap();
+        drop(public);
+        let mut resumed = ReadyFees::open(d.path()).unwrap().unwrap();
+        resumed.bind_material_view(Arc::downgrade(&instance), 1);
+        for tip in [b, b, a] {
+            assert!(resumed.material_pair(reader.as_ref(), &config, tip).unwrap().is_none());
+        }
+        assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None), (a, None)]);
+
     }
 
     #[test]
