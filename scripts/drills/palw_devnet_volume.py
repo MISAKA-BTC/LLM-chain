@@ -2,7 +2,10 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+import json
 import os
+import signal
+import subprocess
 from pathlib import Path
 import shutil
 import sys
@@ -46,18 +49,61 @@ def volume_writer(destination, minimum_free, peak_growth=0):
         yield lock
 
 
+def monitored_command(command, destination, minimum_free, peak_growth, lock):
+    volume = destination.resolve()
+    while not volume.exists():
+        volume = volume.parent
+    initial = lowest = shutil.disk_usage(volume).free
+    if initial < minimum_free + peak_growth:
+        raise ValueError('free space changed before the foreground job started')
+    worker = subprocess.Popen(command, start_new_session=True, pass_fds=(lock.fileno(),))
+    exceeded = False
+    try:
+        while True:
+            current = shutil.disk_usage(volume).free
+            lowest = min(lowest, current)
+            exceeded = current < minimum_free or initial - lowest >= peak_growth
+            if exceeded or worker.poll() is not None:
+                break
+            try:
+                worker.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        if worker.returncode is None:
+            # Stop the entire group before reaping its leader. A linker can
+            # continue writing after Cargo exits if only the leader is stopped.
+            try:
+                os.killpg(worker.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        status = worker.wait()
+        lowest = min(lowest, shutil.disk_usage(volume).free)
+        print(json.dumps(dict(startFreeBytes=initial, minimumObservedFreeBytes=lowest,
+                              peakObservedGrowthBytes=initial-lowest, budgetExceeded=exceeded,
+                              commandExitCode=status)), file=sys.stderr)
+    if exceeded:
+        return 1
+    return status if status >= 0 else 128 - status
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--min-free-bytes', type=int, required=True)
     parser.add_argument('--peak-growth-bytes', type=int, required=True)
+    parser.add_argument('--monitor', action='store_true', help='sample free space and stop the foreground job at its growth budget')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         parser.error('a foreground build, model conversion or VM checkpoint command is required')
+    if args.monitor and args.peak_growth_bytes <= 0:
+        parser.error('--monitor requires a positive growth budget')
     try:
         with volume_writer(args.destination, args.min_free_bytes, args.peak_growth_bytes) as lock:
+            if args.monitor:
+                return monitored_command(command, args.destination, args.min_free_bytes, args.peak_growth_bytes, lock)
             # The job owns the lock until it exits, including if the invoking shell dies.
             os.set_inheritable(lock.fileno(), True)
             os.execvp(command[0], command)
