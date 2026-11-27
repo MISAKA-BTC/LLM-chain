@@ -559,10 +559,13 @@ palw-tir-generate "$artifact" --attempt-frame "$frame" --expect-decoder "$digest
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。
 
+審査側で独立に固定したジョブを `--jobs` に渡すと、各 attempt の challenge と入力を正規フレームに並べ、Input Root と入力数を再計算する。固定 target 付き試行では `--fixed-target` で審査側の閾値と照合できる。
+
 候補試験に `--court-directory openings` を付けると、全 claim の End 開示と、指定した Readout の Trace タイル・行開示を、検査が成功した後でまとめて保存する。審査側では同じ trial JSON と固定 suite を用い、モデルを取得せずに次のコマンドで再検査できる。各ファイルのサイズと SHA-256 を照合し、外部の Court 検査器に decoder・attempt・Ticket と座標を渡して評価する。結果には実際に使った検査器の SHA-256、End の件数、Readout の検査対象を記録する。
 
 ```sh
 python3 -B "$tools/decoder_review_material.py" "$suite" "$model_id" trial.json \
+  --jobs "$jobs" --fixed-target "$target" \
   --court-directory openings --court-checker target/debug/palw-check-ticket-tile
 ```
 

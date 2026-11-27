@@ -131,13 +131,21 @@ def check_work_fields(actual, expected, record, attempt):
             require(same_json(actual[key], value), f"work {key} mismatch at {location}")
 
 
+def exec_threshold(fixed_target):
+    raw = bytes.fromhex(fixed_target)
+    require(len(raw) == 33 and raw.hex() == fixed_target.lower(), "expected a 33-byte EXEC target")
+    threshold = int.from_bytes(raw, "big")
+    require(threshold <= 1 << 256, "EXEC target exceeds 2^256")
+    return threshold
+
+
+def framed_input(frame, attempt, job):
+    require(isinstance(job, list) and job, "empty or invalid job input")
+    return frame["prefix"] + [frame["hex_digits"][int(c, 16)] for c in attempt] + frame["middle"] + job + frame["suffix"]
+
+
 def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=None):
-    threshold = None
-    if fixed_target is not None:
-        raw = bytes.fromhex(fixed_target)
-        require(len(raw) == 33 and raw.hex() == fixed_target.lower(), "expected a 33-byte EXEC target")
-        threshold = int.from_bytes(raw, "big")
-        require(threshold <= 1 << 256, "EXEC target exceeds 2^256")
+    threshold = exec_threshold(fixed_target) if fixed_target is not None else None
     desc = report["decoder_spec"]
     spec = check_descriptor(desc, expected_spec)
     frame, eos = desc["attempt_frame"], desc["eos"]
@@ -150,8 +158,8 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
         require(len(attempt) == 32 and attempt.hex() == text and rec["attempt"] == text, "attempt mismatch")
         require(text not in seen, "duplicate attempt")
         seen.add(text)
-        ids = frame["prefix"] + [frame["hex_digits"][int(c, 16)] for c in text] + frame["middle"] + job["input_ids"] + frame["suffix"]
-        require(same_json(rec["job_input_ids"], job["input_ids"]) and same_json(rec["input_ids"], ids) and job["input_ids"], "framed input mismatch")
+        ids = framed_input(frame, text, job["input_ids"])
+        require(same_json(rec["job_input_ids"], job["input_ids"]) and same_json(rec["input_ids"], ids), "framed input mismatch")
         y, limit, width = rec["generated"], desc["max_new_tokens"], desc["width"]
         require(0 < len(y) <= limit and eos not in y[:-1] and (y[-1] == eos or len(y) == limit), "stop mismatch")
         def rows():

@@ -8,7 +8,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from check_decoder_work import check_descriptor, hash64, require, same_json, tree, u32s, uint, work_ticket
+from check_decoder_work import check_descriptor, exec_threshold, framed_input, hash64, require, same_json, tree, u32s, uint, work_ticket
 from measure_decoder_quality import normalized
 
 
@@ -48,6 +48,17 @@ def check_attempts(attempts, terminals, desc, *, full_work):
         decisions += len(ids)
         positions += inputs + len(ids) - 1
     return decisions, positions
+
+
+def check_assigned_inputs(jobs, attempts, desc):
+    require(len(jobs["records"]) == len(attempts), "assigned job count differs from trial")
+    for index, (job, claim) in enumerate(zip(jobs["records"], attempts, strict=True)):
+        attempt = claim["attempt"]
+        require(job["attempt"] == attempt, f"assigned attempt differs at record {index}")
+        ids = framed_input(desc["attempt_frame"], attempt, job["input_ids"])
+        count, root = tree(1, (u32s([token]) for token in ids), bytes.fromhex(desc["digest"]), bytes.fromhex(attempt))
+        require(count == claim["input_tokens"] and root.hex() == claim["work"]["roots"][0],
+                f"assigned Input root differs at record {index}")
 
 
 def check_readout_sample(sample, attempts, desc):
@@ -104,7 +115,7 @@ def recheck_court(trial, directory, checker):
             "sampled_ticket": record["work"]["ticket"], "position": sample["position"], "first_lane": sample["first_lane"]}
 
 
-def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None):
+def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None):
     sources = {}
 
     def load(role, path):
@@ -138,6 +149,16 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         "network_base_compatibility": "UNKNOWN",
     }
     require((court_directory is None) == (court_checker is None), "supply both Court directory and checker")
+    if jobs_path is not None:
+        jobs = load("jobs", jobs_path)
+        require(sources["jobs"]["sha256"] == trial["jobs_sha256"], "assigned jobs differ from trial file")
+        check_assigned_inputs(jobs, trial["attempts"], desc)
+        result["assigned_input_roots_checked"] = len(trial["attempts"])
+    if fixed_target is not None:
+        threshold = exec_threshold(fixed_target)
+        for record in trial["attempts"]:
+            require(record["work"].get("fixed_target_decimal") == str(threshold), "trial differs from assigned EXEC target")
+        result["assigned_fixed_target"] = fixed_target.lower()
     if court_directory is not None:
         result["model_free_recheck"] = recheck_court(trial, court_directory, court_checker.resolve(strict=True))
     if "model_storage" in trial:
@@ -225,9 +246,12 @@ if __name__ == "__main__":
         parser.add_argument("--" + flag, type=Path)
     parser.add_argument("--court-directory", type=Path, help="retained End and Readout openings for this trial")
     parser.add_argument("--court-checker", type=Path, help="model-free checker used to recheck the retained openings")
+    parser.add_argument("--jobs", type=Path, help="independent fixed jobs for recomputation of every trial Input root")
+    parser.add_argument("--fixed-target", help="independently assigned 33-byte big-endian EXEC target in hex")
     args = parser.parse_args()
     try:
-        result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout, args.court_directory, args.court_checker)
+        result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout, args.court_directory, args.court_checker,
+                       args.jobs, args.fixed_target)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
     except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
         parser.exit(1, f"runtime review material: {error}\n")

@@ -1,9 +1,10 @@
 import copy
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
-from decoder_review_material import check_attempts, check_readout_sample
+from decoder_review_material import build, check_attempts, check_readout_sample
 
 
 class DecoderReviewMaterial(unittest.TestCase):
@@ -52,3 +53,36 @@ class DecoderReviewMaterial(unittest.TestCase):
                            ("wrong_ticket_exit", True)):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 check_readout_sample(dict(sample, **{key: value}), attempts, self.spec)
+
+    def test_independent_assignment(self):
+        evidence = Path(__file__).resolve().parents[5] / "docs/evidence/palw/pgm1-common-runtime"
+        source = evidence / "court-review-360m"
+        suite = evidence / "quality-suite-360m.json"
+        trial = json.loads((source / "trial.json").read_bytes())
+        target = "004ce4e7664376afdee0fa998f563d1ebab89a3c8b72680eba54faeb5327fa4e3f"
+        jobs = source / "jobs.json"
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "trial.json"
+            def review(data):
+                path.write_text(json.dumps(data))
+                return build(suite, "dense-360m", path, jobs_path=jobs, fixed_target=target)
+            result = review(trial)
+            self.assertEqual(result["assigned_input_roots_checked"], 1)
+            self.assertEqual(result["assigned_fixed_target"], target)
+            changed = copy.deepcopy(trial)
+            work = changed["attempts"][0]["work"]
+            work.update(fixed_target_decimal=str(int(target, 16) + 1), ticket_meets_target=True)
+            with self.assertRaisesRegex(ValueError, "assigned EXEC target"):
+                review(changed)
+            # Keep the assigned job file, but present a self-consistent Ticket on another Input root.
+            changed = copy.deepcopy(trial)
+            work = changed["attempts"][0]["work"]
+            from check_decoder_work import work_ticket
+            roots = work["roots"]
+            roots[0] = "00" * 64
+            work["ticket"] = work_ticket(bytes.fromhex(trial["decoder_spec"]["digest"]),
+                                         bytes.fromhex(changed["attempts"][0]["attempt"]),
+                                         zip(work["counts"], map(bytes.fromhex, roots))).hex()
+            work["ticket_meets_target"] = int(work["ticket"], 16) < int(target, 16)
+            with self.assertRaisesRegex(ValueError, "assigned Input root"):
+                review(changed)
