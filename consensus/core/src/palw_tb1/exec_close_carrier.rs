@@ -193,7 +193,7 @@ impl<'a> ExecCloseCarrier<'a> {
 
     /// Read the registration from the exact close already authenticated by
     /// the selected branch, including closes that made no mining reservation.
-    pub(super) fn read_accepted_registration(
+    pub fn read_accepted_registration(
         block: &'a Block,
         receipt: &super::moe2_exec_close::Moe2ExecCloseReceipt,
         slot: u64,
