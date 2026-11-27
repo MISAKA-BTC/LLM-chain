@@ -328,6 +328,18 @@ M1 Max 上で SmolLM2 と日本語 Mixtral の実重みを使い、各系列で�
 
 ### BFT モデル審査担当に渡せる実測値
 
+審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。
+
+```sh
+python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
+  target/debug/palw-tir-generate "$artifact" "$tokenizer" "$frame" "$jobs" "$digest" \
+  --court-checker target/debug/palw-check-ticket-tile --limit 8 --eos 2 \
+  --panel-weight-bytes 104857600 --metal-buffer-bytes 8388608 \
+  --kv-host-bytes 16777216 --kv-disk-bytes 67108864
+```
+
+SmolLM2 と日本語 Mixtral の実重みで試験を行い、従来の参照記録と四 Root・Ticket・Readout が一致した。モデル非保有の検査器は両方で正しい開示を受理し、1 ビット違う Ticket を拒否した。tokenizer を差し替えると推論前に、worker の期限を 0 にすると結果の公開前に停止した。試験の対象は固定入力での技術動作であり、BFT の採用判断と公開発効は引き続きチェーン側で扱う。[各モデルの identity・費用・検査結果](../../../evidence/palw/pgm1-common-runtime/candidate-technical-trials.json)
+
 Llama 系 Dense と Mixtral 系 MoE の対象重み・tokenizer・変換 artifact の SHA-256 と decoder spec は [固定したモデル一式](../../../evidence/palw/pgm1-common-runtime/quality-suite.json) に収録した。次の数値はその重みの測定値で、同系列の別サイズへの外挿はしない。採否・発効・当該 spec に対する native EXEC 受理と受賞は、いずれもこの測定の対象外である。
 
 | 固定した候補 | 入力／生成 token | CPU の四 Root・Ticket 生成 | Metal での独立再実行 | 生成／再実行の最大 RSS | 再実行時の Metal 明示バッファの予約ピーク |
