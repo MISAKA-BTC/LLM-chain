@@ -36,6 +36,8 @@ DAA 1,239で3ピアの同一tipを照合し、決済が最初に待っているb
 
 成熟checkpointからの再開でも、3ピアが再開時に合意したtipのblueを読み、再開区間の予算と元台帳の総上限の両方を適用するよう修正した。例としてblue 314,970から20ブロックを要求し元上限が314,980なら、残予算は10。以前の成熟後の経路では元上限を越えて進めた。今回の実台帳に保存した上限は610,000、PANEL解放開始はDAA 300,048。blueとDAAは別の指標で、上限内での成熟は実走で判定する。短時間回帰は `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` で448件成功、12.039秒、終了0。修正は次回再開から適用する。
 
+DAA 1,324の選択ブロックでArchival 1台・Pruned 2台の `getPalwStateCarriage` を全ページ取得した。対象はそのブロックの選択親のPALW状態。全3台で親、canonical state root（`0352cb4a…7433ff`）、全341,847 BのSHA-256（`7be16fdb…882abf`）が一致した。各ピアに `getBlock` で同じブロックの選択鎖所属・親・ヘッダーも再照会した。再現は `scripts/drills/palw_devnet_spent.py` の `pinned_carriage(client, tip)` を同じtipで3回実行。全hashとヘッダーのUTXO commitmentは同runの `reopen.TjyugHHg/three-peer-state-carriage.json`、終了0。fresh pruned IBD後の状態照合と全UTXO行の比較は別試験。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
