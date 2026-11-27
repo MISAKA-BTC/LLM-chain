@@ -338,6 +338,23 @@ pub struct RetainedTrace {
     manifest: Manifest,
 }
 
+/// Sealed generation components are seekable regular files. Inspect the open
+/// descriptor before reading, including on Unix where opening a pipe can wait.
+fn open_component(path: PathBuf) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected regular QF1 generation file"));
+    }
+    Ok(file)
+}
+
 fn array<const N: usize>(file: &mut File) -> io::Result<[u8; N]> {
     let mut data = [0; N];
     file.read_exact(&mut data)?;
@@ -360,7 +377,7 @@ impl RetainedTrace {
 
     pub fn open_controlled(dir: &Path, expected: TreeRoot, control: RunControl) -> io::Result<Self> {
         control.check().map_err(io::Error::other)?;
-        let mut file = File::open(dir.join("manifest"))?;
+        let mut file = open_component(dir.join("manifest"))?;
         let magic = array::<8>(&mut file)?;
         if file.metadata()?.len() != MANIFEST_BYTES || (&magic != MAGIC && &magic != TRACE_ONLY) {
             return Err(io::Error::other("invalid QF1 TRACE manifest"));
@@ -393,8 +410,8 @@ impl RetainedTrace {
             return Err(io::Error::other("TRACE index outside Original"));
         }
         let depth = root.count().next_power_of_two().ilog2();
-        let mut offsets = File::open(self.dir.join("offsets"))?;
-        let mut records = File::open(self.dir.join("records"))?;
+        let mut offsets = open_component(self.dir.join("offsets"))?;
+        let mut records = open_component(self.dir.join("records"))?;
         let mut openings = Vec::with_capacity(indices.len());
         for &index in indices {
             self.control.check().map_err(io::Error::other)?;
@@ -413,7 +430,7 @@ impl RetainedTrace {
         let mut order: Vec<_> = (0..indices.len()).collect();
         order.sort_unstable_by_key(|&i| indices[i]);
         for h in 0..depth {
-            let mut level = File::open(self.dir.join(format!("level-{h}")))?;
+            let mut level = open_component(self.dir.join(format!("level-{h}")))?;
             let mut previous = None;
             for &i in &order {
                 self.control.check().map_err(io::Error::other)?;
@@ -591,7 +608,7 @@ impl RetainedOriginal {
             TreeKind::Trace => return Err(io::Error::other("TRACE uses the indexed record file")),
         };
         let mut tree = TreeBuilder::with_openings(manifest.attempt, kind, root.count(), root.count(), indices).map_err(io::Error::other)?;
-        let mut file = File::open(self.0.dir.join("values"))?;
+        let mut file = open_component(self.0.dir.join("values"))?;
         if file.metadata()?.len() != expected_bytes {
             return Err(io::Error::other("invalid retained Original leaf file length"));
         }
