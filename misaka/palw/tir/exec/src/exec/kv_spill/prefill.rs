@@ -160,10 +160,26 @@ mod tests {
         let mut serial = TirExecutor::new(&plan, &params).unwrap();
         let cap = super::super::kv_spill_capacity(&plan, 8).unwrap();
         let tokens = [1, 7, 3, 0, 2, 6, 5, 4];
-        let mut oracle = KvSpill::open(&mut serial, 8, cap.host_payload_bytes, cap.disk_bytes, &|| Ok(())).unwrap();
+        let mut expected_rows = vec![Vec::new(); plan.instances.len()];
         for (i, &token) in tokens.iter().enumerate() {
-            oracle.step(&mut serial, token, &mut NoSink, i == 7).unwrap();
+            serial.step_opt(token, &mut NoSink, i == 7).unwrap();
+            let checkpoint = serial.export_state();
+            for (inst, rows) in plan.instances.iter().zip(&mut expected_rows) {
+                let row = checkpoint.hist[&(inst.state, inst.layer)].back().unwrap();
+                let value = i32::try_from(row.data[0]).unwrap();
+                rows.extend_from_slice(&value.to_ne_bytes());
+            }
         }
+        let check_file = |pager: &mut KvSpill| {
+            for (extent, rows) in pager.extents.iter().zip(&expected_rows) {
+                pager.file.seek(SeekFrom::Start(extent.offset)).unwrap();
+                let mut actual = vec![0; rows.len()];
+                pager.file.read_exact(&mut actual).unwrap();
+                assert_eq!(&actual, rows);
+                let tags: Vec<_> = rows.chunks_exact(extent.row_bytes).map(digest).collect();
+                assert_eq!(extent.digests, tags);
+            }
+        };
         for batch in [1, 2, 6, 7, 32] {
             let quote = super::super::kv_spill_traffic(&plan, 8, 1, batch).unwrap();
             let mut exec = TirExecutor::new(&plan, &params).unwrap();
@@ -173,6 +189,7 @@ mod tests {
             }
             pager.step(&mut exec, tokens[7], &mut NoSink, true).unwrap();
             assert_eq!((quote.read_bytes, quote.written_bytes), (pager.usage.read_bytes, pager.usage.written_bytes));
+            check_file(&mut pager);
             assert_eq!(quote.verified_rows, pager.usage.verified_rows);
             assert_eq!(pager.usage.reused_host_windows, 7usize.div_ceil(batch) as u64 + 1);
             assert!(pager.released_windows.is_empty());
@@ -198,16 +215,16 @@ mod tests {
             pager.step(&mut exec, token, &mut NoSink, i == 6).unwrap();
         }
         assert_eq!(exec.logits().1.to_i128s(), expected);
-        for (a, b) in pager.extents.iter().zip(&oracle.extents) {
-            assert_eq!(a.digests, b.digests);
-        }
+        check_file(&mut pager);
         let mut polls = 0;
         for fail_at in 0.. {
             let mut exec = TirExecutor::new(&plan, &params).unwrap();
             let mut pager = KvSpill::open(&mut exec, 8, cap.host_payload_bytes, cap.disk_bytes, &|| Ok(())).unwrap();
             pager.step(&mut exec, tokens[0], &mut NoSink, false).unwrap();
             let checks = Cell::new(0);
-            let result = pager.prefill_batch(&mut exec, &tokens[1..7], &|| {
+            // Different tentative rows make stale suffix reuse visible after a retry.
+            let trial = if fail_at == 0 { &tokens[1..7] } else { &[4, 0, 6, 2, 1, 7] };
+            let result = pager.prefill_batch(&mut exec, trial, &|| {
                 checks.set(checks.get() + 1);
                 if checks.get() == fail_at { Err(error("cancelled")) } else { Ok(()) }
             });
@@ -225,9 +242,7 @@ mod tests {
             pager.step(&mut exec, tokens[7], &mut NoSink, true).unwrap();
             assert_eq!(exec.pos(), 8);
             assert_eq!(exec.logits().1.to_i128s(), expected);
-            for (a, b) in pager.extents.iter().zip(&oracle.extents) {
-                assert_eq!(a.digests, b.digests);
-            }
+            check_file(&mut pager);
             if fail_at == polls {
                 break;
             }
