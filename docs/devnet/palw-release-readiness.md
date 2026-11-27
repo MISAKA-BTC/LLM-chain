@@ -282,6 +282,7 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 
 
+- 11月28日、T12の `mature-first-boot.raw` と `three-peer-common-admission.raw` を退役。両Lima停止、対象ファイルを開いているプロセスなし、後続2世代・共通受付と承認のJSON証跡が存在することを確認した。各削除の直前・直後の実空きは9,094,213,632→10,825,105,408 B、11,076,358,144→16,502,513,664 B。2件の差分合計7,157,043,296 B。APFSの共有領域と同時書込みがあり、これはvolumeでの観測値。承認済み・Court引出し受理済みの2世代、Lima起動ディスク、S3は保持。退役した時点そのものの完全復元は未検証。個別記録は `~/.local/share/misaka-devnet-maintenance/t12-first-boot-retirement-1795798167213035000.json` と `~/.local/share/misaka-devnet-maintenance/t12-common-admission-retirement-1795798189268115000.json`。
 - T12中間VM退役（11月27日 22時台）。11月22日の作成記録で、Panel承認前の `panel-approval-carrier.raw` と、同じCourt試験でRAM・ディスク拡張直前の `court-retained-before-resize.raw`、`court-first-release-carrier.raw` を特定。Lima 2台の停止、open fileの不存在、後続の承認済み・引出し受理済みの保存点を確認して3件を削除。volume実空きは3,889,598,464 Bから19,848,118,272 B（+14.86 GiB）。これは同時刻のvolume差分。S3・両Limaの起動ディスク・Qwen入力・初回起動・共通受付・承認済み・引出し受理済みの各保存点を保全した。削除した個々の中間VMそのものの再現試験は行っていない。個別inode・割当と前後の空きはホスト上の `~/.local/share/misaka-devnet-maintenance/t12-retirement-1795786237249268000.json`。
 - Step 2 `e8d79b350` と `b8d579bf6`。有償Qwenの3ピアに4独立TB1署名鍵を準備し、close後のfloor producerと検証席を起動するコードを追加。`python3 scripts/drills/tb1_ready_peers.py --node "$NODE" --generator "$FIXTURE" --work "$FRESH" --metal --profile fow1-paid-qf1-v1 --quorum --paid-job "$JOB_JSON"` の実行、成熟と実受賞の成立は未確認。
 - Step 3・4の完了判定を再確認。Step 3は同一受賞からPOSITION・永久LP・Panel/BFT配分・供給保存を確認する短時間結合試験が未実行。Step 4は同一台帳での旧Gate Cと有罪Courtの実資産を伴う接続が実装中。全UTXO・root一致、IBD/compactionピーク、回収量の合否は未判定。両Stepとも計画書の完了条件に達していない。
