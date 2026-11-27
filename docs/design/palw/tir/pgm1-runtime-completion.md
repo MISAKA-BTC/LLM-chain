@@ -545,6 +545,16 @@ python3 -B "$tools/check_decoder_work.py" producer/report.json jobs.json produce
   --descriptor descriptor.json --measure-readout
 ```
 
+Panel がバッチ内の特定 claim を割り当てられた場合は、割り当て元で固定した decoder・attempt・Ticket と独立の jobs を渡す。次のコマンドは提出レコードを順に読み、担当 claim の Readout 範囲だけを切り出して四 Root と Ticket を再構成する。成功時に出力する元レコード番号と、切り出した資料内の番号（0）で開示位置を対応づける。残りの claim は推論も認証も行わない。学習済み SmolLM2-360M の 32 件の末尾（元番号 31）をこの経路で Metal 再実行し、全 8 判断と元のレコードが一致した。誤った Ticket と、末尾の Readout 1 ビットを改変した入力は、資料の公開前に拒否された。固定 target 付きの claim では両コマンドに同じ `--fixed-target` が必要になる。
+
+```sh
+python3 -B "$tools/stage_decoder_replay.py" producer/report.json jobs.json producer/readout.i32le assigned \
+  "$digest" "$attempt" "$ticket"
+palw-tir-generate "$artifact" --attempt-frame "$frame" --expect-decoder "$digest" \
+  --new-tokens "$limit" --eos "$eos" --trace-positions --prompts assigned/report.json \
+  --replay-inputs assigned/jobs.json --replay-readout assigned/readout.i32le --publish-job assigned-panel
+```
+
 ### BFT モデル審査担当に渡せる実測値
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。

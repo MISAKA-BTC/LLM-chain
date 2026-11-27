@@ -1108,6 +1108,39 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         assert not scored_panel.exists()
     run(worker, *target_replay, "--fixed-target", target)
     assert json.loads((scored_panel / "report.json").read_bytes())["records"] == report["records"]
+    from stage_decoder_replay import stage
+    assignment = work / "assigned"
+    expected = report["records"][1]
+    source = (scored / "report.json", jobs, scored / "readout.i32le")
+    pins = (framed_spec["digest"], expected["attempt"], expected["work"]["ticket"])
+    for wrong in [(*pins[:2], first["work"]["ticket"], target), (*pins, None)]:
+        try:
+            stage(*source, *wrong[:3], assignment, wrong[3])
+        except ValueError:
+            assert not assignment.exists()
+        else:
+            raise AssertionError("staged an assignment with incorrect Ticket or target")
+    selection = stage(*source, *pins, assignment, target)
+    assert selection["source_record"] == 1 and selection["replay_record"] == 0
+    # The previous job's length determines the byte offset. Its contents are outside
+    # this assignment, so changing its length and corresponding bytes preserves the selection.
+    resized = deepcopy(report)
+    prior = resized["records"][0]["generated"]
+    length = 1 if len(prior) > 1 else 2
+    resized["records"][0]["generated"] = [prior[0]] * length
+    resized["readout"]["rows"] += length - len(prior)
+    resized_report, resized_rows = work / "resized-report.json", work / "resized-rows"
+    resized_report.write_text(json.dumps(resized))
+    stride = report["decoder_spec"]["width"] * 4
+    data = source[2].read_bytes()
+    resized_rows.write_bytes(data[:stride] * length + data[len(prior) * stride:])
+    resized_assignment = work / "assigned-resized"
+    assert stage(resized_report, jobs, resized_rows, *pins, resized_assignment, target) == selection
+    assert (resized_assignment / "readout.i32le").read_bytes() == (assignment / "readout.i32le").read_bytes()
+    selected_panel = work / "assigned-panel"
+    run(worker, *common, "--prompts", assignment / "report.json", "--replay-inputs", assignment / "jobs.json",
+        "--replay-readout", assignment / "readout.i32le", "--fixed-target", target, "--publish-job", selected_panel)
+    assert json.loads((selected_panel / "report.json").read_bytes())["records"] == [expected]
     check_indexed_input(binaries, work, common, jobs, products["records"])
     check_batch_restart(binaries, work, common, jobs, producer, products["records"], rows, run)
     single = work / "single.json"

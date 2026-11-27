@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Stage one assigned claim from a producer batch for palw-tir-generate Panel replay."""
+import argparse
+import json
+import os
+import stat
+import struct
+import tempfile
+from pathlib import Path
+
+from check_decoder_work import check, check_descriptor, require, same_json
+from decoder_report import DecoderReport
+
+
+def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_target=None):
+    require(not destination.exists(), "replay destination already exists")
+    reader = DecoderReport(report)
+    fixed = DecoderReport(jobs)
+    selected = None
+    rows = 0
+    for index, (record, job) in enumerate(zip(reader.records(), fixed.records(), strict=True)):
+        generated = record["generated"]
+        require(isinstance(generated, list) and generated, "invalid generated token count")
+        if attempt in (record["attempt"], job["attempt"]):
+            require(record["attempt"] == job["attempt"] == attempt, "assigned attempt differs from fixed job")
+            require(selected is None, "duplicate assigned attempt")
+            require(record["work"]["ticket"] == ticket, "assigned ticket mismatch")
+            selected = (index, rows, record, job)
+        rows += len(generated)
+    require(selected is not None, "assigned attempt missing")
+    index, start, record, job = selected
+    desc = reader.metadata["decoder_spec"]
+    check_descriptor(desc, spec)
+    width = desc["width"]
+    require(width > 0, "empty Readout width")
+    metadata = reader.metadata["readout"]
+    require(same_json(metadata["rows"], rows) and same_json(metadata["width"], width), "batch Readout dimensions mismatch")
+    count = len(record["generated"])
+    single = {"decoder_spec": desc, "records": [record], "readout": dict(metadata, rows=count)}
+    require(count <= desc["max_new_tokens"], "assigned answer exceeds decoder limit")
+    fixed_job = {"records": [job]}
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        bundle = Path(tmp) / "replay"
+        bundle.mkdir()
+        with readout.open("rb") as src, (bundle / "readout.i32le").open("w+b") as dst:
+            info = os.fstat(src.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_size == rows * width * 4, "incorrect batch Readout extent")
+            src.seek(start * width * 4)
+            remaining = count * width * 4
+            while remaining:
+                block = src.read(min(64 << 10, remaining))
+                require(block, "truncated assigned Readout")
+                dst.write(block)
+                remaining -= len(block)
+            dst.seek(0)
+            check(single, fixed_job, dst, spec, fixed_target)
+        (bundle / "report.json").write_text(json.dumps(single))
+        (bundle / "jobs.json").write_text(json.dumps(fixed_job))
+        bundle.rename(destination)
+    return {"source_record": index, "replay_record": 0, "attempt": attempt, "ticket": ticket, "rows": count}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("report", "jobs", "readout", "destination"):
+        parser.add_argument(name, type=Path)
+    for name in ("spec", "attempt", "ticket"):
+        parser.add_argument(name, help="independently pinned " + name)
+    parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(stage(**vars(args))))
+    except (OSError, ValueError, TypeError, IndexError, KeyError, struct.error) as error:
+        parser.exit(1, f"{error}\n")
