@@ -569,6 +569,12 @@ pub trait ConsensusApi: Send + Sync {
         Err("MAD2 authority state unavailable".into())
     }
 
+    fn palw_moe3_check_funding_source(
+        &self, _parent: BlockHash, _daa: u64, _job: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Marker of an undecided, unexpired opening at this selected parent.
     /// Legacy profiles without opening rows return Unsupported.
     fn palw_mad2_pending_marker(

@@ -2962,7 +2962,7 @@ impl VirtualStateProcessor {
 
     /// The reservation row has already authenticated the exact close and slot.
     /// Use the candidate's preimage when present, or the legacy close archive.
-    pub(super) fn read_private_moe2_reserved_terms(
+    pub(crate) fn read_private_moe2_reserved_terms(
         &self,
         parent: BlockHash,
         source: Moe2AwardSource<'_>,

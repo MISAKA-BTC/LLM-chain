@@ -32,15 +32,14 @@ pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -
     [SOURCE_REQUEST.as_slice(), faster_hex::hex_string(&wire).as_bytes()].concat()
 }
 
-pub fn source_template_script(genesis: Hash64, request: &[u8]) -> Result<ScriptPublicKey, &'static str> {
+pub fn source_template_reference(genesis: Hash64, request: &[u8]) -> Result<Moe2AwardReference, &'static str> {
     let hex = request.strip_prefix(SOURCE_REQUEST).ok_or("missing MOE3 source request tag")?;
     let mut wire = [0; 64 + Moe2AwardReference::ENCODED_LEN];
     if hex.len() != 2 * wire.len() || faster_hex::hex_decode(hex, &mut wire).is_err() {
         return Err("invalid MOE3 source request encoding");
     }
     let encoded = wire.strip_prefix(genesis.as_byte_slice()).ok_or("MOE3 source request differs from the drill genesis")?;
-    let reference = Moe2AwardReference::decode(encoded).map_err(|e| e.reason())?;
-    Ok(funding_script(genesis, reference))
+    Moe2AwardReference::decode(encoded).map_err(|e| e.reason())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -112,6 +111,22 @@ impl PalwChainStateV2 {
         receipt.market_terminal?;
         let uses = [row(b's', receipt.source.as_byte_slice()), row(b'w', receipt.work.as_byte_slice()), row(b'a', attempt)];
         uses.iter().all(|k| route.aux_row::<Hash64>(TABLE, k) == Some(claim)).then_some(receipt)
+    }
+
+    /// Resolve a template commitment against an unspent slot and its accepted
+    /// Final. Candidate acceptance still reprices and checks the complete work.
+    pub fn moe3_template_original(&self, job: Moe2AwardReference, daa: u64) -> Result<Hash64, &'static str> {
+        job.check_parent_unspent(self)?;
+        let row = job.parent_reservation(self, daa)?;
+        let model = row.model.ok_or("missing MOE3 reservation model")?.0;
+        let subject = self.qf1_final_attempt_owner(&job.attempt).ok_or("missing MOE3 Final for attempt")?;
+        let receipt = self.fow1_public_final_receipt(&subject.as_bytes()).ok_or("missing MOE3 Final receipt")?;
+        if receipt.claim != job.claim || !self.common_model_mining_authorized(model, daa) || self.moe3_market(model).is_none()
+            || self.qf1_terminal_blocks_award(job.claim) || self.qf1_court_outcome_at(job.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
+        {
+            return Err("MOE3 funding request has no available Final for its reservation");
+        }
+        self.fow1_public_original(job.claim).ok_or("missing MOE3 registered Original")
     }
 
     pub fn moe3_service_plan(&self, period: u64) -> Option<(Hash64, crate::palw_tb1::mad2_admission::service::Plan)> {
@@ -355,15 +370,15 @@ mod funding_tests {
         let job = Moe2AwardReference { claim: h(2), attempt: [3; 32], close: h(4), slot: 5, reservation: h(6) };
         let request = source_template_request(genesis, job);
         assert!(std::str::from_utf8(&request).is_ok());
-        let script = source_template_script(genesis, &request).unwrap();
+        let script = funding_script(genesis, source_template_reference(genesis, &request).unwrap());
         assert_eq!(script, funding_script(genesis, job));
         assert!(crate::mldsa87_primitives::p2pkh_mldsa87_payload(&script).is_some());
         assert_ne!(script, funding_script(genesis, Moe2AwardReference { slot: 6, ..job }));
         assert_ne!(script, funding_script(h(12), job));
-        assert!(source_template_script(h(12), &request).is_err());
-        assert!(source_template_script(genesis, &request[..request.len() - 1]).is_err());
+        assert!(source_template_reference(h(12), &request).is_err());
+        assert!(source_template_reference(genesis, &request[..request.len() - 1]).is_err());
         let mut corrupt = request;
         *corrupt.last_mut().unwrap() = b'!';
-        assert!(source_template_script(genesis, &corrupt).is_err());
+        assert!(source_template_reference(genesis, &corrupt).is_err());
     }
 }

@@ -1605,6 +1605,23 @@ impl ConsensusApi for Consensus {
         state.mad2_admission_authority().map(Some).ok_or_else(|| "MAD2 assigned authority not enrolled".into())
     }
 
+    fn palw_moe3_check_funding_source(
+        &self, parent: BlockHash, daa: u64, job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    ) -> std::io::Result<()> {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::{Moe2WorkerPlan, award_reference::Moe2AwardSource};
+        use std::io::{Error, ErrorKind};
+        if !self.config.params.private_fow1_public_final() { return Err(ErrorKind::Unsupported.into()); }
+        self.read_holder_state(parent, |state, _| {
+            let original = state.moe3_template_original(job, daa).map_err(Error::other)?;
+            let block = self.get_block(original).map_err(Error::other)?;
+            let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| Error::other(e.reason()))?;
+            if source.reference != job { return Err(Error::other("MOE3 funding request differs from the accepted Original")); }
+            let (slot, _) = self.virtual_processor.read_private_moe2_reserved_terms(parent, source).map_err(Error::other)?;
+            if slot.quote.plan != Moe2WorkerPlan::Moe3Atoms { return Err(Error::other("funding request names a legacy MOE2 job")); }
+            Ok(())
+        })
+    }
+
     fn palw_mad2_pending_marker(
         &self, parent: BlockHash, network: [u8; 64], anchor: BlockHash,
     ) -> std::io::Result<Option<[u8; 64]>> {
