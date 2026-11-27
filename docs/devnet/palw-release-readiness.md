@@ -176,6 +176,9 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 ### Step 1（Round 22）進行中
 
+- `4e629c480`。TB1の保存アーカイブ `attempt-c713a284082afdac.tar.gz` から短時間復元を実施。初回はpeer 0にUTXO indexが存在せず失敗。indexを保存しているのはpeer 3のみで、通常再開では4台とも `--utxoindex` を指定する。修正後は既存indexを検査・コピーし、欠落分は起動時の再構築対象とする。4台の停止DBを全てコピーしてからノード起動へ進む。復元中も作業volumeの排他と、各ファイルのコピーに同じhostなら12 GiB、別deviceなら512 MiBの下限を適用。あるpeerのコピーに失敗した場合、今回途中まで準備したDBを回収する。
+  一時領域の4ピアについて、コピー対象の全通常ファイル（DBのLOCK等は除外）の相対パスとSHA-256が原本に一致。peer順で24件/1,470,171 B、24件/1,663,826 B、24件/1,470,171 B、32件/3,124,089 B（論理量、終了コード0）。保存世代追加0件。再現はアーカイブ展開先の各 `db-N` に対し `PYTHONPATH=scripts/drills python3 -c 'import sys; from pathlib import Path; from tb1_resume_claim import restore_peer; restore_peer(*map(Path, sys.argv[1:]))' "$SOURCE/db-$i" "$SCRATCH/db-$i"`。両親ディレクトリを事前に作成して実行。回帰試験は `python3 -m unittest discover -s scripts/drills/tests -p test_copy_closed_rocksdb.py`（5件）と同じコマンドの `test_tb1_anchor_history.py`（2件）、各終了コード0。今回の復元試験はノード起動前まで。index再構築と自然成熟後の両certificate受理は未検証。
+
 - `35904d399`。隔離BMR1の審査開始で、選択親の未使用receiptを廃止票と同じ上限で列挙できることを確認する。通常受付と状態遷移の両方で、資産を凍結する前に検査する。引継ぎclaim 1件＋使用済みindex 511件は受付可能、同512件は上限を1単位超えるため開始を拒否し、拒否前後のstate rootは一致した。直下のcore再現コマンドで12件成功（0.52秒、終了コード0）。この検査は廃止終端での消却と独立しており、現物消却は残件。
 - `20b4c6b1c`。BMR1廃止投票が参照する選択親から、対象poolの実MISAKA、在庫POSITION、holder保有POSITIONを読み出す。試験では仮想準備金20,000を除き、seed 100を含む現金107を一度だけ集計した。在庫70、holder保有25、既退役5で発行100と一致する。残高がseedを下回る状態と数量不一致は拒否した。実登録を通す2件では、測定情報の有無それぞれで選択親の内訳を照合した。ここまでの確認は投票時の内訳であり、終端での現物消却は未検証。
   再現は次のシェルコマンド。core 12件成功（0.49秒）、consensus 2件成功（9.33秒）。
