@@ -1,0 +1,108 @@
+{
+  "scope": "One trained Japanese Mixtral HEX64 attempt, wgpu producer on M1 Max Metal with CPU Panel. Same full record, four roots, ticket and generated IDs as the pinned attempt. Concurrent workloads. Local runtime only.",
+  "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+  "worker_limits": {
+    "kv_host_bytes": 16777216,
+    "kv_disk_bytes": 67108864,
+    "deadline_ms": null,
+    "retained_pool_bytes": null,
+    "rayon_num_threads": "3",
+    "record_resources": true
+  },
+  "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+  "runtime_sha256": "3f5af0590e3d4ca14729be7b03863c1c0b912636421708a46fcac880e8d28857",
+  "tokenizer_sha256": "525fac6c78288d1334ece7e0300bb6554e71aaa818e71993da5fe86a35ee0717",
+  "jobs_sha256": "2c392dee423ba82147e591edd9c628b0d8d19d0c18c9ef378c79fc2e3734bd25",
+  "records_sha256": "9b9005bd927c12e37d3e13316048a7dd38c557e03a300a24ccdf8a3257fe4085",
+  "readout_sha256": "f4dde2510abf295717d5194343323ccd0af8eec697c0f1586cee94f0d310f548",
+  "projection_helper_sha256": {
+    "producer": "bcd7e83f7b44bb85e9f308c76925cae2f7e5ff85b1ccafc8bcb952ee51566e04"
+  },
+  "producer_projection_worker": {
+    "acknowledged_dispatches": 20416,
+    "adapter": {
+      "backend": "Metal",
+      "device_type": "IntegratedGpu",
+      "driver": "",
+      "name": "Apple M1 Max"
+    },
+    "elapsed_us": 257567680,
+    "host_workspace_bytes": 51380224,
+    "reply_bytes": 97090048,
+    "request_bytes": 9336780288,
+    "requests": 20416,
+    "shared_pool_capacity_bytes": null,
+    "tile_bytes": 524288
+  },
+  "panel_projection_worker": null,
+  "attempts": [
+    {
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "input_tokens": 81,
+      "output_ids": [
+        148,
+        898,
+        339,
+        1549,
+        148,
+        148,
+        1698,
+        148
+      ],
+      "work": {
+        "codec": "hex64-work-v1",
+        "counts": [
+          81,
+          8,
+          80,
+          89
+        ],
+        "roots": [
+          "d117f9d75394872c318dcb247b30d8f37a3d38b6ea36be91cfa86b40d81f2ab239b9874d0bc4ef52e99f3c56cc175ca00aed64e51ba1518375511528a45b7c29",
+          "a456ebf067e1749dfe2641f029c20afd3e951c4a06b8d0dfce4e3bc0ca84471d52108210b2579c37e86c346cb0860faade0b9fe466de3f05c2278ae13cc95e8a",
+          "6f7c95027aba6c5152e9e5b1983d04fd57e0491a8e1d9646b2d08fd9f58a6dc12ef3066bc437cb21e5f8f46d39da4496a66d624e542aee726361ef0be8c4bd29",
+          "76f6db9b5a71a4b4baf707ddee9afaeea61cf5cadbcbe44329196bce3519973edfacb605402ee0d1db1c17d9d7c6bc5dd6acb63859437aa41bfd8e49f489c669"
+        ],
+        "stop": "LIMIT",
+        "ticket": "4f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d"
+      }
+    }
+  ],
+  "terminal_checks": [
+    {
+      "record": 0,
+      "stop": "LIMIT",
+      "answer_length": 8,
+      "opening_bytes": 1308,
+      "opening_sha256": "ed4c1d402916cafeaabf3daf621404bb361302b7fb5ea6065302f02aa36162fc",
+      "material_and_check_seconds": 0.03
+    }
+  ],
+  "sampled_readout": {
+    "record": 0,
+    "decision": 0,
+    "position": 80,
+    "first_lane": 0,
+    "tile_index": 3256,
+    "opening_bytes": 1807,
+    "row_evidence_bytes": 1126,
+    "opening_sha256": "7003c3e4c721cbb85b5540ee5c9ad50cbdd807fb41a9a740510a1236ad96419a",
+    "row_evidence_sha256": "3fe407cf6dfb74fc781e90f25db61c11171a2c3ee92fa62b2f11fccfc9b22322",
+    "wrong_ticket_exit": 1,
+    "other_job_exit": null,
+    "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
+    "material_and_check_seconds": 0.026
+  },
+  "producer_seconds": 282.486,
+  "panel_seconds": 167.668,
+  "positions_per_second": {
+    "producer": {
+      "prefill": 0.3209632571753929,
+      "decode": 0.3034858843866118
+    },
+    "panel": {
+      "prefill": 0.542838258332701,
+      "decode": 0.6035592080152945
+    }
+  }
+}

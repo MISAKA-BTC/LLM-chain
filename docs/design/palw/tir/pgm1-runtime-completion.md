@@ -87,6 +87,8 @@ GPU 受付・入力パイプの一時保存・KV scratch 予約・公開時の�
 
 統合メモリ機ではホスト台帳で helper の転送作業領域を予約できる。external helper の `--device-pool-directory` と `--device-pool-bytes` は独立した GPU メモリのあるアダプタに対する予約で、統合メモリの M1 Max で指定すると起動時に拒否される。M1 Max の Metal adapter でホスト台帳 512 MiB、weight tile 512 KiB とした場合、各モデル 2 入力・8 位置で CPU の全語彙の整数 logits と一致した。応答済み GPU dispatch は SmolLM2-135M が 2,408 回、日本語 Mixtral が 1,856 回。別の障害試験では起動期限切れと投影中の worker 終了で既存の logits 出力を保持し、どちらも子プロセスを回収した。[照合値・配置・転送・異常終了](../../../evidence/palw/pgm1-common-runtime/wgpu-decoder-projections.json)
 
+学習済み日本語 Mixtral の HEX64 採掘入力（81 token）では、M1 Max の wgpu 生成側が 20,416 回の GPU dispatch を完了し、CPU Panel が独立再実行した。8 個の生成 ID、四 Root、Ticket は保存済みの同一試行と一致した。モデル非保有の検査器は End と Readout の開示を確認し、別 Ticket への転用を拒否した。同時負荷下の生成は 282.486 秒、Panel は 167.668 秒。[試行と局所検査の記録](../../../evidence/palw/pgm1-common-runtime/wgpu-framed-moe.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。
