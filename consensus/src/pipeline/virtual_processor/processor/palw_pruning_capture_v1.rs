@@ -90,11 +90,12 @@ impl VirtualStateProcessor {
         }
         let daa = self.headers_store.get_daa_score(checkpoint)?;
         let mut batch = WriteBatch::default();
-        let count = palw.gc_prefix_history_batch_v1(&mut batch, daa, Self::PREFIX_GC_BATCH)?;
+        let (count, next) = palw.gc_prefix_history_page_v1(&mut batch, daa, Self::PREFIX_GC_BATCH)?;
         if count != 0 {
             self.db.write(batch)?;
-            debug!("PALW prefix GC committed: point={point} checkpoint={checkpoint} checkpoint_daa={daa} rows={count}");
         }
+        let drained = next.is_none_or(|until| until >= daa);
+        debug!("PALW prefix GC: point={point} checkpoint={checkpoint} checkpoint_daa={daa} rows={count} drained={drained} next_expiry={next:?}");
         Ok(count)
     }
 
