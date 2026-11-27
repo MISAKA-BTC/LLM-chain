@@ -176,6 +176,18 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 ### Step 1（Round 22）進行中
 
+- `20b4c6b1c`。BMR1廃止投票が参照する選択親から、対象poolの実MISAKA、在庫POSITION、holder保有POSITIONを読み出す。試験では仮想準備金20,000を除き、seed 100を含む現金107を一度だけ集計した。在庫70、holder保有25、既退役5で発行100と一致する。残高がseedを下回る状態と数量不一致は拒否した。実登録を通す2件では、測定情報の有無それぞれで選択親の内訳を照合した。ここまでの確認は投票時の内訳であり、終端での現物消却は未検証。
+  再現は次のシェルコマンド。core 12件成功（0.49秒）、consensus 2件成功（9.33秒）。
+
+  ```sh
+  export RUST_MIN_STACK=67108864
+  bmr_test() {
+    cargo +1.93.0 test --locked --offline --config profile.test.debug=0 --config profile.test.opt-level=0 --config profile.test.incremental=false --config profile.test.package.kaspa-consensus-core.opt-level=0 --config profile.test.package.kaspa-consensus.opt-level=0 "$@" -- --test-threads=1
+  }
+  bmr_test -p kaspa-consensus-core --lib bmr1
+  bmr_test -p kaspa-consensus --features evm --lib common_model_registration
+  ```
+
 - `49d50c8d6`。隔離profileのnative mining Courtでは、採掘者の予算IDが認める回収額を、同じbondの他用途lotを控除した現物残高に制限した。無回答actionのfixtureで、元本10,000 sompiのうち別claim・別モデルのPanel lotが9,401を予約した場合、実減額は599、元の発見者宛ては293、残差は306。元本全額が予約されている場合も有罪裁定は成立し、採掘者の減額・発見者出力はともに0。別用途lotと資金元の予約行は同一で、再提出は追加減額なし。タグなしの対照は従来どおり4,000減額・1,960支払。直下の `2994d51bb` と同じCargoコマンドで11件成功（0.03秒、終了コード0）。この試験の照合範囲は実bondと支払キューまで。
 
 - `2994d51bb` はnative mining Courtで、隔離profileの無回答裁定時の発見者宛先を元の資料要求の受付記録に束縛する。旧profileは従来の支払先選択を維持する。fixtureでは第三者のbondが期限後に通常の無回答actionを提出し、元の申立bondの宛先変更後も、実減額4,000 sompiのうち1,960と申立担保の返金50が元宛先に入った。期限当日と決済後の再提出は拒否され、前後のrootは一致。下記Cargo設定で `-p kaspa-consensus-core --lib palw_native_job_fold_v39::mining_court::tests:: -- --test-threads=1`（evm指定なし）。11件、0.03秒、終了コード0。検査対象は通常ハンドラーの支払キューまで。
