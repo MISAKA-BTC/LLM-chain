@@ -60,27 +60,27 @@ class PaidBootstrap:
         require(type(ceiling) is int and 0 <= start_blue < ceiling, 'original paid block budget exhausted or invalid')
         self.max_total_blue = min(ceiling, start_blue + self.max_total_blue)
 
-    def check_head(self, client, view):
+    def check_head(self, clients, view):
         self.check()
-        header = block_read(client, view['sink'])['header']
+        header = block_read(clients[0], view['sink'])['header']
         require(header['blueScore'] < self.max_total_blue, 'paid job reached the total selected blue-score budget')
         if header['daaScore'] and monotonic() >= self.next_storage_sample:
-            self.sample_storage(client, view['sink'], header)
-            self.next_storage_sample = monotonic() + 600
+            sampled = self.sample_storage(clients, view['sink'], header)
+            self.next_storage_sample = monotonic() + (600 if sampled else 5)
 
-    def sample_storage(self, client, tip, header):
+    def sample_storage(self, clients, tip, header):
+        from paid_live_launch import storage_cut
         try:
-            settlement = settlement_at_acceptance(client, header['daaScore'])
+            settlement = settlement_at_acceptance(clients[0], header['daaScore'])
+            ready = settlement.get('nativeReadiness')
+            if not ready or ready['generation'] != tip:
+                return False
+            cut = storage_cut(self, clients, tip)
         except ContextMoved:
-            return
-        ready = settlement.get('nativeReadiness')
-        if not ready or ready['generation'] != tip:
-            return
-        metrics = client.call('getMetrics', dict(processMetrics=False, connectionMetrics=False, bandwidthMetrics=False,
-                                                consensusMetrics=False, storageMetrics=True, customMetrics=False))
+            return False
         blocking = ready.get('blocking') or {}
-        report = dict(tip=tip, blue=header['blueScore'], daa=header['daaScore'], freeBytes=shutil.disk_usage(self.work).free,
-                      producerManagedAllocatedBytes=metrics['storageMetrics']['storageSizeBytes'],
+        report = dict(tip=tip, blue=header['blueScore'], daa=header['daaScore'], freeBytes=cut['volumeFreeBytes'],
+                      nodes=cut['nodes'], producerManagedAllocatedBytes=cut['nodes'][0]['managedAllocatedBytes'],
                       safeFrontierDaa=settlement['safeFrontierDaa'], stop=ready['stop'], pruningPoint=ready['finalized']['pruningPoint'],
                       blockingBlock=blocking.get('block'), waits=[wait['kind'] for wait in blocking.get('waits', [])])
         # Keep only the latest sample, even for multi-day maturity runs.
@@ -92,6 +92,7 @@ class PaidBootstrap:
                 os.replace(path, self.work / 'maturity-storage.json')
             finally:
                 path.unlink(missing_ok=True)
+        return True
 
     def check(self):
         free = shutil.disk_usage(self.work).free

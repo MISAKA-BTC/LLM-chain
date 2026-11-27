@@ -263,14 +263,14 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             if metal and gpu.poll() is not None:
                 raise RuntimeError(f'heartbeat nonce worker exited with status {gpu.returncode}; see {work / "nonce-worker.log"}')
             if paid:
-                paid.check_head(clients[0], view)
+                paid.check_head(clients, view)
             gap = max(HEARTBEAT_INTERVAL_MS, ordinary.seconds * 1000) if ordinary else HEARTBEAT_INTERVAL_MS
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id,
                              max_slot_gap_ms=gap)
         def finish_paid(prepared_child=None):
             def advance(txid):
                 view = agreed(clients, expected)
-                paid.check_head(clients[0], view)
+                paid.check_head(clients, view)
                 if txid is None:
                     if ordinary:
                         moved = ordinary.turn(clock, clients, expected, view, step)

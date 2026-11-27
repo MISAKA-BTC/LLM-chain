@@ -13,6 +13,7 @@ from paid_legacy_duty import run_configured
 from paid_moe3_service import authorize
 from paid_moe3_source import capture, publish
 from protected_claim_observation import block_read, hash64, require
+from rfc12_acceptance_observe import ContextMoved
 from stage_moe3_award import stage
 from submit_moe3_award import submit
 
@@ -34,14 +35,16 @@ def storage_cut(paid, clients, tip):
                    storageMetrics=True, customMetrics=False)
     rows = []
     for peer in clients:
-        require(peer.call('getBlockDagInfo')['sink'] == tip, 'storage observation started at a different tip')
+        if peer.call('getBlockDagInfo')['sink'] != tip:
+            raise ContextMoved('storage observation started at a different tip')
         metrics = peer.call('getMetrics', request)
         counters = metrics['consensusMetrics']
         rows.append(dict(peer=peer.call('getInfo')['p2pId'],
                          managedAllocatedBytes=metrics['storageMetrics']['storageSizeBytes'],
                          processedBlocks=counters['nodeBodiesProcessedCount'],
                          processedTransactions=counters['nodeTransactionsProcessedCount']))
-        require(peer.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during storage observation')
+        if peer.call('getBlockDagInfo')['sink'] != tip:
+            raise ContextMoved('selected tip changed during storage observation')
     return dict(tip=tip, volumeFreeBytes=shutil.disk_usage(paid.work).free, nodes=rows)
 
 
