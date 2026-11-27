@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Rebuild the local framed job's four roots and ticket from fixed job IDs, position commitments and Readout."""
+import argparse
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+
+def digest(key, data, size=64):
+    return hashlib.blake2b(data, key=key.encode("ascii"), digest_size=size).digest()
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def tree(kind, leaves, spec, attempt):
+    peaks = []
+    count = 0
+    for leaf in leaves:
+        value = digest("MISAKA/PALW/TIR/hex64-work/leaf/v1", struct.pack("<BQ", kind, count) + leaf)
+        count += 1
+        level = 0
+        while level < len(peaks) and peaks[level] is not None:
+            value = digest("misaka-palw/artifact/node/v1", peaks[level] + value)
+            peaks[level] = None
+            level += 1
+        if level == len(peaks):
+            peaks.append(value)
+        else:
+            peaks[level] = value
+    top = None
+    for peak in peaks:
+        if peak is not None:
+            top = peak if top is None else digest("misaka-palw/artifact/node/v1", peak + top)
+    require(top is not None, "empty work tree")
+    return count, digest("MISAKA/PALW/TIR/hex64-work/root/v1", spec + attempt + struct.pack("<BQ", kind, count) + top)
+
+
+def check(report, jobs, stream, expected_spec):
+    desc = report["decoder_spec"]
+    spec = bytes.fromhex(expected_spec)
+    require(len(spec) == 64 and desc["digest"] == expected_spec, "decoder digest")
+    frame = desc["attempt_frame"]
+    def u32s(values):
+        return b"".join(struct.pack("<I", x) for x in values)
+    eos = desc["eos"]
+    eos_bytes = b"\0" if eos is None else b"\1" + u32s([eos])
+    base = (bytes.fromhex(desc["program_blake2b512"]) + bytes.fromhex(desc["inventory_root"]) +
+            u32s([desc["inventory_leaves"]]) + bytes.fromhex(desc["tokenizer_id"]) +
+            u32s([desc["max_new_tokens"]]) + eos_bytes +
+            struct.pack("<BHHII", desc["block"], desc["layer"], desc["node"], desc["slot"], desc["width"]))
+    base_digest = digest("MISAKA/PALW/TIR/local-decoder-final-carry/v1", base)
+    canonical = base_digest + b"".join(u32s([len(frame[k]), *frame[k]]) for k in ("prefix", "hex_digits", "middle", "suffix"))
+    domain = "MISAKA/PALW/TIR/hex64-decoder-frame/v1"
+    require(desc["domain"] == domain and desc["decoder_digest"] == base_digest.hex() and
+            canonical.hex() == desc["canonical_hex"] and digest(domain, canonical) == spec, "frame descriptor mismatch")
+    require(len(frame["hex_digits"]) == len(set(frame["hex_digits"])) == 16, "ambiguous digit map")
+    seen = set()
+    require(jobs["records"], "empty job batch")
+    for rec, job in zip(report["records"], jobs["records"], strict=True):
+        text = job["attempt"]
+        attempt = bytes.fromhex(text)
+        require(len(attempt) == 32 and attempt.hex() == text and rec["attempt"] == text, "attempt mismatch")
+        require(text not in seen, "duplicate attempt")
+        seen.add(text)
+        ids = frame["prefix"] + [frame["hex_digits"][int(c, 16)] for c in text] + frame["middle"] + job["input_ids"] + frame["suffix"]
+        require(rec["job_input_ids"] == job["input_ids"] and ids == rec["input_ids"] and job["input_ids"], "framed input mismatch")
+        y, limit, width = rec["generated"], desc["max_new_tokens"], desc["width"]
+        require(0 < len(y) <= limit and eos not in y[:-1] and (y[-1] == eos or len(y) == limit), "stop mismatch")
+        def rows():
+            for decision in range(len(y)):
+                for lane in range(0, width, 64):
+                    size = 4 * min(64, width - lane)
+                    raw = stream.read(size)
+                    require(len(raw) == size, "truncated Readout")
+                    yield struct.pack("<II", decision, lane) + raw
+        roots = [tree(1, (u32s([v]) for v in ids), spec, attempt), tree(2, (u32s([v]) for v in y), spec, attempt),
+                 tree(3, rows(), spec, attempt)]
+        positions = rec["trace_positions"]
+        require(len(positions) == len(ids) + len(y) - 1, "position count")
+        stopped = y[-1] == eos
+        def trace():
+            for i, entry in enumerate(positions):
+                first = entry.get("readout_first_tile")
+                require(entry["position"] == i and entry["tiles"] > 0 and (first is not None) == (i >= len(ids)-1), "decision position")
+                if first is not None:
+                    require(0 <= first <= entry["tiles"] - (width+63)//64, "Readout tile range")
+                root = bytes.fromhex(entry["root"])
+                require(len(root) == 64, "position root size")
+                yield struct.pack("<BIQ",1,i,entry["tiles"]) + root + (b"\0" if first is None else b"\1"+struct.pack("<Q",first))
+            yield struct.pack("<BBIIII",2,stopped,len(positions),len(y),limit,y[-1]) + b"".join(r for _,r in roots)
+        roots.append(tree(4, trace(), spec, attempt))
+        ticket = digest("MISAKA/PALW/TIR/hex64-work/ticket/v1",spec+attempt+b"".join(struct.pack("<Q",n)+r for n,r in roots),32)
+        require(rec["work"] == {"codec":"hex64-work-v1","counts":[n for n,_ in roots],"roots":[r.hex() for _,r in roots],
+                                "ticket":ticket.hex(),"stop":"EOS" if stopped else "LIMIT"}, "work roots or ticket mismatch")
+    require(not stream.read(1), "trailing Readout")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("report", "jobs", "readout"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("expected_spec")
+    a = parser.parse_args()
+    try:
+        with a.readout.open("rb") as rows:
+            check(json.loads(a.report.read_bytes()), json.loads(a.jobs.read_bytes()), rows, a.expected_spec)
+    except (ValueError, KeyError, IndexError, TypeError, OSError, struct.error) as error:
+        parser.exit(1, f"{error}\n")
+    print("Four local work roots and ticket matched")

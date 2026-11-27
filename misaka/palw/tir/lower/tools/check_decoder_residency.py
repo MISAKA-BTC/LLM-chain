@@ -2,6 +2,8 @@
 """Compare two decoder families using the shipped HF fixtures and normal CLI entry points."""
 import argparse
 import hashlib
+import io
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -130,6 +132,61 @@ def check_family(binaries, work, model, metal_budget):
     producer.write_text(json.dumps(traced))
     assert "Trace mismatch at record 0, position 0" in generate(*traced_replay, should_pass=False)
     assert "trace mode differs" in generate(*replay, should_pass=False)
+    # The local HEX64 profile takes the verifier's attempt into the numerical input.
+    frame = work / "attempt-frame.json"
+    adapter = {"prefix":[2], "hex_digits":list(range(16, 32)), "middle":[3], "suffix":[4]}
+    frame.write_text(json.dumps(adapter))
+    jobs = work / "jobs.json"
+    attempts = [bytes(range(32)).hex(), "ff" * 32]
+    fixed_jobs = {"records":[{"input_ids":[7], "attempt":v} for v in attempts]}
+    jobs.write_text(json.dumps(fixed_jobs))
+    opts = ["--attempt-frame", frame, "--new-tokens", 1]
+    framed_spec = generate(*opts, "--describe-decoder")
+    pinned_frame = [*opts, "--expect-decoder", framed_spec["digest"], "--trace-positions"]
+    products = generate(*pinned_frame, "--prompts", jobs, "--readout-out", rows)
+    producer.write_text(json.dumps(products))
+    from check_decoder_work import check as verify_work
+    with rows.open("rb") as stream:
+        verify_work(products, fixed_jobs, stream, framed_spec["digest"])
+    framed_replay = [*pinned_frame, "--prompts", producer, "--replay-readout", rows, "--replay-inputs", jobs]
+    assert generate(*framed_replay)["records"] == products["records"]
+    first, second = products["records"]
+    assert first["input_ids"] != second["input_ids"] and first["work"]["ticket"] != second["work"]["ticket"]
+    jobs.write_text(json.dumps({"records":list(reversed(fixed_jobs["records"]))}))
+    assert "attempt or job differs" in generate(*framed_replay, should_pass=False)
+    jobs.write_text(json.dumps(fixed_jobs))
+    def rejected(report, batch, raw):
+        try:
+            verify_work(report, batch, io.BytesIO(raw), framed_spec["digest"])
+        except ValueError:
+            return
+        raise AssertionError("accepted altered framed work")
+
+    raw = rows.read_bytes()
+    for index in range(4):
+        altered = deepcopy(products)
+        altered["records"][0]["work"]["roots"][index] = "00" * 64
+        rejected(altered, fixed_jobs, raw)
+    altered = deepcopy(products)
+    altered["records"][0]["work"]["stop"] = "EOS"
+    rejected(altered, fixed_jobs, raw)
+    rejected(products, fixed_jobs, bytes([raw[0] ^ 1]) + raw[1:])
+    rejected(products, {"records":list(reversed(fixed_jobs["records"]))}, raw)
+    rejected(dict(products, records=[first, first]), {"records":[fixed_jobs["records"][0]] * 2}, raw)
+    rejected(dict(products, records=[]), {"records":[]}, b"")
+    first["work"]["ticket"] = "00" * 32
+    producer.write_text(json.dumps(products))
+    assert "work roots, stop or ticket" in generate(*framed_replay, should_pass=False)
+    eos = first["generated"][0]
+    eos_spec = generate(*opts, "--eos", eos, "--describe-decoder")
+    stopped = generate(*opts, "--eos", eos, "--expect-decoder", eos_spec["digest"], "--trace-positions",
+                       "--prompts", jobs, "--readout-out", rows)
+    assert stopped["records"][0]["work"]["stop"] == "EOS"
+    with rows.open("rb") as stream:
+        verify_work(stopped, fixed_jobs, stream, eos_spec["digest"])
+    adapter["hex_digits"][0] = adapter["hex_digits"][1]
+    frame.write_text(json.dumps(adapter))
+    assert "duplicate attempt digit" in generate(*opts, "--describe-decoder", should_pass=False)
     runs, logits = [], []
     for mode, flags in [("resident", []), ("streamed", ["--weight-budget-bytes", floor, *tiers])]:
         runs.append(generate("--prompts", prompts, "--new-tokens", 3, *flags))

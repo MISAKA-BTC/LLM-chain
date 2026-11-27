@@ -37,6 +37,7 @@ mod public_source;
 pub mod protected_original_material;
 pub mod decoder_spec;
 pub mod decoder_trace;
+pub mod decoder_work;
 pub mod qf1;
 pub mod residency;
 pub mod run;

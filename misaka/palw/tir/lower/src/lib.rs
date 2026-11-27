@@ -53,6 +53,7 @@
 pub mod adapter;
 pub mod admission;
 pub mod artifact;
+pub mod attempt_frame;
 pub mod calib;
 pub mod cfg;
 pub mod convert;

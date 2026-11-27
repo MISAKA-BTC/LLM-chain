@@ -56,11 +56,28 @@ palw-tir-generate "$artifact" --expect-decoder "$digest" --eos 2 --new-tokens 2 
 
 ### 位置別 Trace と Readout の局所照合
 
-固定デコーダの生成と再実行の双方に `--trace-positions` を指定すると、全 prefill・decode 位置の committed TIR 値を slot・lane 順に 64 要素ずつ木へ追加する。葉には位置、producer、dtype、shape、先頭 lane、要素数、規範値を含む。位置別 Root は固定した decoder digest と位置・葉数に結合する。Readout を取った位置では最初の Readout タイルの index も照合する。ローカルの位置別 Root を FOW1 の最終 TRACE Root へ結合する工程は残っている。
+固定デコーダの生成と再実行の双方に `--trace-positions` を指定すると、全 prefill・decode 位置の committed TIR 値を slot・lane 順に 64 要素ずつ木へ追加する。葉には位置、producer、dtype、shape、先頭 lane、要素数、規範値を含む。位置別 Root は固定した decoder digest と位置・葉数に結合する。Readout を取った位置では最初の Readout タイルの index も照合する。HEX64 入力を使う場合、次節のランタイムが位置別 Root を一つのローカル TRACE Root へ結合する。
 
 再実行時に `--open-trace-tile RECORD,POSITION,INDEX` を追加すると、選択した 1 タイルと兄弟ハッシュを report の `trace_opening` に出す。検証者は固定した生成側 report と元の Readout に対し、重みを取得せず `python3 misaka/palw/tir/lower/tools/check_decoder_trace_opening.py producer.json replay.json producer.rows RECORD POSITION FIRST_LANE` でその部分を照合できる。FIRST_LANE は 64 の倍数で、最後のタイルは行幅に合わせて短くなる。この照合が扱うのは Readout と Trace の結び付きである。中間演算そのものの正しさは対応する演算 checker で判定する。
 
 学習済み SmolLM2 と日本語 Mixtral をそれぞれ 2 入力・各 5 位置で実行した。CPU と重みストリーム付き Metal で、SmolLM2 の合計 58,260 タイルと Mixtral の合計 38,230 タイルに対する位置別 Root が一致した。各モデルとも 2 件目の position 4、lane 64–127 を選び、12 個の兄弟ハッシュを使って独立した Python checker が照合した。元 Readout の 1 バイト差と兄弟ハッシュの差を個別に拒否した。[各位置の Root と開示資料](../../../evidence/palw/pgm1-common-runtime/decoder-position-trace.json)
+
+### HEX64 試行を使った Dense・MoE の生成と再実行
+
+入力 adapter はモデルの tokenizer で固定した `prefix`、0 から f の順に並べた相異なる 16 個の `hex_digits`、`middle`、`suffix` を持つ。実入力は prefix、32 バイトの試行値を小文字 hex で表した 64 個のトークン、middle、ジョブのトークン、suffix の順とする。adapter と元のデコーダ仕様から求めた digest を事前に固定する。ジョブファイルは各 record に `input_ids` と `attempt` を持つ。生成者と再実行者は同じモデル・adapter を使い、再実行者は手元のジョブから実入力を作り直す。
+
+```sh
+target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --describe-decoder --eos 2 --new-tokens 8
+target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decoder "$digest" --eos 2 --new-tokens 8 \
+  --trace-positions --prompts "$miner_jobs" --readout-out producer.rows --out producer.json
+target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decoder "$digest" --eos 2 --new-tokens 8 \
+  --trace-positions --prompts producer.json --replay-inputs "$panel_jobs" --replay-readout producer.rows --out panel.json
+python3 -B misaka/palw/tir/lower/tools/check_decoder_work.py producer.json "$panel_jobs" producer.rows "$digest"
+```
+
+ローカル形式 `hex64-work-v1` は入力 token、生成 token、判断ごとの Readout、位置別 Trace と終端レコードを順序付きの四つの木へ格納する。終端レコードは停止理由、実長、生成上限、最終 token と先頭三つの Root を結ぶ。各 Root に仕様と試行値を結び、四つの件数・Root から 32 バイトの Ticket を一つ導く。Python 検査器は固定したジョブ、生成報告、Readout の実バイトから同じ値を再構成する。整数演算自体の全面再検査は別プロセスのランタイムが担う。
+
+学習済みモデルの試験では同一の外部試行値を与え、CPU 生成・重み予算付き Metal 全面再実行・Python による四 Root と Ticket の照合を行った。試行値は試験で固定したもの。署名済み EXEC からの導出、native での claim 受付、受賞は次節の接続条件に従う。[モデル別の実入力・出力・所要時間](../../../evidence/palw/pgm1-common-runtime/hex64-work.json)
 
 ### チェーン担当への接続条件
 

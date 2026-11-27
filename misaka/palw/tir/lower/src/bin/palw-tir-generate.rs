@@ -11,6 +11,7 @@
 use clap::Parser;
 use misaka_palw_tir_artifact::PalwTirContainerV1;
 use misaka_palw_tir_exec::{NoSink, ParamData, TirExecutor, TirParams, TirPlan};
+use misaka_palw_tir_lower::attempt_frame::AttemptFrame;
 use misaka_palw_tir_lower::lower::IntTensor;
 use std::borrow::Cow;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -37,6 +38,9 @@ struct Args {
     /// Require this independently pinned local decoder digest before processing any prompts.
     #[arg(long, requires = "prompts", conflicts_with = "sequences", value_parser = decoder_digest)]
     expect_decoder: Option<String>,
+    /// Bind a tokenizer-specific HEX64 frame and execute the attempt in each fixed job record.
+    #[arg(long, conflicts_with = "sequences")]
+    attempt_frame: Option<PathBuf>,
     /// Prompt records (JSON `{"records": [{"input_ids": [...]}, ...]}`).
     #[arg(long)]
     prompts: Option<PathBuf>,
@@ -137,6 +141,15 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
 
 fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
     let t0 = Instant::now();
+    if a.attempt_frame.is_some()
+        && !a.describe_decoder
+        && (!a.trace_positions || (a.readout_out.is_none() && a.replay_readout.is_none()))
+    {
+        return Err("framed work requires Trace and generated or replayed Readout".into());
+    }
+    if a.attempt_frame.is_some() && !a.describe_decoder && a.expect_decoder.is_none() {
+        return Err("framed execution requires --expect-decoder or --describe-decoder".into());
+    }
     if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() {
         #[cfg(feature = "node-runtime")]
         {
@@ -148,24 +161,44 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
             let policy =
                 a.weight_budget_bytes.map_or(TirResidencyPolicyV1::PageCache, |b| TirResidencyPolicyV1::StreamedBytes(b.get()));
             let model = TirArtifactV1::open_with_rules(&a.artifact, policy, tiers)?;
+            let frame: Option<AttemptFrame> = a
+                .attempt_frame
+                .as_ref()
+                .map(|path| -> Result<AttemptFrame, String> {
+                    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                    serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())
+                })
+                .transpose()?;
+            if let Some(f) = &frame {
+                f.validate(model.plan().program.token_bound)?;
+            }
             let spec = if a.describe_decoder || a.expect_decoder.is_some() {
                 use misaka_palw_tir_exec::node::decoder_spec::{DOMAIN, DecoderSpec};
                 let limit = u32::try_from(a.new_tokens).map_err(|_| "decoder token limit exceeds u32")?;
                 let spec = DecoderSpec::from_artifact(&model, limit, a.eos)?;
-                let digest = spec.digest().to_hex().to_string();
+                let (domain, encoded) = if let Some(f) = &frame {
+                    (misaka_palw_tir_lower::attempt_frame::DOMAIN, f.encode(spec.digest().as_array())?)
+                } else {
+                    (DOMAIN, spec.encode())
+                };
+                let digest = blake2b_simd::Params::new().key(domain).hash(&encoded).to_hex().to_string();
                 if let Some(expected) = &a.expect_decoder
                     && expected != &digest
                 {
                     return Err(format!("decoder specification mismatch: expected {expected}, loaded {digest}"));
                 }
                 let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                let description = serde_json::json!({
-                    "domain": std::str::from_utf8(DOMAIN).unwrap(), "digest": digest, "canonical_hex": hex(&spec.encode()),
+                let mut description = serde_json::json!({
+                    "domain": std::str::from_utf8(domain).unwrap(), "digest": digest, "canonical_hex": hex(&encoded),
                     "program_blake2b512": hex(&spec.program_digest), "inventory_root": hex(&spec.inventory_root),
                     "inventory_leaves": spec.inventory_leaves, "tokenizer_id": hex(&spec.tokenizer_id),
                     "max_new_tokens": spec.max_new_tokens, "eos": spec.eos, "block": spec.block, "layer": spec.layer,
                     "node": spec.node, "slot": spec.slot, "width": spec.width
                 });
+                if let Some(f) = &frame {
+                    description["decoder_digest"] = spec.digest().to_hex().to_string().into();
+                    description["attempt_frame"] = serde_json::json!(f);
+                }
                 if a.describe_decoder {
                     return Ok(description);
                 }
@@ -173,8 +206,9 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
             } else {
                 None
             };
-            let mut result =
-                run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), t0, || model.check_weights_unmodified())?;
+            let mut result = run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), frame.as_ref(), t0, || {
+                model.check_weights_unmodified()
+            })?;
             if let Some(spec) = spec {
                 result["decoder_spec"] = spec;
             }
@@ -217,7 +251,7 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
         xp.insert(&plan, *j, *layer, data).map_err(|e| e.to_string())?;
     }
     eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), tensors.len());
-    run_loaded(a, &plan, &xp, &c.header, None, t0, || Ok(()))
+    run_loaded(a, &plan, &xp, &c.header, None, None, t0, || Ok(()))
 }
 
 enum ReadoutIo<'a> {
@@ -240,7 +274,9 @@ fn output_location(path: &Path) -> Result<PathBuf, String> {
 impl<'a> ReadoutFile<'a> {
     fn open(dest: &'a Path, plan: &TirPlan, args: &Args, prompts: &Path) -> Result<Self, String> {
         let output = output_location(dest)?;
-        for other in [Some(args.artifact.as_path()), Some(prompts), args.out.as_deref()].into_iter().flatten() {
+        for other in
+            [Some(args.artifact.as_path()), Some(prompts), args.out.as_deref(), args.attempt_frame.as_deref()].into_iter().flatten()
+        {
             if output_location(other)? == output || other.canonicalize().is_ok_and(|p| p == output) {
                 return Err("Readout must have a separate output path".into());
             }
@@ -311,6 +347,7 @@ fn run_loaded(
     xp: &TirParams<'_>,
     header: &misaka_palw_tir_artifact::PalwTirContainerHeaderV1,
     decoder_spec: Option<&serde_json::Value>,
+    frame: Option<&AttemptFrame>,
     t0: Instant,
     check_weights: impl FnOnce() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
@@ -368,6 +405,17 @@ fn run_loaded(
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(prompts).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let recs = v["records"].as_array().ok_or("prompts: no `records`")?;
+    if frame.is_some() {
+        if recs.is_empty() {
+            return Err("framed work requires at least one job".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for rec in recs {
+            if !seen.insert(rec["attempt"].as_str().ok_or("missing job attempt")?) {
+                return Err("the same attempt appears more than once in this batch".into());
+            }
+        }
+    }
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
     let mut out = Vec::new();
     let (mut same, mut total) = (0usize, 0usize);
@@ -385,7 +433,16 @@ fn run_loaded(
             return Err("replay input record count mismatch".into());
         }
         for (record, (original, fixed)) in recs.iter().zip(expected).enumerate() {
-            if token_ids(&original["input_ids"], vocab)? != token_ids(&fixed["input_ids"], vocab)? {
+            let job = token_ids(&fixed["input_ids"], vocab)?;
+            let ids = if let Some(f) = frame {
+                if original["attempt"] != fixed["attempt"] || token_ids(&original["job_input_ids"], vocab)? != job {
+                    return Err(format!("attempt or job differs from fixed input at record {record}"));
+                }
+                f.render(fixed["attempt"].as_str().ok_or("missing fixed attempt")?, &job, a.new_tokens, plan.program.history_bound)?
+            } else {
+                job
+            };
+            if token_ids(&original["input_ids"], vocab)? != ids {
                 return Err(format!("replay input differs from fixed job at record {record}"));
             }
         }
@@ -404,10 +461,30 @@ fn run_loaded(
         None
     };
     for (record, r) in recs.iter().enumerate() {
-        let ids = token_ids(&r["input_ids"], vocab)?;
+        let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
+        let framed = frame
+            .map(|f| f.render(r["attempt"].as_str().ok_or("missing job attempt")?, &job, a.new_tokens, plan.program.history_bound))
+            .transpose()?;
+        let ids = framed.as_deref().unwrap_or(&job);
         if ids.is_empty() {
             return Err("empty generation prompt".into());
         }
+        #[cfg(feature = "node-runtime")]
+        let mut work = if let Some(_frame) = frame {
+            let hex = r["attempt"].as_str().ok_or("missing job attempt")?;
+            let mut attempt = [0; 32];
+            for (i, b) in attempt.iter_mut().enumerate() {
+                *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| "invalid attempt")?;
+            }
+            Some(misaka_palw_tir_exec::node::decoder_work::DecoderWork::new(
+                attempt,
+                trace_key.ok_or("missing decoder digest")?,
+                &ids,
+                readout.as_ref().ok_or("missing work Readout")?.source.width,
+            )?)
+        } else {
+            None
+        };
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let tp = Instant::now();
@@ -449,6 +526,10 @@ fn run_loaded(
                 let mut entry = serde_json::json!({"position": pos, "tiles": tiles, "root": root.to_string()});
                 if decision {
                     entry["readout_first_tile"] = trace.readout_first_tile().ok_or("missing decoder Readout in Trace")?.into();
+                }
+                if let Some(job) = &mut work {
+                    let row = trace.readout_first_tile().zip(readout.as_ref().map(|r| r.row.as_slice()));
+                    job.position(pos, tiles, root, row)?;
                 }
                 if a.replay_readout.is_some() && expected_trace.and_then(|list| list.get(positions.len())) != Some(&entry) {
                     return Err(format!("Trace mismatch at record {record}, position {pos}"));
@@ -503,6 +584,19 @@ fn run_loaded(
         decode_s += td.elapsed().as_secs_f64();
         let mut line = format!("{} prompt ids -> {out_ids:?}", ids.len());
         let mut rec = serde_json::json!({ "input_ids": ids, "generated": out_ids });
+        #[cfg(feature = "node-runtime")]
+        if let Some(work) = work {
+            let w = work.finish(&out_ids, a.eos, u32::try_from(a.new_tokens).map_err(|_| "work limit exceeds u32")?)?;
+            rec["work"] = serde_json::json!({"codec":"hex64-work-v1", "roots": w.roots.map(|r|r.to_string()), "counts":w.counts,
+                "ticket":w.ticket.iter().map(|b|format!("{b:02x}")).collect::<String>(),"stop":if w.eos { "EOS" } else { "LIMIT" }});
+            if a.replay_readout.is_some() && r["work"] != rec["work"] {
+                return Err(format!("work roots, stop or ticket differ at record {record}"));
+            }
+        }
+        if frame.is_some() {
+            rec["job_input_ids"] = serde_json::json!(job);
+            rec["attempt"] = r["attempt"].clone();
+        }
         if a.trace_positions {
             if a.replay_readout.is_some() && expected_trace.map(Vec::len) != Some(positions.len()) {
                 return Err(format!("Trace length mismatch at record {record}"));
@@ -564,6 +658,7 @@ fn main() {
                 a.logits_out.as_ref(),
                 a.replay_readout.as_ref(),
                 a.replay_inputs.as_ref(),
+                a.attempt_frame.as_ref(),
             ]
             .into_iter()
             .flatten()
