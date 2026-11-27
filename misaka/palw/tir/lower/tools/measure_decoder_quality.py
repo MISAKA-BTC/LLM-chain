@@ -113,11 +113,16 @@ def verified_quality_records(result, jobs, spec):
 
 
 def measure(a):
+    if a.projection_cache_bytes is not None and a.weight_budget_bytes is None:
+        raise ValueError("projection cache requires a weight budget")
+    if a.metal_shared_weights and not (a.weight_budget_bytes and a.metal_buffer_bytes):
+        raise ValueError("shared weights require Metal and weight budgets")
     suite = json.loads(a.suite.read_bytes())
     m = next(model for model in suite["models"] if model["id"] == a.model)
     for path, key in [(a.artifact, "artifact_sha256"), (a.tokenizer, "tokenizer_sha256")]:
         if sha256(path) != m[key]:
             raise ValueError(f"{path}: different {key}")
+    runtime_hash = sha256(a.binary)
     fp32_bytes = verify_checkpoint(a.source, m, a.max_fp32_weight_bytes)
     import tokenizers
     import torch
@@ -137,20 +142,35 @@ def measure(a):
     common = [a.binary, a.artifact, "--new-tokens", str(suite["max_new_tokens"]), "--eos", str(suite["eos"])]
     if a.metal_buffer_bytes:
         common += ["--metal-buffer-bytes", str(a.metal_buffer_bytes)]
+    if a.weight_budget_bytes is not None:
+        common += ["--weight-budget-bytes", str(a.weight_budget_bytes)]
+    if a.projection_cache_bytes is not None:
+        common += ["--projection-cache-bytes", str(a.projection_cache_bytes)]
+    if a.metal_shared_weights:
+        common.append("--metal-shared-weights")
+    kv_options = ["--kv-host-bytes", str(a.kv_host_bytes), "--kv-disk-bytes", str(a.kv_disk_bytes)]
     env = dict(os.environ, RAYON_NUM_THREADS=str(a.threads))
     with tempfile.TemporaryDirectory(prefix="palw-quality-") as temporary:
         work = Path(temporary)
         (work / "frame").write_text(json.dumps(frame))
         (work / "jobs").write_text(json.dumps(jobs))
         (work / "controls").write_text(json.dumps({"records": [{"input_ids": ids} for ids in baseline_inputs]}))
-        control_usage = measure_worker([*common, "--prompts", work / "controls", "--out", work / "baseline"], env=env)
-        baseline = json.loads((work / "baseline").read_bytes())["records"]
+        control_options = kv_options if a.weight_budget_bytes is not None else []
+        control_usage = measure_worker([*common, *control_options, "--prompts", work / "controls", "--out", work / "baseline"], env=env)
+        control_meta = json.loads((work / "baseline").read_bytes())
+        baseline = control_meta.pop("records")
         framed_usage = measure_worker([
             *common, "--attempt-frame", work / "frame", "--trace-positions", "--expect-decoder", m["spec"],
             "--publish-job", work / "result", "--prompts", work / "jobs",
-            "--kv-host-bytes", str(16 << 20), "--kv-disk-bytes", str(64 << 20),
+            *kv_options,
         ], env=env)
         product, framed_records = verified_quality_records(work / "result", jobs, m["spec"])
+        if a.weight_budget_bytes is not None:
+            for meta, count in ((control_meta, len(baseline_inputs)), (product, len(conditions))):
+                if meta["weights"]["budget_bytes"] != a.weight_budget_bytes or len(meta["file_kv"]) != count:
+                    raise ValueError("quality worker did not apply weight or KV placement")
+                if not all(kv["host_payload_bytes"] <= a.kv_host_bytes and kv["file_bytes"] <= a.kv_disk_bytes for kv in meta["file_kv"]):
+                    raise ValueError("quality worker exceeded KV budget")
         if a.metal_buffer_bytes and not product.get("metal", {}).get("answered_calls", 0):
             raise ValueError("Metal was requested but no measured operations ran on the GPU")
     torch.set_num_threads(a.threads)
@@ -194,9 +214,15 @@ def measure(a):
         results.append(result)
     counts = {kind: {key: sum(row[key]["accepted"] for row in group) for key in ("integer", "fp32")}
               for kind, group in [("no_digits", controls), ("with_digits", results)]}
+    if sha256(a.binary) != runtime_hash:
+        raise ValueError("runtime changed during quality comparison")
     return {"model": a.model, "suite_sha256": sha256(a.suite), "decoder_spec": m["spec"],
             "torch": str(torch.__version__), "transformers": transformers.__version__, "tokenizers": tokenizers.__version__,
             "threads": a.threads, "fp32_source_tensor_bytes": fp32_bytes, "max_fp32_weight_bytes": a.max_fp32_weight_bytes,
+            "worker_sha256": runtime_hash, "weight_budget_bytes": a.weight_budget_bytes,
+            "kv_host_bytes": a.kv_host_bytes, "kv_disk_bytes": a.kv_disk_bytes,
+            "placement": {role: {k: meta.get(k) for k in ("weights", "file_kv", "metal")}
+                          for role, meta in (("controls", control_meta), ("framed", product))},
             "metal_buffer_bytes": a.metal_buffer_bytes, "framed_batch_seconds": framed_usage["seconds"],
             "framed_peak_rss_bytes": framed_usage["peak_rss_bytes"], "control_worker": control_usage,
             "gpu_answered_calls": product.get("metal", {}).get("answered_calls", 0), "accepted_counts": counts,
@@ -209,6 +235,11 @@ if __name__ == "__main__":
         p.add_argument("--" + field, required=True, type=Path)
     p.add_argument("--model", required=True)
     p.add_argument("--metal-buffer-bytes", type=int, default=0)
+    p.add_argument("--weight-budget-bytes", type=int, help="page both framed jobs and unframed controls under the same weight and KV budgets")
+    p.add_argument("--projection-cache-bytes", type=int)
+    p.add_argument("--metal-shared-weights", action="store_true")
+    p.add_argument("--kv-host-bytes", type=int, default=16 << 20)
+    p.add_argument("--kv-disk-bytes", type=int, default=64 << 20)
     p.add_argument("--max-fp32-weight-bytes", type=int, help="reject the FP32 reference before inference if its stored tensors exceed this byte limit after widening")
     p.add_argument("--threads", type=int, default=3)
     args = p.parse_args()

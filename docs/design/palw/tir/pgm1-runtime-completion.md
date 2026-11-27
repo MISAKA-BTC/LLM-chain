@@ -152,6 +152,8 @@ python3 -B misaka/palw/tir/lower/tools/measure_decoder_quality.py \
   --metal-buffer-bytes 8388608 --out "$result_json"
 ```
 
+同じ配置で採掘入力と対照入力を比較するときは、上の品質評価コマンドに `--weight-budget-bytes` を追加する。両方に同じ重み予算と `--kv-host-bytes`・`--kv-disk-bytes` が適用される。必要なら `--projection-cache-bytes` と `--metal-shared-weights` も指定できる。結果の `placement` で採掘入力と対照入力の KV 使用量、重み配置、GPU 実行件数を照合できる。
+
 品質検査で全語彙の logits を出す `palw-tir-generate --sequences` は、入力 JSON にある各系列の位置とハッシュを記録し、使う系列だけを読み直す。パイプ入力は `--input-spool-bytes`、logits ファイルは `--output-budget-bytes` で制限できる。モデル・入力と同じ出力先は拒否する。小型 fixture の正常な 7 位置で従来の整数 logits がバイト単位で一致した。メモリ測定では 4,097 系列を読み、先頭の語彙外 ID を拒否するまでの最大 RSS が 49,594,368 B から 13,516,800 B に減った。これは入力処理の測定であり、4,097 系列の推論時間を含まない。[入力、logits、実行ファイルのハッシュと最大 RSS](../../../evidence/palw/pgm1-common-runtime/teacher-sequence-input.json)
 
 ### Dense・MoE の生成判断と Readout
