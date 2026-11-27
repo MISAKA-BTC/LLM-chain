@@ -138,12 +138,15 @@ pub struct ReviewCollateral {
 
 impl ReviewCollateral {
     /// The projection orders lots by funding source, then by execution index.
+    pub(crate) fn funding_debits(&self) -> impl Iterator<Item = &RetirementDebit> {
+        self.lot_debits.chunk_by(|a, b| a.lot.funding == b.lot.funding).map(|group| &group[0])
+    }
+
     pub fn funding_available<E>(
         &self,
         mut amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Result<Option<u64>, E>,
     ) -> Result<bool, E> {
-        for group in self.lot_debits.chunk_by(|a, b| a.lot.funding == b.lot.funding) {
-            let first = &group[0];
+        for first in self.funding_debits() {
             if !first.funding_covers_balance(amount(&first.lot.funding.0)?) {
                 return Ok(false);
             }

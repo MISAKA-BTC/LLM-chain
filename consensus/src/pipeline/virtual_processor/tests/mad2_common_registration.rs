@@ -305,8 +305,11 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, assemble(&retire_rows).unwrap())];
             let verify = |ballot: Ballot, daa| ballot.verify(&txs, rig.domain.as_bytes(), authority, daa);
             let marker = verify(ballot, scope.parent_daa).unwrap();
+            let unspent = |point: &kaspa_consensus_core::tx::TransactionOutpoint| {
+                rig.api().get_virtual_utxo_entry(*point).map(|entry| entry.amount)
+            };
             let selected = |state, daa| kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
-                state, &rig.config.params, rig.domain.as_bytes(), daa, &txs,
+                state, &rig.config.params, rig.domain.as_bytes(), daa, &txs, unspent,
             );
             assert_eq!(selected(&after, scope.parent_daa), Some((ballot, marker)));
             assert!(selected(&before, scope.parent_daa).is_none());
@@ -329,6 +332,11 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 assert!(before.bmr1_review_funding_available(model, |point| (*point == lot.funding.0).then_some(backing)));
                 assert!(!before.bmr1_review_funding_available(model, |_| None));
                 assert!(!before.bmr1_review_funding_available(model, |_| backing.checked_sub(1)));
+                for balance in [None, backing.checked_sub(1)] {
+                    assert!(kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
+                        &after, &rig.config.params, rig.domain.as_bytes(), scope.parent_daa, &txs, |_| balance,
+                    ).is_none());
+                }
                 // An unrelated fee input leaves the same signed cut valid;
                 // spending its bond in either transaction position does not.
                 let spend = |outpoint| Transaction::new(
@@ -337,7 +345,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 );
                 let selected_with = |candidate: &[Transaction]| {
                     kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
-                        &after, &rig.config.params, rig.domain.as_bytes(), scope.parent_daa, candidate,
+                        &after, &rig.config.params, rig.domain.as_bytes(), scope.parent_daa, candidate, unspent,
                     )
                 };
                 let other = kaspa_consensus_core::tx::TransactionOutpoint::new(Hash64::from_u64_word(903), 0);

@@ -88,6 +88,7 @@ pub fn verify_selected(
     network: [u8; 64],
     daa: u64,
     txs: &[Transaction],
+    mut unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> Option<(Ballot, [u8; 64])> {
     if !params.private_common_admission() {
         return None;
@@ -107,6 +108,11 @@ pub fn verify_selected(
         return None;
     }
     let review = state.bmr1_review_collateral(candidate.case_id, daa).ok()??;
+    // The candidate's mergeset can consume collateral without spending it in
+    // any transaction of the candidate itself.
+    if !review.funding_debits().all(|debit| debit.funding_covers_balance(unspent_amount(&debit.lot.funding.0))) {
+        return None;
+    }
     let authority = state.mad2_admission_authority()?;
     if authority != review.opening.authority {
         return None;
