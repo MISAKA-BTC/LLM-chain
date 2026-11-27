@@ -29,9 +29,9 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def connect(port):
+def connect(port, timeout=6):
     try:
-        return WsRpc('127.0.0.1', port, timeout=6)
+        return WsRpc('127.0.0.1', port, timeout=timeout)
     except OSError:
         return None
 

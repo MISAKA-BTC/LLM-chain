@@ -205,7 +205,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         for port in ports[12:12+node_count]:
             def ready():
                 clock._alive()
-                return connect(port)
+                return connect(port, timeout=60 if paid else 6)
             clients.append(stack.enter_context(closing(wait_until(startup_deadline, ready))))
         for client in clients[1:]:
             client.call('addPeer', dict(peerAddress=dict(ip='127.0.0.1', port=ports[4]), isPermanent=True))
