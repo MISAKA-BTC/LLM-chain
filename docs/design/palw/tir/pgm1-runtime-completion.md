@@ -270,7 +270,11 @@ CLI の終了コードは一致が 0、資料不足・別試行・別 token 等�
 M1 Max で実重みの SmolLM2 と Mixtral を各一回ずつ、CPU で生成し Metal で再実行した。両役割で 2 位置処理後に SIGINT を送ると、3.42～9.87 ms で終了し、公開先と一時ディレクトリは残らなかった。同じ公開先で先頭から再試行し、常駐 KV で記録した四 Root・Ticket・Readout と照合した。KV ファイルの実割当は Dense が 2,514,944 バイト、MoE が 901,120 バイト。CPU 生成と Panel 再実行の所要時間はそれぞれ Dense が 46.07 秒と 33.95 秒、MoE が 23.78 秒と 32.44 秒だった。同じ実機で QF1 も実行中の測定である。[ジョブ別の計測値と条件](../../../evidence/palw/pgm1-common-runtime/managed-file-kv.json)
 
 
-macOS・Linux の `palw-tir-generate --publish-job DIR` は、固定 decoder と HEX64 入力に対する一回の生成または全面再実行を扱う。生成時は `report.json` と `readout.i32le`、再実行時は全件照合済みの `report.json` をまとめて公開する。親ディレクトリと同じファイルシステム内の一時ディレクトリで処理し、最後に既存の出力先を置換しない rename を行う。複数 worker が同じ出力先を指定しても公開できるのは一つ。成功済みの結果は読み出して再利用できる。
+同じ GPU を使う複数の worker は、各ジョブの `--metal-buffer-bytes N` と共に、同じ管理ディレクトリと合計容量を `--device-pool-directory DIR --device-pool-bytes TOTAL` で指定できる。モデルを開く前に N バイトを予約する。容量を超えるジョブには要求量・空き・合計を返す。この枠が扱うのは参加プロセスが管理するデバイスバッファであり、GPU 全体の実測使用量は別に記録する。
+
+M1 Max の 16 MiB 枠で SmolLM2 の生成と日本語 Mixtral の Panel が各 8 MiB を同時に予約した。3 番目の 8 MiB は空き 0 で拒否された。生成側を強制終了し、同じ出力先で再実行すると未使用になった予約は回収され、両ジョブの全レコードが CPU の記録と一致した。台帳を別プロセスがロックしている場合も 300 ms の期限で終了し、途中の結果は公開されなかった。[各ジョブの Ticket・Metal 使用量・期限の実測](../../../evidence/palw/pgm1-common-runtime/device-pool-jobs.json)
+
+macOS・Linux の `palw-tir-generate --publish-job DIR` は、固定 decoder と HEX64 入力に対する一回の生成または全面再実行を扱う。生成時は `report.json` と `readout.i32le`、再実行時は全件照合済みの `report.json` をまとめて公開する。親ディレクトリと同じファイルシステム内の一時ディレクトリで処理し、最後に既存の出力先を置換しない rename を行う。report・Readout・作業ディレクトリを同期してから取消・期限を再確認し、rename 後に公開先と作業元の親ディレクトリを同期する。公開後の同期失敗は公開前のエラーと区別して表示する。複数 worker が同じ出力先を指定しても公開できるのは一つ。成功済みの結果は読み出して再利用できる。
 
 ```sh
 target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decoder "$digest" --eos 2 --new-tokens 8 \

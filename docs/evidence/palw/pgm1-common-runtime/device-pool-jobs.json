@@ -1,0 +1,24 @@
+{
+  "capacity_bytes": 16777216,
+  "concurrent_reserved_bytes": 16777216,
+  "refused": "palw-tir-generate: GPU admission: shared TIR device pool requested 8388608 bytes, 0 available of 16777216",
+  "killed_producer_exit": -9,
+  "panel": {
+    "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "answered": 8688,
+    "peak": 4194304
+  },
+  "retried_producer": {
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "answered": 26070,
+    "peak": 901120
+  },
+  "ledger_wait": {
+    "exit": 124,
+    "ms": 308,
+    "diagnostic": "palw-tir-generate: GPU admission: decoder execution deadline exceeded"
+  },
+  "scope": "Cooperating Metal processes on M1 Max. Two distinct real HEX64 jobs. All records compared to prior CPU originals and producer Readout checked byte for byte. Capacity covers managed Metal buffers."
+}

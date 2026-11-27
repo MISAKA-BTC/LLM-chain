@@ -7,7 +7,7 @@ use std::{
 use tempfile::TempDir;
 
 pub struct Stage {
-    _directory: TempDir,
+    directory: TempDir,
     _lease: File,
     payload: PathBuf,
 }
@@ -117,11 +117,32 @@ pub fn stage(dest: &Path) -> io::Result<Stage> {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(&payload)?;
     }
-    Ok(Stage { _directory: directory, _lease: lease, payload })
+    Ok(Stage { directory, _lease: lease, payload })
 }
 
-pub fn publish(stage: Stage, dest: &Path) -> io::Result<()> {
-    rename_exclusive(stage.path(), dest)
+pub fn publish(stage: Stage, dest: &Path, check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    // The payload contains the completed report and (for producers) its Readout.
+    // Flush them before making either visible at the public job path.
+    for entry in stage.path().read_dir()? {
+        check()?;
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            return Err(io::Error::other("unexpected entry in completed job directory"));
+        }
+        File::open(entry.path())?.sync_all()?;
+    }
+    File::open(stage.path())?.sync_all()?;
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let destination_parent = File::open(parent)?;
+    let staging_parent = File::open(stage.directory.path())?;
+    check()?;
+    rename_exclusive(stage.path(), dest)?;
+    // A failure here is observable after the exclusive rename. Preserve the
+    // completed destination so that the caller can inspect or replay it.
+    destination_parent
+        .sync_all()
+        .and_then(|()| staging_parent.sync_all())
+        .map_err(|error| io::Error::new(error.kind(), format!("job is published but directory sync failed: {error}")))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -141,4 +162,33 @@ fn rename_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "atomic job publication requires macOS or Linux"))
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn final_cancellation_keeps_synced_files_private_and_allows_retry() {
+        let parent = tempfile::tempdir().unwrap();
+        let dest = parent.path().join("original");
+        let prepare = || {
+            let stage = stage(&dest).unwrap();
+            std::fs::write(stage.path().join("report.json"), b"{}").unwrap();
+            std::fs::write(stage.path().join("readout.i32le"), [1, 2, 3, 4]).unwrap();
+            stage
+        };
+        let checks = Cell::new(0);
+        let err = publish(prepare(), &dest, || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!dest.exists());
+        publish(prepare(), &dest, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(dest.join("report.json")).unwrap(), b"{}");
+        assert_eq!(std::fs::read(dest.join("readout.i32le")).unwrap(), [1, 2, 3, 4]);
+    }
 }

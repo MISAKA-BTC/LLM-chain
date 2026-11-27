@@ -32,13 +32,23 @@ pub fn reserve_device(
     capacity: std::num::NonZeroU64,
     bytes: u64,
 ) -> std::io::Result<impl Send + Sync + use<>> {
+    reserve_device_checked(directory, capacity, bytes, None)
+}
+
+/// As above, allowing a managed worker to cancel while waiting on the ledger lock.
+pub fn reserve_device_checked(
+    directory: &std::path::Path,
+    capacity: std::num::NonZeroU64,
+    bytes: u64,
+    check: Option<AdmissionCheck>,
+) -> std::io::Result<impl Send + Sync + use<>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        ledger::SharedBudget::open_named(directory, "pgm1-device-pool-v1", capacity.get(), None, None)?.reserve(bytes)
+        ledger::SharedBudget::open_named(directory, "pgm1-device-pool-v1", capacity.get(), check, None)?.reserve(bytes)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (directory, capacity, bytes);
+        let _ = (directory, capacity, bytes, check);
         Err::<(), _>(std::io::Error::other("shared GPU reservations require Linux or macOS"))
     }
 }

@@ -40,6 +40,12 @@ struct Args {
     /// Run eligible kernels on Metal with this device buffer budget in bytes.
     #[arg(long)]
     metal_buffer_bytes: Option<std::num::NonZeroU64>,
+    /// Directory for cooperating GPU workers on the same device.
+    #[arg(long, requires_all = ["publish_job", "metal_buffer_bytes", "device_pool_bytes"])]
+    device_pool_directory: Option<PathBuf>,
+    /// Total device buffer capacity shared by all workers using this directory.
+    #[arg(long, requires = "device_pool_directory")]
+    device_pool_bytes: Option<std::num::NonZeroU64>,
     /// Report the local decoder specification and its digest without running inference.
     #[arg(long, conflicts_with_all = ["prompts", "sequences", "expect_decoder"])]
     describe_decoder: bool,
@@ -950,6 +956,8 @@ fn main() {
         std::process::exit(1)
     }
     let control = ExecutionControl::new(deadline.flatten());
+    #[cfg(feature = "node-runtime")]
+    let mut device_lease = None;
     let result = (|| -> Result<(), String> {
         #[cfg(not(feature = "node-runtime"))]
         if a.publish_job.is_some() {
@@ -1003,7 +1011,23 @@ fn main() {
                 }
             }
         }
-        let report = run(&a, &control)?;
+        #[cfg(feature = "node-runtime")]
+        if let (Some(dir), Some(capacity), Some(budget)) = (&a.device_pool_directory, a.device_pool_bytes, a.metal_buffer_bytes) {
+            let signal = control.clone();
+            device_lease = Some(
+                misaka_palw_tir_exec::shared_pool::reserve_device_checked(
+                    dir,
+                    capacity,
+                    budget.get(),
+                    Some(std::sync::Arc::new(move || signal.check())),
+                )
+                .map_err(|e| format!("GPU admission: {e}"))?,
+            );
+        }
+        let mut report = run(&a, &control)?;
+        if let Some(capacity) = a.device_pool_bytes {
+            report["metal"]["shared_pool_capacity_bytes"] = serde_json::json!(capacity.get());
+        }
         if let Some(path) = &a.out {
             let dest = output_location(path)?;
             let mut file =
@@ -1025,8 +1049,8 @@ fn main() {
         }
         #[cfg(feature = "node-runtime")]
         if let (Some(stage), Some(dest)) = (stage, a.publish_job.as_ref()) {
-            control.check()?;
-            publication::publish(stage, dest).map_err(|e| format!("publishing {}: {e}", dest.display()))?;
+            publication::publish(stage, dest, || control.check().map_err(std::io::Error::other))
+                .map_err(|e| format!("publishing {}: {e}", dest.display()))?;
         }
         Ok(())
     })();

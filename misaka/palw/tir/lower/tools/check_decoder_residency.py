@@ -564,7 +564,25 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert not published.exists()
     assert "output byte budget exceeded" in run(worker, *produce, "--output-budget-bytes", 0, should_pass=False).stderr
     assert not published.exists()
-    run(worker, *produce)
+    if metal_budget is not None:
+        from fcntl import LOCK_EX, flock
+        # An oversized request initializes the pool but publishes nothing.
+        pool = work / "gpu-pool"
+        pool.mkdir()
+        capacity = ["--device-pool-directory", pool, "--device-pool-bytes", metal_budget]
+        refused = run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget + 1, should_pass=False)
+        assert "device pool requested" in refused.stderr and not published.exists()
+        ledger_fd = os.open(pool / "pgm1-device-pool-v1", os.O_RDONLY)
+        try:
+            flock(ledger_fd, LOCK_EX)
+            failed = run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget, "--deadline-ms", 100, should_pass=False)
+            assert failed.returncode == 124 and not published.exists()
+        finally:
+            os.close(ledger_fd)
+        run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget)
+        assert json.loads((published / "report.json").read_bytes())["metal"]["shared_pool_capacity_bytes"] == metal_budget
+    else:
+        run(worker, *produce)
     assert published.stat().st_mode & 0o077 == 0
     sealed = json.loads((published / "report.json").read_bytes())
     assert sealed["records"] == products["records"] and (published / "readout.i32le").read_bytes() == rows.read_bytes()
