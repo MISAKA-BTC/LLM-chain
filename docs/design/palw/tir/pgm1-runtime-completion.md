@@ -532,6 +532,8 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 `quality` は該当系列の `quality-dense.json` または `quality-moe.json`。審査ツールは全件の独立再実行・四 Root・Ticket・End を確認する。監査コマンドは workload とフレームの同一性、既測定 6 件の出力 ID と Ticket、両 worker の観測列に欠けや重複がないことを照合する。メモリの増減と運転時間は測定値として読む。
 
+日本語 tiny Mixtral の同じ 32 試行を Metal 生成と別プロセスの Metal Panel で完走した。以前の CPU 生成と比較し、全 2,806 位置・256 判断の四 Root・Ticket、生成 ID、停止理由、Readout 全 655,360 バイトが一致した。保存資料を展開して割当入力を suite と固定品質ケースから別途再生成し、モデルなしで両報告の全 claim、全 32 件の End と位置 80 の Readout タイルを再検査した。実時間は生成 868.421 秒、Panel 908.653 秒（QF1 上限試験と同時実行）。[照合結果と使用量](../../../evidence/palw/pgm1-common-runtime/mixtral-32-review.json)・[再検査用の両報告・入力・Readout・Court 開示](../../../evidence/palw/pgm1-common-runtime/mixtral-32-review.zip)
+
 日本語 tiny Mixtral の 32 件連続試験は、CPU 生成 1,524.217 秒、独立した Metal Panel 再実行 502.053 秒で完走した。2,806 位置・256 判断を処理し、全件の記録・Readout を照合した。四 Root と Ticket は独立 codec と一致し、モデル非保有の検査器で 32 件すべての End を確認した。両 worker の重み予算は各 100 MiB、OS が観測した最大 RSS はそれぞれ 314,015,744 B、346,636,288 B。Panel で Metal の対象演算を 276,936 回実行した。同一マシンで他の試験も並行した測定であり、試験を超える連続運転時間や別機種の速度は未測定。[モデル・入力の識別子、全 Ticket、資源と局所検査結果](../../../evidence/palw/pgm1-common-runtime/soak-32-moe.json)
 
 `--record-resources` の `first_token` は、直前に完了した record の最初の生成 ID を確定した時刻を、record の解析開始と worker のモデルのオープン開始からそれぞれマイクロ秒で記録する。Panel では提出値との ID 照合後に計時する。復帰で取り戻した ID には `restored`、推論した ID には `generated` を記録し、soak 監査が別々に集計する。初期サンプルと出力 ID がない場合は null。各試行の時刻は診断データに含める。

@@ -1,0 +1,47 @@
+{
+  "scope": "Pinned local tiny Mixtral, Metal producer and separate Metal Panel, compared with earlier CPU producer in soak-32-moe.json. Rechecked the archived bundle with separately regenerated assignments.",
+  "model": "if001/tiny_mixtral_ja_instruction",
+  "revision": "d57642b9391aa39abb1c1100303d34b383da499a",
+  "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+  "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+  "worker_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+  "bundle_sha256": "d137a8457c2578926b3f6c2c11cf3fde5e0c483371dfc73b1727187ce85051fe",
+  "bundle_bytes": 1136414,
+  "jobs_sha256": "9244bccffdf385af30dd9c4ceeac54f72ca56ec7e3c50363d34a2baabd02a7c9",
+  "positions": 2806,
+  "decisions": 256,
+  "readout_bytes": 655360,
+  "checks": {
+    "model_free_recheck": {
+      "checker_sha256": "1dc3d2726aeee980f0af649eaa15b855002355d2305211645338c1b14b0d65f6",
+      "end_checks": 32,
+      "sampled_attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "sampled_ticket": "4f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d",
+      "position": 80,
+      "first_lane": 0
+    },
+    "trial_report_recheck": {
+      "records_per_role": 32,
+      "records_sha256": "0fd8813195ddba468b5f3455ce77149ea3899573554bddece18384ed05b64ccd",
+      "readout_sha256": "4adea5c6955b55ed0dde74cafa4536312de1576618301eefe4fed13cc2bf0661"
+    }
+  },
+  "prior_cpu_claims": {
+    "records": 32,
+    "panel_report_sha256": "82ac1aa72d762018b046aa4c4d1c6d60820dae42bccea4d55c0d62fb85528639",
+    "jobs_sha256": "9244bccffdf385af30dd9c4ceeac54f72ca56ec7e3c50363d34a2baabd02a7c9",
+    "readout_sha256": "4adea5c6955b55ed0dde74cafa4536312de1576618301eefe4fed13cc2bf0661"
+  },
+  "producer": {
+    "elapsed_seconds": 868.421,
+    "peak_rss_bytes": 315146240,
+    "metal_answered_calls": 276936,
+    "metal_buffer_budget_bytes": 8388608
+  },
+  "panel": {
+    "elapsed_seconds": 908.653,
+    "peak_rss_bytes": 304857088,
+    "metal_answered_calls": 276936,
+    "metal_buffer_budget_bytes": 8388608
+  }
+}
