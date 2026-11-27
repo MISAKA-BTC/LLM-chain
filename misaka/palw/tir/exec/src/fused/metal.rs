@@ -338,7 +338,9 @@ fn projection_available() -> TirResult<bool> {
     }
     let passed = {
         const K: usize = 1025;
-        let x = [i16::MIN; K];
+        let mut x = [i16::MIN; K];
+        x[..K / 7].fill(i16::MAX);
+        x[K - 1] = -17;
         let mut w = [i8::MIN; 2 * K];
         w[K..].fill(i8::MAX);
         w[K - 1] = 1;
@@ -351,7 +353,9 @@ fn projection_available() -> TirResult<bool> {
             2 => return Ok(false),
             _ => return Err(device_error(rc)),
         }
-        sums == [((K as i64 - 1) * -128 + 1) * -32768, K as i64 * 127 * -32768]
+        w.chunks_exact(K).zip(sums).all(|(row, gpu)| {
+            row.iter().zip(&x).map(|(&weight, &value)| i64::from(weight) * i64::from(value)).sum::<i64>() == gpu
+        })
     };
     Ok(*PASSED.get_or_init(|| passed))
 }

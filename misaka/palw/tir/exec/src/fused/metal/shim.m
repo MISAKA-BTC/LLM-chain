@@ -27,7 +27,9 @@ static int ensure(void) {
         if (!g_device) { g_state = -1; return g_state; }
         g_queue = [g_device newCommandQueue];
         NSError* err = nil;
-        id<MTLLibrary> lib = [g_device newLibraryWithSource:[NSString stringWithUTF8String:KERNEL_SRC] options:nil error:&err];
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        options.preprocessorMacros = @{@"PGM_SIMD_GEMV": @([g_device supportsFamily:MTLGPUFamilyApple7] ? 1 : 0)};
+        id<MTLLibrary> lib = [g_device newLibraryWithSource:[NSString stringWithUTF8String:KERNEL_SRC] options:options error:&err];
         if (!lib) { g_state = -1; return g_state; }
         id<MTLFunction> fn = [lib newFunctionWithName:@"unit_rows"];
         if (!fn) { g_state = -1; return g_state; }

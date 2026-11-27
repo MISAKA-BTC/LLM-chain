@@ -1,0 +1,195 @@
+{
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "38279",
+    "67108864",
+    "metal",
+    "12800",
+    "294912",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--retain",
+    "<archive-parent>",
+    "14603428",
+    "--body-spool-bytes",
+    "5910185",
+    "--host-budget-bytes",
+    "1564617851"
+  ],
+  "exit_code": 0,
+  "peak_host_bytes": 1564617851,
+  "retained_files": {
+    "allocated_bytes_after_seal": 14635008,
+    "logical_bytes": 14603428
+  },
+  "spool_logical_bytes": 5910185,
+  "spool_allocated_bytes_at_reservation": 5910528,
+  "kv_logical_bytes": 294912,
+  "kv_allocated_bytes_at_reservation": 294912,
+  "independently_counted_retained_file_blocks_bytes": 14635008,
+  "four_roots_matched": true,
+  "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+  "metal_dispatches": 17374,
+  "metal_fallbacks": 0,
+  "metal_command_metrics": {
+    "gpu_time_ns": 919329998,
+    "host_to_shared_copy_bytes": 14728155140,
+    "p95_gpu_time_upper_ns": 131072,
+    "shared_to_host_copy_bytes": 23628816,
+    "timed_commands": 17375
+  },
+  "input_positions": 2,
+  "processed_positions": 2,
+  "output_ids": [
+    43323
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "execution_ms": 9900,
+  "cpu_retry": null,
+  "device": "Apple M1 Max",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "roots": [
+    "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+    "eef20f3fdd8443326615050cae0f3e4dd7b53065e688b218b2ac7dc6528206d5602133f9d1a7ee38a805c0ace88d43c3310ed997c0886c44729967860fc07149",
+    "f99ac6a266c25a7ed9825f596ac42ed1ea3c581fbae85efcf31248b0dd8f69e48864dc2a8447f9d3ccb3dc321591ac9afdaf83ff6b580e890259beff69e29588",
+    "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
+  ],
+  "kernel_comparison": {
+    "os": "26.7.1",
+    "scope": "Synchronous GEMV bridge, Metal command GPU timestamps; one shared-buffer command at a time. No power or clock controls.",
+    "variants": [
+      "same source forced PGM_SIMD_GEMV=0",
+      "same source forced PGM_SIMD_GEMV=1"
+    ],
+    "method": "One warm-up batch per variant, then eight alternating-order pairs of 16 dispatches. Each entry is mean GPU duration per batch in ns. Width 32705 uses the wide reduction in both variants.",
+    "input": "Activation alternates -32768 and 32767. On rows divisible by three weights alternate -128 and 127, otherwise ((column+row)%256)-128. Every raw i64 output compared to a scalar integer dot product.",
+    "results": [
+      {
+        "rows": 256,
+        "k": 4096,
+        "tree_batch_means_ns": [
+          47297,
+          47146,
+          47201,
+          47289,
+          47026,
+          47052,
+          47135,
+          47034
+        ],
+        "simd_enabled_batch_means_ns": [
+          40146,
+          39951,
+          40104,
+          40151,
+          40190,
+          40255,
+          39937,
+          39992
+        ]
+      },
+      {
+        "rows": 64,
+        "k": 12288,
+        "tree_batch_means_ns": [
+          104698,
+          104719,
+          104747,
+          104557,
+          104677,
+          104698,
+          104732,
+          104721
+        ],
+        "simd_enabled_batch_means_ns": [
+          90539,
+          90510,
+          90601,
+          90479,
+          90463,
+          90526,
+          90612,
+          90609
+        ]
+      },
+      {
+        "rows": 257,
+        "k": 4095,
+        "tree_batch_means_ns": [
+          47714,
+          47622,
+          47927,
+          47774,
+          47628,
+          47779,
+          47833,
+          47784
+        ],
+        "simd_enabled_batch_means_ns": [
+          40206,
+          40526,
+          40281,
+          40203,
+          40404,
+          40586,
+          40172,
+          40247
+        ]
+      },
+      {
+        "rows": 6,
+        "k": 32704,
+        "tree_batch_means_ns": [
+          269438,
+          269242,
+          269398,
+          269357,
+          269344,
+          269391,
+          269344,
+          269627
+        ],
+        "simd_enabled_batch_means_ns": [
+          235479,
+          235779,
+          235469,
+          235573,
+          235573,
+          235437,
+          235833,
+          235495
+        ]
+      },
+      {
+        "rows": 6,
+        "k": 32705,
+        "tree_batch_means_ns": [
+          266495,
+          266568,
+          267245,
+          266998,
+          266925,
+          267091,
+          266864,
+          266880
+        ],
+        "simd_enabled_batch_means_ns": [
+          264776,
+          264596,
+          264505,
+          264607,
+          264484,
+          264742,
+          264565,
+          264461
+        ]
+      }
+    ]
+  }
+}

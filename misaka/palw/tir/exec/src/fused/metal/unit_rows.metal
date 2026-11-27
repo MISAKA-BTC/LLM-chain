@@ -232,12 +232,36 @@ kernel void gdn_rows(device const int* s_now [[buffer(0)]], device const int* kk
 // One 64-thread group owns one contiguous output row of a Fast64 projection.
 kernel void gemv_i8_i16(device const char *w [[buffer(0)]], device const short *x [[buffer(1)]],
                         device long *out [[buffer(2)]], constant uint &k [[buffer(3)]],
-                        uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+                        uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]
+#if PGM_SIMD_GEMV
+                        , uint subgroup [[simdgroup_index_in_threadgroup]], uint local [[thread_index_in_simdgroup]],
+                        uint groups [[simdgroups_per_threadgroup]]
+#endif
+                        ) {
     threadgroup long sums[64];
-    long sum = 0;
-    for (uint col = lane; col < k; col += 64) {
-        sum += long(w[group.x * k + col]) * long(x[col]);
+    const ulong base = ulong(group.x) * k;
+#if PGM_SIMD_GEMV
+    if (k <= 511u * 64u) {
+        // Each of the 64 lanes has at most 511 products with magnitude <= 2^22.
+        int partial = 0;
+        for (uint col = lane; col < k; col += 64)
+            partial += int(w[base + col]) * int(x[col]);
+        // Splitting the signed lane sum keeps both SIMD reductions exact in i32.
+        int high = simd_sum(partial >> 16);
+        uint low = simd_sum(uint(partial) & 65535u);
+        if (local == 0) sums[subgroup] = long(high) * 65536L + long(low);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (lane == 0) {
+            long total = 0;
+            for (uint j = 0; j < groups; ++j) total += sums[j];
+            out[group.x] = total;
+        }
+        return;
     }
+#endif
+    long sum = 0;
+    for (ulong col = lane; col < k; col += 64)
+        sum += long(w[base + col]) * long(x[col]);
     sums[lane] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint stride = 32; stride; stride >>= 1) {

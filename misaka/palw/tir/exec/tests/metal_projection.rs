@@ -6,13 +6,7 @@ use misaka_palw_tir_exec::{
     fused::metal::{metal_available, metal_buffer_stats, metal_counts, set_metal_backend, set_metal_buffer_budget},
 };
 
-#[test]
-fn tiled_fast64_projection_matches_cpu() {
-    if !metal_available() {
-        eprintln!("no Metal adapter, skipping device comparison");
-        return;
-    }
-    let (rows, k) = (1025u32, 4095u32);
+fn projection(rows: u32, k: u32) -> (TirPlan, TirParams<'static>) {
     let mut p = ProgramBuilder::new(rows, HISTORY_BOUND_V1_SMALL);
     let x = p.param("activation", DType::I16, &[k], false);
     let w = p.param("weights", DType::I8, &[rows, k], false);
@@ -23,7 +17,7 @@ fn tiled_fast64_projection_matches_cpu() {
     let col = post.reshape_fixed(Ref::CarryIn(0), &[k, 1]);
     let sums = post.matmul(w, col, DType::I64);
     let flat = post.reshape_fixed(sums, &[rows]);
-    let scaled = post.shr(flat, 4, misaka_palw_tir::Rounding::Floor, DType::I64);
+    let scaled = post.shr(flat, 8, misaka_palw_tir::Rounding::Floor, DType::I64);
     let logits = post.clamp(scaled, i32::MIN as i64, i32::MAX as i64, DType::I32);
     let Ref::Node(index) = post.commit(logits) else { unreachable!() };
     let post = post.finish(&[]);
@@ -43,14 +37,37 @@ fn tiled_fast64_projection_matches_cpu() {
     for (i, buf) in [Buf::I16(x), Buf::I8(w)].into_iter().enumerate() {
         params.insert(&plan, i as u16, None, ParamData::from_buf(buf).unwrap()).unwrap();
     }
-    let run = || {
-        let mut exec = TirExecutor::new(&plan, &params).unwrap();
-        exec.step(0, &mut NoSink).unwrap();
-        exec.logits().1.to_i128s()
-    };
+    (plan, params)
+}
+
+fn execute(plan: &TirPlan, params: &TirParams) -> Vec<i128> {
+    let mut exec = TirExecutor::new(plan, params).unwrap();
+    exec.step(0, &mut NoSink).unwrap();
+    exec.logits().1.to_i128s()
+}
+
+#[test]
+fn tiled_fast64_projection_matches_cpu() {
+    if !metal_available() {
+        eprintln!("no Metal adapter, skipping device comparison");
+        return;
+    }
+    // Last safe lane-local i32 sum and first contraction needing i64.
+    for k in [511 * 64, 511 * 64 + 1] {
+        let (plan, params) = projection(6, k);
+        set_metal_backend(false).unwrap();
+        let cpu = execute(&plan, &params);
+        set_metal_backend(true).unwrap();
+        let before = metal_counts().0;
+        assert_eq!(execute(&plan, &params), cpu);
+        assert!(metal_counts().0 > before);
+    }
+    let k = 4095;
+    let (plan, params) = projection(1025, k);
+    let run = || execute(&plan, &params);
     set_metal_backend(false).unwrap();
     let cpu = run();
-    assert_eq!(&cpu[..2], &[(i128::from(k) * -128 * -32768) >> 4, (i128::from(k) * 127 * -32768) >> 4]);
+    assert_eq!(&cpu[..2], &[(i128::from(k) * -128 * -32768) >> 8, (i128::from(k) * 127 * -32768) >> 8]);
     set_metal_backend(true).unwrap();
     let before = metal_counts().0;
     let gpu = run();
