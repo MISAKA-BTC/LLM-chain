@@ -445,3 +445,10 @@ To inspect the selected kernels in a fresh process without a model, run
 heap budget in bytes. The command prints each kernel's check result and exits
 with an error if any selected check fails.
 [Metal checks and full QF1 replays](../../../evidence/palw/pgm1-qf1-runtime/metal-kernel-checks.json)
+
+`check-backend`, `trace` and `replay` identify the active Metal device in
+`metal_environment`. The report includes its name, registry ID for this boot,
+unified-memory flag, macOS build, the SIMD compiler option and the SHA-256 of
+the source passed to the Metal compiler. CPU runs return null. Kernel checks
+are cached only in the running process.
+[Device and shader comparison across separate processes](../../../evidence/palw/pgm1-qf1-runtime/metal-environment.json)

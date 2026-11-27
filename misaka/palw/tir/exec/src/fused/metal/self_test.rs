@@ -69,3 +69,36 @@ pub fn qf1_kernel_checks() -> Result<Vec<(&'static str, bool)>, String> {
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
     Err("QF1 kernel checks require the Metal backend".into())
 }
+
+/// Local device and shader identity. Metal registry IDs are scoped to the running system.
+pub struct MetalEnvironment {
+    pub device_name: String,
+    pub os_build: String,
+    pub registry_id: u64,
+    pub unified_memory: bool,
+    pub simd_gemv: bool,
+    pub shader_source_sha256: [u8; 32],
+}
+
+pub fn metal_environment() -> Option<MetalEnvironment> {
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    {
+        let mut name = [0; 256];
+        let mut build = [0; 128];
+        let mut id = 0;
+        let mut flags = [0; 2];
+        let mut digest = [0; 32];
+        // SAFETY: all five caller-owned outputs match the bridge's fixed widths.
+        let rc = unsafe {
+            ffi::tir_metal_environment(name.as_mut_ptr(), build.as_mut_ptr(), &mut id, flags.as_mut_ptr(), digest.as_mut_ptr())
+        };
+        if rc != 0 { return None; }
+        let string = |bytes: &[u8]| Some(std::ffi::CStr::from_bytes_until_nul(bytes).ok()?.to_str().ok()?.to_owned());
+        Some(MetalEnvironment {
+            device_name: string(&name)?, os_build: string(&build)?, registry_id: id,
+            unified_memory: flags[0] != 0, simd_gemv: flags[1] != 0, shader_source_sha256: digest,
+        })
+    }
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    None
+}

@@ -378,6 +378,17 @@ fn storage_delta(start: Option<(u64, u64)>, end: Option<(u64, u64)>) -> Option<s
     Some(json!({"read_bytes": r1.checked_sub(r0)?, "write_bytes": w1.checked_sub(w0)?}))
 }
 
+fn metal_environment() -> Option<serde_json::Value> {
+    use misaka_palw_tir_exec::fused::metal;
+    if !metal::metal_enabled() { return None; }
+    let env = metal::metal_environment()?;
+    Some(json!({
+        "device_name":env.device_name,"os_build":env.os_build,"registry_id":env.registry_id.to_string(),
+        "unified_memory":env.unified_memory,"simd_gemv":env.simd_gemv,
+        "shader_source_sha256":kaspa_hashes::Hash::from_bytes(env.shader_source_sha256).to_string(),
+    }))
+}
+
 fn kv_io(usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage) -> serde_json::Value {
     json!({
         "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
@@ -563,6 +574,7 @@ fn replay(
                 "allocations":metal.heap_allocations,"gemv_buffer_reuses":metal.gemv_buffer_reuses,
                 "retained_gemv_heap_bytes":metal.retained_gemv_heap_bytes
             })),
+            "metal_environment":metal_environment(),
             "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
             "metal_command_metrics": (metal_launches > 0).then(||json!({
                 "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
@@ -724,7 +736,7 @@ fn main() -> Result<()> {
             misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
             let checks = misaka_palw_tir_exec::fused::metal::qf1_kernel_checks()?.into_iter().collect::<BTreeMap<_, _>>();
             let passed = checks.values().all(|&ok| ok);
-            println!("{}", json!({"schema_version":1, "backend":backend, "heap_budget_bytes":bytes, "checks":checks,"passed":passed}));
+            println!("{}", json!({"schema_version":1, "backend":backend, "heap_budget_bytes":bytes, "metal_environment":metal_environment(), "checks":checks,"passed":passed}));
             if passed { Ok(()) } else { Err("Metal kernel checks did not pass under the selected budget".into()) }
         }
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),

@@ -1,0 +1,49 @@
+{
+  "reference": "one-position.json",
+  "check": {
+    "backend": "metal-gqa",
+    "checks": {
+      "gemv_i8_i16": true,
+      "gqa_scores": true,
+      "gqa_values": true,
+      "int_exp_q24": true,
+      "l2_unit_q15": true,
+      "rms_norm_wide_q36": true,
+      "rms_unit_q24": true
+    },
+    "heap_budget_bytes": 1048576,
+    "metal_environment": {
+      "device_name": "Apple M1 Max",
+      "os_build": "25G241",
+      "registry_id": "4294970197",
+      "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+      "simd_gemv": true,
+      "unified_memory": true
+    },
+    "passed": true,
+    "schema_version": 1
+  },
+  "shader_file": "misaka/palw/tir/exec/src/fused/metal/unit_rows.metal",
+  "replay_arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "32000000",
+    "67108864",
+    "metal-gqa",
+    "6400",
+    "147456",
+    "--host-budget-bytes",
+    "2147483648",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--verify-original",
+    "1",
+    "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  ],
+  "same_environment_in_separate_process": true,
+  "replay_dispatches": 9058,
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "exit_code": 0
+}

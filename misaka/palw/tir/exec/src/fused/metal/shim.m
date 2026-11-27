@@ -2,6 +2,8 @@
 // (no offline toolchain needed), runs one dispatch per call on shared-storage buffers.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <CommonCrypto/CommonDigest.h>
+#include <sys/sysctl.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -13,6 +15,7 @@ static id<MTLComputePipelineState> g_pipe;
 static id<MTLComputePipelineState> g_pipe_gdn;
 static id<MTLComputePipelineState> g_gemv, g_scores, g_values, g_exp;
 static NSLock* g_lock;
+static BOOL g_simd_gemv;
 static int g_state; // 0 = untried, 1 = ready, -1 = unavailable
 
 static const char* KERNEL_SRC =
@@ -28,7 +31,8 @@ static int ensure(void) {
         g_queue = [g_device newCommandQueue];
         NSError* err = nil;
         MTLCompileOptions *options = [MTLCompileOptions new];
-        options.preprocessorMacros = @{@"PGM_SIMD_GEMV": @([g_device supportsFamily:MTLGPUFamilyApple7] ? 1 : 0)};
+        g_simd_gemv = [g_device supportsFamily:MTLGPUFamilyApple7];
+        options.preprocessorMacros = @{@"PGM_SIMD_GEMV": @(g_simd_gemv ? 1 : 0)};
         id<MTLLibrary> lib = [g_device newLibraryWithSource:[NSString stringWithUTF8String:KERNEL_SRC] options:options error:&err];
         if (!lib) { g_state = -1; return g_state; }
         id<MTLFunction> fn = [lib newFunctionWithName:@"unit_rows"];
@@ -52,6 +56,22 @@ static int ensure(void) {
 int tir_metal_available(void) {
     static NSObject* once;
     @synchronized([NSObject class]) { (void)once; return ensure() == 1; }
+}
+
+// Local provenance from the same device, options and source used by ensure().
+int tir_metal_environment(char name[256], char os_build[128], uint64_t *registry_id,
+                          uint8_t flags[2], uint8_t source_sha256[CC_SHA256_DIGEST_LENGTH]) {
+    @synchronized([NSObject class]) {
+        if (ensure() != 1) return -1;
+        if (![g_device.name getCString:name maxLength:256 encoding:NSUTF8StringEncoding]) return -1;
+        size_t n = 128;
+        if (sysctlbyname("kern.osversion", os_build, &n, NULL, 0) != 0) return -1;
+        *registry_id = g_device.registryID;
+        flags[0] = g_device.hasUnifiedMemory;
+        flags[1] = g_simd_gemv;
+        CC_SHA256(KERNEL_SRC, (CC_LONG)strlen(KERNEL_SRC), source_sha256);
+        return 0;
+    }
 }
 
 // The command lock is also the device admission lock. A bounded shared heap

@@ -16,7 +16,7 @@ use misaka_palw_tir::TirResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod self_test;
-pub use self_test::qf1_kernel_checks;
+pub use self_test::{MetalEnvironment, metal_environment, qf1_kernel_checks};
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// Calls the GPU answered, and calls it handed back (a row beyond its word): for the gate and the operator's log.
@@ -63,6 +63,9 @@ mod ffi {
         pub fn tir_metal_memory_stats(out: *mut u64);
         pub fn tir_metal_fit_rows(max_rows: u32, row_bytes: usize, common_bytes: usize, result_bytes: usize) -> u32;
         pub fn tir_metal_available() -> i32;
+        pub fn tir_metal_environment(
+            name: *mut u8, os_build: *mut u8, registry_id: *mut u64, flags: *mut u8, source_sha256: *mut u8,
+        ) -> i32;
         pub fn tir_metal_gdn(
             s_now: *const i32,
             k: *const i32,
