@@ -68,6 +68,12 @@ class DecoderReportTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     DecoderReport(file).read_metadata()
 
+    def test_duplicate_pinned_metadata_on_either_side_of_records(self):
+        for field in ("decoder_spec", "readout"):
+            for first in ("null", "{}"):
+                with self.subTest(field=field, first=first), self.assertRaisesRegex(ValueError, f"duplicate field {field}"):
+                    self.read('{"' + field + '":' + first + ',"records":[{}],"' + field + '":{}}')
+
     def test_empty_and_malformed(self):
         self.assertEqual(self.read('{"records":[]}'), ([], {}))
         for suffix in ('{},]}', '{} {}]}', '{}', '{}],}', '{}]} trailing', '{}],"records":[]}'):

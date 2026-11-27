@@ -91,6 +91,8 @@ class DecoderReport:
                                 stream.expect(",")
                         stream.expect("]")
                     else:
+                        if name in ("decoder_spec", "readout") and name in metadata:
+                            raise ValueError(f"duplicate field {name}")
                         metadata[name] = stream.value()
                     if stream.peek() == "}":
                         break
