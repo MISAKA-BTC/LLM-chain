@@ -18,6 +18,8 @@ use std::{
 
 #[path = "tb1-ready-fixture/moe3_award.rs"]
 mod moe3_award;
+#[path = "tb1-ready-fixture/paid_qf1.rs"]
+mod paid_qf1;
 
 fn fixture_params(
     salt: &PalwDrillSaltV1,
@@ -147,6 +149,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let (exec, panel) = state.tb1_exec_panel_preparation(point.block, point.block).ok_or("no retained TB1 preparation")?;
     let (eq, pq) = (exec.qualification(), panel.qualification());
     let rounds = QualifiedExecPanel::new(exec.round(), &eq, panel.round(), &pq)?;
+    if command == "--build-paid-qf1-close" {
+        return paid_qf1::build(&params, &state, point.block, &rounds, rest);
+    }
     if command == "--build-close" {
         let [parent, funding_tx, output, accepting_daa] = rest else {
             return Err("expected close parent and preparation change txid/output/accepting DAA".into());
@@ -412,7 +417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
