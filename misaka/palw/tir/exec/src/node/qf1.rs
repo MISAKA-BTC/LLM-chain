@@ -18,7 +18,7 @@ use kaspa_consensus_core::{
 };
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use progress::Progress;
-pub use progress::{BodyIndexProgress, RunPhase, RunProgress};
+pub use progress::{BodyIndexProgress, RunPhase, RunProgress, SealPaddingProgress};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -950,6 +950,7 @@ mod control_tests {
         let prompt = [9, 2];
         let limit = 3;
         let host_observed = std::sync::Mutex::new(0);
+        let seal_observed = std::sync::Mutex::new(None);
         let instance = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
         let class = artifact.class().unwrap();
         let facts = PalwTirJobFactsV1::of(&class, &instance.space.program, instance.identity.class);
@@ -973,8 +974,11 @@ mod control_tests {
             .unwrap()
             .with_progress_observer(|s, _| {
                 *host_observed.lock().unwrap() = s.host_quote_bytes;
+                if s.phase == RunPhase::MerkleSeal { *seal_observed.lock().unwrap() = s.seal_padding; }
             });
         let run = instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).unwrap();
+        let padding = run.roots[3].count().next_power_of_two() - run.roots[3].count();
+        assert_eq!(*seal_observed.lock().unwrap(), Some(SealPaddingProgress { leaves_hashed: padding, leaves_total: padding }));
         assert_eq!(*host_observed.lock().unwrap(), plan.execution_host_bytes);
         assert!(run.timings.body_replay.is_some() && run.timings.publish.is_some());
         let spool = run.spool.unwrap();

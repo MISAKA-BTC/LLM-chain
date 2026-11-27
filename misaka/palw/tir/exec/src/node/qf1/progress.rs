@@ -38,6 +38,12 @@ pub struct BodyIndexProgress {
     pub records_total: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SealPaddingProgress {
+    pub leaves_hashed: u64,
+    pub leaves_total: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RunProgress {
     pub job: Hash64,
@@ -54,6 +60,8 @@ pub struct RunProgress {
     pub trace_spool: Option<super::trace::TraceSpoolUsage>,
     /// Producer indexing of numerical records after Stop fixes the tree geometry.
     pub body_index: Option<BodyIndexProgress>,
+    /// Canonical padding leaves hashed after the last real TRACE record.
+    pub seal_padding: Option<SealPaddingProgress>,
     /// Cumulative pager operations, including work performed by failed attempts.
     pub kv_spill: Option<KvSpillUsage>,
     pub cpu_retry: Option<CpuRetry>,
@@ -111,6 +119,7 @@ impl<'a> LocalInstance<'a> {
                 trace_spool_bytes: 0,
                 trace_spool: None,
                 body_index: None,
+                seal_padding: None,
                 kv_spill: None,
                 cpu_retry: None,
                 root_sealed: false,
@@ -139,6 +148,29 @@ mod tests {
     use super::super::*;
 
     #[test]
+    fn cancelling_after_padding_hashes_keeps_the_generation_unpublished() {
+        let models = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        let path = models.path().join("fixture.palwtir");
+        let norm = prediction_fixture::write(&path, false, true, [8; 64]);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let control = RunControl::new(None);
+        let run = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap()
+            .with_retained_trace(archive.path(), 128 << 20).unwrap()
+            .with_run_control(control.clone())
+            .with_progress_observer(|state, error| {
+                assert!(!state.root_sealed && !state.material_durable);
+                if state.phase == RunPhase::MerkleSeal && error.is_none() && state.seal_padding.unwrap().leaves_hashed > 0 {
+                    control.cancel();
+                }
+            })
+            .produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None);
+        assert_eq!(run.err().as_deref(), Some("QF1 execution cancelled"));
+        assert_eq!(archive.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
     fn ticket_comparison_precedes_ready_and_does_not_require_retained_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture.palwtir");
@@ -152,6 +184,12 @@ mod tests {
         let original = instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None).unwrap();
         {
             let events = events.lock().unwrap();
+            let count = original.roots[3].count();
+            let total = count.next_power_of_two() - count;
+            let seals: Vec<_> = events.iter().filter(|(s, _)| s.phase == RunPhase::MerkleSeal).collect();
+            assert_eq!(seals.first().unwrap().0.seal_padding.unwrap().leaves_hashed, 0);
+            assert_eq!(seals.last().unwrap().0.seal_padding.unwrap(), SealPaddingProgress { leaves_hashed: total, leaves_total: total });
+            assert!(seals.iter().all(|(s, _)| !s.root_sealed && !s.material_durable));
             let first = events.iter().find_map(|(s, _)| s.trace_spool).unwrap();
             let last = events.last().unwrap().0.trace_spool.unwrap();
             assert_eq!(first.reserved_bytes, last.reserved_bytes);

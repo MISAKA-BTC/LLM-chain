@@ -497,6 +497,15 @@ result. They can be collected with progress logging disabled.
 | `trace.merkle_seal_us` | Finish the trace tree, obtain its opening paths and derive the ticket. Hashing performed earlier as records arrived is outside this interval. |
 | `trace.publish_us` | Seal the retained files and publish the durable manifest. Runs without retention return null. |
 
+During `merkle_seal`, `trace_seal_padding` reports how many canonical padding
+leaves have been hashed and how many the actual TRACE count requires. The
+executor updates the count at entry, every 65,536 leaves and on the last
+padding leaf. The CLI samples those events at its configured progress interval.
+The root becomes available after the parent hashes and Ticket are complete.
+The final progress row retains the completed count. A nine-token QF1 8B
+Original produced 158,614 real records and 103,530 padding leaves. Its
+Ticket matched the prior run. [Seal timing and observed counts](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
+
 The values describe one local execution and use microseconds. [QF1 8B producer and verifier measurements](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
 
 Both `trace` and `replay` report `generation_timing` using the monotonic

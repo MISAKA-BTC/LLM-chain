@@ -579,12 +579,26 @@ impl Trace {
     }
 
     pub(super) fn finish(mut self, answer: LocalAnswer, progress: &mut super::Progress<'_>) -> Result<LocalTrace, String> {
+        let count = self.layout.count;
+        let padded = count.next_power_of_two();
+        let mut padding = super::SealPaddingProgress { leaves_hashed: 0, leaves_total: padded - count };
+        progress.state.seal_padding = Some(padding);
         progress.record(super::RunPhase::MerkleSeal);
+        let mut observe = |height: u32, index: u64| {
+            if height == 0 {
+                let hashed = index + 1 - count;
+                if hashed.is_multiple_of(65536) || index + 1 == padded {
+                    padding.leaves_hashed = hashed;
+                    progress.state.seal_padding = Some(padding);
+                    progress.record(super::RunPhase::MerkleSeal);
+                }
+            }
+        };
         let seal_start = std::time::Instant::now();
         let (y, z) = self.tail.ok_or("missing QF1 End")?;
         let (trace, [siblings, stop_path, chunk_path, end_path]) = match &mut self.archive {
-            Some(archive) => archive.finish_tree(self.tree, &self.control)?,
-            None => self.tree.finish_with_check(|_, _, _| {}, || self.control.check())?,
+            Some(archive) => archive.finish_tree(self.tree, &self.control, observe)?,
+            None => self.tree.finish_with_check(|h, i, _| observe(h, i), || self.control.check())?,
         };
         let roots = [self.input, y, z, trace];
         let ticket = palw_qf1::ticket(roots.each_ref())?;

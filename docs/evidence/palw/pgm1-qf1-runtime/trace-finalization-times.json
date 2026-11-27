@@ -61,5 +61,23 @@
       124940
     ],
     "ticket_hex": "59edf0f3af80e7c9acc76485f9b2572c7491bce04f2060a40fe2fec4100d4d1e"
+  },
+  "padding_progress_9_token_original": {
+    "trace_count": 158614,
+    "padding": 103530,
+    "observed": [
+      0,
+      65536,
+      103530
+    ],
+    "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "retained": true,
+    "merkle_seal_us": 76027,
+    "reference": "single-decision-direct-original.json",
+    "requested_progress_interval_ms": 1,
+    "phase": "merkle_seal",
+    "root_sealed_during_padding": false,
+    "final_phase": "result_ready",
+    "material_durable_at_ready": true
   }
 }

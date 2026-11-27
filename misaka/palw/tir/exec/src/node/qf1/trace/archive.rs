@@ -257,6 +257,7 @@ impl Writer {
         &mut self,
         tree: TreeBuilder<4>,
         control: &RunControl,
+        mut observe: impl FnMut(u32, u64),
     ) -> Result<(TreeRoot, [Vec<[u8; 64]>; 4]), String> {
         let count = self.offsets.used / 8;
         if count == 0 {
@@ -268,6 +269,7 @@ impl Writer {
                 if i < limits[h as usize] {
                     self.node(h, i, d);
                 }
+                observe(h, i);
             },
             || control.check(),
         )?;

@@ -880,6 +880,7 @@ fn replay(
                 "cpu_retry_position": state.cpu_retry.map(|r| r.position),
                 "cpu_retry_reason": state.cpu_retry.map(|r| format!("{:?}", r.reason)), "reason": error,
             });
+            row["trace_seal_padding"] = json!(state.seal_padding.map(|p|json!({"leaves_hashed":p.leaves_hashed,"leaves_total":p.leaves_total})));
             row["trace_spool"] = json!(state.trace_spool.map(|s| json!({
                 "reserved_bytes": s.reserved_bytes, "written_bytes": s.written_bytes,
                 "file_backed": s.file_backed, "shares_retained_records": s.shares_retained_records,
