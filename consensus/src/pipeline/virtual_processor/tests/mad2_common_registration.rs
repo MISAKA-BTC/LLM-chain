@@ -325,6 +325,25 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 let lot = before.bmr1_registrant_lot(model).unwrap();
                 assert_eq!(scope.lot_debits.len(), 1);
                 assert_eq!(scope.lot_debits[0].lot, lot);
+                // An unrelated fee input leaves the same signed cut valid;
+                // spending its bond in either transaction position does not.
+                let spend = |outpoint| Transaction::new(
+                    0, vec![kaspa_consensus_core::tx::TransactionInput::new(outpoint, vec![], 0, 1)], vec![], 0,
+                    kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE, 0, vec![],
+                );
+                let selected_with = |candidate: &[Transaction]| {
+                    kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
+                        &after, &rig.config.params, rig.domain.as_bytes(), scope.parent_daa, candidate,
+                    )
+                };
+                let other = kaspa_consensus_core::tx::TransactionOutpoint::new(Hash64::from_u64_word(903), 0);
+                assert_eq!(selected_with(&[txs[0].clone(), spend(other)]), Some((ballot, marker)));
+                assert!(selected_with(&[txs[0].clone(), spend(lot.funding.0)]).is_none());
+                assert!(selected_with(&[spend(lot.funding.0), txs[0].clone()]).is_none());
+                let mut funded_carrier = txs[0].clone();
+                funded_carrier.inputs = spend(lot.funding.0).inputs;
+                funded_carrier.finalize();
+                assert!(selected_with(&[funded_carrier]).is_none());
                 assert_eq!(scope.lot_debits[0].remaining_source_reservation, before.bmr1_source(lot.funding).unwrap().reserved - lot.remaining);
             } else {
                 assert!(scope.lot_debits.is_empty());

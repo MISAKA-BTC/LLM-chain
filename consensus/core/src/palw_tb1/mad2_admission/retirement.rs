@@ -98,6 +98,14 @@ pub fn verify_selected(
     if candidate.parent != parent.block || daa < parent.daa_score || daa >= candidate.deadline {
         return None;
     }
+    // The vote binds collateral at the parent. A transaction in this block
+    // cannot spend that same funding outpoint and still authorize its burn.
+    let model = state.bmr1_opening_assets(candidate.case_id)?.review.terms.model;
+    if candidate.model != model || txs.iter().flat_map(|tx| &tx.inputs)
+        .any(|input| state.bmr1_review_targets_funding(model, input.previous_outpoint))
+    {
+        return None;
+    }
     let review = state.bmr1_review_collateral(candidate.case_id, daa).ok()??;
     let authority = state.mad2_admission_authority()?;
     if authority != review.opening.authority {
