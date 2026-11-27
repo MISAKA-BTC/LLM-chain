@@ -72,6 +72,13 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
     if params.private_tb1_bootstrap_plan() != Some(plan) || params.private_tb1_panel_policy() != Some(panel) {
         return Err("TB1 genesis did not commit the exact plan and PANEL policy".into());
     }
+    if profile == Tb1Profile::PaidQf1 {
+        // The short rehearsal must register the real TIR class before its first EXEC close.
+        let activation = kaspa_consensus_core::config::params::ForkActivation::new(0);
+        params.palw_tir_v1 = Some(kaspa_consensus_core::palw_tir_v1::PalwTirFenceV1::testnet12_v1(activation));
+        params.sync_palw_tir_v1();
+        (kaspa_consensus_core::palw_tir_fence2_v1::PALW_T12_TIR_FENCE2_ENTRY.set)(&mut params, Some(activation));
+    }
     if short_schedule {
         use kaspa_consensus_core::config::params::{
             ForkActivation, PALW_T12_FULL_BOND_BUDGET_ENTRY, PALW_T12_FULL_GATE_C_ENTRY, PALW_T12_FULL_MODEL_TIER_ENTRY,

@@ -629,7 +629,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'b', &original.as_bytes()))
     }
 
-    pub(crate) fn qf1_final_work_owner(&self, work: Hash64) -> Option<Hash64> {
+    pub fn qf1_final_work_owner(&self, work: Hash64) -> Option<Hash64> {
         let route = self.kernel_route.as_ref()?;
         let key = key(b'W', &work.as_bytes());
         route.aux_row::<(Hash64, u64)>(TABLE, &key).map(|(owner, _)| owner).or_else(|| route.aux_row(TABLE, &key))
@@ -639,7 +639,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row::<(Hash64, u64)>(TABLE, &key(b'W', &work.as_bytes())).map(|(_, count)| count)
     }
 
-    pub(crate) fn qf1_final_attempt_owner(&self, attempt: &[u8; 32]) -> Option<Hash64> {
+    pub fn qf1_final_attempt_owner(&self, attempt: &[u8; 32]) -> Option<Hash64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &attempt_key(attempt))
     }
 

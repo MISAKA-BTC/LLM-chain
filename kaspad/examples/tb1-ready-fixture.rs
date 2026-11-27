@@ -65,6 +65,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     if command == "--read-moe2-worker-outputs" {
         return moe2_archive::observe(&state, &params, committed, rest);
     }
+    if command == "--read-paid-qf1" {
+        return paid_qf1::inspect(&params, &state, rest);
+    }
     if command == "--execute-paid-qf1" {
         return paid_qf1::execute(&params, &state, rest);
     }
@@ -425,7 +428,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-qf1" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

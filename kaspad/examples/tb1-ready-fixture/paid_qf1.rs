@@ -420,3 +420,38 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
 fn hex(bytes: &[u8]) -> String {
     faster_hex::hex_string(bytes)
 }
+
+pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let [close, rest @ ..] = args else {
+        return Err("expected CLOSE [CLAIM [WORK ATTEMPT]]".into());
+    };
+    if !params.private_paid_qf1() {
+        return Err("inspection requires the private paid profile".into());
+    }
+    let close = close.parse()?;
+    let point = state.last_point().ok_or("missing ledger point")?;
+    let mut status = serde_json::json!({"point":point.block,"daa":point.daa_score,"closeAccepted":state.tb1_exec_close_receipt(close).is_some(),
+        "certificate":state.tb1_exec_certificate(close).map(|r|r.certificate())});
+    if let [claim, remaining @ ..] = rest {
+        let claim = claim.parse()?;
+        status["original"] = serde_json::json!(state.qf1_original_receipt(claim));
+        status["draw"] = serde_json::json!(state.qf1_panel_draw(claim).map(|r| r.selected));
+        status["approval"] = serde_json::json!(state.qf1_panel_approval_block(claim));
+        status["replayVerified"] = serde_json::json!(
+            state.qf1_court_outcome(claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::ReplayVerified)
+        );
+        if let [work, attempt] = remaining {
+            let mut id = [0; 32];
+            if attempt.len() != 64 {
+                return Err("expected 32-byte attempt".into());
+            }
+            faster_hex::hex_decode(attempt.as_bytes(), &mut id)?;
+            status["workOwner"] = serde_json::json!(state.qf1_final_work_owner(work.parse()?));
+            status["attemptOwner"] = serde_json::json!(state.qf1_final_attempt_owner(&id));
+        } else if !remaining.is_empty() {
+            return Err("expected WORK ATTEMPT pair".into());
+        }
+    }
+    println!("{}", status);
+    Ok(())
+}
