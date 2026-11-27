@@ -8,7 +8,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from check_decoder_work import check_descriptor, exec_threshold, framed_input, hash64, require, same_json, tree, u32s, uint, work_ticket
+from check_decoder_work import check_descriptor, check_report, exec_threshold, framed_input, hash64, require, same_json, tree, u32s, uint, work_ticket
 from measure_decoder_quality import normalized
 
 
@@ -115,7 +115,37 @@ def recheck_court(trial, directory, checker):
             "sampled_ticket": record["work"]["ticket"], "position": sample["position"], "first_lane": sample["first_lane"]}
 
 
-def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None):
+def recheck_soak_panel(soak, desc, report, jobs, readout):
+    def sha256(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    attempts = soak["attempts"]
+    checked = 0
+
+    def compare(index, record):
+        nonlocal checked
+        require(index < len(attempts), "extra Panel record")
+        actual = {"attempt": record["attempt"], "ticket": record["work"]["ticket"],
+                  "stop": record["work"]["stop"], "output_ids": record["generated"],
+                  "input_tokens": len(record["input_ids"])}
+        require(all(same_json(value, attempts[index][key]) for key, value in actual.items()),
+                f"soak claim differs from Panel at record {index}")
+        checked += 1
+
+    require(sha256(jobs) == soak["jobs_sha256"], "soak assignment file differs")
+    panel_digest = sha256(report)
+    raw_digest = hashlib.sha256()
+    check_report(report, desc, jobs, readout, desc["digest"], observe=compare, readout_hash=raw_digest)
+    require(checked == len(attempts), "missing Panel records")
+    require(raw_digest.hexdigest() == soak["readout_sha256"], "soak Readout file differs")
+    require(panel_digest == sha256(report) and sha256(jobs) == soak["jobs_sha256"],
+            "Panel report or assignments changed during review")
+    return {"records": checked, "panel_report_sha256": panel_digest,
+            "jobs_sha256": soak["jobs_sha256"], "readout_sha256": raw_digest.hexdigest()}
+
+
+def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None, *, soak_panel=None, soak_jobs=None, soak_readout=None):
     sources = {}
 
     def load(role, path):
@@ -184,6 +214,10 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
             require(same_json(scores, q["accepted_counts"][label]), "quality counts differ from case results")
             quality[label] = {"responses": len(rows), "accepted": scores}
         result["quality"] = quality
+    panel_inputs = (soak_panel, soak_jobs, soak_readout)
+    if any(path is not None for path in panel_inputs):
+        require(soak_path is not None and all(path is not None for path in panel_inputs),
+                "Panel recheck requires soak summary, Panel report, jobs and Readout")
     if soak_path:
         soak = load("soak", soak_path)
         require(soak["model"] == model["source"] and soak["revision"] == model["revision"]
@@ -206,6 +240,8 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
                             "soak differs from the same quality attempt")
         result["sustained_execution"] = {key: soak[key] for key in
             ("scope", "records", "positions", "decisions", "runtime_sha256", "jobs_sha256", "usage", "readout_check")}
+        if soak_panel is not None:
+            result["sustained_execution"]["panel_claim_recheck"] = recheck_soak_panel(soak, desc, *panel_inputs)
         if "separate_panel_storage_replay" in soak:
             replay = soak["separate_panel_storage_replay"]
             for key in ("jobs_sha256", "readout_sha256", "artifact_sha256", "producer_report_sha256"):
@@ -242,7 +278,7 @@ if __name__ == "__main__":
     parser.add_argument("suite", type=Path)
     parser.add_argument("model_id")
     parser.add_argument("trial", type=Path, help="candidate trial or a collection keyed by HF source")
-    for flag in ("quality", "soak", "readout"):
+    for flag in ("quality", "soak", "readout", "soak-panel", "soak-jobs", "soak-readout"):
         parser.add_argument("--" + flag, type=Path)
     parser.add_argument("--court-directory", type=Path, help="retained End and Readout openings for this trial")
     parser.add_argument("--court-checker", type=Path, help="model-free checker used to recheck the retained openings")
@@ -251,7 +287,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout, args.court_directory, args.court_checker,
-                       args.jobs, args.fixed_target)
+                       args.jobs, args.fixed_target, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
     except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
         parser.exit(1, f"runtime review material: {error}\n")
