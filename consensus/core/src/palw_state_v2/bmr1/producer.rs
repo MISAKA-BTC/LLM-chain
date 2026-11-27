@@ -40,7 +40,7 @@ impl PalwChainStateV2 {
         prefix[0] = b'a';
         let mismatch = PalwStateV2Error::DeltaMismatch;
         route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)).try_fold(
-            0u128,
+            formula::supplement(self, bond, now)?,
             |sum, ((_, k), v)| {
                 let id: [u8; 64] = k[69..].try_into().map_err(|_| mismatch("invalid pending producer key"))?;
                 let (model, amount): (Hash64, u64) = borsh::from_slice(v).map_err(|_| mismatch("invalid pending producer balance"))?;
@@ -72,8 +72,15 @@ pub(in crate::palw_state_v2) fn move_escrow(
     after: Option<&PalwClaimStateV2>,
 ) -> Result<(), PalwStateV2Error> {
     let claim = before.or(after).expect("claim lifecycle edge");
-    if !builder.extras.private_common_admission || builder.params.bond_formula_v2_applies_at(claim.accepted_daa) {
+    if !builder.extras.private_common_admission {
         return Ok(());
+    }
+    if builder.params.bond_formula_v2_applies_at(claim.accepted_daa) {
+        let amount =
+            |c: &PalwClaimStateV2| u64::try_from(escrow_amount(builder, c)).map_err(|_| PalwStateV2Error::Overflow("priced escrow"));
+        let old = before.map(amount).transpose()?;
+        let new = after.map(amount).transpose()?;
+        return formula::claim_change(builder, claim.bond, id, claim.class_id, old, new);
     }
     let marker = key(b'x', &id.as_bytes());
     let index: Option<u64> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &marker));
@@ -175,7 +182,9 @@ pub(in crate::palw_state_v2) fn budget_closed(
     now: u64,
     until: u64,
 ) -> Result<(), PalwStateV2Error> {
-    let Some(row) = lot(&builder.state, id, bond)? else { return Ok(()) };
+    let Some(model) = lot(&builder.state, id, bond)?.map(|l| l.model).or(formula::model(&builder.state, bond, id)?) else {
+        return Ok(());
+    };
     let clock = key(b'i', &id.as_bytes());
     if builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, clock.clone()))) {
         return Ok(()); // Only the original closure sets the clock.
@@ -184,7 +193,7 @@ pub(in crate::palw_state_v2) fn budget_closed(
         return release_pending(builder, id, bond);
     }
     builder.write_kernel_row(TABLE, clock, Some(borsh::to_vec(&until).expect("fixed horizon")))?;
-    builder.write_kernel_row(TABLE, due(until, id), Some(borsh::to_vec(&(row.model, bond)).expect("fixed funding")))
+    builder.write_kernel_row(TABLE, due(until, id), Some(borsh::to_vec(&(model, bond)).expect("fixed funding")))
 }
 
 pub(in crate::palw_state_v2) fn release_pending(
@@ -192,6 +201,7 @@ pub(in crate::palw_state_v2) fn release_pending(
     id: Hash64,
     bond: PalwBondKeyV2,
 ) -> Result<(), PalwStateV2Error> {
+    formula::end_budget(builder, bond, id)?;
     let index = pending_key(bond, id);
     let Some((model, amount)) = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<(Hash64, u64)>(TABLE, &index)) else {
         return Ok(());
@@ -210,7 +220,9 @@ pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, now: 
         let (model, bond): (Hash64, PalwBondKeyV2) = borsh::from_slice(v).map_err(|_| invalid())?;
         let clock = key(b'i', &id.as_bytes());
         let until = route.aux_row(TABLE, &clock).ok_or_else(invalid)?;
-        if *k != due(until, id) || !lot(&builder.state, id, bond)?.is_some_and(|l| l.funding == bond && l.model == model) {
+        if *k != due(until, id)
+            || lot(&builder.state, id, bond)?.map(|l| l.model).or(formula::model(&builder.state, bond, id)?) != Some(model)
+        {
             return Err(invalid());
         }
         builder.write_kernel_row(TABLE, due(until, id), None)?;

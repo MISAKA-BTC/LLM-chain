@@ -2073,3 +2073,116 @@ fn bmr1_ordinary_mining_principal_tracks_real_claims_and_original_hold() {
         assert_eq!(released.reserved_exposure(&bond), 0);
     }
 }
+
+#[test]
+fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention() {
+    use crate::palw_bond_formula_v2::{PalwBondFormulaMirrorV2, PalwBondFormulaPolicyV2};
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    let mut budget = sliced(25);
+    let mut hold = PalwBondHoldPolicyV1::baseline_unapproved_v1();
+    hold.burst_window_daa = hold.daa_per_day;
+    budget.version = PALW_BOND_BUDGET_POLICY_VERSION_V3;
+    budget.window_daa = hold.window_daa(PalwHoldModeV1::PanelZero);
+    budget.hold = Some(hold);
+    budget.liability_hold_daa = 5;
+    let mut policy = PalwBondFormulaPolicyV2::unapproved_probe_v2();
+    policy.free_prompt.retention_hold_daa = 100;
+    policy.attempt.retention_hold_daa = 12;
+    let p = armed_with(budget, None).with_bond_formula_v2(Some(PalwBondFormulaMirrorV2 { from_daa: 100, policy }));
+    let (mut base, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    base.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h64(71), h64(72)), None, Default::default()));
+    let extras = PalwTransitionExtrasV1 { private_common_admission: true, ..Default::default() };
+    let mut init = TransitionBuilder::new(&base, &p, false, false, false, false, &extras);
+    common_admission::install_genesis_market(&mut init, h64(1), h64(11)).unwrap();
+    let fold = |parent: &PalwChainStateV2, point, objects: &[PalwConsensusObjectV2], work: PalwBlockWorkV3<'_>| {
+        let (s, d, _) = apply_palw_transition_v7(
+            parent,
+            &p,
+            None,
+            &point,
+            objects,
+            work,
+            &[],
+            Hash64::default(),
+            false,
+            false,
+            false,
+            false,
+            &extras,
+        )
+        .unwrap();
+        assert_replayable(&p, parent, &s, &d);
+        s
+    };
+    // A rider changes the lead's escrow while the budget still holds its original price.
+    // End that budget during review, then check the partial lot surviving the review.
+    let attempt = attempt(20, 1);
+    let lead_id = attempt_id_v2(&attempt.attempt);
+    let mined = fold(&init.state, PalwBlockContextV2 { subsidy: 50, ..ctx(2, 101, 2) }, &[], PalwBlockWorkV3::Attempt(&attempt));
+    let lead = mined.claim(&lead_id).unwrap();
+    let mut split = lead.clone();
+    split.escrowed_reward /= 2;
+    let mut staged = TransitionBuilder::new(&mined, &p, false, false, false, false, &extras);
+    staged.move_commitment(lead_id, lead, &split, 102).unwrap();
+    let expected = palw_claim_held_commitment_v1(&p, &split).unwrap();
+    let original = palw_claim_held_commitment_v1(&p, lead).unwrap();
+    assert!(original > expected);
+    assert_eq!(staged.state.bmr1_producer_tail(lead.bond, 102).unwrap(), original - expected);
+    use crate::palw_tb1::mad2_admission::review::{Action, Record, Terms};
+    let case = Record {
+        terms: Terms {
+            action: Action::Open,
+            case_id: h64(77),
+            model: lead.class_id,
+            artifact: h64(11),
+            parent: h64(3),
+            predecessor: None,
+            sequence: 1,
+            deadline: 150,
+        },
+        block: h64(4),
+    };
+    bmr1::review_hold::open(&mut staged, case, 103).unwrap();
+    staged
+        .write_kernel_row(
+            qf1_terminal_court::TABLE,
+            qf1_terminal_court::key(b'Y', &lead.class_id.as_bytes()),
+            Some(borsh::to_vec(&case).unwrap()),
+        )
+        .unwrap();
+    staged.bond_budget_close_v1(&lead_id, 105).unwrap();
+    bmr1::producer::sweep(&mut staged, 115).unwrap();
+    assert_eq!(staged.state.bmr1_review_balance(lead.bond, 115).unwrap(), (original as u64, (original - expected) as u64));
+    assert_eq!(staged.state.bmr1_producer_tail(lead.bond, 115).unwrap(), 0);
+    bmr1::review_hold::expire(&mut staged, 150).unwrap();
+    assert_eq!(u128::from(staged.state.bmr1_source(lead.bond).unwrap().reserved), expected);
+
+    let id = h64(0xfc);
+    let bond = bond_key(1);
+    let accepted = fold(&init.state, ctx(2, 101, 2), &[fp_commit(0xfc, 40, 2)], PalwBlockWorkV3::None);
+    let original = accepted.bond_budget().unwrap().claim_row(&id).unwrap().liability_sompi;
+    assert!(original > accepted.claim(&id).unwrap().reserved);
+    assert_eq!(u128::from(accepted.bmr1_source(bond).unwrap().reserved), original);
+    assert_eq!(accepted.bmr1_producer_tail(bond, 101).unwrap(), 0);
+    let seats = vec![PalwPanelSeatV2 { bond, operator_id: h64(90) }];
+    let bound = fold(
+        &accepted,
+        ctx(3, 102, 3),
+        &[PalwConsensusObjectV2::PanelBound { claim: id, anchor: h64(77), seats }],
+        PalwBlockWorkV3::None,
+    );
+    let licensed =
+        fold(&bound, ctx(4, 103, 4), &[PalwConsensusObjectV2::ReceiptLicensed { claim: id, receipts: vec![] }], PalwBlockWorkV3::None);
+    let final_state = fold(&licensed, ctx(5, 124, 5), &[], PalwBlockWorkV3::None);
+    assert_eq!(final_state.bmr1_producer_tail(bond, 124).unwrap(), original);
+    let first = fold(&final_state, ctx(6, 130, 6), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 0)));
+    assert!(first.bond_budget().unwrap().claim_row(&id).unwrap().open);
+    let last = fold(&first, ctx(7, 131, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
+    assert_eq!(last.bond_budget().unwrap().kept_liability_v1(&bond), original);
+    let held = fold(&last, ctx(8, 200, 8), &[], PalwBlockWorkV3::None);
+    assert_eq!(held.bmr1_producer_tail(bond, 200).unwrap(), original);
+    let released = fold(&held, ctx(9, 201, 9), &[], PalwBlockWorkV3::None);
+    assert_eq!(released.bmr1_producer_tail(bond, 201).unwrap(), 0);
+    assert_eq!(released.bmr1_source(bond).unwrap().reserved, 0);
+    assert_eq!(released.bond_budget().unwrap().kept_liability_v1(&bond), 0);
+}

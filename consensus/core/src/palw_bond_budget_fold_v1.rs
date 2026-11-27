@@ -1162,6 +1162,11 @@ impl TransitionBuilder<'_> {
         out.map_err(|why| {
             PalwStateV2Error::BondBudgetRefused(format!("bond {bond:?}: the planned reservation could not be committed: {why}"))
         })?;
+        if self.extras.private_common_admission && self.params.bond_formula_v2_applies_at(plan.accepted_daa)
+            && matches!(plan.origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Rider | PalwBudgetOriginV1::FreePrompt)
+        {
+            super::bmr1::formula::bind_budget(self, bond, claim_id)?;
+        }
         if matches!(plan.origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Rider) {
             self.hold_issuer_income_v1(ctx, claim_id)?;
         }
@@ -2067,6 +2072,10 @@ impl TransitionBuilder<'_> {
         let carve = self.params.worker_carve_at(ctx.subsidy, self.extras.escrow_carve);
         let bond = self.state.claims.get(claim_id).map(|c| c.bond).ok_or(PalwStateV2Error::MissingClaim(*claim_id))?;
         let hold_until = self.bond_budget_liability_hold_until_v1(ctx.daa_score);
+        // In the private priced cohort the last spend closes the same native
+        // liability (including its retention floor) as any other terminal.
+        let priced = last_quantum && self.extras.private_common_admission
+            && super::bmr1::formula::tracked(&self.state, bond, *claim_id)?;
         // Strict: checked whole before either is taken.
         let budget = self.state.bond_budget.as_ref().expect("checked");
         let short = |dim, need: u128| budget.remaining(claim_id, dim).is_some_and(|left| left < need);
@@ -2089,13 +2098,15 @@ impl TransitionBuilder<'_> {
                 debug_assert!(matches!((blocks, reward), (Some(Ok(_)), Some(Ok(_)))), "checked whole above");
                 let weight =
                     budget.consume(claim_id, PalwBudgetDimV1::FinalWeight, per_quantum, false, j).and_then(Result::ok).unwrap_or(0);
-                if last_quantum {
+                if last_quantum && !priced {
                     budget.close_at(claim_id, Some(hold_until), j);
                 }
                 weight
             })?
             .expect("checked");
-        if last_quantum && self.extras.private_common_admission {
+        if last_quantum && priced {
+            self.bond_budget_close_v1(claim_id,ctx.daa_score)?;
+        } else if last_quantum && self.extras.private_common_admission {
             super::bmr1::producer::budget_closed(self, *claim_id, bond, ctx.daa_score, hold_until)?;
         }
         Ok(granted)

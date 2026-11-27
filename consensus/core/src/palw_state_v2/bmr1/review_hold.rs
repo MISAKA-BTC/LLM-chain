@@ -100,7 +100,7 @@ fn each_lot(builder: &mut TransitionBuilder<'_>, r: Record, units: u32, open: bo
             }
             (total.checked_add(lot.remaining).ok_or(INVALID)?, detached)
         } else {
-            let mut detached = detached;
+            let mut detached = detached.checked_sub(formula::close_review(builder, lot)?).ok_or(INVALID)?;
             if !lot.held {
                 let source = builder.state.bmr1_source(bond).ok_or(INVALID)?;
                 let (source, released) = source.release(lot, r.terms.deadline, false, lot.sequence).map_err(|_| INVALID)?;
@@ -174,4 +174,21 @@ pub(super) fn reattach(builder: &mut TransitionBuilder<'_>, r: Record, lot: Lot)
     let balance = (total, detached.checked_sub(lot.remaining).ok_or(INVALID)?);
     builder.write_kernel_row(TABLE, key, Some(borsh::to_vec(&balance).expect("fixed review balance")))?;
     Ok(Lot { held: true, sequence: lot.sequence.checked_add(1).ok_or(INVALID)?, ..lot })
+}
+
+pub(super) fn change_detached(
+    builder: &mut TransitionBuilder<'_>,
+    r: Record,
+    bond: PalwBondKeyV2,
+    old: u64,
+    new: u64,
+) -> Result<(), PalwStateV2Error> {
+    if old == new {
+        return Ok(());
+    }
+    let k = balance_key(bond, r);
+    let (total, detached): (u64, u64) =
+        builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &k)).ok_or(INVALID)?;
+    let next = detached.checked_sub(old).and_then(|n| n.checked_add(new)).filter(|n| *n <= total).ok_or(INVALID)?;
+    builder.write_kernel_row(TABLE, k, Some(borsh::to_vec(&(total, next)).expect("fixed review balance")))
 }

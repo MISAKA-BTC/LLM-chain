@@ -92,6 +92,7 @@ wire_struct!(PanelCertificateReceipt; Hash64, Hash64, Hash64, [u8; 64], [u8; 32]
 wire_struct!(RetainedPanelDraw; Hash64, [(Hash64, u64); 3], u32, u8);
 wire_struct!(PanelCloseReceipt; Hash64, Hash64, Hash64, Hash64, Tb1MiningClosure);
 wire_struct!(PanelMaterialCase; Hash64, u64, [u8; 32], Hash64, u64, u64, bool);
+wire_struct!(super::bmr1::formula::Exposure; Hash64, u64, u64, u64, bool);
 wire_struct!(Qf1PanelOriginal; Hash64, u64, Hash64, Hash64);
 
 /// Handoff owned by the successful mining Final transition. Evaluation-only
@@ -104,6 +105,8 @@ pub struct Fow1SuccessfulFinalV1 {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.len() == 133 && key[0] == b'f' { return super::bmr1::formula::Exposure::scan_native_wire_v1(frame); }
+    if key.len() == 77 && key[0] == b'c' { return Hash64::scan_native_wire_v1(frame); }
     if key.len() == 133 && key[0] == b'a' { return <(Hash64,u64)>::scan_native_wire_v1(frame); }
     if key.len() == 73 && key[0] == b'Q' { return <(Hash64,PalwBondKeyV2)>::scan_native_wire_v1(frame); }
     if key.len() == 73 && key[0] == b'G' { return u32::scan_native_wire_v1(frame); }
