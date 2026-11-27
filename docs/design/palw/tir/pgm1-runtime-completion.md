@@ -582,6 +582,8 @@ palw-tir-generate "$artifact" --attempt-frame "$frame" --expect-decoder "$digest
 
 審査側で独立に固定したジョブを `--jobs` に渡すと、各 attempt の challenge と入力を正規フレームに並べ、Input Root と入力数を再計算する。固定 target 付き試行では `--fixed-target` で審査側の閾値と照合できる。
 
+連続試験の全 claim を後から再検査する場合は、候補試験に `--review-directory review` を渡す。検査が完了すると、一つのディレクトリに `jobs.json`、生成側の `producer/report.json` と `producer/readout.i32le`、再実行側の `panel/report.json`、局所検査資料の `court/` が揃う。保存先には新しい名前を指定する。途中で失敗した試験はこの名前で公開されない。
+
 候補試験に `--court-directory openings` を付けると、全 claim の End 開示と、指定した Readout の Trace タイル・行開示を、検査が成功した後でまとめて保存する。審査側では同じ trial JSON と固定 suite を用い、モデルを取得せずに次のコマンドで再検査できる。各ファイルのサイズと SHA-256 を照合し、外部の Court 検査器に decoder・attempt・Ticket と座標を渡して評価する。結果には実際に使った検査器の SHA-256、End の件数、Readout の検査対象を記録する。
 
 ```sh

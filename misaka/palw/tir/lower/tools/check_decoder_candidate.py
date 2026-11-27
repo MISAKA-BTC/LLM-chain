@@ -348,20 +348,37 @@ if __name__ == "__main__":
     parser.add_argument("--readout-sample", type=readout_coordinate, default=(0, 0, 0), metavar="RECORD,DECISION,FIRST_LANE",
                         help="check the 64-lane Readout tile at this zero-based batch coordinate")
     parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory and staged output sizes at record boundaries to stderr")
-    parser.add_argument("--court-directory", type=Path, help="publish checked End and sampled Readout files to this new directory")
+    outputs = parser.add_mutually_exclusive_group()
+    outputs.add_argument("--review-directory", type=Path, help="publish checked producer, Panel, assigned jobs and Court files together")
+    outputs.add_argument("--court-directory", type=Path, help="publish checked End and sampled Readout files to this new directory")
     args = parser.parse_args()
     with ExitStack() as temporary:
         try:
-            work = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="palw-candidate-")))
-            court = None
+            destination = args.review_directory or args.court_directory
+            if destination is not None:
+                require(not destination.exists(), "evidence destination already exists")
+            parent = args.review_directory.parent if args.review_directory is not None else None
+            work = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="palw-candidate-", dir=parent)))
+            staging = work
             if args.court_directory is not None:
-                require(not args.court_directory.exists(), "Court destination already exists")
-                staging = temporary.enter_context(tempfile.TemporaryDirectory(dir=args.court_directory.parent))
-                court = Path(staging) / "evidence"
-                court.mkdir()
+                staging = Path(temporary.enter_context(tempfile.TemporaryDirectory(dir=args.court_directory.parent)))
+            bundle = staging / "evidence"
+            court = None
+            if destination is not None:
+                bundle.mkdir()
+                court = bundle
+                if args.review_directory is not None:
+                    court = bundle / "court"
+                    court.mkdir()
             result = measure(args, work, court)
-            if court is not None:
-                court.rename(args.court_directory)
+            if args.review_directory is not None:
+                assigned = bundle / "jobs.json"
+                shutil.copyfile(args.jobs, assigned)
+                require(file_hash(assigned) == result["jobs_sha256"], "assigned jobs changed before publication")
+                for role in ("producer", "panel"):
+                    (work / role).rename(bundle / role)
+            if destination is not None:
+                bundle.rename(destination)
         except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError, struct.error) as error:
             parser.exit(1, f"candidate check failed: {error}\n")
     print(json.dumps(result, indent=2))
