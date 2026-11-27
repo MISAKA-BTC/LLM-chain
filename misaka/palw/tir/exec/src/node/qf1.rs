@@ -3,6 +3,7 @@
 //! semantics requires the separate lowering/instance assessment.
 pub mod cost_review;
 pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillUsage, kv_spill_capacity};
+mod progress;
 mod trace;
 use super::{TirArtifactV1, memory, positive_court::greedy_index};
 use crate::{NodeValue, Slice, StepSink, TirExecutor};
@@ -12,6 +13,8 @@ use kaspa_consensus_core::{
     palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
     palw_tir_step_v1::PalwTirStepSpaceV1,
 };
+use progress::Progress;
+pub use progress::{RunPhase, RunProgress};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -63,6 +66,7 @@ pub struct LocalInstance<'a> {
     archive: Option<(std::path::PathBuf, u64)>,
     kv_spill: Option<(u64, u64)>,
     control: RunControl,
+    observer: Option<progress::ProgressObserver<'a>>,
     work_model: OnceLock<Result<WorkModel, String>>,
 }
 
@@ -140,6 +144,7 @@ impl<'a> LocalInstance<'a> {
             archive: None,
             kv_spill: None,
             control: RunControl::new(None),
+            observer: None,
             work_model,
         })
     }
@@ -208,7 +213,7 @@ impl<'a> LocalInstance<'a> {
     /// Non-paying replay from an empty KV history. The context supplies the
     /// pre-registered leaf budget and this attempt's local memory attribution.
     pub fn replay(&self, prompt: &[u32], limit: u32, max_leaves: u64, job: Hash64, seed: [u8; 32]) -> Result<LocalAnswer, String> {
-        self.drive(prompt, limit, max_leaves, job, seed, None, None)
+        self.tracked(job, seed, |p| self.drive(prompt, limit, max_leaves, p, None, None))
     }
 
     pub fn replay_trace(
@@ -220,9 +225,34 @@ impl<'a> LocalInstance<'a> {
         seed: [u8; 32],
         request: TraceRequest,
     ) -> Result<LocalTrace, String> {
-        let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
-        let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None)?;
-        trace.finish(answer)
+        self.replay_trace_with_ticket(prompt, limit, max_leaves, job, seed, request, None)
+    }
+
+    /// Compare an independently supplied Original ticket before reporting a ready result.
+    pub fn replay_trace_with_ticket(
+        &self,
+        prompt: &[u32],
+        limit: u32,
+        max_leaves: u64,
+        job: Hash64,
+        seed: [u8; 32],
+        request: TraceRequest,
+        expected_ticket: Option<[u8; 32]>,
+    ) -> Result<LocalTrace, String> {
+        self.tracked(job, seed, |p| {
+            let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
+            let answer = self.drive(prompt, limit, max_leaves, p, Some(&mut trace), None)?;
+            let result = trace.finish(answer, p)?;
+            p.state.host_reserved_bytes = 0;
+            if let Some(ticket) = expected_ticket {
+                p.record(RunPhase::CompareOriginal);
+                self.control.check()?;
+                if result.ticket != ticket {
+                    return Err("complete replay differs from external Original ticket".into());
+                }
+            }
+            Ok(result)
+        })
     }
 
     /// Construct the Original with one numerical execution. Stop fixes the
@@ -238,10 +268,12 @@ impl<'a> LocalInstance<'a> {
         open: Option<u64>,
     ) -> Result<LocalTrace, String> {
         let request = TraceRequest { context_digest, answer_len: limit, open };
-        let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
-        trace.buffer_until_stop(self)?;
-        let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None)?;
-        trace.finish(answer)
+        self.tracked(job, seed, |p| {
+            let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
+            trace.buffer_until_stop(self)?;
+            let answer = self.drive(prompt, limit, max_leaves, p, Some(&mut trace), None)?;
+            trace.finish(answer, p)
+        })
     }
 
     fn drive(
@@ -249,8 +281,7 @@ impl<'a> LocalInstance<'a> {
         prompt: &[u32],
         limit: u32,
         max_leaves: u64,
-        job: Hash64,
-        seed: [u8; 32],
+        progress: &mut Progress<'_>,
         mut trace: Option<&mut Trace>,
         verified_prefix: Option<&misaka_palw_tir::RunState>,
     ) -> Result<LocalAnswer, String> {
@@ -265,8 +296,8 @@ impl<'a> LocalInstance<'a> {
         let class = self.artifact.class()?;
         let facts = PalwTirJobFactsV1::of(&class, &self.space.program, self.identity.class);
         let mut ctx = palw_tir_job_context_v1(&facts, (len, limit));
-        ctx.job_id = job;
-        ctx.execution_seed = seed;
+        ctx.job_id = progress.state.job;
+        ctx.execution_seed = progress.state.attempt;
         ctx.prompt_token_ids_hash =
             kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_root_v1(prompt).map_err(|e| e.to_string())?;
         self.space.leaf_count_capped(&ctx, max_leaves).map_err(|e| e.to_string())?;
@@ -298,15 +329,15 @@ impl<'a> LocalInstance<'a> {
             + 32768
             + u64::from(limit) * size_of::<u32>() as u64
             + 2 * chunks * size_of::<palw_qf1::readout_chunks::HashChunk>() as u64;
-        let lease = memory::reserve_v1(
-            &memory::memory_reserver_v1(),
-            "tir-qf1-local",
-            self.identity.class,
-            &ctx,
-            need.checked_add(extra)
-                .and_then(|n| n.checked_add(trace.as_deref().map_or(0, Trace::buffer_reservation)))
-                .ok_or("QF1 memory quote overflow")?,
-        )?;
+        let quote = need
+            .checked_add(extra)
+            .and_then(|n| n.checked_add(trace.as_deref().map_or(0, Trace::buffer_reservation)))
+            .ok_or("QF1 memory quote overflow")?;
+        progress.state.host_quote_bytes = quote;
+        let lease = memory::reserve_v1(&memory::memory_reserver_v1(), "tir-qf1-local", self.identity.class, &ctx, quote)?;
+        if lease.is_some() {
+            progress.state.host_reserved_bytes = quote;
+        }
         if let Some(trace) = trace.as_deref_mut() {
             trace.open_spool(prompt)?;
         }
@@ -326,13 +357,18 @@ impl<'a> LocalInstance<'a> {
             .map(|(host, disk)| crate::exec::kv_spill::KvSpill::open(&mut exec, len + limit - 1, host, disk))
             .transpose()
             .map_err(|e| e.to_string())?;
-        let mut cpu_retry = None;
         let mut token = last;
-        for &id in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")? {
-            if let Some(reason) = trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device, &self.control)? {
-                cpu_retry = Some(CpuRetry { position: exec.pos() - 1, reason });
-            }
+        progress.state.position_committed = exec.pos();
+        if exec.pos() < len - 1 {
+            progress.record(RunPhase::Prefill);
         }
+        for &id in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")? {
+            trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device, &self.control, progress)?;
+            progress.state.position_committed = exec.pos();
+            progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
+            progress.record(RunPhase::Prefill);
+        }
+        progress.record(RunPhase::Decision);
         let mut sink = Prediction {
             argmax: self.readout.argmax(),
             selected: None,
@@ -343,11 +379,7 @@ impl<'a> LocalInstance<'a> {
         let mut readout = if trace.is_some() { Readout::default() } else { Readout::digest_only() };
         let mut tokens = Vec::with_capacity(limit as usize);
         loop {
-            if let Some(reason) =
-                trace::step(&mut exec, pager.as_mut(), token, Some(&mut sink), trace.as_deref_mut(), &device, &self.control)?
-            {
-                cpu_retry = Some(CpuRetry { position: exec.pos() - 1, reason });
-            }
+            trace::step(&mut exec, pager.as_mut(), token, Some(&mut sink), trace.as_deref_mut(), &device, &self.control, progress)?;
             if sink.next != ROLES {
                 return Err("QF1 incomplete producer sequence".into());
             }
@@ -371,14 +403,19 @@ impl<'a> LocalInstance<'a> {
                 trace.decision(tokens.len() as u32, exec.pos() - 1, token, max, self.readout.argmax().1)?;
             }
             tokens.push(token);
+            progress.state.position_committed = exec.pos();
+            progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
+            progress.record(RunPhase::Decision);
             if palw_qf1::is_eos(token) || tokens.len() == limit as usize {
                 break;
             }
         }
+        progress.record(RunPhase::StopReadout);
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
-        let answer = LocalAnswer { tokens, stop, processed_positions: exec.pos(), cpu_retry, z };
+        let answer = LocalAnswer { tokens, stop, processed_positions: exec.pos(), cpu_retry: progress.state.cpu_retry, z };
         if let Some(trace) = trace {
+            progress.record(RunPhase::TraceRecords);
             trace.kv_spill = pager.map(|p| p.usage);
             trace.resolve_length(self, answer.tokens.len() as u32, max_leaves)?;
             trace.end(&answer, &chunks)?;
@@ -442,14 +479,26 @@ mod control_tests {
         assert_eq!(expired.replay(&[9, 2], 3, 400000, id, [3; 32]).err().as_deref(), Some("QF1 execution deadline exceeded"));
 
         let control = RunControl::new(None);
-        let instance = bind().with_run_control(control.clone()).with_retained_trace(staging.path(), 128 << 20).unwrap();
-        let request = TraceRequest { context_digest: id, answer_len: 3, open: Some(1) };
-        let mut trace = Trace::begin(&instance, &[9, 2], 3, 400000, [3; 32], request).unwrap();
-        trace.buffer_until_stop(&instance).unwrap();
-        let answer = instance.drive(&[9, 2], 3, 400000, id, [3; 32], Some(&mut trace), None).unwrap();
-        assert_eq!(staging.path().read_dir().unwrap().count(), 1);
-        std::thread::spawn(move || control.cancel()).join().unwrap();
-        assert_eq!(trace.finish(answer).err().as_deref(), Some("QF1 execution cancelled"));
+        let events = std::sync::Mutex::new(Vec::new());
+        let instance =
+            bind().with_run_control(control.clone()).with_retained_trace(staging.path(), 128 << 20).unwrap().with_progress_observer(
+                |p, reason| {
+                    events.lock().unwrap().push((*p, reason.map(ToOwned::to_owned)));
+                    if p.phase == RunPhase::Publish && reason.is_none() {
+                        assert_eq!(staging.path().read_dir().unwrap().count(), 1);
+                        std::thread::scope(|scope| scope.spawn(|| control.cancel()).join().unwrap());
+                    }
+                },
+            );
+        let result = instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, Some(1));
+        let events = events.lock().unwrap();
+        let (p, reason) = events.last().unwrap();
+        assert_eq!(p.phase, RunPhase::Publish);
+        assert!(p.root_sealed && !p.material_durable);
+        assert_eq!(p.position_committed, 3);
+        assert_eq!(reason.as_deref(), Some("QF1 execution cancelled"));
+        assert!(!events.iter().any(|(p, _)| p.phase == RunPhase::ResultReady));
+        assert_eq!(result.err().as_deref(), Some("QF1 execution cancelled"));
         assert_eq!(staging.path().read_dir().unwrap().count(), 0);
         assert!(bind().replay(&[9, 2], 3, 400000, id, [3; 32]).is_ok());
     }

@@ -134,6 +134,7 @@ struct TraceOptions<'a> {
     retention: Option<(&'a Path, u64)>,
     body_bytes: Option<usize>,
     timeout_ms: Option<u64>,
+    progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
     expected: Option<(u32, [u8; 32])>,
 }
@@ -159,6 +160,10 @@ impl<'a> TraceOptions<'a> {
                 }
                 [flag, bytes, rest @ ..] if flag == "--metal-buffer-bytes" && options.metal_bytes.is_none() => {
                     options.metal_bytes = Some(bytes.parse()?);
+                    rest
+                }
+                [flag, ms, rest @ ..] if flag == "--progress-ms" && options.progress_ms.is_none() => {
+                    options.progress_ms = Some(ms.parse()?);
                     rest
                 }
                 [flag, ms, rest @ ..] if flag == "--timeout-ms" && options.timeout_ms.is_none() => {
@@ -252,16 +257,50 @@ fn replay(
         let deadline = exec_start.checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")?;
         local = local.with_run_control(misaka_palw_tir_exec::node::qf1::RunControl::new(Some(deadline)));
     }
+    if let Some(ms) = options.progress_ms {
+        use misaka_palw_tir_exec::fused::metal;
+        let interval = std::time::Duration::from_millis(ms.get());
+        let last = std::sync::Mutex::new(None);
+        let artifact = &a;
+        let configured_metal = metal::metal_enabled();
+        let heap_budget = options.metal_bytes;
+        local = local.with_progress_observer(move |state, error| {
+            let mut last = last.lock().unwrap();
+            let now = std::time::Instant::now();
+            let key = (state.phase, state.cpu_retry);
+            if error.is_none() && last.is_some_and(|(k, t)| k == key && now.duration_since(t) < interval) {
+                return;
+            }
+            *last = Some((key, now));
+            let heap = configured_metal.then(metal::metal_buffer_stats);
+            let row = json!({
+                "schema_version": 1, "purpose": "fow1-conformance", "logical_profile": "QF1",
+                "contract_identity": id.descriptor.to_string(), "job": state.job.to_string(),
+                "attempt": kaspa_hashes::Hash::from_bytes(state.attempt).to_string(),
+                "elapsed_ms": now.duration_since(exec_start).as_millis(),
+                "phase": state.phase.as_str(), "position_committed": state.position_committed,
+                "backend": if configured_metal && state.cpu_retry.is_none() { "metal-projections" } else { "cpu" },
+                "memory_mode": if weight_budget.is_some() { "streamed" } else { "mapped" },
+                "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
+                "process_metal_heap_budget_bytes": heap_budget,
+                "process_metal_heap_peak_reserved_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_reserved_bytes),
+                "process_metal_heap_peak_allocated_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_allocated_bytes),
+                "artifact_logical_read_bytes": artifact.residency_stats().map(|s|s.bytes_read),
+                "process_host_to_shared_copy_bytes": heap.as_ref().map(|s|s.host_to_shared_copy_bytes),
+                "trace_spool_bytes": state.trace_spool_bytes, "root_sealed": state.root_sealed,
+                "material_durable": state.material_durable, "mining_eligible": false,
+                "cpu_retry_position": state.cpu_retry.map(|r| r.position),
+                "cpu_retry_reason": state.cpu_retry.map(|r| format!("{:?}", r.reason)), "reason": error,
+            });
+            let _ = writeln!(io::stderr().lock(), "{row}");
+        });
+    }
     let (answer, trace_result) = if trace {
         let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
         let run = match options.expected {
             Some((answer_len, ticket)) => {
                 let request = misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: context, answer_len, open: Some(1) };
-                let replay = local.replay_trace(&ids, limit, cap, job, [0; 32], request)?;
-                if replay.ticket != ticket {
-                    return Err("complete replay differs from external Original ticket".into());
-                }
-                replay
+                local.replay_trace_with_ticket(&ids, limit, cap, job, [0; 32], request, Some(ticket))?
             }
             None => local.produce_trace(&ids, limit, cap, job, [0; 32], context, Some(1))?,
         };
@@ -501,7 +540,7 @@ fn main() -> Result<()> {
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",

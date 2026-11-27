@@ -14,10 +14,12 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     let input = [9, 2];
     let limit = 3;
     let caps = kv_spill_capacity(artifact.plan(), 4).unwrap();
+    let events = std::sync::Mutex::new(Vec::new());
     let instance = LocalInstance::bind(&artifact, id, norm, &[id; ROLES])
         .unwrap()
         .with_kv_spill(caps.host_payload_bytes, caps.disk_bytes)
         .unwrap()
+        .with_progress_observer(|state, _| events.lock().unwrap().push(*state))
         .with_retained_trace(dir.path(), 128 << 20)
         .unwrap();
     let produce = || instance.produce_trace(&input, limit, 400000, id, [3; 32], id, Some(1)).unwrap();
@@ -28,6 +30,7 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     for known in [false, true] {
         // The prefill position has no head. The first prediction succeeds,
         // then the second projection fails after all residuals and KV rows.
+        events.lock().unwrap().clear();
         command_fault::AFTER.set(Some(1));
         let run = if known {
             instance
@@ -37,6 +40,18 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
             produce()
         };
         assert_eq!(run.answer.cpu_retry, Some(CpuRetry { position: 2, reason: crate::fused::metal::MetalFailure::Command }));
+        let events = events.lock().unwrap();
+        let decisions = events.iter().filter(|p| p.phase == RunPhase::Decision).map(|p| p.position_committed).collect::<Vec<_>>();
+        assert_eq!(decisions, [1, 2, 3]);
+        let retries: Vec<_> = events.iter().filter(|p| p.phase == RunPhase::RetryCpu).collect();
+        assert_eq!(retries.len(), 1);
+        assert_eq!(retries[0].position_committed, 2);
+        assert_eq!(retries[0].cpu_retry, run.answer.cpu_retry);
+        let ready = events.last().unwrap();
+        assert_eq!(ready.phase, RunPhase::ResultReady);
+        assert_eq!(ready.cpu_retry, run.answer.cpu_retry);
+        assert!(ready.root_sealed);
+        assert_eq!(ready.material_durable, !known);
         assert!(metal_enabled());
         assert_eq!(run.answer.tokens, cpu.answer.tokens);
         assert_eq!(run.answer.z, cpu.answer.z);
@@ -77,13 +92,22 @@ fn private_8b_recovers_matching_external_ticket() {
                 .is_ok_and(|r| r.instance_descriptor(manifest, class_id, &scales).to_string() == source["local_descriptor"])
         })
         .unwrap();
-    let instance = LocalInstance::bind(&artifact, manifest, norm, &scales).unwrap().with_kv_spill(12800, 294912).unwrap();
+    let stages = std::sync::Mutex::new(Vec::new());
+    let instance = LocalInstance::bind(&artifact, manifest, norm, &scales)
+        .unwrap()
+        .with_kv_spill(12800, 294912)
+        .unwrap()
+        .with_progress_observer(|p, _| stages.lock().unwrap().push((p.phase, p.position_committed)));
     let job = keyed(b"MISAKA/private/QF1/replay-job/v1", class_id.as_byte_slice());
     let context = keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
     set_metal_backend(true).unwrap();
     command_fault::AFTER.set(Some(4000));
     let run = instance.produce_trace(&[151644, 8948], 1, 32000000, job, [0; 32], context, Some(1)).unwrap();
     assert_eq!(run.answer.cpu_retry, Some(CpuRetry { position: 1, reason: crate::fused::metal::MetalFailure::Command }));
+    let stages = stages.lock().unwrap();
+    let retried: Vec<_> = stages.iter().filter(|(phase, _)| *phase == RunPhase::RetryCpu).copied().collect();
+    assert_eq!(retried, [(RunPhase::RetryCpu, 1)]);
+    assert_eq!(stages.last(), Some(&(RunPhase::ResultReady, 2)));
     assert_eq!(run.answer.tokens, [43323]);
     assert_eq!(Hash64::from_bytes(run.answer.z).to_string(), source["readout_z"]);
     for (i, r) in run.roots.iter().enumerate() {

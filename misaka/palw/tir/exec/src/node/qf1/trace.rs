@@ -226,6 +226,10 @@ impl Trace {
         Ok(())
     }
 
+    pub(super) fn written_spool_bytes(&self) -> u64 {
+        self.buffered.as_ref().map_or(0, |s| s.usage().written_bytes)
+    }
+
     pub(super) fn buffer_reservation(&self) -> u64 {
         // During a retryable position keep at most five cloned Merkle paths
         // (frontier plus four openings), or one producer checksum checkpoint.
@@ -410,7 +414,8 @@ impl Trace {
         Ok(())
     }
 
-    pub(super) fn finish(mut self, answer: LocalAnswer) -> Result<LocalTrace, String> {
+    pub(super) fn finish(mut self, answer: LocalAnswer, progress: &mut super::Progress<'_>) -> Result<LocalTrace, String> {
+        progress.record(super::RunPhase::MerkleSeal);
         let (y, z) = self.tail.ok_or("missing QF1 End")?;
         let (trace, [siblings, stop_path, chunk_path, end_path]) = match &mut self.archive {
             Some(archive) => archive.finish_tree(self.tree, &self.control)?,
@@ -419,8 +424,13 @@ impl Trace {
         let roots = [self.input, y, z, trace];
         let ticket = palw_qf1::ticket(roots.each_ref())?;
         self.control.check()?;
+        progress.state.root_sealed = true;
+        if self.archive.is_some() {
+            progress.record(super::RunPhase::Publish);
+        }
         let retained_generation =
             self.archive.map(|a| a.publish(self.s, &roots, ticket, &answer, &self.control)).transpose().map_err(|e| e.to_string())?;
+        progress.state.material_durable = retained_generation.is_some();
         let opening = self.opening.map(|(index, record)| TraceOpening { index, record, siblings });
         let stop_opening = TraceOpening {
             index: self.layout.count - 2 - u64::from(self.layout.chunks),
@@ -507,7 +517,8 @@ pub(super) fn step(
     mut trace: Option<&mut Trace>,
     device: &crate::fused::metal::AttemptDevice,
     control: &super::RunControl,
-) -> Result<Option<crate::fused::metal::MetalFailure>, String> {
+    progress: &mut super::Progress<'_>,
+) -> Result<(), String> {
     control.check()?;
     let pos = exec.pos();
     let mark = if device.can_retry() { trace.as_deref().map(Trace::position_mark) } else { None };
@@ -529,7 +540,7 @@ pub(super) fn step(
         }
     };
     match run(trace.as_deref_mut()) {
-        Ok(()) => Ok(None),
+        Ok(()) => Ok(()),
         Err(e) => {
             control.check()?;
             let Some(reason) = device.resume_cpu() else {
@@ -538,8 +549,10 @@ pub(super) fn step(
             if let (Some(t), Some(mark)) = (trace.as_deref_mut(), mark) {
                 t.rewind_position(mark)?;
             }
-            run(trace).map_err(|e| e.to_string())?;
-            Ok(Some(reason))
+            progress.state.cpu_retry = Some(super::CpuRetry { position: pos, reason });
+            progress.record(super::RunPhase::RetryCpu);
+            control.check()?;
+            run(trace).map_err(|e| e.to_string())
         }
     }
 }

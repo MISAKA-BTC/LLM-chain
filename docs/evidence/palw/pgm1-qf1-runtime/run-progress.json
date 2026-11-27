@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "scope": "Private QF1 8B retained Original with bounded unified Metal heap and progress on stderr",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "generation_limit": 1,
+  "progress_interval_ms": 100,
+  "reference_ticket": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+  "reference_four_roots_matched": true,
+  "reference_tokens_readout_and_stop_matched": true,
+  "transitions": [
+    {
+      "phase": "preflight",
+      "position_committed": 0,
+      "elapsed_ms": 0,
+      "trace_spool_bytes": 0,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "prefill",
+      "position_committed": 0,
+      "elapsed_ms": 65,
+      "trace_spool_bytes": 0,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "prefill",
+      "position_committed": 1,
+      "elapsed_ms": 4755,
+      "trace_spool_bytes": 2619179,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "decision",
+      "position_committed": 1,
+      "elapsed_ms": 4756,
+      "trace_spool_bytes": 2619179,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "decision",
+      "position_committed": 2,
+      "elapsed_ms": 9862,
+      "trace_spool_bytes": 5910185,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "stop_readout",
+      "position_committed": 2,
+      "elapsed_ms": 9862,
+      "trace_spool_bytes": 5910185,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "trace_records",
+      "position_committed": 2,
+      "elapsed_ms": 9862,
+      "trace_spool_bytes": 5910185,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "merkle_seal",
+      "position_committed": 2,
+      "elapsed_ms": 9964,
+      "trace_spool_bytes": 5910185,
+      "root_sealed": false,
+      "material_durable": false
+    },
+    {
+      "phase": "publish",
+      "position_committed": 2,
+      "elapsed_ms": 10010,
+      "trace_spool_bytes": 5910185,
+      "root_sealed": true,
+      "material_durable": false
+    },
+    {
+      "phase": "result_ready",
+      "position_committed": 2,
+      "elapsed_ms": 10112,
+      "trace_spool_bytes": 5910185,
+      "root_sealed": true,
+      "material_durable": true
+    }
+  ],
+  "final_status": {
+    "artifact_logical_read_bytes": 23347444496,
+    "attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+    "backend": "metal-projections",
+    "contract_identity": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+    "cpu_retry_position": null,
+    "cpu_retry_reason": null,
+    "elapsed_ms": 10112,
+    "host_quote_bytes": 1497508987,
+    "host_reserved_bytes": 0,
+    "job": "a7a5cc3496940264e1f6a930d25524dac34ef50e35b8cafa09c1210de40c5a11e6fc9dc2d6576d1339cfb2451e82fd3b105f57d42a196c57ab8156b900ef93d6",
+    "logical_profile": "QF1",
+    "material_durable": true,
+    "memory_mode": "streamed",
+    "mining_eligible": false,
+    "phase": "result_ready",
+    "position_committed": 2,
+    "process_host_to_shared_copy_bytes": 14728155140,
+    "process_metal_heap_budget_bytes": 1048576,
+    "process_metal_heap_peak_allocated_bytes": 1048576,
+    "process_metal_heap_peak_reserved_bytes": 1048576,
+    "purpose": "fow1-conformance",
+    "reason": null,
+    "root_sealed": true,
+    "schema_version": 1,
+    "trace_spool_bytes": 5910185
+  },
+  "reproduction": {
+    "example": "qf1-8b-artifact",
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "32000000",
+      "67108864",
+      "metal",
+      "12800",
+      "294912",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--retain",
+      "<private-directory>",
+      "67108864",
+      "--progress-ms",
+      "100"
+    ],
+    "exit_code": 0
+  },
+  "mismatched_ticket_replay": {
+    "supplied_ticket_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "answer_len": 1,
+    "phase": "compare_original",
+    "root_sealed": true,
+    "material_durable": false,
+    "emitted_result_ready": false,
+    "stdout_bytes": 0,
+    "exit_code": 1,
+    "reason": "complete replay differs from external Original ticket"
+  }
+}
