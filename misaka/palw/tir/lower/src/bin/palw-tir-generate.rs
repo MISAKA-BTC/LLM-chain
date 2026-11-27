@@ -540,8 +540,18 @@ impl<'a> ReadoutFile<'a> {
         })
     }
 
-    fn replay(path: &Path, plan: &TirPlan, control: &ExecutionControl) -> Result<Self, String> {
+    fn replay(
+        path: &Path,
+        plan: &TirPlan,
+        tokenizer_id: &[u8; 64],
+        submitted: &serde_json::Value,
+        control: &ExecutionControl,
+    ) -> Result<Self, String> {
         let source = misaka_palw_tir_exec::readout::DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
+        let rows = submitted["rows"].as_u64().ok_or("invalid producer Readout row count")?;
+        if &Self::metadata(&source, plan, tokenizer_id, rows) != submitted {
+            return Err("producer Readout coordinates differ from loaded model".into());
+        }
         let file = InputFile::open(path, control).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self { source, io: ReadoutIo::Replay(BufReader::new(file), Vec::new()), row: Vec::new(), rows: 0 })
     }
@@ -580,6 +590,21 @@ impl<'a> ReadoutFile<'a> {
         Ok(())
     }
 
+    fn metadata(
+        src: &misaka_palw_tir_exec::readout::DecoderReadout,
+        plan: &TirPlan,
+        tokenizer_id: &[u8; 64],
+        rows: u64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "profile": "final-layer-carry0-per-decision-i32le-v1",
+            "program_blake2b512": misaka_palw_tir_lower::artifact::program_digest(&plan.program),
+            "tokenizer_id": tokenizer_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "block": src.block, "layer": src.layer, "node": src.node, "slot": src.slot,
+            "width": src.width, "rows": rows
+        })
+    }
+
     fn finish(self, plan: &TirPlan, tokenizer_id: &[u8; 64]) -> Result<serde_json::Value, String> {
         match self.io {
             ReadoutIo::Write(file, dest) => {
@@ -591,14 +616,7 @@ impl<'a> ReadoutFile<'a> {
                 }
             }
         }
-        let src = self.source;
-        Ok(serde_json::json!({
-            "profile": "final-layer-carry0-per-decision-i32le-v1",
-            "program_blake2b512": misaka_palw_tir_lower::artifact::program_digest(&plan.program),
-            "tokenizer_id": tokenizer_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            "block": src.block, "layer": src.layer, "node": src.node, "slot": src.slot,
-            "width": src.width, "rows": self.rows
-        }))
+        Ok(Self::metadata(&self.source, plan, tokenizer_id, self.rows))
     }
 }
 
@@ -858,7 +876,7 @@ fn run_loaded(
         if submitted.decoder_spec.as_ref() != decoder_spec || decoder_spec.is_none() {
             return Err("producer report does not name the expected decoder specification".into());
         }
-        readout = Some(ReadoutFile::replay(path, plan, control)?);
+        readout = Some(ReadoutFile::replay(path, plan, &header.tokenizer_id, &submitted.readout, control)?);
     }
     job_input::check(a, &mut recs, frame, readout.as_ref(), vocab, plan.program.history_bound, control, &mut spool_remaining)?;
     let mut staged_records = if a.publish_job.is_some() {

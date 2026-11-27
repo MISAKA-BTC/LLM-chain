@@ -854,7 +854,10 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     record["records"][0]["generated"] = correct
     record["readout"]["slot"] += 1
     producer.write_text(json.dumps(record))
+    # Invalid coordinates must fail before any bytes are read or inference is started.
+    rows.write_bytes(b"")
     assert "Readout coordinates" in generate(*replay, should_pass=False)
+    rows.write_bytes(original)
     record["decoder_spec"]["tokenizer_id"] = "00" * 64
     producer.write_text(json.dumps(record))
     assert "producer report" in generate(*replay, should_pass=False)
