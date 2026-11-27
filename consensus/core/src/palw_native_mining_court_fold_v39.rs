@@ -108,13 +108,13 @@ fn independent(
     builder: &TransitionBuilder<'_>,
     signer: &PalwBondKeyV2,
     c: &NativeMiningClaimRecordV39,
-) -> Result<Digest, PalwStateV2Error> {
+) -> Result<(Digest, Hash64), PalwStateV2Error> {
     let bond = builder.state.bonds.get(signer).ok_or_else(|| bad("mining39 accuser bond absent"))?;
     let operator = bond.operator_id.as_bytes();
     if !matches!(bond.status, PalwBondStatusV2::Active) || *signer == c.producer || operator == c.operator {
         return Err(bad("mining39 accuser is not an Active bond independent of the producer"));
     }
-    Ok(operator)
+    Ok((operator, bond.payout_payload))
 }
 
 fn counts(r: &PalwKernelRouteStateV1, claim: &Digest) -> NativeMiningAccusationCountsV39 {
@@ -145,7 +145,7 @@ fn file(
     w: &NativeMiningAccusationWireV39,
 ) -> Result<(), PalwStateV2Error> {
     let (c, policy, _) = open_claim(builder, ctx, &w.claim)?;
-    let operator = independent(builder, signer, &c)?;
+    let (_, payout) = independent(builder, signer, &c)?;
     let h = component(builder.state.kernel_route.as_ref().unwrap(), &c, w.stage)?;
     if !prepay(builder, ctx, signer, p, h.source_bytes as u64 + h.consent_bytes as u64 + h.post_bytes as u64, w.body.len(), 65536)? {
         return Ok(());
@@ -156,7 +156,7 @@ fn file(
         return Ok(());
     }
     let proof = object_id(b"misaka-palw/native/g14-mining-post-final-filing/v39", &(c.id, w.stage, h.id, &w.body));
-    convict(builder, ctx, &policy, &c, w.stage, proof, Some((*signer, operator)))
+    convict(builder, ctx, &policy, &c, w.stage, proof, Some((*signer, payout)))
 }
 
 fn demand(
@@ -167,7 +167,7 @@ fn demand(
     w: &NativeMiningAccusationWireV39,
 ) -> Result<(), PalwStateV2Error> {
     let (c, _, until) = open_claim(builder, ctx, &w.claim)?;
-    let operator = independent(builder, signer, &c)?;
+    let (operator, payout) = independent(builder, signer, &c)?;
     let r = builder.state.kernel_route.as_ref().unwrap();
     let h = component(r, &c, w.stage)?;
     let mut n = counts(r, &c.id);
@@ -181,7 +181,6 @@ fn demand(
     }
     let bond = r.header.policy.demand_bond.max(1);
     let record = builder.state.bonds.get(signer).unwrap();
-    let payout = record.payout_payload;
     if (record.collateral as u128).saturating_sub(builder.committed_at(signer, ctx.daa_score)?) < bond as u128 {
         return Err(bad("mining39 accusation demand bond unavailable"));
     }
@@ -336,7 +335,14 @@ fn default(
     let proof = object_id(b"misaka-palw/native/g14-mining-post-final-default/v39", &(d.id, d.deadline));
     let refund = Hash64::from_bytes(object_id(b"misaka-palw/native/g14-mining-demand-refund/v39", &d.id));
     builder.write_payout(refund, Some(PalwPayoutV2 { payload: d.accuser_payout, amount: d.bond }))?;
-    let finder = (d.accuser, d.accuser_operator);
+    // The private common-admission rule pays the destination authenticated at
+    // demand admission, even if another bond submits the timeout transaction.
+    let payout = if builder.extras.private_common_admission {
+        d.accuser_payout
+    } else {
+        builder.state.bonds.get(&d.accuser).map(|bond| bond.payout_payload).unwrap_or_default()
+    };
+    let finder = (d.accuser, payout);
     let stage = d.stage;
     close_demand(builder, d)?;
     convict(builder, ctx, &policy, &c, stage, proof, Some(finder))
@@ -350,7 +356,7 @@ pub(super) fn convict(
     c: &NativeMiningClaimRecordV39,
     stage: u16,
     proof: Digest,
-    finder: Option<(PalwBondKeyV2, Digest)>,
+    finder: Option<(PalwBondKeyV2, Hash64)>,
 ) -> Result<(), PalwStateV2Error> {
     let now = ctx.daa_score;
     let hash = c.claim_hash();
@@ -398,8 +404,7 @@ pub(super) fn convict(
         }
         None => 0,
     };
-    if let (Some((bond, _)), true) = (finder, finder_credit > 0) {
-        let payload = builder.state.bonds.get(&bond).map(|b| b.payout_payload).unwrap_or_default();
+    if let (Some((_, payload)), true) = (finder, finder_credit > 0) {
         let key = Hash64::from_bytes(object_id(b"misaka-palw/native/g14-mining-finder/v39", &c.id));
         builder.write_payout(key, Some(PalwPayoutV2 { payload, amount: finder_credit }))?;
     }
@@ -792,7 +797,7 @@ mod tests {
         );
         assert_eq!(tb.state.bond_budget().unwrap().bond_row(&c.producer).unwrap().open_liability_sompi, liability);
         let conviction_at = after_window + 1;
-        convict(&mut tb, &ctx(conviction_at), &policy(), &c, 0, [0xA4; 64], Some((bond(2), h(2).as_bytes()))).unwrap();
+        convict(&mut tb, &ctx(conviction_at), &policy(), &c, 0, [0xA4; 64], Some((bond(2), h(102)))).unwrap();
         let tomb: NativeMiningConvictionV39 =
             mread(tb.state.kernel_route.as_ref().unwrap(), MINING_CONVICTED_KIND_V39, &c.id, 4096).unwrap();
         assert_eq!(u128::from(tomb.collected), liability);
@@ -806,7 +811,7 @@ mod tests {
         assert!(!crate::palw_security_certification_v1::palw_native_mining_security_certified_v39(&tb.state, &c.claim_hash()));
         let before =
             (tb.state.state_root(), tb.entries.len(), tb.state.bonds[&c.producer].collateral, tb.state.pending_payouts.clone());
-        assert!(convict(&mut tb, &ctx(conviction_at + 1), &policy(), &c, 0, [0xA4; 64], Some((bond(2), h(2).as_bytes()))).is_err());
+        assert!(convict(&mut tb, &ctx(conviction_at + 1), &policy(), &c, 0, [0xA4; 64], Some((bond(2), h(102)))).is_err());
         assert_eq!(
             (tb.state.state_root(), tb.entries.len(), tb.state.bonds[&c.producer].collateral, tb.state.pending_payouts.clone()),
             before,
@@ -832,7 +837,7 @@ mod tests {
         let hash = c.claim_hash();
         assert!(crate::palw_security_certification_v1::palw_native_mining_security_certified_v39(&tb.state, &hash), "the premise");
         assert_eq!(tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(3)), 600, "the lock is in the committed ledger");
-        convict(&mut tb, &ctx(40), &policy(), &c, 0, [0x99; 64], Some((bond(2), h(2).as_bytes()))).unwrap();
+        convict(&mut tb, &ctx(40), &policy(), &c, 0, [0x99; 64], Some((bond(2), h(102)))).unwrap();
         // The producer's reserved exposure is collected; the finder is paid 490‰ of it; the rest is burned.
         assert_eq!(tb.state.bonds[&bond(1)].collateral, 6_000);
         let finder =
@@ -882,7 +887,7 @@ mod tests {
         let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
         let c = claim(4_000);
         world(&mut tb, &c);
-        convict(&mut tb, &ctx(40), &policy(), &c, 0, [0x99; 64], Some((bond(2), h(2).as_bytes()))).unwrap();
+        convict(&mut tb, &ctx(40), &policy(), &c, 0, [0x99; 64], Some((bond(2), h(102)))).unwrap();
         assert_eq!(tb.state.bonds[&bond(1)].collateral, 0);
         let tomb: NativeMiningConvictionV39 =
             mread(tb.state.kernel_route.as_ref().unwrap(), MINING_CONVICTED_KIND_V39, &c.id, 4096).unwrap();
@@ -968,16 +973,7 @@ mod tests {
         assert!(!native_mining_convicted_v39(&tb.state, &c.claim_hash()));
     }
 
-    /// **audit(verify-1) A-3**: an honest accuser's demand is open (bond 50 already burned from its bond at `demand`) when ANOTHER
-    /// filing convicts the claim. `convict` settles no open demand, and the demand's own `default` is refused for a convicted claim,
-    /// so the burned demand bond is never refunded (the only refund leg lives in `default`). Expected: refunded once; actual: never.
-    #[test]
-    fn audit_verify1_a3_open_demand_bond_is_stranded_by_a_conviction_from_another_path() {
-        let (mut state, params, extras) = (state(), params(), extras());
-        state.bonds.get_mut(&bond(3)).unwrap().collateral -= 50; // what `demand` burned (`slash_bond(signer, bond)`)
-        let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
-        let c = claim(4_000);
-        world(&mut tb, &c);
+    fn open_test_demand(tb: &mut TransitionBuilder<'_>, c: &NativeMiningClaimRecordV39) -> NativeMiningDemandV39 {
         let id = [0x5d; 64];
         let d = NativeMiningDemandV39 {
             version: 39,
@@ -1001,8 +997,76 @@ mod tests {
             Some(super::b(&NativeMiningAccusationCountsV39 { demands: 1, open: 1 })),
         )
         .unwrap();
+        d
+    }
+
+    #[test]
+    fn mining_demand_finder_payment_uses_the_admission_destination() {
+        for common in [false, true] {
+            use crate::{config::params::ForkActivation, palw_bond_budget_v1::PalwBondBudgetMirrorV1,
+                palw_rfc0018_v1::PalwRfc0018MirrorV1};
+            let params = params().with_bond_budget(Some(PalwBondBudgetMirrorV1 {
+                from_daa: 0, policy: crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1(), allocation: None,
+            })).with_rfc0018_v1(Some(PalwRfc0018MirrorV1 {
+                gate_c_from_daa: Some(0),
+                certification: crate::palw_security_certification_v1::PalwSecurityCertificationPolicyV1::design_unapproved_v1(100),
+                ..Default::default()
+            }));
+            let mut extras = extras();
+            let mut fence = PalwNativeMiningFenceV39::unapproved_probe_at(ForkActivation::always(), h(1).as_bytes());
+            fence.policy.assumption_review = [11; 64];
+            fence.policy.qualification = [12; 64];
+            extras.kernel_route.as_mut().unwrap().native_mining39 = Some(fence);
+            let policies = crate::palw_native_execution_v39::PalwNativeExecutionFenceV39::unapproved_probe_at(
+                ForkActivation::always(), h(1).as_bytes()).policies;
+            let mut state = state();
+            state.bonds.get_mut(&bond(2)).unwrap().collateral = 1_000_000_000;
+            extras.private_common_admission = common;
+            state.bonds.get_mut(&bond(3)).unwrap().collateral -= 50;
+            let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+            let c = claim(4_000);
+            world(&mut tb, &c);
+            for n in [3, 4] {
+                use crate::palw_state_v2::bmr1::{Duty, duty_exposure};
+                duty_exposure(&mut tb, Duty::GateCAttestor, c.claim_hash(), Hash64::from_bytes(c.model), bond(n), 600, true).unwrap();
+            }
+            let d = open_test_demand(&mut tb, &c);
+            let id = d.id;
+            let admitted = d.accuser_payout;
+            let mut changed = tb.state.bonds[&d.accuser].clone();
+            changed.payout_payload = h(203);
+            tb.write_bond(d.accuser, Some(changed)).unwrap();
+            let wire = super::b(&NativeMiningAccusationWireV39 { version: 39, kind: 3, claim: c.id, stage: d.stage, body: id.to_vec() });
+            let before = tb.state.state_root();
+            assert!(apply(&mut tb, &ctx(d.deadline), &bond(2), &policies, &wire).is_err());
+            assert_eq!(tb.state.state_root(), before);
+            apply(&mut tb, &ctx(d.deadline + 1), &bond(2), &policies, &wire).unwrap();
+            let key = |domain: &[u8], id: &Digest| Hash64::from_bytes(object_id(domain, id));
+            let refund = &tb.state.pending_payouts[&key(b"misaka-palw/native/g14-mining-demand-refund/v39", &id)];
+            let reward = &tb.state.pending_payouts[&key(b"misaka-palw/native/g14-mining-finder/v39", &c.id)];
+            assert_eq!((refund.amount, refund.payload), (50, admitted));
+            assert_eq!((reward.amount, reward.payload), (1_960, if common { admitted } else { h(203) }));
+            assert_eq!(tb.state.bonds[&c.producer].collateral, 6_000);
+            let after = tb.state.state_root();
+            assert!(apply(&mut tb, &ctx(d.deadline + 2), &bond(2), &policies, &wire).is_err());
+            assert_eq!(tb.state.state_root(), after);
+        }
+    }
+
+    /// **audit(verify-1) A-3**: an honest accuser's demand is open (bond 50 already burned from its bond at `demand`) when ANOTHER
+    /// filing convicts the claim. `convict` settles no open demand, and the demand's own `default` is refused for a convicted claim,
+    /// so the burned demand bond is never refunded (the only refund leg lives in `default`). Expected: refunded once; actual: never.
+    #[test]
+    fn audit_verify1_a3_open_demand_bond_is_stranded_by_a_conviction_from_another_path() {
+        let (mut state, params, extras) = (state(), params(), extras());
+        state.bonds.get_mut(&bond(3)).unwrap().collateral -= 50; // what `demand` burned (`slash_bond(signer, bond)`)
+        let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let c = claim(4_000);
+        world(&mut tb, &c);
+        let d = open_test_demand(&mut tb, &c);
+        let id = d.id;
         // Another finder's verified filing convicts the claim first (inside the demand's answer window).
-        convict(&mut tb, &ctx(28), &policy(), &c, 0, [0x99; 64], Some((bond(2), h(2).as_bytes()))).unwrap();
+        convict(&mut tb, &ctx(28), &policy(), &c, 0, [0x99; 64], Some((bond(2), h(102)))).unwrap();
         // The accuser then files its default once the deadline has passed.
         let p = crate::palw_native_execution_v39::PalwNativeExecutionFenceV39::unapproved_probe_at(
             crate::config::params::ForkActivation::always(),
