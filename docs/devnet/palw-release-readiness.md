@@ -184,6 +184,12 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 Step 3の追加実装は `1bf1e2c5f`（creatorあり・なしの通常署名AMM注文）と `d425e4076`（同じ原資の5配分・丸め残差・POSITION供給を独立照合）。Step 4の `1cfc13d93` で、同一v9上の独立FP claim、選出席の再実行と署名、予約、有罪裁定と実回収の各操作を追加。全11分類が同一受賞台帳に揃った実測記録はまだない。
 
+Step 1・2 `2380c4f1a`。同一Finalを観測した3ピアの子ヘッダーから親stateを開き、対象EXEC closeに結び付いたEXEC・PANEL双方の採用済みcertificateを取り出す。Finalが使用したEXEC certificateとの一致も必要。成功時の出力は `paid-final/certificates.json`。自然成熟・配送の実走は未確認。
+
+Step 4 `9b2f53010`。有償3ピア起動中の `legacy_duties` で資料・署名・Court操作を同じ容量予約内で進める。独立の `clone-retirement` 検証（`cd9ae550c`）の変更は元の受賞台帳の資産充足に算入しない。Step 5の `cef47413f` は実際の当選ticket、独立再実行のreadout、Final前の裁定・期限、資金元DAA、事前承認したBFT受取人と決済受取人の一致を最終証跡に含める。
+
+ビルドの容量監視は `805b797fa` と境界fixture `85e8be3ac`。全Stepの実装後に `python3 scripts/drills/palw_devnet_volume.py --destination "$TARGET" --min-free-bytes "$FLOOR" --peak-growth-bytes "$GROWTH" --monitor -- env CARGO_TARGET_DIR="$TARGET" cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture --example tfo3-consumed-receipt` で実行可能。開始時の予約に加え、ビルド中の実空きを0.25秒間隔で測定し、下限を割るか増加枠に達した場合は起動したビルドのプロセスグループを停止。終了時に観測最大増加量、予算到達有無、子プロセス終了コードを標準エラーへ出す。監視間隔内のピークと他プロセスによる増減は分離できない。このコマンドの実行はまだ0件。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
