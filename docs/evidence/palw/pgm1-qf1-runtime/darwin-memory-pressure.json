@@ -1,0 +1,19 @@
+{
+  "reference": "one-position.json",
+  "config": "docs/design/palw/tir/examples/pgm1-runtime.toml",
+  "process_memory": {
+    "after_execution": {
+      "lifetime_peak_physical_footprint_bytes": 96797440,
+      "physical_footprint_bytes": 96797440,
+      "resident_bytes": 119422976,
+      "system_memory_pressure_level": 1
+    },
+    "after_open": {
+      "lifetime_peak_physical_footprint_bytes": 65815296,
+      "physical_footprint_bytes": 65815296,
+      "resident_bytes": 84508672,
+      "system_memory_pressure_level": 1
+    }
+  },
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+}

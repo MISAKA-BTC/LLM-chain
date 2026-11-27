@@ -428,6 +428,16 @@ high-water mark from procfs. The OS measurements include process overhead.
 The host pool reports runtime reservations independently.
 [Measured process footprint](../../../evidence/palw/pgm1-qf1-runtime/process-memory.json)
 
+On Darwin each process sample also reads the kernel's current
+`kern.memorystatus_vm_pressure_level`. On Linux with a resolvable cgroup v2
+mount, `cgroup_v2.current_bytes` reports the leaf charge and the visible
+limit and headroom fields report the minima across the mounted ancestry.
+Ancestor headroom includes sibling charges. A hierarchy with unlimited
+visible ancestors reports null for its limit and headroom. An unavailable
+observation reports null. These values are sampled independently of the
+managed host lease.
+[Darwin pressure during an 8B replay](../../../evidence/palw/pgm1-qf1-runtime/darwin-memory-pressure.json)
+
 ## 14. Metal numerical checks
 
 A QF1 invocation checks its selected Metal kernels after resource admission and
