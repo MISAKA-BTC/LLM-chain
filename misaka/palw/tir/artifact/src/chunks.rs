@@ -100,7 +100,6 @@ pub struct ChunkStore {
     dedup: AtomicU64,
     bytes_put: AtomicU64,
     bytes_written: AtomicU64,
-    tmp_seq: AtomicU64,
 }
 
 impl ChunkStore {
@@ -113,7 +112,6 @@ impl ChunkStore {
             dedup: AtomicU64::new(0),
             bytes_put: AtomicU64::new(0),
             bytes_written: AtomicU64::new(0),
-            tmp_seq: AtomicU64::new(0),
         })
     }
 
@@ -142,13 +140,19 @@ impl ChunkStore {
             return Ok(id);
         }
         std::fs::create_dir_all(path.parent().expect("a chunk path has a parent"))?;
-        let tmp = self.dir.join("tmp").join(format!("{}.{}", std::process::id(), self.tmp_seq.fetch_add(1, Ordering::Relaxed)));
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(bytes)?;
-            f.flush()?;
-        }
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        let (tmp, mut file) = loop {
+            let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let tmp = self.dir.join("tmp").join(format!("{}.{seq}", std::process::id()));
+            match std::fs::File::create_new(&tmp) {
+                Ok(file) => break (tmp, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let written = file.write_all(bytes).and_then(|()| file.flush());
+        drop(file);
+        written.and_then(|()| std::fs::rename(&tmp, &path)).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })?;
         self.bytes_written.fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -336,6 +340,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("tmp dir");
         d
+    }
+
+    #[test]
+    fn independent_writers_can_share_a_retained_store() {
+        let dir = tmpdir("shared-writers");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for worker in 0..8u8 {
+                let store = ChunkStore::open(&dir).unwrap();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for batch in 0..8u8 {
+                        let bytes = vec![worker * 8 + batch; 65536];
+                        let id = store.put(&bytes).unwrap();
+                        assert_eq!(store.get(&id).unwrap(), bytes);
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn program() -> TirProgramV1 {

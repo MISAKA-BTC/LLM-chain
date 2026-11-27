@@ -619,8 +619,22 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     (view / "tokenizer.json").symlink_to(tokenizer)
     (view / "vocab.txt").write_text("lower-priority vocabulary")
     args = [view, "--calib", sequences, "--out", repeat, "--max-window", 16]
-    run("palw-tir-convert", *args)
+    shared_store = work / "shared-chunks"
+    shared_store.mkdir()
+    retained = shared_store / "previous-job"
+    retained.write_bytes(b"keep")
+    run("palw-tir-convert", *args, "--chunk-store", shared_store)
+    assert list(shared_store.iterdir()) == [retained] and retained.read_bytes() == b"keep"
     assert digest(repeat) == digest(artifact)
+    kept = [*args, "--chunk-store", shared_store, "--keep-chunks"]
+    run("palw-tir-convert", *kept)
+    chunk = next(p for p in shared_store.glob("*/*") if p.is_file() and p.stat().st_size)
+    data = bytearray(chunk.read_bytes())
+    data[0] ^= 1
+    chunk.write_bytes(data)
+    failed = run("palw-tir-convert", *kept, should_pass=False)
+    assert "does not hash to its address" in failed.stderr and digest(repeat) == digest(artifact)
+    assert not list(work.glob(".palw-import-*"))
     (view / "tokenizer.json").unlink()
     (view / "tokenizer.json").symlink_to(view / "missing")
     for override in ([], ["--tokenizer", view / "missing"]):

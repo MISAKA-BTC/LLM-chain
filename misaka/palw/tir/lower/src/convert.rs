@@ -81,7 +81,23 @@ pub fn convert_to_container(
     // and a caller that lowered under another mode (the HL's RoPE frequencies are computed then) must
     // set the same one for both: the converter sets what it was told and the caller's `prepare` ran under it.
     crate::detmath::set_mode(opts.math);
-    let store = ChunkStore::open(store_dir).map_err(|e| LowerError::Io(format!("{}: {e}", store_dir.display())))?;
+    let store_error = |e: std::io::Error| LowerError::Io(format!("{}: {e}", store_dir.display()));
+    // Only reclaim the directory created by this conversion. The supplied store may
+    // already hold retained chunks, unrelated files, or another active import.
+    let scratch = if opts.keep_chunks {
+        None
+    } else {
+        let base = if store_dir.try_exists().map_err(store_error)? {
+            store_dir
+        } else {
+            let parent = store_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent).map_err(store_error)?;
+            parent
+        };
+        Some(tempfile::Builder::new().prefix(".palw-chunks-").tempdir_in(base).map_err(store_error)?)
+    };
+    let chunk_path = scratch.as_ref().map_or(store_dir, |dir| dir.path());
+    let store = ChunkStore::open(chunk_path).map_err(store_error)?;
     let mut sink = ChunkSink::new(&store);
     let m = materialise_stream(&prep.lowered, &prep.hl, loader, calib, policy, &opts.stream, &mut sink, progress)?;
     let meta = (opts.meta)(&m).to_string();
@@ -101,10 +117,7 @@ pub fn convert_to_container(
         peak_chunk_buffer: sink.peak_buffer,
         math: opts.math.name(),
     };
-    if !opts.keep_chunks {
-        drop(sink);
-        let _ = std::fs::remove_dir_all(store_dir);
-    }
+
     Ok(report)
 }
 
@@ -564,14 +577,33 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             (report, Some(p))
         }
         None => {
-            let report = convert_to_container(prep, &loader, &stats, &policy, &store_dir, &req.out, &copts, &progress("materialise"))?;
+            let output_error = |e: std::io::Error| LowerError::Io(format!("{}: {e}", req.out.display()));
+            let destination = if req.out.is_symlink() {
+                req.out.canonicalize().map_err(output_error)?
+            } else {
+                req.out.clone()
+            };
+            let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent).map_err(output_error)?;
+            let previous_permissions = match std::fs::metadata(&destination) {
+                Ok(meta) if meta.is_file() => Some(meta.permissions()),
+                Ok(_) => return Err(LowerError::Io(format!("{}: expected a regular output file", destination.display()))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(output_error(e)),
+            };
+            let staging = tempfile::Builder::new().prefix(".palw-import-").tempdir_in(parent).map_err(output_error)?;
+            let staged = staging.path().join("model.palwtir");
+            let report = convert_to_container(prep, &loader, &stats, &policy, &store_dir, &staged, &copts, &progress("materialise"))?;
             if req.gguf_source.is_some() {
-                // A streamed GGUF: the file the container was made from is the pinned one, or the container is not kept.
-                if let Err(e) = ck.validate_snapshot() {
-                    let _ = std::fs::remove_file(&req.out);
-                    return Err(e);
-                }
+                ck.validate_snapshot()?;
             }
+            if let Some(pin) = &req.full_court_source_pin {
+                pin.verify_files(&req.model)?;
+            }
+            if let Some(permissions) = previous_permissions {
+                std::fs::set_permissions(&staged, permissions).map_err(output_error)?;
+            }
+            std::fs::rename(&staged, &destination).map_err(output_error)?;
             log(format!(
                 "{}: {} tensors, {:.1} MiB in the tensors, {:.1} MiB file; {} chunks ({} distinct); file digest {}",
                 req.out.display(),
@@ -585,7 +617,7 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             (report, None)
         }
     };
-    if let Some(pin) = &req.full_court_source_pin {
+    if palwart.is_some() && let Some(pin) = &req.full_court_source_pin {
         pin.verify_files(&req.model)?;
     }
     Ok(ConvertOutcome {

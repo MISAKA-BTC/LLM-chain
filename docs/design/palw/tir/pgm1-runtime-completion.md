@@ -36,6 +36,8 @@ QF1 の残差スケールをタイル別にした composite 候補は別 class �
 
 HF キャッシュと同じシンボリックリンク構成で SmolLM2-135M と tiny Mixtral を再取り込みし、両方で固定済み成果物全体の SHA-256 と実行仕様 ID の一致を確認した。tokenizer はファイルから逐次ハッシュする。明示したファイルが欠けた場合と優先リンクが切れた場合は、どちらも既存成果物を保持して変換を終了した。[リビジョン・識別子と試験結果](../../../evidence/palw/pgm1-common-runtime/tokenizer-import.json)
 
+PALWTIR1 の再取り込みは同じファイルシステムで新しいファイルを組み立て、指定された入力の固定条件を再確認してから既存ファイルと置き換える。Llama・Mixtral の fixture で、保存済み chunk の 1 byte を同じ長さのまま変更すると、再変換は失敗し、以前の成果物の digest と他ジョブのファイルを保持した。保存を要求しない chunk は変換ごとの一時領域に置く。保存する場合は同一プロセス内の 8 writer が同じディレクトリに計 64 chunk を並列に書き、全件を読み戻した。
+
 `palw-tir-convert` の出力を `palw-tir-generate` で開き、重み予算を `--weight-budget-bytes`、Metal のバッファ予算を `--metal-buffer-bytes` で指定できる。予算はそれぞれ重みストアとデバイスバッファを対象にする。CPU の通常配置と予算付き配置は同じ推論処理を呼ぶ。`--integer-logits` は全語彙の整数 logits を位置順に i64 little-endian で書き出す。テンソル全体の f32 変換による差の消失を避け、失敗時は直前の完了ファイルを保持する。
 
 ```sh
