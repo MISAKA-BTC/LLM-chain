@@ -11,7 +11,7 @@ import time
 
 from misaka_wrpc_json import WsRpc
 from palw_devnet_volume import S3_DEFAULT_RUN_GROWTH, S3_FREE_FLOOR, volume_writer
-from protected_claim_observation import block_read, hash64, require
+from protected_claim_observation import block_read, chain_read, hash64, require
 
 
 def publish(path, value):
@@ -31,7 +31,7 @@ def capture(args):
     request = json.loads(subprocess.check_output([
         args.reader, '--build-moe3-source-request', args.config, '--profile', 'fow1-paid-qf1-v1', *fields
     ], timeout=30))
-    parent = hash64(final['selectedChild'])
+    final_cut = hash64(final['selectedChild'])
     script = bytes.fromhex(request['expectedMinerScript'])
     require(request['genesis'] == final['genesis'] and script, 'unexpected funding profile or script')
     require(args.output.parent.stat().st_dev == args.permit.parent.stat().st_dev and not args.output.exists(),
@@ -40,10 +40,14 @@ def capture(args):
         stack.enter_context(volume_writer(args.output, S3_FREE_FLOOR, S3_DEFAULT_RUN_GROWTH))
         peers = [stack.enter_context(closing(WsRpc(port=p, timeout=10))) for p in args.ports]
         require(len({p.call('getInfo')['p2pId'] for p in peers}) == 3, 'expected three independent nodes')
+        parent = hash64(peers[0].call('getBlockDagInfo')['sink'])
         for peer in peers:
             status = peer.call('getPalwNodeStatus')
             require(status['genesisHash'] == final['genesis'] and status['pruningImportStable']
-                    and peer.call('getBlockDagInfo')['sink'] == parent, 'node has moved from the Final cut')
+                    and peer.call('getBlockDagInfo')['sink'] == parent, 'source peers disagree on the selected parent')
+            if parent != final_cut:
+                chain_read(peer, final_cut, 4096, tip=parent, include_transactions=False)
+        require(all(p.call('getBlockDagInfo')['sink'] == parent for p in peers), 'source parent changed while checking Final ancestry')
         free = shutil.disk_usage(args.output.parent).free
         limit = time.monotonic() + args.timeout
         publish(args.permit, dict(parent=parent, extraData=request['extraData']))
@@ -65,7 +69,7 @@ def capture(args):
                             'selected child does not fund the Final job')
                     if all(t == tip for t in tips):
                         publish(args.output, child)
-                        return dict(source=tip, parent=parent, reservation=packet['reservation'], claim=final['claim'])
+                        return dict(source=tip, parent=parent, finalCut=final_cut, reservation=packet['reservation'], claim=final['claim'])
                 time.sleep(0.2)
             raise TimeoutError('no common funded source within the run window')
         finally:
