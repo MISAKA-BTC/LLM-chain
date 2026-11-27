@@ -2632,6 +2632,70 @@ async fn exercise_prepared_exec_certificate(
             peer_log!("TB1 native replay original={} approval={}", original, approval.hash());
             return;
         }
+        if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_REFUTATION").is_some() {
+            assert!(end_case && replay.is_none());
+            let (tip, before) = node.chain.tip_state();
+            let (claims, next) = node.api().palw_qf1_live_original_page(tip, None).unwrap();
+            assert!(next.is_none());
+            let [(observed_claim, observed_block)] = claims.as_slice() else { panic!("expected one live QF1 Original") };
+            assert_eq!((*observed_claim, *observed_block), (original, original_block));
+            assert!(node.api().palw_qf1_live_original_page(original_block, None).is_err());
+            assert_eq!(before.qf1_original_verification(original), Some(Qf1OriginalVerification::ReplayApproved));
+            assert!(!before.qf1_panel_mismatch_pending(original, relation));
+            let wire = [chunk.as_slice(), chunk_path.as_flattened(), end.as_slice(), end_path.as_flattened()].concat();
+            let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
+            let transactions = |node: &mut Rig, disclosure: &[u8]| {
+                let payload = Qf1TerminalCarrier { relation, original_block, disclosure }.encode().unwrap();
+                stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()])
+            };
+            // This Original lies about End. Its authenticated Stop record agrees with the EOS token.
+            let stop_wire = [token.as_slice(), &stop, early_path.as_flattened(), stop_path.as_flattened()].concat();
+            let stop_payload = Qf1TerminalCarrier { relation: Qf1TerminalRelation::Stop, original_block, disclosure: &stop_wire }.encode().unwrap();
+            let benign = stable_panel::evidence_transactions(node, [stop_payload, reference.encode().to_vec()]);
+            let no_hold = stable_panel::heartbeat_with_transactions(node, new_miner_data(), benign);
+            assert!(read_marker(&no_hold).is_none());
+            let mut wrong = wire.clone();
+            wrong[0] ^= 1;
+            let invalid = transactions(node, &wrong);
+            let rejected = stable_panel::heartbeat_with_transactions(node, new_miner_data(), invalid);
+            assert!(read_marker(&rejected).is_none());
+            let pool = stable_panel::panel_mempool(node);
+            let api = node.api().as_ref();
+            let branch = inputs.derive_native_at_parent(api, &before, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+            assert!(branch.public_terminal_refutation(api, &before, original, relation, &wrong).is_err());
+            assert!(branch.public_terminal_refutation(api, &before, original, Qf1TerminalRelation::Stop, &stop_wire).is_err());
+            let filings = branch.public_terminal_refutation(api, &before, *observed_claim, relation, &wire).unwrap();
+            let txs = stable_panel::evidence_transactions(node, filings);
+            let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+            let marker: [u8; 64] = Sha3_512::new().chain_update(b"MISAKA/private/QF1/court/readout-end/v1")
+                .chain_update(chain).chain_update(original_block.as_bytes()).chain_update(original.as_bytes())
+                .chain_update(&wire).finalize().into();
+            assert_eq!(read_marker(&template), Some(marker));
+            let case = node.take(template, "public contradictory End opening").await;
+            pool.handle_new_block_transactions(node.api().as_ref(), case.header.daa_score, &case.transactions).unwrap();
+            await_certificate_fixture_checkpoint(node, &case.header).await;
+            let verdict: [u8; 64] = Sha3_512::new().chain_update(b"MISAKA/private/QF1/court/readout-end/verdict/v1")
+                .chain_update(case.hash().as_bytes()).chain_update(marker).chain_update([1]).finalize().into();
+            let (_, pending) = node.chain.tip_state();
+            assert!(pending.qf1_terminal_verdict_pending(&verdict, case.header.daa_score));
+            assert!(pending.qf1_terminal_blocks_award(original));
+            let api = node.api().as_ref();
+            let branch = inputs.derive_native_at_parent(api, &pending, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+            let request = branch.public_terminal_verdict_request(api, &pending, original, case.hash()).unwrap();
+            let txs = stable_panel::evidence_transactions(node, [request.clone()]);
+            let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+            assert_eq!(read_marker(&template), Some(verdict));
+            let decision = node.take(template, "public End verdict after false Panel approval").await;
+            let (_, decided) = node.chain.tip_state();
+            assert_eq!(decided.qf1_court_outcome(original), Some(Qf1CourtOutcome::Refuted));
+            let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(decision.hash()).unwrap();
+            assert_eq!(revert_delta_v2(&decided, &delta, &node.bundle.state).unwrap().state_root(), pending.state_root());
+            let retry = stable_panel::evidence_transactions(node, [request]);
+            let stale = stable_panel::heartbeat_with_transactions(node, new_miner_data(), retry);
+            assert!(read_marker(&stale).is_none());
+            peer_log!("QF1 public End refutation via mempool without selected seat notice, verdict={}", decision.hash());
+            return;
+        }
         // The contradictory Original in the dispute fixture was signed
         // without replay. The Stop case below still has to block it.
         let request_key = &selected[0].verification_key;

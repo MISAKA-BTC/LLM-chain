@@ -85,6 +85,76 @@ impl LocalTerminalCase<'_, '_> {
 }
 
 impl BranchExecInput<'_> {
+    /// Prepare the evidence and original funding reference for ordinary paid
+    /// transactions. Anyone with the opening can file it on the selected branch.
+    pub fn public_terminal_refutation(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        relation: Qf1TerminalRelation,
+        disclosure: &[u8],
+    ) -> io::Result<[Vec<u8>; 2]> {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+        if !self.native_certificate || point.block != self.parent || native.get_sink() != self.parent {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let (block, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing QF1 Original receipt"))?;
+        if point.daa_score >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let carrier = Qf1TerminalCarrier { relation, original_block: block, disclosure };
+        let payload = carrier.encode().map_err(|_| invalid("invalid QF1 disclosure length"))?;
+        let source = read_accepted_block(native, block)?;
+        let reference = Moe2AwardReference::from_transactions(source.transactions.iter()).map_err(|why| invalid(why.reason()))?;
+        let (body, signature) = decode_published_qf1_original(&source)?;
+        if reference.claim != original || reference.attempt != self.input.attempt || reference.close != self.input.close
+            || reference.slot != self.input.slot || self.input.verify_original_signature(&body, &signature)? != original
+        {
+            return Err(invalid("QF1 evidence differs from the signed Original or funding reference"));
+        }
+        self.input.verify_original_block(native, self.parent, block, original)?;
+        if self.judge_terminal_carrier(native, original, &body, carrier)?.outcome != TerminalOutcome::ComputationRefuted {
+            return Err(invalid("opening establishes no public refutation"));
+        }
+        if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok([payload, reference.encode().to_vec()])
+    }
+
+    /// Reconstruct a refuting verdict from the accepted evidence. The caller
+    /// can pay for its inclusion without access to the block producer.
+    pub fn public_terminal_verdict_request(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64, case_block: Hash64,
+    ) -> io::Result<Vec<u8>> {
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+        if !self.native_certificate || point.block != self.parent || native.get_sink() != self.parent {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let case = read_accepted_block(native, case_block)?;
+        let carrier = Qf1TerminalCarrier::from_block(&case).map_err(|_| invalid("missing accepted QF1 case"))?;
+        let (block, _) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing accepted QF1 Original"))?;
+        let (body, signature) = read_published_qf1_original(native, block)?;
+        if carrier.original_block != block || self.input.verify_original_signature(&body, &signature)? != original {
+            return Err(invalid("case belongs to another signed Original"));
+        }
+        self.input.verify_original_block(native, self.parent, block, original)?;
+        let checked = self.judge_terminal_carrier(native, original, &body, carrier)?;
+        let marker = checked.verdict_marker(native, case_block)?;
+        if checked.outcome != TerminalOutcome::ComputationRefuted || !state.qf1_terminal_verdict_pending(&marker, point.daa_score) {
+            return Err(invalid("no pending public refutation at this parent"));
+        }
+        if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::encode_verdict_request(marker))
+    }
+
     /// Prepare the selected seat's notice from an authenticated contradictory opening.
     /// The case marker identifies the evidence that the Court can later adjudicate.
     pub fn signed_panel_mismatch(

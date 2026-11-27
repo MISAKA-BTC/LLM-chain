@@ -89,6 +89,11 @@ impl VirtualStateProcessor {
                     )
                 {
                     template.miner_data.extra_data.extend_from_slice(&marker);
+                } else if self.private_tb1_panel_policy.is_some()
+                    && let Some(marker) = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::requested_verdict(&template.block.transactions)
+                    && self.tb1_template_parent_state(template.selected_parent_hash)?.qf1_terminal_verdict_pending(&marker, template.block.header.daa_score)
+                {
+                    template.miner_data.extra_data.extend_from_slice(&marker);
                 }
                 return Ok(());
             }
@@ -109,7 +114,8 @@ impl VirtualStateProcessor {
         }
         if matches!(
             &tag,
-            REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
+            REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
+                | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
                 | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::review::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::control::TAG
@@ -140,24 +146,24 @@ impl VirtualStateProcessor {
         Ok(())
     }
 
+    fn tb1_template_parent_state(&self, parent: Hash64) -> Result<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1, RuleError> {
+        use super::processor::PalwWeighFaultV2;
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
+        self.palw_candidate_state_v2_checked(parent).map_err(|fault| RuleError::LocalNativeStateContextUnavailable(match fault {
+            PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
+            PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+        }))
+    }
+
     fn set_tb1_publication_marker(
         &self,
         template: &mut kaspa_consensus_core::block::BlockTemplate,
         tag: &[u8; 8],
     ) -> Result<(), RuleError> {
-        use super::processor::PalwWeighFaultV2;
-        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
         let Some(rules) = self.private_moe2_exec_rules else { return Ok(()) };
         let parent = template.selected_parent_hash;
-        let parent_state = || {
-            self.palw_candidate_state_v2_checked(parent).map_err(|fault| {
-                RuleError::LocalNativeStateContextUnavailable(match fault {
-                    PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
-                    PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-                    PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
-                })
-            })
-        };
+        let parent_state = || self.tb1_template_parent_state(parent);
         use kaspa_consensus_core::palw_tb1::{mad2_admission, mad2_quorum, mad2_proposal};
         if self.private_common_admission && matches!(tag, mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
             if let Some((marker, _)) = parent_state()?.common_admission_update(&template.block.transactions, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score, &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok()) {
@@ -228,6 +234,37 @@ impl VirtualStateProcessor {
             None
         };
         let state = parent_state()?;
+        if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG {
+            use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+            use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRuling};
+            let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(()) };
+            let Ok(case) = Qf1TerminalCarrier::from_block(&candidate) else { return Ok(()) };
+            let reference = source.reference;
+            let Some((origin, deadline)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
+            if self.private_tb1_panel_policy.is_none() || state.tb1_exec_certificate(reference.close).is_none()
+                || origin != case.original_block || candidate.header.daa_score >= deadline
+            {
+                return Ok(());
+            }
+            let history = CloseHistory(self);
+            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
+            if reference.close == origin
+                || !history.is_chain_ancestor_of(reference.close, origin).map_err(unavailable)?
+                || !history.is_chain_ancestor_of(origin, parent).map_err(unavailable)?
+                || state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted)
+            {
+                return Ok(());
+            }
+            let fetch = |hash| history.get_block(hash).map_err(unavailable);
+            let origin = fetch(origin)?;
+            let close = fetch(reference.close)?;
+            if let Some(marker) = Qf1TerminalRuling::public_refutation_marker(
+                self.palw_network_domain_v2().as_bytes(), &state, source, &close, &origin, &candidate,
+            ) {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         use kaspa_consensus_core::palw_tb1::{
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},

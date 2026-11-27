@@ -16,7 +16,22 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
 
-pub(super) const TAG: &[u8; 8] = b"TB1QFC01";
+pub const TAG: &[u8; 8] = b"TB1QFC01";
+// A paid scheduling hint for template builders. The native Court alone
+// determines the pending verdict, its marker and its original expiry.
+const VERDICT_REQUEST: &[u8; 8] = b"QF1VREQ1";
+
+pub fn encode_verdict_request(marker: [u8; 64]) -> Vec<u8> {
+    [VERDICT_REQUEST.as_slice(), &marker].concat()
+}
+
+pub fn requested_verdict(txs: &[crate::tx::Transaction]) -> Option<[u8; 64]> {
+    let mut requests = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx| tx.payload.strip_prefix(VERDICT_REQUEST.as_slice()));
+    let marker = requests.next()?.try_into().ok()?;
+    requests.next().is_none().then_some(marker)
+}
+
 pub const EARLY_EOS_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/early-eos/v1";
 pub const READOUT_CASE_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/readout-chunk/v1";
 pub const READOUT_VERDICT_DOMAIN: &[u8] = b"MISAKA/private/QF1/court/readout-chunk/verdict/v1";
@@ -178,7 +193,8 @@ impl Qf1TerminalRuling {
         }
         source.reference.check_parent_reservation(parent, candidate.header.daa_score)?;
         let (original, registration) = authenticate_original(&chain, source, slot_close_daa, original_block)?;
-        Self::judge(chain, source.reference, original_block.hash(), original, &registration, candidate, None)
+        let (ruling, marker) = Self::judge(chain, source.reference, original_block.hash(), original, &registration, candidate, None)?;
+        ruling.committed(candidate, marker)
     }
 
     /// The Original and close bodies come from the selected chain. Require
@@ -191,6 +207,31 @@ impl Qf1TerminalRuling {
         original_block: &Block,
         candidate: &Block,
     ) -> Result<Self, &'static str> {
+        let (ruling, marker) = Self::judge_certified(chain, parent, source, close, original_block, candidate)?;
+        ruling.committed(candidate, marker)
+    }
+
+    /// The template may commit an independently verified refutation submitted by any actor.
+    /// A matching opening cannot create an automatic hold on another producer's work.
+    pub fn public_refutation_marker(
+        chain: [u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>,
+        close: &Block, original_block: &Block, candidate: &Block,
+    ) -> Option<[u8; 64]> {
+        let (ruling, marker) = Self::judge_certified(chain, parent, source, close, original_block, candidate).ok()?;
+        ruling.refuted.then_some(marker)
+    }
+
+    fn committed(self, candidate: &Block, marker: [u8; 64]) -> Result<Self, &'static str> {
+        if qf1_marker(candidate) != Some(marker) {
+            return Err("QF1 case differs from the candidate commitment");
+        }
+        Ok(self)
+    }
+
+    fn judge_certified(
+        chain: [u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>,
+        close: &Block, original_block: &Block, candidate: &Block,
+    ) -> Result<(Self, [u8; 64]), &'static str> {
         let reference = source.reference;
         let (admitted_block, deadline) = parent.qf1_original_receipt(reference.claim).ok_or("missing QF1 Original receipt")?;
         if admitted_block != original_block.hash()
@@ -213,7 +254,7 @@ impl Qf1TerminalRuling {
         registration: &ExecRegistration<'_>,
         candidate: &Block,
         certified: Option<(&PalwChainStateV2, &[u8])>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<(Self, [u8; 64]), &'static str> {
         use crate::palw_qf1::terminal::{Qf1TerminalContext, TerminalOutcome};
         use sha3::{Digest, Sha3_512};
         let carrier = Qf1TerminalCarrier::from_block(candidate).map_err(|_| "invalid native QF1 terminal carrier")?;
@@ -297,9 +338,6 @@ impl Qf1TerminalRuling {
             }
         };
         let refuted = outcome.map_err(|_| "invalid native QF1 terminal disclosure")? == TerminalOutcome::ComputationRefuted;
-        if qf1_marker(candidate) != Some(case_marker) {
-            return Err("QF1 case differs from the candidate commitment");
-        }
         let verdict = Sha3_512::new()
             .chain_update(verdict_domain)
             .chain_update(candidate.hash().as_bytes())
@@ -307,6 +345,6 @@ impl Qf1TerminalRuling {
             .chain_update([u8::from(refuted)])
             .finalize()
             .into();
-        Ok(Self { original: reference.claim, case: candidate.hash(), verdict, deadline: window.end, refuted })
+        Ok((Self { original: reference.claim, case: candidate.hash(), verdict, deadline: window.end, refuted }, case_marker))
     }
 }

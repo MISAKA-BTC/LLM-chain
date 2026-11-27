@@ -511,6 +511,13 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Live QF1 claim and Original block IDs at one selected tip. A monitor
+    /// continues with the returned cursor even when this page has no live rows.
+    fn palw_qf1_live_original_page(&self, _tip: BlockHash, _after: Option<BlockHash>)
+        -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Accepted Original block indexed by the selected ledger, for holders whose request body was pruned.
     fn palw_qf1_original_block(&self, _tip: BlockHash, _original: BlockHash) -> std::io::Result<Option<BlockHash>> {
         Ok(None)

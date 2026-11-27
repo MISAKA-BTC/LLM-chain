@@ -1480,6 +1480,11 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_qf1_live_original_page(&self, tip: BlockHash, after: Option<BlockHash>)
+        -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
+        self.read_holder_state(tip, |state, _| state.qf1_live_original_page(after))
+    }
+
     fn palw_qf1_original_block(&self, tip: BlockHash, original: BlockHash) -> std::io::Result<Option<BlockHash>> {
         self.read_holder_state(tip, |state, _| Ok(state.qf1_original_receipt(original).map(|(block, _)| block)))
     }
