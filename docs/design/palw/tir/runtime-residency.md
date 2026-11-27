@@ -613,3 +613,8 @@ and propagates the job-control error. A disconnected helper during active
 computation causes a retry of the pending position under the normal QF1
 retry policy. GPU tiles from that abandoned position remain visible in
 the transfer totals and contribute zero committed kernels.
+
+The same job control covers waiting for a shared projection connection,
+the initial handshake and the startup diagnostic frame. Cancelling a
+partial handshake reaps the child process. The terminal QF1 observation
+retains the deadline or cancellation reason and releases the execution lease.

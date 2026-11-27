@@ -203,3 +203,45 @@ fn cancellation_reaps_a_worker_stalled_mid_reply() {
     fs::remove_file(script).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn cancellation_during_partial_startup_or_while_waiting_for_the_connection() {
+    use misaka_palw_tir::{TirError, TirErrorKind};
+    use misaka_palw_tir_exec::{kernels::matmul::GpuProjectionKernel, projection_process::ProjectionProcess};
+    use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::{AtomicBool, Ordering}, thread, time::{Duration, Instant}};
+    let dir = std::env::temp_dir().join(format!("pgm1-slow-start-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let script = dir.join("worker");
+    fs::write(&script, b"#!/bin/sh\nprintf PGM\necho $$ > \"$0.pid\"\nexec /bin/sleep 30\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let process = ProjectionProcess::new(&script, 8.try_into().unwrap()).unwrap();
+    let cancel = AtomicBool::new(false);
+    let start = Instant::now();
+    let expired = || TirError::new(TirErrorKind::Operand, "execution deadline exceeded");
+    let pid_file = dir.join("worker.pid");
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| process.check_ready_controlled(&|| {
+            if cancel.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(5) { Err(expired()) } else { Ok(()) }
+        }));
+        while !pid_file.exists() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(10));
+        }
+        let since = Instant::now();
+        let err = process.check_ready_controlled(&|| {
+            if since.elapsed() > Duration::from_millis(100) { Err(expired()) } else { Ok(()) }
+        }).unwrap_err();
+        assert_eq!(err, expired());
+        assert!(since.elapsed() < Duration::from_secs(2));
+        cancel.store(true, Ordering::Release);
+        assert_eq!(pending.join().unwrap().unwrap_err(), expired());
+    });
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let pid = fs::read_to_string(&pid_file).unwrap();
+    let status = std::process::Command::new("ps").args(["-p", pid.trim(), "-o", "pid="]).output().unwrap();
+    assert!(!status.status.success() && status.stdout.is_empty());
+    fs::remove_file(pid_file).unwrap();
+    fs::remove_file(script).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

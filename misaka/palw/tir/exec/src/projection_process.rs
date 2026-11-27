@@ -97,7 +97,7 @@ pub fn serve(
 }
 
 #[cfg(unix)]
-struct TileSocket<'a> {
+struct ControlledSocket<'a> {
     socket: &'a mut UnixStream,
     check: &'a dyn Fn() -> TirResult<()>,
 }
@@ -119,14 +119,14 @@ fn transfer(check: &dyn Fn() -> TirResult<()>, mut operation: impl FnMut() -> io
 }
 
 #[cfg(unix)]
-impl Read for TileSocket<'_> {
+impl Read for ControlledSocket<'_> {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
         transfer(self.check, || self.socket.read(data))
     }
 }
 
 #[cfg(unix)]
-impl Write for TileSocket<'_> {
+impl Write for ControlledSocket<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         transfer(self.check, || self.socket.write(data))
     }
@@ -137,6 +137,14 @@ impl Write for TileSocket<'_> {
 }
 
 #[cfg(unix)]
+fn transfer_error(error: io::Error) -> TirError {
+    if let Some(control) = error.get_ref().and_then(|e| e.downcast_ref::<TirError>()) {
+        return control.clone();
+    }
+    TirError::new(TirErrorKind::Missing, format!("projection helper: {error}"))
+}
+
+#[cfg(unix)]
 struct Connection {
     child: Child,
     socket: UnixStream,
@@ -144,9 +152,9 @@ struct Connection {
 
 #[cfg(unix)]
 impl Connection {
-    fn start(path: &Path, cap: usize) -> io::Result<Self> {
+    fn start(path: &Path, cap: usize, check: &dyn Fn() -> TirResult<()>) -> io::Result<Self> {
         let (socket, remote) = UnixStream::pair()?;
-        let timeout = Some(Duration::from_secs(30));
+        let timeout = Some(Duration::from_millis(50));
         socket.set_read_timeout(timeout)?;
         socket.set_write_timeout(timeout)?;
         let child = Command::new(path)
@@ -156,32 +164,29 @@ impl Connection {
             .stderr(Stdio::null())
             .spawn()?;
         let mut connection = Self { child, socket };
+        let mut channel = ControlledSocket { socket: &mut connection.socket, check };
         let mut ready = [0; 8];
-        connection.socket.read_exact(&mut ready)?;
+        channel.read_exact(&mut ready)?;
         if &ready == START_FAILED {
             let mut length = [0; 2];
-            connection.socket.read_exact(&mut length)?;
+            channel.read_exact(&mut length)?;
             let n = u16::from_le_bytes(length) as usize;
             if n > MAX_ERROR {
                 return Err(invalid());
             }
             let mut bytes = [0; MAX_ERROR];
-            connection.socket.read_exact(&mut bytes[..n])?;
+            channel.read_exact(&mut bytes[..n])?;
             let message = std::str::from_utf8(&bytes[..n]).map_err(|_| invalid())?;
             return Err(io::Error::other(format!("projection helper startup: {message}")));
         }
         if &ready != READY {
             return Err(invalid());
         }
-        // Once ready, observe the job control even while a single tile is blocked.
-        let poll = Some(Duration::from_millis(50));
-        connection.socket.set_read_timeout(poll)?;
-        connection.socket.set_write_timeout(poll)?;
         Ok(connection)
     }
 
     fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<u64> {
-        let mut socket = TileSocket { socket: &mut self.socket, check };
+        let mut socket = ControlledSocket { socket: &mut self.socket, check };
         socket.write_all(&((x.len() / 2) as u32).to_le_bytes())?;
         socket.write_all(&(out.len() as u32).to_le_bytes())?;
         socket.write_all(signed_bytes(weights))?;
@@ -231,6 +236,20 @@ pub struct ProjectionProcess {
 }
 
 impl ProjectionProcess {
+    #[cfg(unix)]
+    fn connection_slot(&self, check: &dyn Fn() -> TirResult<()>) -> TirResult<std::sync::MutexGuard<'_, Option<Connection>>> {
+        loop {
+            check()?;
+            match self.connection.try_lock() {
+                Ok(slot) => return Ok(slot),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(TirError::new(TirErrorKind::Missing, "projection connection poisoned"));
+                }
+            }
+        }
+    }
+
     pub fn transfers(&self) -> ProjectionTransfers {
         *self.transfers.lock().unwrap()
     }
@@ -253,16 +272,20 @@ impl GpuProjectionKernel for ProjectionProcess {
         workspace_bytes(self.cap).map_err(|e| e.to_string())
     }
     fn check_ready(&self) -> Result<(), String> {
+        self.check_ready_controlled(&|| Ok(())).map_err(|error| error.msg)
+    }
+
+    fn check_ready_controlled(&self, check: &dyn Fn() -> TirResult<()>) -> TirResult<()> {
         #[cfg(unix)]
         {
-            let mut slot = self.connection.lock().unwrap();
+            let mut slot = self.connection_slot(check)?;
             if slot.is_none() {
-                *slot = Some(Connection::start(&self.path, self.cap.get()).map_err(|e| e.to_string())?);
+                *slot = Some(Connection::start(&self.path, self.cap.get(), check).map_err(transfer_error)?);
             }
             Ok(())
         }
         #[cfg(not(unix))]
-        Err("projection helper requires Unix sockets".into())
+        Err(TirError::new(TirErrorKind::Missing, "projection helper requires Unix sockets"))
     }
 }
 
@@ -280,7 +303,7 @@ impl ProjectionKernel for ProjectionProcess {
                 return Ok(0);
             }
             let x_bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let mut slot = self.connection.lock().unwrap();
+            let mut slot = self.connection_slot(check)?;
             let connection = slot.as_mut().ok_or_else(|| TirError::new(TirErrorKind::Missing, "projection helper unavailable"))?;
             let mut total = 0;
             for (w, dst) in weights.chunks(rows * x.len()).zip(out.chunks_mut(rows)) {
@@ -303,10 +326,7 @@ impl ProjectionKernel for ProjectionProcess {
                     }
                     Err(e) => {
                         *slot = None;
-                        if let Some(cancelled) = e.get_ref().and_then(|e| e.downcast_ref::<TirError>()) {
-                            return Err(cancelled.clone());
-                        }
-                        return Err(TirError::new(TirErrorKind::Missing, format!("projection helper: {e}")));
+                        return Err(transfer_error(e));
                     }
                 }
             }

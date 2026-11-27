@@ -436,9 +436,9 @@ impl<'a> LocalInstance<'a> {
         }
         progress.state.position_committed = exec.pos();
         let metal_kernel_checks = if let Some(provider) = &self.projection {
-            match provider.0.check_ready() {
+            match provider.0.check_ready_controlled(&|| self.control.check_execution()) {
                 Ok(()) => exec.set_projection_kernel(provider),
-                Err(e) if self.gpu_required => return Err(e),
+                Err(e) if self.gpu_required || e.kind != TirErrorKind::Missing => return Err(e.msg),
                 Err(_) => {
                     use crate::fused::metal;
                     metal::projection_failed(metal::MetalFailure::Unavailable);

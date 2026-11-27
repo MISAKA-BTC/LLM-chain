@@ -123,6 +123,12 @@ pub trait ProjectionKernel: Send + Sync {
 /// provider enforces its own device limits before allocating.
 pub trait GpuProjectionKernel: ProjectionKernel {
     fn check_ready(&self) -> Result<(), String>;
+    fn check_ready_controlled(&self, check: &dyn Fn() -> TirResult<()>) -> TirResult<()> {
+        check()?;
+        let ready = self.check_ready();
+        check()?;
+        ready.map_err(|why| TirError::new(TirErrorKind::Missing, why))
+    }
     fn host_workspace_bytes(&self) -> Result<u64, String>;
 }
 
