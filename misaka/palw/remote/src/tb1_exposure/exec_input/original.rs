@@ -188,6 +188,48 @@ impl BranchExecInput<'_> {
         Ok((approved, payload))
     }
 
+    /// Prepare the three lifecycle payloads for a Final candidate. The marker
+    /// is produced again by the block template from its actual selected state.
+    pub fn fow1_final_payloads(
+        &self,
+        native: &dyn ConsensusApi,
+        approval: PublishedPanelApproval,
+        class: &PalwTirClassV1,
+        readout: &ReadoutMetadata,
+        opening: &PalwArtifactOpeningV1,
+        parent: &PalwChainStateV2,
+        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+        candidate_daa: u64,
+    ) -> io::Result<[Vec<u8>; 3]> {
+        use crate::tb1_exposure::stable_import_epoch;
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_state_v2::Qf1TerminalUpdate,
+            palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, resolve_certified_work},
+        };
+        let moved = || io::Error::new(io::ErrorKind::WouldBlock, "FOW1 Final parent changed");
+        let epoch = stable_import_epoch(native)?;
+        if native.get_sink() != self.parent || parent.last_point().is_none_or(|p| p.block != self.parent) {
+            return Err(moved());
+        }
+        let (approved, disclosure) = self.read_panel_approved_qf1_publication(native, approval, class, readout, opening)?;
+        let execution = approved.execution();
+        let original = read_accepted_block(native, execution.original_block)?;
+        let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| invalid(e.reason()))?;
+        source.reference.check_parent_reservation(parent, candidate_daa).map_err(invalid)?;
+        let close = read_accepted_block(native, execution.close)?;
+        let work = resolve_certified_work(
+            &self.input.chain, parent, source, &close, &original, &disclosure[TAG.len()..],
+        ).map_err(|why| io::Error::other(format!("FOW1 Final work unavailable: {why:?}")))?;
+        if work.key() != execution.work || Qf1TerminalUpdate::fow1_final_marker(parent, params, self.parent, candidate_daa, &work).is_none() {
+            return Err(invalid("FOW1 Final is unavailable for this candidate"));
+        }
+        if stable_import_epoch(native)? != epoch || native.get_sink() != self.parent {
+            return Err(moved());
+        }
+        Ok([FINAL_TAG.to_vec(), source.reference.encode().to_vec(), disclosure])
+    }
+
     fn read_approved_qf1(
         &self,
         native: &dyn ConsensusApi,

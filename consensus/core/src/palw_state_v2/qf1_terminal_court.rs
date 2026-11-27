@@ -122,11 +122,22 @@ impl Qf1TerminalUpdate {
         point: PalwBlockContextV2,
         work: &crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
     ) -> Option<([u8; 64], Self)> {
+        let marker = Self::fow1_final_marker(state, params, parent, point.daa_score, work)?;
+        Some((marker, Self::SuccessFinal(Fow1SuccessfulFinalV1 { parent, point, subject: work.certification_subject() })))
+    }
+
+    pub fn fow1_final_marker(
+        state: &PalwChainStateV2,
+        params: &PalwStateParamsV2,
+        parent: Hash64,
+        daa: u64,
+        work: &crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
+    ) -> Option<[u8; 64]> {
         let subject = work.certification_subject();
         let (work_parent, _, _) = work.registered_readout();
-        if work_parent != parent || !subject.closes_replayed_original(state, parent, point.daa_score)
-            || !state.common_model_mining_authorized(subject.class, point.daa_score)
-            || !params.rfc0018_v1().is_some_and(|m| m.gate_c_governs(point.daa_score))
+        if work_parent != parent || !subject.closes_replayed_original(state, parent, daa)
+            || !state.common_model_mining_authorized(subject.class, daa)
+            || !params.rfc0018_v1().is_some_and(|m| m.gate_c_governs(daa))
             || state.qf1_final_work_owner(subject.work).is_some()
             || state.qf1_final_attempt_owner(&subject.source.attempt).is_some()
             || state.private_moe2_work_claim(&subject.work).is_some()
@@ -135,7 +146,7 @@ impl Qf1TerminalUpdate {
         }
         let producer = subject.producer()?;
         let bond = state.bond(&producer)?;
-        let reservation = subject.source.parent_reservation(state, point.daa_score).ok()?;
+        let reservation = subject.source.parent_reservation(state, daa).ok()?;
         subject.source.check_parent_unspent(state).ok()?;
         if !matches!(bond.status, PalwBondStatusV2::Active)
             || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, bond.payout_payload) != subject.beneficiary
@@ -144,7 +155,7 @@ impl Qf1TerminalUpdate {
         {
             return None;
         }
-        Some((*subject.id(), Self::SuccessFinal(Fow1SuccessfulFinalV1 { parent, point, subject })))
+        Some(*subject.id())
     }
 }
 
