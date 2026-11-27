@@ -12011,6 +12011,7 @@ pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::{Mad2Undecided, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
+pub mod moe3_order;
 pub use private_moe2_settlement::{Moe2ExecAwardInputV1, Moe2ExecAwardV1, Moe2ExecCloseV1, Moe2ExecWorkerPayees, Moe2QuoteAnchorV1};
 mod evm_replay_settlements_owned_v2;
 mod evm_view_owned_v2;
@@ -16828,7 +16829,10 @@ fn apply_palw_transition_v7_inner(
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
-    if extras.private_common_admission { moe3_award::retry_market(&mut builder, ctx)?; }
+    if extras.private_common_admission {
+        for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
+        moe3_award::retry_market(&mut builder, ctx)?;
+    }
     if let Some(award) = moe3_award {
         if private_moe2_award.is_some() { return Err(PalwStateV2Error::DeltaMismatch("multiple award contracts")); }
         moe3_award::apply(&mut builder, parent, ctx, *award)?;
@@ -21759,6 +21763,7 @@ pub struct PalwTransitionExtrasV1 {
     pub private_moe2_registration: bool,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
+    pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.
     /// Archive replay resolves it at the original point, never today's tip.

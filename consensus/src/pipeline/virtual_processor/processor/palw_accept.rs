@@ -4210,6 +4210,7 @@ impl VirtualStateProcessor {
             common_admission_kernel: self.private_common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),
             private_moe2_registration: self.private_moe2_registration_from.is_some_and(|from| daa_score >= from),
             private_moe2_exec_close: None,
+            private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: self.palw_protected_planning_v3
                 .filter(|fence| fence.active_at(daa_score)).map(|fence| fence.declaration),

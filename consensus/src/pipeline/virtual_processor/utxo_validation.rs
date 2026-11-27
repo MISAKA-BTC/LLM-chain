@@ -249,6 +249,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// preset it is empty and costs one `is_some_and`.
     pub palw_v2_accepted_tx_fees: std::collections::HashMap<TransactionId, u64>,
     /// Accepted control receipts whose burns were withheld in this UTXO pass.
+    pub private_moe3_orders: Vec<kaspa_consensus_core::palw_state_v2::moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<kaspa_consensus_core::palw_model_pause_v1::carrier::FundedControl>,
     /// Actual accepted carrier fee remaining after mandatory released-bond burn.
     /// The raw fee map above retains its existing meaning.
@@ -538,6 +539,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.validator_quality_subpool = 0;
         self.reserve_balance_after = 0;
         self.private_model_burns.clear();
+        self.private_moe3_orders.clear();
         self.palw_v2_accepted_tx_fees.clear();
         self.palw_v2_rent_available_fees.clear();
         self.palw_tfp1_history_seeds_v1.clear();
@@ -581,6 +583,7 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_v2_unentitled_blues: BlockHashSet::default(),
             palw_v2_receipt_v4_payouts: BlockHashMap::default(),
             palw_v2_bond_burns: Default::default(),
+            private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             palw_v2_accepted_tx_fees: Default::default(),
             palw_v2_rent_available_fees: Default::default(),
@@ -1606,6 +1609,11 @@ impl VirtualStateProcessor {
             let escrow_fence_active = self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(pov_daa_score));
             let mut new_provisional_escrows: Vec<TransactionOutpoint> = Vec::new();
             for (validated_tx, original_index) in validated_transactions.iter() {
+                if self.private_common_admission && let Some(order) =
+                    kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted(validated_tx, self.genesis.hash)
+                {
+                    ctx.private_moe3_orders.push(order);
+                }
                 let accepted_ordinal = ctx.accepted_tx_ids.len();
                 if let Some(point) = ctx.palw_tfp1_history_accepting_point_v1 {
                     self.capture_tfp1_original_history_seed_v1(

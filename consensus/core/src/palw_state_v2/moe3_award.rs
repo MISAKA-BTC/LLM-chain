@@ -57,7 +57,7 @@ pub(super) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
+pub(super) fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
     let mut key = row(b'p', model.as_byte_slice());
     key.extend_from_slice(miner.0.transaction_id.as_byte_slice());
     key.extend_from_slice(&miner.0.index.to_be_bytes());

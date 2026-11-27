@@ -11278,6 +11278,17 @@ impl<'a> TransitionBuilder<'a> {
         leg: u64,
         after: &mut crate::palw_model_market_v1::PalwModelMarketV1,
     ) -> Result<(), PalwStateV2Error> {
+        let (burned, owner, contributor) = self.distribute_model_leg(ctx, line_id, holder, tag, line, leg)?;
+        after.burned_sompi = after.burned_sompi.saturating_add(burned);
+        after.registrant_paid_sompi = after.registrant_paid_sompi.saturating_add(owner);
+        after.contributor_paid_sompi = after.contributor_paid_sompi.saturating_add(contributor);
+        Ok(())
+    }
+
+    pub(super) fn distribute_model_leg(
+        &mut self, ctx: &PalwBlockContextV2, line_id: &Hash64, holder: &Hash64, tag: &[u8],
+        line: &crate::palw_model_lines_v1::PalwModelLineV1, leg: u64,
+    ) -> Result<(u64, u64, u64), PalwStateV2Error> {
         let owner_bond = line.owner.filter(|b| self.state.bonds.contains_key(b));
         let owner = owner_bond.and_then(|b| self.state.bonds.get(&b)).map(|b| b.payout_payload);
         let contributor_bond = self
@@ -11334,10 +11345,7 @@ impl<'a> TransitionBuilder<'a> {
         debug_assert_eq!(to_owner, owner_cash);
         let burned_owner = self.write_model_fee(ctx, line_id, holder, &owner_tag, owner, to_owner)?;
         let burned_contributor = self.write_model_fee(ctx, line_id, holder, &contributor_tag, contributor, to_contributor)?;
-        after.burned_sompi = after.burned_sompi.saturating_add(burned_owner).saturating_add(burned_contributor);
-        after.registrant_paid_sompi = after.registrant_paid_sompi.saturating_add(to_owner - burned_owner).saturating_add(to_pool);
-        after.contributor_paid_sompi = after.contributor_paid_sompi.saturating_add(to_contributor - burned_contributor);
-        Ok(())
+        Ok((burned_owner + burned_contributor, to_owner - burned_owner + to_pool, to_contributor - burned_contributor))
     }
 
     /// **ADR-0091 Decision 2: the chain's own move at a claim's `Final`.** The slice of the escrow
