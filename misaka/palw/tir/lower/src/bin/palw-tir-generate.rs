@@ -14,7 +14,7 @@ use misaka_palw_tir_exec::{NoSink, ParamData, TirExecutor, TirParams, TirPlan};
 use misaka_palw_tir_lower::lower::IntTensor;
 use std::borrow::Cow;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
@@ -34,6 +34,9 @@ struct Args {
     /// Prompt records (JSON `{"records": [{"input_ids": [...]}, ...]}`).
     #[arg(long)]
     prompts: Option<PathBuf>,
+    /// Write one final-layer carry row per greedy decision, in record/decision/lane order (i32 LE).
+    #[arg(long, requires = "prompts", conflicts_with = "sequences")]
+    readout_out: Option<PathBuf>,
     /// Ids to generate per prompt at most.
     #[arg(long, default_value_t = 24)]
     new_tokens: usize,
@@ -106,7 +109,7 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
             }
             let model = TirArtifactV1::open_with_rules(&a.artifact, TirResidencyPolicyV1::StreamedBytes(budget.get()), tiers)?;
             let mut result =
-                run_loaded(a, model.plan(), model.params(), &model.header().meta, t0, || model.check_weights_unmodified())?;
+                run_loaded(a, model.plan(), model.params(), model.header(), t0, || model.check_weights_unmodified())?;
             let stats = model.residency_stats().ok_or("requested streamed weights were not activated")?;
             result["weights"] = serde_json::json!({
                 "budget_bytes": budget.get(), "pinned_bytes": stats.pinned_bytes, "floor_bytes": stats.floor_bytes,
@@ -143,14 +146,60 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
         xp.insert(&plan, *j, *layer, data).map_err(|e| e.to_string())?;
     }
     eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), tensors.len());
-    run_loaded(a, &plan, &xp, &c.header.meta, t0, || Ok(()))
+    run_loaded(a, &plan, &xp, &c.header, t0, || Ok(()))
+}
+
+struct ReadoutFile<'a> {
+    source: misaka_palw_tir_exec::readout::DecoderReadout,
+    file: tempfile::NamedTempFile,
+    dest: &'a Path,
+    row: Vec<u8>,
+    rows: u64,
+}
+
+fn output_location(path: &Path) -> Result<PathBuf, String> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Ok(dir.canonicalize().map_err(|e| e.to_string())?.join(path.file_name().ok_or("missing filename")?))
+}
+
+impl<'a> ReadoutFile<'a> {
+    fn open(dest: &'a Path, plan: &TirPlan, args: &Args, prompts: &Path) -> Result<Self, String> {
+        let output = output_location(dest)?;
+        for other in [Some(args.artifact.as_path()), Some(prompts), args.out.as_deref()].into_iter().flatten() {
+            if output_location(other)? == output || other.canonicalize().is_ok_and(|p| p == output) {
+                return Err("Readout must have a separate output path".into());
+            }
+        }
+        let source = misaka_palw_tir_exec::readout::DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
+        let file = tempfile::NamedTempFile::new_in(output.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
+        Ok(Self { source, file, dest, row: Vec::new(), rows: 0 })
+    }
+
+    fn step(&mut self, exec: &mut TirExecutor<'_>, token: u32) -> Result<(), String> {
+        self.source.step(exec, token, &mut self.row).map_err(|e| e.to_string())?;
+        self.file.write_all(&self.row).map_err(|e| e.to_string())?;
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn finish(self, plan: &TirPlan, tokenizer_id: &[u8; 64]) -> Result<serde_json::Value, String> {
+        self.file.persist(self.dest).map_err(|e| e.to_string())?;
+        let src = self.source;
+        Ok(serde_json::json!({
+            "profile": "final-layer-carry0-per-decision-i32le-v1",
+            "program_blake2b512": misaka_palw_tir_lower::artifact::program_digest(&plan.program),
+            "tokenizer_id": tokenizer_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "block": src.block, "layer": src.layer, "node": src.node, "slot": src.slot,
+            "width": src.width, "rows": self.rows
+        }))
+    }
 }
 
 fn run_loaded(
     a: &Args,
     plan: &TirPlan,
     xp: &TirParams<'_>,
-    meta: &str,
+    header: &misaka_palw_tir_artifact::PalwTirContainerHeaderV1,
     t0: Instant,
     check_weights: impl FnOnce() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
@@ -159,7 +208,7 @@ fn run_loaded(
         return Err("EOS outside vocabulary".into());
     }
     if let (Some(sp), Some(lp)) = (&a.sequences, &a.logits_out) {
-        let meta: serde_json::Value = serde_json::from_str(meta).unwrap_or(serde_json::Value::Null);
+        let meta: serde_json::Value = serde_json::from_str(&header.meta).unwrap_or(serde_json::Value::Null);
         let scale = meta["logits_scale"].as_f64();
         if !a.integer_logits && scale.is_none() {
             return Err("the artifact's provenance carries no logits_scale".into());
@@ -211,6 +260,7 @@ fn run_loaded(
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
     let mut out = Vec::new();
     let (mut same, mut total) = (0usize, 0usize);
+    let mut readout = a.readout_out.as_ref().map(|path| ReadoutFile::open(path, plan, a, prompts)).transpose()?;
     for r in recs {
         let ids = token_ids(&r["input_ids"], vocab)?;
         if ids.is_empty() {
@@ -219,8 +269,14 @@ fn run_loaded(
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let tp = Instant::now();
-        for t in &ids {
-            exec.step(*t, &mut NoSink).map_err(|e| e.to_string())?;
+        let mut step = |exec: &mut TirExecutor<'_>, token, decision| -> Result<(), String> {
+            if decision && let Some(writer) = &mut readout {
+                return writer.step(exec, token);
+            }
+            exec.step(token, &mut NoSink).map_err(|e| e.to_string())
+        };
+        for (i, &t) in ids.iter().enumerate() {
+            step(&mut exec, t, i + 1 == ids.len() && a.new_tokens > 0)?;
         }
         prefill_n += ids.len();
         prefill_s += tp.elapsed().as_secs_f64();
@@ -239,7 +295,7 @@ fn run_loaded(
             if out_ids.len() >= a.new_tokens || Some(id) == a.eos {
                 break;
             }
-            exec.step(id, &mut NoSink).map_err(|e| e.to_string())?;
+            step(&mut exec, id, true)?;
             decode_n += 1;
         }
         decode_s += td.elapsed().as_secs_f64();
@@ -261,14 +317,18 @@ fn run_loaded(
     let pf = prefill_n as f64 / prefill_s.max(1e-9);
     let dc = decode_n as f64 / decode_s.max(1e-9);
     eprintln!("prefill {prefill_n} positions at {pf:.2}/s, decode {decode_n} at {dc:.2}/s");
-    Ok(serde_json::json!({
+    let mut report = serde_json::json!({
         "artifact": a.artifact.display().to_string(),
         "records": out,
         "identical": same,
         "total": total,
         "prefill_positions_per_s": pf,
         "decode_positions_per_s": dc,
-    }))
+    });
+    if let Some(writer) = readout {
+        report["readout"] = writer.finish(plan, &header.tokenizer_id)?;
+    }
+    Ok(report)
 }
 
 fn main() {

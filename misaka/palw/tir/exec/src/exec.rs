@@ -79,6 +79,11 @@ pub trait StepSink {
     fn check_execution(&self) -> TirResult<()> {
         Ok(())
     }
+    /// At the end of a full executor step (step/step_opt), validate observations
+    /// before committing state. An error rolls back the position.
+    fn finish_position(&mut self) -> TirResult<()> {
+        Ok(())
+    }
     /// Also deliver the value of every uncommitted node.
     fn every_node(&self) -> bool {
         false
@@ -970,7 +975,7 @@ impl<'a> TirExecutor<'a> {
             return Err(TirError::new(TirErrorKind::Operand, "a cell executor must use step_cell within its scope"));
         }
         let to = self.begin_step(token, run_post)?;
-        let r = self.run_occurrences(0, to, sink);
+        let r = self.run_occurrences(0, to, sink).and_then(|()| sink.finish_position());
         self.end_step(r)
     }
 

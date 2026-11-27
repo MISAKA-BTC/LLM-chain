@@ -34,6 +34,12 @@ Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で�
 
 学習済みの日本語 Mixtral（8 層、6 専門家から 2 つを選択）でも、CPU・Metal と重み常駐・SSD 読み出しを組み合わせた 4 構成で、2 問の生成列と 8 位置 × 35,000 語の整数 logits が一致した。Metal は各生成実行でバッチ内の行列ベクトル積を 2,208 回処理した。重み予算 96,164,864 バイトの構成では、生成中に選択した専門家などの行を計 1,682,988,540 バイト読み出した。M1 Max での decode は常駐 CPU 2.20、常駐 Metal 4.10、SSD 併用 CPU 0.88、SSD 併用 Metal 0.99 位置/秒（ほかの処理と同時実行）。校正の遅延読み込み閾値とスレッド数を変えた再変換で artifact 全体が一致した。同じ 2 問を元の FP32 checkpoint で greedy 生成すると、首都・加算ともに整数版と同じ誤答を返した。採掘 challenge での品質評価は未実施。[入力・回答・実測値](../../../evidence/palw/pgm1-common-runtime/tiny-mixtral-ja-instruction.json)
 
+### Dense・MoE の生成判断と Readout
+
+ローカルの実行規則 `final-layer-carry0-per-decision-i32le-v1` は、最終層の第 0 carry 出力が commit 済みの固定幅 i32 ベクトルであることを検査する。`palw-tir-generate --prompts INPUT --new-tokens N --readout-out ROWS --out REPORT` は生成判断ごとにそのベクトルを一度取り出す。行の順序は入力 record 順・生成 token 順、各行は lane 順の i32 little-endian。最初の行は最後の入力位置で得る。EOS と上限に達した判断を含み、生成数ゼロの record は行を持たない。実行または資料生成が失敗した場合は前回完成した ROWS を保持する。REPORT から program digest、tokenizer ID、producer の層・block・node・slot、幅・行数を取得できる。
+
+学習済み SmolLM2 は幅 576、日本語 Mixtral は幅 640。各 2 入力・計 4 判断で CPU、Metal、重みストリームそれぞれの行データが全バイト一致した。SmolLM2 の重み予算 74,112,822 バイトでは Metal 指定時も GPU コマンド数は 0。予算 96 MiB では 2,101 コマンドを実行して同じ行を得た。小規模 Llama・Mixtral では同一 step の Trace と Readout を整数参照実装の記録に照合した。この規則の FOW1 descriptor への結合、四 Root、署名された元 claim に対する局所検査は後続工程に残る。[実モデルの入力・座標・照合値](../../../evidence/palw/pgm1-common-runtime/decision-readout.json)
+
 ### チェーン担当への接続条件
 
 この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)
