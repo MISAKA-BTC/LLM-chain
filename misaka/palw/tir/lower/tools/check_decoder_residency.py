@@ -476,6 +476,15 @@ def check_indexed_input(binaries, work, common, jobs, expected):
     assert piped.returncode == 0, piped.stderr
     assert json.loads((dest / "report.json").read_bytes())["records"] == expected
 
+    # A FIFO with no writer blocks in open(), before the first JSON byte is available.
+    fifo = work / "idle-job-pipe"
+    os.mkfifo(fifo)
+    dest = work / "expired-pipe-job"
+    expired = subprocess.run([*worker, "--prompts", fifo, "--publish-job", dest, "--deadline-ms", "250"],
+                             capture_output=True, env=env, timeout=5)
+    assert expired.returncode == 124 and b"deadline" in expired.stderr and not dest.exists()
+    assert not list(work.glob(".palw-job-*"))
+
 
 def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, run):
     from fcntl import LOCK_EX, flock
@@ -745,6 +754,28 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert (race / "readout.i32le").read_bytes() == rows.read_bytes()
     replay_job = [*common, "--prompts", published / "report.json", "--replay-inputs", jobs,
                   "--replay-readout", published / "readout.i32le", "--publish-job", panel]
+    # The final EOF is part of replay verification. Hold the writer open after sending
+    # all correct rows, then interrupt the worker while it waits to rule out trailing data.
+    import signal
+    held = list(replay_job)
+    held[held.index("--replay-readout") + 1] = "/dev/stdin"
+    with subprocess.Popen([binaries / worker, *map(str, held)], env=dict(os.environ, RAYON_NUM_THREADS="2"),
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as child:
+        try:
+            child.stdin.write(rows.read_bytes())
+            child.stdin.flush()
+            completed = 0
+            for line in child.stderr:
+                if b" prompt ids -> " in line:
+                    completed += 1
+                    if completed == len(sealed["records"]):
+                        break
+            assert completed == len(sealed["records"])
+            child.send_signal(signal.SIGINT)
+            assert child.wait(timeout=3) == 130 and not panel.exists()
+        finally:
+            if child.poll() is None:
+                child.kill()
     for role in (produce, replay_job):
         # A one-byte budget cannot hold even the mandatory root strings. Use an unused destination
         # for the producer so an existing sealed directory cannot account for the refusal.

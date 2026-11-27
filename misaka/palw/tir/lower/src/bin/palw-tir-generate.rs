@@ -11,15 +11,18 @@
 #[cfg(feature = "node-runtime")]
 #[path = "palw-tir-generate/checkpoint.rs"]
 mod checkpoint;
+#[path = "palw-tir-generate/input_file.rs"]
+mod input_file;
+use input_file::InputFile;
 #[path = "palw-tir-generate/job_input.rs"]
 mod job_input;
-#[path = "palw-tir-generate/record_index.rs"]
-mod record_index;
 #[path = "palw-tir-generate/job_output.rs"]
 mod job_output;
 #[cfg(feature = "node-runtime")]
 #[path = "palw-tir-generate/publication.rs"]
 mod publication;
+#[path = "palw-tir-generate/record_index.rs"]
+mod record_index;
 use clap::Parser;
 use misaka_palw_tir_artifact::PalwTirContainerV1;
 use misaka_palw_tir_exec::control::{ExecutionControl, Interrupted};
@@ -280,7 +283,7 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
                 .attempt_frame
                 .as_ref()
                 .map(|path| -> Result<AttemptFrame, String> {
-                    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                    let file = InputFile::open(path, control).map_err(|e| e.to_string())?;
                     serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())
                 })
                 .transpose()?;
@@ -390,7 +393,7 @@ impl<W: Write> Write for BudgetWriter<W> {
 }
 enum ReadoutIo<'a> {
     Write(BudgetWriter<tempfile::NamedTempFile>, &'a Path),
-    Replay(BufReader<std::fs::File>, Vec<u8>),
+    Replay(BufReader<InputFile>, Vec<u8>),
 }
 
 struct ReadoutFile<'a> {
@@ -432,9 +435,9 @@ impl<'a> ReadoutFile<'a> {
         })
     }
 
-    fn replay(path: &Path, plan: &TirPlan) -> Result<Self, String> {
+    fn replay(path: &Path, plan: &TirPlan, control: &ExecutionControl) -> Result<Self, String> {
         let source = misaka_palw_tir_exec::readout::DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
-        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = InputFile::open(path, control).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self { source, io: ReadoutIo::Replay(BufReader::new(file), Vec::new()), row: Vec::new(), rows: 0 })
     }
 
@@ -632,7 +635,7 @@ fn run_loaded(
         if submitted.decoder_spec.as_ref() != decoder_spec || decoder_spec.is_none() {
             return Err("producer report does not name the expected decoder specification".into());
         }
-        readout = Some(ReadoutFile::replay(path, plan)?);
+        readout = Some(ReadoutFile::replay(path, plan, control)?);
     }
     job_input::check(a, &mut recs, frame, readout.as_ref(), vocab, plan.program.history_bound, control)?;
     let mut staged_records = if a.publish_job.is_some() {
@@ -766,7 +769,7 @@ fn run_loaded(
         #[cfg(feature = "node-runtime")]
         let mut completed = if !exists {
             cached.as_ref().map(|(path, key)| {
-                checkpoint::Capture::completed(a, path.clone(), key.clone(), start_row, batch.as_ref().unwrap().remaining)
+                checkpoint::Capture::completed(path.clone(), key.clone(), start_row, batch.as_ref().unwrap().remaining)
             })
         } else {
             None

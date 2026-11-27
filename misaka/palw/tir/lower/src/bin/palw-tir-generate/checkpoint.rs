@@ -47,20 +47,19 @@ pub fn binding(a: &Args, record: &serde_json::Value, ids: &[u32], decode: bool) 
     blake2b_simd::blake2b(&serde_json::to_vec(&fields).unwrap()).as_bytes().to_vec()
 }
 
-pub struct Capture<'a> {
+pub struct Capture {
     path: PathBuf,
     binding: Vec<u8>,
     budget: u64,
     prefill_position: Option<u32>,
     decode_decision: Option<u32>,
-    submitted_rows: Option<&'a Path>,
     observed_rows: blake2b_simd::State,
     start_row: u64,
     completed_record: bool,
 }
 
-impl<'a> Capture<'a> {
-    pub fn new(args: &'a Args, record: &serde_json::Value, ids: &[u32], start_row: u64) -> Option<Self> {
+impl Capture {
+    pub fn new(args: &Args, record: &serde_json::Value, ids: &[u32], start_row: u64) -> Option<Self> {
         let path = args.save_prefill.clone().or_else(|| args.save_decode.clone())?;
         Some(Self {
             path,
@@ -68,21 +67,19 @@ impl<'a> Capture<'a> {
             budget: args.checkpoint_budget_bytes.unwrap_or(u64::MAX),
             prefill_position: args.prefill_position.map(|n| n.get()),
             decode_decision: args.decode_decision.map(|n| n.get()),
-            submitted_rows: args.replay_readout.as_deref(),
             observed_rows: blake2b_simd::Params::new().hash_length(32).to_state(),
             start_row,
             completed_record: false,
         })
     }
 
-    pub fn completed(args: &'a Args, path: PathBuf, binding: Vec<u8>, start_row: u64, budget: u64) -> Self {
+    pub fn completed(path: PathBuf, binding: Vec<u8>, start_row: u64, budget: u64) -> Self {
         Self {
             path,
             binding,
             budget,
             prefill_position: None,
             decode_decision: None,
-            submitted_rows: args.replay_readout.as_deref(),
             observed_rows: blake2b_simd::Params::new().hash_length(32).to_state(),
             start_row,
             completed_record: true,
@@ -97,13 +94,14 @@ impl<'a> Capture<'a> {
         exec: &mut DecoderSession<'_>,
         control: &ExecutionControl,
     ) -> Result<u64> {
-        use std::io::{Seek, SeekFrom};
-        let mut rows = match &writer.io {
+        let file = match &writer.io {
             ReadoutIo::Write(w, _) => w.inner.reopen()?,
-            ReadoutIo::Replay(..) => File::open(self.submitted_rows.ok_or("missing submitted Readout")?)?,
+            ReadoutIo::Replay(reader, _) => {
+                reader.get_ref().regular().ok_or("saving replay decision rows requires seekable Readout")?.try_clone()?
+            }
         };
         let offset = self.start_row.checked_mul(u64::from(writer.source.width) * 4).ok_or("Readout offset overflow")?;
-        rows.seek(SeekFrom::Start(offset))?;
+        let rows = CheckpointRows { file, offset };
         save(
             &self.path,
             &self.binding,
@@ -160,8 +158,28 @@ impl<'a> Capture<'a> {
     }
 }
 
+// A duplicated file descriptor shares the live replay cursor. Positional reads keep
+// its BufReader valid and bind the copy to the inode that supplied the submitted rows.
+struct CheckpointRows {
+    file: File,
+    offset: u64,
+}
+
+impl Read for CheckpointRows {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            let n = std::os::unix::fs::FileExt::read_at(&self.file, buf, self.offset)?;
+            self.offset = self.offset.checked_add(n as u64).ok_or_else(|| io::Error::other("Readout offset overflow"))?;
+            Ok(n)
+        }
+        #[cfg(not(unix))]
+        Err(io::Error::new(io::ErrorKind::Unsupported, "job publication requires Unix"))
+    }
+}
+
 struct DecisionRows {
-    source: Checked<File>,
+    source: Checked<CheckpointRows>,
     width: u32,
     expected: blake2b_simd::Hash,
 }
@@ -239,7 +257,7 @@ pub fn load<'a>(
     control: &ExecutionControl,
     mut consume: impl FnMut(u32, serde_json::Value, Option<(u32, &[u8])>) -> std::result::Result<(), String>,
 ) -> Result<DecoderSession<'a>> {
-    let mut input = Checked::new(BufReader::new(File::open(path)?));
+    let mut input = Checked::new(BufReader::new(InputFile::open(path, control)?));
     let mut saved = [0; 64];
     input.read_exact(&mut saved)?;
     if binding != saved {

@@ -1,0 +1,129 @@
+{
+  "scope": "Local M1 Max worker tests with concurrent QF1 runs. Elapsed times measured once and include startup unless signal_to_exit_ms is specified. Shared-pool trial is a Llama fixture testing admission, cancellation and reuse; real-model trials used regular files.",
+  "worker_sha256": "4140f9a4e1ac90d8a3ed9b23e5ef89f215f8b4103eda1372f3ffc304d961b07c",
+  "blocking_inputs": [
+    {
+      "input": "--prompts",
+      "writer": "absent",
+      "stop": "deadline",
+      "elapsed_ms": 1242,
+      "exit": 124,
+      "diagnostic": "palw-tir-generate: WORK/input: decoder execution deadline exceeded"
+    },
+    {
+      "input": "--prompts",
+      "writer": "partial",
+      "stop": "interrupt",
+      "elapsed_ms": 153,
+      "exit": 130,
+      "diagnostic": "palw-tir-generate: WORK/input: decoder execution cancelled at line 1 column 1"
+    },
+    {
+      "input": "--attempt-frame",
+      "writer": "absent",
+      "stop": "deadline",
+      "elapsed_ms": 473,
+      "exit": 124,
+      "diagnostic": "palw-tir-generate: decoder execution deadline exceeded"
+    },
+    {
+      "input": "--replay-inputs",
+      "writer": "partial",
+      "stop": "deadline",
+      "elapsed_ms": 466,
+      "exit": 124,
+      "diagnostic": "palw-tir-generate: WORK/input: decoder execution deadline exceeded at line 1 column 1"
+    },
+    {
+      "input": "--replay-readout",
+      "writer": "absent",
+      "stop": "deadline",
+      "elapsed_ms": 478,
+      "exit": 124,
+      "diagnostic": "palw-tir-generate: WORK/input: decoder execution deadline exceeded"
+    },
+    {
+      "input": "--replay-readout",
+      "writer": "partial",
+      "stop": "interrupt",
+      "elapsed_ms": 215,
+      "exit": 130,
+      "diagnostic": "palw-tir-generate: Operand: decoder execution cancelled"
+    }
+  ],
+  "stream_and_checkpoint": {
+    "last_byte": {
+      "signal_to_exit_ms": 5,
+      "exit": 130,
+      "position_before_signal": 67
+    },
+    "trailing_eof": {
+      "signal_to_exit_ms": 47,
+      "exit": 130,
+      "position_before_signal": 68
+    },
+    "checkpoint_sha256": "8c1988a4acf9c2fcd4af326949893b9c098c3de833455dc9ab12edc845678baf",
+    "readout_sha256": "d75bc7d9daec4a4248986de1091b4259afd5fc0145577ab1dddcff67c69bcc6c",
+    "tickets": [
+      "dbd192e4f0d48bf1776974491b65c5853d996548bfecc8d4ae689d382ef91c16",
+      "4a94ecc251d1e1846df5732337c4e91aeba5f8881567969106c6becd126e9572"
+    ],
+    "decoder_spec": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+    "replaced_path_with_fifo_after_position": 1,
+    "panel_verified_both_records": true,
+    "resumed_verified_both_records": true,
+    "stdin_verified_both_records": true,
+    "unconnected_checkpoint_deadlines": [
+      "resume-prefill",
+      "resume-decode"
+    ]
+  },
+  "shared_pool": {
+    "capacities_bytes": {
+      "device": 8388608,
+      "host": 384320,
+      "scratch": 8704
+    },
+    "while_stalled_exit": 1,
+    "while_stalled_error": "palw-tir-generate: GPU admission: shared TIR device pool requested 8388608 bytes, 0 available of 8388608",
+    "cancelled_exit": 130,
+    "retry_ticket": "dbd192e4f0d48bf1776974491b65c5853d996548bfecc8d4ae689d382ef91c16",
+    "retry_rows_match": true
+  },
+  "real_models": {
+    "HuggingFaceTB/SmolLM2-135M-Instruct": {
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "matched_reference_fields": [
+        "attempts",
+        "readout_sha256",
+        "jobs_sha256",
+        "frame_sha256",
+        "decoder_spec",
+        "artifact_sha256",
+        "tokenizer_sha256"
+      ],
+      "metal_answered_calls": 26070,
+      "court_end": "EOS"
+    },
+    "if001/tiny_mixtral_ja_instruction": {
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "readout_sha256": "b0b004c30f65d1fafbeccfada687d98dacc162a7daa99f0829785dbcb429f93e",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "matched_reference_fields": [
+        "attempts",
+        "readout_sha256",
+        "jobs_sha256",
+        "frame_sha256",
+        "decoder_spec",
+        "artifact_sha256",
+        "tokenizer_sha256"
+      ],
+      "metal_answered_calls": 8688,
+      "court_end": "LIMIT"
+    }
+  }
+}

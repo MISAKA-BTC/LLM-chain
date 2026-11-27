@@ -1,6 +1,6 @@
 //! Replay a regular JSON file one checked record at a time. Keep the open inode and a
 //! digest of each originally observed object so in-place edits cannot change later jobs.
-use super::ExecutionControl;
+use super::{ExecutionControl, InputFile};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -21,15 +21,6 @@ pub(super) struct JobBatch<R> {
     pub decoder_spec: Option<Value>,
     #[serde(default)]
     pub readout: Value,
-}
-
-struct ControlledFile<'a>(&'a mut File, &'a ExecutionControl);
-
-impl Read for ControlledFile<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.1.check().map_err(io::Error::other)?;
-        self.0.read(buf)
-    }
 }
 
 struct Span {
@@ -162,15 +153,19 @@ impl<'de> Visitor<'de> for Envelope<'_> {
 
 pub(super) fn open(path: &Path, control: &ExecutionControl) -> Result<JobBatch<Records>, String> {
     let context = |err: &dyn fmt::Display| format!("{}: {err}", path.display());
-    let mut file = File::open(path).map_err(|e| context(&e))?;
-    let regular = file.metadata().map_err(|e| context(&e))?.is_file();
-    let reader = BufReader::new(ControlledFile(&mut file, control));
+    let file = InputFile::open(path, control).map_err(|e| context(&e))?;
+    let regular = file.regular().is_some();
+    let mut reader = BufReader::new(file);
     let (backing, decoder_spec, readout) = if regular {
         let end = Cell::new(0);
-        let mut de = serde_json::Deserializer::from_reader(Counted { inner: reader, end: &end });
+        let mut de = serde_json::Deserializer::from_reader(Counted { inner: &mut reader, end: &end });
         let batch = de.deserialize_map(Envelope(&end)).map_err(|e| context(&e))?;
         de.end().map_err(|e| context(&e))?;
-        (Backing::Indexed(file, batch.records), batch.decoder_spec, batch.readout)
+        (
+            Backing::Indexed(reader.into_inner().into_regular().expect("regular input"), batch.records),
+            batch.decoder_spec,
+            batch.readout,
+        )
     } else {
         let batch: JobBatch<VecDeque<Box<RawValue>>> = serde_json::from_reader(reader).map_err(|e| context(&e))?;
         (Backing::Stream(batch.records), batch.decoder_spec, batch.readout)
