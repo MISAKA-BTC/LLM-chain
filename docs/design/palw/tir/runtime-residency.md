@@ -762,7 +762,14 @@ opened the first input, last answer, Readout and last two trace records
 against the external roots and Ticket. Both local terminal checks returned
 `ChallengeNotEstablished`.
 
-[Maximum-generation archive and local openings](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
+A fresh verifier supplied with the producer's answer length and Ticket replayed
+all 1,024 decisions on the M1 Max with GPU execution required. The output IDs,
+Stop and Readout matched both previous runs. All four roots, 20,334,597 trace
+records by count, and the Ticket matched the retained producer. Replay took
+4,845.395 seconds after opening and committed 1,958,444 GPU kernels. Its peak
+host reservation was 1,783,972,160 bytes and the KV file used 150,994,944 bytes.
+
+[Maximum-generation archive, openings and independent Ticket replay](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
 
 When a producer replays its buffered body to build the trace index, progress
 reports `trace_body_index` with the total and indexed record counts. It

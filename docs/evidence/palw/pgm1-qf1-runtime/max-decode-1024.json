@@ -1432,5 +1432,85 @@
         "two Answer indices with zero deadline"
       ]
     }
+  },
+  "independent_ticket_replay": {
+    "input_positions": 1,
+    "processed_positions": 1024,
+    "stop": "Limit",
+    "readout_z": "eacffcddcab3e2b4f3d0a6e3a05d367fc81721ec446bfd50d908e3f4e5594adaf51c91e6006d0e9c9e21507696fc636bb93ec763a535817c298aff7a71b5787a",
+    "open_ms": 32194,
+    "execution_ms": 4845395,
+    "gpu_required": true,
+    "cpu_retry": null,
+    "committed_gpu_kernels": 1958444,
+    "metal_environment": {
+      "device_name": "Apple M1 Max",
+      "os_build": "25G241",
+      "registry_id": "4294970197",
+      "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+      "simd_gemv": true,
+      "unified_memory": true
+    },
+    "process_host_budget_bytes": 1785020736,
+    "process_host_peak_reserved_bytes": 1783972160,
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 150994944,
+      "batched_positions": 0,
+      "disk_reserved_bytes": 150994944,
+      "host_payload_quote_bytes": 6553600,
+      "prefill_batches": 0,
+      "read_bytes": 77233913856,
+      "read_pages": 331200,
+      "verified_rows": 37711872,
+      "written_bytes": 150994944,
+      "written_pages": 73728
+    },
+    "process_memory": {
+      "after_execution": {
+        "lifetime_peak_physical_footprint_bytes": 96764696,
+        "physical_footprint_bytes": 71926576,
+        "resident_bytes": 142327808,
+        "system_memory_pressure_level": 1
+      },
+      "after_open": {
+        "lifetime_peak_physical_footprint_bytes": 27837112,
+        "physical_footprint_bytes": 27837112,
+        "resident_bytes": 45826048,
+        "system_memory_pressure_level": 1
+      }
+    },
+    "scope": "Fresh process replay with the retained producer's answer count and Ticket supplied on the command line. All output IDs, Stop, Readout and descriptor matched numerical replay and the producer. Compared every returned root, trace count and Ticket with the retained producer.",
+    "command_arguments": [
+      "trace",
+      "<pinned-qf1-8b-artifact>",
+      "<input-ids.json>",
+      "1024",
+      "20847616",
+      "67108864",
+      "metal-gqa",
+      "6553600",
+      "150994944",
+      "--require-gpu",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--host-budget-bytes",
+      "1785020736",
+      "--progress-ms",
+      "60000",
+      "--verify-original",
+      "1024",
+      "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57"
+    ],
+    "output_ids_sha256_le_u32": "598752a9ea198ba20fd04c1c8b7b4a0f5e075298c59d88828facda267a22b236",
+    "complete_replay": true,
+    "root_digests": [
+      "b80bfd37a02f7659fed597e5c1f4ae44d60717d2988f82104f6a6f544d661b3c6aef393503b37bd20de61983b84345242781f07e7ae45ea30d0c1740b158d834",
+      "577269cd7cfdbae6b0bdf89ba54e744fed2083e7031f10b1dd2293cc3c4ef4d105a05d8bc1ae3b89b3aa838027e7718516808cfc6312ff846d5f9ef8c7b962b9",
+      "4fde653b9571cf945f03ab17f32c248924931eb030ae3368f51abff2658a30a8d1254d913cf7be1596fc700b7b32b4d866dd85d346bcfc1358a3049b6c64bb1d",
+      "67bbe4aa13bf99d2a118b8424103399d40f1e91936eaba93f14d11f23da995d179d439c3576763e9115031caafa675455176b7d5cb716f1f8bc443f9650df332"
+    ],
+    "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57",
+    "trace_count": 20334597,
+    "scratch_file_bytes": 150994944
   }
 }
