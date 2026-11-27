@@ -272,6 +272,19 @@ pub struct Collection {
     pub burn: u64,
 }
 
+/// Source evidence for a Court collection. The reporter-payment ledger is
+/// keyed by the same judgement and owns the payout and its deadline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct CourtCollection {
+    pub claim: Hash64,
+    pub funding: PalwBondKeyV2,
+    pub lot_index: u64,
+    pub lot_sequence: u64,
+    pub offence: Offence,
+    pub finder_allocation: u64,
+    pub initial_burn: u64,
+}
+
 /// The selected Court judgement and distribution terms commit to the authorized
 /// fraction of each liability lot. Another lot of the same owner, model and role
 /// cannot stand in for a named source.

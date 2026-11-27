@@ -197,6 +197,16 @@ pub(in crate::palw_state_v2) fn principal(
     duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, false)
 }
 
+fn collection_key(judgement: Hash64) -> Vec<u8> {
+    [b"BMR1/court-collection/".as_slice(), judgement.as_byte_slice()].concat()
+}
+
+impl PalwChainStateV2 {
+    pub fn bmr1_court_collection(&self, judgement: Hash64) -> Option<crate::palw_bmr1::CourtCollection> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &collection_key(judgement))
+    }
+}
+
 /// Collect the post-Final Court tier from this claim's outstanding budget
 /// principal. The ordinary conviction owner computes and pays its finder
 /// share from the observed collateral delta under the same offence ID.
@@ -217,7 +227,7 @@ pub(in crate::palw_state_v2) fn collect_post_final(
     }
     let ceiling = u64::try_from(tier).unwrap_or(u64::MAX);
     let debit = amount.min(ceiling);
-    if debit == 0 || builder.state.consumed_offence(&offence).is_some() {
+    if debit == 0 || builder.state.consumed_offence(&offence).is_some() || builder.state.bmr1_court_collection(offence).is_some() {
         return Ok(Some(0));
     }
     let source = builder.state.bmr1_source(bond).ok_or_else(invalid)?;
@@ -230,7 +240,7 @@ pub(in crate::palw_state_v2) fn collect_post_final(
     let duty = CourtLot { duty: Duty::Producer, bond, index: lot.index, maximum: debit };
     let (plan, terms) = builder.state.bmr1_court_recovery_plan(offence, offence, id, model, lot.owner, lot.purpose, ceiling, &[duty])
         .map_err(|_| invalid())?;
-    let (_, next_source, next_lot, _) = terms.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
+    let (settled, next_source, next_lot, split) = terms.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
     if let Some(review) = review_hold::scheduled_case(&builder.state, model) {
         review_hold::collect_held(builder, review, lot, debit)?;
     }
@@ -238,6 +248,11 @@ pub(in crate::palw_state_v2) fn collect_post_final(
     builder.write_kernel_row_encoded_v1(TABLE, &source_key(bond), Some(&next_source))?;
     builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, lot.index), Some(&next_lot))?;
     builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&(model, next_lot.remaining)))?;
+    let collection = crate::palw_bmr1::CourtCollection {
+        claim: id, funding: bond, lot_index: lot.index, lot_sequence: lot.sequence,
+        offence: settled, finder_allocation: split.finder_reserve, initial_burn: split.burn,
+    };
+    builder.write_kernel_row_encoded_v1(TABLE, &collection_key(offence), Some(&collection))?;
     Ok(Some(debit))
 }
 

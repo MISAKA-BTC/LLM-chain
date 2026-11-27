@@ -64,6 +64,8 @@ impl NativeWireScanV1 for review::Action {
     }
 }
 use crate::palw_tb1::mad2_admission::retirement;
+wire_struct!(crate::palw_bmr1::Offence; Hash64, Hash64, crate::palw_bmr1::Purpose, u64, u64, Hash64);
+wire_struct!(crate::palw_bmr1::CourtCollection; Hash64, PalwBondKeyV2, u64, u64, crate::palw_bmr1::Offence, u64, u64);
 wire_struct!(crate::palw_bmr1::ReceiptScope; Hash64, u32, u64, u128);
 wire_struct!(retirement::Ballot; Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, u64, u64, crate::palw_bmr1::RetirementLotScope, MarketAmounts, crate::palw_bmr1::ReceiptScope);
 wire_struct!(retirement::Record; retirement::Ballot, [u8; 64], Hash64, u64);
@@ -171,6 +173,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             (Some(b'w' | b's'), 65) | (Some(b'a'), 33) => Hash64::scan_native_wire_v1(frame),
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MOE3 award row key")),
         };
+    }
+    if key.strip_prefix(b"BMR1/court-collection/").is_some_and(|id| id.len() == 64) {
+        return crate::palw_bmr1::CourtCollection::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(b"BMR1/retired-model/").is_some_and(|id| id.len() == 64) {
         return retirement::Record::scan_native_wire_v1(frame);

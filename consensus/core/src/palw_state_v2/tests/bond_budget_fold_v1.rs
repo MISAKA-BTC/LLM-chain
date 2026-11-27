@@ -2254,6 +2254,10 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let original_bond = charged.state.bond(&bond).unwrap().clone();
     let offence = palw_court_conviction_offence_id_v1(&bond.0, &id);
     assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, 1, 131).unwrap(), Some(1));
+    let collection = charged.state.bmr1_court_collection(offence).unwrap();
+    assert_eq!((collection.claim, collection.funding, collection.offence.collected), (id, bond, 1));
+    assert_eq!((collection.finder_allocation, collection.initial_burn), (0, 1));
+    assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, 1, 131).unwrap(), Some(0));
     let scope_after = charged.state.bmr1_retirement_lot_scope(model, 512).unwrap();
     assert_eq!(scope_after.mining_sompi + 1, scope_before.mining_sompi);
     assert_eq!(charged.state.bond(&bond).unwrap().collateral + 1, original_bond.collateral);

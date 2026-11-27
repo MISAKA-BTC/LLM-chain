@@ -3613,6 +3613,9 @@ impl<'a> TransitionBuilder<'a> {
             (None, None) => return Ok(0),
         };
         if self.extras.private_common_admission && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction {
+            if !conv.bonds.iter().any(|(bond, _, locked)| *bond == producer && *locked) {
+                return Ok(action);
+            }
             if super::bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, action, conv.now_daa)?.is_none() {
                 // Pre-index liabilities use their original contract, backed
                 // only by collateral outside every live model-specific lot.
