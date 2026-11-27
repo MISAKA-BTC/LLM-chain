@@ -200,8 +200,16 @@ pub fn serve_tiles(
 }
 
 #[cfg(unix)]
+#[derive(Default)]
+struct WireBytes {
+    sent: u64,
+    received: u64,
+}
+
+#[cfg(unix)]
 struct ControlledSocket<'a> {
     socket: &'a mut UnixStream,
+    bytes: &'a mut WireBytes,
     check: &'a dyn Fn() -> TirResult<()>,
 }
 
@@ -224,14 +232,18 @@ fn transfer(check: &dyn Fn() -> TirResult<()>, mut operation: impl FnMut() -> io
 #[cfg(unix)]
 impl Read for ControlledSocket<'_> {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-        transfer(self.check, || self.socket.read(data))
+        let n = transfer(self.check, || self.socket.read(data))?;
+        self.bytes.received += n as u64;
+        Ok(n)
     }
 }
 
 #[cfg(unix)]
 impl Write for ControlledSocket<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        transfer(self.check, || self.socket.write(data))
+        let n = transfer(self.check, || self.socket.write(data))?;
+        self.bytes.sent += n as u64;
+        Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -293,7 +305,7 @@ impl Connection {
             .stderr(Stdio::null())
             .spawn()?;
         let mut connection = Self { child, socket, timing: false, prior_activation: None };
-        let mut channel = ControlledSocket { socket: &mut connection.socket, check };
+        let mut channel = ControlledSocket { socket: &mut connection.socket, bytes: &mut WireBytes::default(), check };
         let mut ready = [0; 8];
         channel.read_exact(&mut ready)?;
         if &ready == START_FAILED {
@@ -321,8 +333,8 @@ impl Connection {
         Ok((connection, None))
     }
 
-    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<(u64, u64, usize)> {
-        let mut socket = ControlledSocket { socket: &mut self.socket, check };
+    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], bytes: &mut WireBytes, check: &dyn Fn() -> TirResult<()>) -> io::Result<(u64, u64, usize)> {
+        let mut socket = ControlledSocket { socket: &mut self.socket, bytes, check };
         let repeated = self.prior_activation.as_deref() == Some(x);
         let width = (x.len() / 2) as u32 | if repeated { REPEAT_ACTIVATION } else { 0 };
         socket.write_all(&width.to_le_bytes())?;
@@ -368,6 +380,13 @@ impl Drop for Connection {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProjectionTransfers {
     pub requests: u64,
+    /// Dispatches acknowledged by complete replies, including abandoned positions.
+    pub acknowledged_dispatches: u64,
+    /// Tile exchanges that started but returned no complete reply.
+    pub interrupted_requests: u64,
+    pub interrupted_request_bytes: u64,
+    pub interrupted_reply_bytes: u64,
+    pub last_tile_error_kind: Option<io::ErrorKind>,
     pub request_bytes: u64,
     pub activation_bytes_omitted: u64,
     pub reply_bytes: u64,
@@ -560,14 +579,16 @@ impl ProjectionKernel for ProjectionProcess {
             for (w, dst) in weights.chunks(rows * x.len()).zip(out.chunks_mut(rows)) {
                 check()?;
                 let start = Instant::now();
-                match connection.tile(w, &x_bytes, dst, check) {
+                let mut bytes = WireBytes::default();
+                match connection.tile(w, &x_bytes, dst, &mut bytes, check) {
                     Ok((calls, sample_ns, omitted)) => {
                         let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
                         let mut stats = self.transfers.lock().unwrap();
                         stats.requests += 1;
-                        stats.request_bytes += (8 + w.len() + x_bytes.len() - omitted) as u64;
+                        stats.acknowledged_dispatches = stats.acknowledged_dispatches.saturating_add(calls);
+                        stats.request_bytes += bytes.sent;
                         stats.activation_bytes_omitted += omitted as u64;
-                        stats.reply_bytes += if connection.timing { 16 } else { 8 };
+                        stats.reply_bytes += bytes.received;
                         if calls == 1 && sample_ns > 0 {
                             stats.kernel_timing.record(sample_ns);
                         }
@@ -576,10 +597,16 @@ impl ProjectionKernel for ProjectionProcess {
                         if calls == 0 {
                             return Ok(0);
                         }
-                        stats.reply_bytes += (dst.len() * 8) as u64;
                         total += calls;
                     }
                     Err(e) => {
+                        {
+                            let mut stats = self.transfers.lock().unwrap();
+                            stats.interrupted_requests += 1;
+                            stats.interrupted_request_bytes += bytes.sent;
+                            stats.interrupted_reply_bytes += bytes.received;
+                            stats.last_tile_error_kind = Some(e.kind());
+                        }
                         *slot = None;
                         return Err(transfer_error(e));
                     }

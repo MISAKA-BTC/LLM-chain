@@ -121,6 +121,9 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     assert_eq!(untouched, [123]);
     let transfers = process.transfers();
     assert_eq!(transfers.requests, 2);
+    assert_eq!(transfers.acknowledged_dispatches, 2);
+    assert_eq!(transfers.interrupted_requests, 0);
+    assert!(transfers.last_tile_error_kind.is_none());
     assert_eq!(transfers.request_bytes, 2 * 8 + 8 + 12);
     assert_eq!(transfers.activation_bytes_omitted, 8);
     assert_eq!(transfers.reply_bytes, 2 * 16 + 3 * 8);
@@ -298,13 +301,14 @@ fn cancellation_reaps_a_worker_stalled_mid_reply() {
     let dir = std::env::temp_dir().join(format!("pgm1-stalled-worker-{}", rand::random::<u64>()));
     fs::create_dir(&dir).unwrap();
     let script = dir.join("worker");
-    fs::write(&script, b"#!/bin/sh\nprintf PGMPRJ01\nexec /bin/sleep 30\n").unwrap();
+    fs::write(&script, b"#!/bin/sh\nprintf PGMPRJ01\ndd bs=1 count=11 of=/dev/null 2>/dev/null\ntouch \"$0.waiting\"\nexec /bin/sleep 30\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     let process = ProjectionProcess::new(&script, 8.try_into().unwrap()).unwrap();
     process.check_ready().unwrap();
     let start = Instant::now();
+    let waiting = dir.join("worker.waiting");
     let check = || {
-        if start.elapsed() > Duration::from_millis(150) { Err(TirError::new(TirErrorKind::Operand, "cancel")) } else { Ok(()) }
+        if waiting.exists() { Err(TirError::new(TirErrorKind::Operand, "cancel")) } else { Ok(()) }
     };
     let mut dst = [42];
     assert!(process.device_info().is_none(), "legacy readiness carries no adapter observation");
@@ -312,9 +316,29 @@ fn cancellation_reaps_a_worker_stalled_mid_reply() {
     assert_eq!(err, TirError::new(TirErrorKind::Operand, "cancel"));
     assert!(start.elapsed() < Duration::from_secs(5));
     assert_eq!(dst, [42]);
-    assert_eq!(process.transfers().requests, 0);
+    let stats = process.transfers();
+    assert_eq!(stats.requests, 0);
+    assert_eq!(stats.acknowledged_dispatches, 0);
+    assert_eq!(stats.interrupted_requests, 1);
+    assert_eq!((stats.interrupted_request_bytes, stats.interrupted_reply_bytes), (11, 0));
+    assert_eq!((stats.request_bytes, stats.reply_bytes), (0, 0));
+    assert_eq!(stats.last_tile_error_kind, Some(std::io::ErrorKind::Other));
     assert_eq!(process.project(&[1], &[1], &mut dst, &|| Ok(())).unwrap_err().kind, TirErrorKind::Missing);
+    // Return a complete dispatch count and only half of the i64 result.
+    let reply = dir.join("worker.reply");
+    fs::write(&reply, [1u64.to_le_bytes().as_slice(), &[7; 4]].concat()).unwrap();
+    fs::write(&script, b"#!/bin/sh\nprintf PGMPRJ01\ndd bs=1 count=11 of=/dev/null 2>/dev/null\ncat \"$0.reply\"\n").unwrap();
+    process.check_ready().unwrap();
+    assert!(process.project(&[1], &[1], &mut dst, &|| Ok(())).is_err());
+    assert_eq!(dst, [42]);
+    let stats = process.transfers();
+    assert_eq!(stats.acknowledged_dispatches, 0);
+    assert_eq!(stats.interrupted_requests, 2);
+    assert_eq!((stats.interrupted_request_bytes, stats.interrupted_reply_bytes), (22, 12));
+    assert_eq!(stats.last_tile_error_kind, Some(std::io::ErrorKind::UnexpectedEof));
     fs::remove_file(script).unwrap();
+    fs::remove_file(reply).unwrap();
+    fs::remove_file(waiting).unwrap();
     fs::remove_dir(dir).unwrap();
 }
 

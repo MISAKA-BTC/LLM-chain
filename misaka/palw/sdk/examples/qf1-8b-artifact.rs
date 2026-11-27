@@ -504,6 +504,9 @@ fn worker_device_info(p: &misaka_palw_tir_exec::projection_process::ProjectionPr
 fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::ProjectionProcess) -> serde_json::Value {
     let t = provider.transfers();
     json!({
+        "acknowledged_dispatches":t.acknowledged_dispatches, "interrupted_requests":t.interrupted_requests,
+        "interrupted_request_bytes":t.interrupted_request_bytes, "interrupted_reply_bytes":t.interrupted_reply_bytes,
+        "last_tile_io_error_kind":t.last_tile_error_kind.map(|kind|format!("{kind:?}")),
         "completed_requests":t.requests, "activation_bytes_omitted":t.activation_bytes_omitted, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
         "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us,
         "gpu_pass_time": {

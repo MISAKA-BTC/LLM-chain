@@ -1,0 +1,75 @@
+{
+  "scope": "Private QF1 8B on Apple M1 Max. The harness sends SIGTERM to the projection helper owned by the test process one second after observing its chosen committed position. The retained producer and complete verifier used separate jobs and external reference outputs.",
+  "producer": {
+    "input_positions": 4,
+    "limit": 2,
+    "output_ids": [
+      220,
+      66546
+    ],
+    "stop": "Limit",
+    "readout_z": "1659ce2292c42efbf1cabf74de190f10d0a7f2913098128f0e2a8673283f2ecbaef31e751887d8a54d9a9a3519c0ea06274f983dee189ab248f264b1d2942e3f",
+    "roots": [
+      "6f103cd7bf8624b7b0f0437f99d64e28374cb803c6c3ffa86ef640b028fcb3a398ebe043e2f65656ba89371780d44993c1374f81c5626328b24b329d67ed222c",
+      "b863b1f5b193cdf09c681ead113f0753e27ad0ba8549f7a1d2cdfca903257b84d6b81be16642fd592c3092b28a71d5717068f0720d61fe5b18684617f6c8a1d1",
+      "5cee6571996a7d23e9c77d27b9d55a7082069b0a61c0eaa0b540a8fe2e55070f4d231daa42548075469412b503b33c1915cff384674a28d949d394409b3d2be2",
+      "3d475dd808cc127ca5daf19360c7fc24b460813b984dcced68f63264182eb946e5c29734be96102065a16bf518f2b0794aa35fa79933758e28b846e820448982"
+    ],
+    "retry_output_count": 1,
+    "trace_count": 91752,
+    "host_peak_reserved_bytes": 1671412543,
+    "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+    "terminal": {
+      "end": "ChallengeNotEstablished",
+      "scope": "local_qf1_terminal_relations",
+      "stop": "ChallengeNotEstablished"
+    },
+    "retry": {
+      "position": 4,
+      "reason": "Command"
+    },
+    "committed_gpu_kernels": 29107,
+    "retry_position": 4,
+    "spool_bytes": 14439079,
+    "matches_output_readout_four_roots_ticket": true,
+    "retained_files": {
+      "allocated_bytes_after_seal": 26988544,
+      "logical_bytes": 26931462
+    }
+  },
+  "verifier": {
+    "input_positions": 2,
+    "limit": 1,
+    "output_ids": [
+      43323
+    ],
+    "stop": "Limit",
+    "readout_z": "f46b09114dcd6285b5462021244b20a32c367f2e32518235625304297777c47aff99fb4475ca1d9badf3aa66a561a93bf3617a862dcaec7ccf8d93b9dba405a9",
+    "roots": [
+      "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+      "eef20f3fdd8443326615050cae0f3e4dd7b53065e688b218b2ac7dc6528206d5602133f9d1a7ee38a805c0ace88d43c3310ed997c0886c44729967860fc07149",
+      "f99ac6a266c25a7ed9825f596ac42ed1ea3c581fbae85efcf31248b0dd8f69e48864dc2a8447f9d3ccb3dc321591ac9afdaf83ff6b580e890259beff69e29588",
+      "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
+    ],
+    "retry_output_count": 0,
+    "trace_count": 37206,
+    "host_peak_reserved_bytes": 1665041828,
+    "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+    "retry": {
+      "position": 1,
+      "reason": "Command"
+    },
+    "committed_gpu_kernels": 7092,
+    "retry_position": 1,
+    "acknowledged_dispatches": 7526,
+    "interrupted_requests": 1,
+    "last_tile_io_error_kind": "UnexpectedEof",
+    "matches_output_readout_four_roots_ticket": true,
+    "interrupted_request_bytes": 1056776,
+    "interrupted_reply_bytes": 0,
+    "completed_requests": 7526,
+    "request_bytes": 7375530800,
+    "reply_bytes": 12031584,
+    "acknowledged_dispatches_in_discarded_position": 434
+  }
+}

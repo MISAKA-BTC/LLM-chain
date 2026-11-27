@@ -685,6 +685,17 @@ host work, copies and waiting, and is reported separately.
 
 [8B independent replay with sampled wgpu timestamps](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
 
+Transfer counters cover the lifetime of the projection provider. The
+standalone CLI creates one provider per run. It counts worker dispatches
+acknowledged by complete tile replies. A position can later roll back, so those dispatches can exceed
+`committed_gpu_kernels`. If a tile exchange fails, `interrupted_requests`,
+`interrupted_request_bytes` and `interrupted_reply_bytes` record the count
+and the bytes actually sent or received by the host before failure.
+`last_tile_io_error_kind` records the local I/O error. Startup frames and
+checks before entering a tile exchange are excluded. A lost reply leaves
+the number of GPU commands executed for that tile unknown.
+[8B worker termination during production and independent replay](../../../evidence/palw/pgm1-qf1-runtime/worker-exit-retry.json)
+
 A streamed QF1 8B numerical replay on Apple M1 Max processed one input
 position and emitted all 1,024 requested tokens, stopping at the limit.
 The run committed 1,958,444 GPU kernel calls with no CPU retry. Peak host
