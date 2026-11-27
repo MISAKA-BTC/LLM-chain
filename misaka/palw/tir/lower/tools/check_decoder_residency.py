@@ -684,6 +684,22 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         failed = run(worker, *args, "--output-budget-bytes", 1, "--progress-every", 1, should_pass=False)
         assert "budget exceeded before execution" in failed.stderr and "decoder progress" not in failed.stderr
         assert not (work / "under-output-budget").exists()
+    # A late mismatch must discard any already streamed records.
+    wrong = deepcopy(sealed)
+    wrong["records"][-1]["work"]["ticket"] = "00" * 32
+    wrong_path = work / "late-ticket.json"
+    wrong_path.write_text(json.dumps(wrong))
+    invalid = list(replay_job)
+    invalid[invalid.index("--prompts") + 1] = wrong_path
+    failed = run(worker, *invalid, should_pass=False)
+    assert "ticket mismatch at record 1" in failed.stderr and not panel.exists()
+    # Exhaust the combined budget just as a producer appends its records; Readout already uses part of it.
+    record_bytes = len(json.dumps({"records": sealed["records"]}, separators=(",", ":")).encode()) - 2
+    limit = record_bytes + rows.stat().st_size - 1
+    partial = work / "partial-stream"
+    failed = run(worker, *common, "--prompts", jobs, "--publish-job", partial, "--output-budget-bytes", limit, should_pass=False)
+    assert "job output byte budget exceeded" in failed.stderr and "before execution" not in failed.stderr and not partial.exists()
+    assert not list(work.glob(".palw-job-*"))
     assert not panel.exists()
     # Sequential records reuse a scratch quota sized for the largest file.
     scratch = work / "scratch-pool"

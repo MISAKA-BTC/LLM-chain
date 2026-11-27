@@ -1,0 +1,94 @@
+{
+  "scope": "M1 Max debug binaries. Valid real cached Panel replays are separate from the synthetic 2048-record preflight stress test. The stress records reuse Dense trace shapes with independent attempt frames and an intentionally incorrect final job; neither worker executes inference for this batch.",
+  "real": {
+    "dense": {
+      "tickets": [
+        "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+        "4b0fbaa820554b6b9e3bc3a93414bef790ac4f70d9e8191ef446b4c9df6a2a06"
+      ],
+      "cached_replay": {
+        "max_rss_bytes": 207192064,
+        "peak_footprint_bytes": 11682560,
+        "seconds": 2.479
+      },
+      "uncached_full_run": {
+        "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+        "workers": {
+          "miner": {
+            "seconds": 32.383,
+            "report_bytes": 22445,
+            "metal_calls": 26070
+          },
+          "panel": {
+            "seconds": 32.317,
+            "report_bytes": 22444,
+            "metal_calls": 26070
+          }
+        }
+      }
+    },
+    "moe": {
+      "tickets": [
+        "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "471601ad429bc1e22f4bb9b205cc0fd25bce16b97b81ac68a02a6baf205a5999"
+      ],
+      "cached_replay": {
+        "max_rss_bytes": 331284480,
+        "peak_footprint_bytes": 9487224,
+        "seconds": 1.449
+      },
+      "uncached_full_run": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "workers": {
+          "miner": {
+            "seconds": 9.448,
+            "report_bytes": 18653,
+            "metal_calls": 8248
+          },
+          "panel": {
+            "seconds": 9.449,
+            "report_bytes": 18653,
+            "metal_calls": 8248
+          }
+        }
+      }
+    }
+  },
+  "stress": {
+    "records": 2048,
+    "report_bytes": 40219065,
+    "admission_failure": "attempt or job differs from fixed input at record 2047",
+    "measurements": {
+      "before": {
+        "max_rss_bytes": 454213632,
+        "peak_footprint_bytes": 260228032,
+        "seconds": 1.847
+      },
+      "after": {
+        "max_rss_bytes": 270565376,
+        "peak_footprint_bytes": 76366616,
+        "seconds": 2.077
+      }
+    }
+  },
+  "valid_batch": {
+    "scope": "96 distinct HEX64 fixture inputs. The earlier worker produced all records, then a separate full Panel process seeded the replay cache. Each measured worker independently restored the cached records, checked them against the earlier producer report and Readout, and published its complete report.",
+    "spec": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+    "records": 96,
+    "positions": 6528,
+    "measurements": {
+      "before": {
+        "seconds": 0.257,
+        "report_bytes": 1622703,
+        "max_rss_bytes": 34275328,
+        "peak_footprint_bytes": 24347056
+      },
+      "after": {
+        "seconds": 0.31,
+        "report_bytes": 1182492,
+        "max_rss_bytes": 17350656,
+        "peak_footprint_bytes": 7373232
+      }
+    }
+  }
+}

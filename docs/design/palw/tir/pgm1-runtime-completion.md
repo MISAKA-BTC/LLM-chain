@@ -404,6 +404,10 @@ python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
   --kv-host-bytes 16777216 --kv-disk-bytes 67108864
 ```
 
+共通 worker は入力レポートをレコードごとに JSON のまま保持し、実行前に全件の attempt・固定入力・指定 target を照合する。検証するレコードだけ Trace を展開し、処理済みの入力領域を解放する。`--publish-job` では検査済みの出力レコードを非公開の作業ディレクトリへ順に書き出し、Readout と JSON で同じ残りバイト数を使う。最後のレコードや封印時に不一致・容量不足があれば途中のレポートは公開しない。公開 JSON の `records` は先頭にコンパクト形式で格納する。通常の `--out` は従来の整形形式を保持する。
+
+Llama fixture の異なる 96 試行・6,528 位置で、変更前の生成レポートと Panel の完了レコードを読み、全件を照合して公開した。M1 Max の debug ビルドで Panel の最大 RSS は 32.7 MiB から 16.5 MiB、所要時間は 0.257 秒から 0.310 秒だった。別の 2,048 件の模擬入力では最後の固定ジョブ違反を推論前に拒否し、最大 RSS は 433.2 MiB から 258.0 MiB だった。SmolLM2 と日本語 Mixtral の実モデル記録も、各 2 件を復元して全レコードを照合した。さらに各モデルでキャッシュを使わず Miner と Panel を別プロセスで実行し、全位置 Trace・四 Root・Ticket と、生成側 Readout の全バイトが既存の参照記録に一致した。[実入力・模擬入力の範囲と計測値](../../../evidence/palw/pgm1-common-runtime/panel-input-memory.json)
+
 出力予算が指定されたジョブでは、推論前に必須の位置 Root 文字列と最短回答の Readout が収まるかを検査する。EOS がない場合は指定した全判断数、EOS がある場合は最初の判断で停止し得る長さを使う。Panel の保存先には Readout を再複製しない。実モデルの 2 件バッチで Dense の下限は生成側 30,720 B・Panel 26,112 B、MoE は 25,856 B・20,736 B。各下限より 1 B 少ない割当では推論位置 0 の実行前に拒否し、公開先は生成されなかった。封印時には JSON と生成 Readout の実バイト数にも予算を適用する。[入力長・割当・結果](../../../evidence/palw/pgm1-common-runtime/output-budget-floor.json)
 
 技術試験は Linux・macOS 上で worker ごとの実時間と OS が観測した最大 RSS を記録する。CPU 生成・Metal Panel の最大 RSS は SmolLM2-135M で 228,098,048 B・134,119,424 B、日本語 Mixtral で 376,995,840 B・226,574,336 B。Panel 内の重み予算と GPU バッファの予約量はそれぞれ別項目に収録する。統合メモリ上の RSS と GPU 予約を単純に足した値を物理使用量として扱わない。

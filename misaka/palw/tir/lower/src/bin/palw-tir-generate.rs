@@ -11,6 +11,10 @@
 #[cfg(feature = "node-runtime")]
 #[path = "palw-tir-generate/checkpoint.rs"]
 mod checkpoint;
+#[path = "palw-tir-generate/job_input.rs"]
+mod job_input;
+#[path = "palw-tir-generate/job_output.rs"]
+mod job_output;
 #[cfg(feature = "node-runtime")]
 #[path = "palw-tir-generate/publication.rs"]
 mod publication;
@@ -614,20 +618,8 @@ fn run_loaded(
         );
     }
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
-    let v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(prompts).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let recs = v["records"].as_array().ok_or("prompts: no `records`")?;
-    if frame.is_some() {
-        if recs.is_empty() {
-            return Err("framed work requires at least one job".into());
-        }
-        let mut seen = std::collections::HashSet::new();
-        for rec in recs {
-            if !seen.insert(rec["attempt"].as_str().ok_or("missing job attempt")?) {
-                return Err("the same attempt appears more than once in this batch".into());
-            }
-        }
-    }
+    let submitted: job_input::JobBatch = job_input::read(prompts, control)?;
+    let recs = submitted.records;
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
     #[cfg(feature = "node-runtime")]
     let mut kv_usage = Vec::new();
@@ -635,58 +627,20 @@ fn run_loaded(
     let (mut same, mut total) = (0usize, 0usize);
     let mut readout = a.readout_out.as_ref().map(|path| ReadoutFile::open(path, plan, a, prompts)).transpose()?;
     if let Some(path) = &a.replay_readout {
-        if v.get("decoder_spec") != decoder_spec || decoder_spec.is_none() {
+        if submitted.decoder_spec.as_ref() != decoder_spec || decoder_spec.is_none() {
             return Err("producer report does not name the expected decoder specification".into());
-        }
-        let inputs = a.replay_inputs.as_ref().ok_or("missing independently prepared replay inputs")?;
-        let inputs: serde_json::Value =
-            serde_json::from_reader(BufReader::new(std::fs::File::open(inputs).map_err(|e| e.to_string())?))
-                .map_err(|e| e.to_string())?;
-        let expected = inputs["records"].as_array().ok_or("replay inputs: no records")?;
-        if expected.len() != recs.len() {
-            return Err("replay input record count mismatch".into());
-        }
-        #[cfg(feature = "node-runtime")]
-        let target = a.fixed_target.map(|t| serde_json::Value::String(t.to_decimal_string()));
-        for (record, (original, fixed)) in recs.iter().zip(expected).enumerate() {
-            #[cfg(feature = "node-runtime")]
-            if original["work"].get("fixed_target_decimal") != target.as_ref() {
-                return Err(format!("fixed target differs from producer at record {record}"));
-            }
-            let job = token_ids(&fixed["input_ids"], vocab)?;
-            let ids = if let Some(f) = frame {
-                if original["attempt"] != fixed["attempt"] || token_ids(&original["job_input_ids"], vocab)? != job {
-                    return Err(format!("attempt or job differs from fixed input at record {record}"));
-                }
-                f.render(fixed["attempt"].as_str().ok_or("missing fixed attempt")?, &job, a.new_tokens, plan.program.history_bound)?
-            } else {
-                job
-            };
-            if token_ids(&original["input_ids"], vocab)? != ids {
-                return Err(format!("replay input differs from fixed job at record {record}"));
-            }
         }
         readout = Some(ReadoutFile::replay(path, plan)?);
     }
-    if let (Some(budget), Some(frame), Some(rows)) = (a.output_budget_bytes, frame, &readout) {
-        // Every executed position contributes a 128-character root to the report. Producers also
-        // write one i32 Readout row per decision. EOS may end the answer on its first decision.
-        let decisions = if a.eos.is_some() { 1 } else { a.new_tokens as u64 };
-        let row_bytes = if a.replay_readout.is_some() { 0 } else { u64::from(rows.source.width) * 4 };
-        let field = if a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" };
-        let mut minimum = 0u128;
-        for record in recs {
-            control.check()?;
-            let n = record[field].as_array().ok_or("missing job token IDs")?.len();
-            let input = frame.input_len(n, a.new_tokens, plan.program.history_bound)? as u64;
-            minimum += u128::from(input + decisions - 1) * 128 + u128::from(decisions) * u128::from(row_bytes);
-        }
-        if minimum > u128::from(budget) {
-            return Err(format!(
-                "job output byte budget exceeded before execution: Trace roots and Readout require at least {minimum} bytes, budget {budget}"
-            ));
-        }
-    }
+    job_input::check(a, &recs, frame, readout.as_ref(), vocab, plan.program.history_bound, control)?;
+    let mut staged_records = if a.publish_job.is_some() {
+        Some(
+            job_output::Records::open(a.out.as_deref().ok_or("missing staged report path")?, a.output_budget_bytes)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     let mut opened: Vec<serde_json::Value> = Vec::new();
     #[cfg(feature = "node-runtime")]
     let trace_key = if a.trace_positions {
@@ -713,7 +667,11 @@ fn run_loaded(
     {
         return Err("select one checkpoint record in the batch".into());
     }
-    for (record, r) in recs.iter().enumerate() {
+    for (record, raw) in recs.into_iter().enumerate() {
+        control.check()?;
+        let parsed: serde_json::Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+        drop(raw);
+        let r = &parsed;
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
         let framed = frame
             .map(|f| f.render(r["attempt"].as_str().ok_or("missing job attempt")?, &job, a.new_tokens, plan.program.history_bound))
@@ -1060,7 +1018,11 @@ fn run_loaded(
         if reuse && a.kv_disk_bytes.is_some() {
             kv_usage.push(serde_json::json!({"restored_complete_record":true}));
         }
-        out.push(rec);
+        if let Some(records) = &mut staged_records {
+            records.append(record, &rec, readout.as_mut()).map_err(|e| e.to_string())?;
+        } else {
+            out.push(rec);
+        }
     }
     check_weights()?;
     let pf = prefill_n as f64 / prefill_s.max(1e-9);
@@ -1068,15 +1030,19 @@ fn run_loaded(
     eprintln!("prefill {prefill_n} positions at {pf:.2}/s, decode {decode_n} at {dc:.2}/s");
     let mut report = serde_json::json!({
         "artifact": a.artifact.display().to_string(),
-        "records": out,
         "identical": same,
         "total": total,
         "prefill_positions_per_s": pf,
         "decode_positions_per_s": dc,
     });
+    if let Some(records) = staged_records {
+        records.close().map_err(|e| e.to_string())?;
+    } else {
+        report["records"] = serde_json::Value::Array(out);
+    }
     #[cfg(feature = "node-runtime")]
     if a.kv_disk_bytes.is_some() {
-        report["file_kv"] = serde_json::json!(kv_usage);
+        report["file_kv"] = serde_json::Value::Array(kv_usage);
         if let Some(capacity) = a.scratch_pool_bytes {
             report["scratch_pool_capacity_bytes"] = capacity.get().into();
         }
@@ -1091,7 +1057,7 @@ fn run_loaded(
     }
     if let Some(writer) = readout {
         report["readout"] = writer.finish(plan, &header.tokenizer_id)?;
-        if a.replay_readout.is_some() && report["readout"] != v["readout"] {
+        if a.replay_readout.is_some() && report["readout"] != submitted.readout {
             return Err("producer Readout coordinates or row count differ from replay".into());
         }
     }
@@ -1206,18 +1172,19 @@ fn main() {
         if let Some(capacity) = a.device_pool_bytes {
             report["metal"]["shared_pool_capacity_bytes"] = serde_json::json!(capacity.get());
         }
-        if let Some(path) = &a.out {
+        if a.publish_job.is_some() {
+            job_output::finish(
+                a.out.as_deref().ok_or("missing staged report path")?,
+                a.readout_out.as_deref(),
+                a.output_budget_bytes,
+                &report,
+            )
+            .map_err(|e| e.to_string())?;
+        } else if let Some(path) = &a.out {
             let dest = output_location(path)?;
             let mut file =
                 tempfile::NamedTempFile::new_in(dest.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
-            let mut remaining = u64::MAX;
-            if let Some(budget) = a.output_budget_bytes {
-                let used =
-                    a.readout_out.as_ref().map(std::fs::metadata).transpose().map_err(|e| e.to_string())?.map_or(0, |m| m.len());
-                remaining = budget.checked_sub(used).ok_or("job output byte budget exceeded")?;
-            }
-            let mut writer =
-                BufWriter::new(BudgetWriter { error: "job output byte budget exceeded", inner: file.as_file_mut(), remaining });
+            let mut writer = BufWriter::new(file.as_file_mut());
             serde_json::to_writer_pretty(&mut writer, &report).map_err(|e| e.to_string())?;
             writer.flush().map_err(|e| e.to_string())?;
             drop(writer);
