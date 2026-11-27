@@ -195,6 +195,27 @@ class DevnetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'clean stop'):
                 stopped(home, verify=False, replacing=True)
 
+    def test_vm_checkpoint_accounts_for_legacy_images_before_publication(self):
+        from palw_devnet_vm_checkpoint import checkpoint
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = root / 'generations'
+            store.mkdir()
+            (store / 'legacy.raw').write_bytes(b'old')
+            source = root / 'stopped.raw'
+            source.write_bytes(b'state')
+            target = store / 'restore.raw'
+            for count, total in ((1, 8), (2, 7)):
+                with self.assertRaisesRegex(ValueError, 'budget'):
+                    checkpoint(source, target, 'pending settlement', count, total, 0)
+                self.assertFalse(target.exists())
+            result = checkpoint(source, target, 'pending settlement', 2, 8, 0)
+            self.assertEqual((result['generations'], result['retainedLogicalBytes']), (2, 8))
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(json.loads((store / 'restore.raw.json').read_text())['retentionReason'], 'pending settlement')
+            with self.assertRaisesRegex(ValueError, 'already in use'):
+                checkpoint(source, target, 'second', 3, 13, 0)
+
     def test_storage_diagnostic_counts_wal_material_and_cold_generations(self):
         import os
         from unittest.mock import patch
