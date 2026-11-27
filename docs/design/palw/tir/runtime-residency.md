@@ -539,6 +539,15 @@ If a single row exceeds the limit the executor computes the dot on the CPU.
 Other activations, result checks and observed nodes retain their normal TIR
 execution paths. The provider's tile limit counts weight bytes alone.
 
+`LocalInstance::with_gpu_projection` applies that provider to QF1 generation
+and independent replay. The host quote includes the provider's transfer and
+tile workspace before its startup check. Each run counts GPU kernels returned
+by successful positions and batches on that run's executor thread. Following
+device loss, QF1 rewinds the pending position and runs it again on CPU.
+A GPU-required run must still have a committed GPU kernel. The adapter's
+driver, compiler and cache have additional memory costs outside the tile
+workspace estimate.
+
 The cell worker reads the selected adapter's memory topology during startup.
 A Metal adapter with unified memory advertises a shared host pool. A discrete
 Metal adapter quotes its recommended working set minus already allocated

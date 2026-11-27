@@ -33,7 +33,7 @@ impl<'a> ProjectionProvider<'a> {
 }
 
 impl ProjectionKernel for ProjectionProvider<'_> {
-    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<bool> {
+    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
         let k = activation.len();
         let binding = self.device.limits.max_storage_buffer_binding_size as usize / 16 * 16;
         if k == 0 || out.len().checked_mul(k) != Some(weights.len()) {
@@ -42,14 +42,27 @@ impl ProjectionKernel for ProjectionProvider<'_> {
         let rows = self.weight_tile_bytes.get().min(binding).min(u32::MAX as usize) / k;
         let rows = rows.min(binding / 8);
         if rows == 0 || k > binding / 4 {
-            return Ok(false);
+            return Ok(0);
         }
         for (w, dst) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
             check()?;
             self.device.projection_tile(w, activation, dst).map_err(|e| TirError::new(TirErrorKind::Missing, e))?;
             self.completed_tiles.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(true)
+        Ok(out.len().div_ceil(rows) as u64)
+    }
+}
+
+impl misaka_palw_tir_exec::kernels::matmul::GpuProjectionKernel for ProjectionProvider<'_> {
+    fn check_ready(&self) -> Result<(), String> { self.device.check_integer_kernels() }
+
+    fn host_workspace_bytes(&self) -> Result<u64, String> {
+        // W weight bytes bound rows and K separately. Per tile: packed weights,
+        // widened activation (4K), result (8 rows), upload copies and mapped
+        // readback (8 rows each). Include shared-device buffers on UMA and a
+        // fixed allowance for the bounded startup probes and dispatch parameters.
+        (self.weight_tile_bytes.get() as u64).checked_mul(64).and_then(|n| n.checked_add(1 << 20))
+            .ok_or_else(|| "wgpu projection workspace overflow".into())
     }
 }
 

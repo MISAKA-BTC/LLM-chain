@@ -9,6 +9,7 @@ pub use storage::{RetainedFileUsage, VolumeCapacity, storage_capacity};
 mod trace;
 use super::{TirArtifactV1, memory, positive_court::greedy_index};
 use crate::{NodeValue, Slice, StepSink, TirExecutor};
+use crate::kernels::matmul::{GpuProjectionKernel, ProjectionKernel};
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{self, ROLES, Readout, ReadoutBinding, Stop, VOCAB, WIDTH, WorkInput, WorkModel},
@@ -74,9 +75,27 @@ pub struct LocalInstance<'a> {
     kv_spill: Option<(u64, u64)>,
     prefill_batch: usize,
     gpu_required: bool,
+    projection: Option<AttemptProjection<'a>>,
     control: RunControl,
     observer: Option<progress::ProgressObserver<'a>>,
     work_model: OnceLock<Result<WorkModel, String>>,
+}
+
+struct AttemptProjection<'a>(&'a dyn GpuProjectionKernel);
+
+impl ProjectionKernel for AttemptProjection<'_> {
+    fn project(&self, weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+        use crate::fused::metal;
+        if !metal::projection_active() { return Ok(0); }
+        match self.0.project(weights, x, out, check) {
+            Ok(n) => { metal::projection_completed(n); Ok(n) }
+            Err(e) => {
+                check()?;
+                if e.kind == TirErrorKind::Missing { metal::projection_failed(metal::MetalFailure::Command); }
+                Err(e)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,6 +194,7 @@ impl<'a> LocalInstance<'a> {
             kv_spill: None,
             prefill_batch: 1,
             gpu_required: false,
+            projection: None,
             control: RunControl::new(None),
             observer: None,
             work_model,
@@ -186,6 +206,13 @@ impl<'a> LocalInstance<'a> {
         self.gpu_required = required;
         self
     }
+
+    /// Select an independently budgeted GPU projection implementation for this run.
+    pub fn with_gpu_projection(mut self, kernel: &'a dyn GpuProjectionKernel) -> Self {
+        self.projection = Some(AttemptProjection(kernel));
+        self
+    }
+
 
     /// Limit the encoded Original body. Unknown final lengths require a spool;
     /// a single-decision Original checks the cap while writing directly.
@@ -330,7 +357,7 @@ impl<'a> LocalInstance<'a> {
         verified_prefix: Option<&misaka_palw_tir::RunState>,
     ) -> Result<LocalAnswer, String> {
         self.control.check()?;
-        let device = crate::fused::metal::AttemptDevice::enter();
+        let device = crate::fused::metal::AttemptDevice::enter(self.projection.is_some());
         if self.gpu_required && !device.can_retry() {
             return Err("QF1 requires a GPU for this run".into());
         }
@@ -380,6 +407,8 @@ impl<'a> LocalInstance<'a> {
             )?,
             None => replay_execution_quote(plan, need, limit, batch)?,
         };
+        let extra = self.projection.as_ref().map(|p| p.0.host_workspace_bytes()).transpose()?.unwrap_or(0);
+        let quote = quote.checked_add(extra).ok_or("QF1 GPU projection workspace overflow")?;
         progress.state.host_quote_bytes = quote;
         let lease = memory::reserve_v1(&memory::memory_reserver_v1(), "tir-qf1-local", self.identity.class, &ctx, quote)?;
         if lease.is_some() {
@@ -406,7 +435,20 @@ impl<'a> LocalInstance<'a> {
             exec.import_state(state).map_err(|e| e.to_string())?;
         }
         progress.state.position_committed = exec.pos();
-        let metal_kernel_checks = if device.can_retry() {
+        let metal_kernel_checks = if let Some(provider) = &self.projection {
+            match provider.0.check_ready() {
+                Ok(()) => exec.set_projection_kernel(provider),
+                Err(e) if self.gpu_required => return Err(e),
+                Err(_) => {
+                    use crate::fused::metal;
+                    metal::projection_failed(metal::MetalFailure::Unavailable);
+                    let reason = device.resume_cpu().expect("failed projection startup");
+                    progress.state.cpu_retry = Some(CpuRetry { position: exec.pos(), reason });
+                    progress.record(RunPhase::RetryCpu);
+                }
+            }
+            None
+        } else if device.can_retry() {
             match crate::fused::metal::qf1_kernel_checks() {
                 Ok(checks) => Some(checks),
                 Err(error) if self.gpu_required => return Err(error),
@@ -418,7 +460,7 @@ impl<'a> LocalInstance<'a> {
                 }
             }
         } else { None };
-        if self.gpu_required && !metal_kernel_checks.as_ref().is_some_and(|checks| checks.iter().any(|(_, passed)| *passed)) {
+        if self.gpu_required && self.projection.is_none() && !metal_kernel_checks.as_ref().is_some_and(|checks| checks.iter().any(|(_, passed)| *passed)) {
             return Err("QF1 required GPU has no usable kernel under the selected budget".into());
         }
         self.control.check()?;
@@ -630,6 +672,59 @@ mod prediction_fixture;
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    #[test]
+    fn selected_projection_counts_only_committed_calls_and_retries_original() {
+        use std::sync::atomic::AtomicUsize;
+        struct Provider { calls: AtomicUsize, fail_at: usize }
+        impl ProjectionKernel for Provider {
+            fn project(&self, w: &[i8], x: &[i16], out: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == self.fail_at {
+                    return Err(TirError::new(TirErrorKind::Missing, "test device lost"));
+                }
+                for (dst, row) in out.iter_mut().zip(w.chunks_exact(x.len())) {
+                    *dst = row.iter().zip(x).map(|(&a, &b)| i64::from(a) * i64::from(b)).sum();
+                }
+                Ok(3)
+            }
+        }
+        impl GpuProjectionKernel for Provider {
+            fn check_ready(&self) -> Result<(), String> { Ok(()) }
+            fn host_workspace_bytes(&self) -> Result<u64, String> { Ok(4096) }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prediction.palwtir");
+        let norm = prediction_fixture::write(&path, true, true, [8; 64]);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let caps = kv_spill_capacity(artifact.plan(), 4).unwrap();
+        let bind = || LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap()
+            .with_kv_spill(caps.host_payload_bytes, caps.disk_bytes).unwrap();
+        let run = |local: &LocalInstance<'_>| local.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, Some(1));
+        let baseline = run(&bind()).unwrap();
+        for fail_at in [0, 1, usize::MAX] {
+            let provider = Provider { calls: AtomicUsize::new(0), fail_at };
+            let local = bind().with_gpu_projection(&provider).with_gpu_required(true);
+            let result = run(&local);
+            if fail_at == 0 {
+                assert_eq!(result.err().as_deref(), Some("QF1 required GPU completed no kernel in a committed position"));
+                continue;
+            }
+            let actual = result.unwrap();
+            assert_eq!(actual.answer.gpu_kernels, if fail_at == 1 { 3 } else { 6 });
+            assert_eq!(actual.answer.cpu_retry.map(|r| r.position), (fail_at == 1).then_some(2));
+            assert_eq!(actual.answer.tokens, baseline.answer.tokens);
+            assert_eq!(actual.answer.z, baseline.answer.z);
+            assert_eq!(actual.roots, baseline.roots);
+            assert_eq!(actual.ticket, baseline.ticket);
+            provider.calls.store(0, Ordering::SeqCst);
+            let verifier = TraceRequest { context_digest: id, answer_len: baseline.answer.tokens.len() as u32, open: Some(1) };
+            let replay = local.replay_trace_with_ticket(&[9, 2], 3, 400000, id, [3; 32], verifier, Some(baseline.ticket)).unwrap();
+            assert_eq!(replay.roots, baseline.roots);
+            assert_eq!(replay.answer.cpu_retry, actual.answer.cpu_retry);
+            assert_eq!(replay.answer.gpu_kernels, actual.answer.gpu_kernels);
+        }
+    }
 
     #[test]
     fn hybrid_projection_prefixes_match_canonical_rows_within_one_budget() {

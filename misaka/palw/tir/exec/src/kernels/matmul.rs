@@ -112,10 +112,18 @@ fn for_chunks<T: Send>(res: &mut [T], work_per_output: usize, body: impl Fn(usiz
 }
 
 /// Optional per-executor implementation of contiguous i8 weight rows times an i16
-/// column. The refined plan has established that every dot fits i64. Return false
-/// to use the ordinary kernel, or an error to abort this position.
+/// column. The refined plan has established that every dot fits i64. Return the number
+/// of completed kernel calls, zero to defer, or an error to abort this position.
 pub trait ProjectionKernel: Send + Sync {
-    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<bool>;
+    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64>;
+}
+
+/// A local GPU provider used by QF1 after admission. Its host workspace quote
+/// includes transient transfer buffers and shared device allocations. The
+/// provider enforces its own device limits before allocating.
+pub trait GpuProjectionKernel: ProjectionKernel {
+    fn check_ready(&self) -> Result<(), String>;
+    fn host_workspace_bytes(&self) -> Result<u64, String>;
 }
 
 pub fn matmul(node: &NodePlan, a: &Opd<'_>, b: &Opd<'_>, out_shape: &[usize], out: &mut Buf, scratch: &mut Scratch) -> TirResult<()> {
@@ -242,7 +250,7 @@ fn fast64(
         && let Some(x) = x.get(*bo..).and_then(|rest| rest.get(..g.k))
     {
         if let Some(kernel) = projection {
-            if kernel.project(weights, x, res, check)? {
+            if kernel.project(weights, x, res, check)? > 0 {
                 return check();
             }
         } else {

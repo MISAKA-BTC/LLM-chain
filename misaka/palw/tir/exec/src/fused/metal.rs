@@ -235,7 +235,7 @@ pub fn metal_score_dispatches() -> usize {
 }
 
 pub fn metal_enabled() -> bool {
-    ON.load(Ordering::Relaxed) && ATTEMPT.get() != AttemptMode::Cpu
+    ON.load(Ordering::Relaxed) && matches!(ATTEMPT.get(), AttemptMode::Outside | AttemptMode::Armed)
 }
 
 /// Local operational failure reported by the Metal bridge.
@@ -250,6 +250,7 @@ pub enum MetalFailure {
 enum AttemptMode {
     Outside,
     Armed,
+    Projection,
     Interrupted(MetalFailure),
     Cpu,
 }
@@ -266,8 +267,8 @@ pub(crate) struct AttemptDevice {
     thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 impl AttemptDevice {
-    pub(crate) fn enter() -> Self {
-        let mode = if metal_enabled() { AttemptMode::Armed } else { AttemptMode::Cpu };
+    pub(crate) fn enter(projection: bool) -> Self {
+        let mode = if projection { AttemptMode::Projection } else if metal_enabled() { AttemptMode::Armed } else { AttemptMode::Cpu };
         Self { previous: ATTEMPT.replace(mode), completed: std::cell::Cell::new(0), thread_bound: std::marker::PhantomData }
     }
     /// Only successful numerical steps and batches contribute. Probes, work on
@@ -283,7 +284,7 @@ impl AttemptDevice {
         self.completed.get()
     }
     pub(crate) fn can_retry(&self) -> bool {
-        ATTEMPT.get() == AttemptMode::Armed
+        matches!(ATTEMPT.get(), AttemptMode::Armed | AttemptMode::Projection)
     }
     pub(crate) fn resume_cpu(&self) -> Option<MetalFailure> {
         let AttemptMode::Interrupted(reason) = ATTEMPT.get() else {
@@ -292,6 +293,16 @@ impl AttemptDevice {
         ATTEMPT.set(AttemptMode::Cpu);
         Some(reason)
     }
+}
+/// Only this thread's selected provider contributes to the current QF1 attempt.
+pub(crate) fn projection_active() -> bool { ATTEMPT.get() == AttemptMode::Projection }
+
+pub(crate) fn projection_completed(count: u64) {
+    KERNELS.set(KERNELS.get().saturating_add(count));
+}
+
+pub(crate) fn projection_failed(reason: MetalFailure) {
+    ATTEMPT.set(AttemptMode::Interrupted(reason));
 }
 impl Drop for AttemptDevice {
     fn drop(&mut self) {
