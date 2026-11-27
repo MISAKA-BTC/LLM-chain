@@ -68,6 +68,16 @@
       "readout_z",
       "roots",
       "ticket"
+    ],
+    "standalone_fixed_target_checks": [
+      {
+        "fixed_target_be": "008143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+        "ticket_meets_target": false
+      },
+      {
+        "fixed_target_be": "008143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d14",
+        "ticket_meets_target": true
+      }
     ]
   }
 }

@@ -787,14 +787,26 @@ impl DerivedExecInput<'_> {
         answer_len: u32,
         open: Option<u64>,
     ) -> Result<LocalOriginal<'_, '_>, String> {
+        self.replay_qf1_with_expectation(native, instance, answer_len, open, None)
+    }
+
+    fn replay_qf1_with_expectation(
+        &self,
+        native: &dyn ConsensusApi,
+        instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        answer_len: u32,
+        open: Option<u64>,
+        expected: Option<misaka_palw_tir_exec::node::qf1::OriginalExpectation>,
+    ) -> Result<LocalOriginal<'_, '_>, String> {
         self.check_qf1_instance(native, instance)?;
-        let trace = instance.replay_trace(
+        let trace = instance.replay_trace_with_original(
             &self.tokens,
             self.terms.decode_tokens,
             self.terms.max_leaves,
             Hash64::from_bytes(self.registration_key),
             self.attempt,
             misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: self.context_digest, answer_len, open },
+            expected,
         )?;
         self.check_live(native).map_err(|e| e.to_string())?;
         Ok(LocalOriginal { input: self, trace })

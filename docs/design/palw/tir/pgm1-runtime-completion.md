@@ -31,3 +31,7 @@ target/debug/palw-qf1-runtime trace "$model" "$generation" "$limit" "$leaf_budge
 ```
 
 Court の Stop と End の資料は同じ世代と claim から個別に取り出せる。`export-terminal` の標準出力はバイナリで、`check-terminal` はローカル裁定結果を JSON で返す。チェーン側が担う検証者の選定・承認、裁定結果の受理、報酬決済は別工程になる。
+
+上記のコマンドに `--fixed-target "$target_be"` を渡すと、封印された Ticket が指定した閾値を厳密に下回るかを `trace.ticket_meets_target` に返す。入力は登録時に固定した 33 バイトの big-endian 値を表す 66 桁の hex。ローカル CLI での比較結果は実行者が指定した値に対するもの。native 側では owner の署名済み EXEC 登録から target を取得し、同じ比較関数を使う。
+
+通常の private Panel 再実行では、公開済み Original の署名と receipt を照合してから、回答長・TRACE 件数・Ticket を数値ランタイムへ渡す。件数は preflight、Ticket は封印直後に照合する。その後で全件数・四 Root・Ticket と owner 署名を照合し、native の受付期限と選択中の履歴を再確認して承認署名用のメッセージを返す。

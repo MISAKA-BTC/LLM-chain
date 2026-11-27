@@ -3,6 +3,7 @@
 mod prompt;
 mod process_memory;
 mod runtime_config;
+mod target;
 use runtime_config::RuntimeConfig;
 use kaspa_consensus_core::Hash64;
 use kaspa_hashes::blake2b_512_keyed;
@@ -325,6 +326,7 @@ struct RunOptions<'a> {
     expected: Option<(u32, [u8; 32])>,
     expected_trace_count: Option<std::num::NonZeroU64>,
     retained_input_root: Option<Hash64>,
+    fixed_target: Option<kaspa_consensus_core::palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1>,
     trace_context: Option<(Hash64, kaspa_hashes::Hash, Hash64)>,
 }
 
@@ -409,6 +411,10 @@ impl<'a> RunOptions<'a> {
                     options.trace_context = Some((job.parse()?, seed.parse()?, context.parse()?));
                     rest
                 }
+                [flag, raw, rest @ ..] if flag == "--fixed-target" && options.fixed_target.is_none() => {
+                    options.fixed_target = Some(target::parse(raw)?);
+                    rest
+                }
                 [flag, root, rest @ ..] if flag == "--retained-input-root" && options.retained_input_root.is_none() => {
                     options.retained_input_root = Some(root.parse()?);
                     rest
@@ -423,6 +429,9 @@ impl<'a> RunOptions<'a> {
                 }
                 _ => return Err("invalid or duplicate QF1 run option".into()),
             }
+        }
+        if options.fixed_target.is_some() && options.trace_context.is_none() {
+            return Err("--fixed-target requires an explicit --trace-context".into());
         }
         if options.expected_trace_count.is_some() && options.expected.is_none() {
             return Err("--verify-trace-count requires --verify-original".into());
@@ -833,7 +842,7 @@ fn replay(
             return Err("local trace opening failed verification".into());
         }
         let spool = run.spool.as_ref();
-        let trace_result = json!({
+        let mut trace_result = json!({
             "body_replay_us":run.timings.body_replay.map(|d|d.as_micros()),
             "merkle_seal_us":run.timings.merkle_seal.as_micros(),
             "publish_us":run.timings.publish.map(|d|d.as_micros()),
@@ -851,6 +860,10 @@ fn replay(
             "roots": run.roots.map(|root| Hash64::from_bytes(root.digest).to_string()),
             "ticket": run.ticket
         });
+        if let Some(target) = options.fixed_target {
+            trace_result["fixed_target_decimal"] = json!(target.to_decimal_string());
+            trace_result["ticket_meets_target"] = json!(target.admits_ticket_be(&run.ticket));
+        }
         (run.answer, Some(trace_result))
     } else {
         (local.replay(&ids, limit, cap, job, [0; 32])?, None)
@@ -917,6 +930,7 @@ fn replay(
         "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
         "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
     });
+    report["mining_eligible"] = json!(false);
     if let Some(admission) = host.as_ref().and_then(|p| p.shared_host_admission()) {
         let [ongoing, panel, court] = admission.reserved_bytes;
         report["shared_host_admission"] = json!({"priority":format!("{:?}",admission.priority),
@@ -1202,7 +1216,7 @@ pub(crate) fn run() -> Result<()> {
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights]] | ",
-            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex>] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] | ",
+            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex>]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",

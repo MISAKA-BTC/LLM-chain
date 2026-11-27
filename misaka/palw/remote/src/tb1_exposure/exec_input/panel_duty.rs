@@ -328,7 +328,11 @@ impl LocalReplayDraw {
             return Err(invalid("different PANEL Original"));
         }
         let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
-        let replay = input.replay_qf1_original(native, instance, len, None).map_err(io::Error::other)?;
+        let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation {
+            ticket: body.ticket,
+            trace_count: Some(body.counts[3]),
+        };
+        let replay = input.replay_qf1_with_expectation(native, instance, len, None, Some(expected)).map_err(io::Error::other)?;
         replay.verify(native, body, owner)?;
         self.live(native)?;
         Ok(msg)
