@@ -65,3 +65,5 @@ RAYON_NUM_THREADS=3 RUST_MIN_STACK=67108864 cargo test --locked -p misaka-palw-s
 python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
   "$input_ids" "$producer_report" "$actual_length_plan" --replay "$verifier_report"
 ```
+
+8,192 入力・生成上限 1 の実 QF1 8B は、M1 Max で 1 トークンを生成し LIMIT で停止した。実行時間は 7 時間 1 分 45 秒、うち Merkle 封印は 85.45 秒。実行時のホスト予約ピークは 3,523,695,396 バイトで、KV ファイルの実割当は 1,207,959,552 バイト。参照 codec で入力・回答・Readout の三つの Root と Ticket が一致し、TRACE 142,084,566 件は実長からの計画と一致した。TRACE Root 自体の別プロセス再実行との一致は引き続き確認する。[8,192 入力の実測](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json)
