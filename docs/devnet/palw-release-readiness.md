@@ -241,6 +241,8 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 ビルド後、`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を単独再実行し、440件成功、10.321秒、終了0。最初の全件再試行では短い履歴時計のfixture 2件が2秒枠でtimeoutし、再実行で成功した。3ピアの実起動・自然成熟・新規受賞および媒体の継続負荷を確認する段階は別途残る。
 
+現行リンク済みreaderで旧S3タスクの報酬UTXO（受付DAA 7867）を再照合。上記保存世代 `ef7c7a37e92c440fa3ef4f487455f1b8/data` と停止中の `network-s3` について、各3ピアの `run-1795508221092963000/peer-N/misaka-testnet-12/datadir/consensus/consensus-001` を `--cold-settlement DB IMAGE/bootstrap/protected-policy.json SALT 7867` で読取。SALTは各IMAGEの `run.json` の `.registration.salt`。双方とも終了コード0×3、世代内の全応答一致。DAA 8602ではfrontier 7866、settled=false。DAA 8703ではfrontier 8247、settled=true、state root `83da1432c4fafbb1e6843db755ed74846323047d4b4f962a2b8b33c591bbc660718dfa7e1a251721ee577caa1127bb9683592fc183a79f65eaaa25f1b392577f`。現行版での再起動・追加世代は0件。旧S3の証跡はホスト上の `~/.local/share/misaka-devnet-maintenance/s3-cold-settlement-recheck-2026-11-28.json` に保存した。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
