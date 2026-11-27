@@ -111,6 +111,16 @@ def check_greedy_fixture(work, artifact, products, generate, replay_args, run):
     selected = rec["generated"][0]
     tile = int(run(checker, "logit-index", program, spec, position, selected).stdout)
     opening = generate(*replay_args, "--open-trace-tile", f"0,{position},{tile}")
+    from export_ticket_tile import opening_for_claim, select_opening
+    coords = ["1,0,0", f"0,{position},{tile}", f"0,{position},{tile-1}"]
+    options = [arg for coord in coords for arg in ("--open-trace-tile", coord)]
+    multi = generate(*replay_args, *options)
+    assert multi["records"] == opening["records"] and len(multi["trace_openings"]) == len(coords)
+    for coord in coords:
+        ref = opening if coord == coords[1] else generate(*replay_args, "--open-trace-tile", coord)
+        assert export(select_opening(multi, coord)) == export(ref)
+    assert "duplicate trace tile" in generate(*replay_args, *options, "--open-trace-tile", coords[0], should_pass=False)
+    assert "outside replay" in generate(*replay_args, *options, "--open-trace-tile", "2,0,0", should_pass=False)
     raw = bytearray.fromhex(opening["trace_opening"]["tile_hex"])
     first = int.from_bytes(raw[19:23], "little")
     count = raw[23]
@@ -128,6 +138,25 @@ def check_greedy_fixture(work, artifact, products, generate, replay_args, run):
     compare(opening, selected, selected, 1)
     compare(opening, selected, 0xffffffff, 1)
     compare(opening, other, selected, 1)  # wrong answer opening
+    disputed = change_selection(opening, other)
+    del disputed["trace_opening"]
+    reanchored = opening_for_claim(select_opening(multi, coords[1]), disputed)
+    compare(reanchored, other, selected, 2)
+    for field in ("attempt", "input_ids", "trace_positions"):
+        invalid = deepcopy(disputed)
+        item = invalid["records"][0]
+        if field == "trace_positions":
+            item[field][position]["root"] = "00" * 64
+        elif field == "input_ids":
+            item[field][0] ^= 1
+        else:
+            item[field] = "ff" * 32
+        try:
+            opening_for_claim(opening, invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted unrelated claim {field}")
     compare(opening, selected, other, 1, pos=position-1)
     corrupted = bytearray(program.read_bytes())
     corrupted[-1] ^= 1

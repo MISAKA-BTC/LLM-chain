@@ -18,7 +18,7 @@ pub struct DecoderPositionTrace {
     tree: PalwArtifactMerkleFrontierV1,
     last_slot: Option<u32>,
     buffer: Vec<u8>,
-    opening: Option<TileRequest>,
+    openings: Vec<TileRequest>,
     readout_slot: Option<u32>,
     readout_first_tile: Option<u64>,
 }
@@ -124,7 +124,7 @@ impl DecoderPositionTrace {
             tree: Default::default(),
             last_slot: None,
             buffer: Vec::new(),
-            opening: None,
+            openings: Vec::new(),
             readout_slot: None,
             readout_first_tile: None,
         }
@@ -140,16 +140,33 @@ impl DecoderPositionTrace {
 
     /// Keep one selected tile and its siblings during replay, using the producer's declared count.
     pub fn with_opening(position: u32, count: u32, index: u32) -> TirResult<Self> {
-        let stream = PalwArtifactMultiproofStreamV1::new(count, &[index]).ok_or_else(|| invalid("tile outside decoder trace"))?;
         let mut trace = Self::new(position);
-        trace.opening = Some(TileRequest { index, stream, operand: None });
+        trace.request_tile(count, index)?;
         Ok(trace)
     }
 
+    pub fn request_tile(&mut self, count: u32, index: u32) -> TirResult<()> {
+        if self.tree.leaf_count() != 0 || self.openings.iter().any(|r| r.index == index) {
+            return Err(invalid("tile must be requested once before tracing"));
+        }
+        let stream = PalwArtifactMultiproofStreamV1::new(count, &[index]).ok_or_else(|| invalid("tile outside decoder trace"))?;
+        self.openings.push(TileRequest { index, stream, operand: None });
+        Ok(())
+    }
+
+    pub fn into_openings(self) -> impl Iterator<Item = TirResult<(u32, PalwArtifactMultiproofV1)>> {
+        self.openings.into_iter().map(|req| {
+            let operand = req.operand.ok_or_else(|| invalid("decoder tile was not observed"))?;
+            let proof = req.stream.finish(&[(req.index, operand)]).ok_or_else(|| invalid("decoder tile count mismatch"))?;
+            Ok((req.index, proof))
+        })
+    }
+
     pub fn into_opening(self) -> TirResult<PalwArtifactMultiproofV1> {
-        let req = self.opening.ok_or_else(|| invalid("no decoder tile requested"))?;
-        let operand = req.operand.ok_or_else(|| invalid("decoder tile was not observed"))?;
-        req.stream.finish(&[(req.index, operand)]).ok_or_else(|| invalid("decoder tile count mismatch"))
+        if self.openings.len() != 1 {
+            return Err(invalid("expected one requested decoder tile"));
+        }
+        Ok(self.into_openings().next().expect("one opening")?.1)
     }
 
     /// The caller publishes this only after the step committed successfully.
@@ -203,7 +220,7 @@ impl StepSink for DecoderPositionTrace {
                 v.dtype.encode_le(n, b);
             }
             let leaf = artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, b);
-            if let Some(req) = &mut self.opening {
+            for req in &mut self.openings {
                 if u64::from(req.index) == self.tree.leaf_count() {
                     req.operand =
                         Some(PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: b.clone() });

@@ -146,18 +146,23 @@ Panel は独立再実行で見つけた候補 token を指定できる。通常 
 
 ```sh
 python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py producer.json program.bin --logit-program "$model"
-target/debug/palw-check-ticket-tile logit-index program.bin "$digest" "$position" "$selected"
-target/debug/palw-check-ticket-tile logit-index program.bin "$digest" "$position" "$candidate"
-# Panel の --open-trace-tile にそれぞれの index を渡して得た再実行報告を使う
-python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py selected.json selected.bin
-python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py candidate.json candidate.bin
-python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py selected.json answer.path --decision-token
+i=$(target/debug/palw-check-ticket-tile logit-index program.bin "$digest" "$position" "$selected")
+j=$(target/debug/palw-check-ticket-tile logit-index program.bin "$digest" "$position" "$candidate")
+# Panel の通常の再実行に --open-trace-tile "0,$position,$i" と --open-trace-tile "0,$position,$j" を追加する。
+# 同じタイルの場合は一度だけ指定する。panel.json はこの再実行の出力。
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json selected.bin --coordinate "0,$position,$i" --claim-report producer.json
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json candidate.bin --coordinate "0,$position,$j" --claim-report producer.json
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json answer.path --coordinate "0,$position,$i" --decision-token --claim-report producer.json
 target/debug/palw-check-ticket-tile check-decision program.bin selected.bin candidate.bin answer.path "$digest" "$attempt" "$ticket" "$position" "$selected" "$candidate"
 ```
 
 終了コード 0 は指定候補との比較を通過、1 は資料・引数の不備、2 は認証済みの選択矛盾を表す。通常 Node に必要な資料の上限は、各モデルで共用できる program 資料 1 MiB、判断ごとのタイル 2 個（各 6,519 バイト以下）と回答経路 2,048 バイト。全語彙の最大値確認には全候補との比較、または Panel の全量再実行が必要になる。logit を算出した投影演算の正しさは個別の算術検査で扱う。
 
 SmolLM2・Mixtral の各実モデルで、最初の生成 token と別タイルの候補を比較した。両モデルで最初の選択は比較を通過し、同じ logits を保持したまま回答を候補に差し替え、四 Root から Ticket を作り直した事例には終了コード 2 を返した。判断ごとの開示は両系列とも合計 3,806 バイトだった。[四事例の開示バイト列・Ticket・測定値](../../../evidence/palw/pgm1-common-runtime/greedy-decision-court.json)
+
+Panel は一度の再実行で最大 16 個の異なる座標を指定できる。単一指定は従来の報告形式を維持する。複数指定では各タイルの開示を個別に取り出せる。提出物と Panel の回答が異なる場合、Panel は固定した入力と試行から自分で作った報告を再実行に使う。`--claim-report` は decoder・試行・入力と対象位置の Trace レコードが一致することを確認し、その位置の数値開示を提出物側の Answer・Trace 経路へ結び付ける。通常 Node は提出物側の Ticket で最終照合する。対象位置の Trace Root 自体が異なる場合は提出物側の数値開示が必要になる。
+
+2 タイルを取得する全量再実行は SmolLM2 が 32.70 秒、Mixtral が 10.45 秒だった。同じ環境で個別に取得した際の合計はそれぞれ 65.27 秒、19.70 秒。両系列で開示のバイト列が一致し、回答を差し替えた提出物の Ticket に対しても局所検査器が反証を受理した。[測定条件と照合した Ticket](../../../evidence/palw/pgm1-common-runtime/paired-tile-replay.json)
 
 ### 入力埋め込みの局所算術検査
 

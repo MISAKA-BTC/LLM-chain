@@ -1,0 +1,39 @@
+{
+  "environment": "M1 Max, Metal with 8 MiB buffer budget, three Rayon threads, concurrent QF1 workloads. Each timing is a single full Panel replay including report writing. Separate timings are from greedy-decision-court.json.",
+  "models": [
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "tile_indices": [
+        3294,
+        3276
+      ],
+      "separate_replays_seconds": [
+        10.138,
+        9.566
+      ],
+      "one_replay_seconds": 10.446,
+      "byte_identical_openings": true,
+      "disputed_ticket": "abac267fe04194cd21de8dd030d8616ea88e67c0cbf5571e43021525a1fa3ebe",
+      "disputed_checker_exit": 2,
+      "disputed_openings_match_reference": true
+    },
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "tile_indices": [
+        5065,
+        5058
+      ],
+      "separate_replays_seconds": [
+        32.657,
+        32.611
+      ],
+      "one_replay_seconds": 32.697,
+      "byte_identical_openings": true,
+      "disputed_ticket": "9f038a29c59f3fb6187c10c1fe1653aebe7f3665f49d7da2274a7d8ef924af8a",
+      "disputed_checker_exit": 2,
+      "disputed_openings_match_reference": true
+    }
+  ]
+}

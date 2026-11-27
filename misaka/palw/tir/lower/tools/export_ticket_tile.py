@@ -173,10 +173,38 @@ def export(replay):
     return bytes(out)
 
 
+def opening_for_claim(panel, claim):
+    """Combine replayed numerical siblings with the disputed report's work paths at a common position."""
+    opening = panel["trace_opening"]
+    record, pos = opening["record"], opening["position"]
+    require(panel["decoder_spec"] == claim["decoder_spec"], "claim decoder differs from Panel")
+    require(0 <= record < min(len(panel["records"]), len(claim["records"])), "unknown claim record")
+    a, b = panel["records"][record], claim["records"][record]
+    require(a["attempt"] == b["attempt"] and a["input_ids"] == b["input_ids"], "claim attempt or input differs from Panel")
+    require(0 <= pos < min(len(a["trace_positions"]), len(b["trace_positions"])), "unknown claim position")
+    require(a["trace_positions"][pos] == b["trace_positions"][pos], "claim position commitment differs from Panel")
+    return dict(claim, trace_opening=opening)
+
+
+def select_opening(report, coordinate):
+    single = report.get("trace_opening")
+    if coordinate is None:
+        require(single is not None or "trace_openings" not in report, "select a tile using --coordinate RECORD,POSITION,INDEX")
+        return report
+    requested = tuple(map(int, coordinate.split(",")))
+    require(len(requested) == 3 and all(0 <= n < 2**32 for n in requested), "invalid trace coordinate")
+    entries = [single] if single is not None else report.get("trace_openings", [])
+    matches = [entry for entry in entries if tuple(entry[k] for k in ("record", "position", "index")) == requested]
+    require(len(matches) == 1, "coordinate must identify one reported opening")
+    return dict(report, trace_opening=matches[0])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("replay", type=Path)
     parser.add_argument("opening", type=Path)
+    parser.add_argument("--coordinate", help="select RECORD,POSITION,INDEX in a multiple-opening report")
+    parser.add_argument("--claim-report", type=Path, help="use the disputed report’s work paths at a matching Panel position")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--readout", type=Path, help="open the matching decision and lanes from the raw Readout file")
     mode.add_argument("--end", type=int, metavar="RECORD", help="open the final answer token and terminal record")
@@ -186,6 +214,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         replay = json.loads(args.replay.read_bytes())
+        if args.coordinate is not None or (args.logit_program is None and args.end is None):
+            replay = select_opening(replay, args.coordinate)
+        if args.claim_report:
+            require(not (args.logit_program or args.end is not None or args.readout or args.execution_token),
+                    "--claim-report applies to numerical tiles and decision tokens")
+            replay = opening_for_claim(replay, json.loads(args.claim_report.read_bytes()))
         if args.logit_program:
             data = export_logit_program(replay, args.logit_program)
         elif args.decision_token:

@@ -64,9 +64,9 @@ struct Args {
     /// Commit every prefill and decode position's TIR values and compare them during replay.
     #[arg(long, requires = "expect_decoder")]
     trace_positions: bool,
-    /// Export the authenticated tile at RECORD,POSITION,INDEX from a traced replay.
+    /// Export a tile at RECORD,POSITION,INDEX. Repeat for up to 16 distinct tiles in one replay.
     #[arg(long, requires_all = ["trace_positions", "replay_readout"], value_parser = trace_coordinate)]
-    open_trace_tile: Option<[u32; 3]>,
+    open_trace_tile: Vec<[u32; 3]>,
     /// Ids to generate per prompt at most.
     #[arg(long, default_value_t = 24)]
     new_tokens: usize,
@@ -194,6 +194,14 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
 }
 
 fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String> {
+    if a.open_trace_tile.len() > 16 {
+        return Err("a replay supports up to 16 tile requests".into());
+    }
+    for (i, coord) in a.open_trace_tile.iter().enumerate() {
+        if a.open_trace_tile[..i].contains(coord) {
+            return Err("duplicate trace tile request".into());
+        }
+    }
     let t0 = Instant::now();
     if a.attempt_frame.is_some()
         && !a.describe_decoder
@@ -564,7 +572,7 @@ fn run_loaded(
         }
         readout = Some(ReadoutFile::replay(path, plan)?);
     }
-    let mut opened: Option<serde_json::Value> = None;
+    let mut opened: Vec<serde_json::Value> = Vec::new();
     #[cfg(feature = "node-runtime")]
     let trace_key = if a.trace_positions {
         let hex = a.expect_decoder.as_ref().ok_or("tracing requires a fixed decoder")?;
@@ -622,7 +630,7 @@ fn run_loaded(
         #[cfg(feature = "node-runtime")]
         let exists = cached.as_ref().map(|(path, _)| path.try_exists()).transpose().map_err(|e| e.to_string())?.unwrap_or(false);
         #[cfg(feature = "node-runtime")]
-        let reuse = exists && !selected && !a.open_trace_tile.is_some_and(|[r, _, _]| r as usize == record);
+        let reuse = exists && !selected && !a.open_trace_tile.iter().any(|&[r, _, _]| r as usize == record);
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let mut exec = DecoderSession::new(exec);
@@ -730,7 +738,7 @@ fn run_loaded(
             {
                 return Err("new checkpoint must follow the restored position".into());
             }
-            if a.open_trace_tile.is_some_and(|[r, p, _]| r as usize == record && p < exec.pos()) {
+            if a.open_trace_tile.iter().any(|&[r, p, _]| r as usize == record && p < exec.pos()) {
                 return Err("requested opening precedes resumed position".into());
             }
             if reuse {
@@ -760,17 +768,15 @@ fn run_loaded(
             if let Some(key) = &trace_key {
                 let pos = exec.pos();
                 use misaka_palw_tir_exec::node::decoder_trace::{DecoderPositionTrace, verify_readout_tile, verify_tile};
-                let request = a.open_trace_tile.filter(|[r, p, _]| *r as usize == record && *p == pos);
-                let mut trace = if let Some([_, _, index]) = request {
+                let mut trace = DecoderPositionTrace::new(pos);
+                for &[_, _, index] in a.open_trace_tile.iter().filter(|[r, p, _]| *r as usize == record && *p == pos) {
                     let count = expected_trace
                         .and_then(|v| v.get(positions.len()))
                         .and_then(|entry| entry["tiles"].as_u64())
                         .and_then(|n| u32::try_from(n).ok())
                         .ok_or("invalid producer tile count")?;
-                    DecoderPositionTrace::with_opening(pos, count, index).map_err(|e| e.to_string())?
-                } else {
-                    DecoderPositionTrace::new(pos)
-                };
+                    trace.request_tile(count, index).map_err(|e| e.to_string())?;
+                }
                 if decision {
                     trace.observe_readout(
                         misaka_palw_tir_exec::readout::DecoderReadout::resolve(exec.plan()).map_err(|e| e.to_string())?.slot,
@@ -789,9 +795,10 @@ fn run_loaded(
                 if a.replay_readout.is_some() && expected_trace.and_then(|list| list.get(positions.len())) != Some(&entry) {
                     return Err(format!("Trace mismatch at record {record}, position {pos}"));
                 }
-                if let Some([_, _, index]) = request {
-                    let readout_tile = trace.readout_first_tile().and_then(|first| u64::from(index).checked_sub(first));
-                    let proof = trace.into_opening().map_err(|e| e.to_string())?;
+                let first_readout = trace.readout_first_tile();
+                for result in trace.into_openings() {
+                    let (index, proof) = result.map_err(|e| e.to_string())?;
+                    let readout_tile = first_readout.and_then(|first| u64::from(index).checked_sub(first));
                     let bytes = verify_tile(key, pos, index, root, &proof).map_err(|e| e.to_string())?;
                     if let (Some(offset), Some(rows)) = (readout_tile, &readout)
                         && offset < u64::from(rows.source.width).div_ceil(64)
@@ -802,7 +809,7 @@ fn run_loaded(
                         verify_readout_tile(key, pos, index, root, &proof, &rows.source, lane, &rows.row[from..to])
                             .map_err(|e| e.to_string())?;
                     }
-                    opened = Some(serde_json::json!({
+                    opened.push(serde_json::json!({
                         "record": record, "position": pos, "index": index, "tiles": tiles,
                         "tile_hex": bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                         "siblings": proof.siblings.iter().map(ToString::to_string).collect::<Vec<_>>()
@@ -917,8 +924,13 @@ fn run_loaded(
     if a.kv_disk_bytes.is_some() {
         report["file_kv"] = serde_json::json!(kv_usage);
     }
-    if a.open_trace_tile.is_some() {
-        report["trace_opening"] = opened.ok_or("selected trace position outside replay")?;
+    if opened.len() != a.open_trace_tile.len() {
+        return Err("selected trace position outside replay".into());
+    }
+    if opened.len() == 1 {
+        report["trace_opening"] = opened.pop().expect("one requested opening");
+    } else if !opened.is_empty() {
+        report["trace_openings"] = opened.into();
     }
     if let Some(writer) = readout {
         report["readout"] = writer.finish(plan, &header.tokenizer_id)?;
