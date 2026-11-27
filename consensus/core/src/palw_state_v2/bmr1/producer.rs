@@ -45,6 +45,7 @@ impl PalwChainStateV2 {
                 let id: [u8; 64] = k[69..].try_into().map_err(|_| mismatch("invalid pending producer key"))?;
                 let (model, amount): (Hash64, u64) = borsh::from_slice(v).map_err(|_| mismatch("invalid pending producer balance"))?;
                 let until: Option<u64> = route.aux_row(TABLE, &key(b'i', &id));
+                if self.bmr1_retirement(model).is_some() { return Ok(sum); }
                 if until.is_some_and(|d| d <= now) && !self.retirement_review(model).is_some_and(|r| r.active(now)) {
                     return Ok(sum);
                 }
@@ -73,6 +74,18 @@ pub(in crate::palw_state_v2) fn move_escrow(
 ) -> Result<(), PalwStateV2Error> {
     let claim = before.or(after).expect("claim lifecycle edge");
     if !builder.extras.private_common_admission {
+        return Ok(());
+    }
+    if builder.state.bmr1_retirement(claim.class_id).is_some() {
+        if before.is_none() {
+            return Err(PalwStateV2Error::DeltaMismatch("new producer escrow after retirement"));
+        }
+        // Existing claims can finish their Court and retention lifecycle.
+        // Their retired escrow cannot be reattached by a later claim edge.
+        if after.is_none() {
+            builder.write_kernel_row(TABLE, key(b'x', &id.as_bytes()), None)?;
+            builder.write_kernel_row(TABLE, Duty::Escrow.key(id, claim.bond), None)?;
+        }
         return Ok(());
     }
     if builder.params.bond_formula_v2_applies_at(claim.accepted_daa) {
@@ -156,6 +169,9 @@ pub(in crate::palw_state_v2) fn principal(
     }
     // Untagged historical claims complete under their original contract.
     let Some(row) = lot(&builder.state, id, claim.bond)? else { return Ok(()) };
+    if row.remaining == 0 && builder.state.bmr1_retirement(claim.class_id).is_some() {
+        return duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, false);
+    }
     if row.funding != claim.bond
         || row.model != claim.class_id
         || row.purpose != Purpose::Mining

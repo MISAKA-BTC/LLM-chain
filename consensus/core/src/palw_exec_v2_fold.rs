@@ -371,6 +371,9 @@ impl PalwChainStateV2 {
         if folded_in_block >= PALW_EXEC_V2_MAX_SLICES_PER_BLOCK {
             return Err(R::BlockQuota);
         }
+        if self.bmr1_retirement(root.class_id).is_some() {
+            return Err(R::ExecutorUnfunded);
+        }
         if slice.executor_bond != root.root_bond
             && !self.exec_v2_participants_v1(&slice.root_claim_id, root).contains(&slice.executor_bond)
             && (self.retirement_review(root.class_id).is_some_and(|r| r.active(daa_score)) || palw_rcore_gate_room_v1(self, params, &slice.executor_bond, daa_score, raw_depth, PalwRcoreGateV1::Work)

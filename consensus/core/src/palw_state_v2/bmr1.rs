@@ -437,6 +437,19 @@ fn move_hold(
 ) -> Result<(), PalwStateV2Error> {
     let refused = PalwStateV2Error::DeltaMismatch;
     let active: Option<(PalwBondKeyV2, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &pointer));
+    if purpose.subject_to_retirement() && builder.state.bmr1_retirement(model).is_some() {
+        if take {
+            return Err(refused("new mining or registrar lot after retirement"));
+        }
+        if let Some((funding, index)) = active {
+            let lot = builder.state.bmr1_lot(funding, index).ok_or(refused("missing retired lot"))?;
+            if funding != bond || lot.model != model || lot.purpose != purpose || lot.remaining != 0 {
+                return Err(refused("retired lot still has an outstanding obligation"));
+            }
+            builder.write_kernel_row(TABLE, pointer, None)?;
+        }
+        return Ok(());
+    }
     let (source, lot) = if take {
         if purpose.subject_to_retirement() && review_hold::scheduled_case(&builder.state, model).is_some() {
             return Err(refused("new mining or registrar lot during retirement review"));

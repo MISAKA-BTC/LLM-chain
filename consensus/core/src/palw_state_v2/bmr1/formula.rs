@@ -85,7 +85,7 @@ pub(super) fn supplement(state: &PalwChainStateV2, bond: PalwBondKeyV2, now: u64
         |sum, ((_, row_key), v)| {
             let row: Exposure = borsh::from_slice(v).map_err(|_| INVALID)?;
             let excess = row.budget.saturating_sub(row.live);
-            if excess == 0 {
+            if excess == 0 || state.bmr1_retirement(row.model).is_some() {
                 return Ok(sum);
             }
             let id: &[u8; 64] = row_key[prefix.len()..].try_into().map_err(|_| INVALID)?;
@@ -225,6 +225,16 @@ pub(super) fn end_budget(builder: &mut TransitionBuilder<'_>, bond: PalwBondKeyV
     let Some(mut row) = read(&builder.state, bond, id)? else { return Ok(()) };
     if row.budget == 0 {
         return Ok(());
+    }
+    if builder.state.bmr1_retirement(row.model).is_some() {
+        if row.index != 0 {
+            let lot = builder.state.bmr1_lot(bond, row.index).ok_or(INVALID)?;
+            if lot.model != row.model || lot.remaining != 0 {
+                return Err(INVALID);
+            }
+            builder.write_kernel_row(TABLE, owner(bond, row.index), None)?;
+        }
+        return builder.write_kernel_row(TABLE, record(bond, id), None);
     }
     let previous = row.required();
     row.budget = 0;
