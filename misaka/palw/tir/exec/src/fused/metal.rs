@@ -129,6 +129,8 @@ pub struct MetalBufferStats {
     pub max_gpu_command_ns: u64,
     pub heap_allocations: u64,
     pub gemv_buffer_reuses: u64,
+    pub gemv_weight_copy_bytes: u64,
+    pub gemv_activation_copy_bytes: u64,
     pub retained_gemv_heap_bytes: u64,
 }
 
@@ -158,8 +160,8 @@ pub fn metal_device_memory() -> Option<MetalDeviceMemory> {
 pub fn metal_buffer_stats() -> MetalBufferStats {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
-        let mut words = [0; 13];
-        // SAFETY: the bridge writes thirteen counters while holding the dispatch lock.
+        let mut words = [0; 15];
+        // SAFETY: the bridge writes fifteen counters while holding the dispatch lock.
         unsafe { ffi::tir_metal_memory_stats(words.as_mut_ptr()) };
         let [
             budget_bytes,
@@ -175,6 +177,8 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_buffer_reuses,
             retained_gemv_heap_bytes,
             max_gpu_command_ns,
+            gemv_weight_copy_bytes,
+            gemv_activation_copy_bytes,
         ] = words;
         MetalBufferStats {
             budget_bytes,
@@ -190,6 +194,8 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_buffer_reuses,
             retained_gemv_heap_bytes,
             max_gpu_command_ns,
+            gemv_weight_copy_bytes,
+            gemv_activation_copy_bytes,
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]

@@ -754,6 +754,9 @@ fn replay(
                 "execution_process_storage_io": storage_delta(io_open, process_storage_io()),
                 "process_memory":process_memory::sample(),
                 "process_host_to_shared_copy_bytes": heap.as_ref().map(|s|s.host_to_shared_copy_bytes),
+                "process_shared_to_host_copy_bytes": heap.as_ref().map(|s|s.shared_to_host_copy_bytes),
+                "process_gemv_weight_copy_bytes": heap.as_ref().map(|s|s.gemv_weight_copy_bytes),
+                "process_gemv_activation_copy_bytes": heap.as_ref().map(|s|s.gemv_activation_copy_bytes),
                 "trace_body_index": state.body_index.map(|i|json!({"records_indexed":i.records_indexed,"records_total":i.records_total})),
                 "trace_spool_bytes": state.trace_spool_bytes, "root_sealed": state.root_sealed,
                 "material_durable": state.material_durable, "mining_eligible": false,
@@ -852,6 +855,7 @@ fn replay(
         "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
         "metal_command_metrics": (metal_launches > 0).then(||json!({
             "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
+            "gemv_weight_copy_bytes":metal.gemv_weight_copy_bytes, "gemv_activation_copy_bytes":metal.gemv_activation_copy_bytes,
             "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"mean_gpu_command_ns":metal.gpu_time_ns.checked_div(metal.timed_commands),"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
         })),
         "metal_exp_dispatches":misaka_palw_tir_exec::fused::metal::metal_exp_dispatches(), "metal_value_dispatches":misaka_palw_tir_exec::fused::metal::metal_value_dispatches(), "metal_score_dispatches":misaka_palw_tir_exec::fused::metal::metal_score_dispatches(), "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,

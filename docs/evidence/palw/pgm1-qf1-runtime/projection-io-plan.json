@@ -71,5 +71,30 @@
     },
     "observed_projection_read_bytes": 34261532672,
     "observed_cache_bytes": 1711964160
+  },
+  "metal_weight_transfers": {
+    "gemv_weight_copy_bytes": 35973498882,
+    "gemv_activation_copy_bytes": 13289474,
+    "host_to_shared_copy_bytes": 35986791848,
+    "shared_to_host_copy_bytes": 58467952,
+    "startup_weight_copy_bytes": 2050,
+    "trace_count": 91752,
+    "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+    "input_ids": [
+      151644,
+      8948,
+      198,
+      40
+    ],
+    "output_ids": [
+      220,
+      66546
+    ],
+    "weight_budget_bytes": 67108864,
+    "projection_cache_bytes": 33554432,
+    "prefill_batch": 2,
+    "projection_file_read_bytes": 34765537280,
+    "projection_host_cache_hit_bytes": 1207959552,
+    "scope": "Same QF1 input and external Ticket as short_final_chunk. Host cache explicitly capped at 32 MiB. Both logical weight sources matched the header quote for this configuration; their sum matched measured Metal GEMV weight copies after the startup check."
   }
 }

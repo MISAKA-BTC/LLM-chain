@@ -92,7 +92,7 @@ int tir_metal_environment(char name[256], char os_build[128], uint64_t *registry
 // until its final tile, or until another kernel needs the shared slot.
 static NSUInteger g_budget, g_peak_reserved, g_peak_allocated;
 static uint64_t g_refusals, g_host_copies_in, g_host_copies_out;
-static uint64_t g_heap_allocations, g_gemv_reuses;
+static uint64_t g_heap_allocations, g_gemv_reuses, g_gemv_weight_copies, g_gemv_activation_copies;
 static uintptr_t g_gemv_owner;
 static id<MTLHeap> g_gemv_heap;
 static id<MTLBuffer> g_weights, g_activation, g_result;
@@ -174,6 +174,8 @@ void tir_metal_memory_stats(uint64_t *out) {
         out[10] = g_gemv_reuses;
         out[11] = g_gemv_heap ? g_gemv_heap.size : 0;
         out[12] = g_gpu_max_ns;
+        out[13] = g_gemv_weight_copies;
+        out[14] = g_gemv_activation_copies;
         uint64_t target = g_gpu_samples - g_gpu_samples / 20;
         for (unsigned i = 0; i < 64 && target; ++i) {
             if (g_gpu_histogram[i] >= target) { out[8] = UINT64_C(1) << i; break; }
@@ -376,13 +378,16 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
                 // Every previous command in this slot has crossed its fence.
                 memcpy(w.contents, weights, lengths[0]);
                 g_host_copies_in += lengths[0];
+                g_gemv_weight_copies += lengths[0];
                 ++g_gemv_reuses;
             } else {
                 id<MTLHeap> heap = nil;
                 int rc = admit(lengths, 3, &heap);
                 if (rc) return rc;
                 w = buffer(heap, weights, lengths[0]);
+                if (w) g_gemv_weight_copies += lengths[0];
                 v = buffer(heap, x, lengths[1]);
+                if (v) g_gemv_activation_copies += lengths[1];
                 y = buffer(heap, NULL, lengths[2]);
                 if (!w || !v || !y) return -2;
                 if (owner && heap) {

@@ -77,6 +77,8 @@ fn streamed_activation_releases_after_error_and_restores_nested_scope() {
         let after = metal_buffer_stats();
         assert_eq!(after.heap_allocations - before.heap_allocations, 1);
         assert_eq!(after.gemv_buffer_reuses - before.gemv_buffer_reuses, 1);
+        assert_eq!(after.gemv_weight_copy_bytes - before.gemv_weight_copy_bytes, 2 * w.len() as u64);
+        assert_eq!(after.gemv_activation_copy_bytes - before.gemv_activation_copy_bytes, 2 * K as u64);
         assert_eq!(after.host_to_shared_copy_bytes - before.host_to_shared_copy_bytes, (2 * w.len() + 2 * K) as u64);
         with_streamed_activation(&y, || project(&y));
         assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
