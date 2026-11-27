@@ -566,6 +566,8 @@ python3 -B "$tools/decoder_review_material.py" "$suite" "$model_id" trial.json \
   --court-directory openings --court-checker target/debug/palw-check-ticket-tile
 ```
 
+SmolLM2-360M の固定 target 試行を CPU 生成・独立 Metal Panel で再実行し、先行試験と同じ 8 出力・EOS・Ticket を確認した。保存した End 1,520 B、Trace タイル 1,807 B、Readout 行開示 1,210 B を上記の審査コマンドに渡し、モデルなしで位置 101・先頭 lane 0 と End を再検査した。[試行](../../../evidence/palw/pgm1-common-runtime/court-review-360m/trial.json)・[開示ファイル](../../../evidence/palw/pgm1-common-runtime/court-review-360m/openings)・[再検査結果](../../../evidence/palw/pgm1-common-runtime/court-review-360m/result.json)
+
 候補試験の `--readout-sample RECORD,DECISION,FIRST_LANE` で採取するジョブ、判断、64 成分単位の先頭 lane を指定できる。各添字は 0 始まり。2 件の実モデルバッチで 2 件目の第 8 判断を開示した。SmolLM2-135M は lane 512、日本語 tiny Mixtral は lane 576 で、どちらも最終タイルに当たる。元の attempt と Ticket では各開示が一致し、同じバッチの先頭ジョブの実在する attempt と Ticket を渡すと拒否された。保存資料はモデルの重みを使わずに検査できる。ZIP の `samples.json` に `palw-check-ticket-tile` の引数と期待する終了値を収録した。[両モデルの Trace・Readout 開示と再検査用引数](../../../evidence/palw/pgm1-common-runtime/batch-readout-samples.zip)
 
 ```sh
