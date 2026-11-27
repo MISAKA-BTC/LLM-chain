@@ -411,9 +411,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let keys = [1, 2, 3, 4, 5, 6, 7, 8].map(|i| libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i; 32]).verification_key);
     let mut candidates = [4, 5, 6].map(|i| (actor_id(&keys[i]), 1));
     candidates.sort();
-    let panel = Tb1PanelPolicy { candidates, seats: 2, material_provider: keys[7].as_slice().try_into()?, max_originals: 1 };
+    let profile = std::env::args().nth(2).unwrap_or_else(|| "tb1-v1".to_owned());
+    let public_final = profile == "fow1-public-final-v1";
+    let seats = if public_final { 1 } else { 2 };
+    let panel = Tb1PanelPolicy { candidates, seats, material_provider: keys[7].as_slice().try_into()?, max_originals: 1 };
+    // MODEL_ADMISSION and MODEL_SAFETY have dedicated fixture keys, separate
+    // from the TB1 holders, provider and the G14 replay candidates.
+    use kaspa_consensus_core::palw_tb1::{mad2_admission::control, mad2_authority};
+    let admission_terms = if public_final {
+        let keys = |first: u8| (first..first + 4).map(|i| libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i; 32]).verification_key).collect::<Vec<_>>();
+        let safety = keys(191);
+        let assignment = control::assignment(1, 1, safety.iter().map(|key| key.as_slice())).ok_or("invalid fixture safety roster")?;
+        Some(mad2_authority::assignment_terms(assignment, 1, 1, 1, &keys(170))?)
+    } else {
+        None
+    };
     let plan = Tb1BootstrapPlan {
-        isolation: Hash64::from_bytes([17; 64]),
+        isolation: admission_terms.as_deref().map(mad2_authority::assignment_digest).unwrap_or(Hash64::from_bytes([17; 64])),
         holder_keys: [0, 1, 2, 3].map(|i| keys[i].as_slice().try_into().unwrap()),
         exchange_blue: 1,
         complaint_blue: 3,
@@ -425,7 +439,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let encoded = borsh::to_vec(&plan)?;
     fs::write(path.join("plan.borsh"), &encoded)?;
     fs::write(path.join("panel.borsh"), borsh::to_vec(&panel)?)?;
-    let params = fixture_params(&salt, path, std::env::args().nth(2).as_deref().unwrap_or("tb1-v1"))?;
+    if let Some(terms) = admission_terms {
+        fs::write(path.join("admission-enrollment.payload"), mad2_authority::enrollment_payload(&plan, &terms)?)?;
+    }
+    let params = fixture_params(&salt, path, &profile)?;
     let genesis_utxos = palw_t12_drill_genesis_utxos_v1(&salt);
     let mut splits = Vec::new();
     for i in 0..4 {
