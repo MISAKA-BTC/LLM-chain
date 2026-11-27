@@ -727,6 +727,39 @@ mod control_tests {
     }
 
     #[test]
+    fn gathered_rows_yield_to_composite_placements_and_preserve_duplicate_order() {
+        use crate::{Buf, node::{TirResidencyPolicyV1, TirWeightStoreV1, residency::TirStoreOpenV1}, rows::TirRowSourceV1, tiers::TirTierRulesV1};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.palwtir");
+        prediction_fixture::write(&path, true, true, [8; 64]);
+        let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(&path).unwrap();
+        let budget = 8 << 20;
+        let policy = TirResidencyPolicyV1::StreamedBytes(budget);
+        let TirStoreOpenV1::Resident(store) = TirWeightStoreV1::open(&container, policy, TirTierRulesV1 { pin_below_bytes: 0 }).unwrap()
+            else { panic!("expected streamed store") };
+        let gather = || {
+            let mut out = Buf::I16(Vec::new());
+            store.gather_rows(0, None, &[7, 9, 7], &mut out).unwrap();
+            assert_eq!(out.slice().to_i128s(), [-10000, 3, -10000]);
+        };
+        gather();
+        assert!(store.stats().gathered_cache_charge_bytes >= 4);
+        gather();
+        assert_eq!((store.stats().gathered_bytes, store.stats().gathered_cache_hit_bytes), (4, 4));
+        let arithmetic = store.arithmetic();
+        let spare = arithmetic.routed_capacity(budget) - arithmetic.routed_bytes;
+        let lease = store.reserve_composite(spare).unwrap();
+        assert_eq!(store.stats().gathered_cache_charge_bytes, 0);
+        gather();
+        assert_eq!((store.stats().gathered_bytes, store.stats().gathered_cache_charge_bytes), (8, 0));
+        drop(lease);
+        gather();
+        gather();
+        assert_eq!((store.stats().gathered_bytes, store.stats().gathered_cache_hit_bytes), (12, 8));
+        assert!(store.gather_rows(0, None, &[VOCAB], &mut Buf::I16(Vec::new())).is_err());
+    }
+
+    #[test]
     fn hybrid_projection_prefixes_match_canonical_rows_within_one_budget() {
         use crate::{
             node::{TirResidencyPolicyV1, TirWeightStoreV1},

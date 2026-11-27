@@ -558,7 +558,7 @@ pub struct TirResidencyArithmeticV1 {
     pub gathered_bytes: u64,
     /// One forward's routed rows.
     pub routed_token_bytes: u64,
-    /// One forward's gathered rows, read every forward.
+    /// One forward's logical gathered rows, before cache reuse.
     pub gathered_token_bytes: u64,
     /// The largest single admission — one route group's rows — held while a gather copies them.
     pub in_flight_bytes: u64,
@@ -579,6 +579,12 @@ pub struct TirResidencyArithmeticV1 {
 }
 
 impl TirResidencyArithmeticV1 {
+    /// Placement bytes available to composite pins and reclaimable gathered rows
+    /// after assigning projection storage and allowing every routed row to reside.
+    pub fn spare_weight_bytes(&self, budget: u64) -> u64 {
+        self.routed_capacity(budget).saturating_sub(self.routed_bytes)
+    }
+
     /// What a budget of `budget` bytes leaves for the routed rows a cache keeps: the budget less
     /// the pinned set and one admission in flight.
     pub fn routed_capacity(&self, budget: u64) -> u64 {

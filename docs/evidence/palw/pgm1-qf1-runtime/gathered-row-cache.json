@@ -1,0 +1,66 @@
+{
+  "scope": "Local real QF1 streamed gather-row reuse and independent full Original replay",
+  "reference_binary": "Prior worktree CLI before gathered-row caching",
+  "input_ids": [
+    151644,
+    151644,
+    151644
+  ],
+  "producer_command": "qf1-8b-artifact trace <artifact> <ids> 1 32000000 67108864 cpu 65536 1048576 --host-budget-bytes 2147483648",
+  "verifier_command": "qf1-8b-artifact trace <artifact> <ids> 1 32000000 67108864 metal-gqa 65536 1048576 --prefill-batch 2 --projection-cache-bytes 0 --verify-original 1 5c828fdf22c81fc080bf7558848e9c40a8c66ee172ce61d6228bf1777ae54d1c --require-gpu --metal-buffer-bytes 1048576 --host-budget-bytes 2147483648",
+  "common": {
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+    "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+    "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+    "prompt_token_ids_root": "254c4b61cc0749b9e8441187fe30818e7f3dc634bc5e4a74a627b9aa4c701f6053d6445fda1b334dbf8484cb09df7d184fb91b71f860e795dd9ff469eb85dda7",
+    "processed_positions": 3,
+    "output_ids": [
+      101902
+    ],
+    "stop": "Limit",
+    "readout_z": "7396ec964142b5fde93a75e6d3d6cf5e97a84b33936121bb1d1f308d1ce98afe84c688db035c4a798e3d385621c4811129b60b86441fcac56f05f56a9d877adc"
+  },
+  "roots": [
+    "cd70b6aec575227f36b2920d71867acfc92771703032c9b9a424e7fa520871f9af34dbcd2b0bbaf369db694e82e088f485641119dbb3fc8e48574c7837ec65eb",
+    "a236cec43faef2cb5310095a11093ddcf1d3c4d630416b9280d1874df9f3978354ccd93b2667b158dea6f8e91a822107d7f3e6d175748a79460344a32acf33ff",
+    "362be1ce0bf102584f69b5f1e440a228305dfd9e1df7d949294dece639b30e67fdc481e04bf07dd55ea0b7c663a305a586969192f5d41209d22802d3ccccc727",
+    "512839e88b300a294189919a07ba1044c05d1af4adbc07e4720ea90c19932943fd3a90186e0aa67b08ffab1c283c7fd514f191c728fe3265c7c1e621bacf142d"
+  ],
+  "ticket_hex": "5c828fdf22c81fc080bf7558848e9c40a8c66ee172ce61d6228bf1777ae54d1c",
+  "trace_count": 54550,
+  "trace_opening_verified_each_run": 1,
+  "runs": {
+    "prior_cpu": {
+      "gathered_read_bytes": 79896,
+      "gathered_cache_hit_bytes": null,
+      "gathered_cache_charge_bytes": null,
+      "execution_logical_read_bytes": 21459712024,
+      "projection_read_bytes": 21459632128,
+      "process_host_peak_reserved_bytes": 1563523428,
+      "committed_gpu_kernels": 0,
+      "cpu_retry": null
+    },
+    "cached_cpu": {
+      "gathered_read_bytes": 9736,
+      "gathered_cache_hit_bytes": 70160,
+      "gathered_cache_charge_bytes": 11656,
+      "execution_logical_read_bytes": 21459641864,
+      "projection_read_bytes": 21459632128,
+      "process_host_peak_reserved_bytes": 1563523428,
+      "committed_gpu_kernels": 0,
+      "cpu_retry": null
+    },
+    "cached_batched_gpu_verifier": {
+      "gathered_read_bytes": 9736,
+      "gathered_cache_hit_bytes": 70160,
+      "gathered_cache_charge_bytes": 11656,
+      "execution_logical_read_bytes": 21459641864,
+      "projection_read_bytes": 21459632128,
+      "process_host_peak_reserved_bytes": 1570083300,
+      "committed_gpu_kernels": 5225,
+      "cpu_retry": null
+    }
+  },
+  "plan_spare_weight_bytes_before_composites": 47554816
+}

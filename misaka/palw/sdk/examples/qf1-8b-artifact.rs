@@ -215,7 +215,7 @@ fn plan(
         json!({
             "scope":"qf1_original_capacity","gpu_required":config.is_some_and(|c|c.gpu_required),"configured_retention":configured,"verification":verifier,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
-            "projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
+            "spare_weight_bytes_before_composites":placement.spare_weight_bytes(budget),"projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
             "trace_prefill_batch_host_bytes":batch_trace,"replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
             "wgpu_projection_workspace_bytes":workspace,"backend": if projection_tile.is_some() {"wgpu-projections"} else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
@@ -579,7 +579,7 @@ fn replay(
             "projection_cache_bytes":s.projection_cache_bytes,"projection_served_from_cache_bytes":s.projection_served_from_cache_bytes,
             "projection_read_bytes":s.projection_read_bytes,"routed_read_bytes":s.routed_bytes_read,
             "routed_cache_hits":s.hits,"routed_cache_misses":s.misses,"routed_cache_evictions":s.evictions,
-            "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"whole_reads":s.whole_reads
+            "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"gathered_cache_charge_bytes":s.gathered_cache_charge_bytes,"gathered_cache_capacity_bytes":s.gathered_cache_capacity_bytes,"gathered_cache_hit_bytes":s.gathered_cache_hit_bytes,"whole_reads":s.whole_reads
         })
     });
     let timing = answer.timings;

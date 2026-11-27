@@ -13,7 +13,7 @@
 //!   what the budget leaves, a route's rows admitted together the moment its index is computed
 //!   (ADR-0112 Decision 4) — every stack of the route group, missing rows read in parallel;
 //! * **gathered** — the tables an input selects rows of (embeddings, per-layer embeddings, n-gram
-//!   and positional tables): each row read when it is gathered, never resident whole.
+//!   and positional tables): read on demand, with recent rows held in spare streamed placement space.
 //!
 //! **The budget** is one number ([`TirResidencyPolicyV1`]): stated by the operator, or a fifth of
 //! the weights within what the host can spare. **The floor** — the pinned set, one token's routed
@@ -32,6 +32,9 @@
 //! tiers did not plan with the whole instance, counted (`tests/residency_node.rs` holds the roots,
 //! the leaves, the openings and the court's closes equal at the floor, at a fifth and through the
 //! page cache).
+
+mod gathered;
+use gathered::GatheredRows;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -144,7 +147,13 @@ pub struct TirResidencyStatsV1 {
     pub bytes_read: u64,
     /// Of those, routed rows read on a miss.
     pub routed_bytes_read: u64,
-    /// Gathered rows read, and their bytes.
+    /// Maximum gathered-cache charge at the current composite placement.
+    pub gathered_cache_capacity_bytes: u64,
+    /// Persistent gathered-row and index storage charged to spare placement.
+    pub gathered_cache_charge_bytes: u64,
+    /// Logical row bytes served from this cache.
+    pub gathered_cache_hit_bytes: u64,
+    /// Gathered rows read from the artifact, and their bytes.
     pub gathered_rows: u64,
     pub gathered_bytes: u64,
     /// Whole instances read for a dense read of a served one — zero on every path the tiers plan.
@@ -542,6 +551,7 @@ pub struct TirWeightStoreV1 {
     ranges: BTreeMap<(u16, Option<u16>), Interval>,
     root: (Hash64, u32),
     cache: Mutex<TirRowCacheV1>,
+    gathered_cache: Mutex<GatheredRows>,
     projection_read_bytes: AtomicU64,
     projection_served_from_cache_bytes: AtomicU64,
     rows_gathered: AtomicU64,
@@ -717,6 +727,7 @@ impl TirWeightStoreV1 {
             ranges,
             root: (root, count),
             cache: Mutex::new(TirRowCacheV1::default()),
+            gathered_cache: Mutex::default(),
             projection_read_bytes: AtomicU64::new(0),
             projection_served_from_cache_bytes: AtomicU64::new(0),
             rows_gathered: AtomicU64::new(0),
@@ -725,7 +736,7 @@ impl TirWeightStoreV1 {
             gathered_bytes: AtomicU64::new(0),
             whole_reads: AtomicU64::new(0),
             composite_pool: policy.projection_cache_limit().map(|_| {
-                super::memory::ProcessMemoryBudget::local(a.routed_capacity(budget).saturating_sub(a.routed_bytes))
+                super::memory::ProcessMemoryBudget::local(a.spare_weight_bytes(budget))
             }),
             _placement: placement,
         });
@@ -772,7 +783,15 @@ impl TirWeightStoreV1 {
 
     /// All live candidates draw private pins from the unused part of this store's placement.
     pub(super) fn reserve_composite(&self, bytes: u64) -> Result<Option<super::memory::TirMemoryLeaseV1>, String> {
-        self.composite_pool.as_ref().map(|pool| pool.reserve("tir-composite-weights", bytes)).transpose()
+        let Some(pool) = &self.composite_pool else { return Ok(None) };
+        let mut cache = self.gathered_cache.lock().unwrap();
+        let lease = pool.reserve("tir-composite-weights", bytes)?;
+        cache.trim(self.gathered_capacity(pool));
+        Ok(Some(lease))
+    }
+
+    fn gathered_capacity(&self, pool: &super::memory::ProcessMemoryBudget) -> u64 {
+        self.arithmetic.spare_weight_bytes(self.budget).saturating_sub(pool.usage().reserved_bytes)
     }
 
     pub(super) fn streams_projection(&self, j: u16) -> bool {
@@ -840,6 +859,7 @@ impl TirWeightStoreV1 {
     /// **The residency's numbers now.**
     pub fn stats(&self) -> TirResidencyStatsV1 {
         let cache = self.cache.lock().expect("the row cache is never poisoned");
+        let gathered = self.gathered_cache.lock().unwrap();
         TirResidencyStatsV1 {
             projection_bytes: self.arithmetic.projection_bytes,
             projection_read_bytes: self.projection_read_bytes.load(Ordering::Relaxed),
@@ -858,6 +878,9 @@ impl TirWeightStoreV1 {
             evictions: cache.evictions,
             bytes_read: self.file.bytes_read(),
             routed_bytes_read: cache.routed_bytes_read,
+            gathered_cache_capacity_bytes: self.composite_pool.as_ref().map_or(0, |pool| self.gathered_capacity(pool)),
+            gathered_cache_charge_bytes: gathered.charge(),
+            gathered_cache_hit_bytes: gathered.hit_bytes,
             gathered_rows: self.gathered_rows.load(Ordering::Relaxed),
             gathered_bytes: self.gathered_bytes.load(Ordering::Relaxed),
             whole_reads: self.whole_reads.load(Ordering::Relaxed),
@@ -935,7 +958,7 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
     }
 
     /// The routed rows of the group not held, read together and in parallel, before any of them is
-    /// computed. Gathered rows are read when they are gathered: they are not kept.
+    /// computed. Gathered rows enter their own cache on demand.
     fn admit(&self, wants: &[(u16, Option<u16>, &[u32])]) {
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let mut missing: Vec<(u16, Option<u16>, Vec<u32>)> = Vec::new();
@@ -981,8 +1004,12 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
         if !self.serves(j, layer) {
             return Err(format!("param {j} (layer {layer:?}) is not served by rows"));
         }
+        let (row_count, _) = self.row_shape(j, layer).ok_or("missing row extent")?;
+        if rows.iter().any(|r| *r >= row_count) { return Err("gather outside parameter rows".into()); }
         let dtype = self.program.params[j as usize].dtype;
         let routed = self.tiers.params[j as usize].tier == TirTierV1::Routed;
+        let gathered = self.composite_pool.as_ref().filter(|_| self.tiers.params[j as usize].tier == TirTierV1::Gathered);
+        if gathered.is_some() { self.check_unmodified()?; }
         let mut found: BTreeMap<u32, Arc<TirHeldBytesV1>> = BTreeMap::new();
         if routed {
             let mut cache = self.cache.lock().expect("the row cache is never poisoned");
@@ -990,6 +1017,13 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
                 if let Some(row) = cache.touch((j, layer, r)) {
                     found.insert(r, row);
                 }
+            }
+        }
+        if gathered.is_some() {
+            let mut cache = self.gathered_cache.lock().unwrap();
+            for &r in rows {
+                if let std::collections::btree_map::Entry::Vacant(v) = found.entry(r)
+                    && let Some(row) = cache.get((j, layer, r)) { v.insert(row); }
             }
         }
         let missing: Vec<u32> = rows.iter().copied().filter(|r| !found.contains_key(r)).collect::<BTreeSet<_>>().into_iter().collect();
@@ -1005,6 +1039,12 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
                     cache.insert((j, layer, *r), row.clone(), self.capacity);
                 }
             } else {
+                if let Some(pool) = gathered {
+                    self.check_unmodified()?;
+                    let mut cache = self.gathered_cache.lock().unwrap();
+                    let capacity = self.gathered_capacity(pool);
+                    for (r, row) in &read { cache.insert((j, layer, *r), row, capacity); }
+                }
                 self.gathered_rows.fetch_add(read.len() as u64, Ordering::Relaxed);
                 self.gathered_bytes.fetch_add(read.iter().map(|(_, b)| b.len() as u64).sum(), Ordering::Relaxed);
             }

@@ -104,7 +104,7 @@ impl ProjectionStore {
         a.projection_tile_bytes = tile_bytes;
         // Keep the existing routed working set and staging tile. Repeated layer
         // projections have priority over projections used only at readout.
-        let mut remaining = cache_limit.min(a.routed_capacity(budget).saturating_sub(a.routed_bytes));
+        let mut remaining = cache_limit.min(a.spare_weight_bytes(budget));
         let mut prefixes = BTreeMap::new();
         if matches!(policy, super::TirResidencyPolicyV1::LayerCachedBytes { .. }) {
             // Only one owner can occupy the slab at a time. Round to whole

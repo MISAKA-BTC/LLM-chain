@@ -121,7 +121,16 @@ gather is copying alive past an eviction inside the budget.
   the routed capacity; an admission reads every missing row of a route group in parallel, off the lock.
   A row not held when its gather runs — evicted by another duty's forward — is read then ("late") and
   counted as a miss.
-* **Gathered rows** are positional reads at the gather, never held.
+* **Gathered rows** use positional reads on a miss. Under streamed weight
+  placement each authenticated store keeps up to 64 recently used rows,
+  keyed by parameter, layer instance and row, in the space left after
+  projection staging, projection cache, routed weights and composite pins.
+  Its charge includes aligned row storage, row ownership and the index.
+  New private composite weights can reclaim this space before allocation.
+  The file generation is checked on reuse. The CLI reports cache charge,
+  bytes served on hits and bytes actually read for gathers.
+  [Repeated-token QF1 producer and verifier measurements](../../../evidence/palw/pgm1-qf1-runtime/gathered-row-cache.json)
+  cover three identical input IDs under a 64 MiB weight budget.
 * **Openings and trees** read pieces and chunks through the descriptor (`TirByteSourceV1`;
   `TirInventoryTreeV1::{open_with, operands_with, multiproof_with, from_leaves}`) — a court close never
   materialises an instance to open a 32 KiB leaf.
