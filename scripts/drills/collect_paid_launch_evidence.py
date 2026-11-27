@@ -65,6 +65,23 @@ def collect(args):
             and handoff['claim'] == final['claim'] and handoff['awardBlock'] == award['awardBlock']
             and handoff['profile'] == 'fow1-paid-qf1-v1' and handoff['genesis'] == final['genesis']
             and handoff['consensusParamsId'] == award['consensusParamsId'], 'stopped ledger differs from the paid trial')
+    storage = [read(args.trial / name) for name in ('storage-at-final.json', 'storage-at-settlement.json')]
+    expected_ids = set(relay['nodeIds'])
+    for cut, selected in zip(storage, (final['selectedChild'], tip)):
+        require(cut['tip'] == selected and len(cut['nodes']) == 3
+                and {node['peer'] for node in cut['nodes']} == expected_ids,
+                'storage samples are not from the same three peers and selected cuts')
+        require(all(node['managedAllocatedBytes'] > 0 for node in cut['nodes']),
+                'managed storage has no positive scan at the observed cut')
+    baseline = {node['peer']: node for node in storage[0]['nodes']}
+    growth = []
+    for node in storage[1]['nodes']:
+        first = baseline[node['peer']]
+        blocks = node['processedBlocks'] - first['processedBlocks']
+        transactions = node['processedTransactions'] - first['processedTransactions']
+        require(blocks > 0 and transactions > 0, 'processing counters did not advance between the paid cuts')
+        growth.append(dict(peer=node['peer'], processedBlocks=blocks, processedTransactions=transactions,
+                           managedAllocationDeltaBytes=node['managedAllocatedBytes'] - first['managedAllocatedBytes']))
     market, restored = measurements['market'], measurements['stopped']
     require(all(run['exitCode'] == 0 and 'error' not in run for run in (market, restored))
             and restored['fullEconomicInventory'] and market['physicalReclaimObserved'],
@@ -78,6 +95,7 @@ def collect(args):
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
                 physicalReclaim=market['phases']['gc'], restoration=[row['stage'] for row in restored['checkpoints']],
+                storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)
 
