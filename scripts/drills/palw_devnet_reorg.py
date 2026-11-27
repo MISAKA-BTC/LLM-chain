@@ -11,6 +11,7 @@ import time
 
 from misaka_wrpc_json import WsRpc
 from palw_devnet import peers
+from palw_devnet_volume import volume_writer
 from palw_devnet_run import latest
 from palw_devnet_spent import check_consumed
 from palw_devnet_snapshot import copy_stopped_tree, inventory
@@ -107,7 +108,15 @@ def accounting(clients, expected, sink, claim, receipt, payouts, quantum, *, pen
     return dict(sink=sink, roots=roots, spentIndices=spends, settlement=settlement)
 
 
+S3_FREE_FLOOR = 12 << 30
+
+
 def run(home, snapshot, output, base, registered, validator, *, pending=False, award_audit=None):
+    with volume_writer(output, S3_FREE_FLOOR):
+        return run_branches(home, snapshot, output, base, registered, validator, pending=pending, award_audit=award_audit)
+
+
+def run_branches(home, snapshot, output, base, registered, validator, *, pending, award_audit):
     require(re.fullmatch('[0-9a-f]{32}', snapshot), 'invalid snapshot identifier')
     image = home.parent / ('.' + home.name + '.snapshots') / snapshot
     manifest, source = read(image / 'manifest.json'), image / 'data'
@@ -157,107 +166,108 @@ def run(home, snapshot, output, base, registered, validator, *, pending=False, a
         topology = peers(base)[:count]
         require(not {p[k] for p in topology for k in ('p2p','grpc','borsh','json')} &
                 {p[k] for p in cfg['peers'] for k in ('p2p','grpc','borsh','json')}, 'fork ports overlap the source')
-        with ExitStack() as stack:
-            # Once the direct branch closes, only its blocks, roots and logs are needed.
-            database_root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=work))) if branch == 'alternate' else work
-            clock = stack.enter_context(ProtectedHistoricalClock(work / 'clock', expected['genesisHash'],
-                                        boot['genesisTimestampMs'], clock_state['timestampMs']))
-            for i, ports in enumerate(topology):
-                appdir = database_root / f'peer-{i}'
-                copy_stopped_tree(db_run / f'peer-{i}', appdir)
-                args = ['--private-probe-salt=' + cfg['registration']['salt'], '--private-probe-protected-policy=' + str(policy),
-                        '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc', '--utxoindex',
-                        '--appdir=' + str(appdir), f"--listen=127.0.0.1:{ports['p2p']}", f"--rpclisten=127.0.0.1:{ports['grpc']}",
-                        f"--rpclisten-borsh=127.0.0.1:{ports['borsh']}", f"--rpclisten-json=127.0.0.1:{ports['json']}"]
-                if presets[i]:
-                    args.append('--rocksdb-preset=' + presets[i])
-                if i == 0:
-                    args.append('--palw-heartbeat-miner-address=' + address)
-                clock.start_peer(f'peer-{i}', binary, args, heartbeat_permit=clock.directory / 'heartbeat-permit.json' if i == 0 else None)
-            clock.seal(timeout=60)
-            clients = [stack.enter_context(closing(wait_until(time.monotonic()+600, lambda p=p: connect(p['json'])))) for p in topology]
-            for c in clients:
-                c.sock.settimeout(cfg['stepTimeoutSeconds'])
-            for c in clients[1:]:
-                c.call('addPeer', dict(peerAddress=dict(ip='127.0.0.1', port=base), isPermanent=True))
-            wait_until(time.monotonic()+60, lambda: True if all(c.call('getConnectedPeerInfo')['peerInfo'] for c in clients) else None)
-            view = wait_until(time.monotonic()+60, lambda: agreed(clients, expected))
-            if branch == 'alternate':
-                outcome['commonParent'] = view['sink']
-            require(view['sink'] == outcome['commonParent'], 'branches did not start from the same selected block')
-            for _ in range(length):
-                child = heartbeat(clock, clients, expected, view)
-                block = block_read(clients[0], child['sink'], transactions=True)
-                require(block['verboseData']['selectedParentHash'] == view['sink'] and block['header']['powAlgoId'] == 8,
-                        'unexpected branch extension')
-                view = child
+        # Cold journal replay must finish after peer shutdown and before removing the fork DBs.
+        with tempfile.TemporaryDirectory(dir=work) as scratch:
+            database_root = Path(scratch)
+            with ExitStack() as stack:
+                clock = stack.enter_context(ProtectedHistoricalClock(work / 'clock', expected['genesisHash'],
+                                            boot['genesisTimestampMs'], clock_state['timestampMs']))
+                for i, ports in enumerate(topology):
+                    appdir = database_root / f'peer-{i}'
+                    copy_stopped_tree(db_run / f'peer-{i}', appdir, min_free_bytes=S3_FREE_FLOOR)
+                    args = ['--private-probe-salt=' + cfg['registration']['salt'], '--private-probe-protected-policy=' + str(policy),
+                            '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc', '--utxoindex',
+                            '--appdir=' + str(appdir), f"--listen=127.0.0.1:{ports['p2p']}", f"--rpclisten=127.0.0.1:{ports['grpc']}",
+                            f"--rpclisten-borsh=127.0.0.1:{ports['borsh']}", f"--rpclisten-json=127.0.0.1:{ports['json']}"]
+                    if presets[i]:
+                        args.append('--rocksdb-preset=' + presets[i])
+                    if i == 0:
+                        args.append('--palw-heartbeat-miner-address=' + address)
+                    clock.start_peer(f'peer-{i}', binary, args, heartbeat_permit=clock.directory / 'heartbeat-permit.json' if i == 0 else None)
+                clock.seal(timeout=60)
+                clients = [stack.enter_context(closing(wait_until(time.monotonic()+600, lambda p=p: connect(p['json'])))) for p in topology]
+                for c in clients:
+                    c.sock.settimeout(cfg['stepTimeoutSeconds'])
+                for c in clients[1:]:
+                    c.call('addPeer', dict(peerAddress=dict(ip='127.0.0.1', port=base), isPermanent=True))
+                wait_until(time.monotonic()+60, lambda: True if all(c.call('getConnectedPeerInfo')['peerInfo'] for c in clients) else None)
+                view = wait_until(time.monotonic()+60, lambda: agreed(clients, expected))
                 if branch == 'alternate':
-                    alternatives.append(block)
-            outcome[branch] = dict(tip=view['sink'], daa=view['virtualDaaScore'])
-            if branch == 'original':
-                outcome['before'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum, pending=pending)
-                # Bring both owned historical clocks to the same time before delivering
-                # the separately validated branch. The heartbeat permit still pins its old parent.
-                while clock.current < outcome['alternate']['clockMs']:
-                    clock.advance_to(min(outcome['alternate']['clockMs'], clock.current + HEARTBEAT_INTERVAL_MS))
-                outcome['alternateSubmissions'] = []
-                for block in alternatives:
-                    response = clients[0].call('submitBlock', dict(block=block, allowNonDAABlocks=False))
-                    require(response['report']['type'] == 'success', f'alternate heartbeat rejected: {response}')
-                    outcome['alternateSubmissions'].append(dict(block=block['header']['hash'], report=response['report']))
-                def switched():
-                    state = agreed(clients, expected)
-                    return state if state and state['sink'] == outcome['alternate']['tip'] else None
-                wait_until(time.monotonic()+90, switched)
-                changes = [c.call('getVirtualChainFromBlock', dict(startHash=view['sink'], includeAcceptedTransactionIds=False,
-                             minConfirmationCount=None)) for c in clients]
-                require(all(view['sink'] in x['removedChainBlockHashes'] and outcome['alternate']['tip'] in x['addedChainBlockHashes']
-                            for x in changes), 'native branch removal/addition missing')
-                outcome['changes'] = changes
-                outcome['after'] = accounting(clients, expected, outcome['alternate']['tip'], claim, receipt, payouts, quantum, pending=pending)
-                direct = outcome['alternate']['accounting']
-                require(outcome['after']['roots'][0] == direct['roots'][0], 'reorg root differs from direct branch application')
-                if claim:
-                    after_payment, direct_payment = outcome['after']['settlement'][0], direct['settlement'][0]
-                    accepted = direct_payment['payout']['output']['blockDaaScore']
-                    require(outcome['after']['spentIndices'][0] == direct['spentIndices'][0]
-                            and after_payment['payout'] == direct_payment['payout']
-                            and (after_payment['settlement'] == direct_payment['settlement'] if pending else
-                                 receipt_settlement_anchor(after_payment['settlement'], accepted)
-                                 == receipt_settlement_anchor(direct_payment['settlement'], accepted)),
-                            'reorg reward differs from direct branch application')
-                    outcome['repeatedSpend'] = check_consumed(clients, cfg, policy, expected, claim, receipt, payouts[0], work, validator, award_audit=award_audit)
-                    settled = outcome['after']['settlement'][0]['settlement']
-                    if settled['settled'] and settled.get('dnsRetiredAt') is None and settled.get('securityCertificationPremise'):
-                        anchor = outcome['repeatedSpend']['audit']['frontierAttempt']
-                        require(anchor and anchor['claim'] != claim and anchor['certifiedDaa'] is not None
-                                and anchor['acceptedDaa'] == settled['safeFrontierDaa']
-                                and anchor['blueScore'] == settled['safeFrontierBlueScore']
-                                and anchor['acceptedDaa'] >= payouts[0]['output']['blockDaaScore']
-                                and anchor['acceptedDaa'] <= anchor['finalDaa'] <= anchor['certifiedDaa'],
-                                'paid UTXO lacks a covering certified attempt in the audited selected state')
-                require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
-            else:
-                outcome[branch]['clockMs'] = clock.current
-                outcome[branch]['accounting'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum, pending=pending)
-        if claim and branch == 'original':
-            spent = outcome['repeatedSpend']
-            journals = []
-            for i in range(len(topology)):
-                databases = list((work / f'peer-{i}').glob('*/datadir/consensus/consensus-*/CURRENT'))
-                require(len(databases) == 1, f'expected one cold consensus database on peer {i}')
-                replay = subprocess.run([str(validator), '--cold-journal', str(databases[0].parent),
-                                         str(policy), cfg['registration']['salt'], str(work / 'award-applied.borsh')],
-                                        capture_output=True, timeout=120)
-                (work / f'award-journal-peer-{i}.stderr').write_bytes(replay.stderr)
-                require(replay.returncode == 0, f'peer {i} award journal validation exited {replay.returncode}')
-                row = json.loads(replay.stdout)
-                require(row['powAlgoId'] == 7 and row['block'] == receipt and row['fullStateRestored']
-                        and row['parent'] == spent['awardParent']['parent']
-                        and row['revertedRoot'] == spent['awardParent']['root']
-                        and row['appliedRoot'] == spent['awardApplied']['root'], 'journal differs from signed award accounting')
-                journals.append(dict(peer=i, exitCode=replay.returncode, **row))
-            outcome['awardJournalReplay'] = journals
+                    outcome['commonParent'] = view['sink']
+                require(view['sink'] == outcome['commonParent'], 'branches did not start from the same selected block')
+                for _ in range(length):
+                    child = heartbeat(clock, clients, expected, view)
+                    block = block_read(clients[0], child['sink'], transactions=True)
+                    require(block['verboseData']['selectedParentHash'] == view['sink'] and block['header']['powAlgoId'] == 8,
+                            'unexpected branch extension')
+                    view = child
+                    if branch == 'alternate':
+                        alternatives.append(block)
+                outcome[branch] = dict(tip=view['sink'], daa=view['virtualDaaScore'])
+                if branch == 'original':
+                    outcome['before'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum, pending=pending)
+                    # Bring both owned historical clocks to the same time before delivering
+                    # the separately validated branch. The heartbeat permit still pins its old parent.
+                    while clock.current < outcome['alternate']['clockMs']:
+                        clock.advance_to(min(outcome['alternate']['clockMs'], clock.current + HEARTBEAT_INTERVAL_MS))
+                    outcome['alternateSubmissions'] = []
+                    for block in alternatives:
+                        response = clients[0].call('submitBlock', dict(block=block, allowNonDAABlocks=False))
+                        require(response['report']['type'] == 'success', f'alternate heartbeat rejected: {response}')
+                        outcome['alternateSubmissions'].append(dict(block=block['header']['hash'], report=response['report']))
+                    def switched():
+                        state = agreed(clients, expected)
+                        return state if state and state['sink'] == outcome['alternate']['tip'] else None
+                    wait_until(time.monotonic()+90, switched)
+                    changes = [c.call('getVirtualChainFromBlock', dict(startHash=view['sink'], includeAcceptedTransactionIds=False,
+                                 minConfirmationCount=None)) for c in clients]
+                    require(all(view['sink'] in x['removedChainBlockHashes'] and outcome['alternate']['tip'] in x['addedChainBlockHashes']
+                                for x in changes), 'native branch removal/addition missing')
+                    outcome['changes'] = changes
+                    outcome['after'] = accounting(clients, expected, outcome['alternate']['tip'], claim, receipt, payouts, quantum, pending=pending)
+                    direct = outcome['alternate']['accounting']
+                    require(outcome['after']['roots'][0] == direct['roots'][0], 'reorg root differs from direct branch application')
+                    if claim:
+                        after_payment, direct_payment = outcome['after']['settlement'][0], direct['settlement'][0]
+                        accepted = direct_payment['payout']['output']['blockDaaScore']
+                        require(outcome['after']['spentIndices'][0] == direct['spentIndices'][0]
+                                and after_payment['payout'] == direct_payment['payout']
+                                and (after_payment['settlement'] == direct_payment['settlement'] if pending else
+                                     receipt_settlement_anchor(after_payment['settlement'], accepted)
+                                     == receipt_settlement_anchor(direct_payment['settlement'], accepted)),
+                                'reorg reward differs from direct branch application')
+                        outcome['repeatedSpend'] = check_consumed(clients, cfg, policy, expected, claim, receipt, payouts[0], work, validator, award_audit=award_audit)
+                        settled = outcome['after']['settlement'][0]['settlement']
+                        if settled['settled'] and settled.get('dnsRetiredAt') is None and settled.get('securityCertificationPremise'):
+                            anchor = outcome['repeatedSpend']['audit']['frontierAttempt']
+                            require(anchor and anchor['claim'] != claim and anchor['certifiedDaa'] is not None
+                                    and anchor['acceptedDaa'] == settled['safeFrontierDaa']
+                                    and anchor['blueScore'] == settled['safeFrontierBlueScore']
+                                    and anchor['acceptedDaa'] >= payouts[0]['output']['blockDaaScore']
+                                    and anchor['acceptedDaa'] <= anchor['finalDaa'] <= anchor['certifiedDaa'],
+                                    'paid UTXO lacks a covering certified attempt in the audited selected state')
+                    require(outcome['before']['spentIndices'] == outcome['after']['spentIndices'], 'spend changed on common receipt prefix')
+                else:
+                    outcome[branch]['clockMs'] = clock.current
+                    outcome[branch]['accounting'] = accounting(clients, expected, view['sink'], claim, receipt, payouts, quantum, pending=pending)
+            if claim and branch == 'original':
+                spent = outcome['repeatedSpend']
+                journals = []
+                for i in range(len(topology)):
+                    databases = list((database_root / f'peer-{i}').glob('*/datadir/consensus/consensus-*/CURRENT'))
+                    require(len(databases) == 1, f'expected one cold consensus database on peer {i}')
+                    replay = subprocess.run([str(validator), '--cold-journal', str(databases[0].parent),
+                                             str(policy), cfg['registration']['salt'], str(work / 'award-applied.borsh')],
+                                            capture_output=True, timeout=120)
+                    (work / f'award-journal-peer-{i}.stderr').write_bytes(replay.stderr)
+                    require(replay.returncode == 0, f'peer {i} award journal validation exited {replay.returncode}')
+                    row = json.loads(replay.stdout)
+                    require(row['powAlgoId'] == 7 and row['block'] == receipt and row['fullStateRestored']
+                            and row['parent'] == spent['awardParent']['parent']
+                            and row['revertedRoot'] == spent['awardParent']['root']
+                            and row['appliedRoot'] == spent['awardApplied']['root'], 'journal differs from signed award accounting')
+                    journals.append(dict(peer=i, exitCode=replay.returncode, **row))
+                outcome['awardJournalReplay'] = journals
         write_new(work / 'outcome.json', outcome[branch])
     write_new(output / 'result.json', outcome)
 
