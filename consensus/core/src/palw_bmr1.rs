@@ -96,6 +96,24 @@ pub struct RetirementDebit {
     pub remaining_bond_collateral: u64,
 }
 
+/// RFC-0017 §5.1 disposition at the frozen execution cut. POSITION is
+/// accounted in atoms and cannot contribute to the MISAKA debit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PoolRetirement {
+    pub burn_sompi: u128,
+    pub frozen_inventory_atoms: u128,
+    pub holder_atoms: u128,
+}
+
+impl PoolRetirement {
+    pub fn from_live_market(market: crate::palw_model_market_v1::moe3::MarketAmounts)
+        -> Result<Self, crate::palw_model_market_v1::moe3::Refusal>
+    {
+        market.effective_reserve()?;
+        Ok(Self { burn_sompi: market.real_cash, frozen_inventory_atoms: market.inventory, holder_atoms: market.holders })
+    }
+}
+
 /// Selected-parent evidence for the collateral, pool and FreePrompt receipt rights.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReviewCollateral {
@@ -103,6 +121,7 @@ pub struct ReviewCollateral {
     pub parent_daa: u64,
     pub state_root: Hash64,
     pub opening: OpeningAssets,
+    pub pool: PoolRetirement,
     pub current_lots: RetirementLotScope,
     pub lot_debits: Vec<RetirementDebit>,
     pub receipts: ReceiptScope,
@@ -294,6 +313,21 @@ mod tests {
     }
     fn funded() -> Source {
         Source { funding: PalwBondKeyV2(TransactionOutpoint::new(id(1), 0)), owner: id(2), reserved: 0, sequence: 0 }
+    }
+
+    #[test]
+    fn retirement_pool_counts_only_actual_cash_at_the_execution_cut() {
+        use crate::palw_model_market_v1::moe3::{MarketAmounts, Refusal};
+        let registered = MarketAmounts::at_registration();
+        assert_eq!(PoolRetirement::from_live_market(registered).unwrap().burn_sompi, 0);
+        let market = MarketAmounts {
+            virtual_cash: 20_000, real_cash: 107, seed_floor: 100,
+            inventory: 70, holders: 25, retired: 5, issued: 100,
+        };
+        assert_eq!(PoolRetirement::from_live_market(market).unwrap(),
+            PoolRetirement { burn_sompi: 107, frozen_inventory_atoms: 70, holder_atoms: 25 });
+        assert_eq!(PoolRetirement::from_live_market(MarketAmounts { real_cash: 99, ..market }), Err(Refusal::InvalidMarket));
+        assert_eq!(PoolRetirement::from_live_market(MarketAmounts { holders: 26, ..market }), Err(Refusal::InvalidMarket));
     }
 
     #[test]

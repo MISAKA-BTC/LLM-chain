@@ -332,7 +332,11 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
             assert_eq!(scope.current_lots, assets.lots);
             assert_eq!((scope.receipts.claims, scope.receipts.remaining_quanta, scope.receipts.unissued_budget_sompi), (0, 0, 0));
             assert_eq!(assets.authority, authority);
-            assert_eq!(assets.market, before.moe3_market(model).unwrap());
+            let live = before.moe3_market(model).unwrap();
+            assert_eq!(assets.market, live);
+            assert_eq!(scope.pool, kaspa_consensus_core::palw_bmr1::PoolRetirement {
+                burn_sompi: live.real_cash, frozen_inventory_atoms: live.inventory, holder_atoms: live.holders,
+            });
             assert_eq!(assets.lots, before.bmr1_retirement_lot_scope(model, 512).unwrap());
         } else {
             assert!(current.is_none());

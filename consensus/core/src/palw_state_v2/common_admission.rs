@@ -30,6 +30,8 @@ impl PalwChainStateV2 {
         {
             return Err(PalwStateV2Error::DeltaMismatch("BMR1 opening model or frozen pool changed"));
         }
+        let pool = crate::palw_bmr1::PoolRetirement::from_live_market(opening.market)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid BMR1 frozen pool balances"))?;
         let mut lot_debits = Vec::new();
         let current_lots = self.visit_retirement_lots(terms.model, opening.lots.count, |debit| lot_debits.push(debit))?;
         if current_lots.registrant_sompi > opening.lots.registrant_sompi || current_lots.mining_sompi > opening.lots.mining_sompi {
@@ -40,7 +42,7 @@ impl PalwChainStateV2 {
             receipt_cancellations.push(right);
         })?;
         let point = self.last_point().ok_or(PalwStateV2Error::DeltaMismatch("BMR1 review has no selected point"))?;
-        Ok(Some(crate::palw_bmr1::ReviewCollateral { parent: point.block, parent_daa: point.daa_score, state_root: self.state_root(), opening, current_lots, lot_debits, receipts, receipt_cancellations }))
+        Ok(Some(crate::palw_bmr1::ReviewCollateral { parent: point.block, parent_daa: point.daa_score, state_root: self.state_root(), opening, pool, current_lots, lot_debits, receipts, receipt_cancellations }))
     }
 
     fn review_context(&self, terms: &review::Terms) -> Option<review::Context> {
