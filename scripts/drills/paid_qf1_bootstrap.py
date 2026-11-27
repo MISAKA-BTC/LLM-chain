@@ -41,9 +41,10 @@ class PaidBootstrap:
         close_blue, release_daa, _ = panel
         self.minimum_blue = close_blue + self.plan['pruningDepth']
         self.max_total_blue = self.job.get('max_total_blocks', self.job['max_blocks'])
+        require(type(self.max_total_blue) is int and self.max_total_blue > 0, 'positive total block budget required')
         if self.checkpoint:
             require(type(self.max_total_blue) is int and self.max_total_blue > 0, 'positive resume block budget required')
-            self.max_total_blue += self.checkpoint['state']['blueScore']
+            self.max_total_blue += self.checkpoint['state'].get('blueScore',0)
             require(self.plan == self.checkpoint['bootstrap']['schedule'], 'reopened job uses another genesis or schedule')
             return
         require(type(self.max_total_blue) is int and self.max_total_blue >= self.minimum_blue,
@@ -210,7 +211,15 @@ class PaidBootstrap:
         for stage in ('close','original','replay','final'):
             argv.extend(['--'+stage,str(config/'paid'/(stage+'.json'))])
         self.split_daa = receipt['splitAcceptingDaa']
+        if cut['state'].get('stage') == 'before-original':
+            import tempfile
+            lineage = self.data_root/'paid-pre-original-session.json'
+            with tempfile.NamedTemporaryFile(dir=self.data_root, mode='w', delete=False) as f:
+                json.dump(dict(close=cut['state']['close'],clock=str(self.work/'clock'),tip=cut['initialTip']),f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(f.name,lineage)
         main(argv, advance, resume=(self.data_root/'paid-final', cut['state']))
-        return dict(**{**receipt, 'testKind':'retained-native-maturity', 'rpcPorts':ports,
+        return dict(**{**receipt, 'testKind':('retained-pre-original' if cut['state'].get('stage') == 'before-original' else 'retained-native-maturity'), 'rpcPorts':ports,
                        'resumeTip':cut['initialTip'], 'maxTotalBlue':self.max_total_blue},
                     result=json.loads((result/'result.json').read_text()))

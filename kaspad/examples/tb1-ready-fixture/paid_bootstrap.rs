@@ -294,3 +294,28 @@ pub(super) fn phase(
         "periodDaa":kaspa_consensus_core::palw_tb1::mad2_admission::service::PERIOD_DAA}));
     Ok(())
 }
+
+/// Re-open existing independently funded seats without creating a key or signing.
+pub(super) fn resume_seats(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let [config, f0, f1, f2, f3, f4] = args else { return Err("expected CONFIG and five retained split outpoints".into()) };
+    let root = Path::new(config);
+    let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+    let params = kaspad_lib::private_integration::private_paid_qf1_params(&salt, root)?;
+    let fees = [f0, f1, f2, f3, f4];
+    let mut rows = Vec::new();
+    for (index, card) in palw_t12_drill_cards_v1(&salt).iter().enumerate() {
+        let key = root.join("paid").join(format!("floor-{index}.hex"));
+        let bond = palw_t12_drill_premine_outpoint_v1(&salt, card.premine_index);
+        if fs::read_to_string(&key)?.trim() != faster_hex::hex_string(&card.bond.seed) {
+            return Err("retained signer does not match its original bond".into());
+        }
+        let fee = fees.get(index).map(|s| s.to_string()).unwrap_or_else(|| {
+            let p = palw_t12_drill_fee_float_outpoint_v1(&salt,index as u32);
+            format!("{}:{}",p.transaction_id,p.index)
+        });
+        rows.push(serde_json::json!({"key":key.canonicalize()?,"bond":format!("{}:{}",bond.transaction_id,bond.index),
+            "fee":fee,"address":card.bond.address(params.prefix()).to_string()}));
+    }
+    println!("{}",serde_json::json!(rows));
+    Ok(())
+}

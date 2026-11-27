@@ -86,6 +86,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     if matches!(command, "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready") {
         return paid_bootstrap::phase(&params, &state, committed, config.as_ref(), command, rest);
     }
+    if command == "--read-paid-before-original" {
+        return paid_qf1::before_original(&params, &state, committed, rest);
+    }
     if command == "--read-paid-qf1" {
         return paid_qf1::inspect(&params, &state, rest);
     }
@@ -381,6 +384,9 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--paid-resume-seats") {
+        return paid_bootstrap::resume_seats(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     if std::env::args().nth(1).as_deref() == Some("--build-moe3-source-request") {
         return moe3_award::source_request(&std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -449,7 +455,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--build-legacy-market" | "--read-legacy-market" | "--read-legacy-retirement" | "--build-legacy-duty" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-qf1" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--build-legacy-market" | "--read-legacy-market" | "--read-legacy-retirement" | "--build-legacy-duty" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

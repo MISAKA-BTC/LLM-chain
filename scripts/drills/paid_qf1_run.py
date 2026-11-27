@@ -25,6 +25,7 @@ run writes the selected child, Final block, work, attempt and observed roots.
 import argparse
 from contextlib import ExitStack, closing
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -88,6 +89,8 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
         path = args.output / name
         with path.open('x') as stream:
             json.dump(value, stream, separators=(',', ':'))
+            stream.flush()
+            os.fsync(stream.fileno())
         return path
 
     with ExitStack() as stack:
@@ -137,6 +140,10 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             require(txs, 'empty carrier group')
             before = common_tip()
             height = block_read(client, before)['header']['blueScore']
+            if stage == 'original':
+                # This durable boundary precedes any RPC publication. A failed
+                # inference can safely restart up to here without another ticket.
+                save('original-signed.json', built)
             ids = [client.call('submitTransaction', {'transaction':tx, 'allowOrphan':False})['transactionId'] for tx in txs]
             save(stage + '-submitted.json', {'before': before, 'transactionIds': ids, 'packet': built})
             if advance:
@@ -169,17 +176,36 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             tip = common_tip()
             require(tip == checkpoint['tip'] and genesis == checkpoint['genesis'], 'mature checkpoint chain changed')
             require(len({c.call('getInfo')['p2pId'] for c in clients}) == 3, 'expected three separate reopened peers')
-            close, slot, claim, attempt = (checkpoint[k] for k in ('close','slot','claim','attempt'))
-            certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
-            require(certificates == checkpoint['certificates'] and certificates['certificates'], 'mature certificate pair changed')
-            audit = from_state(clients[0], tip, '--read-paid-qf1', close, claim)
-            require(audit == checkpoint['audit'] and audit['original'][0] == checkpoint['original']
-                    and audit['approval'] is None and audit['daa'] < audit['drawDeadline'], 'Original or open replay duty changed')
-            from paid_mature_checkpoint import RETAINED
-            for name in RETAINED:
-                shutil.copyfile(prior/name, args.output/name)
-            close_file, original_block = args.output/'close-block.json', args.output/'original-block.json'
-            work = None
+            if checkpoint.get('stage') == 'before-original':
+                close, slot = checkpoint['close'], checkpoint['slot']
+                close_file = args.output/'close-block.json'
+                for name in ('close-block.json','close-submitted.json','close-request.json'):
+                    shutil.copyfile(prior/name, args.output/name)
+                current = block_read(clients[0],tip,transactions=True)
+                require(json.loads(close_file.read_text())['header']['hash'] == close, 'retained close body changed')
+                def has_original(txs):
+                    return any(tx.get('payload','').startswith(b'TB1ORG01'.hex()) for tx in txs)
+                require(not has_original(current['transactions']), 'unapplied selected tip carries an Original')
+                for c in clients:
+                    pool = c.call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))
+                    require(not has_original([e['transaction'] for e in pool['mempoolEntries']]), 'pending Original in reopened mempool')
+                native = [from_state(c, tip, '--read-paid-before-original', current['header']['palwStateRoot'], close_file, slot,
+                                     checkpoint['registrationKey'],checkpoint['freeze'],args.output/'close-request.json') for c in clients]
+                require(all(r == native[0] and r['close'] == close for r in native), 'reopened paid slot differs')
+                save('before-original-resume.json',dict(tip=tip, receipt=native[0]))
+                claim = original_block = work = attempt = None
+            else:
+                close, slot, claim, attempt = (checkpoint[k] for k in ('close','slot','claim','attempt'))
+                certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
+                require(certificates == checkpoint['certificates'] and certificates['certificates'], 'mature certificate pair changed')
+                audit = from_state(clients[0], tip, '--read-paid-qf1', close, claim)
+                require(audit == checkpoint['audit'] and audit['original'][0] == checkpoint['original']
+                        and audit['approval'] is None and audit['daa'] < audit['drawDeadline'], 'Original or open replay duty changed')
+                from paid_mature_checkpoint import RETAINED
+                for name in RETAINED:
+                    shutil.copyfile(prior/name, args.output/name)
+                close_file, original_block = args.output/'close-block.json', args.output/'original-block.json'
+                work = None
         else:
             close_request = json.loads(args.close.read_text())
             close_request['parent'] = common_tip()
@@ -213,7 +239,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             return save(stage+'-consumers.json',dict(selectedChild=tip, opening=opening, consumers=row))
 
         for stage, client, template in [('original',clients[0],args.original),('replay',clients[1],args.replay),('final',clients[0],args.final)]:
-            if resume and stage == 'original':
+            if resume and resume[1].get('stage') != 'before-original' and stage == 'original':
                 continue
             spec = json.loads(template.read_text())
             require(spec['operation']['stage'] == stage, 'request selects another paid stage')

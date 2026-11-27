@@ -71,3 +71,70 @@ def open_checkpoint(paid, source):
     require(not paid.job.get('stop_at_mature'), 'resume must continue past the sealed boundary')
     require(manifest['journals'] == journal_cut(root), 'retained evidence or signing journals changed since the clean stop')
     return manifest
+
+
+def open_before_original(paid, source, generator):
+    """Read the stopped live generation, with the accepted close and no prior Original submission."""
+    import subprocess
+    root = source.resolve(strict=True)
+    require(root != paid.work and root.stat().st_dev == paid.work.parent.stat().st_dev, 'resume needs fresh report on the same volume')
+    config, trial = root/'config', root/'paid-final'
+    receipt = json.loads((root/'paid-bootstrap.json').read_text())
+    stored = json.loads((config/'paid/close.json').read_text())
+    submitted = json.loads((trial/'close-submitted.json').read_text())['packet']
+    close = json.loads((trial/'close-block.json').read_text())['header']['hash']
+    job = paid.job
+    require(job['fee_cap'] == stored['close_funding']['fee_cap'], 'retained fee cap differs')
+    for field in ('decode_limit','max_leaves','deadline_exclusive'):
+        require(job[field] == stored[field], 'paid job differs in ' + field)
+    for field in ('job','tokenizer','artifact'):
+        require(Path(stored[field]).resolve(strict=True) == Path(job[field]), 'paid input differs in ' + field)
+    require((job['limits'],job['price_limits'],job['quote_deadline']) ==
+            (stored['quote']['limits'],stored['quote']['price_limits'],stored['quote']['deadline']), 'different signed quote terms')
+    require(bool(job.get('launch_award')) == (config/'paid/award.json').is_file(), 'retained archival and funding configuration changed')
+    require(not (trial/'original-request.json').exists() and not (trial/'original-submitted.json').exists(),
+            'retained job has already entered the signing or submission stage')
+    clock_dir = root / 'clock'
+    lineage = root/'paid-pre-original-session.json'
+    if lineage.exists():
+        prior = json.loads(lineage.read_text())
+        require(prior['close'] == close, 'last run belongs to a different paid close')
+        clock_dir = Path(prior['clock'])
+        old_output = clock_dir.parent/'paid-final'
+        require(not any((old_output/n).exists() for n in ('original-signed.json','original-submitted.json','result.json')),
+                'latest run has a signed Original, publication receipt, or terminal result')
+    clock = json.loads((clock_dir/'clock.json').read_text())
+    require(clock['genesis'] == receipt['genesis'], 'retained clock belongs to another chain')
+    # The last permit names an actual agreed parent. A validated successor may
+    # also have landed before the controller stopped. Confirm ancestry on all
+    # reopened nodes instead of adopting a sampled header as the head.
+    last = clock_dir/'heartbeat-permit.json'
+    if not last.exists() and not lineage.exists():
+        raise ValueError('no retained agreed parent for the initial close run')
+    anchor = json.loads(last.read_text())['sink'] if last.exists() else prior['tip']
+    for i in range(3):
+        require(len(list((root/f'db-{i}').glob('*/datadir/meta/CURRENT'))) == 1
+                and len(list((root/f'db-{i}').glob('*/palw-panel'))) == 1, 'missing original node DB or signing state')
+    fees = []
+    for i in range(4):
+        holder = config/f'holder-{i}'
+        require((holder/'custody').is_dir() and (holder/'signing.seed').is_file(), 'missing retained TB1 custody')
+        rows = json.loads((holder/'ready-fees.json').read_text())
+        points = [p for group in rows['outpoints'] for p in group if p]
+        if i == 0:
+            points.extend([rows['preparation']['outpoint'], rows['panel_close']['outpoint'],
+                           *rows['publication']['batch_outpoints'], *rows['publication']['certificate_outpoints']])
+        parts = [p.rsplit(':',1) for p in points]
+        require(len({tx for tx,_ in parts}) == 1, 'mixed fee split transaction identities')
+        fees.append(f"{parts[0][0]}:{1+max(int(n) for _,n in parts)}")
+    fees.append(receipt['feeSplit']+':19')
+    seats = json.loads(subprocess.check_output([generator, '--paid-resume-seats', config, *fees], timeout=45))
+    require([s['bond'] for s in seats] == receipt['verifierBonds'], 'retained verifier identities differ')
+    original = json.loads((config/'paid/original.json').read_text())['operation']
+    replay = json.loads((config/'paid/replay.json').read_text())['operation']
+    meta = dict(**receipt['schedule'], paid=dict(prefix=receipt['schedule']['windows'][0][0]-17, floorSeats=seats,
+                producerBond=original['producer_bond'], fundingBond=stored['quote']['funding_bond'],
+                panelKeys=replay['panel_seeds'], split=json.loads((config/'paid/split.json').read_text())))
+    return dict(bootstrap=receipt, meta=meta, clockMs=clock['timestampMs'], initialTip=anchor, state=dict(stage='before-original',
+                tip=anchor, genesis=receipt['genesis'], close=close, slot=submitted['slot'], registrationKey=submitted['registrationKey'],
+                freeze=submitted['freeze']))

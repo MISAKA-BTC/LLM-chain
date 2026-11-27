@@ -539,3 +539,40 @@ pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]
     println!("{}", status);
     Ok(())
 }
+
+/// Confirm the original funded slot on the retained branch without a new signature.
+pub(super) fn before_original(params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+    use kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistrationProfile;
+    let [expected, path, slot, key, freeze, terms] = args else { return Err("expected HEADER_COMMITMENT CLOSE_BODY SLOT KEY FREEZE TERMS".into()) };
+    if !params.private_paid_qf1() || expected.parse::<Hash64>()? != committed { return Err("wrong paid branch or root".into()); }
+    let close = accepted_body(&PathBuf::from(path), 64 << 20)?;
+    let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("close absent on current branch")?;
+    let slot: u64 = slot.parse()?;
+    let (_, row, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, slot).map_err(|_| "unverified close slot")?;
+    let point = state.last_point().ok_or("missing current chain point")?;
+    if !matches!(row.profile, ExecRegistrationProfile::PrivatePaidQf1 { .. }) || Hash64::from_bytes(row.key) != key.parse::<Hash64>()?
+        || Hash64::from_bytes(receipt.freeze_id) != freeze.parse::<Hash64>()? || point.daa_score >= row.deadline_exclusive_daa {
+        return Err("wrong paid registration, freeze or expired slot".into());
+    }
+    let request: Request = serde_json::from_slice(&read(terms.as_ref(),64 << 10)?)?;
+    let ExecRegistrationProfile::PrivatePaidQf1 { descriptor, .. } = row.profile else { return Err("wrong profile".into()) };
+    let owner = ml_dsa_65::generate_key_pair(seed(&request.owner_seed)?);
+    if row.owner.as_slice() != owner.verification_key.as_slice() || request.slot != slot || request.deadline_exclusive != row.deadline_exclusive_daa {
+        return Err("retained request differs from signed slot".into());
+    }
+    let tokenizer = read(&request.tokenizer,32 << 20)?;
+    let job = read(&request.job,32 << 10)?;
+    let prompt = Qf1Prompt::from_registered_tokenizer(&tokenizer,row.tokenizer,descriptor,std::str::from_utf8(&job)?,32 << 20,32 << 10)?;
+    // This only checks the saved prompt against its signed commitment; no attempt or execution is produced.
+    prompt.paid_frame(&row,&[0;32])?;
+    let funded = Moe2ExecSlot { registration: row.key, slot, close: close.hash(), close_daa:close.header.daa_score,
+        quote:row.quote.ok_or("missing signed quote")? };
+    Moe2AwardReference::for_slot(Hash64::default(), [0;32], &funded).check_parent_reservation(state, point.daa_score)?;
+    if state.tb1_exec_certificate(close.hash()).is_some() {
+        let rows = state.qf1_panel_intake(close.hash(),point.block).ok_or("certified close has no intake index")?;
+        for entry in rows { if entry?.0 == slot { return Err("slot already has an Original".into()); } }
+    }
+    println!("{}",serde_json::json!({"close":close.hash(),"registrationKey":key,"reservation":funded.reservation_key(),"slot":slot,"current":point.block,"committedRoot":committed}));
+    Ok(())
+}
