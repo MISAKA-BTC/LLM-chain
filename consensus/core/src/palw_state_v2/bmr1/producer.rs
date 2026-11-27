@@ -170,6 +170,12 @@ pub(in crate::palw_state_v2) fn principal(
     // Untagged historical claims complete under their original contract.
     let Some(row) = lot(&builder.state, id, claim.bond)? else { return Ok(()) };
     if row.remaining == 0 && builder.state.bmr1_retirement(claim.class_id).is_some() {
+        let clock = key(b'i', &id.as_bytes());
+        if builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, clock))) {
+            // The original release event still authenticates the model via
+            // this pointer. Keep its identity with zero economic exposure.
+            return builder.write_kernel_row_encoded_v1(TABLE, &pending_key(claim.bond, id), Some(&(claim.class_id, 0u64)));
+        }
         return duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, false);
     }
     if row.funding != claim.bond
@@ -222,7 +228,15 @@ pub(in crate::palw_state_v2) fn release_pending(
     let Some((model, amount)) = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<(Hash64, u64)>(TABLE, &index)) else {
         return Ok(());
     };
-    duty_exposure(builder, Duty::Producer, id, model, bond, amount.into(), false)?;
+    if amount == 0 {
+        let saved = lot(&builder.state, id, bond)?.ok_or(PalwStateV2Error::DeltaMismatch("missing exhausted producer lot"))?;
+        if saved.remaining != 0 || saved.model != model {
+            return Err(PalwStateV2Error::DeltaMismatch("exhausted producer balance changed"));
+        }
+        builder.write_kernel_row(TABLE, Duty::Producer.key(id, bond), None)?;
+    } else {
+        duty_exposure(builder, Duty::Producer, id, model, bond, amount.into(), false)?;
+    }
     builder.write_kernel_row(TABLE, index, None)
 }
 
