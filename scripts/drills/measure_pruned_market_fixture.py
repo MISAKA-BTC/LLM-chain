@@ -1,6 +1,6 @@
 """Sample physical allocations of the archival and pruned TCP fixture on a chosen volume."""
 import argparse
-import hashlib
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,8 @@ import time
 
 
 from palw_devnet_storage import private_extent_reader
+from palw_devnet_volume import volume_writer
+from rfc12_acceptance_observe import sha256_file
 
 TEST = 'registered_market_pruned_node_catches_up_over_tcp'
 RETIREMENT_TEST = 'common_model_registration_creates_one_market_without_measurement'
@@ -89,9 +91,14 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
     expected = tuple(f'{op}-{edge}' for op in operations for edge in ('start', 'end'))
     observed = dict(test=test, exitCode=None, minimumFreeBytes=floor, growthBudgetBytes=growth,
                     boundaries={}, samples=[])
-    with binary.open('rb') as stream:
-        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    with tempfile.TemporaryDirectory(dir=parent) as temp:
+    digest = sha256_file(binary)
+    with ExitStack() as resources:
+        observed.update(binarySha256=digest, volumeDevice=parent.stat().st_dev, freeBytesAtStart=shutil.disk_usage(parent).free)
+        try:
+            resources.enter_context(volume_writer(parent, floor, growth))
+        except (OSError, ValueError) as error:
+            return dict(observed, error=str(error))
+        temp = resources.enter_context(tempfile.TemporaryDirectory(dir=parent))
         root = Path(temp)
         log = root / 'fixture.log'
         probe = root / 'probe'
@@ -168,7 +175,9 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
                 return dict(observed, error='missing accepted economic transition, cold reopen or fork checkpoints', checkpoints=checkpoints)
         else:
             stages = ('ibd', 'branch-a', 'branch-b', 'branch-a-reapplied', 'cold-reopen')
-            for checkpoint, stage in zip(checkpoints, stages, strict=True):
+            if len(checkpoints) != len(stages):
+                return dict(observed, error='missing or extra market checkpoint', checkpoints=checkpoints)
+            for checkpoint, stage in zip(checkpoints, stages):
                 checkpoint['stage'] = stage
         peaks = {role: max(row[role] for row in samples) for role in ('archive', 'pruned', 'other')}
         if not peaks['archive'] or not peaks['pruned']:
@@ -201,7 +210,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
                     accounting='physical allocations sampled by inode; volume free includes concurrent activity',
-                    binarySha256=digest, freeBytesAtStart=free,
+                    binarySha256=digest, freeBytesAtStart=free, volumeDevice=observed['volumeDevice'],
                     sampledPeakAllocatedBytes=peaks,
                     sampledCombinedPeakBytes=max(sum(row[r] for r in peaks) for row in samples),
                     categoryByteOrder=['logical', 'allocated'], atRoleAllocationPeak=at_peak,
