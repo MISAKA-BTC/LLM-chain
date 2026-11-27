@@ -317,6 +317,10 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
         report["metal"] = serde_json::json!({
             "buffer_budget_bytes": bytes.get(), "answered_calls": answered, "cpu_handoffs": fallbacks,
             "timed_commands": stats.timed_commands, "gpu_time_ns": stats.gpu_time_ns,
+            "mean_gpu_command_ns": stats.gpu_time_ns.checked_div(stats.timed_commands),
+            "p95_gpu_time_upper_ns": (stats.timed_commands > 0).then_some(stats.p95_gpu_time_upper_ns),
+            "max_gpu_command_ns": (stats.timed_commands > 0).then_some(stats.max_gpu_command_ns),
+            "max_command_readback_bytes": stats.max_command_readback_bytes,
             "peak_reserved_bytes": stats.peak_reserved_bytes, "peak_allocated_bytes": stats.peak_allocated_bytes,
             "weight_copy_bytes": stats.gemv_weight_copy_bytes, "batched_projections": metal::metal_batched_projections(),
             "host_to_shared_copy_bytes": stats.host_to_shared_copy_bytes, "shared_to_host_copy_bytes": stats.shared_to_host_copy_bytes,

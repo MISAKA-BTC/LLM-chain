@@ -618,6 +618,8 @@ SmolLM2-135M の異なる採掘入力 2 件で、レコード開始から最初�
 
 同じ採掘入力で CPU・Metal を役割別に比較するには、最適化した worker と同じ model・jobs・decoder digest を固定し、上記コマンドを 2 回実行する。1 回目は `--metal-buffer-bytes` で Panel を Metal にし、2 回目はそのフラグを `--producer-metal-buffer-bytes` に替えて生成側を Metal にする。共有投影ページは Metal 側に応じて `--metal-shared-weights` または `--producer-metal-shared-weights` を指定する。両回で重み・KV・投影キャッシュの予算と開示座標を揃える。出力の `positions_per_second` は役割ごとの prefill と decode、`producer_seconds` と `panel_seconds` はそれぞれの worker 起動から公開・終了までの実時間である。
 
+Dense・MoE の `metal` 欄は GPU タイムスタンプが得られたコマンド数と合計時間に加え、平均、95 パーセンタイルを含むヒストグラム区間の上端、最大時間をナノ秒で返す。標本がない場合、この三つの時間は `null` になる。`max_command_readback_bytes` は単一コマンドで CPU に読み戻した最大バイト数を示す。
+
 両方の JSON が揃ったら、同じ tools ディレクトリの `python3 compare_decoder_backends.py cpu-producer.json metal-producer.json` で比較する。入力・全 attempt・各位置を含む全 record のダイジェスト、End と Readout の開示資料のダイジェスト、worker 予算を照合してから、同じ役割における CPU 所要秒数 ÷ Metal 所要秒数、および prefill・decode の速度比を出力する。decode の観測値がゼロなら速度比は未測定になる。
 
 wgpu で役割を入れ替えて同じ試行を測る場合は、`python3 compare_decoder_backends.py --backend wgpu cpu-producer.json wgpu-producer.json` を使う。GPU 側の実 dispatch の応答を確認し、helper の SHA-256、adapter、tile 上限、共有プール容量、ホスト作業領域が両試行で一致した場合に、生成側と Panel の速度比を個別に出力する。
