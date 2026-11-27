@@ -41,7 +41,7 @@ def agreed(clients, expected):
     return views[0] if all(v['sink'] == views[0]['sink'] for v in views) else None
 
 
-def heartbeat(clock, clients, expected, before, *, on_disagreement=None, transaction_id=None, max_slot_gap_ms=HEARTBEAT_INTERVAL_MS):
+def heartbeat(clock, clients, expected, before, *, on_disagreement=None, transaction_id=None, max_slot_gap_ms=HEARTBEAT_INTERVAL_MS, wait_deadline=None):
     permit = clock.directory / 'heartbeat-permit.json'
     with tempfile.NamedTemporaryFile(mode='w', dir=clock.directory, delete=False) as stream:
         json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=transaction_id), stream)
@@ -59,7 +59,7 @@ def heartbeat(clock, clients, expected, before, *, on_disagreement=None, transac
 
     with requested_heartbeat_slot(clock, before):
         clock.advance_to(clock.current + HEARTBEAT_INTERVAL_MS)
-        return wait_until(time.monotonic() + 60, changed)
+        return wait_until(wait_deadline if wait_deadline is not None else time.monotonic() + 60, changed)
 
 
 def pending_payment(client, sink, receipt, saved):

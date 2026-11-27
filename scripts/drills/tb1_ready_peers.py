@@ -266,7 +266,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                 paid.check_head(clients, view)
             gap = max(HEARTBEAT_INTERVAL_MS, ordinary.seconds * 1000) if ordinary else HEARTBEAT_INTERVAL_MS
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id,
-                             max_slot_gap_ms=gap)
+                             max_slot_gap_ms=gap, wait_deadline=min(paid.deadline, time.monotonic() + 600) if paid else None)
         def finish_paid(prepared_child=None):
             def advance(txid):
                 view = agreed(clients, expected)
