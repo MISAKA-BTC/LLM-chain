@@ -24,6 +24,8 @@
 
 再抽選の期限を同一tipで3ピア照合した。DAA 953は再抽選開始、`phaseDeadlineDaa=973` は次の割当を行える最初のanchor、`bindBackstopDaa=1553` は未割当のままの場合の期限。照合時の原記録は同runの `reopen.TjyugHHg/redraw-clock.json`。07:00:53 JSTのpeer 0記録では直近170選択ブロックに仕事ブロックがなく、最新の仕事はDAA 907。通常8Kの制御スクリプトは今後、phase変更時に再抽選開始・anchor・最終期限を個別に記録し、3ピア間で期限が一致することも検査する。全ドリル447件、13.236秒、終了0。稼働中の台帳は再起動していない。 続いてDAA 994で2回目のPanel割当を確認。3ピアとも5席中4席が初回と共通、1席が交代し、新たな受領期限はDAA 1,594、認証はpending。両回の席一覧は同じ `8k-panel-observations.jsonl` に保存。
 
+DAA 1,000で同一tipを挟んで3ピアと8検証bondの `getPalwClaims` を照合した。全8件が登録DAA 0、担保残高は正、退役開始なし。この8件がGate Cの登録年齢条件を初めて満たすのはDAA 5,040。対象claimの認証commit時点で適格性を判定するため、それ以前のcommitを後から成熟済みに数えない。DAA 5,040以降もoperator除外・有効担保・抽選と承認の成立は別途確認が必要。原記録は `reopen.TjyugHHg/verifier-registration-age.json`。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
