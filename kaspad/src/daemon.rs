@@ -1397,6 +1397,8 @@ Do you confirm? (y/n)";
         hub.clone(),
         mining_rule_engine.clone(),
     ));
+    info!("PALW storage runtime: peer={} genesis={} params={} archival={} storage_cap_bytes={:?}",
+        flow_context.node_id, config.params.genesis.hash, config.params.consensus_params_id(), config.is_archival, args.storage_cap_bytes);
     if let Some(aside) = resync_aside {
         flow_context.begin_verified_resync(crate::palw_verified_resync::confirmed_reporter(resync_report_path.clone(), aside));
     }
@@ -2026,6 +2028,13 @@ Do you confirm? (y/n)";
 
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
+    #[cfg(feature = "private-integration-config")]
+    if let Some(extra) = &args.private_extra_tb1_holder_dir {
+        assert!(config.params.private_paid_qf1(), "extra TB1 holder requires isolated paid rehearsal");
+        let holder = crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(extra))
+            .unwrap_or_else(|error| panic!("could not start second independent TB1 holder: {error}"));
+        async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
+    }
     if let Some(holder) = tb1_holder {
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }

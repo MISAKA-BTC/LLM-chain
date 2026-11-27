@@ -7,6 +7,8 @@ import re
 
 from protected_claim_observation import require
 
+RUNTIME = re.compile(rb'PALW storage runtime: peer=([a-f0-9-]{36}) genesis=([a-f0-9]{128}) params=([a-f0-9]{64}) '
+                     rb'archival=(true|false) storage_cap_bytes=(None|Some\((\d+)\))')
 PREFIX = re.compile(rb'PALW prefix GC: point=([a-f0-9]{128}) checkpoint=([a-f0-9]{128}) checkpoint_daa=(\d+) '
                     rb'rows=(\d+) drained=(true|false) next_expiry=(None|Some\((\d+)\))')
 MATERIAL = re.compile(rb'GC removed_groups=(\d+) unlinked_allocated_bytes=(\d+) volume_free_before=(\d+) volume_free_after=(\d+)')
@@ -18,9 +20,16 @@ def observe(path, first, end, period):
     last_daa = None
     coverage_start = coverage_end = False
     physical = []
+    runtime = None
     with path.open('rb') as stream:
         for line in stream:
             digest.update(line)
+            startup = RUNTIME.search(line)
+            if startup:
+                identity = dict(peer=startup[1].decode(), genesis=startup[2].decode(), params=startup[3].decode(),
+                                archival=startup[4] == b'true', capBytes=int(startup[6]) if startup[6] else None)
+                require(runtime is None or runtime == identity, 'run log contains multiple node identities or storage settings')
+                runtime = identity
             point = PREFIX.search(line)
             if point:
                 daa, removed = int(point[3]), int(point[4])
@@ -39,7 +48,7 @@ def observe(path, first, end, period):
                 groups, allocated, before, after = map(int, event.groups())
                 physical.append(dict(checkpointDaaAtPreviousSample=last_daa, removedGroups=groups,
                                      unlinkedAllocatedBytes=allocated, volumeFreeBefore=before, volumeFreeAfter=after))
-    return dict(log=str(path.resolve()), sha256=digest.hexdigest(), covered=coverage_start and coverage_end,
+    return dict(log=str(path.resolve()), sha256=digest.hexdigest(), runtime=runtime, covered=coverage_start and coverage_end,
                 periods=windows, materialCollections=physical)
 
 
@@ -54,7 +63,11 @@ if __name__ == '__main__':
     require(not args.logs[0].samefile(args.logs[1]), 'expected logs from distinct peers')
     end = args.from_daa + args.periods * args.retention_daa
     peers = [observe(p, args.from_daa, end, args.retention_daa) for p in args.logs]
-    passed = all(peer['covered'] and all(w['reclaimedRows'] > 0 and w['lastDrained'] for w in peer['periods']) for peer in peers)
+    identities = [row['runtime'] for row in peers]
+    same_profile = (all(i and not i['archival'] and i['capBytes'] for i in identities)
+                    and identities[0]['peer'] != identities[1]['peer']
+                    and identities[0]['genesis'] == identities[1]['genesis'] and identities[0]['params'] == identities[1]['params'])
+    passed = same_profile and all(peer['covered'] and all(w['reclaimedRows'] > 0 and w['lastDrained'] for w in peer['periods']) for peer in peers)
     print(json.dumps(dict(fromDaa=args.from_daa, endDaa=end, retentionDaa=args.retention_daa,
                           prefixHistoryDrained=passed, peers=peers), indent=2))
     raise SystemExit(0 if passed else 1)
