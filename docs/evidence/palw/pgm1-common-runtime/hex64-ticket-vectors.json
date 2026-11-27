@@ -1,0 +1,68 @@
+{
+  "scope": "Runtime HEX64 codec interoperability vectors for chain integration; local inputs and target boundary cases.",
+  "codec": "hex64-work-v1",
+  "hash": "BLAKE2b-256",
+  "key_ascii": "MISAKA/PALW/TIR/hex64-work/ticket/v1",
+  "vectors": [
+    {
+      "source_bundle": "dense-360m-32-review.zip",
+      "source_record": 0,
+      "decoder": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "counts": [
+        102,
+        8,
+        120,
+        110
+      ],
+      "roots": [
+        "b2672e46bf0fdb832c1bc02de199bc6ca1800a0a8089a2beafff0315752df625d099f8939f6ec967800a99a82d3ee7b22a663083fba1d333e421b5eb3b4f0a9f",
+        "01618e96607bcff1e9062386893156e9102b919cb9e500fb8db30eeec26762e054261cc73c0eb081a3fc718d1ceb8e9b802f60db40d4a084d55e6dcda37a1bd7",
+        "2071bbbebc7848b2508ff2fbf2033a5644c64e3a12968c80a15f51e8f27e872395b22855933ba5b24deaacb21ef8cf847d5ad2f36615dc95f1b2833b8bf46324",
+        "9c965f42eb8674e5b4f93403f5bea3ad714036e736417e67c5f3e7a0308b86758492903a6ab7d199356335f85dc99771455f92a8fbd23f12ba9c3cf81b37fa90"
+      ],
+      "ticket_preimage_hex": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea38776600000000000000b2672e46bf0fdb832c1bc02de199bc6ca1800a0a8089a2beafff0315752df625d099f8939f6ec967800a99a82d3ee7b22a663083fba1d333e421b5eb3b4f0a9f080000000000000001618e96607bcff1e9062386893156e9102b919cb9e500fb8db30eeec26762e054261cc73c0eb081a3fc718d1ceb8e9b802f60db40d4a084d55e6dcda37a1bd778000000000000002071bbbebc7848b2508ff2fbf2033a5644c64e3a12968c80a15f51e8f27e872395b22855933ba5b24deaacb21ef8cf847d5ad2f36615dc95f1b2833b8bf463246e000000000000009c965f42eb8674e5b4f93403f5bea3ad714036e736417e67c5f3e7a0308b86758492903a6ab7d199356335f85dc99771455f92a8fbd23f12ba9c3cf81b37fa90",
+      "ticket": "cee30834363bf2b9b49d159d9f2c4a06da0b1e7bbb22c7009048ba80bf81bc48",
+      "targets": [
+        {
+          "target_be": "00cee30834363bf2b9b49d159d9f2c4a06da0b1e7bbb22c7009048ba80bf81bc48",
+          "ticket_meets_target": false
+        },
+        {
+          "target_be": "00cee30834363bf2b9b49d159d9f2c4a06da0b1e7bbb22c7009048ba80bf81bc49",
+          "ticket_meets_target": true
+        }
+      ]
+    },
+    {
+      "source_bundle": "mixtral-32-review.zip",
+      "source_record": 0,
+      "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "counts": [
+        81,
+        8,
+        80,
+        89
+      ],
+      "roots": [
+        "d117f9d75394872c318dcb247b30d8f37a3d38b6ea36be91cfa86b40d81f2ab239b9874d0bc4ef52e99f3c56cc175ca00aed64e51ba1518375511528a45b7c29",
+        "a456ebf067e1749dfe2641f029c20afd3e951c4a06b8d0dfce4e3bc0ca84471d52108210b2579c37e86c346cb0860faade0b9fe466de3f05c2278ae13cc95e8a",
+        "6f7c95027aba6c5152e9e5b1983d04fd57e0491a8e1d9646b2d08fd9f58a6dc12ef3066bc437cb21e5f8f46d39da4496a66d624e542aee726361ef0be8c4bd29",
+        "76f6db9b5a71a4b4baf707ddee9afaeea61cf5cadbcbe44329196bce3519973edfacb605402ee0d1db1c17d9d7c6bc5dd6acb63859437aa41bfd8e49f489c669"
+      ],
+      "ticket_preimage_hex": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119facb4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea38775100000000000000d117f9d75394872c318dcb247b30d8f37a3d38b6ea36be91cfa86b40d81f2ab239b9874d0bc4ef52e99f3c56cc175ca00aed64e51ba1518375511528a45b7c290800000000000000a456ebf067e1749dfe2641f029c20afd3e951c4a06b8d0dfce4e3bc0ca84471d52108210b2579c37e86c346cb0860faade0b9fe466de3f05c2278ae13cc95e8a50000000000000006f7c95027aba6c5152e9e5b1983d04fd57e0491a8e1d9646b2d08fd9f58a6dc12ef3066bc437cb21e5f8f46d39da4496a66d624e542aee726361ef0be8c4bd29590000000000000076f6db9b5a71a4b4baf707ddee9afaeea61cf5cadbcbe44329196bce3519973edfacb605402ee0d1db1c17d9d7c6bc5dd6acb63859437aa41bfd8e49f489c669",
+      "ticket": "4f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d",
+      "targets": [
+        {
+          "target_be": "004f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d",
+          "ticket_meets_target": false
+        },
+        {
+          "target_be": "004f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505e",
+          "ticket_meets_target": true
+        }
+      ]
+    }
+  ]
+}

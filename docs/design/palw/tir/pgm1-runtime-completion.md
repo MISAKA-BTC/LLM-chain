@@ -693,6 +693,8 @@ Llama 系 Dense と Mixtral 系 MoE の対象重み・tokenizer・変換 artifac
 
 この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)
 
+Dense・MoE の技術試験で使った `hex64-work-v1` の接続用ベクトルは、固定 decoder digest（64 B）、attempt（32 B）、Input・Answer・Readout・Trace の順に並べた 4 組の「件数（u64 little-endian）と Root（64 B）」を含む。この 384 B を key が ASCII の `MISAKA/PALW/TIR/hex64-work/ticket/v1` の BLAKE2b-256 へ渡す。各モデルの先頭 claim に対して完全な入力バイト列、期待 Ticket、等値で落選・1 大きい閾値で当選となる 33 B big-endian target を収録した。各系列 32 件の生成・Panel 記録で同じ符号化を照合した。結合試験では登録で指定された codec と descriptor を照合し、署名済み登録から導いた attempt と target を使用する。[バイト単位の接続用ベクトル](../../../evidence/palw/pgm1-common-runtime/hex64-ticket-vectors.json)
+
 ## QF1 の実装・検証工程
 
 2026-11-27 時点の見積もりは今回を含む 5 セッション分。各段階の合格条件を満たした時点で次へ進む。上限試験とその独立再実行は早く開始し、実装と並行する。実機容量、独立検証での不一致、別セッションから受け取る native 接続仕様により所要時間を更新する。
