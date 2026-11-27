@@ -68,6 +68,16 @@ def check_terminal(checker, description, record, index, spec, work):
             "opening_bytes": path.stat().st_size, "material_and_check_seconds": round(time.monotonic() - start, 3)}
 
 
+def readout_coordinate(value):
+    try:
+        record, decision, lane = map(int, value.split(","))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected RECORD,DECISION,FIRST_LANE") from error
+    if min(record, decision, lane) < 0 or lane % 64:
+        raise argparse.ArgumentTypeError("expected nonnegative coordinates and a 64-aligned first lane")
+    return record, decision, lane
+
+
 def measure(args, work):
     tokenizer_id, tokenizer_sha256 = tokenizer_hashes(args.tokenizer)
     jobs = work / "jobs.json"
@@ -98,6 +108,9 @@ def measure(args, work):
     panel = work / "panel"
     if args.producer_output_bytes is not None:
         producer_options += ["--output-budget-bytes", str(args.producer_output_bytes)]
+    selected, decision, lane = args.readout_sample
+    require(selected < len(fixed_jobs["records"]) and decision < args.limit and lane < description["width"],
+            "Readout sample outside the job batch, generation limit or model width")
     producer_usage = measure_worker([*common, *producer_options, "--prompts", jobs, "--publish-job", producer])
     rows = producer / "readout.i32le"
     attempts, record_hashes = [], []
@@ -105,20 +118,21 @@ def measure(args, work):
 
     def capture_producer(index, record):
         nonlocal position, tile
-        if index == 0:
-            position = len(record["input_ids"]) - 1
-            tile = record["trace_positions"][position]["readout_first_tile"]
+        if index == selected:
+            require(decision < len(record["generated"]), "Readout sample follows the actual end of the selected job")
+            position = len(record["input_ids"]) - 1 + decision
+            tile = record["trace_positions"][position]["readout_first_tile"] + lane // 64
         attempts.append({"attempt": record["attempt"], "input_tokens": len(record["input_ids"]),
                          "output_ids": record["generated"], "work": record["work"]})
         record_hashes.append(record_digest(record))
 
     original = check_report(producer / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, capture_producer)
     producer_kv, producer_weights = original["file_kv"], original.get("weights")
-    ticket, attempt = attempts[0]["work"]["ticket"], attempts[0]["attempt"]
+    ticket, attempt = attempts[selected]["work"]["ticket"], attempts[selected]["attempt"]
     if args.producer_weight_bytes is not None:
         require(producer_weights and producer_weights["budget_bytes"] == args.producer_weight_bytes,
                 "producer did not use the requested weight placement")
-    options = ["--weight-budget-bytes", str(args.panel_weight_bytes), "--open-trace-tile", f"0,{position},{tile}"]
+    options = ["--weight-budget-bytes", str(args.panel_weight_bytes), "--open-trace-tile", f"{selected},{position},{tile}"]
     if args.metal_buffer_bytes is not None:
         options += ["--metal-buffer-bytes", str(args.metal_buffer_bytes)]
     if args.panel_output_bytes is not None:
@@ -132,7 +146,7 @@ def measure(args, work):
     def check_panel(index, record):
         require(record_digest(record) == record_hashes[index], f"record {index}: Panel replay mismatch")
         terminals.append(check_terminal(checker, description, record, index, args.spec, work))
-        opening_records.append(record if index == 0 else None)
+        opening_records.append(record if index == selected else None)
 
     # The replay worker compares each row to the submission and publishes its verified report.
     replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel)
@@ -141,14 +155,24 @@ def measure(args, work):
         require(replay["metal"]["answered_calls"] > 0, "Metal did not execute any measured operations")
     start = time.monotonic()
     opening, row = work / "tile.bin", work / "row.bin"
+    opened = replay["trace_opening"]
+    require((opened["record"], opened["position"], opened["index"]) == (selected, position, tile),
+            "Panel returned a different Readout sample")
     opening.write_bytes(export(replay))
     with rows.open("rb") as stream:
         row.write_bytes(export_readout(replay, stream, [len(a["output_ids"]) for a in attempts]))
     court_args = [checker, "check-readout", opening, row, args.spec, attempt]
-    subprocess.run([*court_args, ticket, str(position), "0"], stdout=subprocess.PIPE, check=True)
+    subprocess.run([*court_args, ticket, str(position), str(lane)], stdout=subprocess.PIPE, check=True)
     wrong = bytes([int(ticket[:2], 16) ^ 1]).hex() + ticket[2:]
-    refusal = subprocess.run([*court_args, wrong, str(position), "0"], capture_output=True)
+    refusal = subprocess.run([*court_args, wrong, str(position), str(lane)], capture_output=True)
     require(refusal.returncode == 1, "Court accepted a different ticket or failed unexpectedly")
+    other_job_exit = None
+    if len(attempts) > 1:
+        other = attempts[(selected + 1) % len(attempts)]
+        check_other = [checker, "check-readout", opening, row, args.spec, other["attempt"], other["work"]["ticket"],
+                       str(position), str(lane)]
+        other_job_exit = subprocess.run(check_other, capture_output=True).returncode
+        require(other_job_exit == 1, "Court accepted the opening for another job or failed unexpectedly")
     court_seconds = time.monotonic() - start
     require(file_hash(checker) == checker_hash, "Court executable changed during comparison")
     require(file_hash(model) == model_hash and file_hash(runtime) == binary_hash, "candidate inputs changed during comparison")
@@ -159,9 +183,9 @@ def measure(args, work):
         "terminal_checks": terminals,
         "published_storage": {"producer": published_storage(producer, args.producer_output_bytes),
                               "panel": published_storage(panel, args.panel_output_bytes)},
-        "sampled_readout": {"record": 0, "position": position, "first_lane": 0, "tile_index": tile,
+        "sampled_readout": {"record": selected, "decision": decision, "position": position, "first_lane": lane, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
-                            "wrong_ticket_exit": refusal.returncode, "checker_sha256": checker_hash,
+                            "wrong_ticket_exit": refusal.returncode, "other_job_exit": other_job_exit, "checker_sha256": checker_hash,
                             "material_and_check_seconds": round(court_seconds, 3)},
         "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
         "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],
@@ -186,6 +210,8 @@ if __name__ == "__main__":
         parser.add_argument(f"--{role}-output-bytes", type=int, help=f"limit total logical bytes published by the {role}")
     parser.add_argument("--producer-weight-bytes", type=int, help="limit weight placement for CPU description and production")
     parser.add_argument("--metal-buffer-bytes", type=int, help="require a Metal Panel with at least one GPU operation")
+    parser.add_argument("--readout-sample", type=readout_coordinate, default=(0, 0, 0), metavar="RECORD,DECISION,FIRST_LANE",
+                        help="check the 64-lane Readout tile at this zero-based batch coordinate")
     parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory and staged output sizes at record boundaries to stderr")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="palw-candidate-") as temporary:

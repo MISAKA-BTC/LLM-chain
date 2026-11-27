@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 
 
@@ -146,7 +147,6 @@ def check_greedy_fixture(binaries, work, artifact, products, generate, replay_ar
     del disputed["trace_opening"]
     reanchored = opening_for_claim(select_opening(multi, coords[1]), disputed)
     compare(reanchored, other, selected, 2)
-    import sys
     disputed_path, replay_path = work / "disputed.json", work / "multi.json"
     disputed_path.write_text(json.dumps(disputed))
     replay_path.write_text(json.dumps(multi))
@@ -358,7 +358,6 @@ def check_history_fixture(binaries, work, artifact, products, generate, replay_a
             assert run(*cmd[:-1], packed, should_pass=False).returncode == 1
         if status == 2:
             from localize_decoder_trace import history_dispute
-            import sys
             coordinate = f"0,{pos},{coords[-1][1]}"
             def tile_hex(report):
                 return select_opening(report, coordinate)["trace_opening"]["tile_hex"]
@@ -1060,6 +1059,13 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert "another job or role" in run(worker, *origin, "--publish-job", bad, "--resume-prefill", save, should_pass=False).stderr
     if ticket_tiles:
         from export_ticket_tile import export
+        cmd = [sys.executable, "-B", Path(__file__).with_name("check_decoder_candidate.py"), binaries / worker,
+               artifact, tokenizer, frame, jobs, framed_spec["digest"], "--court-checker", binaries / "palw-check-ticket-tile",
+               "--limit", "1", "--panel-weight-bytes", str(1 << 20), "--kv-host-bytes", str(1 << 20),
+               "--kv-disk-bytes", str(4 << 20), "--readout-sample", "1,0,0"]
+        sample = json.loads(subprocess.check_output(cmd, env=dict(os.environ, RAYON_NUM_THREADS="2"),
+                                                    stderr=subprocess.PIPE))["sampled_readout"]
+        assert (sample["record"], sample["decision"], sample["wrong_ticket_exit"], sample["other_job_exit"]) == (1, 0, 1, 1)
         check_greedy_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_history_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_trace_localization(binaries, work, generate, framed_replay)
@@ -1113,7 +1119,6 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             except ValueError as error:
                 assert expected_exit == 0 and "contradiction unconfirmed" in str(error) and not evidence.exists()
             else:
-                import sys
                 verify = Path(__file__).with_name("check_decoder_decision_dispute.py")
                 args = [sys.executable, "-B", verify, "verify", evidence, binaries / checker, framed_spec["digest"], attempts[1]]
                 assert expected_exit == 2 and subprocess.run([*args, pinned], capture_output=True).returncode == 2

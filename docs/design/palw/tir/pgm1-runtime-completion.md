@@ -437,6 +437,8 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。
 
+候補試験の `--readout-sample RECORD,DECISION,FIRST_LANE` で採取するジョブ、判断、64 成分単位の先頭 lane を指定できる。各添字は 0 始まり。2 件の実モデルバッチで 2 件目の第 8 判断を開示した。SmolLM2-135M は lane 512、日本語 tiny Mixtral は lane 576 で、どちらも最終タイルに当たる。元の attempt と Ticket では各開示が一致し、同じバッチの先頭ジョブの実在する attempt と Ticket を渡すと拒否された。保存資料はモデルの重みを使わずに検査できる。ZIP の `samples.json` に `palw-check-ticket-tile` の引数と期待する終了値を収録した。[両モデルの Trace・Readout 開示と再検査用引数](../../../evidence/palw/pgm1-common-runtime/batch-readout-samples.zip)
+
 ```sh
 python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
   target/debug/palw-tir-generate "$artifact" "$tokenizer" "$frame" "$jobs" "$digest" \
