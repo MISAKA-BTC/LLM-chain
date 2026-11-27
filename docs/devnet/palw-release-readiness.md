@@ -214,6 +214,12 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 - `60e00cb28`。Step 4の容量測定は既存のvolume lockを実行前に取得し、scratch回収が終わるまで保持する。管理対象のビルド・VM checkpointとの容量予約競合は子プロセス起動前にJSONへ記録する。標準Python 3.9で使えるSHA-256読取と件数照合に統一。ASTと差分確認は終了0、fixture実行は全Step実装後。
 - Step 1 `126a5eb0c`。Final後のCourt裁定で使う回収計画に、受付済みの申立人のbond outpointを含めた。同じ裁定・担保額で申立人だけが変わる場合の計画IDと配分額を比較するfixtureを追加。対象Rustの2024 edition構文確認と差分確認は終了0。fixture実行は保留。
 - Step 2 `08288b79d`。隔離devnetの有償QF1 profileで、準備時と取込時のBFT採用状態、kernel、checker、MOE3の価格上限を照合する。実artifactによる署名からcloseまでの入口は実装中。Step 3の旧MOE2では、既存のfixture入力額・slash用担保額を元worker価格の根拠にできないため、元の受理記録を調査中。Step 4は停止済みArchival DBを復元試験に渡す入口を実装中。
+- Step 1 `73723f83e`。隔離devnetのCourt時間課金は、その時点で用途別lotに予約されていない担保額までとする。裁定に記録する名目額と、実際に引き落とす額を既存のconviction会計に渡す。
+- Step 2 `4ebb4b7af`。実artifact・tokenizer・jobを照合してclose取引とchecker取引を作成する入口を追加。再現形式は `tb1-ready-fixture --build-paid-qf1-close CONFIG fow1-paid-qf1-v1 CARRIAGE PREPARATION_BLOCK ROOT REQUEST.json`。
+- Step 3 `d5cb55a3d`、`4857bbd91`、`7cfc0af2b`。支払済みの旧MOE2は `tb1-ready-fixture --read-moe2-worker-outputs CONFIG PROFILE CARRIAGE AWARD_BLOCK PRIMARY_ROOT OPENING_JSON` で、元の受賞・担保引落・vestingとworker出力を照合できる。未決済の元価格とvestingは調査した履歴では特定できず、元の認証済み記録が必要。
+- Step 4 `62982074e`。停止済みArchivalを入力とするfresh TCP IBD・cold reopen・A→B→Aを追加。Step 5の停止DB照合から下記handoffを取り出し、`python3 scripts/drills/measure_pruned_market_fixture.py LIBTEST SCRATCH --fixture all --handoff HANDOFF.json --require-all-assets --require-physical-reclaim --output NEW.json` へ渡す。保持義務・経済状態の全分類と実媒体回収量の測定は一括ビルド後。
+- Step 5 `3c1a66ac0`、`d2783cf58`、`c3ff55431`。署名済みblockを `python3 scripts/drills/submit_moe3_award.py BLOCK.json --source SOURCE --genesis GENESIS --params PARAMS_ID --ports P1 P2 P3` で1台へ提出し、3台の初回選択を記録する。決済は `check_moe3_award.py` の `--profile fow1-paid-qf1-v1` で照合。停止後に `tfo3-consumed-receipt --compare-virtual-utxos --paid-handoff CONFIG SALT CLAIM AWARD TIP ARCHIVAL_DB PRUNED_DB1 PRUNED_DB2` で全UTXOと各台のapply済みtip/rootを比較し、結果JSONの `handoff` をStep 4に使う。今回の変更はRust構文・Python AST・差分確認のみ。新規受賞・3ピア伝播・実回収の実測は未実施。
+
 
 - 11月27日の容量回収。停止中のT12で削除許可のあった `mature-sibling-trial.raw` 1件を退役。論理54 GiB、削除直前の実空き8.66 GiB、APFS解放後のビルド前実空き23.37 GiB（差14.71 GiB、同一volumeの他作業を含む）。S3台帳と復元世代の削除0件。旧devnetバイナリ3件の透過圧縮はSHA-256一致、合計割当1,262,735,360 Bから423,964,672 B。別の停止VM `three-peer-court-withdrawals-accepted.raw` は `3d9813034` のゼロ領域回収で論理長70,866,960,384 Bを保持し、割当106,954,752 Bを解放。回収前後にイメージ全体のSHA-256 `20bb647e5773e6b0a34a63f2bef7990439e3179bf42d5133336f0d232637875d` が一致（終了コード0）。この割当減とvolume実空きの変化は別に計測した。
 
