@@ -567,3 +567,18 @@ cache. Each device compiles one pipeline at a time, and commands already
 recorded keep their wgpu references through submission. The limits cover
 cache ownership. Driver allocations, pending commands and compiler scratch
 also contribute to process or device usage.
+
+On Unix, the standalone QF1 trace and replay commands accept
+`cpu --wgpu-projection-helper <executable> <weight-tile-bytes>` after the
+weight budget (place optional positional KV budgets immediately after
+`cpu`). The ordinary executor sends signed projection rows and activations
+to the local `palw-tir-gpu-helper` process. Other operators use the selected
+CPU base backend. Set `--require-gpu` to require a completed position with
+GPU work. A fresh helper runs its integer checks before serving any tile.
+
+The local socket protocol caps each tile at 8 MiB of weights. The QF1
+host quote includes 96 times the configured tile limit plus 1 MiB for
+transfer and execution workspaces. A row wider than the configured tile
+runs on CPU. Each socket operation has a 30-second inactivity timeout.
+The CLI's process-memory samples describe the parent. Helper RSS, graphics
+driver allocations and shader compilation are outside those samples.

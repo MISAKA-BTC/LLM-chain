@@ -1,0 +1,203 @@
+//! Local, versioned projection-tile transport. No chain or artifact identifiers cross it.
+use crate::kernels::matmul::{GpuProjectionKernel, ProjectionKernel};
+use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
+use std::{
+    io::{self, Read, Write},
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use std::{
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+    time::Duration,
+};
+
+const READY: &[u8; 8] = b"PGMPRJ01";
+const MAX_TILE: usize = 8 << 20;
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid projection tile frame")
+}
+
+fn tile_limit(n: NonZeroUsize) -> io::Result<usize> {
+    if n.get() > MAX_TILE {
+        return Err(invalid());
+    }
+    Ok(n.get())
+}
+
+// i8 and u8 have the same layout and every byte is valid for both types.
+fn signed_bytes(data: &[i8]) -> &[u8] {
+    // SAFETY: the borrow and length are preserved and both element types have identical layout.
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), data.len()) }
+}
+fn signed_bytes_mut(data: &mut [i8]) -> &mut [u8] {
+    // SAFETY: the borrow and length are preserved and both element types have identical layout.
+    unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast(), data.len()) }
+}
+
+pub fn serve(
+    kernel: &dyn GpuProjectionKernel,
+    limit: NonZeroUsize,
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    let cap = tile_limit(limit)?;
+    kernel.check_ready().map_err(io::Error::other)?;
+    writer.write_all(READY)?;
+    writer.flush()?;
+    loop {
+        let mut header = [0; 8];
+        if reader.read(&mut header[..1])? == 0 {
+            return Ok(());
+        }
+        reader.read_exact(&mut header[1..])?;
+        let k = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let rows = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        let bytes = k.checked_mul(rows).filter(|n| *n > 0 && *n <= cap).ok_or_else(invalid)?;
+        let mut weights = vec![0i8; bytes];
+        reader.read_exact(signed_bytes_mut(&mut weights))?;
+        let mut encoded = vec![0; k * 2];
+        reader.read_exact(&mut encoded)?;
+        let x: Vec<_> = encoded.chunks_exact(2).map(|v| i16::from_le_bytes(v.try_into().unwrap())).collect();
+        let mut output = vec![0; rows];
+        let calls = kernel.project(&weights, &x, &mut output, &|| Ok(())).map_err(io::Error::other)?;
+        writer.write_all(&calls.to_le_bytes())?;
+        if calls != 0 {
+            for value in output {
+                writer.write_all(&value.to_le_bytes())?;
+            }
+        }
+        writer.flush()?;
+    }
+}
+
+#[cfg(unix)]
+struct Connection {
+    child: Child,
+    socket: UnixStream,
+}
+
+#[cfg(unix)]
+impl Connection {
+    fn start(path: &Path, cap: usize) -> io::Result<Self> {
+        let (socket, remote) = UnixStream::pair()?;
+        let timeout = Some(Duration::from_secs(30));
+        socket.set_read_timeout(timeout)?;
+        socket.set_write_timeout(timeout)?;
+        let child = Command::new(path)
+            .args(["--projection-v1", &cap.to_string()])
+            .stdin(Stdio::from(OwnedFd::from(remote.try_clone()?)))
+            .stdout(Stdio::from(OwnedFd::from(remote)))
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut connection = Self { child, socket };
+        let mut ready = [0; 8];
+        connection.socket.read_exact(&mut ready)?;
+        if &ready != READY {
+            return Err(invalid());
+        }
+        Ok(connection)
+    }
+
+    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64]) -> io::Result<u64> {
+        self.socket.write_all(&((x.len() / 2) as u32).to_le_bytes())?;
+        self.socket.write_all(&(out.len() as u32).to_le_bytes())?;
+        self.socket.write_all(signed_bytes(weights))?;
+        self.socket.write_all(x)?;
+        let mut calls = [0; 8];
+        self.socket.read_exact(&mut calls)?;
+        let calls = u64::from_le_bytes(calls);
+        if calls > out.len() as u64 {
+            return Err(invalid());
+        }
+        if calls > 0 {
+            let mut bytes = vec![0; out.len() * 8];
+            self.socket.read_exact(&mut bytes)?;
+            for (dst, word) in out.iter_mut().zip(bytes.chunks_exact(8)) {
+                *dst = i64::from_le_bytes(word.try_into().unwrap());
+            }
+        }
+        Ok(calls)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts the local helper after QF1 admits the transfer workspace.
+pub struct ProjectionProcess {
+    path: PathBuf,
+    cap: usize,
+    #[cfg(unix)]
+    connection: Mutex<Option<Connection>>,
+}
+
+impl ProjectionProcess {
+    pub fn new(path: &Path, cap: NonZeroUsize) -> io::Result<Self> {
+        #[cfg(not(unix))]
+        return Err(io::Error::other("projection helper requires Unix sockets"));
+        #[cfg(unix)]
+        Ok(Self { path: path.to_owned(), cap: tile_limit(cap)?, connection: Mutex::new(None) })
+    }
+}
+
+impl GpuProjectionKernel for ProjectionProcess {
+    fn host_workspace_bytes(&self) -> Result<u64, String> {
+        // In-process provider (64W) plus encoded request/response and decoded
+        // worker operands on both sides. Driver and compiler allocation is separate.
+        Ok(96 * self.cap as u64 + (1 << 20))
+    }
+    fn check_ready(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            let mut slot = self.connection.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(Connection::start(&self.path, self.cap).map_err(|e| e.to_string())?);
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        Err("projection helper requires Unix sockets".into())
+    }
+}
+
+impl ProjectionKernel for ProjectionProcess {
+    fn project(&self, weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+        #[cfg(not(unix))]
+        return Ok(0);
+        #[cfg(unix)]
+        {
+            if x.is_empty() || x.len().checked_mul(out.len()) != Some(weights.len()) {
+                return Err(TirError::new(TirErrorKind::Shape, "invalid projection geometry"));
+            }
+            let rows = self.cap / x.len();
+            if rows == 0 {
+                return Ok(0);
+            }
+            let x_bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let mut slot = self.connection.lock().unwrap();
+            let connection = slot.as_mut().ok_or_else(|| TirError::new(TirErrorKind::Missing, "projection helper unavailable"))?;
+            let mut total = 0;
+            for (w, dst) in weights.chunks(rows * x.len()).zip(out.chunks_mut(rows)) {
+                check()?;
+                match connection.tile(w, &x_bytes, dst) {
+                    Ok(0) => return Ok(0),
+                    Ok(calls) => total += calls,
+                    Err(e) => {
+                        *slot = None;
+                        return Err(TirError::new(TirErrorKind::Missing, format!("projection helper: {e}")));
+                    }
+                }
+            }
+            Ok(total)
+        }
+    }
+}

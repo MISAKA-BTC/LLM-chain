@@ -7,6 +7,22 @@
 
 #![allow(warnings)]
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, amount] = args.as_slice() {
+        if flag == "--projection-v1" {
+            let run = || -> Result<(), Box<dyn std::error::Error>> {
+                let cap = amount.parse()?;
+                let dev = misaka_palw_tir_gpu::GpuDevice::new()?;
+                let provider = misaka_palw_tir_gpu::device::ProjectionProvider::new(&dev, cap);
+                eprintln!("projection helper: {}", dev.describe());
+                misaka_palw_tir_exec::projection_process::serve(&provider, cap, &mut std::io::stdin().lock(), &mut std::io::BufWriter::new(std::io::stdout().lock()))?;
+                Ok(())
+            };
+            if let Err(error) = run() { eprintln!("{error}"); std::process::exit(1); }
+            return;
+        }
+    }
+    if !args.is_empty() { eprintln!("unknown helper arguments"); std::process::exit(2); }
     let limit = match std::env::var("MISAKA_TIR_GPU_POOL_BYTES") {
         Ok(raw) => match raw.parse::<std::num::NonZeroU64>() {
             Ok(bytes) => Some(bytes),

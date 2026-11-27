@@ -94,3 +94,60 @@ fn the_gpu_helper_process_serves_cells_equal_to_the_cpu_under_the_mirror() {
 fn a_helper_that_cannot_start_is_an_error_the_node_falls_back_from() {
     assert!(TirProcessDeviceV1::spawn(std::path::Path::new("/nonexistent/palw-tir-gpu-helper"), &[], true).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
+    use misaka_palw_tir_exec::{
+        kernels::matmul::{GpuProjectionKernel, ProjectionKernel},
+        projection_process::ProjectionProcess,
+    };
+    if common::device().is_none() { return; }
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_palw-tir-gpu-helper"));
+    let process = ProjectionProcess::new(&helper, 8.try_into().unwrap()).unwrap();
+    process.check_ready().unwrap();
+    let mut out = [0; 3];
+    let x = [-2, 3, -4, 5];
+    let weights = [-128, 0, 0, 127, 4, -3, 2, -1, 1, 2, 3, 4];
+    assert_eq!(process.project(&weights, &x, &mut out, &|| Ok(())).unwrap(), 2);
+    assert_eq!(out, [891, -30, 12]);
+    let mut untouched = [123];
+    assert_eq!(process.project(&[0; 9], &[1; 9], &mut untouched, &|| Ok(())).unwrap(), 0);
+    assert_eq!(untouched, [123]);
+}
+
+mod projection_frames {
+    use misaka_palw_tir::TirResult;
+    use misaka_palw_tir_exec::{kernels::matmul::{GpuProjectionKernel, ProjectionKernel}, projection_process::serve};
+    use std::{io, num::NonZeroUsize};
+
+    struct Probe;
+    impl GpuProjectionKernel for Probe {
+        fn host_workspace_bytes(&self) -> Result<u64, String> {
+            Ok(0)
+        }
+        fn check_ready(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    impl ProjectionKernel for Probe {
+        fn project(&self, _: &[i8], _: &[i16], _: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+            panic!("invalid input reached the GPU")
+        }
+    }
+
+    #[test]
+    fn refuses_malformed_or_truncated_frames_before_dispatch() {
+        let cap = NonZeroUsize::new(16).unwrap();
+        for (k, rows) in [(0u32, 1u32), (1, 0), (9, 2), (u32::MAX, u32::MAX)] {
+            let frame = [k.to_le_bytes(), rows.to_le_bytes()].concat();
+            let mut reply = Vec::new();
+            assert_eq!(serve(&Probe, cap, &mut &frame[..], &mut reply).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(reply, b"PGMPRJ01");
+        }
+        for frame in [&[1, 0][..], &[1, 0, 0, 0, 1, 0, 0, 0, 42]] {
+            assert_eq!(serve(&Probe, cap, &mut &frame[..], &mut Vec::new()).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        }
+        assert!(serve(&Probe, cap, &mut io::empty(), &mut Vec::new()).is_ok());
+    }
+}

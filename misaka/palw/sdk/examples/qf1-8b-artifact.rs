@@ -233,6 +233,7 @@ struct RunOptions<'a> {
     timeout_ms: Option<u64>,
     progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
+    projection_helper: Option<(&'a Path, std::num::NonZeroUsize)>,
     prefill_batch: Option<std::num::NonZeroU32>,
     projection_cache: Option<u64>,
     host_bytes: Option<std::num::NonZeroU64>,
@@ -273,6 +274,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, bytes, rest @ ..] if flag == "--projection-cache-bytes" && options.projection_cache.is_none() => {
                     options.projection_cache = Some(bytes.parse()?);
+                    rest
+                }
+                [flag, path, cap, rest @ ..] if flag == "--wgpu-projection-helper" && options.projection_helper.is_none() => {
+                    options.projection_helper = Some((Path::new(path), cap.parse()?));
                     rest
                 }
                 [flag, bytes, rest @ ..] if flag == "--metal-buffer-bytes" && options.metal_bytes.is_none() => {
@@ -410,7 +415,12 @@ fn replay(
     if options.prefill_batch.is_some_and(|b| b.get() > 1) && options.kv.is_none() {
         return Err("--prefill-batch requires KV spill budgets".into());
     }
-    if options.gpu_required && !misaka_palw_tir_exec::fused::metal::metal_enabled() {
+    let projection_selected = options.projection_helper.is_some();
+    if projection_selected && (misaka_palw_tir_exec::fused::metal::metal_enabled() || options.metal_bytes.is_some()) {
+        return Err("wgpu projection helper requires the cpu base backend".into());
+    }
+    let provider = options.projection_helper.map(|(path, cap)| misaka_palw_tir_exec::projection_process::ProjectionProcess::new(path, cap)).transpose()?;
+    if options.gpu_required && !projection_selected && !misaka_palw_tir_exec::fused::metal::metal_enabled() {
         return Err("QF1 requires a GPU for this run".into());
     }
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
@@ -425,6 +435,7 @@ fn replay(
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
     let mut local = bind(&a)?.with_gpu_required(options.gpu_required);
+    if let Some(p) = &provider { local = local.with_gpu_projection(p); }
     let kv = options.kv;
     if let Some(batch) = options.prefill_batch { local = local.with_prefill_batch(batch); }
     if let Some((dir, bytes)) = options.retention {
@@ -474,7 +485,7 @@ fn replay(
                 "elapsed_ms": now.duration_since(exec_start).as_millis(),
                 "phase": state.phase.as_str(), "position_committed": state.position_committed, "kv_io": state.kv_spill.map(kv_io),
                 "output_tokens_committed": state.output_tokens_committed, "decode_limit": limit,
-                "backend": if !configured_metal || state.cpu_retry.is_some() { "cpu" } else if metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" },
+                "backend": if state.cpu_retry.is_some() { "cpu" } else if projection_selected { "wgpu-projections" } else if !configured_metal { "cpu" } else if metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" },
                 "memory_mode": if matches!(policy, TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. }) { "hybrid" } else if weight_budget.is_some() { "streamed" } else { "mapped" },
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
                 "process_host_budget_bytes": host_capacity, "process_host_reserved_bytes": host_usage.map(|u|u.reserved_bytes),
@@ -588,6 +599,7 @@ fn replay(
         "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
         "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
     });
+    if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
     report["prompt_token_ids_root"] = json!(answer.prompt_token_ids_root.to_string());
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
@@ -767,6 +779,7 @@ fn main() -> Result<()> {
         [cmd, file, ids, limit, cap, flag, path, args @ ..] if (cmd == "trace" || cmd == "replay") && flag == "--runtime-config" => {
             let c = RuntimeConfig::open(Path::new(path))?;
             let mut options = RunOptions::parse(args)?;
+            if options.projection_helper.is_some() { return Err("wgpu projection helper requires explicit backend selection".into()); }
             c.configure_run(&mut options)?;
             let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(c.backend, Some(c.host), c.device)?;
             options.metal_bytes = c.device.filter(|_| metal);
@@ -801,8 +814,8 @@ fn main() -> Result<()> {
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",

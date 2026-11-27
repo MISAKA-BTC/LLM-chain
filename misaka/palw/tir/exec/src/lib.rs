@@ -57,6 +57,7 @@ pub mod lockstep;
 pub mod node;
 pub mod params;
 pub mod plan;
+pub mod projection_process;
 pub mod ranges;
 pub mod rows;
 pub mod scalar;
