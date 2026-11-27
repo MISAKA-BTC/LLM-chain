@@ -63,6 +63,8 @@ SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予
 
 8 位置の全語彙 logits 試験で、SmolLM2 は総重み予算 128 MiB のうち 16,777,152 B を保持し、推論中の投影読み出しを 134,217,216 B 削減した。Mixtral は 128 MiB では投影キャッシュへの割当がゼロ、256 MiB では 16,776,960 B を保持して 134,215,680 B 削減した。いずれも CPU の全整数 logits と一致した。数値は executor が要求した読み出しで、物理 SSD の I/O は別の測定値である。[配置予算・読み出しと出力の照合結果](../../../evidence/palw/pgm1-common-runtime/hybrid-decoder-projection-cache.json)
 
+同じキャッシュ設定を使った実採掘入力の Panel 再実行でも、CPU 原本の全位置、Readout、生成列、四 Root・Ticket が一致した。モデルを持たない検査器で End を照合し、キャッシュが有効なまま両系列の局所検査まで通った。[元の試行、キャッシュ使用量、開示と照合](../../../evidence/palw/pgm1-common-runtime/hybrid-framed-panel.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。
