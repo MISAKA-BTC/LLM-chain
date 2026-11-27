@@ -152,5 +152,74 @@
     "stdout_bytes": 0,
     "exit_code": 1,
     "reason": "complete replay differs from external Original ticket"
+  },
+  "model_open": {
+    "scope": "Separate CLI processes on the same 8B model, CPU backend, one-decision replay with an external Ticket. Logical counts cover only tensor payloads. OS I/O is a process counter and may be zero for cached pages. Every run emitted nondecreasing job_elapsed_ms. Both complete runs matched the reference output IDs, Stop, Readout, four roots and Ticket. Both timed runs emitted an error before binding and had empty stdout.",
+    "runs": [
+      {
+        "policy": "mapped",
+        "deadline_ms": 650,
+        "progress_interval_ms": 100,
+        "open_events": 7,
+        "payload_bytes": 8833526528,
+        "visited_at_last_open_event": 499122176,
+        "last_open_event_job_elapsed_ms": 655,
+        "last_event_job_elapsed_ms": 655,
+        "open_storage_io_at_last_event": {
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        "exit_code": 1,
+        "reference_ticket_checked": null
+      },
+      {
+        "policy": "67108864",
+        "deadline_ms": 650,
+        "progress_interval_ms": 100,
+        "open_events": 8,
+        "payload_bytes": 8833526528,
+        "visited_at_last_open_event": 180355072,
+        "last_open_event_job_elapsed_ms": 663,
+        "last_event_job_elapsed_ms": 663,
+        "open_storage_io_at_last_event": {
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        "exit_code": 1,
+        "reference_ticket_checked": null
+      },
+      {
+        "policy": "mapped",
+        "deadline_ms": null,
+        "progress_interval_ms": 2000,
+        "open_events": 8,
+        "payload_bytes": 8833526528,
+        "visited_at_last_open_event": 8833526528,
+        "last_open_event_job_elapsed_ms": 12851,
+        "last_event_job_elapsed_ms": 30024,
+        "open_storage_io_at_last_event": {
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        "exit_code": 0,
+        "reference_ticket_checked": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+      },
+      {
+        "policy": "67108864",
+        "deadline_ms": null,
+        "progress_interval_ms": 2000,
+        "open_events": 17,
+        "payload_bytes": 8833526528,
+        "visited_at_last_open_event": 8833526528,
+        "last_open_event_job_elapsed_ms": 31828,
+        "last_event_job_elapsed_ms": 38758,
+        "open_storage_io_at_last_event": {
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        "exit_code": 0,
+        "reference_ticket_checked": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+      }
+    ]
   }
 }

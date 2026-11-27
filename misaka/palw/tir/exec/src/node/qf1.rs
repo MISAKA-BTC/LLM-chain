@@ -695,6 +695,33 @@ mod control_tests {
     }
 
     #[test]
+    fn model_open_reports_logical_bytes_for_each_placement_and_can_cancel_from_progress() {
+        use crate::node::TirResidencyPolicyV1::{Bytes, PageCache, StreamedBytes};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.palwtir");
+        prediction_fixture::write(&path, true, true, [8; 64]);
+        let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(&path).unwrap();
+        let payload: u64 = container.header.tensors.iter().map(|t| t.bytes).sum();
+        let reference = TirArtifactV1::open(&path).unwrap().inventory_root().unwrap();
+        for policy in [PageCache, Bytes(64 << 20), StreamedBytes(64 << 20)] {
+            let control = RunControl::new(None);
+            let mut events = Vec::new();
+            let artifact = TirArtifactV1::open_authenticated_with_progress(&path, policy, &control, &mut |seen, total| {
+                assert_eq!(total, payload);
+                events.push(seen);
+            }).unwrap();
+            assert_eq!(events.first(), Some(&0));
+            assert_eq!(events.last(), Some(&payload));
+            assert!(events.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(artifact.inventory_root().unwrap(), reference);
+            let stopped = TirArtifactV1::open_authenticated_with_progress(&path, policy, &control, &mut |seen, _| {
+                if seen > 0 { control.cancel(); }
+            });
+            assert!(stopped.err().unwrap().contains("QF1 execution cancelled"));
+        }
+    }
+
+    #[test]
     fn borrowed_inventory_checks_control_inside_one_tensor_and_preserves_split_rows() {
         use crate::node::residency::{InstanceBytes, authenticate_instance};
         use kaspa_consensus_core::palw_artifact::artifact_leaf_parts_v1;

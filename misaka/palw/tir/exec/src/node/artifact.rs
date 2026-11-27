@@ -189,7 +189,7 @@ impl TirArtifactV1 {
     /// [`Self::open_with_residency`] under explicit tier rules (tests hold the identity with every
     /// row-addressed param served).
     pub fn open_with_rules(path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1) -> Result<Self, String> {
-        Self::open_with_rules_checked(path, policy, rules, &|| Ok(()))
+        Self::open_with_rules_checked(path, policy, rules, &|| Ok(()), &mut |_, _| {})
     }
 
     /// Open and authenticate a flat artifact before its job deadline. Interrupted
@@ -197,14 +197,25 @@ impl TirArtifactV1 {
     pub fn open_authenticated_with_control(
         path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl,
     ) -> Result<Self, String> {
+        Self::open_authenticated_with_progress(path, policy, control, &mut |_, _| {})
+    }
+
+    /// Report logical inventory bytes visited and total declared payload bytes.
+    /// A completed byte count alone does not authenticate the returned root.
+    pub fn open_authenticated_with_progress(
+        path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl, progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Self, String> {
         let check = || control.check().map_err(str::to_owned);
-        let mut artifact = Self::open_with_rules_checked(path, policy, TirTierRulesV1::default(), &check)?;
+        let mut artifact = Self::open_with_rules_checked(path, policy, TirTierRulesV1::default(), &check, progress)?;
         if matches!(artifact.weights, TirWeightsV1::Mapped(_)) {
             use super::residency::{InstanceBytes, authenticate_instance};
             use kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1;
             let program = &artifact.plan.program;
             let count = palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
             let mut frontier = PalwArtifactMerkleFrontierV1::new();
+            let total = artifact.container.header.tensors.iter().map(|tensor| tensor.bytes).sum();
+            let mut visited = 0;
+            progress(visited, total);
             for (j, layer) in artifact.plan.param_instances_in_order() {
                 let bytes = artifact.tensor_bytes(j, layer).ok_or_else(|| format!("missing inventory param {j} at {layer:?}"))?;
                 authenticate_instance(
@@ -214,7 +225,10 @@ impl TirArtifactV1 {
                     InstanceBytes::Borrowed(&bytes),
                     &check,
                     &mut |leaf| frontier.push(leaf),
-                    &mut |_, _| {},
+                    &mut |_, bytes| {
+                        visited += bytes.len() as u64;
+                        progress(visited, total);
+                    },
                 )?;
             }
             if frontier.leaf_count() != u64::from(count) {
@@ -231,12 +245,13 @@ impl TirArtifactV1 {
 
     fn open_with_rules_checked(
         path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
+        progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, String> {
         check()?;
         let container = PalwTirContainerV1::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let plan = TirPlan::compile(&container.program).map_err(|e| format!("{}: {e}", path.display()))?;
         let what = path.display().to_string();
-        let declined = match TirWeightStoreV1::open_checked(&container, policy, rules, check).map_err(|e| format!("{what}: {e}"))? {
+        let declined = match TirWeightStoreV1::open_checked(&container, policy, rules, check, progress).map_err(|e| format!("{what}: {e}"))? {
             TirStoreOpenV1::Resident(store) => {
                 let params = bind_resident(&plan, &what, &store, check, &|j, layer| store.pinned(j, layer))?;
                 return Ok(TirArtifactV1 {

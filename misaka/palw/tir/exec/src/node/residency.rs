@@ -628,7 +628,7 @@ impl TirWeightStoreV1 {
         policy: TirResidencyPolicyV1,
         rules: TirTierRulesV1,
     ) -> Result<TirStoreOpenV1, String> {
-        Self::open_checked(container, policy, rules, &|| Ok(()))
+        Self::open_checked(container, policy, rules, &|| Ok(()), &mut |_, _| {})
     }
 
     pub(super) fn open_checked(
@@ -636,6 +636,7 @@ impl TirWeightStoreV1 {
         policy: TirResidencyPolicyV1,
         rules: TirTierRulesV1,
         check: &(dyn Fn() -> Result<(), String> + Sync),
+        progress: &mut dyn FnMut(u64, u64),
     ) -> Result<TirStoreOpenV1, String> {
         check()?;
         let program = &container.program;
@@ -666,6 +667,8 @@ impl TirWeightStoreV1 {
         }
         check()?;
         let placement = super::memory::standalone_weight_lease(budget)?;
+        let mut visited = 0;
+        progress(visited, a.weight_bytes);
         let mut projections = match selected {
             Some(selected) => super::projection_store::ProjectionStore::allocate(selected, a.projection_tile_bytes)?,
             None => Default::default(),
@@ -717,6 +720,8 @@ impl TirWeightStoreV1 {
         let mut frontier = PalwArtifactMerkleFrontierV1::new();
         let mut ranges: BTreeMap<(u16, Option<u16>), Interval> = BTreeMap::new();
         let mut observe = |j: u16, layer, bytes: &[u8]| {
+            visited += bytes.len() as u64;
+            progress(visited, a.weight_bytes);
             if let Some(iv) = bytes_range(program.params[j as usize].dtype, bytes) {
                 ranges.entry((j, layer)).and_modify(|r| *r = r.union(iv)).or_insert(iv);
             }

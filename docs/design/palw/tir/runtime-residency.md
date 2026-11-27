@@ -779,6 +779,16 @@ buffered-body index and report null. The counts exclude the terminal
 records added after the buffered body.
 [Four-token producer and independent CPU replay](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
 
+During model loading, `--progress-ms` emits a `model_open` event at the
+start of the inventory scan, at the requested interval when a chunk is
+visited, and when all payload bytes have been visited. An open error
+includes the last observed count and the reason. `inventory_bytes_visited`
+counts tensor bytes in canonical inventory order, including visits to memory.
+`open_process_storage_io` reports the OS counters separately. The contract
+and job fields are null before binding. `job_elapsed_ms` uses one monotonic
+clock across model loading and execution.
+[Mapped and streamed 8B progress, successful and interrupted](../../../evidence/palw/pgm1-qf1-runtime/run-progress.json)
+
 The standalone `replay` and `trace` commands accept `--job-timeout-ms N`
 to start one monotonic deadline at job entry, after CLI backend selection
 and before opening the prompt and model. Budgeted

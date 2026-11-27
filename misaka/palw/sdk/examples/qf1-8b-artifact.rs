@@ -543,7 +543,8 @@ fn replay(
     trace: bool,
     options: RunOptions<'_>,
 ) -> Result<()> {
-    let job_deadline = options.job_timeout_ms.map(|ms| std::time::Instant::now()
+    let job_started = std::time::Instant::now();
+    let job_deadline = options.job_timeout_ms.map(|ms| job_started
         .checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 job timeout out of range")).transpose()?;
     let open_control = job_deadline.map(|end| misaka_palw_tir_exec::node::qf1::RunControl::new(Some(end)));
     if let Some(control) = &open_control { control.check()?; }
@@ -567,14 +568,55 @@ fn replay(
     let batch = options.prefill_batch.map_or(1, |b| b.get()).min(prompt.saturating_sub(1)).max(1);
     let policy = standalone_weight_policy(weight_budget, options.projection_cache, batch, options.host_bytes)?;
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
+    let backend = if projection_selected { "wgpu-projections" } else if !metal_enabled { "cpu" }
+        else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" };
+    let memory_mode = match policy {
+        TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. } => "hybrid",
+        TirResidencyPolicyV1::PageCache => "mapped",
+        _ => "streamed",
+    };
     let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool)?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
     let thermal_start = misaka_palw_tir_exec::fused::metal::host_thermal_state();
     let io_start = process_storage_io();
     let start = std::time::Instant::now();
-    let a = match &open_control {
-        Some(control) => TirArtifactV1::open_authenticated_with_control(path, policy, control)?,
-        None => TirArtifactV1::open_with_residency(path, policy)?,
+    let a = if let Some(ms) = options.progress_ms {
+        let interval = std::time::Duration::from_millis(ms.get());
+        let control = misaka_palw_tir_exec::node::qf1::RunControl::new(job_deadline);
+        let mut last = None;
+        let mut seen = 0;
+        let mut declared = None;
+        let report = |visited: u64, total: Option<u64>, error: Option<&str>| {
+            let usage = host.as_ref().map(|pool| pool.usage());
+            let row = json!({
+                "schema_version":1, "purpose":purpose, "logical_profile":"QF1", "phase":"model_open",
+                "backend":backend, "memory_mode":memory_mode, "job_elapsed_ms":job_started.elapsed().as_millis(),
+                "contract_identity":null, "job":null, "attempt":null, "decode_limit":limit,
+                "elapsed_ms":start.elapsed().as_millis(), "position_committed":0, "output_tokens_committed":0,
+                "inventory_bytes_visited":visited, "inventory_payload_bytes":total,
+                "open_process_storage_io":storage_delta(io_start,process_storage_io()),
+                "process_host_budget_bytes":options.host_bytes, "process_host_reserved_bytes":usage.map(|u|u.reserved_bytes),
+                "process_memory":process_memory::sample(), "root_sealed":false,
+                "material_durable":false, "mining_eligible":false, "reason":error
+            });
+            let _ = writeln!(io::stderr().lock(), "{row}");
+        };
+        let result = TirArtifactV1::open_authenticated_with_progress(path, policy, &control, &mut |visited, total| {
+            seen = visited;
+            declared = Some(total);
+            let now = std::time::Instant::now();
+            if last.is_none_or(|t| now.duration_since(t) >= interval) || visited == total {
+                report(visited, declared, None);
+                last = Some(now);
+            }
+        });
+        if let Err(error) = &result { report(seen, declared, Some(error)); }
+        result?
+    } else {
+        match &open_control {
+            Some(control) => TirArtifactV1::open_authenticated_with_control(path, policy, control)?,
+            None => TirArtifactV1::open_with_residency(path, policy)?,
+        }
     };
     let worker_before_seal = std::sync::Mutex::new(None);
     let mut local = bind(&a)?.with_gpu_required(options.gpu_required);
@@ -637,8 +679,8 @@ fn replay(
                 "elapsed_ms": now.duration_since(exec_start).as_millis(),
                 "phase": state.phase.as_str(), "position_committed": state.position_committed, "kv_io": state.kv_spill.map(kv_io),
                 "output_tokens_committed": state.output_tokens_committed, "decode_limit": limit,
-                "backend": if state.cpu_retry.is_some() { "cpu" } else if projection_selected { "wgpu-projections" } else if !configured_metal { "cpu" } else if metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" },
-                "memory_mode": if matches!(policy, TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. }) { "hybrid" } else if weight_budget.is_some() { "streamed" } else { "mapped" },
+                "backend": if state.cpu_retry.is_some() { "cpu" } else { backend },
+                "memory_mode":memory_mode, "job_elapsed_ms":now.duration_since(job_started).as_millis(),
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
                 "process_host_budget_bytes": host_capacity, "process_host_reserved_bytes": host_usage.map(|u|u.reserved_bytes),
                 "process_host_peak_reserved_bytes": host_usage.map(|u|u.peak_reserved_bytes),
