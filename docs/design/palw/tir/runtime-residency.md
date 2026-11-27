@@ -716,3 +716,12 @@ replay. Direct trace construction and independent ticket replay have no
 buffered-body index and report null. The counts exclude the terminal
 records added after the buffered body.
 [Four-token producer and independent CPU replay](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
+
+The model-free commands `open-trace`, `open-original` and `check-terminal`
+accept an optional `--timeout-ms`. A caller can also open a retained reader
+with a shared `RunControl` and cancel subsequent requests on that reader.
+The reader checks the control between trace levels, during token-tree
+reconstruction and before returning an authenticated result. A filesystem
+operation already in progress can finish after the deadline. Expired
+requests emit no opening or adjudication outcome.
+[Maximum-generation disclosure checks](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)

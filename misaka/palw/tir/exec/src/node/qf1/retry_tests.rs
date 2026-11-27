@@ -84,8 +84,12 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
         assert!(run.kv_spill.unwrap().written_bytes > cpu.kv_spill.unwrap().written_bytes);
         if let Some(dir) = run.retained_generation {
             assert_same_generation(cpu.retained_generation.as_ref().unwrap(), &dir);
-            let material = RetainedOriginal::open(&dir, run.roots[3], cpu.ticket).unwrap();
+            let control = RunControl::new(None);
+            let material = RetainedOriginal::open_controlled(&dir, run.roots[3], cpu.ticket, control.clone()).unwrap();
             assert_eq!(material.end_openings().unwrap()[1].record, cpu.end_openings[1].record);
+            control.cancel();
+            assert_eq!(material.end_openings().err().unwrap().to_string(), "QF1 execution cancelled");
+            assert_eq!(material.stop_openings().err().unwrap().to_string(), "QF1 execution cancelled");
         }
     }
     // LIMIT=1 writes committed tiles straight to the archive. Fail after

@@ -329,9 +329,20 @@ fn claimed_trace(attempt: &str, count: u64, digest: &str) -> Result<kaspa_consen
     )?)
 }
 
-fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64, original: Option<(&str, &str)>) -> Result<()> {
+fn disclosure_control(flags: &[String]) -> Result<misaka_palw_tir_exec::node::qf1::RunControl> {
+    let deadline = match flags {
+        [] => None,
+        [flag, ms] if flag == "--timeout-ms" => Some(std::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(ms.parse()?)).ok_or("QF1 timeout out of range")?),
+        _ => return Err("expected optional --timeout-ms <milliseconds>".into()),
+    };
+    Ok(misaka_palw_tir_exec::node::qf1::RunControl::new(deadline))
+}
+
+fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64, original: Option<(&str, &str)>, flags: &[String]) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::TreeKind;
     use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RetainedTrace};
+    let control = disclosure_control(flags)?;
     let root = claimed_trace(attempt, count, digest)?;
     let open = match original {
         Some((ticket, kind)) => {
@@ -342,9 +353,9 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
                 "trace" => TreeKind::Trace,
                 _ => return Err("unknown QF1 tree kind".into()),
             };
-            RetainedOriginal::open(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes())?.opening(kind, index)?
+            RetainedOriginal::open_controlled(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control)?.opening(kind, index)?
         }
-        None => RetainedTrace::open(dir, root)?.opening(index)?,
+        None => RetainedTrace::open_controlled(dir, root, control)?.opening(index)?,
     };
     println!(
         "{}",
@@ -844,20 +855,20 @@ fn main() -> Result<()> {
             println!("{}", json!({"reclaimed_generations": reclaimed}));
             Ok(())
         }
-        [cmd, dir, attempt, count, root, index] if cmd == "open-trace" => {
-            open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,None)
+        [cmd, dir, attempt, count, root, index, flags @ ..] if cmd == "open-trace" => {
+            open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,None,flags)
         }
-        [cmd, dir, attempt, count, root, ticket, limit] if cmd == "check-terminal" => {
+        [cmd, dir, attempt, count, root, ticket, limit, flags @ ..] if cmd == "check-terminal" => {
             let root = claimed_trace(attempt, count.parse()?, root)?;
-            let material = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open(
-                Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(),
+            let material = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
+                Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), disclosure_control(flags)?,
             )?;
             let [stop, end] = material.check_terminal(limit.parse()?)?;
             println!("{}", json!({"scope":"local_qf1_terminal_relations","stop":format!("{stop:?}"),"end":format!("{end:?}")}));
             Ok(())
         }
-        [cmd, dir, attempt, count, root, ticket, kind, index] if cmd == "open-original" => {
-            open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,Some((ticket,kind)))
+        [cmd, dir, attempt, count, root, ticket, kind, index, flags @ ..] if cmd == "open-original" => {
+            open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,Some((ticket,kind)),flags)
         }
         [cmd, file, length, limit, flag, path, rest @ ..] if cmd == "plan" && flag == "--runtime-config" => {
             let c = RuntimeConfig::open(Path::new(path))?;
@@ -908,10 +919,10 @@ fn main() -> Result<()> {
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
-            "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
-            "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> | ",
-            "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",
-            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",
+            "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [--timeout-ms <milliseconds>] | ",
+            "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] | ",
+            "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [--timeout-ms <milliseconds>] | ",
+            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [--timeout-ms <milliseconds>] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
         .into()),

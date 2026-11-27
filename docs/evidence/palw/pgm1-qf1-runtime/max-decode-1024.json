@@ -1383,6 +1383,40 @@
         "trace_count": 20334597,
         "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57"
       }
+    },
+    "sampled_trace_openings": {
+      "scope": "Separate model-free CLI process per index, opening the sealed 20,334,597-record TRACE. These are local disclosure checks.",
+      "selection": "Deduplicated {0,N-2,N-1}, in-range 2^h plus offsets -1,0,1 for 0<=h<bit_length(N), and 64 indices from LE_u64(SHA256(ticket_bytes || LE_u32(i))[0..8]) modulo N.",
+      "verified_count": 138,
+      "siblings_per_opening": 25,
+      "record_tag_counts": {
+        "0": 1,
+        "1": 135,
+        "4": 1,
+        "5": 1
+      },
+      "transcript_sha256": "464c067304a26d10d767efc5c1850055b30810d2fd38a0c342c3e805ebbb810f",
+      "transcript_encoding": "Ascending indices, LE_u64(index) || LE_u32(record_length) || record || concatenated sibling bytes for each opening.",
+      "answer_indices_compared_to_numerical_replay": [
+        0,
+        1,
+        255,
+        256,
+        511,
+        512,
+        1022,
+        1023
+      ],
+      "changed_first_record_rejected_without_disclosure": true
+    },
+    "disclosure_deadline": {
+      "commands": [
+        "open-original answer 1023",
+        "open-trace 16777216",
+        "check-terminal 1024"
+      ],
+      "deadline_10000_ms": "All results byte-identical to default invocation",
+      "deadline_0_ms": "Each request failed with QF1 execution deadline exceeded and empty stdout"
     }
   }
 }

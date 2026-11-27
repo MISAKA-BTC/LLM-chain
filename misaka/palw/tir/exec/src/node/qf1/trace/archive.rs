@@ -333,6 +333,7 @@ impl Writer {
 
 /// Read a sealed generation using the TRACE identity supplied by the Original.
 pub struct RetainedTrace {
+    control: RunControl,
     dir: PathBuf,
     manifest: Manifest,
 }
@@ -352,6 +353,11 @@ struct Manifest {
 
 impl RetainedTrace {
     pub fn open(dir: &Path, expected: TreeRoot) -> io::Result<Self> {
+        Self::open_controlled(dir, expected, RunControl::new(None))
+    }
+
+    pub fn open_controlled(dir: &Path, expected: TreeRoot, control: RunControl) -> io::Result<Self> {
+        control.check().map_err(io::Error::other)?;
         let mut file = File::open(dir.join("manifest"))?;
         let magic = array::<8>(&mut file)?;
         if file.metadata()?.len() != MANIFEST_BYTES || (&magic != MAGIC && &magic != TRACE_ONLY) {
@@ -367,9 +373,11 @@ impl RetainedTrace {
         if roots[3] != expected || ticket != palw_qf1::ticket(roots.each_ref()).map_err(io::Error::other)? {
             return Err(io::Error::other("QF1 retained generation identity mismatch"));
         }
-        Ok(Self { dir: dir.to_owned(), manifest: Manifest { attempt, roots, ticket, has_values: &magic == MAGIC } })
+        control.check().map_err(io::Error::other)?;
+        Ok(Self { control, dir: dir.to_owned(), manifest: Manifest { attempt, roots, ticket, has_values: &magic == MAGIC } })
     }
     pub fn opening(&self, index: u64) -> io::Result<TraceOpening> {
+        self.control.check().map_err(io::Error::other)?;
         let root = self.manifest.roots[3];
         if index >= root.count() {
             return Err(io::Error::other("TRACE index outside Original"));
@@ -389,6 +397,7 @@ impl RetainedTrace {
         records.read_exact(&mut record[5..])?;
         let mut siblings = Vec::new();
         for h in 0..root.count().next_power_of_two().ilog2() {
+            self.control.check().map_err(io::Error::other)?;
             let mut level = File::open(self.dir.join(format!("level-{h}")))?;
             let offset = ((index >> h) ^ 1).checked_mul(64).ok_or_else(|| io::Error::other("TRACE digest offset overflow"))?;
             level.seek(SeekFrom::Start(offset))?;
@@ -397,6 +406,7 @@ impl RetainedTrace {
         if !root.verify_opening(index, &record, &siblings) {
             return Err(io::Error::other("retained TRACE opening differs from Original"));
         }
+        self.control.check().map_err(io::Error::other)?;
         Ok(TraceOpening { index, record, siblings })
     }
 }
@@ -406,7 +416,11 @@ pub struct RetainedOriginal(RetainedTrace);
 
 impl RetainedOriginal {
     pub fn open(dir: &Path, trace: TreeRoot, ticket: [u8; 32]) -> io::Result<Self> {
-        let reader = RetainedTrace::open(dir, trace)?;
+        Self::open_controlled(dir, trace, ticket, RunControl::new(None))
+    }
+
+    pub fn open_controlled(dir: &Path, trace: TreeRoot, ticket: [u8; 32], control: RunControl) -> io::Result<Self> {
+        let reader = RetainedTrace::open_controlled(dir, trace, control)?;
         if !reader.manifest.has_values || reader.manifest.ticket != ticket {
             return Err(io::Error::other("retained Original format or ticket mismatch"));
         }
@@ -454,10 +468,13 @@ impl RetainedOriginal {
             wire.extend_from_slice(&opening.record);
             for hash in opening.siblings { wire.extend_from_slice(&hash); }
         }
-        Ok([stop_outcome, ctx.judge_end(&wire)?])
+        let end_outcome = ctx.judge_end(&wire)?;
+        self.0.control.check().map_err(io::Error::other)?;
+        Ok([stop_outcome, end_outcome])
     }
 
     pub fn opening(&self, kind: TreeKind, index: u64) -> io::Result<TraceOpening> {
+        self.0.control.check().map_err(io::Error::other)?;
         let manifest = &self.0.manifest;
         let [x, y, z, _] = manifest.roots;
         if kind == TreeKind::Trace {
@@ -482,6 +499,7 @@ impl RetainedOriginal {
         let mut leaf = [0; 64];
         let mut record = Vec::new();
         for pos in 0..root.count() {
+            if pos.is_multiple_of(64) { self.0.control.check().map_err(io::Error::other)?; }
             let bytes = &mut leaf[..width];
             reader.read_exact(bytes)?;
             tree.push(bytes).map_err(io::Error::other)?;
@@ -489,10 +507,11 @@ impl RetainedOriginal {
                 record.extend_from_slice(bytes);
             }
         }
-        let (actual, siblings) = tree.finish().map_err(io::Error::other)?;
+        let (actual, [siblings]) = tree.finish_with_check(|_, _, _| {}, || self.0.control.check()).map_err(io::Error::other)?;
         if actual != root {
             return Err(io::Error::other("retained value differs from Original"));
         }
+        self.0.control.check().map_err(io::Error::other)?;
         Ok(TraceOpening { index, record, siblings })
     }
 }
