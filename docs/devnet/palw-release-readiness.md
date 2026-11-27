@@ -212,6 +212,8 @@ Rustの容量予算試験は `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARG
 
 3対象の型検査。 `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=1 cargo +1.93.0 check --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture --example tfo3-consumed-receipt`。初回はpaid fixtureのQF1モジュール名未解決により終了101、観測最大増加654,446,592 B。`ed77fcfed` で既存の合意モジュールに名前を付け、同じ3対象の再検査は1.43秒、終了0（既存のkaspadライブラリ警告7件）。再検査の開始実空き9,376,817,152 B、最低9,375,862,784 B、観測最大増加954,368 B。これはコンパイラによる型検査の結果で、リンク済みバイナリの生成や実走の記録ではない。
 
+試験コードの型検査。 `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=1 cargo +1.93.0 check --locked --offline -p kaspa-consensus-core -p kaspa-consensus -p kaspad --features kaspad/private-integration-clock,kaspa-consensus/evm --tests`。初回終了101。BFT廃止票の不正sequenceを拒否する回帰fixtureで一時値が借用中に破棄される問題を `a9e341526` で修正。再検査は3パッケージで終了0、3分44秒、開始実空き9,137,119,232 B、最低9,099,677,696 B、観測最大増加37,441,536 B。対象fixtureの実行合否は未判定。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
