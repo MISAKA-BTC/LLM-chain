@@ -230,12 +230,13 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                         page = c.call('getVirtualChainFromBlock',dict(startHash=anchor,includeAcceptedTransactionIds=False))
                         require(not page.get('removedChainBlockHashes') and page['addedChainBlockHashes'][-1] == before['sink'],
                                 'last agreed stop anchor left the selected chain')
-                start_blue = block_read(clients[0], before['sink'])['header']['blueScore']
-                paid.set_pre_original_budget(start_blue)
                 paid.checkpoint['state']['tip'] = before['sink']
                 paid.checkpoint['initialTip'] = before['sink']
             else:
                 require(before and before['sink'] == (saved['terminalSink'] if resume else meta['genesis']), 'wrong starting sink')
+            if paid and paid.checkpoint:
+                start_blue = block_read(clients[0], before['sink'])['header']['blueScore']
+                paid.set_resume_budget(start_blue)
         for split in ([] if paid and paid.checkpoint else meta.get('splits', []) + ([meta['paid']['split']] if paid else [])):
             reply = clients[0].call('submitTransaction', dict(transaction=split['transaction'], allowOrphan=False))
             require(reply['transactionId'] == split['id'], 'unexpected fee split transaction ID')

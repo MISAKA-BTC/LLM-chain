@@ -41,16 +41,30 @@ class MatureCheckpointTests(unittest.TestCase):
         seal(SimpleNamespace(work=self.source, data_root=self.source, job=terms), payload)
         self.resume = SimpleNamespace(work=root / 'new-report', job=terms)
 
-    def test_pre_original_retry_remains_within_original_total_blue(self):
+    def test_retry_remains_within_original_total_blue(self):
         from paid_qf1_bootstrap import PaidBootstrap
         paid = SimpleNamespace(checkpoint={'bootstrap': {'maxTotalBlue': 610000}}, max_total_blue=610000)
-        PaidBootstrap.set_pre_original_budget(paid, 305)
+        PaidBootstrap.set_resume_budget(paid, 305)
         self.assertEqual(paid.max_total_blue, 610000)
         paid.max_total_blue = 10
-        PaidBootstrap.set_pre_original_budget(paid, 305)
+        PaidBootstrap.set_resume_budget(paid, 305)
         self.assertEqual(paid.max_total_blue, 315)
         with self.assertRaisesRegex(ValueError, 'budget exhausted'):
-            PaidBootstrap.set_pre_original_budget(paid, 610000)
+            PaidBootstrap.set_resume_budget(paid, 610000)
+
+    def test_mature_retry_uses_one_relative_budget_and_the_original_ceiling(self):
+        from unittest.mock import patch
+        from paid_qf1_bootstrap import PaidBootstrap
+        schedule = dict(windows=[[65, 73, 200048], [240048, 300048, 600048]], pruningDepth=74920)
+        paid = SimpleNamespace(job=dict(max_blocks=20), checkpoint=dict(
+            state=dict(stage='replay', blueScore=314970),
+            bootstrap=dict(schedule=schedule, maxTotalBlue=314980)))
+        import json
+        with patch('paid_qf1_bootstrap.subprocess.check_output', return_value=json.dumps(schedule)):
+            PaidBootstrap.plan_run(paid, 'generator')
+        self.assertEqual(paid.max_total_blue, 20)
+        PaidBootstrap.set_resume_budget(paid, 314970)
+        self.assertEqual(paid.max_total_blue, 314980)
 
     def test_reuses_the_same_artifact_and_custody(self):
         self.assertEqual(open_checkpoint(self.resume, self.source)['initialTip'], 'terminal')

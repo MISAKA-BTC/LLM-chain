@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰447件は成功した。現在はArchival 1台・Pruned 2台を容量監視下で運転している。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
+修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰448件は成功した。現在はArchival 1台・Pruned 2台を容量監視下で運転している。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
@@ -33,6 +33,8 @@ DAA 1,000で同一tipを挟んで3ピアと8検証bondの `getPalwClaims` を照
 DAA 1,239で3ピアの同一tipを照合し、決済が最初に待っているblockを各DBの公開RPCで特定した。`getPalwSettlement` の `nativeReadiness.blocking` と `getBlock` のヘッダーは3台とも `755fa5e7…64ceb8`（blue 1、DAA 0）。対象行のopen claim・sessionは各0、anchor・成熟済みfact・保留factも各0。必要深度は1に対し0、必要workは1に対し0、frontierはblue 0。判定対象はこのblockの決済条件で、他のclaimの保持義務と物理GCは別途追跡する。全応答の対象行とヘッダーは同runの `reopen.TjyugHHg/frontier-blocking-header.json` に保存した（終了0）。
 
 容量予算の内訳。各ピアの起動時（05:29 JST）から08:09までの予算ログ各17件で、両端の計上額を比較した。3台合計の増分はactive DB 119,410,688 B、WAL・保守 9,912,320 B、PALW保持領域 76,980,224 B。staging DB・IBD spill・その他の差は0 B。`logs` の増分300,000,000 Bは各ノードのログローテーション用予約を含む。ホスト実使用量の増分には算入しない。DAA 1,253で各ノードの `getMetrics(storageMetrics=true)` が返した直近走査の割当は124,555,264、86,638,592、83,456,000 B。保存先は同runの `reopen.TjyugHHg/node-budget-categories.json`。予算ログとRPCの採取時刻は異なる。
+
+成熟checkpointからの再開でも、3ピアが再開時に合意したtipのblueを読み、再開区間の予算と元台帳の総上限の両方を適用するよう修正した。例としてblue 314,970から20ブロックを要求し元上限が314,980なら、残予算は10。以前の成熟後の経路では元上限を越えて進めた。今回の実台帳に保存した上限は610,000、PANEL解放開始はDAA 300,048。blueとDAAは別の指標で、上限内での成熟は実走で判定する。短時間回帰は `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` で448件成功、12.039秒、終了0。修正は次回再開から適用する。
 
 ## 2026-11-26 改訂後の公開候補設計
 
