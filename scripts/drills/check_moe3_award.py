@@ -19,7 +19,7 @@ def read_state(args, peers, block, command, fields):
         for peer in peers[1:]:
             require(pinned_carriage(peer, block) == capture, 'selected state carriage differs across peers')
         raw = subprocess.check_output([
-            args.reader.resolve(), command, args.config.resolve(), 'fow1-public-final-v1', '/dev/stdin',
+            args.reader.resolve(), command, args.config.resolve(), args.profile, '/dev/stdin',
             capture['parent'], capture['root'], *fields
         ], input=data.getvalue(), timeout=60)
     result = json.loads(raw)
@@ -39,7 +39,7 @@ def funding_output(args, peers, award, tip):
             require(body['verboseData']['selectedParentHash'] == source, 'award does not select funding source')
         bodies.append([body['header'], body['transactions']])
     raw = subprocess.check_output([
-        args.reader.resolve(), '--read-moe3-funding', args.config.resolve(), source, block, args.claim, args.attempt,
+        args.reader.resolve(), '--read-moe3-funding', args.config.resolve(), '--profile', args.profile, source, block, args.claim, args.attempt,
         args.reservation, str(award['coinbaseSompi'])
     ], input=json.dumps(bodies, separators=(',', ':')).encode(), timeout=60)
     funding = json.loads(raw)
@@ -226,5 +226,6 @@ if __name__ == '__main__':
     parser.add_argument('config', type=Path)
     for field in ('claim', 'attempt', 'work', 'model', 'reservation'):
         parser.add_argument(field)
+    parser.add_argument('--profile', choices=('fow1-public-final-v1', 'fow1-paid-qf1-v1'), default='fow1-public-final-v1')
     parser.add_argument('--ports', type=int, nargs=3, required=True)
     print(json.dumps(observe(parser.parse_args()), indent=2))

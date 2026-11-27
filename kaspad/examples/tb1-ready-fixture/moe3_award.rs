@@ -62,17 +62,28 @@ pub(super) fn market(state: &PalwChainStateV2, committed: Hash64, args: &[String
     Ok(())
 }
 
+/// Older callers omit the profile and use the original isolated Final network.
+fn network_args(args: &[String]) -> Result<(Params, &[String]), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::config::drill::PalwDrillSaltV1;
+    let (config, rest) = args.split_first().ok_or("expected CONFIG")?;
+    let (profile, fields) = match rest {
+        [flag, profile, fields @ ..] if flag == "--profile" => (profile.as_str(), fields),
+        _ => ("fow1-public-final-v1", rest),
+    };
+    let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+    Ok((super::fixture_params(&salt, config.as_ref(), profile)?, fields))
+}
+
 /// Generate the binary extraData for an ordinary getBlockTemplate request.
 pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
-        config::drill::PalwDrillSaltV1,
         palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
         palw_state_v2::moe3_award::{funding_script, source_template_request},
     };
-    let [config, claim, attempt, close, slot, reservation] = args else {
-        return Err("expected CONFIG CLAIM ATTEMPT CLOSE SLOT RESERVATION".into());
+    let (params, fields) = network_args(args)?;
+    let [claim, attempt, close, slot, reservation] = fields else {
+        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION".into());
     };
-    let params = super::fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), "fow1-public-final-v1")?;
     let mut attempt_id = [0; 32];
     if attempt.len() != 64 {
         return Err("expected 32-byte attempt".into());
@@ -98,7 +109,6 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
 pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus::processes::coinbase::CoinbaseManager;
     use kaspa_consensus_core::{
-        config::drill::PalwDrillSaltV1,
         hashing::header::hash,
         header::Header,
         merkle::calc_hash_merkle_root,
@@ -109,11 +119,11 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
     };
     use kaspa_rpc_core::{RpcHeader, RpcTransaction};
     use std::io::Read;
-    let [config, source, award, claim, attempt, reservation, cash] = args else {
-        return Err("expected CONFIG SOURCE AWARD CLAIM ATTEMPT RESERVATION SOMPI".into());
+    let (params, fields) = network_args(args)?;
+    let [source, award, claim, attempt, reservation, cash] = fields else {
+        return Err("expected CONFIG [--profile PROFILE] SOURCE AWARD CLAIM ATTEMPT RESERVATION SOMPI".into());
     };
     let cash: u64 = cash.parse()?;
-    let params = super::fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), "fow1-public-final-v1")?;
     let mut bytes = Vec::new();
     const LIMIT: u64 = 64 << 20;
     std::io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
