@@ -147,7 +147,11 @@ target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decode
 
 `--progress-every N` は完了した位置数を標準エラーへ出す。SIGINT による取消は終了コード 130、単調時計の期限超過は 124。モデル認証中、位置の処理中、最終公開前に停止を確認する。取消・容量不足・再実行不一致では私有の作業ディレクトリを回収する。チェックポイントを指定しない場合は先頭からやり直す。同じ公開先で再試行すると、終了した worker の作業ディレクトリを回収する。生きている worker の所有権は OS のファイルロックで判定する。
 
-単一レコードのファイル KV 実行では、たとえば生成側に `--save-prefill producer.ckpt --prefill-position 48 --checkpoint-budget-bytes 16777216` を加えると、先頭 48 位置の確定後に私有ファイルを保存する。再開時は保存用の引数を `--resume-prefill producer.ckpt` に置き換え、次の入力位置から実行する。Panel は自身の再実行から専用ファイルを作成する。保存した Trace は再実行対象の同じ位置と照合する。ファイルは固定 decoder・試行・入力列・生成規則・役割に紐付き、固定状態と有効な KV 行だけをページ単位で転送する。検査和は私有ファイルの破損検出に使う。各 worker は自身が管理する保存先を使い、再開が不要になればそのファイルを削除する。生成判断以降の復帰、複数レコード一括の復帰、電源断時の試験は残る。[実モデルでの強制終了と再開](../../../evidence/palw/pgm1-common-runtime/prefill-restart.json)
+単一レコードのファイル KV 実行では、たとえば生成側に `--save-prefill producer.ckpt --prefill-position 48 --checkpoint-budget-bytes 16777216` を加えると、先頭 48 位置の確定後に私有ファイルを保存する。再開時は保存用の引数を `--resume-prefill producer.ckpt` に置き換え、次の入力位置から実行する。Panel は自身の再実行から専用ファイルを作成する。保存した Trace は再実行対象の同じ位置と照合する。ファイルは固定 decoder・試行・入力列・生成規則・役割に紐付き、固定状態と有効な KV 行だけをページ単位で転送する。検査和は私有ファイルの破損検出に使う。各 worker は自身が管理する保存先を使い、再開が不要になればそのファイルを削除する。[実モデルでの強制終了と再開](../../../evidence/palw/pgm1-common-runtime/prefill-restart.json)
+
+回答の生成中は `--save-decode miner.ckpt --decode-decision 4` で 4 判断目の確定後に保存し、`--resume-decode miner.ckpt` で続行する。生成済み ID、各判断の Readout と Trace 内の位置、固定状態、KV を保存する。Panel は保存直前に Readout のコピーを自身が照合した行と突き合わせ、再開時にも提出資料を照合する。EOS または生成上限で既に終了していれば、追加トークンを生成せず同じ結果を公開する。指定判断に届く前に EOS に達した場合は、その回答が完成し、指定位置の保存ファイルは生成されない。
+
+再開時に新しい保存先と元より後の位置を指定すれば、最初の入力処理から回答の生成中まで複数回に分けて続行できる。CPU と Metal の選択は復帰先で変更できる。単一ジョブの実モデル試験、保存時に提出資料を変更した拒否例、バックエンドを切り替えた試験結果を記録した。複数レコード一括の復帰と電源断時の試験は残る。[回答生成中の強制終了と再開](../../../evidence/palw/pgm1-common-runtime/decision-restart.json)
 
 ファイル KV では、入力長と生成上限から事前に位置数を定め、各 record 専用の一時ファイルを予約する。host 予算の対象は生存中の履歴 window と行チェックサムで、ディスク予算の対象は KV ファイル。出力予算は別に、生成した Readout と JSON の論理バイト数に適用する。重み・GPU の上限は既存のオプションで指定する。実際の予約量・ファイル割当・読み書き量・照合行数は report の `file_kv` に record 順で記録する。
 

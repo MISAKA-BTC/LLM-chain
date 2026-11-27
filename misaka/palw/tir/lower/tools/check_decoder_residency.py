@@ -282,6 +282,57 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert "resumed decoder prefill positions=3" in resumed.stderr
     assert json.loads((dest / "report.json").read_bytes())["records"] == [first]
     assert (dest / "readout.i32le").read_bytes() == (original / "readout.i32le").read_bytes()
+    # Restore the last decision at LIMIT and at EOS. Replaying a saved Panel prefix
+    # must still compare the submitted rows, even if there are no steps left.
+    for stop, extra in [("LIMIT", []), ("EOS", ["--eos", first["generated"][0]])]:
+        snapshot_opts = ["--attempt-frame", frame, "--new-tokens", 1 if stop == "LIMIT" else 3, *extra]
+        key = generate(*snapshot_opts, "--describe-decoder")["digest"]
+        snapshot_opts += ["--expect-decoder", key, "--trace-positions", "--kv-host-bytes", 1 << 20, "--kv-disk-bytes", 1 << 20]
+        checkpoint = work / f"decode-{stop}"
+        generated = work / f"output-{stop}"
+        restored = work / f"restored-{stop}"
+        origin_args = [artifact, *snapshot_opts, "--prompts", single]
+        run(worker, *origin_args, "--save-decode", checkpoint, "--decode-decision", 1, "--publish-job", generated)
+        run(worker, *origin_args, "--resume-decode", checkpoint, "--publish-job", restored)
+        report = json.loads((generated / "report.json").read_bytes())
+        assert report["records"][0]["work"]["stop"] == stop
+        assert json.loads((restored / "report.json").read_bytes())["records"] == report["records"]
+        assert (restored / "readout.i32le").read_bytes() == (generated / "readout.i32le").read_bytes()
+        panel_checkpoint = work / f"replay-{stop}.ckpt"
+        panel_args = [artifact, *snapshot_opts, "--prompts", generated / "report.json", "--replay-inputs", single]
+        replay_rows = generated / "readout.i32le"
+        run(worker, *panel_args, "--replay-readout", replay_rows, "--save-decode", panel_checkpoint,
+            "--decode-decision", 1, "--publish-job", work / f"replay-{stop}")
+        damaged = work / f"changed-{stop}.rows"
+        data = replay_rows.read_bytes()
+        damaged.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        rejected = work / f"rejected-{stop}"
+        assert "Readout mismatch" in run(worker, *panel_args, "--replay-readout", damaged,
+                                        "--resume-decode", panel_checkpoint, "--publish-job", rejected, should_pass=False).stderr
+        assert not rejected.exists()
+    # A restarted worker may write a later checkpoint without repeating the prefix.
+    profile = ["--attempt-frame", frame, "--new-tokens", 3]
+    profile_key = generate(*profile, "--describe-decoder")["digest"]
+    chain = [artifact, *profile, "--expect-decoder", profile_key, "--trace-positions",
+             "--kv-host-bytes", 1 << 20, "--kv-disk-bytes", 1 << 20, "--prompts", single]
+    prefix_args = []
+    baseline = None
+    for tag, save_flags, resume_flag in [("prefix", ["--save-prefill", "--prefill-position", 3], "--resume-prefill"),
+                                          ("one", ["--save-decode", "--decode-decision", 1], "--resume-decode"),
+                                          ("two", ["--save-decode", "--decode-decision", 2], "--resume-decode")]:
+        snapshot, output = work / f"{tag}.snapshot", work / f"{tag}-output"
+        run(worker, *chain, *prefix_args, save_flags[0], snapshot, *save_flags[1:], "--publish-job", output)
+        record = json.loads((output / "report.json").read_bytes())["records"]
+        if baseline is None:
+            baseline = (record, (output / "readout.i32le").read_bytes())
+        assert (record, (output / "readout.i32le").read_bytes()) == baseline
+        prefix_args = [resume_flag, snapshot]
+    last_output = work / "chained-output"
+    run(worker, *chain, *prefix_args, "--publish-job", last_output)
+    assert (json.loads((last_output / "report.json").read_bytes())["records"],
+            (last_output / "readout.i32le").read_bytes()) == baseline
+    assert "must follow" in run(worker, *chain, *prefix_args, "--save-decode", work / "earlier.snapshot",
+                                "--decode-decision", 1, "--publish-job", work / "earlier", should_pass=False).stderr
     bad = work / "invalid-resume"
     replay = [*common, "--prompts", original / "report.json", "--replay-readout", original / "readout.i32le",
               "--replay-inputs", single, "--publish-job", bad, "--resume-prefill", save]

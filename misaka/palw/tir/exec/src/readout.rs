@@ -125,8 +125,8 @@ impl<'a> DecoderSession<'a> {
         check: &dyn Fn() -> TirResult<()>,
     ) -> TirResult<Self> {
         let (pager, limit) = self.spill.as_mut().ok_or_else(|| TirError::new(TirErrorKind::Operand, "restore requires file KV"))?;
-        if pos >= *limit {
-            return Err(TirError::new(TirErrorKind::Position, "no next position in reserved KV"));
+        if pos > *limit {
+            return Err(TirError::new(TirErrorKind::Position, "restored position outside reserved KV"));
         }
         pager.restore(&mut self.exec, pos, input, check)?;
         Ok(self)

@@ -95,12 +95,20 @@ struct Args {
     #[arg(long, requires = "kv_disk_bytes")]
     kv_host_bytes: Option<u64>,
     /// Save a private single-record checkpoint before the first decision, at the requested position count.
-    #[arg(long, requires_all=["kv_disk_bytes","prefill_position"], conflicts_with="resume_prefill")]
+    #[arg(long, requires_all=["kv_disk_bytes","prefill_position"])]
     save_prefill: Option<PathBuf>,
     #[arg(long, requires = "save_prefill")]
     prefill_position: Option<std::num::NonZeroU32>,
-    /// Maximum logical bytes for the separate local prefill checkpoint.
-    #[arg(long, requires = "save_prefill")]
+    /// Save a private single-record checkpoint after N generated tokens (including the next input ID).
+    #[arg(long, requires_all=["kv_disk_bytes","decode_decision"], conflicts_with="save_prefill")]
+    save_decode: Option<PathBuf>,
+    #[arg(long, requires = "save_decode")]
+    decode_decision: Option<std::num::NonZeroU32>,
+    /// Resume a worker's saved generation decisions and its remaining steps.
+    #[arg(long, requires="kv_disk_bytes", conflicts_with_all=["save_prefill","resume_prefill"])]
+    resume_decode: Option<PathBuf>,
+    /// Maximum logical bytes of an explicitly saved checkpoint.
+    #[arg(long)]
     checkpoint_budget_bytes: Option<u64>,
     /// Resume this worker's independently saved prefill, with a fresh KV file and the same pinned job.
     #[arg(long, requires = "kv_disk_bytes")]
@@ -371,6 +379,10 @@ impl<'a> ReadoutFile<'a> {
     ) -> Result<(), String> {
         let pos = exec.pos();
         exec.step_with_readout(&self.source, token, &mut self.row, trace).map_err(|e| e.to_string())?;
+        self.commit_row(record, pos)
+    }
+
+    fn commit_row(&mut self, record: usize, pos: u32) -> Result<(), String> {
         match &mut self.io {
             ReadoutIo::Write(file, _) => file.write_all(&self.row).map_err(|e| e.to_string())?,
             ReadoutIo::Replay(reader, expected) => {
@@ -411,6 +423,17 @@ impl<'a> ReadoutFile<'a> {
     }
 }
 
+fn greedy(exec: &DecoderSession<'_>) -> u32 {
+    let (_, logits) = exec.logits();
+    let mut best = 0;
+    for i in 1..logits.len() {
+        if logits.get(i) > logits.get(best) {
+            best = i;
+        }
+    }
+    best as u32
+}
+
 fn run_loaded(
     a: &Args,
     plan: &TirPlan,
@@ -423,6 +446,9 @@ fn run_loaded(
     check_weights: impl FnOnce() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
     let vocab = plan.program.token_bound;
+    if a.checkpoint_budget_bytes.is_some() && a.save_prefill.is_none() && a.save_decode.is_none() {
+        return Err("checkpoint budget requires a checkpoint destination".into());
+    }
     if a.eos.is_some_and(|id| id >= vocab) {
         return Err("EOS outside vocabulary".into());
     }
@@ -580,37 +606,77 @@ fn run_loaded(
         if a.replay_readout.is_some() && a.trace_positions != r.get("trace_positions").is_some() {
             return Err(format!("trace mode differs from producer at record {record}"));
         }
+        let mut out_ids = Vec::new();
         #[cfg(feature = "node-runtime")]
-        let checkpoint_binding = if a.save_prefill.is_some() || a.resume_prefill.is_some() {
-            if recs.len() != 1 || a.prefill_position.is_some_and(|p| p.get() as usize >= ids.len()) {
-                return Err("prefill checkpoint requires one record and a position before its first decision".into());
+        let mut capture = checkpoint::Capture::new(a, r, ids);
+        #[cfg(feature = "node-runtime")]
+        if capture.is_some() || a.resume_prefill.is_some() || a.resume_decode.is_some() {
+            if recs.len() != 1
+                || a.prefill_position.is_some_and(|p| p.get() as usize >= ids.len())
+                || a.decode_decision.is_some_and(|n| n.get() as usize > a.new_tokens)
+            {
+                return Err("checkpoint requires a single record and a reachable position".into());
             }
-            Some(checkpoint::binding(a, r, ids))
-        } else {
-            None
-        };
+        }
         #[cfg(feature = "node-runtime")]
-        if let Some(path) = &a.resume_prefill {
-            (exec, positions) =
-                checkpoint::load(path, checkpoint_binding.as_ref().unwrap(), ids.len(), exec, control).map_err(|e| e.to_string())?;
+        if let Some(path) = a.resume_prefill.as_ref().or(a.resume_decode.as_ref()) {
+            let writer = readout.as_mut().ok_or("checkpoint requires Readout")?;
+            let width = writer.source.width;
+            let mut restore = |pos: u32, entry: serde_json::Value, decision: Option<(u32, &[u8])>| -> Result<(), String> {
+                if a.replay_readout.is_some() && expected_trace.and_then(|t| t.get(pos as usize)) != Some(&entry) {
+                    return Err(format!("restored Trace mismatch at position {pos}"));
+                }
+                let row = if let Some((id, bytes)) = decision {
+                    if id >= vocab || out_ids.last().is_some_and(|last| Some(*last) == a.eos) {
+                        return Err("invalid restored decision sequence".into());
+                    }
+                    out_ids.push(id);
+                    writer.row.clear();
+                    writer.row.extend_from_slice(bytes);
+                    writer.commit_row(record, pos)?;
+                    if let Some(snapshot) = &mut capture {
+                        snapshot.record_restored_row(bytes);
+                    }
+                    Some((entry["readout_first_tile"].as_u64().ok_or("missing Readout tile")?, bytes))
+                } else {
+                    None
+                };
+                work.as_mut().ok_or("checkpoint requires work")?.position(
+                    pos,
+                    entry["tiles"].as_u64().ok_or("missing tiles")?,
+                    entry["root"].as_str().ok_or("missing root")?.parse().map_err(|_| "invalid restored root")?,
+                    row,
+                )?;
+                positions.push(entry);
+                Ok(())
+            };
+            exec = checkpoint::load(
+                path,
+                &checkpoint::binding(a, r, ids, a.resume_decode.is_some()),
+                ids.len(),
+                a.resume_decode.is_some().then_some(a.new_tokens),
+                width,
+                exec,
+                control,
+                &mut restore,
+            )
+            .map_err(|e| e.to_string())?;
+            if a.decode_decision.is_some_and(|n| n.get() as usize <= out_ids.len())
+                || a.prefill_position.is_some_and(|n| n.get() <= exec.pos())
+            {
+                return Err("new checkpoint must follow the restored position".into());
+            }
             if a.open_trace_tile.is_some_and(|[_, p, _]| p < exec.pos()) {
                 return Err("requested opening precedes resumed position".into());
             }
-            for (pos, entry) in positions.iter().enumerate() {
-                if a.replay_readout.is_some() && expected_trace.and_then(|t| t.get(pos)) != Some(entry) {
-                    return Err(format!("restored Trace mismatch at position {pos}"));
-                }
-                work.as_mut().ok_or("checkpoint requires work")?.position(
-                    pos as u32,
-                    entry["tiles"].as_u64().ok_or("missing tiles")?,
-                    entry["root"].as_str().ok_or("missing root")?.parse().map_err(|_| "invalid restored root")?,
-                    None,
-                )?;
+            if !out_ids.is_empty() {
+                eprintln!("resumed decoder decisions={}", out_ids.len());
+            } else {
+                eprintln!("resumed decoder prefill positions={}", exec.pos());
             }
-            eprintln!("resumed decoder prefill positions={}", exec.pos());
         }
         let resumed = exec.pos() as usize;
-        let mut step = |exec: &mut DecoderSession<'_>, token, decision| -> Result<(), String> {
+        let mut step = |exec: &mut DecoderSession<'_>, token, decision, generated: &[u32]| -> Result<(), String> {
             let run = |exec: &mut DecoderSession<'_>,
                        readout: &mut Option<ReadoutFile<'_>>,
                        trace: &mut dyn misaka_palw_tir_exec::StepSink| {
@@ -676,17 +742,10 @@ fn run_loaded(
                     }));
                 }
                 positions.push(entry);
-                if a.prefill_position.is_some_and(|p| p.get() == exec.pos()) {
-                    checkpoint::save(
-                        a.save_prefill.as_ref().unwrap(),
-                        checkpoint_binding.as_ref().unwrap(),
-                        &positions,
-                        exec,
-                        control,
-                        a.checkpoint_budget_bytes.unwrap_or(u64::MAX),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    eprintln!("saved decoder prefill positions={}", exec.pos());
+                if let Some(snapshot) = &mut capture {
+                    snapshot
+                        .observe(exec, &positions, generated, decision, readout.as_ref().ok_or("missing Readout")?, control)
+                        .map_err(|e| e.to_string())?;
                 }
                 if a.progress_every.is_some_and(|every| exec.pos().is_multiple_of(every.get())) {
                     eprintln!("decoder progress record={record} positions={}", exec.pos());
@@ -696,27 +755,20 @@ fn run_loaded(
             run(exec, &mut readout, &mut NoSink)
         };
         for (i, &t) in ids.iter().enumerate().skip(resumed) {
-            step(&mut exec, t, i + 1 == ids.len() && a.new_tokens > 0)?;
+            step(&mut exec, t, i + 1 == ids.len() && a.new_tokens > 0, &out_ids)?;
         }
-        prefill_n += ids.len() - resumed;
+        prefill_n += ids.len().saturating_sub(resumed);
         prefill_s += tp.elapsed().as_secs_f64();
         let td = Instant::now();
-        let mut out_ids = Vec::new();
         while out_ids.len() < a.new_tokens {
-            let (_, l) = exec.logits();
-            let mut id = 0;
-            for i in 1..l.len() {
-                if l.get(i) > l.get(id) {
-                    id = i;
+            if let Some(&last) = out_ids.last() {
+                if Some(last) == a.eos {
+                    break;
                 }
+                step(&mut exec, last, true, &out_ids)?;
+                decode_n += 1;
             }
-            let id = id as u32;
-            out_ids.push(id);
-            if out_ids.len() >= a.new_tokens || Some(id) == a.eos {
-                break;
-            }
-            step(&mut exec, id, true)?;
-            decode_n += 1;
+            out_ids.push(greedy(&exec));
         }
         decode_s += td.elapsed().as_secs_f64();
         let mut line = format!("{} prompt ids -> {out_ids:?}", ids.len());
@@ -807,7 +859,7 @@ fn main() {
         }
         #[cfg(feature = "node-runtime")]
         let stage = if let Some(dest) = &a.publish_job {
-            if let Some(path) = &a.save_prefill {
+            if let Some(path) = a.save_prefill.as_ref().or(a.save_decode.as_ref()) {
                 if output_location(path)? == output_location(dest)? || path.try_exists().map_err(|e| e.to_string())? {
                     return Err("prefill checkpoint requires its own new path".into());
                 }
