@@ -261,8 +261,19 @@ impl<'a> GpuExecutor<'a> {
     /// exactly as before. The sink receives the committed values (every node's, when it asks) in
     /// slot order once the step has succeeded.
     pub fn step(&mut self, token: u32, sink: &mut dyn StepSink) -> TirResult<()> {
-        let n = self.plan.occurrences.len();
-        self.step_range(token, 0..n, Vec::new(), sink).map(|_| ())
+        self.step_opt(token, sink, true)
+    }
+
+    /// Run a prefill body without the stateless post block, or a full decision
+    /// position including logits. A successful body leaves no logits to consume.
+    pub fn step_opt(&mut self, token: u32, sink: &mut dyn StepSink, run_post: bool) -> TirResult<()> {
+        let end = self.plan.occurrences.len() - usize::from(!run_post);
+        self.step_range(token, 0..end, Vec::new(), sink)?;
+        if !run_post {
+            self.logits_shape.clear();
+            self.logits = Buf::default();
+        }
+        Ok(())
     }
 
     /// **One position of a cell** (RFC-0006): occurrences `occ` of the position [`Self::pos`], from `carry_in` (the committed

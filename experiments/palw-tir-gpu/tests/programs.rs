@@ -182,6 +182,20 @@ fn the_golden_program_vectors_run_on_the_device_node_for_node() {
                 assert_eq!(observed.values[&slot].3, expected, "{name}: retried position {pos}, slot {slot}");
             }
         }
+        // Interleave decisions and prefill bodies so stale logits and an
+        // accidental post-block observation are both visible.
+        let mut cpu = TirExecutor::new(&plan, &tp).unwrap();
+        let mut gpu = GpuExecutor::new(&dev, &plan, &tp).unwrap();
+        for (index, &token) in tokens.iter().enumerate() {
+            let run_post = index % 2 == 0;
+            let mut expected = Collect { every: true, ..Default::default() };
+            let mut actual = Collect { every: true, ..Default::default() };
+            cpu.step_opt(token, &mut expected, run_post).unwrap();
+            gpu.step_opt(token, &mut actual, run_post).unwrap();
+            assert_eq!(actual.values, expected.values, "{name}: schedule at {index}");
+            assert_eq!(gpu.logits().0, cpu.logits().0);
+            assert_eq!(gpu.logits().1.to_i128s(), cpu.logits().1.to_i128s());
+        }
         for every in [true, false] {
             let outs = differential(&dev, &p, &params, &tokens, every, &name, &mut t);
             // The device's committed values ARE the vector's.
