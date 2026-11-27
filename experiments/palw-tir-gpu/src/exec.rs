@@ -120,9 +120,12 @@ struct Pending {
     commit: bool,
     dtype: DType,
     shape: Vec<usize>,
-    val: Val,
-    /// Offset in the step's staged lanes (committed device values in the fast path).
-    lanes_at: Option<usize>,
+    source: Observation,
+}
+
+enum Observation {
+    Staged(usize),
+    Direct(Val),
 }
 
 fn missing(what: String) -> TirError {
@@ -459,7 +462,7 @@ impl<'a> GpuExecutor<'a> {
         }
         let staging = (lanes_total > 0).then(|| dev.alloc(Form::S32, lanes_total));
         let mut lanes_at = 0usize;
-        let mut logits_lanes: Option<usize> = None;
+        let logits_slot = plan.slot_bases.last().unwrap() + u32::from(plan.program.logits);
         let mut pending: Vec<Pending> = Vec::new();
         let mut carry: Vec<Val> = carry0;
         let mut host_failure: Option<(u32, TirError)> = None;
@@ -482,8 +485,7 @@ impl<'a> GpuExecutor<'a> {
                     }
                 };
                 if node.commit || every {
-                    let mut at = None;
-                    if node.commit
+                    let source = if node.commit
                         && node.out.dtype.width() <= 4
                         && let Some(buffer) = &staging
                         && let Val::Dev(t) = &v
@@ -491,12 +493,12 @@ impl<'a> GpuExecutor<'a> {
                         let region = Layout::contiguous_at(&out_shape, lanes_at);
                         rec.ew(EwOp::Copy, &out_shape, (buffer, Form::S32, &region), &[(t, t.layout)], &[], &[], None, false, status_slot)
                             .map_err(|u| TirError::new(TirErrorKind::Shape, format!("staging a commit: {u:?}")))?;
-                        at = Some(lanes_at);
-                        if occ + 1 == plan.occurrences.len() && ni == plan.program.logits as usize {
-                            logits_lanes = Some(lanes_at);
-                        }
+                        let at = lanes_at;
                         lanes_at += numel(&out_shape);
-                    }
+                        Observation::Staged(at)
+                    } else {
+                        Observation::Direct(v.clone())
+                    };
                     pending.push(Pending {
                         slot,
                         block,
@@ -505,26 +507,12 @@ impl<'a> GpuExecutor<'a> {
                         commit: node.commit,
                         dtype: node.out.dtype,
                         shape: out_shape.clone(),
-                        val: v.clone(),
-                        lanes_at: at,
+                        source,
                     });
                 }
                 vals.push(v);
             }
-            if occ + 1 == plan.occurrences.len() {
-                let lv = vals[plan.program.logits as usize].clone();
-                pending.push(Pending {
-                    slot: u32::MAX,
-                    block,
-                    layer,
-                    node: plan.program.logits,
-                    commit: false,
-                    dtype: bp.nodes[plan.program.logits as usize].out.dtype,
-                    shape: lv.layout().shape().to_vec(),
-                    val: lv,
-                    lanes_at: logits_lanes,
-                });
-            } else {
+            if occ + 1 < plan.occurrences.len() {
                 carry = bp.carry_out.iter().map(|c| vals[*c as usize].clone()).collect();
             }
         }
@@ -542,27 +530,31 @@ impl<'a> GpuExecutor<'a> {
             (None, None) => {}
         }
         // One readback of every staged lane; the rest (host values, every-node mode) one by one.
-        let lanes =
-            if lanes_at > 0 { unpack(&dev.read_bytes(staging.as_ref().expect("staged commit lanes"), 0, 4 * lanes_at as u64), Form::S32, lanes_at) } else { Vec::new() };
+        let bytes = if lanes_at > 0 {
+            dev.read_bytes(staging.as_ref().expect("staged commit lanes"), 0, 4 * lanes_at as u64)
+        } else {
+            Vec::new()
+        };
         self.stats.wait_ns += t_wait.elapsed().as_nanos() as u64;
         sink.check_execution()?;
+        let mut logits = None;
         for pv in pending {
             sink.check_execution()?;
-            let buf = match (&pv.val, pv.lanes_at) {
-                (_, Some(at)) => {
-                    let n = numel(&pv.shape);
-                    let vals: Vec<i128> =
-                        lanes[at..at + n].iter().map(|v| if pv.dtype == DType::Idx { *v as u32 as i128 } else { *v }).collect();
-                    Buf::from_i128s(pv.dtype, &vals)
+            let buf = match pv.source {
+                Observation::Staged(at) => {
+                    let words = bytes[4 * at..4 * (at + numel(&pv.shape))].chunks_exact(4)
+                        .map(|word| i32::from_le_bytes(word.try_into().unwrap()));
+                    match pv.dtype {
+                        DType::I8 => Buf::I8(words.map(|x| x as i8).collect()),
+                        DType::I16 => Buf::I16(words.map(|x| x as i16).collect()),
+                        DType::I32 => Buf::I32(words.collect()),
+                        DType::Idx => Buf::Idx(words.map(|x| x as u32).collect()),
+                        _ => unreachable!("wide observations use native storage"),
+                    }
                 }
-                (Val::Dev(t), None) => dev.download(t),
-                (Val::Host(b, l), None) => host_gather(b, l),
+                Observation::Direct(Val::Dev(t)) => dev.download(&t),
+                Observation::Direct(Val::Host(b, l)) => host_gather(&b, &l),
             };
-            if pv.slot == u32::MAX {
-                self.logits_shape = pv.shape.clone();
-                self.logits = buf;
-                continue;
-            }
             sink.try_node(&NodeValue {
                 slot: pv.slot,
                 block: pv.block,
@@ -573,6 +565,14 @@ impl<'a> GpuExecutor<'a> {
                 shape: &pv.shape,
                 data: buf.slice(),
             })?;
+            if pv.slot == logits_slot {
+                logits = Some((pv.shape, buf));
+            }
+        }
+        sink.check_execution()?;
+        if let Some((shape, values)) = logits {
+            self.logits_shape = shape;
+            self.logits = values;
         }
         Ok(carry)
     }
