@@ -42,6 +42,15 @@ pub struct Record {
     pub daa: u64,
 }
 
+impl Record {
+    /// Real currency debited by this cut. The signed receipt budget was
+    /// unissued and POSITION inventory is denominated in atoms.
+    pub fn burned_misaka_sompi(&self) -> Option<u128> {
+        self.ballot.market.real_cash.checked_add(self.ballot.lots.registrant_sompi)?
+            .checked_add(self.ballot.lots.mining_sompi)
+    }
+}
+
 impl Ballot {
     /// Build from the case currently active at the native selected parent.
     pub fn from_review(genesis: Hash64, review: &ReviewCollateral) -> Option<Self> {
