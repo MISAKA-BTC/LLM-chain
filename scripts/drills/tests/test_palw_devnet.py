@@ -292,6 +292,29 @@ class DevnetTests(unittest.TestCase):
             restore(home, milestone)
             self.assertEqual(state.read_bytes(), b'award')
 
+    def test_snapshot_caps_include_legacy_and_restore_backups(self):
+        from palw_devnet_snapshot import snapshot, restore
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}):
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            (home / 'journal').write_bytes(b'award')
+            image = snapshot(home)['snapshot']
+            store = home.parent / '.home.snapshots'
+            (store / 'legacy').mkdir()
+            (store / 'legacy' / 'vm.raw').write_bytes(bytes(2048))
+            with patch('palw_devnet_snapshot.copy_stopped_tree') as copy:
+                with self.assertRaisesRegex(ValueError, 'logical byte budget'):
+                    snapshot(home, max_bytes=2048)
+                with self.assertRaisesRegex(ValueError, 'generation budget'):
+                    restore(home, image, max_generations=2)
+                copy.assert_not_called()
+            restore(home, image, max_generations=3)
+            with self.assertRaisesRegex(ValueError, 'generation budget'):
+                snapshot(home, rolling=True, max_generations=3)
+            self.assertEqual(len(list(store.iterdir())), 3)
+            self.assertEqual((home / 'journal').read_bytes(), b'award')
+
     def test_full_copy_reserve_preserves_live_home_and_saved_generations(self):
         import errno
         from types import SimpleNamespace

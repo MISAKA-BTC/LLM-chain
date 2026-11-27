@@ -173,7 +173,12 @@ def main():
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument('--short-award', action='store_true', help='initialize with the Studio genesis model and S3 funded collateral, heartbeat and receipt difficulty')
     profiles.add_argument('--genesis-model', action='store_true', help='initialize with the Studio TIR model at genesis')
+    from palw_devnet_snapshot import DEFAULT_MAX_GENERATIONS, DEFAULT_MAX_SNAPSHOT_BYTES
+    parser.add_argument('--max-snapshot-generations', type=int, default=DEFAULT_MAX_GENERATIONS)
+    parser.add_argument('--max-snapshot-bytes', type=int, default=DEFAULT_MAX_SNAPSHOT_BYTES,
+                        help='retained logical bytes per devnet snapshot store, including rollback homes')
     parser.add_argument('--registered', action='store_true', help='require a reusable, pre-inference registration snapshot')
+    parser.add_argument('--pin-reason', help='keep a milestone and record its issue or release condition')
     parser.add_argument('--rolling', action='store_true', help='retain the newest two rolling snapshots alongside saved milestones')
     parser.add_argument('--online', action='store_true', help='inspect the selected state on all three configured peers')
     parser.add_argument('--config', type=Path, help='existing P200 run.json for online observation')
@@ -203,6 +208,8 @@ def main():
             parser.error('--settlement-budget requires up, positive limits and an existing award')
         if args.rolling and (args.command != 'snapshot' or args.registered):
             parser.error('--rolling requires a non-registration snapshot')
+        if args.pin_reason is not None and (args.command != 'snapshot' or args.rolling or not args.pin_reason.strip()):
+            parser.error('--pin-reason requires a non-rolling snapshot and a reason')
         if args.registered and args.command != 'snapshot':
             parser.error('--registered is only valid with snapshot')
         if args.min_free_bytes < 0:
@@ -216,11 +223,13 @@ def main():
             return 0
         if args.command in ('snapshot','restore'):
             from palw_devnet_snapshot import lifecycle_lock, snapshot, restore
+            budget = dict(max_generations=args.max_snapshot_generations, max_bytes=args.max_snapshot_bytes)
             with lifecycle_lock(home):
                 if args.command == 'restore':
-                    result = restore(home, args.scenario, min_free_bytes=args.min_free_bytes)
+                    result = restore(home, args.scenario, min_free_bytes=args.min_free_bytes, **budget)
                 else:
-                    result = snapshot(home, registered=args.registered, rolling=args.rolling, min_free_bytes=args.min_free_bytes)
+                    result = snapshot(home, registered=args.registered, rolling=not (args.registered or args.pin_reason),
+                                      pin_reason=args.pin_reason, min_free_bytes=args.min_free_bytes, **budget)
             print(json.dumps(result))
             return 0
         if args.mode == 'fast':

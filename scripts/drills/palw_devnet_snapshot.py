@@ -17,6 +17,28 @@ from protected_claim_observation import hash64, require
 from rfc12_acceptance_observe import sha256_file
 
 
+# Local operator limits on retained generations (including rollback homes).
+DEFAULT_MAX_GENERATIONS = 5
+DEFAULT_MAX_SNAPSHOT_BYTES = 120 << 30
+
+
+def logical_bytes(path):
+    info = path.lstat()
+    if stat.S_ISDIR(info.st_mode):
+        return sum(logical_bytes(child) for child in path.iterdir())
+    return info.st_size
+
+
+def generation_budget(store, retiring, max_generations, max_bytes, incoming):
+    retained = [path for path in store.iterdir() if path not in retiring]
+    count = len(retained) + 1
+    if count > max_generations:
+        raise ValueError(f'snapshot generation budget exceeded: {count} > {max_generations}')
+    projected = sum(logical_bytes(path) for path in retained) + logical_bytes(incoming)
+    if projected > max_bytes:
+        raise ValueError(f'snapshot logical byte budget exceeded: {projected} > {max_bytes}')
+
+
 @contextmanager
 def lifecycle_lock(home):
     # Stable across replacement of the complete home directory.
@@ -332,7 +354,8 @@ def recover_snapshot_workspace(store):
     sync_path(store)
 
 
-def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
+def snapshot(home, *, registered=False, rolling=False, pin_reason=None, min_free_bytes=0,
+             max_generations=DEFAULT_MAX_GENERATIONS, max_bytes=DEFAULT_MAX_SNAPSHOT_BYTES):
     identity = stopped(home)
     marker = registration_marker(home, identity) if registered else None
     store = home.parent / ('.' + home.name + '.snapshots')
@@ -341,6 +364,8 @@ def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
     sync_path(home.parent)
     check_copy_space(store, min_free_bytes)
     previous = rolling_generations(store, home, identity) if rolling else []
+    retiring = {path for _, path in previous[:-1]}
+    generation_budget(store, retiring, max_generations, max_bytes, home)
     identifier = uuid.uuid4().hex
     scratch = store / '.snapshot-work-v1'
     scratch.mkdir(mode=0o700)
@@ -355,6 +380,8 @@ def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
         if inventory(work / 'data', home) != records:
             raise ValueError('snapshot copy changed')
         manifest = dict(version=1, home=str(home), identity=identity, files=records)
+        if pin_reason:
+            manifest['retentionReason'] = pin_reason
         if marker:
             manifest['registration'] = marker
         (work / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True))
@@ -363,6 +390,8 @@ def snapshot(home, *, registered=False, rolling=False, min_free_bytes=0):
             generation = previous[-1][0] + 1 if previous else 1
             (work / 'rolling.json').write_text(json.dumps(dict(generation=generation, home=str(home), identity=identity)))
             sync_path(work / 'rolling.json')
+        # Include manifests and rotation metadata in the committed size.
+        generation_budget(store, retiring | {scratch}, max_generations, max_bytes, work)
         sync_path(work)
         check_copy_space(store, min_free_bytes)
         if rolling:
@@ -441,7 +470,8 @@ def recover_restore(home):
     sync_path(home.parent)
 
 
-def restore(home, identifier, *, min_free_bytes=0):
+def restore(home, identifier, *, min_free_bytes=0,
+            max_generations=DEFAULT_MAX_GENERATIONS, max_bytes=DEFAULT_MAX_SNAPSHOT_BYTES):
     if not re.fullmatch('[0-9a-f]{32}', identifier):
         raise ValueError('invalid snapshot ID')
     store = home.parent / ('.' + home.name + '.snapshots')
@@ -452,6 +482,8 @@ def restore(home, identifier, *, min_free_bytes=0):
     if home.exists() and stopped(home, verify=False, replacing=True) != manifest['identity']:
         raise ValueError('existing environment has another identity')
     check_copy_space(home.parent, min_free_bytes)
+    if home.exists():
+        generation_budget(store, set(), max_generations, max_bytes, home)
     data = image / 'data'
     if inventory(data, home) != manifest['files']:
         raise ValueError('snapshot contents changed')
