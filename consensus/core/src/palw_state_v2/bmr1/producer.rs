@@ -165,10 +165,17 @@ pub(in crate::palw_state_v2) fn principal(
         duty_exposure(builder, Duty::ReceiptRights, id, claim.class_id, claim.bond, claim.rights_reserved, take)?;
     }
     if take {
-        return duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, true);
+        duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, true)?;
+        // A zero lot cannot identify its contract at Final.
+        if principal == 0 {
+            remember_contract(builder, id)?;
+        }
+        return Ok(());
     }
     // Untagged historical claims complete under their original contract.
     let Some(row) = lot(&builder.state, id, claim.bond)? else { return Ok(()) };
+    // Retain attribution beyond release only while Court can still name the claim.
+    remember_surviving_contract(builder, id)?;
     if row.remaining == 0 && builder.state.bmr1_retirement(claim.class_id).is_some() {
         let clock = key(b'i', &id.as_bytes());
         if builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, clock))) {
@@ -197,6 +204,37 @@ pub(in crate::palw_state_v2) fn principal(
     duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, false)
 }
 
+fn contract_key(id: Hash64) -> Vec<u8> {
+    [b"BMR1/producer-contract/".as_slice(), id.as_byte_slice()].concat()
+}
+
+pub(in crate::palw_state_v2) fn indexed_contract(state: &PalwChainStateV2, id: Hash64) -> bool {
+    state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, contract_key(id))))
+}
+
+fn remember_contract(builder: &mut TransitionBuilder<'_>, id: Hash64) -> Result<(), PalwStateV2Error> {
+    if !indexed_contract(&builder.state, id) {
+        builder.write_kernel_row_encoded_v1(TABLE, &contract_key(id), Some(&true))?;
+    }
+    Ok(())
+}
+
+fn remember_surviving_contract(builder: &mut TransitionBuilder<'_>, id: Hash64) -> Result<(), PalwStateV2Error> {
+    if builder.state.claim(&id).is_some() || builder.state.panel_liabilities.contains_key(&id) || builder.state.vesting.contains_key(&id) {
+        remember_contract(builder, id)?;
+    }
+    Ok(())
+}
+
+/// Called when the last claim, liability or vesting row is removed. No later
+/// post-Final conviction can use this claim's producer tier.
+pub(in crate::palw_state_v2) fn forget_contract(builder: &mut TransitionBuilder<'_>, id: Hash64) -> Result<(), PalwStateV2Error> {
+    if indexed_contract(&builder.state, id) {
+        builder.write_kernel_row(TABLE, contract_key(id), None)?;
+    }
+    Ok(())
+}
+
 fn collection_key(judgement: Hash64) -> Vec<u8> {
     [b"BMR1/court-collection/".as_slice(), judgement.as_byte_slice()].concat()
 }
@@ -213,7 +251,9 @@ impl PalwChainStateV2 {
 pub(in crate::palw_state_v2) fn collect_post_final(
     builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, offence: Hash64, tier: u128, now: u64,
 ) -> Result<Option<u64>, PalwStateV2Error> {
-    let Some(lot) = lot(&builder.state, id, bond)? else { return Ok(None) };
+    let Some(lot) = lot(&builder.state, id, bond)? else {
+        return Ok(indexed_contract(&builder.state, id).then_some(0));
+    };
     let invalid = || PalwStateV2Error::DeltaMismatch("inconsistent BMR1 post-Final Court principal");
     let k = pending_key(bond, id);
     let route = builder.state.kernel_route.as_ref().ok_or_else(invalid)?;
@@ -282,6 +322,7 @@ pub(in crate::palw_state_v2) fn release_pending(
     let Some((model, amount)) = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<(Hash64, u64)>(TABLE, &index)) else {
         return Ok(());
     };
+    remember_surviving_contract(builder, id)?;
     if amount == 0 {
         let saved = lot(&builder.state, id, bond)?.ok_or(PalwStateV2Error::DeltaMismatch("missing exhausted producer lot"))?;
         if saved.remaining != 0 || saved.model != model {

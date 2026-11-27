@@ -964,12 +964,11 @@ impl<'a> TransitionBuilder<'a> {
         {
             self.write_claim_semantics_v1(key, Some(row))?;
         }
-        if new.is_none()
-            && !self.state.panel_liabilities.contains_key(&key)
-            && !self.state.vesting.contains_key(&key)
-            && self.state.claim_semantics.contains_key(&key)
-        {
-            self.write_claim_semantics_v1(key, None)?;
+        if new.is_none() && !self.state.panel_liabilities.contains_key(&key) && !self.state.vesting.contains_key(&key) {
+            bmr1::producer::forget_contract(self, key)?;
+            if self.state.claim_semantics.contains_key(&key) {
+                self.write_claim_semantics_v1(key, None)?;
+            }
         }
         if new.is_none() && self.state.fp_public_jobs.contains_key(&key) {
             self.write_public_fp_job_v1(key, None)?;
@@ -1606,12 +1605,11 @@ impl<'a> TransitionBuilder<'a> {
         let requests = if self.native_reservation.is_tracking_v1() { self.panel_liability_copy_requests_v1(&key)? } else { 0 };
         self.reserve_mutation_sequence_v1(requests, 2)?;
         self.reserve_map_journal_v1(&key, &new, !self.state.panel_liabilities.contains_key(&key), "native panel_liabilities writer")?;
-        if new.is_none()
-            && !self.state.claims.contains_key(&key)
-            && !self.state.vesting.contains_key(&key)
-            && self.state.claim_semantics.contains_key(&key)
-        {
-            self.write_claim_semantics_v1(key, None)?;
+        if new.is_none() && !self.state.claims.contains_key(&key) && !self.state.vesting.contains_key(&key) {
+            bmr1::producer::forget_contract(self, key)?;
+            if self.state.claim_semantics.contains_key(&key) {
+                self.write_claim_semantics_v1(key, None)?;
+            }
         }
         super::palw_claim_local_prefix_financial_archive_v4::before_generic_panel_write_v4(self, key, new.as_ref())?;
         let old = self.state.panel_liabilities.get(&key).cloned();
@@ -3613,6 +3611,10 @@ impl<'a> TransitionBuilder<'a> {
         g: u128,
         fp_first: Option<u128>,
     ) -> Result<u128, PalwStateV2Error> {
+        // The burn can remove the last surviving vesting row and its contract marker.
+        let indexed_court = self.extras.private_common_admission
+            && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction
+            && bmr1::producer::indexed_contract(&self.state, claim_id);
         let action = match (self.burn_vesting_row(claim_id, offence_id, kind)?, fp_first) {
             (Some(_), _) => palw_rcore_s3s4_action_v1(conv.c0(&producer), g),
             (None, Some(g_fp)) => palw_rcore_s3s4_action_v1(conv.c0(&producer), g_fp),
@@ -3622,7 +3624,7 @@ impl<'a> TransitionBuilder<'a> {
             if !conv.bonds.iter().any(|(bond, _, locked)| *bond == producer && *locked) {
                 return Ok(action);
             }
-            if super::bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, action, conv.now_daa)?.is_none() {
+            if super::bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, action, conv.now_daa)?.is_none() && !indexed_court {
                 // Pre-index liabilities use their original contract, backed
                 // only by collateral outside every live model-specific lot.
                 let free = self.state.collateral_outside_bmr1_lots(producer)?.unwrap_or(0);
@@ -10765,12 +10767,11 @@ impl<'a> TransitionBuilder<'a> {
         let requests = if self.native_reservation.is_tracking_v1() { Self::vesting_index_requests_v1(&new)? } else { 0 };
         self.reserve_mutation_sequence_v1(requests, 2)?;
         self.reserve_map_journal_v1(&key, &new, !self.state.vesting.contains_key(&key), "native vesting writer")?;
-        if new.is_none()
-            && !self.state.claims.contains_key(&key)
-            && !self.state.panel_liabilities.contains_key(&key)
-            && self.state.claim_semantics.contains_key(&key)
-        {
-            self.write_claim_semantics_v1(key, None)?;
+        if new.is_none() && !self.state.claims.contains_key(&key) && !self.state.panel_liabilities.contains_key(&key) {
+            bmr1::producer::forget_contract(self, key)?;
+            if self.state.claim_semantics.contains_key(&key) {
+                self.write_claim_semantics_v1(key, None)?;
+            }
         }
         let old = self.state.vesting.remove(&key);
         if let Some(previous) = &old {

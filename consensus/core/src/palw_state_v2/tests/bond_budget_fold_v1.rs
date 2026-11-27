@@ -2322,6 +2322,13 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let released_after_review = fold(&held_after_review, ctx(9, 201, 9), &[], PalwBlockWorkV3::None);
     assert_eq!(released_after_review.bmr1_source(bond).unwrap().reserved, 0);
     assert_eq!(released_after_review.bond_budget().unwrap().kept_liability_v1(&bond), 0);
+    // A later Court can still see a Final liability after the budget has
+    // released its lot. It cannot collect from the free balance as a legacy claim.
+    let mut late = TransitionBuilder::new(&released_after_review, &p, false, false, false, false, &extras);
+    assert!(bmr1::producer::indexed_contract(&late.state, id));
+    let root = late.state.state_root();
+    assert_eq!(bmr1::producer::collect_post_final(&mut late, id, bond, offence, 99, 201).unwrap(), Some(0));
+    assert_eq!(late.state.state_root(), root);
     let last = fold(&first, ctx(7, 131, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
     assert_eq!(last.bond_budget().unwrap().kept_liability_v1(&bond), original);
     let held = fold(&last, ctx(8, 200, 8), &[], PalwBlockWorkV3::None);
