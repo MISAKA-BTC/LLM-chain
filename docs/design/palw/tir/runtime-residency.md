@@ -663,3 +663,13 @@ samples the duration fields are null. Socket round-trip time also includes
 host work, copies and waiting, and is reported separately.
 
 [8B independent replay with sampled wgpu timestamps](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
+
+A streamed QF1 8B numerical replay on Apple M1 Max processed one input
+position and emitted all 1,024 requested tokens, stopping at the limit.
+The run committed 1,958,444 GPU kernel calls with no CPU retry. Peak host
+reservation was 1,771,835,264 bytes under a 2 GiB cap. The 1 MiB Metal
+heap reported no refusal. With other long runs sharing the machine,
+decoding after the first token averaged 0.210 tokens/s. The evidence
+retains all token IDs, their little-endian u32 digest and the final Readout.
+
+[Maximum-generation numerical replay](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
