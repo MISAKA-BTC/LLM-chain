@@ -1,6 +1,6 @@
 //! Optional local TRACE material. Each generation has sequential record and
 //! offset files and one sequential digest file per tree level.
-use super::super::RunControl;
+use super::super::{RetainedFileUsage, RunControl};
 use super::{TraceOpening, TreeBuilder, TreeKind, TreeRoot};
 use kaspa_consensus_core::palw_qf1;
 use std::{
@@ -24,6 +24,7 @@ const MANIFEST_BYTES: u64 = 8 + 32 + 4 * (8 + 64) + 32;
 
 pub(super) struct Plan {
     parent: PathBuf,
+    file_bytes: u64,
     values: u64,
     records: u64,
     count: u64,
@@ -66,11 +67,18 @@ impl Plan {
         if total > budget {
             return Err(format!("QF1 retained TRACE requires {total} file bytes; provided {budget}"));
         }
-        Ok(Self { parent: parent.to_owned(), records, count, padded, values })
+        Ok(Self { parent: parent.to_owned(), file_bytes: total, records, count, padded, values })
+    }
+    pub(super) fn storage(&self) -> (&Path, u64) {
+        (&self.parent, self.file_bytes)
     }
     pub(super) fn host_bytes(&self) -> u64 {
-        (u64::from(self.padded.ilog2()) + 4) * (IO as u64 + 256) + 4096
+        writer_buffer_bytes(self.padded)
     }
+}
+
+pub(super) fn writer_buffer_bytes(padded: u64) -> u64 {
+    (u64::from(padded.ilog2()) + 4) * (IO as u64 + 256) + 4096
 }
 
 struct Output {
@@ -82,10 +90,7 @@ struct Output {
 impl Output {
     fn new(path: &Path, capacity: u64) -> io::Result<Self> {
         let file = File::create_new(path)?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, capacity)?;
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        return Err(io::Error::other("TRACE storage reservation unavailable"));
+        super::super::storage::reserve_file(&file, capacity)?;
         Ok(Self { buf: BufWriter::with_capacity(IO, file), used: 0, capacity })
     }
     fn write(&mut self, data: &[u8]) -> io::Result<()> {
@@ -96,10 +101,12 @@ impl Output {
         self.used += data.len() as u64;
         Ok(())
     }
-    fn seal(mut self) -> io::Result<()> {
+    fn seal(mut self, usage: &mut RetainedFileUsage) -> io::Result<()> {
         self.buf.flush()?;
         self.buf.get_ref().set_len(self.used)?;
-        self.buf.get_ref().sync_all()
+        self.buf.get_ref().sync_all()?;
+        usage.record(self.buf.get_ref(), self.used);
+        Ok(())
     }
 }
 
@@ -133,8 +140,7 @@ impl Writer {
             guard
         };
         let manifest = tempfile::Builder::new().prefix(PENDING_MANIFEST).rand_bytes(0).tempfile_in(dir.path())?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        rustix::fs::fallocate(manifest.as_file(), rustix::fs::FallocateFlags::empty(), 0, MANIFEST_BYTES)?;
+        super::super::storage::reserve_file(manifest.as_file(), MANIFEST_BYTES)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         writer_lock.sync_all()?;
         let records = Output::new(&dir.path().join("records"), plan.records)?;
@@ -196,7 +202,8 @@ impl Writer {
         ticket: [u8; 32],
         answer: &super::LocalAnswer,
         control: &RunControl,
-    ) -> io::Result<PathBuf> {
+    ) -> io::Result<(PathBuf, RetainedFileUsage)> {
+        let mut usage = RetainedFileUsage { logical_bytes: 0, allocated_bytes: Some(0) };
         let count = roots[3].count();
         let padded = count.next_power_of_two();
         if self.offsets.used != count * 8 {
@@ -209,9 +216,9 @@ impl Writer {
             self.values.write(&token.to_le_bytes())?;
         }
         self.values.write(&answer.z)?;
-        self.values.seal()?;
-        self.records.seal()?;
-        self.offsets.seal()?;
+        self.values.seal(&mut usage)?;
+        self.records.seal(&mut usage)?;
+        self.offsets.seal(&mut usage)?;
         for (h, level) in self.levels.into_iter().enumerate() {
             control.check().map_err(io::Error::other)?;
             let expected = (padded >> h) * 64;
@@ -219,7 +226,7 @@ impl Writer {
                 return Err(io::Error::other("TRACE level length mismatch"));
             }
             if expected != 0 {
-                level.seal()?;
+                level.seal(&mut usage)?;
             } else {
                 drop(level);
                 fs::remove_file(self.dir.path().join(format!("level-{h}")))?;
@@ -234,11 +241,12 @@ impl Writer {
         }
         manifest.write_all(&ticket)?;
         manifest.as_file().sync_all()?;
+        usage.record(manifest.as_file(), MANIFEST_BYTES);
         control.check().map_err(io::Error::other)?;
         manifest.persist_noclobber(self.dir.path().join("manifest"))?;
         File::open(self.dir.path())?.sync_all()?;
         File::open(self.dir.path().parent().ok_or_else(|| io::Error::other("missing generation parent"))?)?.sync_all()?;
-        Ok(self.dir.into_path())
+        Ok((self.dir.into_path(), usage))
     }
 }
 

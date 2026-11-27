@@ -19,6 +19,8 @@ struct Extent {
 #[derive(Clone, Copy, Debug)]
 pub struct KvSpillUsage {
     pub capacity: KvSpillCapacity,
+    /// Filesystem blocks charged at reservation.
+    pub allocated_file_bytes: Option<u64>,
     pub read_bytes: u64,
     pub written_bytes: u64,
     pub verified_rows: u64,
@@ -47,6 +49,19 @@ pub struct KvSpillCapacity {
     pub disk_bytes: u64,
     pub largest_occurrence_bytes: u64,
     pub checksum_bytes: u64,
+}
+
+impl KvSpillCapacity {
+    pub(crate) fn check_budget(&self, host_budget: u64, disk_budget: u64) -> TirResult<()> {
+        let host = self.host_payload_bytes;
+        let disk = self.disk_bytes;
+        if disk > disk_budget || host > host_budget {
+            return Err(error(format!(
+                "requires {host} KV host payload bytes and {disk} disk bytes, budgets {host_budget} and {disk_budget}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 struct Placement {
@@ -124,22 +139,17 @@ impl KvSpill {
         let plan = exec.plan;
         let Placement { extents, by_occurrence, capacity } = Placement::new(plan, positions)?;
         let disk = capacity.disk_bytes;
-        let host = capacity.host_payload_bytes;
         let count = positions as usize;
-        if disk > disk_budget || host > host_budget {
-            return Err(error(format!(
-                "requires {host} KV host payload bytes and {disk} disk bytes, budgets {host_budget} and {disk_budget}"
-            )));
-        }
+        capacity.check_budget(host_budget, disk_budget)?;
         let file = tempfile::tempfile().map_err(error)?;
-        if disk != 0 {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, disk).map_err(error)?;
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            return Err(error("disk reservation unavailable on this platform"));
-        }
-        let mut pager =
-            Self { file, extents, by_occurrence, usage: KvSpillUsage { capacity, read_bytes: 0, written_bytes: 0, verified_rows: 0 } };
+        crate::node::qf1::storage::reserve_file(&file, disk).map_err(error)?;
+        let allocated_file_bytes = crate::node::qf1::storage::allocated_file_bytes(&file);
+        let mut pager = Self {
+            file,
+            extents,
+            by_occurrence,
+            usage: KvSpillUsage { capacity, allocated_file_bytes, read_bytes: 0, written_bytes: 0, verified_rows: 0 },
+        };
         for (k, e) in pager.extents.iter_mut().enumerate().filter(|(_, e)| e.row_bytes != 0) {
             e.digests.try_reserve_exact(count).map_err(error)?;
             e.digests.resize(count, [0; 32]);

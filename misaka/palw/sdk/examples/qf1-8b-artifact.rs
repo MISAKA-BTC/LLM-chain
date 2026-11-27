@@ -57,14 +57,14 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Size an Original from the validated fixed-scale header without reading payload bytes.
-fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
+fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, archive: Option<&Path>) -> Result<()> {
     use kaspa_consensus_core::{
         palw_qf1::{self, ReadoutBinding},
         palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
         palw_tir_class_v1::{PALW_TIR_CLASS_VERSION_V1, PalwTirClassV1},
         palw_tir_step_v1::PalwTirStepSpaceV1,
     };
-    use misaka_palw_tir_exec::node::{TirWeightStoreV1, qf1::body_spool_bytes, tir_executor_storage_need_v1};
+    use misaka_palw_tir_exec::node::{TirWeightStoreV1, qf1::retained_original_capacity, tir_executor_storage_need_v1};
     palw_qf1::check_capacity(prompt, limit)?;
     let file = misaka_palw_tir_artifact::PalwTirContainerV1::open(path)?;
     let expected = misaka_palw_sdk::qf1_local::program()?;
@@ -89,14 +89,31 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
     let shape = space.job_shape(&ctx)?;
     let exec = misaka_palw_tir_exec::TirPlan::compile(&file.program)?;
     let kv_placement = misaka_palw_tir_exec::node::qf1::kv_spill_capacity(&exec, shape.positions)?;
-    let body = body_spool_bytes(&space, prompt, limit)?;
-    let tiles = space.running_commit_tiles(&shape, shape.positions);
-    let chunks = palw_qf1::readout_chunks::record_count(limit)?;
-    let max_trace_leaves = u64::try_from(tiles)? + u64::from(chunks) + u64::from(limit) + 3;
-    let retained_bytes = misaka_palw_tir_exec::node::qf1::retained_trace_file_bytes(body, chunks, max_trace_leaves)?;
-    let original_bytes = retained_bytes
-        .checked_add(misaka_palw_tir_exec::node::qf1::retained_value_bytes(prompt, limit)?)
-        .ok_or("QF1 retained Original size overflow")?;
+    let streamed = misaka_palw_tir_exec::node::memory::qf1_streamed_executor_storage_need(&space, &exec, &ctx, &placement)?;
+    let retained = retained_original_capacity(&space, prompt, limit, streamed)?;
+    let total_host = budget.checked_add(retained.execution_host_bytes).ok_or("standalone host reservation overflow")?;
+    let disk = retained
+        .spool_file_bytes
+        .checked_add(retained.retained_original_bytes)
+        .and_then(|n| n.checked_add(kv_placement.disk_bytes))
+        .ok_or("QF1 scratch and Original extent overflow")?;
+    let volumes = archive
+        .map(|dir| {
+            let scratch = disk - retained.retained_original_bytes;
+            misaka_palw_tir_exec::node::qf1::storage_capacity(scratch, Some((dir, retained.retained_original_bytes)))
+        })
+        .transpose()?;
+    let volume_rows = volumes.as_ref().map(|volumes| {
+        volumes
+            .iter()
+            .map(|v| {
+                json!({
+                    "directory":v.directory.to_string_lossy(),"required_file_bytes":v.required_file_bytes,"available_bytes":v.available_bytes,
+                    "shortfall_bytes":v.shortfall_bytes()
+                })
+            })
+            .collect::<Vec<_>>()
+    });
     let kv = space
         .hist_instances()
         .iter()
@@ -117,11 +134,15 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
             "scope":"qf1_original_capacity","payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
-            "streamed_weight_and_kv_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_streamed_executor_storage_need(&space,&exec,&ctx,&placement)?,
+            "streamed_weight_and_kv_executor_quote_bytes":streamed,
+            "backend": if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
+            "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
+            "streamed_retained_execution_host_bytes": retained.execution_host_bytes,
+            "streamed_retained_process_host_bytes":total_host, "retained_run_logical_file_bytes":disk, "storage_volumes":volume_rows,
             "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
             "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
             "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
-            "logical_history_bytes":kv,"body_spool_bytes":body,"max_trace_leaves":max_trace_leaves,"retained_trace_file_bytes":retained_bytes,"retained_original_file_bytes":original_bytes,
+            "logical_history_bytes":kv,"body_spool_bytes":retained.body_bytes,"max_trace_leaves":retained.trace_leaves,"retained_trace_file_bytes":retained.retained_trace_bytes,"retained_original_file_bytes":retained.retained_original_bytes,
             "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
         })
     );
@@ -324,16 +345,18 @@ fn replay(
                 "read_bytes": usage.read_bytes,
                 "written_bytes": usage.written_bytes,
                 "verified_rows": usage.verified_rows,
-                "disk_reserved_bytes": usage.capacity.disk_bytes,
+                "disk_reserved_bytes": usage.capacity.disk_bytes, "allocated_file_bytes_at_reservation":usage.allocated_file_bytes,
                 "host_payload_quote_bytes": usage.capacity.host_payload_bytes
             })
         });
         let trace_result = json!({
             "retained_generation": run.retained_generation,
+            "retained_files":run.retained_files.map(|u|json!({"logical_bytes":u.logical_bytes,"allocated_bytes_after_seal":u.allocated_bytes})),
             "trace_count": run.roots[3].count(),
             "attempt": kaspa_hashes::Hash::from_bytes([0;32]).to_string(),
             "kv_io": kv_io,
             "complete_replay": options.expected.is_some(),
+            "spool_allocated_file_bytes_at_reservation":spool.and_then(|s|s.allocated_file_bytes),
             "spool_reserved_bytes": spool.map(|s|s.reserved_bytes),
             "spool_written_bytes": spool.map(|s|s.written_bytes),
             "spool_file_backed": spool.map(|s|s.file_backed),
@@ -534,7 +557,22 @@ fn main() -> Result<()> {
         [cmd, dir, attempt, count, root, ticket, kind, index] if cmd == "open-original" => {
             open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,Some((ticket,kind)))
         }
-        [cmd, file, prompt, limit, budget] if cmd == "plan" => plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?),
+        [cmd, file, prompt, limit, budget, backend @ ..] if cmd == "plan" => {
+            let (backend, archive) = match backend {
+                [rest @ .., flag, dir] if flag=="--storage" => (rest, Some(Path::new(dir))),
+                other => (other,None),
+            };
+            match backend {
+                [] => (),
+                [name] if name == "cpu" => (),
+                [name, heap] if name == "metal" => {
+                    misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(heap.parse()?)?;
+                    misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?;
+                }
+                _ => return Err("plan backend must be cpu or metal <heap-budget-bytes>".into()),
+            }
+            plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, archive)
+        }
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, RunOptions::default())
         }
@@ -549,7 +587,7 @@ fn main() -> Result<()> {
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
-            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|metal <heap-budget-bytes>] [--storage <archive-parent>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",

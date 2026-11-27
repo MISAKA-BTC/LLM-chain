@@ -4,6 +4,8 @@
 pub mod cost_review;
 pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillUsage, kv_spill_capacity};
 mod progress;
+pub(crate) mod storage;
+pub use storage::{RetainedFileUsage, VolumeCapacity, storage_capacity};
 mod trace;
 use super::{TirArtifactV1, memory, positive_court::greedy_index};
 use crate::{NodeValue, Slice, StepSink, TirExecutor};
@@ -23,8 +25,8 @@ use std::time::Instant;
 
 use trace::Trace;
 pub use trace::{
-    LocalTrace, RetainedOriginal, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes,
-    recover_retained_generations, retained_trace_file_bytes, retained_value_bytes,
+    LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage,
+    body_spool_bytes, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes,
 };
 
 /// Cooperative local execution control. Clones cancel the same bound runs.
@@ -321,23 +323,21 @@ impl<'a> LocalInstance<'a> {
             }
             (None, _) => memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?,
         };
-        // One position of i16 rows + chunk records (including Vec growth),
-        // compression scratch, and the canonical token result.
-        let row_bytes = (2 * ROLES * WIDTH) as u64;
-        let chunks = if trace.is_some() { u64::from(palw_qf1::readout_chunks::record_count(limit)?) } else { 0 };
-        let extra = row_bytes
-            + 32768
-            + u64::from(limit) * size_of::<u32>() as u64
-            + 2 * chunks * size_of::<palw_qf1::readout_chunks::HashChunk>() as u64;
-        let quote = need
-            .checked_add(extra)
-            .and_then(|n| n.checked_add(trace.as_deref().map_or(0, Trace::buffer_reservation)))
-            .ok_or("QF1 memory quote overflow")?;
+        let quote = execution_reservation(need, limit, trace.as_deref().map(Trace::buffer_reservation))?;
         progress.state.host_quote_bytes = quote;
         let lease = memory::reserve_v1(&memory::memory_reserver_v1(), "tir-qf1-local", self.identity.class, &ctx, quote)?;
         if lease.is_some() {
             progress.state.host_reserved_bytes = quote;
         }
+        let (spool, retained) = trace.as_deref().map_or((0, None), Trace::file_reservations);
+        let kv_disk = if let Some((host, disk)) = self.kv_spill {
+            let capacity = kv_spill_capacity(plan, len + limit - 1).map_err(|e| e.to_string())?;
+            capacity.check_budget(host, disk).map_err(|e| e.to_string())?;
+            capacity.disk_bytes
+        } else {
+            0
+        };
+        storage::check_storage(spool.checked_add(kv_disk).ok_or("QF1 scratch volume size overflow")?, retained)?;
         if let Some(trace) = trace.as_deref_mut() {
             trace.open_spool(prompt)?;
         }
@@ -427,6 +427,18 @@ impl<'a> LocalInstance<'a> {
     }
 }
 
+fn execution_reservation(need: u64, limit: u32, trace_buffers: Option<u64>) -> Result<u64, String> {
+    // One position of i16 rows + chunk records (including Vec growth),
+    // compression scratch, and the canonical token result.
+    let row_bytes = (2 * ROLES * WIDTH) as u64;
+    let chunks = if trace_buffers.is_some() { u64::from(palw_qf1::readout_chunks::record_count(limit)?) } else { 0 };
+    let extra = row_bytes
+        + 32768
+        + u64::from(limit) * size_of::<u32>() as u64
+        + 2 * chunks * size_of::<palw_qf1::readout_chunks::HashChunk>() as u64;
+    need.checked_add(extra).and_then(|n| n.checked_add(trace_buffers.unwrap_or(0))).ok_or_else(|| "QF1 memory quote overflow".into())
+}
+
 struct Prediction<'a> {
     argmax: (u8, u16),
     selected: Option<u32>,
@@ -497,6 +509,51 @@ mod control_tests {
         assert_eq!(pool.usage().reserved_bytes, path.metadata().unwrap().len());
         drop(mapped);
         assert_eq!(pool.usage().reserved_bytes, 0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn retained_capacity_covers_early_eos_and_matches_runtime_host_quote() {
+        let models = tempfile::tempdir().unwrap();
+        let generations = tempfile::tempdir().unwrap();
+        let path = models.path().join("fixture.palwtir");
+        let norm = prediction_fixture::write(&path, false, true, [8; 64]);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let prompt = [9, 2];
+        let limit = 3;
+        let host_observed = std::sync::Mutex::new(0);
+        let instance = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
+        let class = artifact.class().unwrap();
+        let facts = PalwTirJobFactsV1::of(&class, &instance.space.program, instance.identity.class);
+        let ctx = palw_tir_job_context_v1(&facts, (prompt.len() as u32, limit));
+        let kv = kv_spill_capacity(artifact.plan(), 4).unwrap();
+        let working = memory::qf1_spilled_executor_storage_need(&instance.space, artifact.plan(), &ctx).unwrap();
+        let plan = retained_original_capacity(&instance.space, prompt.len() as u32, limit, working).unwrap();
+        let instance = instance
+            .with_kv_spill(kv.host_payload_bytes, kv.disk_bytes)
+            .unwrap()
+            .with_retained_trace(generations.path(), plan.retained_original_bytes)
+            .unwrap()
+            .with_trace_spool_bytes(plan.body_bytes as usize)
+            .unwrap()
+            .with_progress_observer(|s, _| {
+                *host_observed.lock().unwrap() = s.host_quote_bytes;
+            });
+        let run = instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).unwrap();
+        assert_eq!(*host_observed.lock().unwrap(), plan.execution_host_bytes);
+        assert_eq!(run.spool.unwrap().reserved_bytes, plan.spool_file_bytes);
+        assert_eq!(run.answer.stop, Stop::Eos);
+        assert!(run.roots[3].count() < plan.trace_leaves);
+        use std::os::unix::fs::MetadataExt;
+        let metas =
+            std::fs::read_dir(run.retained_generation.unwrap()).unwrap().map(|e| e.unwrap().metadata().unwrap()).collect::<Vec<_>>();
+        let actual: u64 = metas.iter().map(|m| m.len()).sum();
+        let allocated: u64 = metas.iter().map(|m| m.blocks() * 512).sum();
+        let reported = run.retained_files.unwrap();
+        assert_eq!(reported.logical_bytes, actual);
+        assert_eq!(reported.allocated_bytes, Some(allocated));
+        assert!(actual < plan.retained_original_bytes);
     }
 
     #[test]

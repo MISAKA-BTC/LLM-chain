@@ -24,6 +24,9 @@ impl SpoolPlan {
     fn on_disk(self) -> bool {
         cfg!(any(target_os = "linux", target_os = "macos")) && self.limit > IO_BYTES
     }
+    pub(super) fn file_bytes(self) -> u64 {
+        if self.on_disk() { self.limit as u64 } else { 0 }
+    }
     pub(super) fn host_bytes(self) -> u64 {
         if self.on_disk() { (IO_BYTES + MAX_RECORD + 2 * size_of::<blake2b_simd::State>()) as u64 } else { self.limit as u64 }
     }
@@ -34,6 +37,8 @@ pub struct TraceSpoolUsage {
     pub reserved_bytes: u64,
     pub written_bytes: u64,
     pub file_backed: bool,
+    /// Filesystem blocks charged at reservation. Zero for a memory spool.
+    pub allocated_file_bytes: Option<u64>,
 }
 
 enum Storage {
@@ -44,6 +49,7 @@ enum Storage {
 
 pub(super) struct BodySpool {
     storage: Storage,
+    allocated_file_bytes: Option<u64>,
     limit: usize,
     used: usize,
 }
@@ -59,9 +65,10 @@ impl BodySpool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if plan.on_disk() {
             let file = tempfile::tempfile().map_err(|e| format!("QF1 create trace spool: {e}"))?;
-            rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, plan.limit as u64)
+            super::super::storage::reserve_file(&file, plan.limit as u64)
                 .map_err(|e| format!("QF1 reserve {} trace spool bytes: {e}", plan.limit))?;
             return Ok(Self {
+                allocated_file_bytes: super::super::storage::allocated_file_bytes(&file),
                 storage: Storage::File(BufWriter::with_capacity(IO_BYTES, file), Box::new(blake2b_simd::State::new())),
                 limit: plan.limit,
                 used: 0,
@@ -69,11 +76,12 @@ impl BodySpool {
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(plan.limit).map_err(|_| "QF1 reserve trace memory")?;
-        Ok(Self { storage: Storage::Memory(bytes), limit: plan.limit, used: 0 })
+        Ok(Self { storage: Storage::Memory(bytes), allocated_file_bytes: Some(0), limit: plan.limit, used: 0 })
     }
 
     pub(super) fn usage(&self) -> TraceSpoolUsage {
         TraceSpoolUsage {
+            allocated_file_bytes: self.allocated_file_bytes,
             reserved_bytes: self.limit as u64,
             written_bytes: self.used as u64,
             file_backed: !matches!(self.storage, Storage::Memory(_)),

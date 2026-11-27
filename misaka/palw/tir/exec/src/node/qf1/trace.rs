@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
         self, Stop, TreeBuilder, TreeKind, TreeRoot,
         readout_chunks::{HashChunk, record_count},
     },
-    palw_tir_step_v1::PalwTirJobShapeV1,
+    palw_tir_step_v1::{PalwTirJobShapeV1, PalwTirStepSpaceV1},
 };
 use misaka_palw_tir::{DType, TirError, TirErrorKind, TirResult};
 use spool::{BodySpool, SpoolPlan};
@@ -24,6 +24,7 @@ pub struct LocalTrace {
     pub spool: Option<TraceSpoolUsage>,
     pub kv_spill: Option<super::KvSpillUsage>,
     pub retained_generation: Option<std::path::PathBuf>,
+    pub retained_files: Option<super::RetainedFileUsage>,
     pub answer: LocalAnswer,
     pub roots: [TreeRoot; 4],
     pub ticket: [u8; 32],
@@ -64,11 +65,11 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn new(instance: &LocalInstance<'_>, len: u32, steps: u32, cap: u64) -> Result<Self, String> {
+    fn new(space: &PalwTirStepSpaceV1, len: u32, steps: u32, cap: u64) -> Result<Self, String> {
         palw_qf1::check_capacity(len, steps)?;
         let positions = len + steps - 1;
         let shape = PalwTirJobShapeV1 { prefill: len, positions };
-        let tiles = instance.space.running_commit_tiles(&shape, positions);
+        let tiles = space.running_commit_tiles(&shape, positions);
         let chunks = record_count(steps)?;
         let count = tiles.saturating_add(u128::from(chunks) + u128::from(steps) + 3);
         if count > u128::from(cap) {
@@ -111,10 +112,56 @@ pub fn body_spool_bytes(
     u64::try_from(bytes).map_err(|_| "QF1 body spool exceeds byte address space".into())
 }
 
+/// Worst-case retained Original at the registered generation limit. File sizes
+/// are logical payloads; the host reservation includes the supplied executor
+/// working envelope and excludes the separately held model placement.
+pub struct RetainedOriginalCapacity {
+    pub trace_leaves: u64,
+    pub body_bytes: u64,
+    pub spool_file_bytes: u64,
+    pub retained_trace_bytes: u64,
+    pub retained_original_bytes: u64,
+    pub execution_host_bytes: u64,
+}
+
+pub fn retained_original_capacity(
+    space: &PalwTirStepSpaceV1,
+    prompt: u32,
+    limit: u32,
+    executor_working_bytes: u64,
+) -> Result<RetainedOriginalCapacity, String> {
+    let layout = Geometry::new(space, prompt, limit, u64::MAX)?;
+    let body_bytes = body_spool_bytes(space, prompt, limit)?;
+    let spool = SpoolPlan::new(body_bytes, isize::MAX as usize)?;
+    let retained_trace_bytes = retained_trace_file_bytes(body_bytes, layout.chunks, layout.count)?;
+    let retained_original_bytes =
+        retained_trace_bytes.checked_add(retained_value_bytes(prompt, limit)?).ok_or("QF1 retained Original size overflow")?;
+    let buffers = buffer_bytes(layout.count, Some(spool), archive::writer_buffer_bytes(layout.count.next_power_of_two()));
+    Ok(RetainedOriginalCapacity {
+        trace_leaves: layout.count,
+        body_bytes,
+        spool_file_bytes: spool.file_bytes(),
+        retained_trace_bytes,
+        retained_original_bytes,
+        execution_host_bytes: super::execution_reservation(executor_working_bytes, limit, Some(buffers))?,
+    })
+}
+
+fn buffer_bytes(leaves: u64, spool: Option<SpoolPlan>, archive_buffers: u64) -> u64 {
+    // Five Merkle paths at most (frontier and four openings) for Metal retry.
+    let mark = if crate::fused::metal::metal_enabled() {
+        let levels = u64::from(leaves.next_power_of_two().ilog2()) + 1;
+        4096 + 5 * 64 * levels
+    } else {
+        0
+    };
+    mark + spool.map_or(0, |s| s.host_bytes()) + archive_buffers
+}
+
 impl LocalInstance<'_> {
     /// Logical TRACE length for a disclosure on this concrete layout.
     pub fn trace_leaf_count(&self, prompt_len: u32, answer_len: u32, cap: u64) -> Result<u64, String> {
-        Ok(Geometry::new(self, prompt_len, answer_len, cap)?.count)
+        Ok(Geometry::new(&self.space, prompt_len, answer_len, cap)?.count)
     }
 }
 
@@ -158,12 +205,12 @@ impl Trace {
         let len = u32::try_from(prompt.len()).map_err(|_| "QF1 prompt length")?;
         // Reserve worst-case capacity before doing any numerical work; a short
         // claimed answer does not loosen the original registration budget.
-        Geometry::new(instance, len, limit, cap)?;
+        Geometry::new(&instance.space, len, limit, cap)?;
         let steps = request.answer_len;
         if steps > limit {
             return Err("QF1 trace answer exceeds original limit".into());
         }
-        let layout = Geometry::new(instance, len, steps, cap)?;
+        let layout = Geometry::new(&instance.space, len, steps, cap)?;
         let stop_index = layout.count - 2 - u64::from(layout.chunks);
         let tree = TreeBuilder::with_openings(
             s,
@@ -231,17 +278,11 @@ impl Trace {
     }
 
     pub(super) fn buffer_reservation(&self) -> u64 {
-        // During a retryable position keep at most five cloned Merkle paths
-        // (frontier plus four openings), or one producer checksum checkpoint.
-        let mark_bytes = if crate::fused::metal::metal_enabled() {
-            let levels = u64::from(self.layout.count.next_power_of_two().ilog2()) + 1;
-            4096 + 5 * 64 * levels
-        } else {
-            0
-        };
-        mark_bytes
-            + self.spool_plan.map_or(0, |plan| plan.host_bytes())
-            + self.archive_plan.as_ref().map_or(0, |plan| plan.host_bytes())
+        buffer_bytes(self.layout.count, self.spool_plan, self.archive_plan.as_ref().map_or(0, |p| p.host_bytes()))
+    }
+
+    pub(super) fn file_reservations(&self) -> (u64, Option<(&std::path::Path, u64)>) {
+        (self.spool_plan.map_or(0, SpoolPlan::file_bytes), self.archive_plan.as_ref().map(archive::Plan::storage))
     }
 
     pub(super) fn open_spool(&mut self, prompt: &[u32]) -> Result<(), String> {
@@ -264,7 +305,7 @@ impl Trace {
             return Err("QF1 recorded body length differs from the executed geometry".into());
         }
         self.spool_usage = Some(usage);
-        let layout = Geometry::new(instance, self.len, steps, cap)?;
+        let layout = Geometry::new(&instance.space, self.len, steps, cap)?;
         let mut tree = TreeBuilder::with_openings(
             self.s,
             TreeKind::Trace,
@@ -428,8 +469,12 @@ impl Trace {
         if self.archive.is_some() {
             progress.record(super::RunPhase::Publish);
         }
-        let retained_generation =
-            self.archive.map(|a| a.publish(self.s, &roots, ticket, &answer, &self.control)).transpose().map_err(|e| e.to_string())?;
+        let (retained_generation, retained_files) = self
+            .archive
+            .map(|a| a.publish(self.s, &roots, ticket, &answer, &self.control))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unzip();
         progress.state.material_durable = retained_generation.is_some();
         let opening = self.opening.map(|(index, record)| TraceOpening { index, record, siblings });
         let stop_opening = TraceOpening {
@@ -443,6 +488,7 @@ impl Trace {
         ];
         Ok(LocalTrace {
             retained_generation,
+            retained_files,
             kv_spill: self.kv_spill,
             spool: self.spool_usage,
             answer,
