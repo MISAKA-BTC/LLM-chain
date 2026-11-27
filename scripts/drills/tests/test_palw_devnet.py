@@ -308,6 +308,24 @@ class DevnetTests(unittest.TestCase):
                         restore(home, image)
                     self.assertEqual(journal.read_bytes(), b'signed')
 
+    def test_volume_admission_serializes_homes_and_checks_planned_growth(self):
+        from palw_devnet_volume import volume_writer
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch('palw_devnet_volume.Path.home', return_value=root), patch(
+                    'palw_devnet_volume.shutil.disk_usage', return_value=SimpleNamespace(free=100)):
+                with volume_writer(root / 'node', 40, 60):
+                    with self.assertRaisesRegex(ValueError, 'another managed devnet writer'):
+                        with volume_writer(root / 'build', 40):
+                            self.fail('second writer admitted')
+                with self.assertRaisesRegex(ValueError, 'planned growth'):
+                    with volume_writer(root / 'models', 40, 61):
+                        self.fail('insufficient space admitted')
+                with volume_writer(root / 'models', 40, 60):
+                    pass
+
     def test_snapshot_caps_include_legacy_and_restore_backups(self):
         from palw_devnet_snapshot import snapshot, restore
         from unittest.mock import patch
