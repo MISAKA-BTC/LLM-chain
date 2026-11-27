@@ -238,6 +238,10 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 DAA 107で、最初の仕事claim 2件のIDと受付ブロックを `getPalwClaimDetail` で照合し、同じtipの3ピアで全応答が一致した。同じtipで各ノードの容量ガードの直近スキャン値は24,555,520 / 18,132,992 / 18,128,896 B、ホスト実空き37,370,204,160 B。全3ピアの処理カウンタは214ブロック・245取引。元の観測値はrun直下の `work-claim-storage-observations.jsonl` に保存した。DAA 119の再照合でも2件ともprovisional、認証pending、割当済みの席は0。bind backstopは各DAA 689・693。この時点の観測では認証までの成否は未確定。
 
+03:48 JSTに同runはheartbeat進行待ちで終了1。 `work/nonce-worker.log` はMetalが累計4,294,967,296 hashを使い切り、787.91秒・263 winning batchesで終了したことを示す。 `controller.log` では容量ガードの作動はfalse、開始時実空き37,363,449,856 B、最低37,354,995,712 B、最大減少8,454,144 B。3 DB・時計・署名済みcloseをその場に保持した。 `0e36437be` で長時間ジョブのnonce予算を残りブロック数と24-bit仕事量から計算し、workerの早期終了を次ターンで検出するよう変更。ドリル試験440件、8.528秒、終了0。長時間再走による修正確認は未実施。
+
+もう一つの条件を実台帳と通常コードで照合した。4クラスを対象とした `getPalwClasses` と同じproducer bondの `getPalwProducerFacts` はrun直下の `pre-maturity-producer-facts.json` に保存した。生成済み2件はbase classに属し、Finalに達してもnative settlementではbase classを除外する。観測時、登録QwenはCandidate、他の非base 2件はPrefetchingで、いずれもproducerの新規claim受付が保留されていた。成熟に算入される通常仕事の経路が成立してから同じ台帳で再開する。
+
 Step 1・2 のv9起点を再確認。現行の `target/debug/examples/tb1-ready-fixture` に順に `--describe-paid-plan fow1-paid-qf1-v1 --quorum`、`NEW_CONFIG fow1-paid-qf1-v1 --quorum`、`--describe NEW_CONFIG fow1-paid-qf1-v1` を渡した。予定・実生成・再読込でgenesisと全予定項目が一致し、生成した8座席のbond・署名鍵・手数料入力は項目ごとに8種類だった。3コマンドと比較は終了0、設定と出力の使用量は412 KiB。EXEC窓は [65, 73, 200048]、PANEL窓は [240048, 300048, 600048]（順にclose blue、release開始DAA、終了DAA）。新規設定だけを生成したため、成熟cutは含まない。
 
 Step 4 の追加実測。下記「常駐holder 2プロセスの自動要求・応答とTCP収録」の初回配送設定で、現行の `target/debug/deps/kaspa_consensus-44da767ddc291312 private_registered_tb1_pending_freeze --ignored --test-threads=1 --nocapture` を実行した。登録tokenizerに `~/.local/share/misaka-t12-handoff/2026-11-22/inputs/misaka-revised-docs.93V32hbU/tokenizer.json`、`RUST_MIN_STACK=67108864` を指定。要求と応答の収録時のUTXOは52・53行で、Pruned新規同期後の応答側rootは `52906b3072aacc1db305d779b819c8f8071291726ed2f6c925ec76e5bd9f4d002d2e2da1cf095501e89c769eb8aaa3f47fbdbd273b0e29ea66449b5b1cea16e9`。再起動と往復reorgの照合、EndのCourt裁定まで14.44秒、終了0。ログはホスト上の `/tmp/misaka-qf1-holder.XT1cdzvG`。有償v9の自然成熟と同一受賞の最終試験は引き続き未実測。
