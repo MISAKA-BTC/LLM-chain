@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unicodedata
 
-from check_decoder_work import check
+from check_decoder_work import check_report
 from measure_worker import measure_worker
 
 
@@ -36,6 +36,16 @@ def comparisons(controls, framed):
             "integer_matches_fp32": sum(r["same_tokens"] for r in variants),
         })
     return comparisons
+
+
+def verified_quality_records(result, jobs, spec):
+    records = []
+
+    def capture(index, record):
+        records.append({key: record[key] for key in ("input_ids", "generated", "work")})
+
+    metadata = check_report(result / "report.json", None, jobs, result / "readout.i32le", spec, observe=capture)
+    return metadata, records
 
 
 def measure(a):
@@ -76,11 +86,9 @@ def measure(a):
             "--publish-job", work / "result", "--prompts", work / "jobs",
             "--kv-host-bytes", str(16 << 20), "--kv-disk-bytes", str(64 << 20),
         ], env=env)
-        product = json.loads((work / "result/report.json").read_bytes())
+        product, framed_records = verified_quality_records(work / "result", jobs, m["spec"])
         if a.metal_buffer_bytes and not product.get("metal", {}).get("answered_calls", 0):
             raise ValueError("Metal was requested but no measured operations ran on the GPU")
-        with (work / "result/readout.i32le").open("rb") as rows:
-            check(product, jobs, rows, m["spec"])
     torch.set_num_threads(a.threads)
     model = transformers.AutoModelForCausalLM.from_pretrained(
         a.source, dtype=torch.float32, attn_implementation="eager", trust_remote_code=False, local_files_only=True).eval()
@@ -110,7 +118,7 @@ def measure(a):
             raise ValueError("unframed control input mismatch")
         controls.append(compare(case, record))
     results = []
-    for (case, variant, job), record in zip(conditions, product["records"], strict=True):
+    for (case, variant, job), record in zip(conditions, framed_records, strict=True):
         result = compare(case, record)
         result.update(variant=variant, attempt=job["attempt"], ticket=record["work"]["ticket"], stop=record["work"]["stop"])
         results.append(result)

@@ -823,9 +823,10 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     pinned_frame = [*opts, "--expect-decoder", framed_spec["digest"], "--trace-positions"]
     products = generate(*pinned_frame, "--prompts", jobs, "--readout-out", rows)
     producer.write_text(json.dumps(products))
-    from check_decoder_work import check as verify_work
+    from check_decoder_work import check as verify_work, check_report
     with rows.open("rb") as stream:
         verify_work(products, fixed_jobs, stream, framed_spec["digest"])
+    assert check_report(producer, None, fixed_jobs, rows, framed_spec["digest"])["decoder_spec"] == framed_spec
     framed_replay = [*pinned_frame, "--prompts", producer, "--replay-readout", rows, "--replay-inputs", jobs]
     assert generate(*framed_replay)["records"] == products["records"]
     # The publication directory appears only after both the report and Readout are ready.
@@ -870,6 +871,8 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert [s["completed_records"] for s in samples] == list(range(count + 1))
     assert all(s["role"] == "producer" and s["total_records"] == count and s["process_memory"]["resident_bytes"] > 0 for s in samples)
     assert published.stat().st_mode & 0o077 == 0
+    verified = check_report(published / "report.json", None, fixed_jobs, published / "readout.i32le", framed_spec["digest"])
+    assert verified["decoder_spec"] == framed_spec
     sealed = json.loads((published / "report.json").read_bytes())
     assert sealed["records"] == products["records"] and (published / "readout.i32le").read_bytes() == rows.read_bytes()
     assert all(stat["verified_rows"] and stat["written_bytes"] for stat in sealed["file_kv"])

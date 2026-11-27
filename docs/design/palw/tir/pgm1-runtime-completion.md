@@ -437,7 +437,7 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 同じ 32 試行で先頭から同一の入力 token が何位置続くかも調べた。SmolLM2 は延べ 3,274 入力位置に対して異なる prefix が 2,974 個あり、同一 prefix の再出現は固定ヘッダで 279 位置、challenge 内で 21 位置あった。`check_decoder_soak.py audit` の `prefill_prefixes` で追試できる。この数は因果的な前処理で共用できる入力の範囲を表し、KV を保持する費用や Ticket・Trace の生成時間を含まない。
 
-保存済みのジョブで同じ集計を再現するには、以下のコマンドを使う。指定した decoder と入力に対する四 Root・Ticket を照合してから JSON を出力する。固定 target 付きの報告には生成時と同じ `--fixed-target` を渡す。
+保存済みのジョブで同じ集計を再現するには、以下のコマンドを使う。指定した decoder と入力に対する四 Root・Ticket を照合してから JSON を出力する。管理形式のレポートは descriptor を別に渡すと 1 回、省略すると 2 回の逐次走査で検査する。FP32 品質比較も同じ検査を行い、判定に使う入力 ID、生成 ID、work だけを各試行から保持する。固定 target 付きの報告には生成時と同じ `--fixed-target` を渡す。
 
 ```sh
 python3 -B "$tools/check_decoder_work.py" producer/report.json jobs.json producer/readout.i32le "$digest" \

@@ -199,6 +199,13 @@ def measure_readout(path, attempts, width):
 
 
 def check_report(path, description, jobs, rows, spec, fixed_target=None, observe=None, readout_hash=None):
+    if description is None:
+        # Managed writers append the descriptor after the record stream. Read it
+        # first so the verifier can start with the independently pinned digest.
+        probe = DecoderReport(path)
+        for record in probe.records():
+            del record
+        description = probe.metadata["decoder_spec"]
     reader = DecoderReport(path)
 
     def records():
@@ -230,20 +237,11 @@ if __name__ == "__main__":
         def capture(index, record):
             attempts.append({"attempt": record["attempt"], "output_ids": record["generated"]})
 
-        if a.descriptor is not None:
-            description = json.loads(a.descriptor.read_bytes())
-            check_report(a.report, description, jobs, a.readout, a.expected_spec, a.fixed_target,
-                         capture if a.measure_readout else None, verified_hash)
-        else:
-            report = json.loads(a.report.read_bytes())
-            description = report["decoder_spec"]
-            with a.readout.open("rb") as rows:
-                check(report, jobs, rows, a.expected_spec, a.fixed_target, verified_hash)
-            if a.measure_readout:
-                for index, record in enumerate(report["records"]):
-                    capture(index, record)
+        description = json.loads(a.descriptor.read_bytes()) if a.descriptor is not None else None
+        metadata = check_report(a.report, description, jobs, a.readout, a.expected_spec, a.fixed_target,
+                                capture if a.measure_readout else None, verified_hash)
         if a.measure_readout:
-            whole, sample = measure_readout(a.readout, attempts, description["width"])
+            whole, sample = measure_readout(a.readout, attempts, metadata["decoder_spec"]["width"])
             require(whole == verified_hash.hexdigest(), "Readout changed after verification")
             print(json.dumps({"readout_sha256": whole, "core_readout": sample}))
         else:
