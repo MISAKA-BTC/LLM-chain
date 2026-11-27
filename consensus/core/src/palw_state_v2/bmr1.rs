@@ -17,6 +17,12 @@ fn receipt_key(model: Hash64, claim: Hash64) -> Vec<u8> {
     bytes
 }
 
+fn cancelled_receipt_key(id: Hash64) -> Vec<u8> {
+    let mut key = b"BMR1/cancelled-receipt/".to_vec();
+    key.extend_from_slice(id.as_byte_slice());
+    key
+}
+
 impl PalwChainStateV2 {
     /// Hash the original claim, spent indices and the native budget that can
     /// still fund a receipt. Limit both claim reads and hashed indices.
@@ -113,9 +119,36 @@ impl PalwChainStateV2 {
     pub fn bmr1_receipt_held(&self, id: Hash64, daa: u64) -> bool {
         let Some(route) = &self.kernel_route else { return false };
         let Some(claim) = self.claim(&id) else { return false };
-        route.aux.contains_key(&(TABLE, receipt_key(claim.class_id, id)))
-            && self.retirement_review(claim.class_id).is_some_and(|review| review.active(daa))
+        route.aux.contains_key(&(TABLE, cancelled_receipt_key(id)))
+            || (route.aux.contains_key(&(TABLE, receipt_key(claim.class_id, id)))
+                && self.retirement_review(claim.class_id).is_some_and(|review| review.active(daa)))
     }
+}
+
+/// Called by the retirement fold with the authenticated execution cut.
+pub(super) fn cancel_receipts(
+    builder: &mut TransitionBuilder<'_>,
+    opening: crate::palw_tb1::mad2_admission::review::Record,
+    signed: crate::palw_bmr1::ReceiptScope,
+    now: u64,
+) -> Result<(), PalwStateV2Error> {
+    let model = opening.terms.model;
+    let invalid = PalwStateV2Error::DeltaMismatch("BMR1 receipt cancellation differs from signed review");
+    if !opening.active(now) || builder.state.retirement_review(model) != Some(opening) {
+        return Err(invalid);
+    }
+    let mut cancellations = Vec::new();
+    if builder.state.collect_bmr1_receipt_scope(model, review_hold::PRIVATE_UNWIND_UNITS, Some(&mut cancellations))? != signed {
+        return Err(invalid);
+    }
+    for right in cancellations {
+        if builder.state.bond_budget().and_then(|b| b.claim_row(&right.claim)).is_some_and(|row| row.open) {
+            builder.bond_budget_close_v1(&right.claim, now)?;
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &cancelled_receipt_key(right.claim), Some(&opening.terms.case_id))?;
+        builder.write_kernel_row(TABLE, receipt_key(model, right.claim), None)?;
+    }
+    Ok(())
 }
 
 pub(super) fn enroll_receipt(builder: &mut TransitionBuilder<'_>, claim: &PalwClaimStateV2, id: Hash64) -> Result<(), PalwStateV2Error> {

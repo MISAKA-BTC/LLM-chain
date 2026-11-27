@@ -2272,6 +2272,19 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     assert!(matches!(spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 2)),
         Err(PalwStateV2Error::QuantumOutOfRange { index: 2, .. })));
     assert!(!reviewing.state.bmr1_receipt_held(id, case.terms.deadline));
+    let mut retirement = TransitionBuilder::new(&reviewing.state, &p, false, false, false, false, &extras);
+    let root_before = retirement.state.state_root();
+    assert!(bmr1::cancel_receipts(&mut retirement, case, sibling_scope, 131).is_err());
+    assert_eq!(retirement.state.state_root(), root_before);
+    bmr1::cancel_receipts(&mut retirement, case, partial, 131).unwrap();
+    assert_eq!(retirement.state.bmr1_receipt_scope(model, 0).unwrap().claims, 0);
+    assert!(retirement.state.bmr1_receipt_spend_held(id, 1, case.terms.deadline));
+    assert!(!retirement.state.bmr1_receipt_spend_held(id, 0, case.terms.deadline));
+    assert_eq!(retirement.state.claim(&id), first.claim(&id));
+    let budget = retirement.state.bond_budget().unwrap().claim_row(&id).unwrap();
+    assert!(!budget.open);
+    assert_eq!(budget.consumed.reward_sompi, drawn);
+    assert!(bmr1::cancel_receipts(&mut retirement, case, partial, 131).is_err());
     let mut legacy = certify_fp_claim(&p, 40, 2);
     legacy.kernel_route = init.state.kernel_route.clone();
     let mut old_review = TransitionBuilder::new(&legacy, &p, false, false, false, false, &extras);
