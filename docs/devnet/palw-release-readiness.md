@@ -228,6 +228,8 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 - Step 5 `b4c9a8b9b`、`2940388bb`。 `python3 scripts/drills/collect_paid_launch_evidence.py TRIAL_DIR RELAY.json SETTLEMENT.json STOPPED.json RESTORE.json SUMMARY.json` で独立した各段階の結果を、同一job・受賞block・genesis・P2P ID・tip/rootに照合する。元JSONのSHA-256、UTXO行数、決済frontier、PrunedのIBD・再起動・枝切替、物理回収がそろった場合に要約を書き出す。公開候補の判定には各Stepの実行結果と継続負荷試験が別途必要。
 - Step 4 `39efb415e`。Step 3の有償決済済み停止Archivalを `tfo3-consumed-receipt --compare-virtual-utxos --paid-archive-handoff CONFIG SALT CLAIM AWARD TIP STOPPED_ARCHIVAL_DB` で渡せる。v9の新規受賞は公開1席のreplay receiptを生成する。全用途別lotを同一台帳で比較するには別claimの旧Gate C担保、有罪裁定で実回収した記録の同居が必要。これらの正の件数は未実測。
 - 定期pruning `0e2429db8`、`e55550f9f`。Prunedノードは60秒ごとに期限切れprefix履歴を最大64件回収し、満杯だった時だけ1秒後に次のバッチを試す。各回でIBD・完了済みcheckpoint・PALW snapshotを再確認し、保留理由と実回収件数をdebugログに出す。期限切れ129件と期限当日1件を使う実タイマーfixtureを追加。再現フィルタは `periodic_prefix_gc_runs_while_the_node_is_idle -- --ignored --test-threads=1`。新しい実装の回収速度と実ディスク効果は一括検証待ち。
+- 実空きと回収判定 `6954996e0`、`4c285554b`、`bc48e5c7e`。retentionの定期GC・容量GCはunlinkした割当bytesと前後のvolume実空きを記録する。容量回収中に共有extent等で実際のheadroomが増えなければ、別の回収対象へ進む。元の不足量を次の回収依頼の上限とし、計測不能時は回収を中断する。対象回帰 `reported_unlinks_without_measured_headroom_do_not_end_pressure_recovery` は一括実行待ち。
+
 
 
 - 一括ビルド前の追加容量回収。作業worktreeのCargoロック下で既存の中間成果物1,172件をAPFS透過圧縮し、SHA-256・長さ・mode・所有者・mtimeを照合した。対象割当減少2,633,768,960 B、同一volumeの実空き6,789,160,960 → 9,069,801,472 B（約6.32 → 8.45 GiB）。この時間帯は別worktreeでもCargoが動作。S3・VM世代の追加削除0。計測明細 `~/.local/share/misaka-devnet-maintenance/prebuild-compression-1795784882121900000.json`。12.25 GiBの運転開始条件は未達。
