@@ -39,6 +39,7 @@ pub struct AwardReceipt {
     pub panel: u64,
     pub bft: u64,
     pub bft_authority: Hash64,
+    pub bft_paid: bool,
     pub deadline: u64,
     pub gross_atoms: u128,
     pub lp_atoms: u128,
@@ -60,6 +61,10 @@ fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
 }
 
 impl PalwChainStateV2 {
+    pub fn moe3_service_plan(&self, period: u64) -> Option<(Hash64, crate::palw_tb1::mad2_admission::service::Plan)> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'f', &period.to_be_bytes()))
+    }
+
     pub fn moe3_award_receipt(&self, claim: Hash64) -> Option<AwardReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))
     }
@@ -176,9 +181,14 @@ pub(super) fn apply(
     let allocation = reservation.allocation();
     let budget = allocation.models[&model];
     let authority = builder.state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
+    let period = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
+    let service = parent.moe3_service_plan(period);
+    if service.as_ref().is_some_and(|(owner, plan)| *owner != authority.block || plan.period != period || plan.payees.is_empty()) {
+        return Err(bad("MOE3 service plan differs from source authority"));
+    }
     let receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
         miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
-        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block,
+        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: service.is_some(),
         deadline: slot.quote.deadline, gross_atoms: quote.gross_atoms, lp_atoms: quote.lp_atoms, miner_atoms: quote.miner_atoms };
     let atoms = builder.state.moe3_position_atoms(model, payment.miner).checked_add(receipt.miner_atoms)
         .ok_or(bad("MOE3 holder atoms overflow"))?;
@@ -189,6 +199,11 @@ pub(super) fn apply(
         let payload = builder.state.bond(&bond).ok_or(bad("MOE3 Panel payee missing"))?.payout_payload;
         if parent.bond(&bond).map(|row| row.payout_payload) != Some(payload) { return Err(bad("MOE3 Panel destination changed")); }
         builder.add_panel_payout(payload, amount)?;
+    }
+    if let Some((_, plan)) = service {
+        for (payee, amount) in plan.payments(receipt.bft) {
+            builder.add_panel_payout(payee, amount)?;
+        }
     }
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&quote.after))?;
     builder.write_kernel_row_encoded_v1(TABLE, &position(model, payment.miner), Some(&atoms))?;

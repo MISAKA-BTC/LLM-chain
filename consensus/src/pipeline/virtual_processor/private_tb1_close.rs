@@ -118,6 +118,7 @@ impl VirtualStateProcessor {
                 | kaspa_consensus_core::palw_tb1::qf1_work_carrier::FINAL_TAG
                 | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
                 | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::service::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::retirement::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::review::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::control::TAG
@@ -187,7 +188,7 @@ impl VirtualStateProcessor {
             }
             return Ok(());
         }
-        if self.private_common_admission && matches!(tag, mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
+        if self.private_common_admission && matches!(tag, mad2_admission::service::TAG | mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
             let state = parent_state()?;
             if let Some((marker, update)) = state.common_admission_update(
                 &template.block.transactions, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score,

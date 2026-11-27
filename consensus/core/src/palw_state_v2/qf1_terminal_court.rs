@@ -82,7 +82,8 @@ impl NativeWireScanV1 for crate::palw_bmr1::Purpose {
 wire_struct!(crate::palw_bmr1::Lot; PalwBondKeyV2, Hash64, u64, Hash64, crate::palw_bmr1::Purpose, u64, Option<u64>, bool, u64);
 wire_struct!(crate::palw_bmr1::RetirementLotScope; Hash64, u32, u128, u128);
 wire_struct!(crate::palw_bmr1::OpeningAssets; review::Record, AdmissionAuthorityReceipt, [u8; 64], crate::palw_bmr1::RetirementLotScope, MarketAmounts);
-wire_struct!(super::moe3_award::AwardReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, Hash64, u64, u128, u128, u128);
+wire_struct!(crate::palw_tb1::mad2_admission::service::Plan; Hash64, u64, Vec<Hash64>);
+wire_struct!(super::moe3_award::AwardReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, Hash64, bool, u64, u128, u128, u128);
 wire_struct!(MarketAmounts; u128, u128, u128, u128, u128, u128, u128);
 wire_struct!(ReadoutMetadata; Hash64, u16, [Hash64; ROLES]);
 wire_struct!(AdmissionProposal; Hash64, Hash64, Hash64, Hash64, ReadoutMetadata, Hash64, Hash64, Option<Hash64>, Hash64, u64, u64, u64);
@@ -160,8 +161,9 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
-    if let Some(rest) = key.strip_prefix(b"MOE3") {
+    if let Some(rest) = key.strip_prefix(b"MOE3") && matches!(rest.len(), 9 | 33 | 65 | 133) {
         return match (rest.first(), rest.len()) {
+            (Some(b'f'), 9) => <(Hash64, crate::palw_tb1::mad2_admission::service::Plan)>::scan_native_wire_v1(frame),
             (Some(b'r'), 65) => super::moe3_award::AwardReceipt::scan_native_wire_v1(frame),
             (Some(b'p'), 133) => u128::scan_native_wire_v1(frame),
             (Some(b'w' | b's'), 65) | (Some(b'a'), 33) => Hash64::scan_native_wire_v1(frame),
@@ -249,6 +251,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
     Moe3Award(Box<super::moe3_award::Award>),
+    Moe3ServicePlan { authority: Hash64, plan: crate::palw_tb1::mad2_admission::service::Plan },
     AdmissionAuthority(AdmissionAuthorityReceipt),
     CommonAuthority { receipt: AdmissionAuthorityReceipt, genesis_models: Vec<(Hash64, Hash64)> },
     AdmissionOpening(Proposal),
@@ -747,6 +750,14 @@ pub(super) fn fold_terminal_court(
         return Err(mismatch("QF1 terminal Court outside the private profile"));
     }
     let (ruling, resolves, relation, filing) = match update {
+        Qf1TerminalUpdate::Moe3ServicePlan { authority, plan } if builder.extras.private_common_admission => {
+            use crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
+            if selected_parent != Some(plan.parent) || point.daa_score / PERIOD_DAA + 1 != plan.period
+                || builder.state.mad2_admission_authority().map(|a| a.block) != Some(authority)
+                || builder.state.moe3_service_plan(plan.period).is_some()
+            { return Err(mismatch("MOE3 service plan changed")); }
+            return builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_award::row(b'f', &plan.period.to_be_bytes()), Some(&(authority, plan)));
+        }
         Qf1TerminalUpdate::CommonOpening(p) if builder.extras.private_common_admission => {
             return super::common_admission::record_opening(builder, point, &p);
         }

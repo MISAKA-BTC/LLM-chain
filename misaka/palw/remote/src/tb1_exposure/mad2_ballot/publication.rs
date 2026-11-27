@@ -100,6 +100,31 @@ impl AdmissionRoster<'_> {
         }
     }
 
+    /// Publish payout directions for the next BFT service period, bound to
+    /// this enrollment and the same selected parent used by every signer.
+    pub fn service_plan_payload(&self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment,
+        plan: &mad2_admission::service::Plan, rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        use mad2_admission::service;
+        let epoch = stable_import_epoch(native)?;
+        let parent = native.get_sink();
+        let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
+            .ok_or_else(|| invalid("missing BFT service enrollment"))?;
+        if plan.parent != parent || plan.payees.len() != self.keys.len() || rows.len() > self.keys.len()
+            || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
+            || authority.marker != self.commitment(enrollment.max_roster)?
+        { return Err(invalid("BFT service plan differs from enrollment")); }
+        let mut bytes = service::TAG.to_vec();
+        borsh::to_writer(&mut bytes, plan)?;
+        self.append_yes_witness(&mut bytes, parent, rows);
+        let tx = kaspa_consensus_core::tx::Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes);
+        let daa = native.get_header(parent).map_err(io::Error::other)?.daa_score;
+        service::Plan::verify(std::slice::from_ref(&tx), self.network(), authority, parent, daa)
+            .ok_or_else(|| invalid("invalid BFT service authorization"))?;
+        if native.get_sink() != parent || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(tx.payload)
+    }
+
     /// Assemble the separate case-control quorum against the current native enrollment.
     pub fn retirement_review_payload(
         &self,

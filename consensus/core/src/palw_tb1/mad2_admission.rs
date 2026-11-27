@@ -3,6 +3,7 @@
 pub mod control;
 pub mod review;
 pub mod retirement;
+pub mod service;
 pub mod registration;
 use super::mad2_authority::AdmissionAuthorityReceipt;
 use super::mad2_quorum::{Witness, verify_rows};

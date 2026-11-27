@@ -151,6 +151,10 @@ impl PalwChainStateV2 {
         crate::palw_tb1::candidate_carriage::admission_transition_tag(txs, true, true).ok()??;
         let authority = self.mad2_admission_authority()?;
         let route = self.kernel_route.as_ref()?;
+        if let Some((plan, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
+            if self.moe3_service_plan(plan.period).is_some() { return None; }
+            return Some((marker, Qf1TerminalUpdate::Moe3ServicePlan { authority: authority.block, plan }));
+        }
         if let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms))
         {
             if let Some(model) = case.opening_model() {
@@ -342,10 +346,11 @@ pub(super) fn apply_retirement(
     {
         return Err(invalid());
     }
+    let record = retirement::Record { ballot, quorum, block: point.block, daa: point.daa_score };
+    record.burned_misaka_sompi().ok_or(PalwStateV2Error::Overflow("BMR1 total burned MISAKA"))?;
     let opening = review.opening.review;
     bmr1::cancel_receipts(builder, opening, ballot.receipts, point.daa_score)?;
     bmr1::review_hold::burn_lots(builder, opening, ballot.lots)?;
-    let record = retirement::Record { ballot, quorum, block: point.block, daa: point.daa_score };
     builder.write_kernel_row(TABLE, key(b'n', &ballot.model.as_bytes()), None)?;
     builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-model/", ballot.model), Some(&record))?;
     builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-root/", ballot.artifact), Some(&ballot.model))
