@@ -91,13 +91,18 @@ pub struct MultiConsensusManagementStore {
 
 impl MultiConsensusManagementStore {
     pub fn new(db: Arc<DB>) -> Self {
-        let mut store = Self {
+        let mut store = Self::open_existing(db);
+        store.init();
+        store
+    }
+
+    /// Read an existing management database without initializing missing metadata.
+    pub fn open_existing(db: Arc<DB>) -> Self {
+        Self {
             db: db.clone(),
             entries: CachedDbAccess::new(db.clone(), CachePolicy::Count(16), DatabaseStorePrefixes::ConsensusEntries.into()),
             metadata: CachedDbItem::new(db, DatabaseStorePrefixes::MultiConsensusMetadata.into()),
-        };
-        store.init();
-        store
+        }
     }
 
     fn init(&mut self) {
@@ -113,7 +118,7 @@ impl MultiConsensusManagementStore {
     pub fn active_consensus_dir_name(&self) -> StoreResult<Option<String>> {
         let metadata = self.metadata.read()?;
         match metadata.current_consensus_key {
-            Some(key) => Ok(Some(self.entries.read(key.into()).unwrap().directory_name)),
+            Some(key) => Ok(Some(self.entries.read(key.into())?.directory_name)),
             None => Ok(None),
         }
     }
@@ -746,6 +751,20 @@ impl ConsensusFactory for Factory {
 #[cfg(test)]
 mod g14_orphan_dir_tests {
     use super::*;
+
+    #[test]
+    fn stopped_reader_uses_active_generation_while_staging_exists() {
+        use kaspa_database::prelude::ConnBuilder;
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("meta")).build().unwrap();
+        assert!(MultiConsensusManagementStore::open_existing(db.clone()).active_consensus_dir_name().is_err());
+        let mut writer = MultiConsensusManagementStore::new(db.clone());
+        let ConsensusEntryType::New(active) = writer.active_consensus_entry().unwrap() else { panic!("expected empty store") };
+        writer.save_new_active_consensus(active.clone()).unwrap();
+        let staging = writer.new_staging_consensus_entry().unwrap();
+        assert_ne!(active.directory_name, staging.directory_name);
+        assert_eq!(MultiConsensusManagementStore::open_existing(db).active_consensus_dir_name().unwrap(), Some(active.directory_name));
+    }
 
     #[test]
     fn archival_mode_survives_cold_reopen_without_another_metadata_write() {

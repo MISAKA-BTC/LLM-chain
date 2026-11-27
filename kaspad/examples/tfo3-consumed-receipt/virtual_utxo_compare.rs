@@ -9,12 +9,34 @@ use kaspa_muhash::MuHash;
 use serde_json::json;
 use std::{collections::HashSet, error::Error, ffi::OsString, fs, path::Path, sync::Arc};
 
+fn open_read_only(path: &Path) -> Result<Arc<DB>, Box<dyn Error>> {
+    let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
+    let mut options = rocksdb::Options::default();
+    options.set_max_open_files(32);
+    let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, path, false)?;
+    Ok(Arc::new(DB::new(inner, guard)))
+}
+
+fn active_database(datadir: &Path) -> Result<std::path::PathBuf, Box<dyn Error>> {
+    use kaspa_consensus::consensus::factory::MultiConsensusManagementStore;
+    let meta = open_read_only(&datadir.join("meta"))?;
+    let directory = MultiConsensusManagementStore::open_existing(meta).active_consensus_dir_name()?
+        .ok_or("stopped peer has no active consensus generation")?;
+    let root = datadir.join("consensus").canonicalize()?;
+    let path = root.join(&directory).canonicalize()?;
+    if path.parent() != Some(root.as_path()) || path.file_name() != Some(std::ffi::OsStr::new(&directory)) {
+        return Err("active generation is outside its consensus directory".into());
+    }
+    Ok(path)
+}
+
 pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     use kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store;
     use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
     let archive_only = args.first().is_some_and(|flag| flag == "--paid-archive-handoff");
+    let datadirs = args.first().is_some_and(|flag| flag == "--paid-handoff-datadirs");
     let (args, paid) = match args {
-        [flag, config, salt, claim, award, rest @ ..] if archive_only || flag == "--paid-handoff" => {
+        [flag, config, salt, claim, award, rest @ ..] if archive_only || datadirs || flag == "--paid-handoff" => {
             let config = fs::canonicalize(config)?;
             let salt = salt.to_str().ok_or("invalid salt")?;
             let params = kaspad_lib::private_integration::private_paid_qf1_params(&salt.parse()?, &config)?;
@@ -36,16 +58,14 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     let mut stores = Vec::new();
     let mut expected = None;
     let mut applied_root = None;
-    for path in paths {
-        let path = fs::canonicalize(Path::new(path))?;
+    let paths = paths.iter().map(|path| {
+        if datadirs { active_database(Path::new(path)) } else { Ok(fs::canonicalize(path)?) }
+    }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    for path in &paths {
         if !seen.insert(path.clone()) {
             return Err("expected three distinct databases".into());
         }
-        let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
-        let mut options = rocksdb::Options::default();
-        options.set_max_open_files(32);
-        let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, path, false)?;
-        let db = Arc::new(DB::new(inner, guard));
+        let db = open_read_only(path)?;
         if let Some((_, _, params, claim, award)) = &paid {
             let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing paid state rules".into()) };
             let (block, state) = DbPalwStateV2Store::new(db.clone(), Empty).load_tip(&bundle.state)?.ok_or("missing applied tip")?;

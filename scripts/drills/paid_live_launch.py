@@ -86,12 +86,12 @@ def stopped_handoff(paid, final, reader):
     # The owner calls this only after the process handles for all three peers exited.
     databases = []
     for i in range(3):
-        files = list((paid.work / f'db-{i}').glob('*/datadir/consensus/consensus-*/CURRENT'))
-        require(len(files) == 1, f'cannot identify one stopped consensus generation for peer {i}')
-        databases.append(files[0].parent)
+        files = list((paid.work / f'db-{i}').glob('*/datadir/meta/CURRENT'))
+        require(len(files) == 1, f'cannot identify the stopped network management DB for peer {i}')
+        databases.append(files[0].parent.parent)
     claim, launch = final['result']['claim'], final['launch']
     paid.check()
-    raw = subprocess.check_output([reader, '--compare-virtual-utxos', '--paid-handoff', paid.work / 'config',
+    raw = subprocess.check_output([reader, '--compare-virtual-utxos', '--paid-handoff-datadirs', paid.work / 'config',
                                    '1f' * 32, claim, launch['awardBlock'], launch['selectedTip'], *databases],
                                   timeout=max(1, paid.deadline - monotonic()))
     evidence = json.loads(raw)
