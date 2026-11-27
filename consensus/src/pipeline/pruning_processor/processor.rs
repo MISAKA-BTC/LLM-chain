@@ -302,7 +302,7 @@ impl PruningProcessor {
             // Trivially true (and skipped) on every network with no V2 bundle.
             if !self.virtual_processor.palw_pruning_point_allowed_v2(new_pruning_point) {
                 info!(
-                    "Pruning point movement to {new_pruning_point} is above the PALW safe frontier — history under trial is not                      prunable; keeping {current_pruning_point}"
+                    "Pruning point retained at {current_pruning_point} after PALW deferred candidate {new_pruning_point}"
                 );
                 return true;
             }

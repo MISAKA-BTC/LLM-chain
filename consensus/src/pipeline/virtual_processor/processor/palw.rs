@@ -1047,14 +1047,21 @@ impl VirtualStateProcessor {
         let state = match store.load_tip_retained_v1(state_params) {
             Ok(Some((_, state))) => state,
             Ok(None) => return true,
-            Err(_) => return false,
+            Err(error) => {
+                warn!("PALW pruning held: candidate={candidate_point} reason=STATE_UNREADABLE error={error}");
+                return false;
+            }
         };
         let Ok(header) = self.headers_store.get_header(candidate_point) else {
+            warn!("PALW pruning held: candidate={candidate_point} reason=HEADER_UNREADABLE");
             return false;
         };
         // G14 lane closure G-K4 (dormant: rows exist only past the kernel route's fence): a segmented claim's served parts live only
         // in block bodies, so pruning never passes the first block that served one while that claim is still convictable.
-        if state.kernel_route().and_then(|route| route.served_material_pruning_ceiling_v1()).is_some_and(|c| header.blue_score > c) {
+        if let Some(bound) = state.kernel_route().and_then(|route| route.served_material_pruning_ceiling_v1())
+            && header.blue_score > bound
+        {
+            info!("PALW pruning held: candidate={candidate_point} reason=MATERIAL_RETENTION_ACTIVE ceiling={bound}");
             return false;
         }
         if self.private_moe2_registration_from.is_some()
@@ -1065,7 +1072,10 @@ impl VirtualStateProcessor {
                 self.exec_reservation_anchor_score(&state, tip, close, slot, reservation)
             });
             match ceiling {
-                Ok(Some(bound)) if header.blue_score > bound => return false,
+                Ok(Some(bound)) if header.blue_score > bound => {
+                    info!("PALW pruning held: candidate={candidate_point} reason=EXEC_RESERVATION_ACTIVE ceiling={bound}");
+                    return false;
+                }
                 Err(reason) => {
                     warn!("PALW pruning held at candidate {candidate_point}: {reason}");
                     return false;
@@ -1089,17 +1099,27 @@ impl VirtualStateProcessor {
                     return false;
                 }
             };
-            if progress.is_some_and(|ceiling| header.blue_score > ceiling) {
+            if let Some(bound) = progress && header.blue_score > bound {
+                info!("PALW pruning held: candidate={candidate_point} reason=CLAIM_RETENTION_ACTIVE ceiling={bound}");
                 return false;
             }
         }
         // Gate C also preserves the lowest frontier a conviction could restore.
         // Below Gate C the ordinary frontier still applies after the claim-local check.
         if gate_c {
-            return kaspa_consensus_core::palw_security_certification_v1::palw_frontier_rollback_bound_v1(&state, state_params)
-                .is_none_or(|ceiling| header.blue_score <= ceiling);
+            if let Some(bound) = kaspa_consensus_core::palw_security_certification_v1::palw_frontier_rollback_bound_v1(&state, state_params)
+                && header.blue_score > bound
+            {
+                info!("PALW pruning held: candidate={candidate_point} reason=FRONTIER_ROLLBACK_BOUND ceiling={bound}");
+                return false;
+            }
+            return true;
         }
-        kaspa_consensus_core::palw_fork_authority_v2::pruning_point_allowed_v2(header.blue_score, frontier)
+        let allowed = kaspa_consensus_core::palw_fork_authority_v2::pruning_point_allowed_v2(header.blue_score, frontier);
+        if !allowed {
+            info!("PALW pruning held: candidate={candidate_point} reason=SAFE_FRONTIER_NOT_ADVANCED frontier={frontier:?}");
+        }
+        allowed
     }
 
     /// **ADR-0042 Decision 10's consumer: what this block's PALW carve is, and whether anyone may
