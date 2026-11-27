@@ -291,6 +291,8 @@ pub struct Args {
     /// fault. A budget below the class's floor (its always-set plus one token's experts) is
     /// refused at startup, by name and with the numbers.
     pub palw_class_resident_bytes: Option<u64>,
+    /// Per-class explicit weight budget with file-backed dense projection rows for TIR.
+    pub palw_class_streamed_bytes: Option<u64>,
     /// **How long the producer keeps its own ATTEMPT captures, in minutes.** Seats license an
     /// attempt claim by replaying its block's job (ADR-0084 Decision 7), and a court or a
     /// data-availability accusation that later asks this node for a pruned capture is answered from
@@ -1027,6 +1029,7 @@ impl Default for Args {
             palw_token_table: Vec::new(),
             palw_class_cache_bytes: 0,
             palw_class_resident_bytes: None,
+            palw_class_streamed_bytes: None,
             palw_attempt_retention_minutes: 60,
             palw_riders: 0,
             palw_redemption_auth_dir: None,
@@ -3125,6 +3128,14 @@ pub fn cli() -> Command {
                 ),
         )
         .arg(
+            Arg::new("palw-class-streamed-bytes")
+                .long("palw-class-streamed-bytes")
+                .value_name("bytes")
+                .value_parser(clap::value_parser!(u64).range(1..))
+                .conflicts_with("palw-class-resident-bytes")
+                .help("Per-class weight budget in bytes. TIR streams compatible dense projections from disk. Qwen3.6 uses its resident weight tiers."),
+        )
+        .arg(
             Arg::new("palw-class-resident-bytes")
                 .long("palw-class-resident-bytes")
                 .value_name("bytes")
@@ -4274,6 +4285,7 @@ impl Args {
                 .map(|v| v.cloned().collect())
                 .unwrap_or(defaults.palw_token_table),
             palw_class_cache_bytes: m.get_one::<u64>("palw-class-cache-bytes").copied().unwrap_or(defaults.palw_class_cache_bytes),
+            palw_class_streamed_bytes: m.get_one::<u64>("palw-class-streamed-bytes").copied().or(defaults.palw_class_streamed_bytes),
             palw_class_resident_bytes: m.get_one::<u64>("palw-class-resident-bytes").copied().or(defaults.palw_class_resident_bytes),
             palw_riders: m.get_one::<u32>("palw-riders").copied().unwrap_or(defaults.palw_riders),
             palw_redemption_auth_dir: m.get_one::<String>("palw-redemption-auth-dir").cloned().or(defaults.palw_redemption_auth_dir),
@@ -4589,6 +4601,14 @@ impl Args {
         }
 
         args.apply_profile();
+        if args.palw_class_streamed_bytes == Some(0)
+            || (args.palw_class_streamed_bytes.is_some() && args.palw_class_resident_bytes.is_some())
+        {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                "palw-class-streamed-bytes requires a positive byte count and cannot be combined with palw-class-resident-bytes",
+            ));
+        }
         Ok(args)
     }
 

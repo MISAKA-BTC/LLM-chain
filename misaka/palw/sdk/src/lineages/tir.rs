@@ -65,6 +65,7 @@ pub fn tir_residency_policy_v1(residency: PalwWeightResidencyV1) -> TirResidency
     match residency {
         PalwWeightResidencyV1::PageCache => TirResidencyPolicyV1::PageCache,
         PalwWeightResidencyV1::Bytes(b) => TirResidencyPolicyV1::Bytes(b),
+        PalwWeightResidencyV1::BytesWithTirProjectionTiles(b) => TirResidencyPolicyV1::StreamedBytes(b),
         PalwWeightResidencyV1::FifthOfTheWeights => TirResidencyPolicyV1::FifthOfTheWeights,
         PalwWeightResidencyV1::FifthWithin(spare) => TirResidencyPolicyV1::FifthWithin(spare),
     }

@@ -1351,7 +1351,14 @@ pub fn load_class_holdings_v1(
             // 4 KiB at a time — and handed to the holding the lineage builds, against what the host can
             // spare now. A file this process holds already never reaches here (the map above answers),
             // so the other service's load locks nothing twice.
-            let prepin = crate::palw_artifact_pin::prepin_file_v1(p, sdk.lineage_id_for_file_v1(p), host_available_bytes_v1());
+            let lineage = sdk.lineage_id_for_file_v1(p);
+            let prepin = if matches!(policy, misaka_palw_sdk::PalwWeightResidencyV1::BytesWithTirProjectionTiles(_))
+                && lineage.as_deref() == Ok(misaka_palw_sdk::lineages::tir::TIR_LINEAGE_ID_V1)
+            {
+                Err(crate::palw_artifact_pin::PalwPinOutcomeV1::NotEligible("file-backed TIR projection tiles"))
+            } else {
+                crate::palw_artifact_pin::prepin_file_v1(p, lineage, host_available_bytes_v1())
+            };
             let loaded = sdk.load_artifact_with(p, policy);
             crate::palw_artifact_pin::settle_prepin_v1(role, p, prepin, &loaded);
             // What this holding took of the spare bytes: a Qwen3.6 mapping's budget, an IR class's
@@ -1580,6 +1587,17 @@ pub fn palw_class_residency_within_share_v1(
     share: Option<u64>,
 ) -> misaka_palw_sdk::PalwWeightResidencyV1 {
     palw_class_residency_beside_the_attempt_v1(resident_bytes, share, 0)
+}
+
+pub(crate) fn configured_class_residency(args: &crate::args::Args, attempt_reserve: u64) -> misaka_palw_sdk::PalwWeightResidencyV1 {
+    match args.palw_class_streamed_bytes {
+        Some(bytes) => misaka_palw_sdk::PalwWeightResidencyV1::BytesWithTirProjectionTiles(bytes),
+        None => palw_class_residency_beside_the_attempt_v1(
+            args.palw_class_resident_bytes,
+            crate::args::palw_host_share_bytes_v1(args),
+            attempt_reserve,
+        ),
+    }
 }
 
 /// **The residency policy with the ATTEMPT carved out of the share first** (ADR-0151 follow-up,

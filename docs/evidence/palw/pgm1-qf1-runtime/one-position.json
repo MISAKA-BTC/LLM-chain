@@ -1,0 +1,125 @@
+{
+  "scope": "Private local QF1 Original conformance, one prediction position",
+  "runtime_commit": "1a26be8d6",
+  "command": "qf1-8b-artifact trace <artifact> <input-json> 1 32000000 <mapped|67108864> <cpu|metal>",
+  "input_ids": [
+    151644
+  ],
+  "context_seed_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+  "generation_limit": 1,
+  "leaf_cap": 32000000,
+  "requested_trace_opening": 1,
+  "opening_verified_each_run": true,
+  "host": {
+    "cpu_gpu": "Apple M1 Max",
+    "logical_cpus": 10,
+    "memory_bytes": 34359738368,
+    "os": "macOS 26.7.1 (25G241)",
+    "rustc": "1.93.0",
+    "profile": "workspace dev, metal feature",
+    "physical_io_and_thermal": "not sampled",
+    "cache": "OS-managed, not flushed; concurrent builds; timings diagnostic only"
+  },
+  "common": {
+    "trace": {
+      "roots": [
+        "b80bfd37a02f7659fed597e5c1f4ae44d60717d2988f82104f6a6f544d661b3c6aef393503b37bd20de61983b84345242781f07e7ae45ea30d0c1740b158d834",
+        "a236cec43faef2cb5310095a11093ddcf1d3c4d630416b9280d1874df9f3978354ccd93b2667b158dea6f8e91a822107d7f3e6d175748a79460344a32acf33ff",
+        "362be1ce0bf102584f69b5f1e440a228305dfd9e1df7d949294dece639b30e67fdc481e04bf07dd55ea0b7c663a305a586969192f5d41209d22802d3ccccc727",
+        "8c2625112ff28b96d73fd479401f99cde23dfa7733a9026f8c92314053b1d40e927cdb69efab2e422dd9539f26e2311ff3928ce68bf56226345d32b5d69dfeab"
+      ],
+      "ticket": [
+        157,
+        57,
+        185,
+        72,
+        76,
+        227,
+        171,
+        100,
+        119,
+        191,
+        29,
+        59,
+        200,
+        27,
+        190,
+        12,
+        73,
+        253,
+        43,
+        85,
+        70,
+        111,
+        247,
+        58,
+        56,
+        196,
+        228,
+        12,
+        151,
+        151,
+        29,
+        64
+      ]
+    },
+    "readout_z": "7396ec964142b5fde93a75e6d3d6cf5e97a84b33936121bb1d1f308d1ce98afe84c688db035c4a798e3d385621c4811129b60b86441fcac56f05f56a9d877adc",
+    "output_ids": [
+      101902
+    ],
+    "stop": "Limit",
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+    "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+    "processed_positions": 1,
+    "graph_ir_root": "006e9a624990b0f994deb373df58950b335c257439224f6fe9b042e5ef722105b631216ad5cd6e18260ab10cf57814f68c359c61f296df8329cbbbfad3f50895",
+    "layout_digest": "7f138b1fa15e708ef66fa4fcd8580d996ed05067fb945af37cf3124116f693eba0364db448e4f021165293fa455bf6797c265f0adebc6711c6831359da942ef8",
+    "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+    "inventory_leaves": 1721967,
+    "artifact_bytes": 8833559232
+  },
+  "runs": {
+    "streamed_metal": {
+      "weight_budget_bytes": 67108864,
+      "open_ms": 64138,
+      "execution_ms": 5988,
+      "metal_dispatches": 3645,
+      "metal_fallbacks": 0,
+      "weight_store": {
+        "gathered_read_bytes": 26632,
+        "logical_read_bytes": 16401650440,
+        "pinned_bytes": 15359744,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "peak_rss_bytes": 82886656,
+      "peak_process_footprint_bytes": 62833408
+    },
+    "mapped_cpu": {
+      "weight_budget_bytes": null,
+      "open_ms": 16636,
+      "execution_ms": 37227,
+      "metal_dispatches": 0,
+      "metal_fallbacks": 0,
+      "weight_store": null,
+      "peak_rss_bytes": 8883421184,
+      "peak_process_footprint_bytes": 40655544
+    },
+    "streamed_cpu": {
+      "weight_budget_bytes": 67108864,
+      "open_ms": 31817,
+      "execution_ms": 18161,
+      "metal_dispatches": 0,
+      "metal_fallbacks": 0,
+      "weight_store": {
+        "gathered_read_bytes": 26632,
+        "logical_read_bytes": 16401650440,
+        "pinned_bytes": 15359744,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "peak_rss_bytes": 70205440,
+      "peak_process_footprint_bytes": 55214656
+    }
+  }
+}

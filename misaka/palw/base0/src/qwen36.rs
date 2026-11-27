@@ -246,6 +246,8 @@ pub enum Qwen36ResidencyPolicyV1 {
     PageCache,
     /// Hold at most this many bytes of weights, the pinned always-set included.
     Bytes(u64),
+    /// Explicit byte budget. TIR classes can stream dense projection rows; Qwen3.6 uses its existing row residency.
+    BytesWithTirProjectionTiles(u64),
     /// Hold at most a fifth of the artifact's weight bytes — the ratio ADR-0112 certifies.
     FifthOfTheWeights,
     /// **The default where the node has measured what it can spare** (ADR-0112 Decision 2,
@@ -263,7 +265,7 @@ impl Qwen36ResidencyPolicyV1 {
     pub fn budget_for(self, weight_bytes: u64) -> Option<u64> {
         match self {
             Self::PageCache => None,
-            Self::Bytes(b) => Some(b),
+            Self::Bytes(b) | Self::BytesWithTirProjectionTiles(b) => Some(b),
             Self::FifthOfTheWeights => Some(weight_bytes.div_ceil(QWEN36_RESIDENT_FRACTION_DENOMINATOR_V1)),
             Self::FifthWithin(spare) => Some(weight_bytes.div_ceil(QWEN36_RESIDENT_FRACTION_DENOMINATOR_V1).min(spare)),
         }

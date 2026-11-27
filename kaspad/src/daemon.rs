@@ -1753,9 +1753,8 @@ Do you confirm? (y/n)";
                         // The attempt is carved out of the share before the weights are budgeted
                         // (ADR-0151 follow-up): what this producer class needs for one attempt,
                         // from the class table, comes off first.
-                        class_residency: crate::palw_backends::palw_class_residency_beside_the_attempt_v1(
-                            args.palw_class_resident_bytes,
-                            crate::args::palw_host_share_bytes_v1(args),
+                        class_residency: crate::palw_backends::configured_class_residency(
+                            args,
                             crate::palw_backends::palw_producer_attempt_reserve_v1(
                                 &palw_court.expect("a ConsensusV2 bundle was matched above"),
                                 Some(class_id),
@@ -2124,9 +2123,8 @@ Do you confirm? (y/n)";
                         // duty maps the file first sets its residency, so a panel in a producing process
                         // budgets the weights around this process's attempt exactly as the producer would.
                         // A panel-only node reserves nothing.
-                        class_residency: crate::palw_backends::palw_class_residency_beside_the_attempt_v1(
-                            args.palw_class_resident_bytes,
-                            crate::args::palw_host_share_bytes_v1(args),
+                        class_residency: crate::palw_backends::configured_class_residency(
+                            args,
                             if args.palw_produce {
                                 crate::palw_backends::palw_producer_attempt_reserve_v1(
                                     &court,
