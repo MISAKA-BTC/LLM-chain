@@ -191,6 +191,24 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             close, close_file = submit('close', clients[0], built)
             slot = built['slot']
             claim = original_block = work = attempt = None
+        def consumers(stage, tip):
+            template = json.loads(args.replay.read_text())
+            template.update(close_block=str(close_file.resolve()),slot=slot,
+                            operation=dict(stage='consumer_state',original_block=str(original_block.resolve())))
+            spec = save(stage+'-consumer-request.json', template)
+            native = from_state(clients[0],tip,'--execute-paid-qf1',spec)
+            opening = accepted_certificates(clients,args.fixture,args.config,args.output,tip,close,profile=profile)
+            row = native['result']
+            require(row['point'] == opening['point'] and row['claim'] == claim and native['attempt'] == attempt,
+                    'consumer state differs from the selected job')
+            if stage == 'pending':
+                keys = ('gateCertified','certifiedPayment','roundFinal','execCredited','workPaid','execSettled',
+                        'fundingTemplate','marketAward','workOwner','attemptOwner','replayVerified')
+                require(not any(row[k] for k in keys), 'pending Original advanced a consumer')
+            else:
+                require(row['replayVerified'] and row['workOwner'] == row['attemptOwner'] == claim, 'Final rights differ from Original')
+            return save(stage+'-consumers.json',dict(selectedChild=tip, opening=opening, consumers=row))
+
         for stage, client, template in [('original',clients[0],args.original),('replay',clients[1],args.replay),('final',clients[0],args.final)]:
             if resume and stage == 'original':
                 continue
@@ -203,6 +221,8 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 spec['operation']['original_block'] = str(original_block.resolve())
                 condition = (lambda row: row['draw'] and len(row['draw']) == 1) if stage == 'replay' else (lambda row: row['replayVerified'] and row['daa'] >= row['drawDeadline'])
                 tip, audit = wait_state(client, condition, close, claim)
+            if stage == 'replay':
+                consumers('pending',tip)
             if stop_at_mature and stage == 'replay':
                 certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
                 require(certificates['certificates'] and audit['original'][0] == json.loads(original_block.read_text())['header']['hash']
@@ -228,6 +248,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             elif stage == 'final':
                 work = packet['work']
         tip, _ = wait_state(clients[2], lambda row: row.get('workOwner') == row.get('attemptOwner') == claim, close, claim, work, attempt)
+        consumers('final',tip)
         rows = [from_state(c, tip, '--read-paid-qf1', close, claim, work, attempt) for c in clients]
         require(all(r == rows[0] for r in rows), 'peer Final state differs')
         certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile='fow1-paid-qf1-v1')

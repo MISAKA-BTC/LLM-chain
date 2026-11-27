@@ -237,6 +237,7 @@ struct Execution {
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Original { owner_seed: PathBuf, producer_seed: PathBuf, producer_bond: TransactionOutpoint, fees: [Funding; 3] },
+    ConsumerState { original_block: PathBuf },
     Replay { original_block: PathBuf, panel_seed: PathBuf, fee: Funding },
     Final { original_block: PathBuf, fees: [Funding; 3] },
     Award { original_block: PathBuf, source_block: PathBuf, fees: [Funding; 3] },
@@ -393,6 +394,32 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
                 fund(&config, c, producer_consent_payload(&producer_bond, &consent))?,
             ];
             serde_json::json!({"won":true,"marker":claim,"claim":claim,"z":hex(&answer.z),"answer":answer.tokens,"ticket":hex(&body.ticket),"transactions":txs})
+        }
+        Operation::ConsumerState { original_block } => {
+            let (reference, _, _) = read_original(&original_block)?;
+            let original = accepted_body(&original_block, 64 << 20)?;
+            let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "Original reference missing")?;
+            let bytes = disclosure()?;
+            let disclosed = bytes.strip_prefix(qf1_work_carrier::TAG.as_slice()).ok_or("wrong work disclosure tag")?;
+            let work = qf1_work_carrier::resolve_certified_work(&chain, state, source, &close, &original, disclosed)
+                .map_err(|e| format!("cannot resolve signed QF1 work: {e:?}"))?;
+            let subject = work.certification_subject();
+            let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+                return Err("missing Gate C policy".into());
+            };
+            serde_json::json!({
+                "point":point.block, "claim":reference.claim, "work":work.key(),
+                "gateCertified":subject.is_security_certified(state, &bundle.state, point.daa_score),
+                "certifiedPayment":subject.certified_payment(state, &bundle.state, point.daa_score).is_some(),
+                "roundFinal":state.round_finals().1.values().any(|r|r.claim_id == reference.claim),
+                "execCredited":state.private_moe2_attempt_work(&attempt).is_some(),
+                "workPaid":state.private_moe2_work_claim(&work.key()).is_some(),
+                "execSettled":state.private_moe2_exec_settlement(&reference.claim).is_some(),
+                "fundingTemplate":state.moe3_template_original(reference, point.daa_score).is_ok(),
+                "marketAward":state.moe3_terminal_award(reference.claim, &attempt).is_some(),
+                "workOwner":state.qf1_final_work_owner(work.key()), "attemptOwner":state.qf1_final_attempt_owner(&attempt),
+                "replayVerified":state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::ReplayVerified)
+            })
         }
         Operation::Replay { original_block, panel_seed, fee } => {
             let (reference, original, accepted) = read_original(&original_block)?;

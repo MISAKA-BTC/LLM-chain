@@ -1,6 +1,7 @@
 """Seal one cleanly stopped, in-place pre-replay cut of the real paid rehearsal."""
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from paid_moe3_source import publish
@@ -11,9 +12,13 @@ RETAINED = ('close-block.json', 'original-block.json', 'close-submitted.json', '
 
 def digest(path):
     with path.open('rb') as stream:
+        before = os.fstat(stream.fileno())
         h = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024*1024), b''):
             h.update(chunk)
+        after = path.stat()
+        require(os.path.samestat(before, after) and before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns,
+                'checkpoint input changed while being hashed')
         return h.hexdigest()
 
 
@@ -39,7 +44,7 @@ def journal_cut(root):
 def job_terms(job):
     fields = ('decode_limit','max_leaves','deadline_exclusive','quote_deadline','limits','price_limits','fee_cap')
     return dict(launchAward=bool(job.get('launch_award')), terms={k:job[k] for k in fields}, job=digest(Path(job['job'])), tokenizer=digest(Path(job['tokenizer'])),
-                artifact=str(Path(job['artifact']).resolve()))
+                artifact=str(Path(job['artifact']).resolve()), artifactSha256=digest(Path(job['artifact'])))
 
 
 def seal(paid, result):
