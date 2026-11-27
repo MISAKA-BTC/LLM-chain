@@ -176,6 +176,9 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 ### Step 1（Round 22）進行中
 
+- 11月27日ユーザー改訂。Step 1〜5の実装を順に進め、全実装が揃った版で検証用バイナリを作成し、各Stepの試験をまとめて行う。既存の途中結果は当時の版の証跡とする。TB1の検証用ビルドは指示を受けてSIGTERMで停止。4ピアの再起動・index再構築・自然成熟後のcertificate受理は未検証。
+- 11月27日の容量回収。停止中のT12で削除許可のあった `mature-sibling-trial.raw` 1件を退役。論理54 GiB、削除直前の実空き8.66 GiB、APFS解放後のビルド前実空き23.37 GiB（差14.71 GiB、同一volumeの他作業を含む）。S3台帳と復元世代の削除0件。旧devnetバイナリ3件の透過圧縮はSHA-256一致、合計割当1,262,735,360 Bから423,964,672 B。別の停止VM `three-peer-court-withdrawals-accepted.raw` は `3d9813034` のゼロ領域回収で論理長70,866,960,384 Bを保持し、割当106,954,752 Bを解放。この割当減とvolume実空きの変化は別に計測した。
+
 - `4e629c480`。TB1の保存アーカイブ `attempt-c713a284082afdac.tar.gz` から短時間復元を実施。初回はpeer 0にUTXO indexが存在せず失敗。indexを保存しているのはpeer 3のみで、通常再開では4台とも `--utxoindex` を指定する。修正後は既存indexを検査・コピーし、欠落分は起動時の再構築対象とする。4台の停止DBを全てコピーしてからノード起動へ進む。復元中も作業volumeの排他と、各ファイルのコピーに同じhostなら12 GiB、別deviceなら512 MiBの下限を適用。あるpeerのコピーに失敗した場合、今回途中まで準備したDBを回収する。
   一時領域の4ピアについて、コピー対象の全通常ファイル（DBのLOCK等は除外）の相対パスとSHA-256が原本に一致。peer順で24件/1,470,171 B、24件/1,663,826 B、24件/1,470,171 B、32件/3,124,089 B（論理量、終了コード0）。保存世代追加0件。再現はアーカイブ展開先の各 `db-N` に対し `PYTHONPATH=scripts/drills python3 -c 'import sys; from pathlib import Path; from tb1_resume_claim import restore_peer; restore_peer(*map(Path, sys.argv[1:]))' "$SOURCE/db-$i" "$SCRATCH/db-$i"`。両親ディレクトリを事前に作成して実行。回帰試験は `python3 -m unittest discover -s scripts/drills/tests -p test_copy_closed_rocksdb.py`（5件）と同じコマンドの `test_tb1_anchor_history.py`（2件）、各終了コード0。今回の復元試験はノード起動前まで。index再構築と自然成熟後の両certificate受理は未検証。
 
