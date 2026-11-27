@@ -17,7 +17,16 @@ async fn publish(rig: &mut Rig, payloads: Vec<Vec<u8>>) -> Hash64 {
 }
 
 #[tokio::test]
-async fn common_model_registration_uses_current_yes_and_creates_one_market() {
+async fn common_model_registration_creates_one_market_without_measurement() {
+    check_common_model_registration(None).await;
+}
+
+#[tokio::test]
+async fn common_model_registration_creates_one_market_with_measurement() {
+    check_common_model_registration(Some(Hash64::from_u64_word(810))).await;
+}
+
+async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     use crate::pipeline::virtual_processor::tests::g14_registration_e2e::{
         common_registration_candidate, private_moe2::arm_private_registration,
     };
@@ -101,7 +110,7 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         registration_ref: registration::registration_ref(&object).unwrap(),
         readout: prediction::readout_metadata(norm, b"unit scale"),
         kernel_contract: registration::active_kernel(&rig.config.params, daa).unwrap(),
-        measurement_ref: None,
+        measurement_ref,
         policy: authority.policy,
         policy_version: authority.version,
         generation: 1,
@@ -125,7 +134,6 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         let proposal = AdmissionProposal {
             generation,
             proposal_id: Hash64::from_u64_word(22 + generation),
-            measurement_ref: (generation != 2).then_some(Hash64::from_u64_word(810)),
             ..proposal
         };
         let anchor = publish(&mut rig, vec![proposal.evidence_payload().unwrap(), candidate.clone()]).await;
@@ -138,7 +146,17 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         let rows =
             signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
         assert!(ballot.assigned_quorum_payload(decision, &rows[..2]).is_err());
-        let block = publish(&mut rig, vec![ballot.assigned_quorum_payload(decision, &rows).unwrap()]).await;
+        let quorum = ballot.assigned_quorum_payload(decision, &rows).unwrap();
+        if generation == 2 {
+            let mut below_quorum = quorum.clone();
+            below_quorum.truncate(below_quorum.len() - size_of::<u32>() - rows[2].signature.as_slice().len());
+            let attempted = publish(&mut rig, vec![below_quorum]).await;
+            let (_, state) = rig.chain.tip_state();
+            assert!(state.common_admission_decision(attempted).is_none());
+            assert!(state.moe3_market(identity.class).is_none());
+            assert!(state.class(&identity.class).is_none());
+        }
+        let block = publish(&mut rig, vec![quorum]).await;
         assert_eq!(ballot.read_quorum(rig.api().as_ref(), block, block, decision, &rows).unwrap(), decision);
         if generation == 3 {
             let (_, state) = rig.chain.tip_state();
