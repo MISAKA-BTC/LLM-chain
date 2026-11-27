@@ -183,6 +183,29 @@
           }
         }
       ]
+    },
+    "shared_layer_cache": {
+      "scope": "QF1 8B Original replay compared to the preceding partial-final-page cases. The 2 x 1025 byte startup probe accounts for the remaining weight copies. Both runs matched the four roots, output, Stop, Readout and external Ticket. Elapsed times include concurrent work.",
+      "cases": [
+        {
+          "device_budget_bytes": 1048576,
+          "gemv_weight_copy_bytes_before": 6106908674,
+          "gemv_weight_copy_bytes_after": 2050,
+          "gemv_aliased_weight_bytes": 35973496832,
+          "peak_device_reserved_bytes": 1048576,
+          "execution_ms": 24671,
+          "fallbacks": 0
+        },
+        {
+          "device_budget_bytes": 8388608,
+          "gemv_weight_copy_bytes_before": 6106908674,
+          "gemv_weight_copy_bytes_after": 2050,
+          "gemv_aliased_weight_bytes": 35973496832,
+          "peak_device_reserved_bytes": 4194304,
+          "execution_ms": 15089,
+          "fallbacks": 0
+        }
+      ]
     }
   }
 }

@@ -57,8 +57,8 @@ impl ProjectionTile {
         Ok(tile)
     }
 
-    pub(crate) fn visit<T>(&self, len: usize, visitor: impl FnOnce(&[u8]) -> T) -> T {
-        let chunk = &self[..len];
+    pub(crate) fn visit<T>(&self, range: std::ops::Range<usize>, visitor: impl FnOnce(&[u8]) -> T) -> T {
+        let chunk = &self[range];
         #[cfg(all(feature = "metal", target_os = "macos"))]
         if let Some(p) = &self.pages {
             // SAFETY: the entire tile stays immutable through completion, including padding after chunk.
@@ -117,7 +117,7 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
     const ROWS: usize = 65;
     let x = vec![3; K];
     let initial = metal_buffer_stats();
-    tile.visit(K * ROWS, |buf| {
+    tile.visit(0..K * ROWS, |buf| {
         // SAFETY: i8 and u8 have identical layout.
         let weights = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), buf.len()) };
         let err = gemv(weights, &x, &mut vec![0; ROWS], &|| {
@@ -133,7 +133,7 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
     for (offset, value) in [(0, 2u8), (1, 5), (0, 11)] {
         tile.fill(value);
         let before = metal_buffer_stats();
-        tile.visit(offset + K * ROWS, |buf| {
+        tile.visit(0..offset + K * ROWS, |buf| {
             let buf = &buf[offset..];
             // SAFETY: i8 and u8 have identical layout, with all bit patterns valid.
             let weights = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), buf.len()) };
@@ -150,7 +150,7 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
         assert_eq!(after.retained_gemv_heap_bytes, 0);
     }
     // Reconfigure between two fenced commands that share the same host mapping.
-    tile.visit(K * ROWS, |buf| {
+    tile.visit(0..K * ROWS, |buf| {
         // SAFETY: i8 and u8 have identical layout.
         let weights = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), buf.len()) };
         let reduced = std::cell::Cell::new(false);

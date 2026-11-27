@@ -382,15 +382,16 @@ Progress also reports shared-to-host readback. These process counters include
 the startup kernel checks. [Streamed projection measurements](../../../evidence/palw/pgm1-qf1-runtime/metal-streamed-activation.json)
 
 On unified-memory Metal, `--metal-shared-weights` opts into shared staging
-for streamed projection tiles. With a runtime configuration, use
+for streamed projection tiles and the reusable layer cache. With a runtime configuration, use
 `metal_shared_weights = true` and select `metal`, `metal-gqa` or
 `gpu-required`. The host weight budget covers the staging mapping.
 The device cap covers the pages visible to the current command and its
 activation/output heap. The runtime lends complete pages until the command
 finishes. A tail starting at a page boundary can borrow its final partial
 page when the full page fits both the staging mapping and the device cap.
-Host cache slices and slices starting between page boundaries use the copying
-path. `gemv_aliased_weight_bytes` counts logical weights read through shared
+The layer cache lends a range only after its fill completes and keeps the
+slab locked until the command finishes. Slabs whose size is not a page
+multiple, static cached prefixes and unaligned slices use the copying path. `gemv_aliased_weight_bytes` counts logical weights read through shared
 pages across dispatches. The device reservation includes any page padding.
 The option is off by default; transfer savings and elapsed time depend on
 the heap size and workload.

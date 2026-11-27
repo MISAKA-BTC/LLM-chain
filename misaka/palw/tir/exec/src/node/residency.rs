@@ -970,14 +970,16 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
         };
         let cached_rows = if let Some(cache) = &self.projections.layer_cache {
             let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.visit(j, layer, rows as usize, k as usize, batch * k as usize, |offset, chunk, hit| {
-                if hit {
-                    self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                } else {
-                    read(offset as u64, chunk)?;
-                }
-                visit(chunk)
-            })?
+            cache.visit(
+                j, layer, rows as usize, k as usize, batch * k as usize,
+                |offset, chunk| read(offset as u64, chunk),
+                |chunk, hit| {
+                    if hit {
+                        self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    }
+                    visit(chunk)
+                },
+            )?
         } else {
             let prefix = self.projections.prefixes.get(&(j, layer)).map_or(&[][..], Vec::as_slice);
             for chunk in prefix.chunks(batch * k as usize) {
@@ -990,7 +992,7 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
             let count = batch.min(rows as usize - first);
             let len = count * k as usize;
             read(first as u64 * k, &mut tile[..len])?;
-            tile.visit(len, &mut *visit)?;
+            tile.visit(0..len, &mut *visit)?;
         }
         self.check_unmodified().map_err(missing)?;
         Ok(true)
