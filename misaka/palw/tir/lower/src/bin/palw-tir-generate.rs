@@ -13,6 +13,8 @@
 mod checkpoint;
 #[path = "palw-tir-generate/job_input.rs"]
 mod job_input;
+#[path = "palw-tir-generate/record_index.rs"]
+mod record_index;
 #[path = "palw-tir-generate/job_output.rs"]
 mod job_output;
 #[cfg(feature = "node-runtime")]
@@ -618,8 +620,8 @@ fn run_loaded(
         );
     }
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
-    let submitted: job_input::JobBatch = job_input::read(prompts, control)?;
-    let recs = submitted.records;
+    let submitted = record_index::open(prompts, control)?;
+    let mut recs = submitted.records;
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
     #[cfg(feature = "node-runtime")]
     let mut kv_usage = Vec::new();
@@ -632,7 +634,7 @@ fn run_loaded(
         }
         readout = Some(ReadoutFile::replay(path, plan)?);
     }
-    job_input::check(a, &recs, frame, readout.as_ref(), vocab, plan.program.history_bound, control)?;
+    job_input::check(a, &mut recs, frame, readout.as_ref(), vocab, plan.program.history_bound, control)?;
     let mut staged_records = if a.publish_job.is_some() {
         Some(
             job_output::Records::open(a.out.as_deref().ok_or("missing staged report path")?, a.output_budget_bytes)
@@ -667,10 +669,8 @@ fn run_loaded(
     {
         return Err("select one checkpoint record in the batch".into());
     }
-    for (record, raw) in recs.into_iter().enumerate() {
-        control.check()?;
-        let parsed: serde_json::Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
-        drop(raw);
+    for record in 0..recs.len() {
+        let parsed: serde_json::Value = recs.consume(record, control)?;
         let r = &parsed;
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
         let framed = frame

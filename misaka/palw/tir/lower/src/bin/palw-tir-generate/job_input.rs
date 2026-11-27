@@ -1,22 +1,10 @@
-//! Keep submitted records encoded until execution. Admission reads only the fields needed
-//! to bind every record to its independent job before the first inference step.
+//! Bind every submitted record to its independent job before the first inference step.
+use super::record_index::{Records, open};
 use super::{Args, AttemptFrame, ExecutionControl, ReadoutFile, token_ids};
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, value::RawValue};
-use std::{
-    collections::HashSet,
-    fs::File,
-    io::{self, BufReader, Read},
-    path::Path,
-};
-
-#[derive(Deserialize)]
-pub(super) struct JobBatch {
-    pub records: Vec<Box<RawValue>>,
-    pub decoder_spec: Option<Value>,
-    #[serde(default)]
-    pub readout: Value,
-}
+use misaka_palw_tir_lower::attempt_frame::attempt_digits;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -27,38 +15,19 @@ struct Inputs {
     work: Value,
 }
 
-#[derive(Deserialize)]
-struct FixedJobs {
-    records: Vec<Inputs>,
-}
-
-struct ControlledFile<'a>(File, &'a ExecutionControl);
-
-impl Read for ControlledFile<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.1.check().map_err(io::Error::other)?;
-        self.0.read(buf)
-    }
-}
-
-pub(super) fn read<T: DeserializeOwned>(path: &Path, control: &ExecutionControl) -> Result<T, String> {
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_reader(BufReader::new(ControlledFile(file, control))).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 pub(super) fn check(
     args: &Args,
-    records: &[Box<RawValue>],
+    records: &mut Records,
     frame: Option<&AttemptFrame>,
     readout: Option<&ReadoutFile<'_>>,
     vocab: u32,
     history_bound: u32,
     control: &ExecutionControl,
 ) -> Result<(), String> {
-    if frame.is_some() && records.is_empty() {
+    if frame.is_some() && records.len() == 0 {
         return Err("framed work requires at least one job".into());
     }
-    let fixed: Option<FixedJobs> = args.replay_inputs.as_ref().map(|path| read(path, control)).transpose()?;
+    let mut fixed = args.replay_inputs.as_ref().map(|path| open(path, control)).transpose()?;
     if fixed.as_ref().is_some_and(|jobs| jobs.records.len() != records.len()) {
         return Err("replay input record count mismatch".into());
     }
@@ -70,14 +39,13 @@ pub(super) fn check(
     let decisions = if args.eos.is_some() { 1 } else { args.new_tokens as u64 };
     let mut minimum = 0u128;
     let mut seen = HashSet::new();
-    for (index, raw) in records.iter().enumerate() {
-        control.check()?;
-        let rec: Inputs = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
-        if frame.is_some() && !seen.insert(rec.attempt.as_str().ok_or("missing job attempt")?.to_owned()) {
+    for index in 0..records.len() {
+        let rec: Inputs = records.parse(index, control)?;
+        if frame.is_some() && !seen.insert(*attempt_digits(rec.attempt.as_str().ok_or("missing job attempt")?)?) {
             return Err("the same attempt appears more than once in this batch".into());
         }
-        if let Some(jobs) = &fixed {
-            let expected = &jobs.records[index];
+        if let Some(jobs) = &mut fixed {
+            let expected: Inputs = jobs.records.consume(index, control)?;
             #[cfg(feature = "node-runtime")]
             if rec.work.get("fixed_target_decimal") != target.as_ref() {
                 return Err(format!("fixed target differs from producer at record {index}"));

@@ -408,6 +408,62 @@ def check_expert_fixture(work, artifact, products, generate, replay_args, run):
     assert "513" in generate(*replay_args, *too_many, should_pass=False)
 
 
+def check_indexed_input(binaries, work, common, jobs, expected):
+    import signal
+    source = json.loads(jobs.read_bytes())
+    source["records"][1]["note"] = "second-record"
+    # Exercise escaped strings, nested objects and a record crossing the reader's buffer boundary.
+    source["records"][0]["note"] = {"punctuation": ['x"}\\', "{,]あ" * 3300]}
+    payload = json.dumps({"other": [1.25, None], **source, "tail": {}}, ensure_ascii=False, indent=2).encode()
+    path = work / "changeable-jobs.json"
+    replacement = payload.replace(b"second-record", b"edited-record")
+    assert len(replacement) == len(payload) and replacement != payload
+    worker = [str(binaries / "palw-tir-generate"), *map(str, common)]
+    env = dict(os.environ, RAYON_NUM_THREADS="2")
+    invalid = deepcopy(source)
+    invalid["records"][1]["attempt"] = "F" * 64
+    path.write_text(json.dumps(invalid))
+    dest = work / "invalid-attempt"
+    rejected = subprocess.run([*worker, "--prompts", path, "--publish-job", dest, "--progress-every", "1"],
+                              capture_output=True, text=True, env=env, timeout=30)
+    assert rejected.returncode == 1 and "64 lowercase hexadecimal digits" in rejected.stderr
+    assert "decoder progress" not in rejected.stderr and not dest.exists()
+    for action in ("rewrite", "replace"):
+        path.write_bytes(payload)
+        dest = work / ("indexed-" + action)
+        with subprocess.Popen([*worker, "--prompts", path, "--publish-job", dest, "--progress-every", "1"],
+                              stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env, text=True) as child:
+            try:
+                for line in child.stderr:
+                    if "record=0 positions=1" in line:
+                        child.send_signal(signal.SIGSTOP)
+                        break
+                else:
+                    raise AssertionError("worker exited before its first position")
+                if action == "rewrite":
+                    with path.open("r+b") as f:
+                        f.seek(payload.index(b"second-record"))
+                        f.write(b"edited-record")
+                else:
+                    other = work / "replacement.json"
+                    other.write_bytes(b'{"records":[]}')
+                    other.replace(path)
+                child.send_signal(signal.SIGCONT)
+                _, diagnostic = child.communicate(timeout=30)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        if action == "rewrite":
+            assert child.returncode == 1 and "record 1 changed" in diagnostic and not dest.exists()
+        else:
+            assert child.returncode == 0 and json.loads((dest / "report.json").read_bytes())["records"] == expected
+    dest = work / "pipe-jobs"
+    piped = subprocess.run([*worker, "--prompts", "/dev/stdin", "--publish-job", dest],
+                           input=payload, capture_output=True, env=env, timeout=30)
+    assert piped.returncode == 0, piped.stderr
+    assert json.loads((dest / "report.json").read_bytes())["records"] == expected
+
+
 def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, run):
     from fcntl import LOCK_EX, flock
     import signal
@@ -764,6 +820,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         assert not scored_panel.exists()
     run(worker, *target_replay, "--fixed-target", target)
     assert json.loads((scored_panel / "report.json").read_bytes())["records"] == report["records"]
+    check_indexed_input(binaries, work, common, jobs, products["records"])
     check_batch_restart(binaries, work, common, jobs, producer, products["records"], rows, run)
     single = work / "single.json"
     single.write_text(json.dumps({"records": fixed_jobs["records"][:1]}))

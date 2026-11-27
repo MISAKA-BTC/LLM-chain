@@ -12,6 +12,16 @@ pub struct AttemptFrame {
     pub suffix: Vec<u32>,
 }
 
+/// The canonical attempt text used by the input frame and batch duplicate detection.
+pub fn attempt_digits(attempt: &str) -> Result<&[u8; 64], String> {
+    let error = "attempt must contain 64 lowercase hexadecimal digits";
+    let digits: &[u8; 64] = attempt.as_bytes().try_into().map_err(|_| error)?;
+    if !digits.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)) {
+        return Err(error.into());
+    }
+    Ok(digits)
+}
+
 impl AttemptFrame {
     pub fn validate(&self, vocab: u32) -> Result<(), String> {
         let mut digits = self.hex_digits;
@@ -55,13 +65,11 @@ impl AttemptFrame {
     /// The caller supplies the 32-byte attempt from its fixed job. Each hexadecimal digit is
     /// mapped separately so tokenizer merges cannot change its length or alias two attempts.
     pub fn render(&self, attempt: &str, job: &[u32], limit: usize, history: u32) -> Result<Vec<u32>, String> {
-        if attempt.len() != 64 || !attempt.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-            return Err("attempt must contain 64 lowercase hexadecimal digits".into());
-        }
+        let digits = attempt_digits(attempt)?;
         let n = self.input_len(job.len(), limit, history)?;
         let mut ids = Vec::with_capacity(n);
         ids.extend_from_slice(&self.prefix);
-        ids.extend(attempt.bytes().map(|b| self.hex_digits[(if b <= b'9' { b - b'0' } else { b - b'a' + 10 }) as usize]));
+        ids.extend(digits.iter().map(|&b| self.hex_digits[(if b <= b'9' { b - b'0' } else { b - b'a' + 10 }) as usize]));
         ids.extend_from_slice(&self.middle);
         ids.extend_from_slice(job);
         ids.extend_from_slice(&self.suffix);
