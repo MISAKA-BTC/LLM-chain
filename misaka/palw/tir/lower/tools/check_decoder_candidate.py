@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from check_decoder_work import check_report, measure_readout, require
-from decoder_report import DecoderReport
+from decoder_report import DecoderReport, record_digest
 from measure_worker import measure_worker
 from export_ticket_tile import export, export_end, export_readout
 
@@ -67,11 +67,6 @@ def tokenizer_hashes(path):
             consumed += len(chunk)
     require(consumed == length, "tokenizer size changed while reading")
     return identity.hexdigest(), sha.hexdigest()
-
-
-def record_digest(record):
-    # Include every field of the decoded record, independent of JSON whitespace and key order.
-    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).digest()
 
 
 def check_terminal(checker, description, record, index, spec, work):

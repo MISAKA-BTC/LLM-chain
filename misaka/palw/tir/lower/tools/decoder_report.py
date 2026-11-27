@@ -1,5 +1,11 @@
 """Iterate one record at a time in current and legacy PALW worker reports."""
+import hashlib
 import json
+
+
+def record_digest(record):
+    # Include every field of the decoded record, independent of JSON whitespace and key order.
+    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).digest()
 
 
 def _unique_fields(pairs):

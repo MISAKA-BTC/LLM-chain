@@ -8,6 +8,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from decoder_report import record_digest
 from check_decoder_work import check_descriptor, check_report, exec_threshold, framed_input, hash64, require, same_json, tree, u32s, uint, work_ticket
 from measure_decoder_quality import normalized
 
@@ -151,7 +152,38 @@ def recheck_soak_panel(soak, desc, report, jobs, readout, *, fixed_target=None):
     return result
 
 
-def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None, *, soak_panel=None, soak_jobs=None, soak_readout=None, soak_fixed_target=None):
+def recheck_trial_reports(trial, directory, jobs, fixed_target):
+    desc = trial["decoder_spec"]
+    attempts = trial["attempts"]
+    with (directory / "jobs.json").open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == trial["jobs_sha256"],
+                "bundled jobs differ from assignments")
+    readout = directory / "producer" / "readout.i32le"
+    for role in ("producer", "panel"):
+        count = 0
+        records = hashlib.sha256()
+        rows = hashlib.sha256()
+
+        def compare(index, record):
+            nonlocal count
+            require(index < len(attempts), f"extra {role} record")
+            actual = {"attempt": record["attempt"], "work": record["work"],
+                      "input_tokens": len(record["input_ids"]), "output_ids": record["generated"]}
+            require(all(same_json(value, attempts[index][key]) for key, value in actual.items()),
+                    f"trial differs from {role} at record {index}")
+            records.update(record_digest(record))
+            count += 1
+
+        check_report(directory / role / "report.json", desc, jobs, readout, desc["digest"],
+                     fixed_target, observe=compare, readout_hash=rows)
+        require(count == len(attempts) and records.hexdigest() == trial["records_sha256"],
+                f"{role} records differ from trial")
+        require(rows.hexdigest() == trial["readout_sha256"], f"{role} Readout differs from trial")
+    return {"records_per_role": len(attempts), "records_sha256": trial["records_sha256"],
+            "readout_sha256": trial["readout_sha256"]}
+
+
+def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None, *, review_directory=None, soak_panel=None, soak_jobs=None, soak_readout=None, soak_fixed_target=None):
     sources = {}
 
     def load(role, path):
@@ -184,6 +216,10 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         "predictability_on_unseen_attempts": "UNKNOWN", "minimum_cost_of_a_valid_ticket": "UNKNOWN",
         "network_base_compatibility": "UNKNOWN",
     }
+    if review_directory is not None:
+        require(court_directory is None and court_checker is not None and jobs_path is not None,
+                "bundle review requires independent jobs and Court checker")
+        court_directory = review_directory / "court"
     require((court_directory is None) == (court_checker is None), "supply both Court directory and checker")
     if jobs_path is not None:
         jobs = load("jobs", jobs_path)
@@ -195,6 +231,8 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         for record in trial["attempts"]:
             require(record["work"].get("fixed_target_decimal") == str(threshold), "trial differs from assigned EXEC target")
         result["assigned_fixed_target"] = fixed_target.lower()
+    if review_directory is not None:
+        result["trial_report_recheck"] = recheck_trial_reports(trial, review_directory, jobs, fixed_target)
     if court_directory is not None:
         result["model_free_recheck"] = recheck_court(trial, court_directory, court_checker.resolve(strict=True))
     if "model_storage" in trial:
@@ -286,7 +324,9 @@ if __name__ == "__main__":
     parser.add_argument("trial", type=Path, help="candidate trial or a collection keyed by HF source")
     for flag in ("quality", "soak", "readout", "soak-panel", "soak-jobs", "soak-readout"):
         parser.add_argument("--" + flag, type=Path)
-    parser.add_argument("--court-directory", type=Path, help="retained End and Readout openings for this trial")
+    locations = parser.add_mutually_exclusive_group()
+    locations.add_argument("--review-directory", type=Path, help="complete verified candidate output bundle")
+    locations.add_argument("--court-directory", type=Path, help="retained End and Readout openings for this trial")
     parser.add_argument("--court-checker", type=Path, help="model-free checker used to recheck the retained openings")
     parser.add_argument("--jobs", type=Path, help="independent fixed jobs for recomputation of every trial Input root")
     parser.add_argument("--fixed-target", help="independently assigned 33-byte big-endian EXEC target in hex")
@@ -294,7 +334,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout, args.court_directory, args.court_checker,
-                       args.jobs, args.fixed_target, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout,
+                       args.jobs, args.fixed_target, review_directory=args.review_directory, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout,
                        soak_fixed_target=args.soak_fixed_target)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
     except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
