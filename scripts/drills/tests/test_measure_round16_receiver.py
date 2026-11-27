@@ -16,7 +16,7 @@ class ReceiverCapacityTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(tmp.name).resolve()
         self.args = SimpleNamespace(source=root / 'archive', receiver=root / 'receiver', log=root / 'phase.log',
                                     binary=root / 'test', phase='verify')
         self.args.source.mkdir()
