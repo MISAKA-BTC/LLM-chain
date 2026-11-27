@@ -207,3 +207,49 @@ mod tests {
         assert_eq!(book.get(terms.source).unwrap().verification_plan(), terms.verification_plan.as_ref());
     }
 }
+
+impl SourceReservation {
+    /// Check the signed pre-draw ceilings and price impact at execution. The
+    /// slippage reference is the same purchase budget against the signed anchor.
+    pub fn quote_signed(
+        &self,
+        offer: &crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote,
+        anchor: &MarketAmounts,
+        live: &MarketAmounts,
+    ) -> Result<MarketQuote, ReservationError> {
+        use crate::palw_model_market_v1::moe2::Moe2WorkerPlan;
+        use kaspa_math::Uint512;
+        let outside = ReservationError::Accounting(Refusal::OutsideQuote);
+        let limits = offer.limits;
+        if offer.plan != Moe2WorkerPlan::Moe3Atoms || self.coinbase() > u128::from(limits.max_reward)
+            || offer.price_limits.max_output_slippage_bps > 10_000
+            || anchor.virtual_cash != live.virtual_cash || anchor.issued != live.issued
+        {
+            return Err(outside);
+        }
+        let bounds = QuoteLimits {
+            max_purchase: limits.max_purchase_sompi.into(),
+            max_lp_cash: limits.max_lp_sompi.into(),
+            min_miner_atoms: limits.min_out.into(),
+            max_gross_atoms: limits.max_purchase_units.into(),
+            max_lp_atoms: limits.max_lp_units.into(),
+            expected_gross_atoms: None,
+        };
+        let budget = *self.allocation.models.get(&offer.model).ok_or(ReservationError::UnknownModel)?;
+        let reference = anchor.quote(budget, QuoteLimits {
+            min_miner_atoms: 0, max_gross_atoms: u128::MAX, max_lp_atoms: u128::MAX, ..bounds
+        }).map_err(ReservationError::Accounting)?.ok_or(ReservationError::Accounting(Refusal::LiquidityDust))?;
+        let trade = self.quote_market(offer.model, live, bounds)?.ok_or(ReservationError::Accounting(Refusal::LiquidityDust))?;
+        let wide = Uint512::from_u128;
+        let bps = wide(10_000);
+        let slippage = wide(10_000 - u128::from(offer.price_limits.max_output_slippage_bps));
+        let premium = wide(10_000 + u128::from(offer.price_limits.max_purchase_impact_bps));
+        let x = live.effective_reserve().map_err(ReservationError::Accounting)?;
+        if wide(trade.gross_atoms) * bps < wide(reference.gross_atoms) * slippage
+            || wide(budget.purchase()) * wide(live.inventory) * bps > wide(trade.gross_atoms) * wide(x) * premium
+        {
+            return Err(outside);
+        }
+        Ok(trade)
+    }
+}

@@ -3166,7 +3166,7 @@ impl NativeWireScanV1 for crate::palw_model_market_v1::moe2::Moe2WorkerPlan {
         reader.step()?;
         match reader.byte()? {
             0 => Ok(NativeWireShapeV1::default()),
-            1 => Ok(NativeWireShapeV1::default()),
+            1 | 2 => Ok(NativeWireShapeV1::default()),
             _ => Err(crate::palw_native_resource_v1::wire::wire_bad("unknown Borsh enum variant")),
         }
     }

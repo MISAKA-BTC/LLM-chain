@@ -265,7 +265,16 @@ impl Moe2PreDrawQuote {
         if self.deadline == u64::MAX || !(self.valid_from..=self.deadline).contains(&daa) {
             return Err(OutsideWindow);
         }
-        self.allocation_at_state(params, from, state, daa)?;
+        if self.plan == Moe2WorkerPlan::Moe3Atoms {
+            self.check_common_market(state, daa)?;
+            if self.valid_from < from || params.bond_budget().is_none_or(|b| !b.active_at(daa) || b.policy.digest() != self.policy)
+                || state.bond_budget().is_none_or(|b| b.header.policy_digest != self.policy)
+            {
+                return Err(UnknownClaimContext);
+            }
+        } else {
+            self.allocation_at_state(params, from, state, daa)?;
+        }
         let policy = &params.bond_budget().ok_or(ReservationMismatch)?.policy;
         let capital = state
             .bond(&self.funding_bond)
@@ -280,6 +289,16 @@ impl Moe2PreDrawQuote {
             _ => (u128::from(reward_sompi) * 1000).div_ceil(rate),
         };
         Ok((capital, PalwBudgetAskV1 { block_units: 0, final_weight: 0, reward_sompi, liability_sompi }))
+    }
+
+    fn check_common_market(&self, state: &PalwChainStateV2, daa: u64) -> Result<(), Moe2SettlementError> {
+        if self.plan != Moe2WorkerPlan::Moe3Atoms || !state.common_model_mining_authorized(self.model, daa)
+            || state.class(&self.model).is_none_or(|class| class.artifact_root != self.artifact_root || self.valid_from < class.registered_daa)
+            || state.moe3_market(self.model).is_none()
+        {
+            return Err(Moe2SettlementError::UnknownRegistration);
+        }
+        Ok(())
     }
 
     pub(crate) fn allocation_at(

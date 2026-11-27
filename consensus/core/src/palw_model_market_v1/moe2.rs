@@ -228,6 +228,8 @@ impl Moe2RegisteredModel {
 pub enum Moe2WorkerPlan {
     Miner,
     MinerAndPanel20,
+    /// New signed plan tag. Quantity limits on this plan use 1e-8 POSITION atoms.
+    Moe3Atoms,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -247,6 +249,7 @@ impl Moe2ModelAllocation {
         if reward > limits.max_reward {
             return Err(Moe2QuoteRefusal::OutsideQuote);
         }
+        if plan == Moe2WorkerPlan::Moe3Atoms { return Err(Moe2QuoteRefusal::OutsideQuote); }
         let Self::Additional(market) = self else {
             return Ok(Moe2RewardAllocation { miner: reward, panel_pool: 0, market: None });
         };
@@ -255,6 +258,7 @@ impl Moe2ModelAllocation {
         let panel_pool = match plan {
             Moe2WorkerPlan::Miner => 0,
             Moe2WorkerPlan::MinerAndPanel20 => workers / 5,
+            Moe2WorkerPlan::Moe3Atoms => return Err(Moe2QuoteRefusal::OutsideQuote),
         };
         Ok(Moe2RewardAllocation { miner: workers - panel_pool, panel_pool, market: Some(quote) })
     }

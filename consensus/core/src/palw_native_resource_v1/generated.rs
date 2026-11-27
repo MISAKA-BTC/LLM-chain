@@ -1293,7 +1293,7 @@ native_struct!(crate::palw_tir_public_owned_v1::PalwTirPublicWorkDebitV1; expect
 native_struct!(crate::palw_step_refute::memory_v2::transition::PalwGdnTransitionRefutationV2; version, binding, node_slot, head, accused, predecessor, inputs);
 native_struct!(crate::palw_step_refute::memory_v2::transition::PalwGdnConvWindowRefutationV2; version, binding, conv_slot, head, accused, inputs);
 native_struct!(crate::palw_model_market_v1::moe2::Moe2QuantityLimits; max_reward, max_purchase_sompi, min_out, max_purchase_units, max_lp_sompi, max_lp_units);
-native_enum!(crate::palw_model_market_v1::moe2::Moe2WorkerPlan; Miner, MinerAndPanel20);
+native_enum!(crate::palw_model_market_v1::moe2::Moe2WorkerPlan; Miner, MinerAndPanel20, Moe3Atoms);
 native_struct!(crate::palw_model_market_v1::moe2::Moe2PriceLimits; max_output_slippage_bps, max_purchase_impact_bps);
 native_struct!(misaka_palw_tir::demand::DemandLimits; max_elements, max_terms);
 native_struct!(crate::palw_panel_v2::PalwRcoreSeatFilterV1; eligibility, ceiling_permille, resolved_locks_off_ceiling, accuser_reserve, held_charge_floor, gain_scale);
