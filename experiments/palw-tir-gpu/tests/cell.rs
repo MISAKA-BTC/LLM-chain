@@ -124,6 +124,11 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
                                     assert_eq!(ec.is_ok(), touched.contains(&k));
                                     assert_eq!(eg.is_ok(), touched.contains(&k));
                                     if touched.contains(&k) {
+                                        let mut part = vec![7];
+                                        gpu.fixed_lanes(inst.state, inst.layer, n - 1, 1, &mut part).unwrap();
+                                        assert_eq!(&part[1..], &lc[(n - 1) * 4..]);
+                                        assert!(gpu.fixed_lanes(inst.state, inst.layer, usize::MAX, 1, &mut part).is_err());
+                                        assert_eq!(part.len(), 5);
                                         assert_eq!(lc, lg, "{name} {occ:?} position {a}: Fixed {:?}", (inst.state, inst.layer));
                                     }
                                 }
@@ -140,6 +145,13 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
                                     );
                                     if ec.is_ok() && eg.is_ok() {
                                         assert_eq!(hc, hg, "{name} {occ:?} position {a}: history {:?}", (inst.state, inst.layer));
+                                        let mut part = vec![7];
+                                        gpu.hist_tile_lanes(inst.state, inst.layer, 2, n - 1, 1, &mut part).unwrap();
+                                        assert_eq!(&part[1..5], &hc[(n - 1) * 4..n * 4]);
+                                        assert_eq!(&part[5..], &hc[(2 * n - 1) * 4..]);
+                                        gpu.hist_tile_lanes(inst.state, inst.layer, 0, n, 0, &mut part).unwrap();
+                                        assert!(gpu.hist_tile_lanes(inst.state, inst.layer, 2, usize::MAX, 1, &mut part).is_err());
+                                        assert_eq!(part.len(), 9);
                                         tiles += 1;
                                     }
                                 }

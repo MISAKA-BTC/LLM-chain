@@ -18,10 +18,9 @@
 use std::ops::Range;
 
 use misaka_palw_tir::{RunState, TirResult};
-use misaka_palw_tir_exec::elem::Buf;
 use misaka_palw_tir_exec::params::TirParams;
 use misaka_palw_tir_exec::plan::TirPlan;
-use misaka_palw_tir_exec::{StepSink, TirCellStepperV1, TirDeviceV1, buf_lanes_le_v1};
+use misaka_palw_tir_exec::{StepSink, TirCellStepperV1, TirDeviceV1};
 
 use crate::device::GpuDevice;
 use crate::exec::GpuExecutor;
@@ -49,8 +48,8 @@ impl TirCellStepperV1 for GpuCellStepper<'_> {
     }
 
     fn fixed_lanes(&self, state: u16, layer: Option<u16>, first: usize, n: usize, out: &mut Vec<u8>) -> Result<(), String> {
-        let buf: Buf = self.0.fixed_value(state, layer).ok_or_else(|| format!("no Fixed instance {:?}", (state, layer)))?;
-        buf_lanes_le_v1(&buf, first, n, out);
+        let bytes = self.0.fixed_lane_bytes(state, layer, first, n).ok_or_else(|| format!("unavailable Fixed lanes for {:?}", (state, layer)))?;
+        out.extend_from_slice(&bytes);
         Ok(())
     }
 
@@ -63,15 +62,9 @@ impl TirCellStepperV1 for GpuCellStepper<'_> {
         row_lanes: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), String> {
-        let rows = self
-            .0
-            .hist_tail_rows(state, layer, h_tile)
-            .ok_or_else(|| format!("history {:?}: the device holds fewer than {h_tile} rows", (state, layer)))?;
-        for row in rows {
-            for x in &row[first_lane..first_lane + row_lanes] {
-                out.extend_from_slice(&x.to_le_bytes());
-            }
-        }
+        let bytes = self.0.hist_lane_bytes(state, layer, h_tile, first_lane, row_lanes)
+            .ok_or_else(|| format!("unavailable history tile for {:?}", (state, layer)))?;
+        out.extend_from_slice(&bytes);
         Ok(())
     }
 

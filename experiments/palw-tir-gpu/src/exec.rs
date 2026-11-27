@@ -355,18 +355,34 @@ impl<'a> GpuExecutor<'a> {
         self.fixed[k].as_ref().map(|t| self.dev.download(t))
     }
 
+    /// Fixed and history buffers store narrow state as signed 32-bit lanes,
+    /// already in the little-endian format used by cell openings.
+    pub(crate) fn fixed_lane_bytes(&self, state: u16, layer: Option<u16>, first: usize, n: usize) -> Option<Vec<u8>> {
+        let k = self.plan.instance(state, layer)? as usize;
+        let fixed = self.fixed[k].as_ref()?;
+        if first.checked_add(n)? > fixed.numel() { return None; }
+        Some(self.dev.read_rows(&fixed.buf, first as u64 * 4, n as u64 * 4, n as u64 * 4, 1))
+    }
+
+    pub(crate) fn hist_lane_bytes(
+        &self, state: u16, layer: Option<u16>, rows: usize, first: usize, n: usize,
+    ) -> Option<Vec<u8>> {
+        let k = self.plan.instance(state, layer)? as usize;
+        let h = self.hist[k].as_ref()?;
+        if rows > h.rows || first.checked_add(n)? > h.row { return None; }
+        let start = (h.start + h.rows - rows) * h.row + first;
+        Some(self.dev.read_rows(&h.buf, start as u64 * 4, h.row as u64 * 4, n as u64 * 4, rows as u64))
+    }
+
     /// The newest `n` rows of the history instance of `(state, layer)` after the last successful step, oldest first, as `i32` lanes;
     /// `None` when fewer than `n` rows are held on the device (the window keeps `window − 1`).
     pub fn hist_tail_rows(&self, state: u16, layer: Option<u16>, n: usize) -> Option<Vec<Vec<i32>>> {
         let k = self.plan.instance(state, layer)? as usize;
         let h = self.hist[k].as_ref()?;
-        if h.rows < n {
-            return None;
-        }
-        let first = h.start + h.rows - n;
-        let bytes = self.dev.read_bytes(&h.buf, (first * h.row) as u64 * 4, (n * h.row) as u64 * 4);
-        let lanes = unpack(&bytes, h.form, n * h.row);
-        Some(lanes.chunks(h.row).map(|r| r.iter().map(|v| *v as i32).collect()).collect())
+        let bytes = self.hist_lane_bytes(state, layer, n, 0, h.row)?;
+        Some(bytes.chunks_exact(h.row * 4).map(|row| {
+            row.chunks_exact(4).map(|lane| i32::from_le_bytes(lane.try_into().unwrap())).collect()
+        }).collect())
     }
 
     fn step_range(&mut self, token: u32, occ: std::ops::Range<usize>, carry0: Vec<Val>, sink: &mut dyn StepSink) -> TirResult<Vec<Val>> {

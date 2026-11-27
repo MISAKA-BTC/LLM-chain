@@ -151,6 +151,15 @@ impl GpuDevice {
     /// Read a buffer back: the first `bytes` bytes (a multiple of 4).
     pub fn read_bytes(&self, buf: &wgpu::Buffer, offset: u64, bytes: u64) -> Vec<u8> {
         let size = bytes.max(4).div_ceil(4) * 4;
+        self.read_rows(buf, offset, size, size, 1)
+    }
+
+    /// Gather aligned row slices in a single submission and map just the selected bytes.
+    pub(crate) fn read_rows(&self, buf: &wgpu::Buffer, offset: u64, stride: u64, width: u64, rows: u64) -> Vec<u8> {
+        if rows == 0 || width == 0 {
+            return Vec::new();
+        }
+        let size = width * rows;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tir readback"),
             size,
@@ -158,7 +167,13 @@ impl GpuDevice {
             mapped_at_creation: false,
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(buf, offset, &staging, 0, size);
+        if width == stride || rows == 1 {
+            enc.copy_buffer_to_buffer(buf, offset, &staging, 0, size);
+        } else {
+            for row in 0..rows {
+                enc.copy_buffer_to_buffer(buf, offset + row * stride, &staging, row * width, width);
+            }
+        }
         self.queue.submit([enc.finish()]);
         staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("a readback maps"));
         self.wait();
