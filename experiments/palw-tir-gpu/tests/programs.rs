@@ -240,3 +240,33 @@ fn random_programs_agree_with_the_cpu_executor_step_for_step() {
     assert!(t.steps_err > 0, "some steps fail (range-extreme values), in both");
     assert!(t.device_nodes > 0);
 }
+
+#[test]
+fn committed_wide_logits_survive_device_readback() {
+    use misaka_palw_tir::{Ref, TensorType, builder::ProgramBuilder};
+    use misaka_palw_tir_exec::TirDeviceV1;
+    use misaka_palw_tir_gpu::GpuDeviceV1;
+
+    let Some(dev) = device() else { return };
+    let mut builder = ProgramBuilder::new(4, 1 << 18);
+    let mut pre = builder.block("pre", vec![]);
+    let token = pre.cast(Ref::Input(0), DType::I32);
+    let pre = pre.finish(&[token]);
+    let scale = builder.konst(DType::I64, &[], &[-(1 << 38)]);
+    let mut post = builder.block("post", vec![TensorType::scalar(DType::I32)]);
+    let x = post.cast(Ref::CarryIn(0), DType::I64);
+    let y = post.mul(x, scale, DType::I64);
+    let Ref::Node(logits) = post.commit(y) else { unreachable!() };
+    let post = post.finish(&[]);
+    let mut program = builder.finish(pre, vec![], post, logits);
+    program.logits_scheme_id = misaka_palw_tir::program::LOGITS_I64_Q24_SCHEME_V2;
+    let plan = TirPlan::compile(&program).unwrap();
+    let params = TirParams::new(&plan);
+    let mut gpu = GpuExecutor::new(&dev, &plan, &params).unwrap();
+    let mut observed = Collect::default();
+    gpu.step(3, &mut observed).unwrap();
+    let expected = [-3i128 << 38];
+    assert_eq!(gpu.logits().1.to_i128s(), expected);
+    assert_eq!(observed.values.last_key_value().unwrap().1.3, expected);
+    assert!(GpuDeviceV1::open().unwrap().cell_stepper(&plan, &params, 0..plan.occurrences.len()).is_err());
+}

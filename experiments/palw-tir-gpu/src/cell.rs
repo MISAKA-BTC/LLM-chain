@@ -37,10 +37,14 @@ impl TirCellStepperV1 for GpuCellStepper<'_> {
         carry_in: &[Vec<i128>],
         sink: &mut dyn StepSink,
     ) -> TirResult<Vec<Vec<i128>>> {
+        if self.0.wide_logits_q24() {
+            return Err(misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Operand, "V1 device cell requires narrow logits"));
+        }
         self.0.step_cell(token, occ, carry_in, sink)
     }
 
     fn logits_lanes(&self) -> Vec<i32> {
+        assert!(!self.0.wide_logits_q24(), "V1 device cell requires narrow logits");
         self.0.logits().1.to_i128s().into_iter().map(|v| v as i32).collect()
     }
 
@@ -123,6 +127,9 @@ impl TirDeviceV1 for GpuDeviceV1 {
         params: &'a TirParams<'a>,
         occ: Range<usize>,
     ) -> Result<Box<dyn TirCellStepperV1 + 'a>, String> {
+        if plan.program.wide_logits_q24() {
+            return Err("V1 device cell requires narrow logits".into());
+        }
         let exec = GpuExecutor::new_cell(&self.dev, plan, params, occ).map_err(|e| e.to_string())?;
         Ok(Box::new(GpuCellStepper(exec)))
     }

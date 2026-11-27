@@ -260,6 +260,10 @@ impl<'a> GpuExecutor<'a> {
         })
     }
 
+    pub(crate) fn wide_logits_q24(&self) -> bool {
+        self.plan.program.wide_logits_q24()
+    }
+
     pub fn pos(&self) -> u32 {
         self.pos
     }
@@ -419,22 +423,25 @@ impl<'a> GpuExecutor<'a> {
         let dev = self.dev;
         let every = sink.every_node();
         let t_record = std::time::Instant::now();
-        let slots = plan.slots_per_position();
-        let mut rec = Recorder::new(dev, slots);
+        let first_slot = plan.slot_bases[occ_range.start];
+        let end_slot = plan.slot_bases.get(occ_range.end).copied().unwrap_or_else(|| plan.slots_per_position());
+        let mut rec = Recorder::new(dev, end_slot - first_slot);
         self.inputs_host = [token, pos];
         let inputs = dev.upload(misaka_palw_tir_exec::elem::Slice::Idx(&[token, pos]), Form::U32, &[2]);
         // The committed lanes of this step, staged on the device for one readback.
         let mut lanes_total = 0usize;
-        for (occ, &(block, _)) in plan.occurrences.iter().enumerate().take(occ_range.end).skip(occ_range.start) {
-            let bp = &occ_plans[occ];
-            let h = bp.window.map(|w| (pos as usize + 1).min(w as usize)).unwrap_or(1);
-            for n in &plan.blocks[block as usize].nodes {
-                if n.commit {
-                    lanes_total += n.out.shape.iter().map(|d| d.at(h)).product::<usize>();
+        if !every {
+            for occ in occ_range.clone() {
+                let bp = &occ_plans[occ];
+                let h = bp.window.map(|w| (pos as usize + 1).min(w as usize)).unwrap_or(1);
+                for node in &bp.nodes {
+                    if node.commit && node.out.dtype.width() <= 4 {
+                        lanes_total += node.out.shape.iter().map(|d| d.at(h)).product::<usize>();
+                    }
                 }
             }
         }
-        let staging = dev.alloc(Form::S32, lanes_total.max(1));
+        let staging = (lanes_total > 0).then(|| dev.alloc(Form::S32, lanes_total));
         let mut lanes_at = 0usize;
         let mut logits_lanes: Option<usize> = None;
         let mut pending: Vec<Pending> = Vec::new();
@@ -450,7 +457,8 @@ impl<'a> GpuExecutor<'a> {
                 let out_shape: Vec<usize> = node.out.shape.iter().map(|d| d.at(h)).collect();
                 let ins: Vec<Val> =
                     node.inputs.iter().map(|r| self.ref_val(*r, &vals, &carry, layer, &inputs)).collect::<TirResult<_>>()?;
-                let v = match self.eval_node(&mut rec, node, &ins, &out_shape, slot, layer) {
+                let status_slot = slot - first_slot;
+                let v = match self.eval_node(&mut rec, node, &ins, &out_shape, status_slot, layer) {
                     Ok(v) => v,
                     Err(e) => {
                         host_failure = Some((slot, e));
@@ -460,18 +468,17 @@ impl<'a> GpuExecutor<'a> {
                 if node.commit || every {
                     let mut at = None;
                     if node.commit
-                        && !every
+                        && node.out.dtype.width() <= 4
+                        && let Some(buffer) = &staging
                         && let Val::Dev(t) = &v
                     {
                         let region = Layout::contiguous_at(&out_shape, lanes_at);
-                        rec.ew(EwOp::Copy, &out_shape, (&staging, Form::S32, &region), &[(t, t.layout)], &[], &[], None, false, slot)
+                        rec.ew(EwOp::Copy, &out_shape, (buffer, Form::S32, &region), &[(t, t.layout)], &[], &[], None, false, status_slot)
                             .map_err(|u| TirError::new(TirErrorKind::Shape, format!("staging a commit: {u:?}")))?;
                         at = Some(lanes_at);
                         if occ + 1 == plan.occurrences.len() && ni == plan.program.logits as usize {
                             logits_lanes = Some(lanes_at);
                         }
-                    }
-                    if node.commit {
                         lanes_at += numel(&out_shape);
                     }
                     pending.push(Pending {
@@ -511,7 +518,7 @@ impl<'a> GpuExecutor<'a> {
         let status = rec.finish();
         // The first failure in slot order: a device node's, or the host's (a CPU fallback or a
         // scalar index found out of range before the device saw it).
-        let device_first = status.iter().enumerate().find_map(|(s, w)| DeviceFailure::decode(*w).map(|f| (s as u32, f)));
+        let device_first = status.iter().enumerate().find_map(|(s, w)| DeviceFailure::decode(*w).map(|f| (first_slot + s as u32, f)));
         match (device_first, host_failure) {
             (Some((s, f)), Some((hs, he))) => return Err(if s < hs { f.to_error("node") } else { he }),
             (Some((_, f)), None) => return Err(f.to_error("node")),
@@ -520,7 +527,7 @@ impl<'a> GpuExecutor<'a> {
         }
         // One readback of every staged lane; the rest (host values, every-node mode) one by one.
         let lanes =
-            if lanes_at > 0 { unpack(&dev.read_bytes(&staging, 0, 4 * lanes_at as u64), Form::S32, lanes_at) } else { Vec::new() };
+            if lanes_at > 0 { unpack(&dev.read_bytes(staging.as_ref().expect("staged commit lanes"), 0, 4 * lanes_at as u64), Form::S32, lanes_at) } else { Vec::new() };
         self.stats.wait_ns += t_wait.elapsed().as_nanos() as u64;
         sink.check_execution()?;
         for pv in pending {
