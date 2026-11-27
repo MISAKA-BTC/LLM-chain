@@ -624,7 +624,7 @@ pub(super) fn step(
     control.check()?;
     let pos = exec.pos();
     let mark = if device.can_retry() { trace.as_deref().map(Trace::position_mark) } else { None };
-    let mut run = |trace: Option<&mut Trace>| {
+    let mut run = |trace: Option<&mut Trace>, progress: &mut super::Progress<'_>| {
         let post = prediction.is_some();
         let mut no_sink = crate::NoSink;
         let sink: &mut dyn StepSink = match prediction.as_deref_mut() {
@@ -637,11 +637,15 @@ pub(super) fn step(
         };
         let mut observed = Observed { pos, trace, control, inner: sink };
         match pager.as_deref_mut() {
-            Some(pager) => pager.step(exec, id, &mut observed, post),
+            Some(pager) => {
+                let result = pager.step(exec, id, &mut observed, post);
+                progress.state.kv_spill = Some(pager.usage);
+                result
+            }
             None => exec.step_opt(id, &mut observed, post),
         }
     };
-    match run(trace.as_deref_mut()) {
+    match run(trace.as_deref_mut(), progress) {
         Ok(()) => Ok(()),
         Err(e) => {
             control.check()?;
@@ -654,7 +658,7 @@ pub(super) fn step(
             progress.state.cpu_retry = Some(super::CpuRetry { position: pos, reason });
             progress.record(super::RunPhase::RetryCpu);
             control.check()?;
-            if let Err(error) = run(trace) {
+            if let Err(error) = run(trace, progress) {
                 control.check()?;
                 return Err(error.to_string());
             }

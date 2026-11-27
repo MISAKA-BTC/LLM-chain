@@ -399,6 +399,7 @@ impl<'a> LocalInstance<'a> {
             .transpose();
         self.control.check()?;
         let mut pager = pager.map_err(|e| e.to_string())?;
+        progress.state.kv_spill = pager.as_ref().map(|p| p.usage);
         let mut token = last;
         progress.state.position_committed = exec.pos();
         let prefill_start = Instant::now();
@@ -419,6 +420,7 @@ impl<'a> LocalInstance<'a> {
                     }),
                     None => pager.prefill_batch(&mut exec, ids, &check),
                 };
+                progress.state.kv_spill = Some(pager.usage);
                 if result.is_ok() {
                     if let (Some(records), Some(t)) = (records, trace.as_deref_mut()) {
                         records.publish(t)?;

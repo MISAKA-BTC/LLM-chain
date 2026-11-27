@@ -94,7 +94,7 @@ impl KvSpill {
                         }
                     }
                     exec.run_occurrences(occ, occ + 1, &mut sink)?;
-                    self.write_occurrence(exec, occ, &sink)?;
+                    self.write_occurrence(exec, occ, i, i + 1 == tokens.len(), &sink)?;
                     for &k in &self.by_occurrence[occ] {
                         exec.run.hist[k].commit();
                     }
@@ -197,6 +197,9 @@ mod tests {
             if fail_at == 0 {
                 result.unwrap();
                 polls = checks.get();
+                // Two states, one serial row followed by six rows in pages of three.
+                assert_eq!(pager.usage.written_pages, 6);
+                assert_eq!(pager.usage.written_bytes, 7 * 2 * 4);
             } else {
                 assert!(result.is_err());
                 assert_eq!(exec.pos(), 1);

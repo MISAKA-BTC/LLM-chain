@@ -284,6 +284,19 @@ history once, appends rows in position order, and publishes the batch after the
 last layer succeeds. A failed tile restores its starting position and visible
 histories. The decision that predicts the first output still runs separately.
 
+Within a prefill batch, the pager writes contiguous new KV rows directly from
+each active window. Each write fits the window and the existing page limit
+(128 rows or 256 KiB, with a single oversized row kept whole). The final
+position flushes a partial page. Each row keeps its own checksum. The
+`written_pages` counter counts these logical file writes.
+[QF1 8B page-write measurements](../../../evidence/palw/pgm1-qf1-runtime/batched-kv-writes.json)
+
+The progress stream includes `kv_io` from pager initialization through the
+terminal event. Byte and page counts include tentative operations performed
+before a retry. The committed position advances only after successful
+execution. Runs without a pager report null.
+[CPU replay progress and final counters](../../../evidence/palw/pgm1-qf1-runtime/live-kv-io.json)
+
 With a stated weight budget and at least two positions in the effective batch,
 the runtime allocates a reusable projection cache from the remaining weight
 budget after pinned weights, routed weights, in-flight work and the streaming

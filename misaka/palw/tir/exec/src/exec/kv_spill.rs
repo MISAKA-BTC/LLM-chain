@@ -212,7 +212,7 @@ impl KvSpill {
                 self.load_occurrence(exec, occ, 1, sink)?;
                 sink.check_execution()?;
                 exec.run_occurrences(occ, occ + 1, sink)?;
-                self.write_occurrence(exec, occ, sink)?;
+                self.write_occurrence(exec, occ, 0, true, sink)?;
                 self.release_occurrence(exec, occ);
             }
             sink.check_execution()
@@ -262,7 +262,14 @@ impl KvSpill {
         Ok(())
     }
 
-    fn write_occurrence(&mut self, exec: &mut TirExecutor<'_>, occ: usize, sink: &dyn StepSink) -> TirResult<()> {
+    fn write_occurrence(
+        &mut self,
+        exec: &mut TirExecutor<'_>,
+        occ: usize,
+        batch_offset: usize,
+        last: bool,
+        sink: &dyn StepSink,
+    ) -> TirResult<()> {
         let pos = exec.pos() as usize;
         for &k in &self.by_occurrence[occ] {
             sink.check_execution()?;
@@ -271,9 +278,18 @@ impl KvSpill {
             if h.pending != 1 {
                 return Err(error("missing tentative history row"));
             }
-            let row = &bytes_mut(&mut h.data)[(h.start + h.rows) * e.row_bytes..(h.start + h.rows + 1) * e.row_bytes];
-            e.write(&mut self.file, pos, row)?;
-            self.usage.written_bytes += e.row_bytes as u64;
+            // Flush when a page fills or a sliding window could discard an
+            // unwritten row. The last step also flushes a short page. All rows
+            // are contiguous in the active window until commit advances it.
+            let page_rows = (e.page_bytes() / e.row_bytes).min(h.window as usize);
+            let count = batch_offset % page_rows + 1;
+            if count < page_rows && !last {
+                continue;
+            }
+            let end = h.start + h.rows + 1;
+            let rows = &bytes_mut(&mut h.data)[(end - count) * e.row_bytes..end * e.row_bytes];
+            e.write(&mut self.file, pos + 1 - count, rows)?;
+            self.usage.written_bytes += rows.len() as u64;
             self.usage.written_pages += 1;
         }
         Ok(())

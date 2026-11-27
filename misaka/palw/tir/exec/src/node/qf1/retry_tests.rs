@@ -58,6 +58,10 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
         let ready = events.last().unwrap();
         assert_eq!(ready.phase, RunPhase::ResultReady);
         assert_eq!(ready.cpu_retry, run.answer.cpu_retry);
+        let before_retry = events.iter().find(|p| p.phase == RunPhase::Decision && p.position_committed == 2).unwrap();
+        assert!(retries[0].kv_spill.unwrap().written_bytes > before_retry.kv_spill.unwrap().written_bytes);
+        assert_eq!(ready.kv_spill.unwrap().written_bytes, run.kv_spill.unwrap().written_bytes);
+        assert_eq!(ready.kv_spill.unwrap().read_pages, run.kv_spill.unwrap().read_pages);
         assert!(ready.root_sealed);
         assert_eq!(ready.material_durable, !known);
         assert!(metal_enabled());

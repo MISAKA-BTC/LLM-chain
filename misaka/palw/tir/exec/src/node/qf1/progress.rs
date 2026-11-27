@@ -1,5 +1,5 @@
 //! Per-invocation observations outside the consensus result.
-use super::{CpuRetry, Hash64, LocalInstance};
+use super::{CpuRetry, Hash64, KvSpillUsage, LocalInstance};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunPhase {
@@ -42,6 +42,8 @@ pub struct RunProgress {
     pub host_quote_bytes: u64,
     pub host_reserved_bytes: u64,
     pub trace_spool_bytes: u64,
+    /// Cumulative pager operations, including work performed by failed attempts.
+    pub kv_spill: Option<KvSpillUsage>,
     pub cpu_retry: Option<CpuRetry>,
     pub root_sealed: bool,
     pub material_durable: bool,
@@ -89,6 +91,7 @@ impl<'a> LocalInstance<'a> {
                 host_quote_bytes: 0,
                 host_reserved_bytes: 0,
                 trace_spool_bytes: 0,
+                kv_spill: None,
                 cpu_retry: None,
                 root_sealed: false,
                 material_durable: false,

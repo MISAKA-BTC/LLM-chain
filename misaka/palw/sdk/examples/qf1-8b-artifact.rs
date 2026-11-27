@@ -309,6 +309,16 @@ fn storage_delta(start: Option<(u64, u64)>, end: Option<(u64, u64)>) -> Option<s
     Some(json!({"read_bytes": r1.checked_sub(r0)?, "write_bytes": w1.checked_sub(w0)?}))
 }
 
+fn kv_io(usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage) -> serde_json::Value {
+    json!({
+        "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
+        "prefill_batches": usage.prefill_batches, "batched_positions": usage.batched_positions,
+        "read_pages": usage.read_pages, "written_pages": usage.written_pages,
+        "disk_reserved_bytes": usage.capacity.disk_bytes, "allocated_file_bytes_at_reservation": usage.allocated_file_bytes,
+        "host_payload_quote_bytes": usage.capacity.host_payload_bytes
+    })
+}
+
 fn replay(
     path: &Path,
     input: &Path,
@@ -382,7 +392,7 @@ fn replay(
                 "contract_identity": id.descriptor.to_string(), "job": state.job.to_string(),
                 "attempt": kaspa_hashes::Hash::from_bytes(state.attempt).to_string(),
                 "elapsed_ms": now.duration_since(exec_start).as_millis(),
-                "phase": state.phase.as_str(), "position_committed": state.position_committed,
+                "phase": state.phase.as_str(), "position_committed": state.position_committed, "kv_io": state.kv_spill.map(kv_io),
                 "backend": if !configured_metal || state.cpu_retry.is_some() { "cpu" } else if metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" },
                 "memory_mode": if matches!(policy, TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. }) { "hybrid" } else if weight_budget.is_some() { "streamed" } else { "mapped" },
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
@@ -404,13 +414,6 @@ fn replay(
             let _ = writeln!(io::stderr().lock(), "{row}");
         });
     }
-    let kv_io = |usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage| json!({
-        "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
-        "prefill_batches": usage.prefill_batches, "batched_positions": usage.batched_positions,
-        "read_pages": usage.read_pages, "written_pages": usage.written_pages,
-        "disk_reserved_bytes": usage.capacity.disk_bytes, "allocated_file_bytes_at_reservation": usage.allocated_file_bytes,
-        "host_payload_quote_bytes": usage.capacity.host_payload_bytes
-    });
     let (answer, trace_result) = if trace {
         let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
         let run = match options.expected {
