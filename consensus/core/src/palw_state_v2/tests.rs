@@ -27494,7 +27494,8 @@ mod model_benefits {
         let b_digest = row_b.checkpoint().0;
         assert_ne!(b_digest, digest);
         cold.disconnect_source(&b, b_digest).unwrap();
-        cold.reserve(&a, 101, &weights, Some(&[gate, panel])).unwrap();
+        assert_eq!(cold.reserve(&a, 101, &weights, Some(&[gate, panel])), Err(ErrKind::VerificationPlanMismatch));
+        cold.reserve(&a, 101, &weights, Some(&[(VerificationRole::Panel, panel.1, 5)])).unwrap();
         assert_eq!(cold.get(source).unwrap().checkpoint(), (digest, data));
     }
 
