@@ -184,8 +184,8 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 ### Step 5 一括検証の準備（実走前）
 
-- `3f7c0f62f`。ローカル3ピアの選択tipを固定し、親・state root・carriageの長さとSHA-256を照合する読取コマンドを追加した。Rust側は指定したclaim・attempt・work・model・reservationに対し、市場処理が終端した受賞と、資金元・work・attemptの消費先がすべて同一claimであることを読む。atomsと未配分額を個別に出力する。ピア間の照合であり、rootの独立再計算・支払UTXO確認は別途必要。
-- 一括ビルド後のコマンドは `python3 scripts/drills/check_moe3_award.py READER CLAIM ATTEMPT WORK MODEL RESERVATION --ports PORT1 PORT2 PORT3`。READERは `kaspa-consensus-core` のexample `moe3_award_observe`。今回の静的な構文・差分確認は終了コード0、実行結果は未取得。
+- `3f7c0f62f`。ローカル3ピアの選択tipを固定し、親・state root・carriageの長さとSHA-256を照合する読取コマンドを追加した。Rust側は指定したclaim・attempt・work・model・reservationに対し、市場処理が終端した受賞と、資金元・work・attemptの消費先がすべて同一claimであることを読む。atomsと未配分額を個別に出力する。追補 `184360299` で隔離profileの設定から状態を再構成し、carriageのrootと各ピアのブロックヘッダーのRule E commitmentを照合する。支払UTXO確認は別途必要。
+- 一括ビルド後のコマンドは `python3 scripts/drills/check_moe3_award.py READER CONFIG CLAIM ATTEMPT WORK MODEL RESERVATION --ports PORT1 PORT2 PORT3`。READERは `tb1-ready-fixture`、CONFIGは当該devnetのbootstrapディレクトリ。今回の静的な構文・差分確認は終了コード0、実行結果は未取得。
 - Step 2の隔離起動profileは `23ba17aae`、Step 3の署名済み注文の再見積りは `43b13908a`。有償profileを使った同一jobでの決済と、全経済状態を含むStep 4の復元確認は引き続き未完。
 
 ### Step 1（Round 22）進行中
