@@ -1592,6 +1592,22 @@ mod tests {
         let vested = settle_fixture(&mut vested_branch, terms.claim, at, h(5), &held).unwrap();
         assert_eq!((vested.miner_now, vested.panel_now, vested.vest_until), (0, 0, Some(6)));
         assert_eq!(vested_branch.entitlement(&terms.claim), Some(&vested));
+        // The retained legacy award has already drawn its full R. Price the
+        // release using only its still-owed worker balances and original horizon.
+        let remaining_miner = vested.allocation.miner - vested.miner_now;
+        let remaining_panel = vested.allocation.panel_pool - vested.panel_now;
+        assert_eq!((remaining_miner, remaining_panel), (400, 100));
+        let mut release = held.liability;
+        release.draw = 0;
+        release.consumed_reward = release.reserved_reward;
+        release.payment = remaining_miner + remaining_panel;
+        release.paid_now = release.payment;
+        release.exported_before = Ok(600);
+        release.vest_until = None;
+        release.now = vested.vest_until.unwrap() - 1;
+        assert_eq!(palw_settlement_liability_sourced_v1(&release), Err(PalwSettlementLiabilityRefusalV1::ExportBeyondCap));
+        release.now += 1;
+        assert_eq!(palw_settlement_liability_sourced_v1(&release), Ok(()));
         let pay = settle_fixture(&mut child, terms.claim, at, h(5), &funds).unwrap();
         assert_eq!((pay.allocation.miner, pay.allocation.panel_pool), (400, 100));
         assert_eq!(child.receipt(&h(3)).unwrap().liquidity_units, 1183);
