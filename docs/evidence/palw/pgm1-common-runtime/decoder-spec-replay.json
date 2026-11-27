@@ -1,0 +1,111 @@
+{
+  "scope": "Local fixed token input, CPU mapped producer and independent Metal/SSD replay",
+  "models": [
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "spec": {
+        "block": 1,
+        "canonical_hex": "e175d8c60a746747a23e99c998a3d405f0d83cd0928b2755e574a58ad53c9e65dff81989a53d311ad40672e0c029f4f7b8c7df5777b289025e3c885fe3bad7a4793e41a9f4b6d2a81ea0256f2a7a29ddf45a1e80605f973788bfdda4349aace5fd9c1618eb629a9a12784ce224e6585eb26e1e08fd7c9e169687a1995bb8eb57478c050057c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2020000000102000000011d000901331f000040020000",
+        "digest": "c7794f72de9fde556f0f7f8cb852ef7b5df93e185db99a00315db3fd1e3d2397c617e547a442c468e0c9db6674789d6408e1785bd3b0514d85f7bb4c10451941",
+        "domain": "MISAKA/PALW/TIR/local-decoder-final-carry/v1",
+        "eos": 2,
+        "inventory_leaves": 363591,
+        "inventory_root": "793e41a9f4b6d2a81ea0256f2a7a29ddf45a1e80605f973788bfdda4349aace5fd9c1618eb629a9a12784ce224e6585eb26e1e08fd7c9e169687a1995bb8eb57",
+        "layer": 29,
+        "max_new_tokens": 2,
+        "node": 265,
+        "program_blake2b512": "e175d8c60a746747a23e99c998a3d405f0d83cd0928b2755e574a58ad53c9e65dff81989a53d311ad40672e0c029f4f7b8c7df5777b289025e3c885fe3bad7a4",
+        "slot": 7987,
+        "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+        "width": 576
+      },
+      "weight_budget_bytes": 100663296,
+      "independent_replay": {
+        "original_report_sha256": "110cc789715c1e3d9a92495dba88690c7c6173eabff35c5f881ecf44990704e8",
+        "readout_sha256": "57e23b6cf189cd041341d2737bb0b403055116855a7b8bd4132a908246435a10",
+        "matched_rows": 4,
+        "gpu_commands": 2101,
+        "changed_lane_refusal": "palw-tir-generate: Readout mismatch at record 1, position 4, slot 7987, lane 5"
+      },
+      "records": [
+        {
+          "generated": [
+            314,
+            260
+          ],
+          "input_ids": [
+            1,
+            4093,
+            198,
+            1780
+          ]
+        },
+        {
+          "generated": [
+            42,
+            216
+          ],
+          "input_ids": [
+            1,
+            4093,
+            198,
+            5820
+          ]
+        }
+      ]
+    },
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "spec": {
+        "block": 1,
+        "canonical_hex": "56e17bd1ec1d6310c5b9934b583ae97f3877e578c6b98fee2d6e55e316356ef47a5860ef729367deefc96634f9d9b0c17b8357b09bf04ed7b3fc68e7f069e71c4f3cc47c7c3eaa238e0cb717c5acb921604e080178186f0aa8324d9eae10d12418c422f9022aeeed4b40e1259151bcb8e8c3d4c174a1a11caa0ebaf332bbcf19643602003dfbe403e1613fc58b65b73cc41e54542469d524b43a6cf6824913bece91810a4cabf71a17870d85c88c0294ac051060fd8d56c2005859f0534cd2a1f62446de02000000010200000001070024012f09000080020000",
+        "digest": "642b947a5fc6bec0b2cb0f09be0dc5079f1e4a66d4c2933b598daae7d9ed48f6b1b30d98f653ec308e130621336d6b7de628a3904bd0e83c6968b0830a4e2576",
+        "domain": "MISAKA/PALW/TIR/local-decoder-final-carry/v1",
+        "eos": 2,
+        "inventory_leaves": 144996,
+        "inventory_root": "4f3cc47c7c3eaa238e0cb717c5acb921604e080178186f0aa8324d9eae10d12418c422f9022aeeed4b40e1259151bcb8e8c3d4c174a1a11caa0ebaf332bbcf19",
+        "layer": 7,
+        "max_new_tokens": 2,
+        "node": 292,
+        "program_blake2b512": "56e17bd1ec1d6310c5b9934b583ae97f3877e578c6b98fee2d6e55e316356ef47a5860ef729367deefc96634f9d9b0c17b8357b09bf04ed7b3fc68e7f069e71c",
+        "slot": 2351,
+        "tokenizer_id": "3dfbe403e1613fc58b65b73cc41e54542469d524b43a6cf6824913bece91810a4cabf71a17870d85c88c0294ac051060fd8d56c2005859f0534cd2a1f62446de",
+        "width": 640
+      },
+      "weight_budget_bytes": 96164864,
+      "independent_replay": {
+        "original_report_sha256": "6041aa465026575181a0a8fabd1e9621801737a3725b18f21a31d7eae12730ab",
+        "readout_sha256": "2439e7461334a76fd360e60642fc36b3a6bfc72f502a06c2c6b8cb5c550d6fa2",
+        "matched_rows": 4,
+        "gpu_commands": 923,
+        "changed_lane_refusal": "palw-tir-generate: Readout mismatch at record 1, position 4, slot 2351, lane 5"
+      },
+      "records": [
+        {
+          "generated": [
+            4121,
+            26
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            1224
+          ]
+        },
+        {
+          "generated": [
+            12975,
+            971
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            171
+          ]
+        }
+      ]
+    }
+  ]
+}

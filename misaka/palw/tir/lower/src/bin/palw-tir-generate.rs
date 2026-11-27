@@ -13,7 +13,7 @@ use misaka_palw_tir_artifact::PalwTirContainerV1;
 use misaka_palw_tir_exec::{NoSink, ParamData, TirExecutor, TirParams, TirPlan};
 use misaka_palw_tir_lower::lower::IntTensor;
 use std::borrow::Cow;
-use std::io::{BufWriter, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -31,12 +31,24 @@ struct Args {
     /// Run eligible kernels on Metal with this device buffer budget in bytes.
     #[arg(long)]
     metal_buffer_bytes: Option<std::num::NonZeroU64>,
+    /// Report the local decoder specification and its digest without running inference.
+    #[arg(long, conflicts_with_all = ["prompts", "sequences", "expect_decoder"])]
+    describe_decoder: bool,
+    /// Require this independently pinned local decoder digest before processing any prompts.
+    #[arg(long, requires = "prompts", conflicts_with = "sequences", value_parser = decoder_digest)]
+    expect_decoder: Option<String>,
     /// Prompt records (JSON `{"records": [{"input_ids": [...]}, ...]}`).
     #[arg(long)]
     prompts: Option<PathBuf>,
     /// Write one final-layer carry row per greedy decision, in record/decision/lane order (i32 LE).
     #[arg(long, requires = "prompts", conflicts_with = "sequences")]
     readout_out: Option<PathBuf>,
+    /// Independently replay a producer report (--prompts) and compare all generated IDs and Readout rows.
+    #[arg(long, requires_all = ["expect_decoder", "replay_inputs"], conflicts_with = "readout_out")]
+    replay_readout: Option<PathBuf>,
+    /// Token-ID records prepared by the verifier for the original job, in submitted order.
+    #[arg(long, requires = "replay_readout")]
+    replay_inputs: Option<PathBuf>,
     /// Ids to generate per prompt at most.
     #[arg(long, default_value_t = 24)]
     new_tokens: usize,
@@ -61,6 +73,14 @@ struct Args {
     integer_logits: bool,
 }
 
+fn decoder_digest(value: &str) -> Result<String, String> {
+    if value.len() == 128 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("expected a 64-byte hexadecimal decoder digest".into())
+    }
+}
+
 fn token_ids(value: &serde_json::Value, vocab: u32) -> Result<Vec<u32>, String> {
     value
         .as_array()
@@ -78,13 +98,13 @@ fn token_ids(value: &serde_json::Value, vocab: u32) -> Result<Vec<u32>, String> 
 
 fn run(a: &Args) -> Result<serde_json::Value, String> {
     use misaka_palw_tir_exec::fused::metal;
-    if let Some(bytes) = a.metal_buffer_bytes {
+    if let Some(bytes) = a.metal_buffer_bytes.filter(|_| !a.describe_decoder) {
         metal::set_metal_buffer_budget(bytes.get())?;
         metal::set_metal_backend(true)?;
         metal::set_metal_scores_enabled(true);
     }
     let mut report = run_artifact(a)?;
-    if let Some(bytes) = a.metal_buffer_bytes {
+    if let Some(bytes) = a.metal_buffer_bytes.filter(|_| !a.describe_decoder) {
         let (answered, fallbacks) = metal::metal_counts();
         let stats = metal::metal_buffer_stats();
         report["metal"] = serde_json::json!({
@@ -99,7 +119,7 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
 
 fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
     let t0 = Instant::now();
-    if let Some(budget) = a.weight_budget_bytes {
+    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() {
         #[cfg(feature = "node-runtime")]
         {
             use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
@@ -107,9 +127,42 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
             if let Some(bytes) = a.pin_below_bytes {
                 tiers.pin_below_bytes = bytes;
             }
-            let model = TirArtifactV1::open_with_rules(&a.artifact, TirResidencyPolicyV1::StreamedBytes(budget.get()), tiers)?;
+            let policy =
+                a.weight_budget_bytes.map_or(TirResidencyPolicyV1::PageCache, |b| TirResidencyPolicyV1::StreamedBytes(b.get()));
+            let model = TirArtifactV1::open_with_rules(&a.artifact, policy, tiers)?;
+            let spec = if a.describe_decoder || a.expect_decoder.is_some() {
+                use misaka_palw_tir_exec::node::decoder_spec::{DOMAIN, DecoderSpec};
+                let limit = u32::try_from(a.new_tokens).map_err(|_| "decoder token limit exceeds u32")?;
+                let spec = DecoderSpec::from_artifact(&model, limit, a.eos)?;
+                let digest = spec.digest().to_hex().to_string();
+                if let Some(expected) = &a.expect_decoder
+                    && expected != &digest
+                {
+                    return Err(format!("decoder specification mismatch: expected {expected}, loaded {digest}"));
+                }
+                let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                let description = serde_json::json!({
+                    "domain": std::str::from_utf8(DOMAIN).unwrap(), "digest": digest, "canonical_hex": hex(&spec.encode()),
+                    "program_blake2b512": hex(&spec.program_digest), "inventory_root": hex(&spec.inventory_root),
+                    "inventory_leaves": spec.inventory_leaves, "tokenizer_id": hex(&spec.tokenizer_id),
+                    "max_new_tokens": spec.max_new_tokens, "eos": spec.eos, "block": spec.block, "layer": spec.layer,
+                    "node": spec.node, "slot": spec.slot, "width": spec.width
+                });
+                if a.describe_decoder {
+                    return Ok(description);
+                }
+                Some(description)
+            } else {
+                None
+            };
             let mut result =
-                run_loaded(a, model.plan(), model.params(), model.header(), t0, || model.check_weights_unmodified())?;
+                run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), t0, || model.check_weights_unmodified())?;
+            if let Some(spec) = spec {
+                result["decoder_spec"] = spec;
+            }
+            let Some(budget) = a.weight_budget_bytes else {
+                return Ok(result);
+            };
             let stats = model.residency_stats().ok_or("requested streamed weights were not activated")?;
             result["weights"] = serde_json::json!({
                 "budget_bytes": budget.get(), "pinned_bytes": stats.pinned_bytes, "floor_bytes": stats.floor_bytes,
@@ -121,7 +174,7 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
             return Ok(result);
         }
         #[cfg(not(feature = "node-runtime"))]
-        return Err(format!("--weight-budget-bytes {budget} requires the node-runtime build feature"));
+        return Err("weight budgets and decoder specifications require the node-runtime build feature".into());
     }
     let c = PalwTirContainerV1::open(&a.artifact).map_err(|e| e.to_string())?;
     let program = c.program.clone();
@@ -146,13 +199,17 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
         xp.insert(&plan, *j, *layer, data).map_err(|e| e.to_string())?;
     }
     eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), tensors.len());
-    run_loaded(a, &plan, &xp, &c.header, t0, || Ok(()))
+    run_loaded(a, &plan, &xp, &c.header, None, t0, || Ok(()))
+}
+
+enum ReadoutIo<'a> {
+    Write(tempfile::NamedTempFile, &'a Path),
+    Replay(BufReader<std::fs::File>, Vec<u8>),
 }
 
 struct ReadoutFile<'a> {
     source: misaka_palw_tir_exec::readout::DecoderReadout,
-    file: tempfile::NamedTempFile,
-    dest: &'a Path,
+    io: ReadoutIo<'a>,
     row: Vec<u8>,
     rows: u64,
 }
@@ -172,18 +229,47 @@ impl<'a> ReadoutFile<'a> {
         }
         let source = misaka_palw_tir_exec::readout::DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
         let file = tempfile::NamedTempFile::new_in(output.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
-        Ok(Self { source, file, dest, row: Vec::new(), rows: 0 })
+        Ok(Self { source, io: ReadoutIo::Write(file, dest), row: Vec::new(), rows: 0 })
     }
 
-    fn step(&mut self, exec: &mut TirExecutor<'_>, token: u32) -> Result<(), String> {
+    fn replay(path: &Path, plan: &TirPlan) -> Result<Self, String> {
+        let source = misaka_palw_tir_exec::readout::DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
+        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self { source, io: ReadoutIo::Replay(BufReader::new(file), Vec::new()), row: Vec::new(), rows: 0 })
+    }
+
+    fn step(&mut self, exec: &mut TirExecutor<'_>, token: u32, record: usize) -> Result<(), String> {
+        let pos = exec.pos();
         self.source.step(exec, token, &mut self.row).map_err(|e| e.to_string())?;
-        self.file.write_all(&self.row).map_err(|e| e.to_string())?;
+        match &mut self.io {
+            ReadoutIo::Write(file, _) => file.write_all(&self.row).map_err(|e| e.to_string())?,
+            ReadoutIo::Replay(reader, expected) => {
+                expected.resize(self.row.len(), 0);
+                reader.read_exact(expected).map_err(|e| format!("Readout record {record}, position {pos}: {e}"))?;
+                if let Some(byte) = self.row.iter().zip(expected.iter()).position(|(a, b)| a != b) {
+                    return Err(format!(
+                        "Readout mismatch at record {record}, position {pos}, slot {}, lane {}",
+                        self.source.slot,
+                        byte / 4
+                    ));
+                }
+            }
+        }
         self.rows += 1;
         Ok(())
     }
 
     fn finish(self, plan: &TirPlan, tokenizer_id: &[u8; 64]) -> Result<serde_json::Value, String> {
-        self.file.persist(self.dest).map_err(|e| e.to_string())?;
+        match self.io {
+            ReadoutIo::Write(file, dest) => {
+                file.persist(dest).map_err(|e| e.to_string())?;
+            }
+            ReadoutIo::Replay(mut reader, _) => {
+                if reader.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
+                    return Err("trailing Readout bytes after final decision".into());
+                }
+            }
+        }
         let src = self.source;
         Ok(serde_json::json!({
             "profile": "final-layer-carry0-per-decision-i32le-v1",
@@ -200,6 +286,7 @@ fn run_loaded(
     plan: &TirPlan,
     xp: &TirParams<'_>,
     header: &misaka_palw_tir_artifact::PalwTirContainerHeaderV1,
+    decoder_spec: Option<&serde_json::Value>,
     t0: Instant,
     check_weights: impl FnOnce() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
@@ -261,7 +348,26 @@ fn run_loaded(
     let mut out = Vec::new();
     let (mut same, mut total) = (0usize, 0usize);
     let mut readout = a.readout_out.as_ref().map(|path| ReadoutFile::open(path, plan, a, prompts)).transpose()?;
-    for r in recs {
+    if let Some(path) = &a.replay_readout {
+        if v.get("decoder_spec") != decoder_spec || decoder_spec.is_none() {
+            return Err("producer report does not name the expected decoder specification".into());
+        }
+        let inputs = a.replay_inputs.as_ref().ok_or("missing independently prepared replay inputs")?;
+        let inputs: serde_json::Value =
+            serde_json::from_reader(BufReader::new(std::fs::File::open(inputs).map_err(|e| e.to_string())?))
+                .map_err(|e| e.to_string())?;
+        let expected = inputs["records"].as_array().ok_or("replay inputs: no records")?;
+        if expected.len() != recs.len() {
+            return Err("replay input record count mismatch".into());
+        }
+        for (record, (original, fixed)) in recs.iter().zip(expected).enumerate() {
+            if token_ids(&original["input_ids"], vocab)? != token_ids(&fixed["input_ids"], vocab)? {
+                return Err(format!("replay input differs from fixed job at record {record}"));
+            }
+        }
+        readout = Some(ReadoutFile::replay(path, plan)?);
+    }
+    for (record, r) in recs.iter().enumerate() {
         let ids = token_ids(&r["input_ids"], vocab)?;
         if ids.is_empty() {
             return Err("empty generation prompt".into());
@@ -271,7 +377,7 @@ fn run_loaded(
         let tp = Instant::now();
         let mut step = |exec: &mut TirExecutor<'_>, token, decision| -> Result<(), String> {
             if decision && let Some(writer) = &mut readout {
-                return writer.step(exec, token);
+                return writer.step(exec, token, record);
             }
             exec.step(token, &mut NoSink).map_err(|e| e.to_string())
         };
@@ -301,6 +407,13 @@ fn run_loaded(
         decode_s += td.elapsed().as_secs_f64();
         let mut line = format!("{} prompt ids -> {out_ids:?}", ids.len());
         let mut rec = serde_json::json!({ "input_ids": ids, "generated": out_ids });
+        if a.replay_readout.is_some() {
+            let expected = token_ids(&r["generated"], vocab)?;
+            if expected != out_ids {
+                let decision = out_ids.iter().zip(&expected).take_while(|(a, b)| a == b).count();
+                return Err(format!("generated token mismatch at record {record}, decision {decision}"));
+            }
+        }
         if a.compare {
             let want = token_ids(&r["generated"], vocab)?;
             let prefix = out_ids.iter().zip(&want).take_while(|(x, y)| x == y).count();
@@ -327,24 +440,48 @@ fn run_loaded(
     });
     if let Some(writer) = readout {
         report["readout"] = writer.finish(plan, &header.tokenizer_id)?;
+        if a.replay_readout.is_some() && report["readout"] != v["readout"] {
+            return Err("producer Readout coordinates or row count differ from replay".into());
+        }
     }
     Ok(report)
 }
 
 fn main() {
     let a = Args::parse();
-    match run(&a) {
-        Ok(v) => {
-            if let Some(p) = &a.out
-                && let Err(e) = std::fs::write(p, serde_json::to_vec_pretty(&v).unwrap_or_default())
+    let result = (|| -> Result<(), String> {
+        if let Some(path) = &a.out {
+            let output = output_location(path)?;
+            for input in [
+                Some(&a.artifact),
+                a.prompts.as_ref(),
+                a.sequences.as_ref(),
+                a.logits_out.as_ref(),
+                a.replay_readout.as_ref(),
+                a.replay_inputs.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
             {
-                eprintln!("palw-tir-generate: {}: {e}", p.display());
-                std::process::exit(1);
+                if output_location(input)? == output || input.canonicalize().is_ok_and(|p| p == output) {
+                    return Err("report must have a separate output path".into());
+                }
             }
         }
-        Err(e) => {
-            eprintln!("palw-tir-generate: {e}");
-            std::process::exit(1);
+        let report = run(&a)?;
+        if let Some(path) = &a.out {
+            let dest = output_location(path)?;
+            let mut file =
+                tempfile::NamedTempFile::new_in(dest.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
+            serde_json::to_writer_pretty(file.as_file_mut(), &report).map_err(|e| e.to_string())?;
+            file.persist(dest).map_err(|e| e.to_string())?;
+        } else if a.describe_decoder {
+            println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
         }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        eprintln!("palw-tir-generate: {e}");
+        std::process::exit(1);
     }
 }

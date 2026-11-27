@@ -4,7 +4,7 @@
     "fixture": true,
     "weights_sha256": "ba1d7aa187a0f7b045c39837519fefecd3e7b41e3b85c50f2a8d6343d3bdffdb",
     "artifact_bytes": 374592,
-    "artifact_sha256": "4c01a3448280dc64923e9a9af5be4a782e0f2d21c8a565233ca293deff004105",
+    "artifact_sha256": "ae1407047d060f678a6d4f343af4bc4db2e5c6d795f73f9a503284500e5cfda6",
     "records": [
       {
         "generated": [
@@ -75,7 +75,7 @@
     "fixture": true,
     "weights_sha256": "a796ccb3932ae4986700b1d325fe4924c116a1647a54ca74170b19e5749c2405",
     "artifact_bytes": 402624,
-    "artifact_sha256": "2dac2ad851e3b19f6ccf0be91cf380531d66ecf2dc280e3e1eecbb03483d2647",
+    "artifact_sha256": "d4e0e27bd4496a4fbb6c2266cfc3f4bf2c66631ecc596166e4daace332af6a26",
     "records": [
       {
         "generated": [

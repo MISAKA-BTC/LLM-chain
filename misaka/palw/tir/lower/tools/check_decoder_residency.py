@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -31,8 +32,14 @@ def check_family(binaries, work, model, metal_budget):
     prompts.write_text(json.dumps({"records": [{"input_ids": [3, 7, 1]}, {"input_ids": [2, 3]}]}))
     artifact = work / "model.palwtir"
     repeat = work / "repeat.palwtir"
+    # A fixture tokenizer with exactly as many IDs as these model programs.
+    tokenizer = work / "tokenizer.json"
+    tokenizer.write_text(json.dumps({"version": "1.0", "model": {
+        "type": "WordLevel", "vocab": {f"t{i}": i for i in range(64)}, "unk_token": "t0"}}))
+    run("palw-tir-convert", model, "--calib", sequences, "--out", repeat, "--max-window", 16)
+    assert "pinned tokenizer" in run("palw-tir-generate", repeat, "--describe-decoder", should_pass=False).stderr
     for path, threads in [(artifact, 1), (repeat, 3)]:
-        run("palw-tir-convert", model, "--calib", sequences, "--out", path, "--max-window", 16, threads=threads)
+        run("palw-tir-convert", model, "--calib", sequences, "--out", path, "--max-window", 16, "--tokenizer", tokenizer, threads=threads)
     assert digest(artifact) == digest(repeat)
 
     def generate(*options, should_pass=True):
@@ -46,6 +53,60 @@ def check_family(binaries, work, model, metal_budget):
     if not match:
         raise ValueError(refused)
     floor = int(match[1])
+    # Rebuild the canonical bytes independently. Placement is absent from the specification.
+    describe = ["--describe-decoder", "--new-tokens", 3, "--eos", 2]
+    spec = generate(*describe)
+    assert generate(*describe, "--weight-budget-bytes", floor, *tiers) == spec
+    canonical = (bytes.fromhex(spec["program_blake2b512"]) + bytes.fromhex(spec["inventory_root"])
+                 + struct.pack("<I", spec["inventory_leaves"]) + bytes.fromhex(spec["tokenizer_id"])
+                 + struct.pack("<IBIBHHII", 3, 1, 2, spec["block"], spec["layer"], spec["node"], spec["slot"], spec["width"]))
+    assert canonical.hex() == spec["canonical_hex"]
+    assert hashlib.blake2b(canonical, key=spec["domain"].encode()).hexdigest() == spec["digest"]
+    pinned = ["--prompts", prompts, "--new-tokens", 3, "--eos", 2, "--expect-decoder", spec["digest"]]
+    assert generate(*pinned)["decoder_spec"] == spec
+    assert generate(*pinned, "--weight-budget-bytes", floor, *tiers)["decoder_spec"] == spec
+    assert "specification mismatch" in generate("--prompts", prompts, "--new-tokens", 3, "--expect-decoder", spec["digest"], should_pass=False)
+    assert "specification mismatch" in generate("--prompts", prompts, "--new-tokens", 2, "--eos", 2, "--expect-decoder", spec["digest"], should_pass=False)
+    # Change a single weight byte, leaving program, tokenizer, header and tensor extents intact.
+    with repeat.open("r+b") as f:
+        f.seek(10)
+        header_bytes = int.from_bytes(f.read(4), "little")
+        tensor_start = ((14 + header_bytes + 63) // 64) * 64
+        f.seek(tensor_start)
+        byte = f.read(1)[0]
+        f.seek(tensor_start)
+        f.write(bytes([byte ^ 1]))
+    changed = json.loads(run("palw-tir-generate", repeat, *describe).stdout)
+    assert spec["program_blake2b512"] == changed["program_blake2b512"] and spec["inventory_root"] != changed["inventory_root"]
+    assert "specification mismatch" in run("palw-tir-generate", repeat, *pinned, should_pass=False).stderr
+
+    producer = work / "producer.json"
+    rows = work / "producer.rows"
+    record = generate(*pinned, "--readout-out", rows)
+    producer.write_text(json.dumps(record))
+    replay = ["--replay-inputs", prompts, "--prompts", producer, "--replay-readout", rows, "--expect-decoder", spec["digest"], "--new-tokens", 3, "--eos", 2]
+    assert generate(*replay, "--weight-budget-bytes", floor, *tiers)["records"] == record["records"]
+    record["records"][0]["input_ids"][0] ^= 1
+    producer.write_text(json.dumps(record))
+    assert "differs from fixed job" in generate(*replay, should_pass=False)
+    record["records"][0]["input_ids"][0] ^= 1
+    producer.write_text(json.dumps(record))
+    original = rows.read_bytes()
+    for damaged, error in [(bytes([original[0] ^ 1]) + original[1:], "lane 0"), (original[:-1], "position"), (original + b"x", "trailing")]:
+        rows.write_bytes(damaged)
+        assert error in generate(*replay, should_pass=False)
+    rows.write_bytes(original)
+    record["records"][0]["generated"][0] ^= 1
+    producer.write_text(json.dumps(record))
+    assert "generated token mismatch" in generate(*replay, should_pass=False)
+    record["records"][0]["generated"][0] ^= 1
+    record["readout"]["slot"] += 1
+    producer.write_text(json.dumps(record))
+    assert "Readout coordinates" in generate(*replay, should_pass=False)
+    record["decoder_spec"]["tokenizer_id"] = "00" * 64
+    producer.write_text(json.dumps(record))
+    assert "producer report" in generate(*replay, should_pass=False)
+
     runs, logits = [], []
     for mode, flags in [("resident", []), ("streamed", ["--weight-budget-bytes", floor, *tiers])]:
         runs.append(generate("--prompts", prompts, "--new-tokens", 3, *flags))

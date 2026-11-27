@@ -40,6 +40,20 @@ Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で�
 
 学習済み SmolLM2 は幅 576、日本語 Mixtral は幅 640。各 2 入力・計 4 判断で CPU、Metal、重みストリームそれぞれの行データが全バイト一致した。SmolLM2 の重み予算 74,112,822 バイトでは Metal 指定時も GPU コマンド数は 0。予算 96 MiB では 2,101 コマンドを実行して同じ行を得た。小規模 Llama・Mixtral では同一 step の Trace と Readout を整数参照実装の記録に照合した。この規則の FOW1 descriptor への結合、四 Root、署名された元 claim に対する局所検査は後続工程に残る。[実モデルの入力・座標・照合値](../../../evidence/palw/pgm1-common-runtime/decision-readout.json)
 
+### 固定したデコーダでの独立再実行
+
+`--describe-decoder` は PALWTIR1 の program、重み inventory の Root と葉数、tokenizer ID、生成上限、EOS、最終 carry の座標と幅を読む。ローカル規則 v1 の Borsh 符号化を `canonical_hex` で返す。`digest` は domain を鍵とする BLAKE2b-512。入力は token ID 列で、最大 logit が同じ場合は最小 token ID を選ぶ。CPU・Metal・ページキャッシュ・重み予算はこの digest の外にある。tokenizer ID が未設定の artifact は仕様を作成できない。
+
+```sh
+palw-tir-generate "$artifact" --describe-decoder --eos 2 --new-tokens 2
+palw-tir-generate "$artifact" --expect-decoder "$digest" --eos 2 --new-tokens 2 \
+  --prompts input.json --readout-out producer.rows --out producer.json
+palw-tir-generate "$artifact" --expect-decoder "$digest" --eos 2 --new-tokens 2 \
+  --prompts producer.json --replay-inputs input.json --replay-readout producer.rows --out replay.json
+```
+
+再実行者はあらかじめ固定した digest と手元の artifact を照合し、検証者が用意した入力の件数・順序・全 token ID と生成側の report を照合してから再計算する。全生成 token、Readout の全 lane・座標・行数、データの終端を照合する。SmolLM2 と Mixtral で、それぞれ CPU が生成した 4 行を重み予算付き Metal で再実行した。2 件目の入力の最後の判断で lane 5 を変更すると、両系列とも record・position・slot・lane を特定して拒否した。この試験で検証者が照合した入力は固定したローカルの token ID 列である。採掘には署名済み EXEC・attempt・元 claim との結合が残る。[固定仕様・再実行・改変結果](../../../evidence/palw/pgm1-common-runtime/decoder-spec-replay.json)
+
 ### チェーン担当への接続条件
 
 この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)
