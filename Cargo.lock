@@ -6582,6 +6582,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.8",
+ "tempfile",
  "thiserror 1.0.64",
 ]
 

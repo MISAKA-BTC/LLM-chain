@@ -1,0 +1,128 @@
+[
+  {
+    "family": "llama",
+    "fixture": true,
+    "weights_sha256": "ba1d7aa187a0f7b045c39837519fefecd3e7b41e3b85c50f2a8d6343d3bdffdb",
+    "artifact_bytes": 374592,
+    "artifact_sha256": "4c01a3448280dc64923e9a9af5be4a782e0f2d21c8a565233ca293deff004105",
+    "records": [
+      {
+        "generated": [
+          49,
+          36,
+          59
+        ],
+        "input_ids": [
+          3,
+          7,
+          1
+        ]
+      },
+      {
+        "generated": [
+          5,
+          53,
+          60
+        ],
+        "input_ids": [
+          2,
+          3
+        ]
+      }
+    ],
+    "metal": {
+      "resident": {
+        "answered_calls": 0,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 0,
+        "peak_allocated_bytes": 0,
+        "peak_reserved_bytes": 0,
+        "timed_commands": 0,
+        "weight_copy_bytes": 0
+      },
+      "streamed": {
+        "answered_calls": 0,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 0,
+        "peak_allocated_bytes": 0,
+        "peak_reserved_bytes": 0,
+        "timed_commands": 0,
+        "weight_copy_bytes": 0
+      }
+    },
+    "integer_logits_sha256": "509347231406d63f00efeabd526349c0fe9f3f4a5fa47483e6c8118f925a8004",
+    "weights": {
+      "budget_bytes": 333754,
+      "floor_bytes": 333754,
+      "pinned_bytes": 333690,
+      "projection_read_bytes": 184320,
+      "routed_read_bytes": 0,
+      "whole_reads": 0
+    }
+  },
+  {
+    "family": "mixtral",
+    "fixture": true,
+    "weights_sha256": "a796ccb3932ae4986700b1d325fe4924c116a1647a54ca74170b19e5749c2405",
+    "artifact_bytes": 402624,
+    "artifact_sha256": "2dac2ad851e3b19f6ccf0be91cf380531d66ecf2dc280e3e1eecbb03483d2647",
+    "records": [
+      {
+        "generated": [
+          26,
+          26,
+          26
+        ],
+        "input_ids": [
+          3,
+          7,
+          1
+        ]
+      },
+      {
+        "generated": [
+          33,
+          4,
+          33
+        ],
+        "input_ids": [
+          2,
+          3
+        ]
+      }
+    ],
+    "metal": {
+      "resident": {
+        "answered_calls": 0,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 0,
+        "peak_allocated_bytes": 0,
+        "peak_reserved_bytes": 0,
+        "timed_commands": 0,
+        "weight_copy_bytes": 0
+      },
+      "streamed": {
+        "answered_calls": 0,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 0,
+        "peak_allocated_bytes": 0,
+        "peak_reserved_bytes": 0,
+        "timed_commands": 0,
+        "weight_copy_bytes": 0
+      }
+    },
+    "integer_logits_sha256": "18aeb2219b14d30625982fcffd01ec854ac8bad815ec90ee7677fa1bff442ae5",
+    "weights": {
+      "budget_bytes": 373510,
+      "floor_bytes": 373510,
+      "pinned_bytes": 373478,
+      "projection_read_bytes": 76032,
+      "routed_read_bytes": 0,
+      "whole_reads": 0
+    }
+  }
+]

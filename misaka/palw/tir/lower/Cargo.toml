@@ -39,6 +39,7 @@ misaka-palw-tir = { path = "../core" }
 misaka-palw-tir-artifact = { path = "../artifact" }
 serde = { workspace = true }
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
@@ -61,6 +62,9 @@ misaka-palw-tir-ref2 = { path = "../../../../testing/reference/palw-tir-ref2" }
 sha2.workspace = true
 
 [features]
+# Reuse the node weight pager for budgeted multi-family generation.
+node-runtime = ["misaka-palw-tir-exec/node"]
+metal = ["misaka-palw-tir-exec/metal"]
 # The per-architecture Rust parsers this crate had before model adapters became data
 # (`src/hf_config/legacy_oracle`): compiled only to serve as the differential oracle of
 # `tests/adapters.rs`. No default build carries per-family code.

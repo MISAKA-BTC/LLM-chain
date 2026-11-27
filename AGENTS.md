@@ -4,6 +4,8 @@
 
 このワークスペース（`pgm1-runtime-pre`）では、PGM1 ランタイムの実装とその検証のみを行う。チェーン側の実装は別セッションが担当する。ランタイムとの接続にチェーン側の変更が必要な場合は、必要な入出力と期待動作を引き継ぐ。
 
+この担当の完了条件は、Miner・Panel・計算検証担当 Validator 共通の実用 PALW ランタイムである。QF1 の適合に加え、別系列の Dense と MoE で取り込み、整数推論、GPU・低 RAM、独立再実行、局所 Court、採用・発効後の FOW1 claim から受賞までを確認する。通常 Node の局所検査に全モデルの常駐を要求しない。合意が要求するのは不変仕様の正規計算への適合である。詳細と担当境界は [共通ランタイムの完了計画](docs/design/palw/tir/pgm1-runtime-completion.md) に従う。
+
 This file is read automatically by coding agents (Claude Code reads `CLAUDE.md`, Codex reads `AGENTS.md`). The design premise above all ADRs/RFCs is [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
 
 ## 暗号学的な計算証明を使わない — 2026-10-15 ユーザー決定(恒久)

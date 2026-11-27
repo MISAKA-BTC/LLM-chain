@@ -13,6 +13,7 @@ use misaka_palw_tir_artifact::PalwTirContainerV1;
 use misaka_palw_tir_exec::{NoSink, ParamData, TirExecutor, TirParams, TirPlan};
 use misaka_palw_tir_lower::lower::IntTensor;
 use std::borrow::Cow;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -21,6 +22,12 @@ use std::time::Instant;
 struct Args {
     /// A `PALWTIR1` container (`palw-tir-fidelity --artifact-out` or `palw-class declare-layout --out`).
     artifact: PathBuf,
+    /// Bound managed weight storage using the node pager (requires feature node-runtime).
+    #[arg(long)]
+    weight_budget_bytes: Option<std::num::NonZeroU64>,
+    /// Run eligible kernels on Metal with this device buffer budget in bytes.
+    #[arg(long)]
+    metal_buffer_bytes: Option<std::num::NonZeroU64>,
     /// Prompt records (JSON `{"records": [{"input_ids": [...]}, ...]}`).
     #[arg(long)]
     prompts: Option<PathBuf>,
@@ -43,20 +50,67 @@ struct Args {
     sequences: Option<PathBuf>,
     #[arg(long)]
     logits_out: Option<PathBuf>,
+    /// Emit exact integer logits as little-endian i64 per lane, in position/vocabulary order.
+    #[arg(long, requires = "sequences")]
+    integer_logits: bool,
 }
 
-fn argmax(v: &[i128]) -> u32 {
-    let mut best = 0usize;
-    for (i, x) in v.iter().enumerate() {
-        if *x > v[best] {
-            best = i;
-        }
-    }
-    best as u32
+fn token_ids(value: &serde_json::Value, vocab: u32) -> Result<Vec<u32>, String> {
+    value
+        .as_array()
+        .ok_or("expected an array of token ids")?
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            t.as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v < vocab)
+                .ok_or_else(|| format!("token at index {i} is outside the vocabulary or is not an unsigned integer"))
+        })
+        .collect()
 }
 
 fn run(a: &Args) -> Result<serde_json::Value, String> {
+    use misaka_palw_tir_exec::fused::metal;
+    if let Some(bytes) = a.metal_buffer_bytes {
+        metal::set_metal_buffer_budget(bytes.get())?;
+        metal::set_metal_backend(true)?;
+        metal::set_metal_scores_enabled(true);
+    }
+    let mut report = run_artifact(a)?;
+    if let Some(bytes) = a.metal_buffer_bytes {
+        let (answered, fallbacks) = metal::metal_counts();
+        let stats = metal::metal_buffer_stats();
+        report["metal"] = serde_json::json!({
+            "buffer_budget_bytes": bytes.get(), "answered_calls": answered, "cpu_handoffs": fallbacks,
+            "timed_commands": stats.timed_commands, "gpu_time_ns": stats.gpu_time_ns,
+            "peak_reserved_bytes": stats.peak_reserved_bytes, "peak_allocated_bytes": stats.peak_allocated_bytes,
+            "weight_copy_bytes": stats.gemv_weight_copy_bytes
+        });
+    }
+    Ok(report)
+}
+
+fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
     let t0 = Instant::now();
+    if let Some(budget) = a.weight_budget_bytes {
+        #[cfg(feature = "node-runtime")]
+        {
+            use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
+            let model = TirArtifactV1::open_with_residency(&a.artifact, TirResidencyPolicyV1::StreamedBytes(budget.get()))?;
+            let mut result =
+                run_loaded(a, model.plan(), model.params(), &model.header().meta, t0, || model.check_weights_unmodified())?;
+            let stats = model.residency_stats().ok_or("requested streamed weights were not activated")?;
+            result["weights"] = serde_json::json!({
+                "budget_bytes": budget.get(), "pinned_bytes": stats.pinned_bytes, "floor_bytes": stats.floor_bytes,
+                "projection_read_bytes": stats.projection_read_bytes, "routed_read_bytes": stats.routed_bytes_read,
+                "whole_reads": stats.whole_reads
+            });
+            return Ok(result);
+        }
+        #[cfg(not(feature = "node-runtime"))]
+        return Err(format!("--weight-budget-bytes {budget} requires the node-runtime build feature"));
+    }
     let c = PalwTirContainerV1::open(&a.artifact).map_err(|e| e.to_string())?;
     let program = c.program.clone();
     let plan = TirPlan::compile(&program).map_err(|e| e.to_string())?;
@@ -80,33 +134,66 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
         xp.insert(&plan, *j, *layer, data).map_err(|e| e.to_string())?;
     }
     eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), tensors.len());
+    run_loaded(a, &plan, &xp, &c.header.meta, t0, || Ok(()))
+}
+
+fn run_loaded(
+    a: &Args,
+    plan: &TirPlan,
+    xp: &TirParams<'_>,
+    meta: &str,
+    t0: Instant,
+    check_weights: impl FnOnce() -> Result<(), String>,
+) -> Result<serde_json::Value, String> {
+    let vocab = plan.program.token_bound;
+    if a.eos.is_some_and(|id| id >= vocab) {
+        return Err("EOS outside vocabulary".into());
+    }
     if let (Some(sp), Some(lp)) = (&a.sequences, &a.logits_out) {
-        let meta: serde_json::Value = serde_json::from_str(&c.header.meta).unwrap_or(serde_json::Value::Null);
-        let scale = meta["logits_scale"].as_f64().ok_or("the artifact's provenance carries no logits_scale")?;
+        let meta: serde_json::Value = serde_json::from_str(meta).unwrap_or(serde_json::Value::Null);
+        let scale = meta["logits_scale"].as_f64();
+        if !a.integer_logits && scale.is_none() {
+            return Err("the artifact's provenance carries no logits_scale".into());
+        }
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(sp).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let seqs = v["sequences"].as_array().ok_or("sequences: no `sequences`")?;
-        let mut bytes: Vec<u8> = Vec::new();
+        let parent = lp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let mut output = BufWriter::new(file.as_file_mut());
         let (mut n, t1) = (0usize, Instant::now());
         for s in seqs {
-            let mut exec = TirExecutor::new(&plan, &xp).map_err(|e| e.to_string())?;
-            for t in s.as_array().ok_or("a sequence is not an array")? {
-                exec.step(t.as_u64().unwrap_or(0) as u32, &mut NoSink).map_err(|e| e.to_string())?;
+            let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
+            exec.set_fused(a.metal_buffer_bytes.is_some());
+            for t in token_ids(s, vocab)? {
+                exec.step(t, &mut NoSink).map_err(|e| e.to_string())?;
                 let (_, l) = exec.logits();
-                for x in l.to_i128s() {
-                    bytes.extend_from_slice(&((x as f64 * scale) as f32).to_le_bytes());
+                for lane in 0..l.len() {
+                    let x = l.get(lane);
+                    if a.integer_logits {
+                        let n = i64::try_from(x).map_err(|_| "integer logit exceeds i64")?;
+                        output.write_all(&n.to_le_bytes())
+                    } else {
+                        output.write_all(&((x as f64 * scale.unwrap()) as f32).to_le_bytes())
+                    }
+                    .map_err(|e| e.to_string())?;
                 }
                 n += 1;
             }
         }
-        std::fs::write(lp, &bytes).map_err(|e| e.to_string())?;
+        output.flush().map_err(|e| e.to_string())?;
+        drop(output);
+        check_weights()?;
+        file.persist(lp).map_err(|e| e.to_string())?;
         eprintln!(
             "[{:>6.1}s] {n} positions teacher-forced ({:.2}/s) -> {}",
             t0.elapsed().as_secs_f64(),
             n as f64 / t1.elapsed().as_secs_f64(),
             lp.display()
         );
-        return Ok(serde_json::json!({ "positions": n, "logits_scale": scale }));
+        return Ok(
+            serde_json::json!({ "positions": n, "logits_scale": scale, "encoding": if a.integer_logits { "i64le" } else { "f32le" } }),
+        );
     }
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
     let v: serde_json::Value =
@@ -116,9 +203,12 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
     let mut out = Vec::new();
     let (mut same, mut total) = (0usize, 0usize);
     for r in recs {
-        let ids: Vec<u32> =
-            r["input_ids"].as_array().ok_or("a record without input_ids")?.iter().map(|t| t.as_u64().unwrap_or(0) as u32).collect();
-        let mut exec = TirExecutor::new(&plan, &xp).map_err(|e| e.to_string())?;
+        let ids = token_ids(&r["input_ids"], vocab)?;
+        if ids.is_empty() {
+            return Err("empty generation prompt".into());
+        }
+        let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
+        exec.set_fused(a.metal_buffer_bytes.is_some());
         let tp = Instant::now();
         for t in &ids {
             exec.step(*t, &mut NoSink).map_err(|e| e.to_string())?;
@@ -127,9 +217,15 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
         prefill_s += tp.elapsed().as_secs_f64();
         let td = Instant::now();
         let mut out_ids = Vec::new();
-        loop {
+        while out_ids.len() < a.new_tokens {
             let (_, l) = exec.logits();
-            let id = argmax(&l.to_i128s());
+            let mut id = 0;
+            for i in 1..l.len() {
+                if l.get(i) > l.get(id) {
+                    id = i;
+                }
+            }
+            let id = id as u32;
             out_ids.push(id);
             if out_ids.len() >= a.new_tokens || Some(id) == a.eos {
                 break;
@@ -141,8 +237,7 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
         let mut line = format!("{} prompt ids -> {out_ids:?}", ids.len());
         let mut rec = serde_json::json!({ "input_ids": ids, "generated": out_ids });
         if a.compare {
-            let want: Vec<u32> =
-                r["generated"].as_array().map(|g| g.iter().map(|t| t.as_u64().unwrap_or(0) as u32).collect()).unwrap_or_default();
+            let want = token_ids(&r["generated"], vocab)?;
             let prefix = out_ids.iter().zip(&want).take_while(|(x, y)| x == y).count();
             same += prefix;
             total += want.len();
@@ -153,6 +248,7 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
         eprintln!("[{:>6.1}s] {line}", t0.elapsed().as_secs_f64());
         out.push(rec);
     }
+    check_weights()?;
     let pf = prefill_n as f64 / prefill_s.max(1e-9);
     let dc = decode_n as f64 / decode_s.max(1e-9);
     eprintln!("prefill {prefill_n} positions at {pf:.2}/s, decode {decode_n} at {dc:.2}/s");

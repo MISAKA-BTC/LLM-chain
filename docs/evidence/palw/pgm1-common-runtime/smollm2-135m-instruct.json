@@ -1,0 +1,241 @@
+{
+  "source_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+  "artifact_bytes": 180336256,
+  "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+  "weights": {
+    "budget_bytes": 74112822,
+    "floor_bytes": 74112822,
+    "pinned_bytes": 74111286,
+    "projection_read_bytes": 5308416000,
+    "routed_read_bytes": 0,
+    "whole_reads": 0
+  },
+  "samples": [
+    {
+      "input_ids": [
+        1,
+        4093,
+        198,
+        1780,
+        314,
+        216,
+        36,
+        8055,
+        216,
+        35,
+        47,
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ],
+      "generated_ids": [
+        2068,
+        1042,
+        216,
+        36,
+        8055,
+        216,
+        35,
+        28,
+        392,
+        416,
+        722,
+        260
+      ],
+      "text": "To find 4 plus 3, we can use the"
+    },
+    {
+      "input_ids": [
+        1,
+        4093,
+        198,
+        5820,
+        260,
+        3575,
+        282,
+        4649,
+        30,
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ],
+      "generated_ids": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ],
+      "text": "The capital of France is Paris."
+    }
+  ],
+  "scope": "local inference, two fixed prompts; no mining eligibility or aggregate quality verdict",
+  "source": "HuggingFaceTB/SmolLM2-135M-Instruct",
+  "source_safetensors_sha256": "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c",
+  "calibration": {
+    "source": "fixed instruction samples v1",
+    "sequences": [
+      [
+        1,
+        4093,
+        198,
+        7684,
+        827,
+        284,
+        1296,
+        30,
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ],
+      [
+        1,
+        4093,
+        198,
+        19161,
+        253,
+        1890,
+        30099,
+        30,
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ],
+      [
+        1,
+        4093,
+        198,
+        14413,
+        3645,
+        5558,
+        4339,
+        47,
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ],
+      [
+        1,
+        4093,
+        198,
+        1780,
+        1072,
+        253,
+        25316,
+        536,
+        47,
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ]
+    ]
+  },
+  "logit_input": {
+    "sequences": [
+      [
+        1,
+        520,
+        9531,
+        198
+      ],
+      [
+        1,
+        520,
+        9531,
+        198
+      ]
+    ]
+  },
+  "integer_logits": [
+    {
+      "mode": "cpu",
+      "sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "encoding": "i64le",
+      "logits_scale": 5.960464477539064e-08,
+      "positions": 8
+    },
+    {
+      "mode": "metal",
+      "sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "encoding": "i64le",
+      "logits_scale": 5.960464477539064e-08,
+      "metal": {
+        "answered_calls": 1680,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 32949202,
+        "peak_allocated_bytes": 901120,
+        "peak_reserved_bytes": 901120,
+        "timed_commands": 1681,
+        "weight_copy_bytes": 849348610
+      },
+      "positions": 8
+    },
+    {
+      "mode": "metal_stream",
+      "sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "encoding": "i64le",
+      "logits_scale": 5.960464477539064e-08,
+      "metal": {
+        "answered_calls": 1680,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 32402027,
+        "peak_allocated_bytes": 901120,
+        "peak_reserved_bytes": 901120,
+        "timed_commands": 1681,
+        "weight_copy_bytes": 849348610
+      },
+      "positions": 8,
+      "weights": {
+        "budget_bytes": 100663296,
+        "floor_bytes": 74112822,
+        "pinned_bytes": 74111286,
+        "projection_read_bytes": 849346560,
+        "routed_read_bytes": 0,
+        "whole_reads": 0
+      }
+    }
+  ],
+  "quality_prompts": [
+    "What is 4 plus 3?",
+    "Name the capital of France."
+  ],
+  "max_generated_tokens": 12,
+  "eos": 2,
+  "quality_observations": [
+    "No final numeric answer within the 12-token cap.",
+    "Correct capital and EOS."
+  ],
+  "gpu_device": "Apple M1 Max",
+  "max_window": 128,
+  "resident_cpu_throughput": {
+    "prefill_positions_per_s": 2.4870803787123488,
+    "decode_positions_per_s": 2.541957883753259
+  },
+  "streamed_cpu_throughput": {
+    "prefill_positions_per_s": 1.0643078677470756,
+    "decode_positions_per_s": 1.038841127553402
+  }
+}

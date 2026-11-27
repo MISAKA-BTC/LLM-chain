@@ -1,4 +1,42 @@
-# PGM1 ランタイムの完了計画
+# Miner・Panel・Validator 共通 PALW ランタイムの完了計画
+
+Miner・Panel・計算検証担当 Validator は同じ不変のモデル仕様を読み、通常 Node はモデル全体を保持せずに局所検査を行えることを完了条件とする。仕様は重み・tokenizer・入力規則、整数演算、丸め、停止、Readout、TRACE、四 Root、Ticket、局所検査を固定する。CPU/GPU、タイル分割、バッチ幅、GPU・RAM・SSD の配置は実装側で選択する。
+
+### 対象と見積もり
+
+今回を含めて **追加 8 セッション相当**を初期見積もりとする。対象系列は Qwen3 fixed-scale QF1、Llama 系 Dense、Mixtral 系 top-k MoE。後二者は作業対象として選定し、正式対応の判定は全段階の証拠が揃ってから行う。初版の取り込み対象は HF config・safetensors・tokenizer と固定した変換条件。数値形式は整数 TIR（i8 投影重み、i16 活性を初期対象、蓄積・丸めは各 program で指定）。対象 backend は CPU 参照・高速 CPU・Apple Metal。別の GPU は実機で一致と資源制御を確認してから対応表に追加する。
+
+| セッション相当 | 成果と合格条件 |
+| --- | --- |
+| 1 | Llama・Mixtral を同じ変換・推論入口で動かす。入力、校正、形式を固定して再変換し、CPU と予算付き重み読み込みの結果を比較する。 |
+| 2 | 不変 descriptor から入力 adapter、数値・停止、Readout、Trace、検査規則を解決する。サイズ・重みが異なる同系列モデルの追加をデータで扱い、未対応演算は技術適合検査で理由付き拒否。 |
+| 3 | Dense と MoE の重い演算・ルーティングを GPU で実行し、参照 CPU と全規範値、同点選択、意味論エラー、バッチ単独の一致を測る。 |
+| 4 | GPU 常駐、GPU＋RAM、SSD からの実行を実モデルで比較。重み・KV・TRACE・一時領域を計上し、並列実行、中断・再開、容量不足、長時間運転を検査する。 |
+| 5 | 各系列の登録仕様から共通 Miner が実入力で四 Root・Ticket・claim を生成する。独立 Panel と計算検証担当が再実行し、承認用メッセージまたは不一致資料を返す。 |
+| 6 | 重みを全保持しない通常 Node で有界な Court 資料を開く。高速カーネルと独立した算術検査、手計算例、改変した中間値・欠落資料・別試行の拒否を各系列で確認する。 |
+| 7 | 実 checkpoint と challenge 入力を固定し、各系列の回答品質、速度、claim 生成・Panel 再実行・Court 資料生成時間、RAM・VRAM・ディスクを測定。技術適合、費用、品質、既知リスクと未評価項目を BFT 審査資料へまとめる。 |
+| 8 | 別担当のチェーンと隔離環境で BFT 採用・発効、claim、検証、当選権利の消費、受賞・決済を通す。正式な採用・発効と claim ごとの検証を個別に記録する。公開有効化は別途承認。 |
+
+セッション数は作業量の見積もりで、チェーンの発効や長時間の実機試験の待ち時間で変動する。以下に従来の QF1 工程とそのまま利用できる証跡を保持する。
+
+### 共通経路の実装と測定
+
+`palw-tir-convert` の出力を `palw-tir-generate` で開き、重み予算を `--weight-budget-bytes`、Metal のバッファ予算を `--metal-buffer-bytes` で指定できる。予算はそれぞれ重みストアとデバイスバッファを対象にする。CPU の通常配置と予算付き配置は同じ推論処理を呼ぶ。`--integer-logits` は全語彙の整数 logits を位置順に i64 little-endian で書き出す。テンソル全体の f32 変換による差の消失を避け、失敗時は直前の完了ファイルを保持する。
+
+```sh
+cargo build --locked -p misaka-palw-tir-lower --features node-runtime,metal --bin palw-tir-convert --bin palw-tir-generate
+python3 misaka/palw/tir/lower/tools/check_decoder_residency.py target/debug --metal-buffer-bytes 8388608
+```
+
+Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で系列ごとに同一ファイルとなり、常駐・ストリームで生成トークンと全 8 位置の整数 logits が一致した。このサイズでは Metal を選択しても GPU コマンド数は 0。実 MoE の GPU・専門家の読み込みと採掘経路は引き続き受入試験の対象。[両系列の測定](../../../evidence/palw/pgm1-common-runtime/llama-mixtral-fixtures.json)
+
+学習済み SmolLM2-135M-Instruct の固定 HF revision を変換し、180,336,256 バイトの artifact を得た。CPU は重み予算 74,112,822 バイトで常駐時と同じ 2 応答を生成した。別の 8 位置の照合では CPU、Metal、重みストリーム＋Metal の全整数 logits が一致。Metal は各 1,681 コマンドを実行した。回答例は 12 トークン上限で首都問題は正答、加算問題は最終数値を出す前に上限に達した。採掘 challenge 入力での品質・実用速度の評価は第 7 段階で行う。[実モデルの入力・出力・実測](../../../evidence/palw/pgm1-common-runtime/smollm2-135m-instruct.json)
+
+### チェーン担当への接続条件
+
+この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)
+
+## QF1 の実装・検証工程
 
 2026-11-27 時点の見積もりは今回を含む 5 セッション分。各段階の合格条件を満たした時点で次へ進む。上限試験とその独立再実行は早く開始し、実装と並行する。実機容量、独立検証での不一致、別セッションから受け取る native 接続仕様により所要時間を更新する。
 
