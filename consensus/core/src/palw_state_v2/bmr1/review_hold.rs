@@ -137,6 +137,53 @@ pub(in crate::palw_state_v2) fn close(builder: &mut TransitionBuilder<'_>, r: Re
     builder.write_kernel_row(TABLE, k, None)
 }
 
+/// Consume the signed execution cut. The bond slash is the existing native
+/// withdrawal burn obligation. A projected lot cannot debit another purpose.
+pub(in crate::palw_state_v2) fn burn_lots(
+    builder: &mut TransitionBuilder<'_>,
+    record: Record,
+    signed: crate::palw_bmr1::RetirementLotScope,
+) -> Result<(), PalwStateV2Error> {
+    let model = record.terms.model;
+    if scheduled_case(&builder.state, model) != Some(record) {
+        return Err(INVALID);
+    }
+    let schedule = scheduled(record.terms.deadline, model);
+    let units: u32 = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux_row(TABLE, &schedule).ok_or(INVALID)?;
+    let limit = units.checked_sub(1).filter(|&n| n < PRIVATE_UNWIND_UNITS).ok_or(INVALID)?;
+    let mut debits = Vec::new();
+    if builder.state.visit_retirement_lots(model, limit, |debit| debits.push(debit))? != signed {
+        return Err(INVALID);
+    }
+    for group in debits.chunk_by(|a, b| a.lot.funding == b.lot.funding) {
+        let bond = group[0].lot.funding;
+        let balance = balance_key(bond, record);
+        let (held, detached): (u64, u64) = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux_row(TABLE, &balance).ok_or(INVALID)?;
+        let total = group.iter().try_fold(0u64, |n, debit| n.checked_add(debit.lot.remaining)).ok_or(INVALID)?;
+        if held != total || detached > held {
+            return Err(INVALID);
+        }
+        let mut source = builder.state.bmr1_source(bond).ok_or(INVALID)?;
+        for debit in group {
+            let lot = debit.lot;
+            let (next, consumed) = source.retire(lot, model, lot.sequence).map_err(|_| INVALID)?;
+            if next.reserved != debit.remaining_source_reservation || consumed.remaining != 0 {
+                return Err(INVALID);
+            }
+            builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, lot.index), Some(&consumed))?;
+            source = next;
+        }
+        if builder.slash_bond(bond, total.into())? != total
+            || builder.state.bond(&bond).ok_or(INVALID)?.collateral != group.last().ok_or(INVALID)?.remaining_bond_collateral
+        {
+            return Err(INVALID);
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &source_key(bond), Some(&source))?;
+        builder.write_kernel_row(TABLE, balance, None)?;
+    }
+    builder.write_kernel_row(TABLE, schedule, None)
+}
+
 pub(in crate::palw_state_v2) fn expire(builder: &mut TransitionBuilder<'_>, daa: u64) -> Result<(), PalwStateV2Error> {
     let end = scheduled(daa, Hash64::from_bytes([255; 64]));
     loop {
