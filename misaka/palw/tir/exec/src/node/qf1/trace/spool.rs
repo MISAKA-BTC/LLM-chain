@@ -15,10 +15,11 @@ pub(super) struct SpoolPlan {
 }
 
 impl SpoolPlan {
-    pub(super) fn new(init: usize, tiles: u64, steps: u32, budget: usize) -> Self {
-        // A DecodeDecision has five u32 fields and its envelope.
-        let bound = tiles.saturating_mul(MAX_RECORD as u64).saturating_add(u64::from(steps) * 25 + init as u64);
-        Self { limit: bound.min(budget as u64) as usize }
+    pub(super) fn new(bytes: u64, budget: usize) -> Result<Self, String> {
+        if bytes > budget as u64 {
+            return Err(format!("QF1 body spool reservation requires {bytes} bytes; provided {budget}"));
+        }
+        Ok(Self { limit: bytes as usize })
     }
     fn on_disk(self) -> bool {
         cfg!(any(target_os = "linux", target_os = "macos")) && self.limit > IO_BYTES
@@ -26,6 +27,13 @@ impl SpoolPlan {
     pub(super) fn host_bytes(self) -> u64 {
         if self.on_disk() { (IO_BYTES + MAX_RECORD + 2 * size_of::<blake2b_simd::State>()) as u64 } else { self.limit as u64 }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TraceSpoolUsage {
+    pub reserved_bytes: u64,
+    pub written_bytes: u64,
+    pub file_backed: bool,
 }
 
 enum Storage {
@@ -56,6 +64,14 @@ impl BodySpool {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(plan.limit).map_err(|_| "QF1 reserve trace memory")?;
         Ok(Self { storage: Storage::Memory(bytes), limit: plan.limit, used: 0 })
+    }
+
+    pub(super) fn usage(&self) -> TraceSpoolUsage {
+        TraceSpoolUsage {
+            reserved_bytes: self.limit as u64,
+            written_bytes: self.used as u64,
+            file_backed: !matches!(self.storage, Storage::Memory(_)),
+        }
     }
 
     pub(super) fn push(&mut self, record: &[u8]) -> Result<(), &'static str> {
@@ -121,7 +137,7 @@ mod tests {
         let mut record = [0xa7; MAX_RECORD];
         record[1..5].copy_from_slice(&((MAX_RECORD - 5) as u32).to_le_bytes());
         for count in [1, 512] {
-            let plan = SpoolPlan::new(0, count, 0, 1 << 20);
+            let plan = SpoolPlan::new(count * MAX_RECORD as u64, 1 << 20).unwrap();
             if plan.on_disk() {
                 assert!(plan.host_bytes() < plan.limit as u64);
             }
@@ -147,7 +163,7 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn same_length_disk_corruption_fails_seal() {
-        let mut spool = BodySpool::open(SpoolPlan::new(0, 512, 1, 1 << 20)).unwrap();
+        let mut spool = BodySpool::open(SpoolPlan::new(512 * MAX_RECORD as u64, 1 << 20).unwrap()).unwrap();
         spool.push(&[1, 1, 0, 0, 0, 17]).unwrap();
         let Storage::File(writer, _) = &mut spool.storage else { panic!("expected disk spool") };
         writer.flush().unwrap();

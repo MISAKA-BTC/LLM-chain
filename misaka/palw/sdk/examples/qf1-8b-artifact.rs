@@ -56,6 +56,68 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Size an Original from the validated fixed-scale header without reading payload bytes.
+fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
+    use kaspa_consensus_core::{
+        palw_qf1::{self, ReadoutBinding},
+        palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
+        palw_tir_class_v1::{PALW_TIR_CLASS_VERSION_V1, PalwTirClassV1},
+        palw_tir_step_v1::PalwTirStepSpaceV1,
+    };
+    use misaka_palw_tir_exec::node::{TirWeightStoreV1, qf1::body_spool_bytes, tir_executor_storage_need_v1};
+    palw_qf1::check_capacity(prompt, limit)?;
+    let file = misaka_palw_tir_artifact::PalwTirContainerV1::open(path)?;
+    let expected = misaka_palw_sdk::qf1_local::program()?;
+    let class = PalwTirClassV1 {
+        version: PALW_TIR_CLASS_VERSION_V1,
+        program: file.header.program.clone(),
+        layout: borsh::from_slice(&file.header.layout)?,
+        tokenizer_id: Hash64::from_bytes(file.header.tokenizer_id),
+    };
+    if file.program != expected.program
+        || class.layout != layout(&file.program)
+        || file.header.meta != MANIFEST
+        || class.tokenizer_id.to_string() != TOKENIZER
+    {
+        return Err("unexpected fixed-scale QF1 header".into());
+    }
+    let placement = TirWeightStoreV1::streamed_weight_quote(&file, budget, Default::default())?;
+    let space = PalwTirStepSpaceV1::new(&class)?;
+    ReadoutBinding::from_step_space(&space, expected.final_norm)?;
+    let facts = PalwTirJobFactsV1::of(&class, &file.program, Hash64::default());
+    let ctx = palw_tir_job_context_v1(&facts, (prompt, limit));
+    let shape = space.job_shape(&ctx)?;
+    let exec = misaka_palw_tir_exec::TirPlan::compile(&file.program)?;
+    let body = body_spool_bytes(&space, prompt, limit)?;
+    let tiles = space.running_commit_tiles(&shape, shape.positions);
+    let chunks = palw_qf1::readout_chunks::record_count(limit)?;
+    let kv = space
+        .hist_instances()
+        .iter()
+        .try_fold(0u64, |total, state| {
+            let misaka_palw_tir::program::StateKind::Hist { window } = file.program.states[state.state as usize].kind else {
+                return None;
+            };
+            state
+                .elements
+                .checked_mul(state.dtype.width() as u64)?
+                .checked_mul(u64::from(window.min(shape.positions)))?
+                .checked_add(total)
+        })
+        .ok_or("QF1 history byte count")?;
+    println!(
+        "{}",
+        json!({
+            "scope":"qf1_original_capacity","payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
+            "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
+            "weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
+            "logical_history_bytes":kv,"body_spool_bytes":body,"max_trace_leaves":u64::try_from(tiles)?+u64::from(chunks)+u64::from(limit)+3,
+            "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
+        })
+    );
+    Ok(())
+}
+
 fn replay(path: &Path, input: &Path, limit: u32, cap: u64, weight_budget: Option<u64>, trace: bool) -> Result<()> {
     use misaka_palw_tir_exec::node::TirResidencyPolicyV1;
     let policy = match weight_budget {
@@ -79,17 +141,20 @@ fn replay(path: &Path, input: &Path, limit: u32, cap: u64, weight_budget: Option
         if !run.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings) {
             return Err("local trace opening failed verification".into());
         }
-        let trace_result = json!({"roots": run.roots.map(|r| Hash64::from_bytes(r.digest).to_string()), "ticket":run.ticket});
+        let spool = run.spool.ok_or("missing producer spool measurements")?;
+        let trace_result = json!({"spool_reserved_bytes":spool.reserved_bytes,"spool_written_bytes":spool.written_bytes,"spool_file_backed":spool.file_backed,"roots": run.roots.map(|r| Hash64::from_bytes(r.digest).to_string()), "ticket":run.ticket});
         (run.answer, Some(trace_result))
     } else {
         (local.replay(&ids, limit, cap, job, [0; 32])?, None)
     };
     let exec_millis = exec_start.elapsed().as_millis();
     let (metal_launches, metal_fallbacks) = misaka_palw_tir_exec::fused::metal::metal_counts();
-    let weights = a.residency_stats().map(|s| json!({
-        "pinned_bytes":s.pinned_bytes,"projection_tile_bytes":s.projection_tile_bytes,
-        "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"whole_reads":s.whole_reads
-    }));
+    let weights = a.residency_stats().map(|s| {
+        json!({
+            "pinned_bytes":s.pinned_bytes,"projection_tile_bytes":s.projection_tile_bytes,
+            "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"whole_reads":s.whole_reads
+        })
+    });
     let (_, leaves) = a.inventory_root()?;
     println!(
         "{}",
@@ -254,6 +319,7 @@ fn main() -> Result<()> {
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None),
         [cmd, parent, section, input, limit] if cmd == "replay-tiles" => tiles(parent, section, Some((input, limit.parse()?))),
+        [cmd, file, prompt, limit, budget] if cmd == "plan" => plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?),
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false)
         }
@@ -268,6 +334,7 @@ fn main() -> Result<()> {
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",

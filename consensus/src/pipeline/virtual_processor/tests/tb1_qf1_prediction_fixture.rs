@@ -207,7 +207,12 @@ fn qf1_producer_spool_matches_replay_after_eos_and_limit() {
     assert!(tiny.produce_trace(&[7], 3, 400000, job, seed, job, None).err().unwrap().contains("body spool reservation"));
     let instance = bind(&artifact, norm);
     for (prompt, limit) in [(&[7][..], 3), (&[9][..], 3), (&[9, 2][..], 1)] {
-        let produced = instance.produce_trace(prompt, limit, 400000, job, seed, job, Some(1)).unwrap();
+        let space = kaspa_consensus_core::palw_tir_step_v1::PalwTirStepSpaceV1::new(&artifact.class().unwrap()).unwrap();
+        let bytes = misaka_palw_tir_exec::node::qf1::body_spool_bytes(&space, prompt.len() as u32, limit).unwrap() as usize;
+        let short = bind(&artifact, norm).with_trace_spool_bytes(bytes - 1).unwrap();
+        assert!(short.produce_trace(prompt, limit, 400000, job, seed, job, None).err().unwrap().contains("body spool reservation"));
+        let exact = bind(&artifact, norm).with_trace_spool_bytes(bytes).unwrap();
+        let produced = exact.produce_trace(prompt, limit, 400000, job, seed, job, Some(1)).unwrap();
         let answer = instance.replay(prompt, limit, 400000, job, seed).unwrap();
         check(prompt, limit, &answer);
         let request = TraceRequest { context_digest: job, answer_len: answer.tokens.len() as u32, open: Some(1) };

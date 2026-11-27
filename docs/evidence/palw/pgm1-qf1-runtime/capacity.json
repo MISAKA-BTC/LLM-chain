@@ -1,0 +1,57 @@
+{
+  "command": "qf1-8b-artifact plan <fixed-scale-artifact> <input-length> <decode-limit> 67108864",
+  "semantics": "Header-derived worst-case geometry at LIMIT. Executor quote is the existing host reservation envelope. History is logical payload. Trace spool is transient Original body storage.",
+  "plans": [
+    {
+      "body_spool_bytes": 3291241,
+      "executor_quote_bytes": 40949645184,
+      "generation_limit": 1,
+      "input_positions": 1,
+      "logical_history_bytes": 147456,
+      "max_positions": 1,
+      "max_tir_leaves": 19783,
+      "max_trace_leaves": 19862,
+      "payload_authenticated": false,
+      "scope": "qf1_original_capacity",
+      "weight_budget_bytes": 67108864,
+      "weight_floor_bytes": 15372032,
+      "weight_tile_bytes": 4194304
+    },
+    {
+      "body_spool_bytes": 21455061545,
+      "executor_quote_bytes": 377526615936,
+      "generation_limit": 1,
+      "input_positions": 8192,
+      "logical_history_bytes": 1207959552,
+      "max_positions": 8192,
+      "max_tir_leaves": 146803079,
+      "max_trace_leaves": 142084566,
+      "payload_authenticated": false,
+      "scope": "qf1_original_capacity",
+      "weight_budget_bytes": 67108864,
+      "weight_floor_bytes": 15372032,
+      "weight_tile_bytes": 4194304
+    },
+    {
+      "body_spool_bytes": 22142580971,
+      "executor_quote_bytes": 377526615936,
+      "generation_limit": 1024,
+      "input_positions": 7169,
+      "logical_history_bytes": 1207959552,
+      "max_positions": 8192,
+      "max_tir_leaves": 149298176,
+      "max_trace_leaves": 144656389,
+      "payload_authenticated": false,
+      "scope": "qf1_original_capacity",
+      "weight_budget_bytes": 67108864,
+      "weight_floor_bytes": 15372032,
+      "weight_tile_bytes": 4194304
+    }
+  ],
+  "one_position_execution_check": {
+    "spool_reserved_bytes": 3291241,
+    "spool_written_bytes": 3291241,
+    "spool_file_backed": true,
+    "matched_previous_roots_ticket_and_readout": true
+  }
+}

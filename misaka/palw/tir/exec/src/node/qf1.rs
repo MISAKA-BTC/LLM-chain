@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
 };
 use std::sync::OnceLock;
 use trace::Trace;
-pub use trace::{LocalTrace, TraceOpening, TraceRequest};
+pub use trace::{LocalTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes};
 
 /// The manifest digest binds source inventory and conversion recipe. Scale
 /// references are in POST_BLOCK[0..36], FINAL_NORM order in that manifest.
@@ -160,7 +160,7 @@ impl<'a> LocalInstance<'a> {
     ) -> Result<LocalTrace, String> {
         let request = TraceRequest { context_digest, answer_len: limit, open };
         let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
-        trace.buffer_until_stop(self.trace_spool_bytes);
+        trace.buffer_until_stop(self)?;
         let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None)?;
         trace.finish(answer)
     }

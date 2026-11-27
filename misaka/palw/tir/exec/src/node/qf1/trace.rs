@@ -15,7 +15,11 @@ use kaspa_consensus_core::{
 use misaka_palw_tir::{DType, TirError, TirErrorKind, TirResult};
 use spool::{BodySpool, SpoolPlan};
 
+pub use spool::TraceSpoolUsage;
+
 pub struct LocalTrace {
+    /// Transient body storage used by an Original. Known-length replay writes directly to its tree.
+    pub spool: Option<TraceSpoolUsage>,
     pub answer: LocalAnswer,
     pub roots: [TreeRoot; 4],
     pub ticket: [u8; 32],
@@ -70,6 +74,39 @@ impl Geometry {
     }
 }
 
+/// Maximum producer body bytes through the last allowed decision. The post block
+/// runs only on prediction positions. A history dimension grows up to its window.
+pub fn body_spool_bytes(
+    space: &kaspa_consensus_core::palw_tir_step_v1::PalwTirStepSpaceV1,
+    len: u32,
+    limit: u32,
+) -> Result<u64, String> {
+    palw_qf1::check_capacity(len, limit)?;
+    if space.layout.commit_tiles.iter().any(|&tile| tile != 64) {
+        return Err("QF1 body quote requires 64-lane commit tiles".into());
+    }
+    let positions = len + limit - 1;
+    let shape = PalwTirJobShapeV1 { prefill: len, positions };
+    let tiles = space.running_commit_tiles(&shape, positions);
+    // Init envelope, two digests, seed, input root, prompt length and generation limit.
+    let mut bytes = 5 + 64 + 64 + 32 + 64 + 4 + 2 + 25 * u128::from(limit) + 23 * tiles;
+    for &(block, _) in space.occurrences() {
+        let first = if block == space.program.schedule.post { len - 1 } else { 0 };
+        let window = u128::from(space.info.blocks[block as usize].window.unwrap_or(1));
+        let history_sum = |end: u32| {
+            let end = u128::from(end);
+            let rising = end.min(window);
+            rising * (rising + 1) / 2 + (end - rising) * window
+        };
+        let history = history_sum(positions) - history_sum(first);
+        for node in space.program.blocks[block as usize].nodes.iter().filter(|n| n.commit) {
+            let rows = if node.out.shape.contains(&misaka_palw_tir::Dim::H) { history } else { u128::from(positions - first) };
+            bytes += rows * u128::from(node.out.elements_at(1)) * node.out.dtype.width() as u128;
+        }
+    }
+    u64::try_from(bytes).map_err(|_| "QF1 body spool exceeds byte address space".into())
+}
+
 impl LocalInstance<'_> {
     /// Logical TRACE length for a disclosure on this concrete layout.
     pub fn trace_leaf_count(&self, prompt_len: u32, answer_len: u32, cap: u64) -> Result<u64, String> {
@@ -86,6 +123,7 @@ pub(super) struct Trace {
     tree: TreeBuilder<4>,
     spool_plan: Option<SpoolPlan>,
     buffered: Option<BodySpool>,
+    spool_usage: Option<TraceSpoolUsage>,
     stop_record: Vec<u8>,
     final_chunk_record: Vec<u8>,
     next: u64,
@@ -133,6 +171,7 @@ impl Trace {
             tree,
             spool_plan: None,
             buffered: None,
+            spool_usage: None,
             stop_record: Vec::new(),
             final_chunk_record: Vec::new(),
             next: 0,
@@ -155,8 +194,10 @@ impl Trace {
 
     /// Producer route. Init has already been encoded by begin; retain it
     /// along with subsequent records until numerical stopping fixes the count.
-    pub(super) fn buffer_until_stop(&mut self, budget: usize) {
-        self.spool_plan = Some(SpoolPlan::new(self.record.len(), self.layout.tiles, self.steps, budget));
+    pub(super) fn buffer_until_stop(&mut self, instance: &LocalInstance<'_>) -> Result<(), String> {
+        let bytes = body_spool_bytes(&instance.space, self.len, self.steps)?;
+        self.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes)?);
+        Ok(())
     }
 
     pub(super) fn buffer_reservation(&self) -> u64 {
@@ -174,6 +215,11 @@ impl Trace {
 
     pub(super) fn resolve_length(&mut self, instance: &LocalInstance<'_>, steps: u32, cap: u64) -> Result<(), String> {
         let Some(records) = self.buffered.take() else { return Ok(()) };
+        let usage = records.usage();
+        if usage.written_bytes != body_spool_bytes(&instance.space, self.len, steps)? {
+            return Err("QF1 recorded body length differs from the executed geometry".into());
+        }
+        self.spool_usage = Some(usage);
         let layout = Geometry::new(instance, self.len, steps, cap)?;
         let mut tree = TreeBuilder::with_openings(
             self.s,
@@ -324,7 +370,7 @@ impl Trace {
             TraceOpening { index: self.layout.count - 2, record: self.final_chunk_record, siblings: chunk_path },
             TraceOpening { index: self.layout.count - 1, record: self.record, siblings: end_path },
         ];
-        Ok(LocalTrace { answer, roots, ticket, opening, stop_opening, end_openings })
+        Ok(LocalTrace { spool: self.spool_usage, answer, roots, ticket, opening, stop_opening, end_openings })
     }
 }
 
