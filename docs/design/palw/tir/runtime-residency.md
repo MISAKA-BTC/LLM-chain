@@ -800,6 +800,13 @@ rows arrive. Appending a GPU result to a host window reads back the new row.
 A rejected step leaves the committed row count and its cell openings intact.
 The QF1 packed-KV pager has its own placement and disk accounting.
 
+At a TIR segment checkpoint the CPU cell stepper restores the numerical
+window and retained opening rows together. Before publishing the new state
+it checks the tail's instance, row count, width, lane values and agreement
+with the overlapping numerical rows. A rejected tail preserves the previous
+position and openings. Narrow and wide cell steppers share this path. The
+V1 GPU cell adapter delegates later segments to the CPU.
+
 Tensor downloads return rows in logical order. Each staging submission is
 limited to the smaller of 256 KiB and the adapter's allocation limit, rounded
 down to a multiple of 16 bytes. Dense views that fit use one aligned copy.

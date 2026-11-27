@@ -828,11 +828,8 @@ impl<'a> TirClassRunnerV1<'a> {
             // After the job's last position: nothing is left to run.
             return Ok(());
         }
-        exec.import_state(&st).map_err(|e| e.to_string())?;
-        for (inst, rows) in space.hist_instances().iter().zip(&point.hist) {
-            exec.set_hist_tail_rows(inst.state, inst.layer, rows).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        let tails = space.hist_instances().iter().zip(&point.hist).map(|(inst, rows)| (inst.state, inst.layer, rows.as_slice()));
+        exec.import_cell_checkpoint(&st, &|_, _| true, tails).map_err(|e| e.to_string())
     }
 }
 

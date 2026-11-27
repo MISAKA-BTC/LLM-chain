@@ -674,6 +674,16 @@ impl<'a> TirExecutor<'a> {
     /// boundary: its layers' checkpoint and history rows, committed; every other instance stays initial and is never read).
     /// Checked as [`Self::import_state`] checks, over the kept instances only.
     pub fn import_cell_state(&mut self, st: &RunState, keep: &dyn Fn(u16, Option<u16>) -> bool) -> TirResult<()> {
+        self.import_cell_checkpoint(st, keep, std::iter::empty())
+    }
+
+    /// Validate both the numerical window and the longer opening tails before replacing live state.
+    pub(crate) fn import_cell_checkpoint<'r>(
+        &mut self,
+        st: &RunState,
+        keep: &dyn Fn(u16, Option<u16>) -> bool,
+        tails: impl IntoIterator<Item = (u16, Option<u16>, &'r [Vec<i32>])>,
+    ) -> TirResult<()> {
         let p: &TirProgramV1 = &self.plan.program;
         if st.pos >= p.history_bound {
             return Err(TirError::new(TirErrorKind::Position, "position ≥ history_bound"));
@@ -725,6 +735,13 @@ impl<'a> TirExecutor<'a> {
                     h.rows = rows;
                 }
             }
+        }
+        let mut restored = std::collections::BTreeSet::new();
+        for (j, layer, rows) in tails {
+            if !keep(j, layer) || !restored.insert((j, layer)) {
+                return Err(bad("unexpected or repeated checkpoint history tail"));
+            }
+            Self::restore_tail(self.plan, &mut run, j, layer, rows)?;
         }
         self.run = run;
         Ok(())
@@ -814,17 +831,36 @@ impl<'a> TirExecutor<'a> {
     /// Replace the kept tail of the history instance of state `j` at `layer` (a resumed run's rows
     /// from before its first position), oldest first; at most the kept length is retained.
     pub fn set_hist_tail_rows(&mut self, j: u16, layer: Option<u16>, rows: &[Vec<i32>]) -> TirResult<()> {
-        let k = self
-            .plan
-            .instance(j, layer)
-            .ok_or_else(|| TirError::new(TirErrorKind::Missing, format!("no history instance {j} at {layer:?}")))?
-            as usize;
-        let row_len = self.run.hist[k].row;
-        if rows.iter().any(|r| r.len() != row_len) {
-            return Err(TirError::new(TirErrorKind::Operand, "a history row of the wrong length"));
+        Self::restore_tail(self.plan, &mut self.run, j, layer, rows)
+    }
+
+    fn restore_tail(plan: &TirPlan, run: &mut RunBufs, j: u16, layer: Option<u16>, rows: &[Vec<i32>]) -> TirResult<()> {
+        let k = plan.instance(j, layer)
+            .ok_or_else(|| TirError::new(TirErrorKind::Missing, format!("no history instance {j} at {layer:?}")))? as usize;
+        let inst = &plan.instances[k];
+        let h = &run.hist[k];
+        let bad = |why| TirError::new(TirErrorKind::Operand, why);
+        if h.window == 0 || inst.layer != layer || rows.len() > run.pos as usize {
+            return Err(bad("invalid checkpoint history tail identity or row count"));
         }
-        let keep = self.run.tail_rows;
-        let tail = &mut self.run.tails[k];
+        let overlap = h.rows.min(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            if row.len() != h.row || row.iter().any(|&v| !inst.dtype.contains(i128::from(v))) {
+                return Err(bad("a history tail row of the wrong shape or dtype"));
+            }
+            if i >= rows.len() - overlap {
+                let start = (h.start + h.rows - (rows.len() - i)) * h.row;
+                let data = h.data.slice();
+                if start.checked_add(h.row).is_none_or(|end| end > data.len()) {
+                    return Err(bad("checkpoint history window is not resident"));
+                }
+                if row.iter().enumerate().any(|(lane, &v)| i128::from(v) != data.get(start + lane)) {
+                    return Err(bad("checkpoint history tail disagrees with the execution window"));
+                }
+            }
+        }
+        let keep = run.tail_rows;
+        let tail = &mut run.tails[k];
         tail.clear();
         tail.extend(rows.iter().skip(rows.len().saturating_sub(keep)).cloned());
         Ok(())
@@ -1441,4 +1477,37 @@ mod cell_resource_tests {
         let full = TirExecutor::new(&plan, &params).unwrap();
         assert_eq!(full.export_state().fixed.len(), 11, "whole execution retains every layer");
     }
+
+    #[test]
+    fn a_rejected_opening_tail_keeps_the_previous_cell_checkpoint() {
+        let plan = state_plan();
+        let params = TirParams::new(&plan);
+        let mut exec = TirExecutor::new(&plan, &params).unwrap();
+        exec.set_hist_tail(2);
+        exec.step(0, &mut NoSink).unwrap();
+        let before = exec.export_state();
+        let mut next = before.clone();
+        let histories: Vec<_> = next.hist.keys().copied().collect();
+        let (j, a) = histories[0];
+        let (_, b) = histories[1];
+        next.hist.get_mut(&(j, a)).unwrap()[0].data.fill(-5);
+        let good = vec![vec![-5; 4]];
+        let bad = vec![vec![1; 4]];
+        let snapshot = exec.hist_tail(j, a).unwrap().clone();
+        assert!(exec.import_cell_checkpoint(&next, &|_, _| true, [(j, a, good.as_slice()), (j, b, bad.as_slice())]).is_err());
+        assert_eq!(exec.export_state(), before);
+        assert_eq!(exec.hist_tail(j, a).unwrap(), &snapshot);
+        for tails in [
+            vec![(j, a, good.as_slice()), (j, a, good.as_slice())],
+            vec![(j, None, good.as_slice())],
+            vec![(0, a, good.as_slice())],
+        ] {
+            assert!(exec.import_cell_checkpoint(&next, &|_, _| true, tails).is_err());
+            assert_eq!(exec.export_state(), before);
+        }
+        exec.import_cell_checkpoint(&next, &|_, _| true, [(j, a, good.as_slice())]).unwrap();
+        assert_eq!(exec.export_state(), next);
+        assert_eq!(exec.hist_tail(j, a).unwrap()[0], good[0]);
+    }
+
 }
