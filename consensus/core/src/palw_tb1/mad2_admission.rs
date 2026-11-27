@@ -1,6 +1,7 @@
 //! RFC-0007 common-model ballots. A verified decision authenticates the policy
 //! vote. The registration transition separately checks execution and stop state.
 pub mod control;
+pub mod review;
 pub mod registration;
 use super::mad2_authority::AdmissionAuthorityReceipt;
 use super::mad2_quorum::{Witness, verify_rows};

@@ -2845,12 +2845,18 @@ mod amendment_1 {
         let panel = b.state.bmr1_lot(worker, 2).unwrap();
         assert_eq!((panel.model, panel.purpose, panel.remaining), (model, Purpose::Panel, 7));
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount + 7);
+        let scope = b.state.bmr1_retirement_lot_scope(model, 2).unwrap();
+        assert_eq!((scope.count, scope.mining_sompi, scope.registrant_sompi), (2, 2 * u128::from(amount), 0));
+        assert!(b.state.bmr1_retirement_lot_scope(model, 1).is_err());
+        assert_eq!(scope, after.bmr1_retirement_lot_scope(model, 2).unwrap());
+        assert_eq!(scope, apply_delta_v2(&parent, &delta, &p).unwrap().bmr1_retirement_lot_scope(model, 2).unwrap());
         b.release_seat_duties(&claim).unwrap();
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount);
         assert_eq!(b.state.bmr1_lot(worker, 2).unwrap().remaining, 0);
         assert_eq!(b.state.bmr1_lot(worker, 1), Some(miner));
         super::super::super::palw_exec_v2_fold::on_claim_voided_v2(&mut b, &claim, 122).unwrap();
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, 0);
+        assert_eq!(b.state.bmr1_retirement_lot_scope(model, 0).unwrap().count, 0);
     }
 
     #[test]

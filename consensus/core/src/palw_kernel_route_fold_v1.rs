@@ -515,6 +515,7 @@ impl TransitionBuilder<'_> {
         {
             return Err(PalwStateV2Error::KernelRouteRefused("public verification row is immutable".into()));
         }
+        kernel.update_retirement_index(&map_key, new.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("BMR1 lot key mismatch"))?;
         kernel
             .update_positive_aux_indexes_v2(&map_key, new.as_deref())
             .map_err(|error| PalwStateV2Error::KernelRouteRefused(format!("invalid Positive indexed row: {error:?}")))?;

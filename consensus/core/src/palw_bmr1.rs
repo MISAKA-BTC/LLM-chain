@@ -42,6 +42,36 @@ pub struct Lot {
     pub sequence: u64,
 }
 
+/// Canonical digest of the actual outstanding lots, with the two burn amounts
+/// kept separate. The signed retirement case also binds the market and reward escrows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct RetirementLotScope {
+    pub digest: Hash64,
+    pub count: u32,
+    pub registrant_sompi: u128,
+    pub mining_sompi: u128,
+}
+
+pub(crate) type RetirementLotKey = (Hash64, PalwBondKeyV2, u64);
+
+pub(crate) fn is_lot_row(table: u8, key: &[u8]) -> bool {
+    table == crate::palw_state_v2::qf1_terminal_court::TABLE && key.len() == 77 && key[0] == b'L'
+}
+
+pub(crate) fn retirement_index_key(key: &[u8], bytes: &[u8]) -> std::io::Result<Option<RetirementLotKey>> {
+    let lot: Lot = borsh::from_slice(bytes)?;
+    if key.len() != 77
+        || key[0] != b'L'
+        || lot.index == 0
+        || lot.funding.0.transaction_id.as_byte_slice() != &key[1..65]
+        || lot.funding.0.index.to_be_bytes() != key[65..69]
+        || lot.index.to_be_bytes() != key[69..77]
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "BMR1 lot differs from funding key"));
+    }
+    Ok((lot.remaining > 0 && lot.purpose.subject_to_retirement()).then_some((lot.model, lot.funding, lot.index)))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
     InsufficientCollateral,

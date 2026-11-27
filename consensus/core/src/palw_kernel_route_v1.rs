@@ -411,6 +411,9 @@ pub struct PalwKernelRouteStateV1 {
     pub header: PalwKernelRouteHeaderV1,
     pub rows: LedgerRowsV1,
     pub aux: BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    /// Live registrant and mining lots by model. Rebuilt from canonical BMR1 rows.
+    #[borsh(skip)]
+    pub(crate) retirement_lots: std::collections::BTreeSet<crate::palw_bmr1::RetirementLotKey>,
     /// Derived from canonical Open Assignment and Result rows. The canonical
     /// aux rows alone are serialized and hashed.
     #[borsh(skip)]
@@ -632,6 +635,16 @@ impl PalwKernelRouteStateV1 {
             .map(|&(_, _, subject)| subject)
     }
 
+    pub(crate) fn update_retirement_index(&mut self, key: &(u8, Vec<u8>), next: Option<&[u8]>) -> std::io::Result<()> {
+        if crate::palw_bmr1::is_lot_row(key.0, &key.1) {
+            let decode = |raw: &[u8]| crate::palw_bmr1::retirement_index_key(&key.1, raw);
+            let previous = self.aux.get(key).map(|raw| decode(raw)).transpose()?.flatten();
+            let next = next.map(decode).transpose()?.flatten();
+            update_derived_index(&mut self.retirement_lots, previous, next);
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_positive_aux_indexes_v2(
         &mut self,
         key: &(u8, Vec<u8>),
@@ -660,13 +673,13 @@ impl PalwKernelRouteStateV1 {
         };
         let (old_job, old_slot) = decode(previous)?;
         let (new_job, new_slot) = decode(next)?;
-        update_positive_index_v2(&mut self.positive_job_owners_v2, old_job, new_job);
-        update_positive_index_v2(&mut self.positive_gate_c_schedule_v2, old_slot, new_slot);
+        update_derived_index(&mut self.positive_job_owners_v2, old_job, new_job);
+        update_derived_index(&mut self.positive_gate_c_schedule_v2, old_slot, new_slot);
         Ok(())
     }
 }
 
-fn update_positive_index_v2<T: Ord>(index: &mut std::collections::BTreeSet<T>, previous: Option<T>, next: Option<T>) {
+fn update_derived_index<T: Ord>(index: &mut std::collections::BTreeSet<T>, previous: Option<T>, next: Option<T>) {
     if previous != next {
         if let Some(previous) = previous {
             index.remove(&previous);
@@ -696,6 +709,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
         let rows = LedgerRowsV1::deserialize_reader(reader)?;
         let count = u32::deserialize_reader(reader)?;
         let mut aux = BTreeMap::new();
+        let mut retirement_lots = std::collections::BTreeSet::new();
         let mut positive_job_owners_v2 = std::collections::BTreeSet::new();
         let mut positive_gate_c_schedule_v2 = std::collections::BTreeSet::new();
         // Positive keys must be canonical BEFORE BTreeMap can sort/collapse
@@ -741,6 +755,9 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             } else {
                 (Vec::<u8>::deserialize_reader(reader)?, Vec::<u8>::deserialize_reader(reader)?)
             };
+            if crate::palw_bmr1::is_lot_row(table, &key) {
+                retirement_lots.extend(crate::palw_bmr1::retirement_index_key(&key, &value)?);
+            }
             if aux.insert((table, key), value).is_some() {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "duplicate kernel aux key"));
             }
@@ -749,6 +766,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             header,
             rows,
             aux,
+            retirement_lots,
             positive_job_owners_v2,
             positive_gate_c_schedule_v2,
             ledger_cache: KernelLedgerCacheV1::default(),
@@ -914,6 +932,7 @@ impl PalwKernelRouteStateV1 {
             header,
             rows: LedgerRowsV1::new(),
             aux: BTreeMap::new(),
+            retirement_lots: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
@@ -929,6 +948,7 @@ impl PalwKernelRouteStateV1 {
             rows: LedgerRowsV1::new(),
             aux: BTreeMap::new(),
             ledger_cache: KernelLedgerCacheV1::default(),
+            retirement_lots: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
         }
@@ -1576,6 +1596,7 @@ impl PalwKernelRouteStateV1 {
             header,
             rows: LedgerRowsV1::new(),
             aux: BTreeMap::new(),
+            retirement_lots: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
@@ -1585,6 +1606,7 @@ impl PalwKernelRouteStateV1 {
                 route.rows.insert((table, key), row).is_some()
             } else {
                 let key = (table, key);
+                route.update_retirement_index(&key, Some(&row)).map_err(|error| error.to_string())?;
                 route
                     .update_positive_aux_indexes_v2(&key, Some(&row))
                     .map_err(|why| format!("invalid Positive indexed row: {why:?}"))?;

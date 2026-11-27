@@ -24360,6 +24360,7 @@ fn apply_kernel_route_row_v1(
     if actual != expected.as_ref() {
         return Err(PalwStateV2Error::DeltaMismatch("a kernel route row does not match the delta's expectation"));
     }
+    kernel.update_retirement_index(&k, install.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("BMR1 lot key mismatch"))?;
     kernel
         .update_positive_aux_indexes_v2(&k, install.as_deref())
         .map_err(|_| PalwStateV2Error::DeltaMismatch("a Positive indexed row does not match its canonical key"))?;
@@ -27097,6 +27098,7 @@ impl PalwStateCarriageV2 {
                         .filter(|((table, _), _)| *table != crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1)
                         .map(|(key, row)| (key.clone(), row.clone()))
                         .collect(),
+                    retirement_lots: route.retirement_lots.clone(),
                     positive_job_owners_v2: route.positive_job_owners_v2.clone(),
                     positive_gate_c_schedule_v2: route.positive_gate_c_schedule_v2.clone(),
                     ledger_cache: Default::default(),

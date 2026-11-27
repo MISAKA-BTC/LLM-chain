@@ -294,6 +294,7 @@ impl<'a> TransitionBuilder<'a> {
         if absent && table == misaka_palw_positive_contract::native::KERNEL_AUX_TABLE {
             q.exact::<u8>(crate::palw_native_resource_v1::positive_rows::positive_aux_row_memory_bytes_v1())?;
         }
+        q.member_if::<crate::palw_bmr1::RetirementLotKey, ()>(new.is_some() && crate::palw_bmr1::is_lot_row(table, key))?;
         q.member_if::<(Hash64, u8, Hash64), ()>(
             new.is_some() && crate::palw_kernel_route_v1::is_positive_job_owner_row_v2(table, key),
         )?;
