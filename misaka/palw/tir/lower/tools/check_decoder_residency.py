@@ -336,7 +336,7 @@ def check_vector_fixture(binaries, work, artifact, products, generate, replay_ar
             panel.write_text(json.dumps(multi))
             pins = [spec, attempt, report["records"][0]["work"]["ticket"]]
             cmd = [sys.executable, "-B", Path(__file__).with_name("localize_decoder_trace.py"),
-                   claim, panel, binaries / checker, *pins, rec["work"]["ticket"], "--post-model", artifact, "--evidence", bundle]
+                   claim, panel, binaries / checker, *pins, rec["work"]["ticket"], "--model", artifact, "--evidence", bundle]
             result = json.loads(subprocess.check_output(cmd))
             assert result["coordinate"] == coords[-1] and result["arithmetic"]["stage"] == stage
             verify = [sys.executable, "-B", Path(__file__).with_name("check_decoder_decision_dispute.py"), "verify", bundle, binaries / checker]

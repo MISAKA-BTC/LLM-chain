@@ -133,6 +133,8 @@ def pre_carry_dispute(claim, coordinate, artifact, checker, pins, output, direct
     desc = selected["decoder_spec"]
     require([desc["digest"], record["attempt"], record["work"]["ticket"]] == pins,
             "pre-carry opening differs from pinned claim")
+    if output is None:
+        return dict(status="preview", coordinates=coordinates)
     frame, params = directory / "frame.bin", directory / "params.bin"
     frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
     command = [checker, "prepare-pre", artifact, str(desc["max_new_tokens"]), "none" if desc["eos"] is None else str(desc["eos"]),
@@ -270,6 +272,20 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     return dict(status="contradiction", coordinates=coordinates, opening_count=len(collected), court_result=checked.stdout.strip())
 
 
+def arithmetic_dispute(claim, panel, result, artifact, checker, pins, output, directory):
+    # The numerical tile header has already been opened against the caller's Ticket.
+    tile = bytes.fromhex(result["claim_tile_hex"])
+    require(len(tile) >= 20, "truncated numerical header")
+    slot = struct.unpack_from("<I", tile, 4)[0]
+    layer, node = struct.unpack_from("<HH", tile, 9)
+    if layer != 65535:
+        return history_dispute(claim, panel, result, artifact, checker, pins, output, directory)
+    # The pre-block starts at slot zero. Post slots follow all earlier schedule occurrences.
+    if slot == node:
+        return pre_carry_dispute(claim, result["coordinate"], artifact, checker, pins, output, directory)
+    return post_dispute(claim, result, artifact, checker, pins, output, directory)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("claim", "panel", "checker"):
@@ -278,6 +294,7 @@ if __name__ == "__main__":
         parser.add_argument(name, help="independently pinned " + name)
     parser.add_argument("--record", type=int, default=0)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--model", type=Path, help="select the arithmetic checker for the localized pre, layer or post tile")
     mode.add_argument("--post-model", type=Path, help="plan or check the localized post-block activation or output projection")
     mode.add_argument("--pre-model", type=Path, help="prepare bounded pre-block carry evidence for the localized tile")
     mode.add_argument("--layer-model", type=Path, help="plan decoder-layer arithmetic or prepare its parameter openings")
@@ -286,25 +303,29 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="palw-localize-") as tmp:
-            require(args.layer_model or args.post_model or bool(args.claim_readout or args.pre_model) == bool(args.evidence),
-                    "select --post-model or --layer-model, or provide --evidence with --pre-model or --claim-readout")
+            require(args.model or args.layer_model or args.post_model or bool(args.claim_readout or args.pre_model) == bool(args.evidence),
+                    "select --model, --post-model or --layer-model, or provide --evidence with --pre-model or --claim-readout")
             answer_lengths = [] if args.claim_readout else None
             claim = selected_report(args.claim, args.record, answer_lengths=answer_lengths)
             panel = selected_report(args.panel, args.record)
             result = localize(claim, panel, args.record,
                               args.spec, args.attempt, [args.claim_ticket, args.panel_ticket], args.checker, Path(tmp))
-            if args.post_model and result["status"] == "different-tile":
-                result["arithmetic"] = post_dispute(claim, result, args.post_model, args.checker,
-                                                    [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
-            elif args.pre_model and result["status"] == "different-tile":
-                result["arithmetic"] = pre_carry_dispute(claim, result["coordinate"], args.pre_model, args.checker,
-                                                         [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
-            elif args.layer_model and result["status"] == "different-tile":
-                result["arithmetic"] = history_dispute(claim, panel, result, args.layer_model, args.checker,
-                                                       [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
-            elif args.evidence and result["status"] == "different-tile":
-                result["court_result"] = save_readout_dispute(claim, result, args.claim_readout, args.checker, args.spec,
-                                                             args.attempt, args.claim_ticket, args.evidence, Path(tmp), answer_lengths)
+            if result["status"] == "different-tile":
+                pins = [args.spec, args.attempt, args.claim_ticket]
+                directory = Path(tmp)
+                if args.model:
+                    result["arithmetic"] = arithmetic_dispute(claim, panel, result, args.model, args.checker, pins, args.evidence, directory)
+                elif args.post_model:
+                    result["arithmetic"] = post_dispute(claim, result, args.post_model, args.checker, pins, args.evidence, directory)
+                elif args.pre_model:
+                    result["arithmetic"] = pre_carry_dispute(claim, result["coordinate"], args.pre_model, args.checker,
+                                                             pins, args.evidence, directory)
+                elif args.layer_model:
+                    result["arithmetic"] = history_dispute(claim, panel, result, args.layer_model, args.checker,
+                                                           pins, args.evidence, directory)
+                elif args.evidence:
+                    result["court_result"] = save_readout_dispute(claim, result, args.claim_readout, args.checker,
+                                                                  *pins, args.evidence, directory, answer_lengths)
         print(json.dumps(result, indent=2))
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
