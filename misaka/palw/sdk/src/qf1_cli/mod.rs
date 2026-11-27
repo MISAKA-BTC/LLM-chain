@@ -1,5 +1,7 @@
 //! Materialize the isolated fixed-scale QF1 conversion in the native PALWTIR1 format.
 //! A replay uses the node reader and local QF1 instance, with a private memory attribution.
+#[cfg(test)]
+mod benchmark;
 mod prompt;
 mod process_memory;
 mod runtime_config;

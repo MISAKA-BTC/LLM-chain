@@ -48,3 +48,13 @@ RUST_MIN_STACK=67108864 RAYON_NUM_THREADS=3 cargo test --offline --locked -p kas
 生成側の入口は `DerivedExecInput::produce_retained_worker_original`。親は署名済み EXEC から導出した入力を渡し、worker は `--worker-retained-original` で封印後の保存世代名と Original を返す。親はその世代を開き直し、四 Root、Init の context・descriptor・生成上限、入力トークン全件、Readout の先頭 opening、Stop と End を検査する。署名済み target に対する判定と native の受付期限を確認した後で、呼び出し元が署名に使える Original と資料の保存先を返す。
 
 短い実モデル試験 `supervised_worker_replays_reference_original` では QF1 8B を生成用と再実行用の二つのプロセスで動かし、双方の Original が参照値と一致した。保存した Init に異なる context、descriptor、生成上限を渡した場合はいずれも拒否された。三ピア試験でも生成側を比較する場合は `MISAKA_PRIVATE_QF1_PRODUCER_RETAIN_BYTES` に保存世代のバイト予算を指定する。
+
+**第 4 段階の性能試験**　`compare_first_and_warm_qf1_jobs` は、起動後に実 QF1 8B を一度開き、同じ入力・生成上限・target で二つのジョブを順番に実行する。2 回目は認証済みの重みを再利用し、KV と TRACE は新しいジョブとして計算する。各回で参照 fixture の全出力、Stop、Readout、四 Root、件数、Ticket を照合してから時間を出力する。OS のページキャッシュは制御していない。
+
+`MISAKA_PRIVATE_QF1_FULL` に実モデルのパス、`PGM1_BENCH_CONFIG` に比較する CPU または Metal の TOML、`PGM1_BENCH_DUTY` に `producer` または `panel` を指定して下記を実行する。producer は世代を永続化する。panel は外部 Original の回答長・TRACE 件数・Ticket を使う。4 通りを個別プロセスで計測し、`PGM1_BENCH` 行の `pass` が同じものを比較する。初回のモデル読込は `artifact_open_us`、ジョブ開始から封印または全面再実行の完了までは `execution_us` に記録する。
+
+```sh
+RAYON_NUM_THREADS=3 RUST_MIN_STACK=67108864 cargo test --locked -p misaka-palw-sdk \
+  --bin palw-qf1-runtime --features metal compare_first_and_warm_qf1_jobs \
+  -- --ignored --nocapture --test-threads=1
+```
