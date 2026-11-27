@@ -20,6 +20,25 @@ BMR1のBFT恒久廃止では対象モデルに拘束された該当資産を規�
 
 11月27日 17:58 JST 改訂の `testnet-launch-execution-plan.md` を適用する。指定の設計スナップショット `LLM-chain-pre` と作業ブランチの `docs/PRINCIPLES.md`、`docs/AGENTS.md`、現行RFC・ADR各20本、`docs/governance/` の内容は一致した。
 
+### 保存容量とPruned運用の公開条件（未達）
+
+公開profileでは、宣言したブロック・claim負荷、モデル、保持期限でCourt・同期・検証・決済を続け、複数の保持・GC・compaction周期を越えたときの期限切れ履歴、正当な現在状態の増分、媒体ピークと物理回収量を分けて計測する。Archival 1台・Pruned 2台で同一選択親のUTXO・PALW root・一回会計・報酬を照合する。後発Panelの期限内反証、二重消費拒否、reorg、pruned IBD、GC途中の再起動、容量不足からの再開、署名・TB1曝露履歴の維持を確認する。短縮profileと公開profileの結果は個別に記録し、継続試験は通常経路の接続後に実施する。
+
+**P0（部分実装、`908eff5bf`）**。ローカルCLIの通常snapshotは最新2 rolling世代を保持する。`--pin-reason` で障害・解除条件を記したmilestoneを保存できる。登録checkpoint、旧世代、restore時の退避homeも保存先ごとの上限に数える。ローカル既定は5世代・論理120 GiB。公開ノードの容量要件は未確定。作成前とmanifest完成後に上限を検査し、検証済み後継を公開してから旧rolling世代を回収する。既存S3の読み取り専用の受付判定は新規固定世代を `11 > 5` で拒否した。現物の削除・復元は0件。上限と既存データの保護、復元と中断を含むdevnet管理試験32件が2.74秒、終了コード0。
+
+**11月27日ローカル実測**。T12専用ディレクトリ直下のrawは8件、論理476,741,369,856 bytes。S3稼働homeは論理38,448,681,327 bytes（SST 18,670,980,325、blob 15,430,801,179、WAL 777,453,639、保持資料94,054,684、ログ101,618,425）。保存先10世代は論理232,036,119,738 bytes。homeと世代を合わせたファイル割当270,798,884,864 bytes、APFSのscope-private 40,815,775,744 bytes。volumeの空き11,125,719,040 bytesはS3実走下限12 GiBを下回る。これらは停止中の測定であり、実行中のピーク・解放後の空き増分は未測定。
+
+**P1の観測**。最終runのnode-build記録と実行ファイルのSHA-256は `2d64c414ecde2c9bc94e5c26300257d1c2eebb9e0ec51df470689a97a89b1c49` で一致した。11月25日11:29の3ピアの実ログは全てcap 30,000,000,000 bytes、安全余白300,000,000、再開余白600,000,000。peer 0/1/2の管理対象は順に11,289,186,304 / 11,335,229,440 / 11,238,834,176 bytes。ログのarchival向けpreset説明からarchivalモードは判定できない。既存のDAA 8602/8667のsettlement読取ではsafe frontier 7866。特定のpruning point候補をどの保持義務が止めたかは未特定。
+
+再現には作業ツリーのルートから以下を使う。
+
+```sh
+python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py
+scripts/palw-devnet storage --home "$HOME/.local/share/misaka-tfo3-award/network-s3"
+```
+
+P0の残件はVM、モデル、Cargo、一時領域、各homeを横断する容量予約と復元点の依存確認。P2で保持理由ごとのpin・解放と実媒体回収を検証し、P3で受賞・決済・公開反証をpruned構成で照合する。DAA 8602世代と未決済の権利、元期限、署名情報を保全する。
+
 ### Step 1（Round 22）進行中
 
 - `3859d0c34` は `consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs` を更新。隔離genesisの通常ブロックテンプレートと選択状態のfoldで、測定参照あり・なしの両方について、同一モデルの初回登録、MOE3市場の原子作成、登録者担保lotを照合した。2票のcarrierと3票のNOでは登録・市場が成立せず、期限切れ・kernel不一致の提案は開かれなかった。genesisモデルの停止・解除、登録差分の逆適用、DBのcheckpointからのコールド再起動、再承認時の市場の一意性も確認した。
