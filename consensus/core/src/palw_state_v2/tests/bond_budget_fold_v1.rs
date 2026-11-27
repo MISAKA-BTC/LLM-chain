@@ -1988,3 +1988,50 @@ fn rfc37_budget_all_tables_and_income_tails_match_frozen_header_grammar() {
         }
     }
 }
+
+#[test]
+fn bmr1_ordinary_mining_principal_tracks_real_claims_and_original_hold() {
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    let p = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h64(1), 4, 1000, 100, 1000, 50).unwrap().with_fp_quanta(8, 64).unwrap();
+    for budget_hold in [None, Some(25), Some(80)] {
+        let mut p = p.clone();
+        if let Some(hold) = budget_hold {
+            let mut budget = mirror(100, None);
+            budget.policy.liability_hold_daa = hold;
+            // One attempt block plus two receipt rights on the shared bond.
+            budget.policy.block_units_per_unit = 3 * PALW_BUDGET_BLOCK_UNIT_V1;
+            p = p.with_bond_budget(Some(budget));
+        }
+        let (mut base, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+        base.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h64(71), h64(72)), None, Default::default()));
+        let extras = PalwTransitionExtrasV1 { private_common_admission: true, ..Default::default() };
+        let mut init = TransitionBuilder::new(&base, &p, false, false, false, false, &extras);
+        common_admission::install_genesis_market(&mut init, h64(1), h64(11)).unwrap();
+        let base = init.state;
+        let fold = |parent: &PalwChainStateV2, point, objects: &[PalwConsensusObjectV2], env: Option<&PalwAttemptEnvelopeV2>| {
+            let (state, delta) =
+                apply_palw_transition_v2_with_extras(parent, &p, &point, objects, env, false, false, false, false, &extras).unwrap();
+            assert_eq!(apply_delta_v2(parent, &delta, &p).unwrap().state_root(), state.state_root());
+            assert_eq!(revert_delta_v2(&state, &delta, &p).unwrap().state_root(), parent.state_root());
+            state
+        };
+        let bond = bond_key(1);
+        let mined = fold(&base, ctx(2, 101, 2), &[], Some(&attempt(20, 1)));
+        assert_eq!(mined.bmr1_source(bond).unwrap().reserved, 100);
+        let active = fold(&mined, ctx(3, 102, 3), &[fp_commit(0xFC, 40, 2)], None);
+        assert_eq!(active.bmr1_source(bond).unwrap().reserved, 300);
+        assert_eq!(active.bmr1_retirement_lot_scope(h64(1), 2).unwrap().mining_sompi, 300);
+        let voided = fold(&active, ctx(4, 200, 4), &[], None);
+        assert_eq!(voided.bmr1_lot(bond, 1).unwrap().remaining, if budget_hold.is_some() { 100 } else { 0 });
+        assert_eq!(voided.bmr1_lot(bond, 2).unwrap().remaining, 200);
+        assert_eq!(voided.reserved_exposure(&bond), 200);
+        let held = fold(&voided, ctx(5, 250, 5), &[], None);
+        assert_eq!(held.bmr1_source(bond).unwrap().reserved, if budget_hold == Some(80) { 300 } else { 200 });
+        let released = fold(&held, ctx(6, 251, 6), &[], None);
+        assert_eq!(released.bmr1_producer_tail(bond, 251).unwrap(), if budget_hold == Some(80) { 300 } else { 0 });
+        let released = fold(&released, ctx(7, 280, 7), &[], None);
+        assert_eq!(released.bmr1_retirement_lot_scope(h64(1), 0).unwrap().count, 0);
+        assert_eq!(released.bmr1_source(bond).unwrap().reserved, 0);
+        assert_eq!(released.reserved_exposure(&bond), 0);
+    }
+}

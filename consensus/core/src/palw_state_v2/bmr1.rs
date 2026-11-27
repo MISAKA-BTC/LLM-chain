@@ -2,6 +2,7 @@
 //! same delta as its funding exposure. Untagged genesis reservations retain
 //! their original release contract.
 pub(super) mod review_hold;
+pub(super) mod producer;
 use super::qf1_terminal_court::{TABLE, key};
 use super::*;
 use crate::palw_bmr1::{Lot, Purpose, Source};
@@ -27,12 +28,14 @@ pub(super) enum Duty {
     Executor,
     PanelSeat,
     GateCAttestor,
+    Producer,
+    ReceiptRights,
 }
 
 impl Duty {
     fn purpose(self) -> Purpose {
         match self {
-            Self::Executor => Purpose::Mining,
+            Self::Executor | Self::Producer | Self::ReceiptRights => Purpose::Mining,
             Self::PanelSeat => Purpose::Panel,
             Self::GateCAttestor => Purpose::GateC,
         }
@@ -45,6 +48,8 @@ impl Duty {
             Self::Executor => 1,
             Self::PanelSeat => 2,
             Self::GateCAttestor => 3,
+            Self::Producer => 4,
+            Self::ReceiptRights => 5,
         });
         key.extend_from_slice(claim.as_byte_slice());
         key.extend_from_slice(bond.0.transaction_id.as_byte_slice());

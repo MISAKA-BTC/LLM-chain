@@ -104,9 +104,11 @@ pub struct Fow1SuccessfulFinalV1 {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.len() == 133 && key[0] == b'a' { return <(Hash64,u64)>::scan_native_wire_v1(frame); }
+    if key.len() == 73 && key[0] == b'Q' { return <(Hash64,PalwBondKeyV2)>::scan_native_wire_v1(frame); }
     if key.len() == 73 && key[0] == b'G' { return u32::scan_native_wire_v1(frame); }
     if key.len() == 141 && key[0] == b'H' { return <(u64,u64)>::scan_native_wire_v1(frame); }
-    if key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=3) {
+    if key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=5) {
         return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame);
     }
     if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
@@ -132,6 +134,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unallocated TB1 Court row key");
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
+        b'i' => u64::scan_native_wire_v1(frame),
         b'Y' => review::Record::scan_native_wire_v1(frame),
         b'y' => Hash64::scan_native_wire_v1(frame),
         b'u' => <(Hash64, Hash64, u64, bool, Hash64)>::scan_native_wire_v1(frame),

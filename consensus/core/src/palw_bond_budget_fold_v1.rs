@@ -2095,6 +2095,9 @@ impl TransitionBuilder<'_> {
                 weight
             })?
             .expect("checked");
+        if last_quantum && self.extras.private_common_admission {
+            super::bmr1::producer::budget_closed(self, *claim_id, bond, ctx.daa_score, hold_until)?;
+        }
         Ok(granted)
     }
 
@@ -2215,6 +2218,10 @@ impl TransitionBuilder<'_> {
     /// **A claim is terminal** (an attempt's Final, a void, a conviction) at `now`: no further consumption; nothing returns to the window;
     /// the bond's liability hold runs to `now + H_L` (PESG §6).
     pub(super) fn bond_budget_close_v1(&mut self, claim_id: &Hash64, now: u64) -> Result<(), PalwStateV2Error> {
+        let tagged = self.state.bond_budget()
+            .and_then(|budget| budget.claim_row(claim_id))
+            .filter(|row| self.extras.private_common_admission && row.open && row.liability_sompi > 0)
+            .map(|row| row.bond);
         let hold_until = self.bond_budget_liability_hold_until_v1(now);
         // ADR-0176 amendment (ユーザー判断 2026-10-15): a claim priced by `palw_bond_formula_v2` keeps its liability collateral counted
         // until its liability ends — terminal + H_L, and at least its court/DA/retention span — not merely its withdrawal.
@@ -2233,10 +2240,16 @@ impl TransitionBuilder<'_> {
                 .unwrap_or(0);
             let until = hold_until.max(accepted.saturating_add(retention));
             self.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| budget.close_keeping_liability_v1(claim_id, until, j))?;
+            if let Some(bond) = tagged {
+                super::bmr1::producer::budget_closed(self, *claim_id, bond, now, until)?;
+            }
             super::palw_native_budget_binding_fold_v1::sync_native_budget_binding_v1(self, *claim_id)?;
             return Ok(());
         }
         self.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| budget.close_at(claim_id, Some(hold_until), j))?;
+        if let Some(bond) = tagged {
+            super::bmr1::producer::budget_closed(self, *claim_id, bond, now, hold_until)?;
+        }
         super::palw_native_budget_binding_fold_v1::sync_native_budget_binding_v1(self, *claim_id)?;
         Ok(())
     }
@@ -2259,6 +2272,13 @@ impl TransitionBuilder<'_> {
 
     /// **A claim left the state** (retirement): its row leaves once it is out of the window too.
     pub(super) fn bond_budget_forget_v1(&mut self, claim_id: &Hash64) -> Result<(), PalwStateV2Error> {
+        // An unspent free-prompt claim may retire with its original budget still open.
+        if self.extras.private_common_admission
+            && let Some(row) = self.state.bond_budget().and_then(|b| b.claim_row(claim_id)).filter(|row| row.open)
+        {
+            let bond = row.bond;
+            super::bmr1::producer::release_pending(self, *claim_id, bond)?;
+        }
         self.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| budget.forget(claim_id, j))?;
         super::palw_native_budget_binding_fold_v1::sync_native_budget_binding_v1(self, *claim_id)?;
         Ok(())

@@ -10044,6 +10044,7 @@ impl<'a> TransitionBuilder<'a> {
         self.note_improvement_usage_at_final_v1(claim, final_daa)?;
         // RFC-0004 A6 (MIP-17): an evaluation claim's Final records its score and pays its fee.
         self.note_improvement_eval_final_v1(&id, claim, final_daa)?;
+        super::bmr1::producer::principal(self, id, claim, false)?;
         self.release_for_claim(claim, final_daa)?;
         // The weight divergence between the lanes (ADR-0044): an attempt's Final IS its block's
         // certified work; a free-prompt Final only LICENSES — its weight arrives per spent
@@ -10477,6 +10478,7 @@ impl<'a> TransitionBuilder<'a> {
             self.arm_deadline(release_at, id)?;
             return Ok(());
         }
+        super::bmr1::producer::principal(self, id, claim, false)?;
         self.release_for_claim(claim, voided_daa)?;
         self.write_claim(id, Some(voided.clone()))?;
         self.disarm_deadline(id);
@@ -10697,13 +10699,14 @@ impl<'a> TransitionBuilder<'a> {
 
     /// Give back what [`Self::void_claim`] held. Exposure only — the immature contribution was
     /// released at the void.
-    pub(super) fn release_abandon_hold(&mut self, claim: &PalwClaimStateV2) -> Result<(), PalwStateV2Error> {
+    pub(super) fn release_abandon_hold(&mut self, id: Hash64, claim: &PalwClaimStateV2) -> Result<(), PalwStateV2Error> {
         let current = self.state.reserved_exposure.get(&claim.bond).copied().unwrap_or(0);
         // The whole reservation, as `release_for_claim` — a held free-prompt claim's receipt rights
         // come back with its weight (its escrow term is zero), and one expression keeps the sites one.
         // ADR-0160 E-4: an attempt's obligation hold gives back what the void found held — the same
         // expression the ledger's re-derivation sums (`palw_claim_held_commitment_v1`; `full` on a
         // free-prompt `BindTimeout`, which no licence ever released).
+        super::bmr1::producer::principal(self, id, claim, false)?;
         let held = palw_claim_held_commitment_v1(self.params, claim).ok_or(PalwStateV2Error::Overflow("reserved_exposure"))?;
         let next = current.checked_sub(held).ok_or(PalwStateV2Error::Overflow("reserved_exposure underflow"))?;
         self.write_exposure(claim.bond, if next == 0 { None } else { Some(next) })?;

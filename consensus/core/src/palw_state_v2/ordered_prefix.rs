@@ -565,6 +565,7 @@ pub(super) fn prepare_ordered_prefix_v1<'a>(
     //     space, so this prefix still belongs to the claims it was sized for.
     if extras.private_common_admission {
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
+        bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
         if let Some(review) = review {
             common_admission::apply_review(&mut builder, parent.last_point().map(|p| p.block), ctx, review)?;
         }

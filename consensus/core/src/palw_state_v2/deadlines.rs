@@ -528,7 +528,7 @@ pub(super) fn sweep_deadlines(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlo
                     !palw_claim_is_on_abandon_hold_v2(&claim, builder.params, ctx.daa_score),
                     "the hold's own deadline fired while the record still says it is held"
                 );
-                builder.release_abandon_hold(&claim)?;
+                builder.release_abandon_hold(claim_id, &claim)?;
                 // The hold is over; the record now owes its retirement entry, which is strictly
                 // later (`with_claim_retirement_daa` enforces the ordering) so this loop still
                 // terminates. A no-op on a network that does not retire.
@@ -545,7 +545,7 @@ pub(super) fn sweep_deadlines(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlo
                     !crate::palw_escrow_funding_v2::palw_claim_obligation_hold_v1(&claim, builder.params, ctx.daa_score),
                     "the obligation hold's own deadline fired while the record still says it is held"
                 );
-                builder.release_abandon_hold(&claim)?;
+                builder.release_abandon_hold(claim_id, &claim)?;
                 builder.arm_retirement(claim_id, &claim)?;
             }
             PalwClaimPhaseV2::Final { .. } | PalwClaimPhaseV2::Voided { .. } if builder.params.claim_retirement_daa > 0 => {

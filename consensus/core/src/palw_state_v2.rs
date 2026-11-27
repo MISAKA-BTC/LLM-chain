@@ -3057,8 +3057,10 @@ pub fn palw_bond_committed_checked_v2(
     let native = crate::palw_native_budget_binding_v1::native_budget_excess_for_bond_v1(state, bond, now_daa)?;
     let drafts = palw_court_family_material_fold_v1::draft_reservations::reserved_principal(state, bond, now_daa)?;
     let (_, detached) = state.bmr1_review_balance(*bond, now_daa)?;
+    let producer = state.bmr1_producer_tail(*bond, now_daa)?;
     legacy
         .checked_add(u128::from(detached))
+        .and_then(|n| n.checked_add(producer))
         .and_then(|n| n.checked_add(native))
         .and_then(|n| n.checked_add(drafts))
         .ok_or_else(|| PalwStateV2Error::CarriageInconsistent("shared bond/draft principal sum overflow".into()))
@@ -3730,7 +3732,7 @@ pub fn palw_bond_collateral_is_locked_checked_v7(
     raw_depth: Option<u64>,
     duty_gate: bool,
 ) -> Result<bool, PalwStateV2Error> {
-    if state.bmr1_review_balance(*key, now_daa)?.0 > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
+    if state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
         return Ok(true);
     }
     Ok(palw_bond_collateral_is_locked_legacy_v6(state, params, key, bond, now_daa, withdrawal_delay_daa, raw_depth, duty_gate))
@@ -15125,6 +15127,7 @@ pub fn palw_v2_pre_object_base_retained_v1(
     builder.claim_local_gc_defer_v3 = true;
     if extras.private_common_admission {
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
+        bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
     }
 
     block_preparation::prepare_block_objects_v1(
@@ -24008,6 +24011,7 @@ fn apply_attempt(
     if let Some(row) = &monetary_ready {
         palw_monetary_material_fold_v1::bind_native_ready(builder, row)?;
     }
+    bmr1::producer::principal(builder, claim_id, &claim, true)?;
     builder.reserve_for_claim(&claim)?;
     if let Some(contract) = consumer_plan {
         builder.commit_paid_consumer_v1(claim_id, contract)?;
