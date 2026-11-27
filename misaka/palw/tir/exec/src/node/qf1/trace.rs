@@ -134,7 +134,9 @@ pub fn body_spool_bytes(
 pub struct RetainedOriginalCapacity {
     pub trace_leaves: u64,
     pub body_bytes: u64,
+    /// Additional spool file bytes when retaining the Original.
     pub spool_file_bytes: u64,
+    pub unretained_spool_file_bytes: u64,
     pub retained_trace_bytes: u64,
     pub retained_original_bytes: u64,
     pub execution_host_bytes: u64,
@@ -156,7 +158,8 @@ pub fn retained_original_capacity(
     Ok(RetainedOriginalCapacity {
         trace_leaves: layout.count,
         body_bytes,
-        spool_file_bytes: spool.map_or(0, SpoolPlan::file_bytes),
+        spool_file_bytes: 0,
+        unretained_spool_file_bytes: spool.map_or(0, SpoolPlan::file_bytes),
         retained_trace_bytes,
         retained_original_bytes,
         execution_host_bytes: super::execution_reservation(executor_working_bytes, limit, Some(buffers))?,
@@ -234,7 +237,9 @@ impl Trace {
         let mut trace = Self::init(instance, prompt, limit, cap, s, request)?;
         let bytes = body_spool_bytes(&instance.space, trace.len, limit)?;
         if limit > 1 {
-            trace.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes.unwrap_or(1 << 30))?);
+            let shared = instance.archive.is_some() && cfg!(any(target_os = "linux", target_os = "macos"));
+            let default_budget = if shared { isize::MAX as usize } else { 1 << 30 };
+            trace.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes.unwrap_or(default_budget))?);
         } else {
             if let Some(budget) = instance.trace_spool_bytes {
                 // Preserve the explicitly requested logical body admission cap.
@@ -322,7 +327,9 @@ impl Trace {
     }
 
     pub(super) fn file_reservations(&self) -> (u64, Option<(&std::path::Path, u64)>) {
-        (self.spool_plan.map_or(0, SpoolPlan::file_bytes), self.archive_plan.as_ref().map(archive::Plan::storage))
+        let archive = self.archive_plan.as_ref().map(archive::Plan::storage);
+        let extra = if archive.is_some() { 0 } else { self.spool_plan.map_or(0, SpoolPlan::file_bytes) };
+        (extra, archive)
     }
 
     pub(super) fn open_spool(&mut self, prompt: &[u32]) -> Result<(), String> {
@@ -331,7 +338,7 @@ impl Trace {
         }
         if let Some(plan) = self.spool_plan.take() {
             self.control.check()?;
-            self.buffered = Some(BodySpool::open(plan)?);
+            self.buffered = Some(BodySpool::open(plan, self.archive.as_ref())?);
         }
         if self.next == 0 {
             self.push()?;
@@ -370,10 +377,14 @@ impl Trace {
             }
             index += 1;
             match &mut self.archive {
+                Some(archive) if usage.shares_retained_records => archive.index_existing(&mut tree, record),
                 Some(archive) => archive.push(&mut tree, record),
                 None => tree.push(record),
             }
         })?;
+        if usage.shares_retained_records {
+            self.archive.as_mut().ok_or("missing retained records")?.finish_body_replay(usage.written_bytes).map_err(|e| e.to_string())?;
+        }
         self.body_replay_time = Some(start.elapsed());
         self.tree = tree;
         self.steps = steps;

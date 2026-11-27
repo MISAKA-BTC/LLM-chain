@@ -330,10 +330,19 @@ device retry rewinds the records, offsets and digest levels to the last
 committed position before CPU re-execution.
 
 In `plan`, `body_spool_bytes` gives the logical encoded body size used for
-the optional explicit admission cap. `spool_file_bytes` gives the temporary
-file reservation and is zero for a single decision. Runs with larger generation
-limits continue to reserve the worst-case spool until Stop fixes the length.
+the optional explicit admission cap. `spool_file_bytes` gives the additional
+temporary-file reservation for a retained Original. For a producer without
+retention, use `unretained_spool_file_bytes`. Both are zero for a single
+decision.
 [Single-decision capacity and retained file comparison](../../../evidence/palw/pgm1-qf1-runtime/single-decision-direct-original.json)
+
+For longer generations on Linux and macOS, a file-backed spool uses the
+prefix of the preallocated retained `records` file. After Stop, the producer
+rereads the written prefix, checks its digest, builds the tree and writes its
+offsets and index levels. It appends the terminal records at the verified end
+of the body. The result reports `spool_shares_retained_records` and charges
+the file's allocation once under retention. An incomplete generation is
+discarded if the checksum fails. [Retained body storage comparison](../../../evidence/palw/pgm1-qf1-runtime/retained-body-spool.json)
 
 The `trace` command reports three monotonic wall-clock measurements in its
 result. They can be collected with progress logging disabled.

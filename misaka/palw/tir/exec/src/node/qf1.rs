@@ -669,7 +669,12 @@ mod control_tests {
         let run = instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).unwrap();
         assert_eq!(*host_observed.lock().unwrap(), plan.execution_host_bytes);
         assert!(run.timings.body_replay.is_some() && run.timings.publish.is_some());
-        assert_eq!(run.spool.unwrap().reserved_bytes, plan.spool_file_bytes);
+        let spool = run.spool.unwrap();
+        assert_eq!(spool.reserved_bytes, plan.body_bytes);
+        assert!(spool.shares_retained_records);
+        assert_eq!(spool.allocated_file_bytes, Some(0));
+        assert_eq!(plan.spool_file_bytes, 0);
+        assert_eq!(plan.unretained_spool_file_bytes, plan.body_bytes);
         assert_eq!(run.answer.stop, Stop::Eos);
         assert!(run.roots[3].count() < plan.trace_leaves);
         use std::os::unix::fs::MetadataExt;
@@ -681,6 +686,31 @@ mod control_tests {
         assert_eq!(reported.logical_bytes, actual);
         assert_eq!(reported.allocated_bytes, Some(allocated));
         assert!(actual < plan.retained_original_bytes);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn altered_retained_body_fails_checksum_before_publication() {
+        use std::os::unix::fs::FileExt;
+        let models = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        let path = models.path().join("fixture.palwtir");
+        let norm = prediction_fixture::write(&path, false, true, [8; 64]);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let run = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap()
+            .with_retained_trace(archive.path(), 128 << 20).unwrap()
+            .with_progress_observer(|p, reason| {
+                if p.phase == RunPhase::TraceRecords && reason.is_none() {
+                    let generation = archive.path().read_dir().unwrap().next().unwrap().unwrap().path();
+                    let records = std::fs::File::options().read(true).write(true).open(generation.join("records")).unwrap();
+                    let mut byte = [0];
+                    records.read_exact_at(&mut byte, 8).unwrap();
+                    records.write_all_at(&[byte[0] ^ 1], 8).unwrap();
+                }
+            }).produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None);
+        assert_eq!(run.err().as_deref(), Some("QF1 body spool checksum mismatch"));
+        assert_eq!(archive.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]

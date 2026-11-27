@@ -1,6 +1,14 @@
 use super::*;
 use crate::fused::metal::{command_fault, metal_available, metal_enabled, set_metal_backend};
 
+fn assert_same_generation(baseline: &std::path::Path, actual: &std::path::Path) {
+    assert_eq!(actual.read_dir().unwrap().count(), baseline.read_dir().unwrap().count());
+    for entry in baseline.read_dir().unwrap() {
+        let entry = entry.unwrap();
+        assert_eq!(std::fs::read(actual.join(entry.file_name())).unwrap(), std::fs::read(entry.path()).unwrap());
+    }
+}
+
 #[test]
 fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     if !metal_available() {
@@ -60,6 +68,7 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
         assert_eq!(run.opening.unwrap().record, cpu.opening.as_ref().unwrap().record);
         assert!(run.kv_spill.unwrap().written_bytes > cpu.kv_spill.unwrap().written_bytes);
         if let Some(dir) = run.retained_generation {
+            assert_same_generation(cpu.retained_generation.as_ref().unwrap(), &dir);
             let material = RetainedOriginal::open(&dir, run.roots[3], cpu.ticket).unwrap();
             assert_eq!(material.end_openings().unwrap()[1].record, cpu.end_openings[1].record);
         }
@@ -78,11 +87,7 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     assert_eq!(retried.ticket, reference.ticket);
     let baseline = reference.retained_generation.unwrap();
     let actual = retried.retained_generation.unwrap();
-    assert_eq!(actual.read_dir().unwrap().count(), baseline.read_dir().unwrap().count());
-    for entry in baseline.read_dir().unwrap() {
-        let entry = entry.unwrap();
-        assert_eq!(std::fs::read(actual.join(entry.file_name())).unwrap(), std::fs::read(entry.path()).unwrap());
-    }
+    assert_same_generation(&baseline, &actual);
     set_metal_backend(false).unwrap();
 }
 

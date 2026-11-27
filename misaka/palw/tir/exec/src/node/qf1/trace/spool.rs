@@ -37,7 +37,9 @@ pub struct TraceSpoolUsage {
     pub reserved_bytes: u64,
     pub written_bytes: u64,
     pub file_backed: bool,
-    /// Filesystem blocks charged at reservation. Zero for a memory spool.
+    /// True when the spool occupies the prefix of the retained records file.
+    pub shares_retained_records: bool,
+    /// Additional filesystem blocks charged to the spool, excluding retained files.
     pub allocated_file_bytes: Option<u64>,
 }
 
@@ -49,6 +51,7 @@ enum Storage {
 
 pub(super) struct BodySpool {
     storage: Storage,
+    shares_retained_records: bool,
     allocated_file_bytes: Option<u64>,
     limit: usize,
     used: usize,
@@ -61,27 +64,41 @@ pub(super) struct Mark {
 }
 
 impl BodySpool {
-    pub(super) fn open(plan: SpoolPlan) -> Result<Self, String> {
+    pub(super) fn open(plan: SpoolPlan, _archive: Option<&super::archive::Writer>) -> Result<Self, String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if plan.on_disk() {
-            let file = tempfile::tempfile().map_err(|e| format!("QF1 create trace spool: {e}"))?;
-            super::super::storage::reserve_file(&file, plan.limit as u64)
-                .map_err(|e| format!("QF1 reserve {} trace spool bytes: {e}", plan.limit))?;
+            let (file, allocated_file_bytes) = if let Some(archive) = _archive {
+                (archive.spool_handle().map_err(|e| e.to_string())?, Some(0))
+            } else {
+                let file = tempfile::tempfile().map_err(|e| format!("QF1 create trace spool: {e}"))?;
+                super::super::storage::reserve_file(&file, plan.limit as u64)
+                    .map_err(|e| format!("QF1 reserve {} trace spool bytes: {e}", plan.limit))?;
+                let allocated = super::super::storage::allocated_file_bytes(&file);
+                (file, allocated)
+            };
             return Ok(Self {
-                allocated_file_bytes: super::super::storage::allocated_file_bytes(&file),
                 storage: Storage::File(BufWriter::with_capacity(IO_BYTES, file), Box::new(blake2b_simd::State::new())),
+                allocated_file_bytes,
+                shares_retained_records: _archive.is_some(),
                 limit: plan.limit,
                 used: 0,
             });
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(plan.limit).map_err(|_| "QF1 reserve trace memory")?;
-        Ok(Self { storage: Storage::Memory(bytes), allocated_file_bytes: Some(0), limit: plan.limit, used: 0 })
+        Ok(Self {
+            storage: Storage::Memory(bytes),
+            shares_retained_records: false,
+            allocated_file_bytes: Some(0),
+            limit: plan.limit,
+            used: 0,
+        })
     }
 
     pub(super) fn usage(&self) -> TraceSpoolUsage {
         TraceSpoolUsage {
             allocated_file_bytes: self.allocated_file_bytes,
+            shares_retained_records: self.shares_retained_records,
             reserved_bytes: self.limit as u64,
             written_bytes: self.used as u64,
             file_backed: !matches!(self.storage, Storage::Memory(_)),
@@ -179,7 +196,7 @@ mod tests {
             if plan.on_disk() {
                 assert!(plan.host_bytes() < plan.limit as u64);
             }
-            let mut spool = BodySpool::open(plan).unwrap();
+            let mut spool = BodySpool::open(plan, None).unwrap();
             for i in 0..count {
                 record[5..13].copy_from_slice(&i.to_le_bytes());
                 spool.push(&record).unwrap();
@@ -201,7 +218,7 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn same_length_disk_corruption_fails_seal() {
-        let mut spool = BodySpool::open(SpoolPlan::new(512 * MAX_RECORD as u64, 1 << 20).unwrap()).unwrap();
+        let mut spool = BodySpool::open(SpoolPlan::new(512 * MAX_RECORD as u64, 1 << 20).unwrap(), None).unwrap();
         spool.push(&[1, 1, 0, 0, 0, 17]).unwrap();
         let Storage::File(writer, _) = &mut spool.storage else { panic!("expected disk spool") };
         writer.flush().unwrap();
@@ -213,7 +230,7 @@ mod tests {
     #[test]
     fn rewind_failed_position_preserves_prior_records_and_checksum() {
         for limit in [512, 2 * IO_BYTES] {
-            let mut spool = BodySpool::open(SpoolPlan::new(limit as u64, limit).unwrap()).unwrap();
+            let mut spool = BodySpool::open(SpoolPlan::new(limit as u64, limit).unwrap(), None).unwrap();
             let prefix = [0, 0, 0, 0, 0];
             let accepted = [1, 1, 0, 0, 0, 42];
             spool.push(&prefix).unwrap();

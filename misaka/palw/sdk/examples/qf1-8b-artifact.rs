@@ -164,6 +164,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: Option<u
             "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
             "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
             "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
+            "unretained_spool_file_bytes":retained.unretained_spool_file_bytes,
             "logical_history_bytes":kv,"spool_file_bytes":retained.spool_file_bytes,"body_spool_bytes":retained.body_bytes,"max_trace_leaves":retained.trace_leaves,"retained_trace_file_bytes":retained.retained_trace_bytes,"retained_original_file_bytes":retained.retained_original_bytes,
             "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
         })
@@ -436,6 +437,7 @@ fn replay(
             "complete_replay": options.expected.is_some(),
             "spool_allocated_file_bytes_at_reservation":spool.and_then(|s|s.allocated_file_bytes),
             "spool_reserved_bytes": spool.map(|s|s.reserved_bytes),
+            "spool_shares_retained_records": spool.map(|s|s.shares_retained_records),
             "spool_written_bytes": spool.map(|s|s.written_bytes),
             "spool_file_backed": spool.map(|s|s.file_backed),
             "roots": run.roots.map(|root| Hash64::from_bytes(root.digest).to_string()),

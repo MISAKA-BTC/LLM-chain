@@ -177,6 +177,32 @@ impl Writer {
             failed: false,
         })
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn spool_handle(&self) -> io::Result<File> {
+        // Called before any archive records are buffered. The spool owns the
+        // shared file cursor until its bounded checksum replay has finished.
+        self.records.buf.get_ref().try_clone()
+    }
+
+    pub(super) fn index_existing(&mut self, tree: &mut TreeBuilder<4>, record: &[u8]) -> Result<(), &'static str> {
+        let offset = self.records.used;
+        let end = offset
+            .checked_add(record.len() as u64)
+            .filter(|&n| n <= self.records.capacity)
+            .ok_or("retained body exceeds file reservation")?;
+        self.offsets.write(&offset.to_le_bytes()).map_err(|_| "QF1 retained offset write failed")?;
+        self.records.used = end;
+        self.push_digest(tree, record)
+    }
+
+    pub(super) fn finish_body_replay(&mut self, bytes: u64) -> io::Result<()> {
+        if self.records.used != bytes {
+            return Err(io::Error::other("retained body replay length mismatch"));
+        }
+        self.records.buf.seek(SeekFrom::Start(bytes))?;
+        Ok(())
+    }
+
     pub(super) fn record_bytes(&self) -> u64 {
         self.records.used
     }
@@ -205,6 +231,9 @@ impl Writer {
             .write(&self.records.used.to_le_bytes())
             .and_then(|()| self.records.write(record))
             .map_err(|_| "QF1 retained record write failed")?;
+        self.push_digest(tree, record)
+    }
+    fn push_digest(&mut self, tree: &mut TreeBuilder<4>, record: &[u8]) -> Result<(), &'static str> {
         tree.push_observing(record, |h, i, d| self.node(h, i, d))?;
         if self.failed {
             return Err("QF1 retained digest write failed");
