@@ -4,6 +4,9 @@ import argparse
 import hashlib
 import json
 import struct
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 from decoder_report import DecoderReport
@@ -263,6 +266,29 @@ def check_report(path, description, jobs, rows, spec, fixed_target=None, observe
     return reader.metadata
 
 
+def write_target_candidates(report, description, jobs, rows, spec, target, output):
+    require(target is not None, "candidate export requires an independent fixed target")
+    # Hold the export until the last work record, raw row and metadata have passed verification.
+    with tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", max_size=1 << 20) as pending:
+        count = 0
+
+        def capture(index, record):
+            nonlocal count
+            work = record["work"]
+            if work["ticket_meets_target"]:
+                if count:
+                    pending.write(",")
+                json.dump({"source_record": index, "attempt": record["attempt"], "work": work}, pending)
+                count += 1
+
+        check_report(report, description, jobs, rows, spec, target, observe=capture)
+        output.write('{"decoder": ' + json.dumps(spec) + ', "fixed_target": ' + json.dumps(target.lower()))
+        output.write(f', "checked_records": {len(jobs["records"])}, "candidate_count": {count}, "candidates": [')
+        pending.seek(0)
+        shutil.copyfileobj(pending, output)
+        output.write("]}\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("report", "jobs", "readout"):
@@ -270,7 +296,9 @@ if __name__ == "__main__":
     parser.add_argument("expected_spec")
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
     parser.add_argument("--descriptor", type=Path, help="separate --describe-decoder JSON for single-pass managed report verification")
-    parser.add_argument("--measure-readout", action="store_true", help="report byte-identical complete Readouts across verified attempts as JSON")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--target-candidates", action="store_true", help="export verified local work records with Ticket strictly below the fixed target")
+    modes.add_argument("--measure-readout", action="store_true", help="report byte-identical complete Readouts across verified attempts as JSON")
     a = parser.parse_args()
     try:
         jobs = json.loads(a.jobs.read_bytes())
@@ -281,6 +309,9 @@ if __name__ == "__main__":
             attempts.append({"attempt": record["attempt"], "output_ids": record["generated"]})
 
         description = json.loads(a.descriptor.read_bytes()) if a.descriptor is not None else None
+        if a.target_candidates:
+            write_target_candidates(a.report, description, jobs, a.readout, a.expected_spec, a.fixed_target, sys.stdout)
+            sys.exit(0)
         metadata = check_report(a.report, description, jobs, a.readout, a.expected_spec, a.fixed_target,
                                 capture if a.measure_readout else None, verified_hash)
         if a.measure_readout:

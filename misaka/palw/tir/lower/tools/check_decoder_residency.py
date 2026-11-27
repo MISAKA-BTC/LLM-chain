@@ -1122,6 +1122,27 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     with (scored / "readout.i32le").open("rb") as stream:
         verify_work(report, fixed_jobs, stream, framed_spec["digest"], target)
     assert sorted(rec["work"]["ticket_meets_target"] for rec in report["records"]) == [False, True]
+    export_args = [sys.executable, "-B", Path(__file__).with_name("check_decoder_work.py"), scored / "report.json",
+                   jobs, scored / "readout.i32le", framed_spec["digest"], "--target-candidates"]
+    result = json.loads(subprocess.check_output([*export_args, "--fixed-target", target]))
+    candidates = [{"source_record": i, "attempt": rec["attempt"], "work": rec["work"]}
+                  for i, rec in enumerate(report["records"]) if rec["work"]["ticket"] < target[2:]]
+    assert len(candidates) == 1 and result == {"decoder": framed_spec["digest"], "fixed_target": target,
+                                               "checked_records": 2, "candidate_count": 1, "candidates": candidates}
+    short = work / "truncated-target-readout"
+    short.write_bytes((scored / "readout.i32le").read_bytes()[:-1])
+    truncated = [short if v == scored / "readout.i32le" else v for v in export_args]
+    for args in (export_args, [*truncated, "--fixed-target", target]):
+        failure = subprocess.run(args, capture_output=True)
+        assert failure.returncode == 1 and failure.stdout == b""
+    for value, hits in ((0, 0), (1 << 256, 2)):
+        boundary = value.to_bytes(33, "big").hex()
+        output = work / f"boundary-{hits}"
+        run(worker, *common, "--prompts", jobs, "--publish-job", output, "--fixed-target", boundary)
+        args = [output / v.name if isinstance(v, Path) and v.parent == scored else v for v in export_args]
+        checked = json.loads(subprocess.check_output([*args, "--fixed-target", boundary]))
+        assert checked["checked_records"] == 2 and checked["candidate_count"] == len(checked["candidates"]) == hits
+        assert [c["source_record"] for c in checked["candidates"]] == list(range(hits))
     target_replay = [*common, "--prompts", scored / "report.json", "--replay-inputs", jobs,
                      "--replay-readout", scored / "readout.i32le", "--publish-job", scored_panel]
     for wrong in [[], ["--fixed-target", "01" + "00" * 32]]:

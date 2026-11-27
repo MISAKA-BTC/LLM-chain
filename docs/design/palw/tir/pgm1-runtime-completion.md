@@ -545,6 +545,13 @@ python3 -B "$tools/check_decoder_work.py" producer/report.json jobs.json produce
   --descriptor descriptor.json --measure-readout
 ```
 
+固定済みジョブから閾値を満たす試行を取り出すには、Miner の提出物を次のコマンドで検査する。全件の Input・Answer・Readout・Trace の Root、Ticket、停止理由、target 判定と末尾までの Readout を照合した後、`Ticket < target` の試行を元の順序で JSON に返す。各候補の元番号・attempt・work を、指定した decoder・target とともに Panel の割り当てに使える。末尾の破損を検出した場合も途中の候補は出力しない。チェーンの claim 受付と受賞は後続の結合試験で確認する。
+
+```sh
+python3 -B "$tools/check_decoder_work.py" producer/report.json jobs.json producer/readout.i32le "$digest" \
+  --fixed-target "$target" --target-candidates
+```
+
 Panel がバッチ内の特定 claim を割り当てられた場合は、割り当て元で固定した decoder・attempt・Ticket と独立の jobs を渡す。次のコマンドは提出レコードを順に読み、担当 claim の Readout 範囲だけを切り出して四 Root と Ticket を再構成する。成功時に出力する元レコード番号と、切り出した資料内の番号（0）で開示位置を対応づける。残りの claim は推論も認証も行わない。学習済み SmolLM2-360M の 32 件の末尾（元番号 31）をこの経路で Metal 再実行し、全 8 判断と元のレコードが一致した。誤った Ticket と、末尾の Readout 1 ビットを改変した入力は、資料の公開前に拒否された。固定 target 付きの claim では両コマンドに同じ `--fixed-target` が必要になる。
 
 ```sh
