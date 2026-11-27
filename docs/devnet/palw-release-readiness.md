@@ -178,8 +178,8 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 | 担当 | コード上の進捗（未検証） | 残件 |
 | --- | --- | --- |
-| Step 2・FOW1 | `08288b79d`、`4ebb4b7af`、`145729d7f`、`03a754755`。隔離有償profile、実QwenのOriginal生成、選出Panel席での再実行、期限後Final、3台の仕事・attempt所有者照合。 | 3台での初期BFT登録・TB1準備を接続中。同一jobの実行は一括検証待ち。 |
-| Step 3・MOE3 | `1ad132dcd`。Finalと選択済み資金元を照合し、受賞用取引3件を通常受付に投入。旧MOE2はreader互換、旧配分とvesting境界、二重支払および新plan拒否の回帰コードを追加（`5820d5ba5`、`cc1a04a68`）。 | 実未決済の旧MOE2は0件。旧回帰と新規MOE3の受賞・一回決済・支払UTXOの合否は一括検証待ち。 |
+| Step 2・FOW1 | `08288b79d`、`4ebb4b7af`、`145729d7f`、`03a754755`。隔離有償profile、実QwenのOriginal生成、選出Panel席での再実行、期限後Final、3台の仕事・attempt所有者照合。 | 3台での初期BFT登録・TB1準備を接続済み。選出されたGate C席の実検証と成熟を準備中。同一jobの実行は一括検証待ち。 |
+| Step 3・MOE3 | `1ad132dcd`。Finalと選択済み資金元を照合し、受賞用取引3件を通常受付に投入。旧MOE2はreader互換、旧配分とvesting境界、二重支払および新plan拒否の回帰コードを追加（`5820d5ba5`、`cc1a04a68`）。 | 実未決済の旧MOE2は0件。再監査で、有償devnetのBFT役務5%の事前planを作成し通常手数料取引にする呼出し元の欠落を確認。接続を実装中。旧回帰と新規MOE3の受賞・一回決済・支払UTXOの合否は一括検証待ち。 |
 | Step 4・Pruned / Archival | `62982074e`、`6d5fbb2cf`。停止済みArchivalの同一tipからfresh TCP IBD、再起動、枝切替、全仮想UTXO比較。`970ebfc5b` で短時間fixtureに実入金POSITION、未使用receipt、担保、別モデルの廃止を同居。 | Step 3のv9受賞台帳を使う引渡しは `39efb415e`。全11分類の照合には別claimの旧Gate C担保・有罪Court実回収が必要。実媒体ピークと回収量は未計測。 |
 
 ### Step 5 一括検証の準備（実走前）
