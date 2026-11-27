@@ -643,3 +643,11 @@ Original and job. The command opens authenticated retained records and
 runs the existing Stop and End checkers without loading weights. It
 reports each relation's outcome separately. An archive or opening that
 fails authentication produces an error before any outcome is printed.
+
+The projection worker reports its adapter name, backend, device type, IDs,
+driver strings and memory topology at startup. The runtime exposes that
+snapshot as `wgpu_worker_device` in progress and final reports. The
+separate-pool size includes the configured cap. A unified-memory adapter
+reports a null separate-pool size. Before startup, or with a helper using
+the original handshake, the whole observation is null. Driver strings can
+be empty when the backend does not supply them.

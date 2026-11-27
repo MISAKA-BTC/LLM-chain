@@ -21,15 +21,16 @@ fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
         projection_process::workspace_bytes(cap)?;
         let limit = pool_limit()?;
         let device = GpuDevice::new()?;
-        if let Some(capacity) = device.limited_pool_bytes(limit)? {
+        let pool = device.limited_pool_bytes(limit)?;
+        if let Some(capacity) = pool {
             let required = ProjectionProvider::new(&device, cap).host_workspace_bytes()?;
             if required > capacity {
                 return Err(format!("projection workspace requires {required} bytes, separate GPU pool has {capacity}").into());
             }
         }
-        Ok((device, cap))
+        Ok((device, cap, pool))
     };
-    let (device, cap) = match prepare() {
+    let (device, cap, pool) = match prepare() {
         Ok(args) => args,
         Err(e) => {
             projection_process::startup_refusal(&mut writer, &e.to_string())?;
@@ -37,7 +38,21 @@ fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let provider = ProjectionProvider::new(&device, cap);
-    projection_process::serve(&provider, cap, &mut std::io::stdin().lock(), &mut writer)?;
+    let wants_info = std::env::var_os(projection_process::INFO_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
+    let info = wants_info.then(|| {
+        let adapter = &device.info;
+        projection_process::WorkerDeviceInfo {
+            name: adapter.name.clone(),
+            backend: format!("{:?}", adapter.backend),
+            device_type: format!("{:?}", adapter.device_type),
+            driver: adapter.driver.clone(),
+            driver_info: adapter.driver_info.clone(),
+            vendor_id: adapter.vendor,
+            device_id: adapter.device,
+            separate_pool_bytes: pool,
+        }
+    });
+    projection_process::serve_with_info(&provider, cap, info.as_ref(), &mut std::io::stdin().lock(), &mut writer)?;
     Ok(())
 }
 

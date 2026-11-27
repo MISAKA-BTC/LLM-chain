@@ -401,6 +401,14 @@ fn metal_environment() -> Option<serde_json::Value> {
     }))
 }
 
+fn worker_device_info(p: &misaka_palw_tir_exec::projection_process::ProjectionProcess) -> serde_json::Value {
+    json!(p.device_info().map(|d| json!({
+        "name":d.name, "backend":d.backend, "device_type":d.device_type,
+        "driver":d.driver, "driver_info":d.driver_info, "vendor_id":d.vendor_id, "device_id":d.device_id,
+        "unified_memory":d.separate_pool_bytes.is_none(), "separate_pool_bytes_at_startup":d.separate_pool_bytes
+    })))
+}
+
 fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::ProjectionProcess) -> serde_json::Value {
     let t = provider.transfers();
     json!({
@@ -527,6 +535,7 @@ fn replay(
             });
             if let Some(p) = projection {
                 row["wgpu_projection_transfers"] = projection_transfers(p);
+                row["wgpu_worker_device"] = worker_device_info(p);
                 row["wgpu_worker_memory"] = json!(p.observe_worker(process_memory::sample_pid));
             }
             let _ = writeln!(io::stderr().lock(), "{row}");
@@ -626,6 +635,7 @@ fn replay(
     if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
     if let Some(p) = &provider {
         report["wgpu_projection_transfers"] = projection_transfers(p);
+        report["wgpu_worker_device"] = worker_device_info(p);
         report["wgpu_worker_memory"] = json!(p.observe_worker(process_memory::sample_pid));
     }
     report["prompt_token_ids_root"] = json!(answer.prompt_token_ids_root.to_string());

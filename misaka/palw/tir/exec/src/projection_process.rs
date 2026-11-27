@@ -16,7 +16,8 @@ use std::{
 
 const READY: &[u8; 8] = b"PGMPRJ01";
 const START_FAILED: &[u8; 8] = b"PGMPRJER";
-const MAX_ERROR: usize = 1024;
+mod device_info;
+pub use device_info::{INFO_ENV, WorkerDeviceInfo};
 const MAX_TILE: usize = 8 << 20;
 
 fn invalid() -> io::Error {
@@ -47,13 +48,8 @@ fn signed_bytes_mut(data: &mut [i8]) -> &mut [u8] {
 
 /// Report device initialization or budget refusal on the same bounded startup channel.
 pub fn startup_refusal(writer: &mut impl Write, reason: &str) -> io::Result<()> {
-    let mut end = reason.len().min(MAX_ERROR);
-    while !reason.is_char_boundary(end) {
-        end -= 1;
-    }
     writer.write_all(START_FAILED)?;
-    writer.write_all(&(end as u16).to_le_bytes())?;
-    writer.write_all(&reason.as_bytes()[..end])?;
+    device_info::write_text(writer, reason)?;
     writer.flush()
 }
 
@@ -63,12 +59,27 @@ pub fn serve(
     reader: &mut impl Read,
     writer: &mut impl Write,
 ) -> io::Result<()> {
+    serve_with_info(kernel, limit, None, reader, writer)
+}
+
+pub fn serve_with_info(
+    kernel: &dyn GpuProjectionKernel,
+    limit: NonZeroUsize,
+    info: Option<&WorkerDeviceInfo>,
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+) -> io::Result<()> {
     let cap = tile_limit(limit)?;
     if let Err(reason) = kernel.check_ready() {
         startup_refusal(writer, &reason)?;
         return Err(io::Error::other(reason));
     }
-    writer.write_all(READY)?;
+    if let Some(info) = info {
+        writer.write_all(device_info::INFO_READY)?;
+        info.write(writer)?;
+    } else {
+        writer.write_all(READY)?;
+    }
     writer.flush()?;
     loop {
         let mut header = [0; 8];
@@ -152,12 +163,13 @@ struct Connection {
 
 #[cfg(unix)]
 impl Connection {
-    fn start(path: &Path, cap: usize, check: &dyn Fn() -> TirResult<()>) -> io::Result<Self> {
+    fn start(path: &Path, cap: usize, check: &dyn Fn() -> TirResult<()>) -> io::Result<(Self, Option<WorkerDeviceInfo>)> {
         let (socket, remote) = UnixStream::pair()?;
         let timeout = Some(Duration::from_millis(50));
         socket.set_read_timeout(timeout)?;
         socket.set_write_timeout(timeout)?;
         let child = Command::new(path)
+            .env(INFO_ENV, "1")
             .args(["--projection-v1", &cap.to_string()])
             .stdin(Stdio::from(OwnedFd::from(remote.try_clone()?)))
             .stdout(Stdio::from(OwnedFd::from(remote)))
@@ -168,21 +180,17 @@ impl Connection {
         let mut ready = [0; 8];
         channel.read_exact(&mut ready)?;
         if &ready == START_FAILED {
-            let mut length = [0; 2];
-            channel.read_exact(&mut length)?;
-            let n = u16::from_le_bytes(length) as usize;
-            if n > MAX_ERROR {
-                return Err(invalid());
-            }
-            let mut bytes = [0; MAX_ERROR];
-            channel.read_exact(&mut bytes[..n])?;
-            let message = std::str::from_utf8(&bytes[..n]).map_err(|_| invalid())?;
+            let message = device_info::read_text(&mut channel)?;
             return Err(io::Error::other(format!("projection helper startup: {message}")));
+        }
+        if &ready == device_info::INFO_READY {
+            let info = WorkerDeviceInfo::read(&mut channel)?;
+            return Ok((connection, Some(info)));
         }
         if &ready != READY {
             return Err(invalid());
         }
-        Ok(connection)
+        Ok((connection, None))
     }
 
     fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<u64> {
@@ -231,6 +239,7 @@ pub struct ProjectionProcess {
     path: PathBuf,
     cap: NonZeroUsize,
     transfers: Mutex<ProjectionTransfers>,
+    device_info: Mutex<Option<WorkerDeviceInfo>>,
     #[cfg(unix)]
     connection: Mutex<Option<Connection>>,
 }
@@ -267,6 +276,10 @@ impl ProjectionProcess {
         None
     }
 
+    pub fn device_info(&self) -> Option<WorkerDeviceInfo> {
+        self.device_info.lock().unwrap().clone()
+    }
+
     pub fn transfers(&self) -> ProjectionTransfers {
         *self.transfers.lock().unwrap()
     }
@@ -277,7 +290,13 @@ impl ProjectionProcess {
         #[cfg(unix)]
         {
             tile_limit(cap)?;
-            Ok(Self { path: path.to_owned(), cap, transfers: Mutex::default(), connection: Mutex::new(None) })
+            Ok(Self {
+                path: path.to_owned(),
+                cap,
+                transfers: Mutex::default(),
+                device_info: Mutex::default(),
+                connection: Mutex::new(None),
+            })
         }
     }
 }
@@ -302,7 +321,10 @@ impl GpuProjectionKernel for ProjectionProcess {
                 }
                 *slot = None;
             }
-            *slot = Some(Connection::start(&self.path, self.cap.get(), check).map_err(transfer_error)?);
+            *self.device_info.lock().unwrap() = None;
+            let (connection, info) = Connection::start(&self.path, self.cap.get(), check).map_err(transfer_error)?;
+            *self.device_info.lock().unwrap() = info;
+            *slot = Some(connection);
             Ok(())
         }
         #[cfg(not(unix))]

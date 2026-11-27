@@ -106,6 +106,9 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_palw-tir-gpu-helper"));
     let process = ProjectionProcess::new(&helper, 8.try_into().unwrap()).unwrap();
     process.check_ready().unwrap();
+    let info = process.device_info().expect("the projection worker observed its adapter");
+    assert!(!info.name.is_empty() && !info.backend.is_empty());
+    assert_ne!(info.separate_pool_bytes, Some(0));
     let mut out = [0; 3];
     let x = [-2, 3, -4, 5];
     let weights = [-128, 0, 0, 127, 4, -3, 2, -1, 1, 2, 3, 4];
@@ -205,6 +208,7 @@ fn cancellation_reaps_a_worker_stalled_mid_reply() {
         if start.elapsed() > Duration::from_millis(150) { Err(TirError::new(TirErrorKind::Operand, "cancel")) } else { Ok(()) }
     };
     let mut dst = [42];
+    assert!(process.device_info().is_none(), "legacy readiness carries no adapter observation");
     let err = process.project(&[1], &[1], &mut dst, &check).unwrap_err();
     assert_eq!(err, TirError::new(TirErrorKind::Operand, "cancel"));
     assert!(start.elapsed() < Duration::from_secs(5));

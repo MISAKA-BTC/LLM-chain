@@ -60,6 +60,40 @@
       "process_host_peak_reserved_bytes": 1570083300,
       "committed_gpu_kernels": 5225,
       "cpu_retry": null
+    },
+    "cached_batched_wgpu_projection_verifier": {
+      "committed_gpu_kernels": 21870,
+      "cpu_retry": null,
+      "wgpu_worker_device": {
+        "backend": "Metal",
+        "device_id": 0,
+        "device_type": "IntegratedGpu",
+        "driver": "",
+        "driver_info": "",
+        "name": "Apple M1 Max",
+        "separate_pool_bytes_at_startup": null,
+        "unified_memory": true,
+        "vendor_id": 0
+      },
+      "wgpu_projection_tile_bytes": 1048576,
+      "wgpu_projection_transfers": {
+        "completed_requests": 21870,
+        "max_round_trip_us": 13129,
+        "reply_bytes": 35010416,
+        "request_bytes": 21746903920,
+        "total_round_trip_us": 62819035
+      },
+      "wgpu_worker_memory": {
+        "lifetime_peak_physical_footprint_bytes": 20890248,
+        "physical_footprint_bytes": 13763208,
+        "resident_bytes": 31326208,
+        "system_memory_pressure_level": 1
+      },
+      "process_host_peak_reserved_bytes": 1670737060,
+      "execution_ms": 69441,
+      "gathered_read_bytes": 9736,
+      "gathered_cache_hit_bytes": 70160,
+      "gathered_cache_charge_bytes": 11656
     }
   },
   "plan_spare_weight_bytes_before_composites": 47554816
