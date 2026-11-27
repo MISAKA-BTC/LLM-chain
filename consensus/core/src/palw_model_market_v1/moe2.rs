@@ -285,6 +285,29 @@ mod tests {
     }
 
     #[test]
+    fn signed_legacy_plans_recover_their_original_reward_contract() {
+        let market = Moe2ModelAllocation::Additional(market());
+        for (tag, plan, miner, panel) in [
+            (0u8, Moe2WorkerPlan::Miner, 51u64, 0u64),
+            (1u8, Moe2WorkerPlan::MinerAndPanel20, 41u64, 10u64),
+        ] {
+            let restored = borsh::from_slice::<Moe2WorkerPlan>(&[tag]).unwrap();
+            assert_eq!(restored, plan);
+            assert_eq!(borsh::to_vec(&restored).unwrap(), [tag]);
+            let reward = market.quote_reward(101, restored, LIMITS).unwrap();
+            let trade = reward.market.unwrap();
+            assert_eq!((reward.miner, reward.panel_pool), (miner, panel));
+            assert_eq!((trade.split.purchase, trade.split.liquidity), (30, 20));
+            assert_eq!(trade.split.purchase + trade.split.liquidity + miner + panel, 101);
+        }
+        let atoms = borsh::from_slice::<Moe2WorkerPlan>(&[2]).unwrap();
+        assert_eq!(atoms, Moe2WorkerPlan::Moe3Atoms);
+        for cohort in [Moe2ModelAllocation::Core, market] {
+            assert_eq!(cohort.quote_reward(101, atoms, LIMITS), Err(Moe2QuoteRefusal::OutsideQuote));
+        }
+    }
+
+    #[test]
     fn purchase_only_checkpoint_replays_from_its_own_post_market() {
         let before = market();
         for reward in [3, 4] {
