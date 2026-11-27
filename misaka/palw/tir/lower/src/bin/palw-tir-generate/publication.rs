@@ -1,15 +1,88 @@
 //! Keep all output files private until the entire pinned job has succeeded.
-use std::{io, path::Path};
+use std::{
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+};
 use tempfile::TempDir;
 
-pub fn stage(dest: &Path) -> io::Result<TempDir> {
+pub struct Stage {
+    _directory: TempDir,
+    _lease: File,
+    payload: PathBuf,
+}
+
+impl Stage {
+    pub fn path(&self) -> &Path {
+        &self.payload
+    }
+}
+
+#[cfg(unix)]
+fn lock(file: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock takes a live descriptor and retains no borrowed memory.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    if e.kind() == io::ErrorKind::WouldBlock { Ok(false) } else { Err(e) }
+}
+
+#[cfg(not(unix))]
+fn lock(_: &File) -> io::Result<bool> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "job lease requires Unix"))
+}
+
+#[cfg(unix)]
+fn reclaim(parent: &Path, prefix: &str) -> io::Result<()> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    for entry in parent.read_dir()? {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
+            continue;
+        }
+        let dir = entry.path();
+        let metadata = match dir.symlink_metadata() {
+            Ok(m) if m.is_dir() => m,
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let mut lease = match File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(dir.join("owner-v1")) {
+            Ok(lease) => lease,
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
+            Err(e) => return Err(e),
+        };
+        if !lease.metadata()?.is_file() || !lock(&lease)? {
+            continue;
+        }
+        let mut tag = [0; 24];
+        if lease.read_exact(&mut tag).is_ok() && tag == lease_tag(&metadata) {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn lease_tag(metadata: &std::fs::Metadata) -> [u8; 24] {
+    use std::os::unix::fs::MetadataExt;
+    let mut tag = [0; 24];
+    tag[..8].copy_from_slice(b"PALWJOB1");
+    tag[8..16].copy_from_slice(&metadata.dev().to_le_bytes());
+    tag[16..].copy_from_slice(&metadata.ino().to_le_bytes());
+    tag
+}
+
+pub fn stage(dest: &Path) -> io::Result<Stage> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "atomic job publication requires macOS or Linux"));
-    }
-    match std::fs::symlink_metadata(dest) {
-        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "job destination already exists")),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        Err(_) => {}
     }
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut builder = tempfile::Builder::new();
@@ -18,14 +91,37 @@ pub fn stage(dest: &Path) -> io::Result<TempDir> {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    builder.prefix(".palw-job-").tempdir_in(parent)
+    let name = dest.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let digest = blake2b_simd::blake2b(name.as_encoded_bytes()).to_hex();
+    let prefix = format!(".palw-job-{}-", &digest[..32]);
+    #[cfg(unix)]
+    reclaim(parent, &prefix)?;
+    match std::fs::symlink_metadata(dest) {
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "job destination already exists")),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        Err(_) => {}
+    }
+    let directory = builder.prefix(&prefix).tempdir_in(parent)?;
+    // Make the lease discoverable only after taking the lock. No payload
+    // can exist before a worker dying here has installed its lease.
+    let mut lease = tempfile::NamedTempFile::new_in(directory.path())?;
+    #[cfg(unix)]
+    std::io::Write::write_all(lease.as_file_mut(), &lease_tag(&directory.path().metadata()?))?;
+    if !lock(lease.as_file())? {
+        return Err(io::Error::other("cannot lock new job lease"));
+    }
+    let lease = lease.persist(directory.path().join("owner-v1"))?;
+    let payload = directory.path().join("payload");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&payload)?;
+    }
+    Ok(Stage { _directory: directory, _lease: lease, payload })
 }
 
-pub fn publish(stage: TempDir, dest: &Path) -> io::Result<()> {
-    rename_exclusive(stage.path(), dest)?;
-    // The directory now belongs to the caller. Never clean a subsequently reused staging name.
-    let _ = stage.into_path();
-    Ok(())
+pub fn publish(stage: Stage, dest: &Path) -> io::Result<()> {
+    rename_exclusive(stage.path(), dest)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

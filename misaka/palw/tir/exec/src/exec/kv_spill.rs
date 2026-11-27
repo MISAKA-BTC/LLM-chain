@@ -7,6 +7,7 @@ use rayon::prelude::*;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+mod checkpoint;
 mod prefill;
 pub(crate) use prefill::prefill_carry_quote;
 

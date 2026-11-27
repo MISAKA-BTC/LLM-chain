@@ -9,6 +9,9 @@
 
 #![allow(warnings)]
 #[cfg(feature = "node-runtime")]
+#[path = "palw-tir-generate/checkpoint.rs"]
+mod checkpoint;
+#[cfg(feature = "node-runtime")]
 #[path = "palw-tir-generate/publication.rs"]
 mod publication;
 use clap::Parser;
@@ -91,6 +94,17 @@ struct Args {
     /// Budget for the pager's live history windows and checksums.
     #[arg(long, requires = "kv_disk_bytes")]
     kv_host_bytes: Option<u64>,
+    /// Save a private single-record checkpoint before the first decision, at the requested position count.
+    #[arg(long, requires_all=["kv_disk_bytes","prefill_position"], conflicts_with="resume_prefill")]
+    save_prefill: Option<PathBuf>,
+    #[arg(long, requires = "save_prefill")]
+    prefill_position: Option<std::num::NonZeroU32>,
+    /// Maximum logical bytes for the separate local prefill checkpoint.
+    #[arg(long, requires = "save_prefill")]
+    checkpoint_budget_bytes: Option<u64>,
+    /// Resume this worker's independently saved prefill, with a fresh KV file and the same pinned job.
+    #[arg(long, requires = "kv_disk_bytes")]
+    resume_prefill: Option<PathBuf>,
     /// Maximum combined logical bytes of the managed report and generated Readout.
     #[arg(long, requires = "publish_job")]
     output_budget_bytes: Option<u64>,
@@ -566,6 +580,36 @@ fn run_loaded(
         if a.replay_readout.is_some() && a.trace_positions != r.get("trace_positions").is_some() {
             return Err(format!("trace mode differs from producer at record {record}"));
         }
+        #[cfg(feature = "node-runtime")]
+        let checkpoint_binding = if a.save_prefill.is_some() || a.resume_prefill.is_some() {
+            if recs.len() != 1 || a.prefill_position.is_some_and(|p| p.get() as usize >= ids.len()) {
+                return Err("prefill checkpoint requires one record and a position before its first decision".into());
+            }
+            Some(checkpoint::binding(a, r, ids))
+        } else {
+            None
+        };
+        #[cfg(feature = "node-runtime")]
+        if let Some(path) = &a.resume_prefill {
+            (exec, positions) =
+                checkpoint::load(path, checkpoint_binding.as_ref().unwrap(), ids.len(), exec, control).map_err(|e| e.to_string())?;
+            if a.open_trace_tile.is_some_and(|[_, p, _]| p < exec.pos()) {
+                return Err("requested opening precedes resumed position".into());
+            }
+            for (pos, entry) in positions.iter().enumerate() {
+                if a.replay_readout.is_some() && expected_trace.and_then(|t| t.get(pos)) != Some(entry) {
+                    return Err(format!("restored Trace mismatch at position {pos}"));
+                }
+                work.as_mut().ok_or("checkpoint requires work")?.position(
+                    pos as u32,
+                    entry["tiles"].as_u64().ok_or("missing tiles")?,
+                    entry["root"].as_str().ok_or("missing root")?.parse().map_err(|_| "invalid restored root")?,
+                    None,
+                )?;
+            }
+            eprintln!("resumed decoder prefill positions={}", exec.pos());
+        }
+        let resumed = exec.pos() as usize;
         let mut step = |exec: &mut DecoderSession<'_>, token, decision| -> Result<(), String> {
             let run = |exec: &mut DecoderSession<'_>,
                        readout: &mut Option<ReadoutFile<'_>>,
@@ -632,6 +676,18 @@ fn run_loaded(
                     }));
                 }
                 positions.push(entry);
+                if a.prefill_position.is_some_and(|p| p.get() == exec.pos()) {
+                    checkpoint::save(
+                        a.save_prefill.as_ref().unwrap(),
+                        checkpoint_binding.as_ref().unwrap(),
+                        &positions,
+                        exec,
+                        control,
+                        a.checkpoint_budget_bytes.unwrap_or(u64::MAX),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    eprintln!("saved decoder prefill positions={}", exec.pos());
+                }
                 if a.progress_every.is_some_and(|every| exec.pos().is_multiple_of(every.get())) {
                     eprintln!("decoder progress record={record} positions={}", exec.pos());
                 }
@@ -639,10 +695,10 @@ fn run_loaded(
             }
             run(exec, &mut readout, &mut NoSink)
         };
-        for (i, &t) in ids.iter().enumerate() {
+        for (i, &t) in ids.iter().enumerate().skip(resumed) {
             step(&mut exec, t, i + 1 == ids.len() && a.new_tokens > 0)?;
         }
-        prefill_n += ids.len();
+        prefill_n += ids.len() - resumed;
         prefill_s += tp.elapsed().as_secs_f64();
         let td = Instant::now();
         let mut out_ids = Vec::new();
@@ -751,6 +807,11 @@ fn main() {
         }
         #[cfg(feature = "node-runtime")]
         let stage = if let Some(dest) = &a.publish_job {
+            if let Some(path) = &a.save_prefill {
+                if output_location(path)? == output_location(dest)? || path.try_exists().map_err(|e| e.to_string())? {
+                    return Err("prefill checkpoint requires its own new path".into());
+                }
+            }
             let signal = control.clone();
             ctrlc::set_handler(move || signal.cancel()).map_err(|e| e.to_string())?;
             control.check()?;

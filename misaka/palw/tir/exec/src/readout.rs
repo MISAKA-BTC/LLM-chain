@@ -108,6 +108,30 @@ impl<'a> DecoderSession<'a> {
         self.spill.as_ref().map(|(p, _)| p.usage)
     }
 
+    /// Serialize the live windows and fixed state on this host, in plan order.
+    /// Logits are transient. Resume by executing the next input token.
+    #[cfg(feature = "node")]
+    pub fn write_prefill_state(&mut self, out: &mut dyn std::io::Write, check: &dyn Fn() -> TirResult<()>) -> TirResult<()> {
+        let (pager, _) = self.spill.as_mut().ok_or_else(|| TirError::new(TirErrorKind::Operand, "checkpoint requires file KV"))?;
+        pager.checkpoint(&mut self.exec, out, check)
+    }
+
+    /// Consume the fresh session so partial state cannot escape a failed restore.
+    #[cfg(feature = "node")]
+    pub fn restore_prefill_state(
+        mut self,
+        pos: u32,
+        input: &mut dyn std::io::Read,
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> TirResult<Self> {
+        let (pager, limit) = self.spill.as_mut().ok_or_else(|| TirError::new(TirErrorKind::Operand, "restore requires file KV"))?;
+        if pos >= *limit {
+            return Err(TirError::new(TirErrorKind::Position, "no next position in reserved KV"));
+        }
+        pager.restore(&mut self.exec, pos, input, check)?;
+        Ok(self)
+    }
+
     pub fn step(&mut self, token: u32, sink: &mut dyn StepSink) -> TirResult<()> {
         #[cfg(feature = "node")]
         if let Some((pager, positions)) = &mut self.spill {

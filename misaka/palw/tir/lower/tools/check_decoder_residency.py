@@ -252,6 +252,48 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert not list(work.glob(".palw-job-*"))
     first, second = products["records"]
     assert first["input_ids"] != second["input_ids"] and first["work"]["ticket"] != second["work"]["ticket"]
+    single = work / "single.json"
+    single.write_text(json.dumps({"records": fixed_jobs["records"][:1]}))
+    origin = [*common, "--prompts", single]
+    save = work / "checkpoint"
+    dest = work / "resumed"
+    assert "budget" in run(worker, *origin, "--publish-job", dest, "--save-prefill", save,
+                           "--prefill-position", 3, "--checkpoint-budget-bytes", 1, should_pass=False).stderr
+    assert not save.exists() and not dest.exists()
+    crash_file = work / "before-kill"
+    crash_dest = work / "after-kill"
+    argv = [binaries / worker, *map(str, [*origin, "--publish-job", crash_dest,
+                                         "--save-prefill", crash_file, "--prefill-position", 2])]
+    with subprocess.Popen(argv, env=dict(os.environ, RAYON_NUM_THREADS="2"),
+                          stderr=subprocess.PIPE, text=True) as child:
+        for line in child.stderr:
+            if "saved decoder prefill positions=2" in line:
+                child.kill()
+                break
+        assert child.wait(timeout=30) == -9
+    abandoned = list(work.glob(".palw-job-*/owner-v1"))
+    assert len(abandoned) == 1 and not crash_dest.exists()
+    run(worker, *origin, "--publish-job", crash_dest, "--resume-prefill", crash_file)
+    assert not abandoned[0].parent.exists()
+    assert json.loads((crash_dest / "report.json").read_bytes())["records"] == [first]
+    original = work / "original"
+    run(worker, *origin, "--publish-job", original, "--save-prefill", save, "--prefill-position", 3)
+    resumed = run(worker, *origin, "--publish-job", dest, "--resume-prefill", save)
+    assert "resumed decoder prefill positions=3" in resumed.stderr
+    assert json.loads((dest / "report.json").read_bytes())["records"] == [first]
+    assert (dest / "readout.i32le").read_bytes() == (original / "readout.i32le").read_bytes()
+    bad = work / "invalid-resume"
+    replay = [*common, "--prompts", original / "report.json", "--replay-readout", original / "readout.i32le",
+              "--replay-inputs", single, "--publish-job", bad, "--resume-prefill", save]
+    assert "another job or role" in run(worker, *replay, should_pass=False).stderr
+    data = save.read_bytes()
+    for damaged in [data[:-1], data + b"!", data[:-33] + bytes([data[-33] ^ 1]) + data[-32:]]:
+        save.write_bytes(damaged)
+        run(worker, *origin, "--publish-job", bad, "--resume-prefill", save, should_pass=False)
+        assert not bad.exists()
+    save.write_bytes(data)
+    single.write_text(json.dumps({"records": fixed_jobs["records"][1:]}))
+    assert "another job or role" in run(worker, *origin, "--publish-job", bad, "--resume-prefill", save, should_pass=False).stderr
     if ticket_tiles:
         from export_ticket_tile import export
         path = work / "ticket-tile.bin"
