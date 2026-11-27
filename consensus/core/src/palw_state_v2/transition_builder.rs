@@ -3612,7 +3612,16 @@ impl<'a> TransitionBuilder<'a> {
             (None, Some(g_fp)) => palw_rcore_s3s4_action_v1(conv.c0(&producer), g_fp),
             (None, None) => return Ok(0),
         };
-        self.slash_bond(producer, action)?;
+        if self.extras.private_common_admission && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction {
+            if super::bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, action, conv.now_daa)?.is_none() {
+                // Pre-index liabilities use their original contract, backed
+                // only by collateral outside every live model-specific lot.
+                let free = self.state.collateral_outside_bmr1_lots(producer)?.unwrap_or(0);
+                self.slash_bond(producer, action.min(u128::from(free)))?;
+            }
+        } else {
+            self.slash_bond(producer, action)?;
+        }
         Ok(action)
     }
 

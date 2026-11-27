@@ -229,6 +229,18 @@ pub(super) fn reattach(builder: &mut TransitionBuilder<'_>, r: Record, lot: Lot)
     Ok(Lot { held: true, sequence: lot.sequence.checked_add(1).ok_or(INVALID)?, ..lot })
 }
 
+/// The post-Final producer's original budget still owns this lot. A Court
+/// debit during a model review reduces the amount a later vote may burn.
+pub(super) fn collect_held(builder: &mut TransitionBuilder<'_>, record: Record, lot: Lot, amount: u64) -> Result<(), PalwStateV2Error> {
+    let k = balance_key(lot.funding, record);
+    let (total, detached): (u64, u64) = builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &k)).ok_or(INVALID)?;
+    let left = total.checked_sub(amount).filter(|n| *n >= detached).ok_or(INVALID)?;
+    if !lot.held || amount > lot.remaining {
+        return Err(INVALID);
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &k, (left > 0).then_some(&(left, detached)))
+}
+
 pub(super) fn change_detached(
     builder: &mut TransitionBuilder<'_>,
     r: Record,

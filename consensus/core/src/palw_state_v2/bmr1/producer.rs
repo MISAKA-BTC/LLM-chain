@@ -197,6 +197,50 @@ pub(in crate::palw_state_v2) fn principal(
     duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, false)
 }
 
+/// Collect the post-Final Court tier from this claim's outstanding budget
+/// principal. The ordinary conviction owner computes and pays its finder
+/// share from the observed collateral delta under the same offence ID.
+pub(in crate::palw_state_v2) fn collect_post_final(
+    builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, offence: Hash64, tier: u128, now: u64,
+) -> Result<Option<u64>, PalwStateV2Error> {
+    let Some(lot) = lot(&builder.state, id, bond)? else { return Ok(None) };
+    let invalid = || PalwStateV2Error::DeltaMismatch("inconsistent BMR1 post-Final Court principal");
+    let k = pending_key(bond, id);
+    let route = builder.state.kernel_route.as_ref().ok_or_else(invalid)?;
+    let Some((model, amount)) = route.aux_row::<(Hash64, u64)>(TABLE, &k) else { return Ok(Some(0)) };
+    let until: Option<u64> = route.aux_row(TABLE, &key(b'i', &id.as_bytes()));
+    if until.is_some_and(|expiry| now >= expiry) || builder.state.bmr1_retirement(model).is_some() {
+        return Ok(Some(0));
+    }
+    if model != lot.model || amount != lot.remaining || !lot.held {
+        return Err(invalid());
+    }
+    let ceiling = u64::try_from(tier).unwrap_or(u64::MAX);
+    let debit = amount.min(ceiling);
+    if debit == 0 || builder.state.consumed_offence(&offence).is_some() {
+        return Ok(Some(0));
+    }
+    let source = builder.state.bmr1_source(bond).ok_or_else(invalid)?;
+    let backing = builder.state.bond(&bond).ok_or_else(invalid)?;
+    if source.reserved > backing.collateral {
+        // Other reservations may own the remaining collateral. Never charge
+        // an unauthenticated subset or make payment from a nominal amount.
+        return Ok(Some(0));
+    }
+    let duty = CourtLot { duty: Duty::Producer, bond, index: lot.index, maximum: debit };
+    let (plan, terms) = builder.state.bmr1_court_recovery_plan(offence, offence, id, model, lot.owner, lot.purpose, ceiling, &[duty])
+        .map_err(|_| invalid())?;
+    let (_, next_source, next_lot, _) = terms.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
+    if let Some(review) = review_hold::scheduled_case(&builder.state, model) {
+        review_hold::collect_held(builder, review, lot, debit)?;
+    }
+    if builder.slash_bond(bond, debit.into())? != debit { return Err(invalid()); }
+    builder.write_kernel_row_encoded_v1(TABLE, &source_key(bond), Some(&next_source))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, lot.index), Some(&next_lot))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&(model, next_lot.remaining)))?;
+    Ok(Some(debit))
+}
+
 pub(in crate::palw_state_v2) fn budget_closed(
     builder: &mut TransitionBuilder<'_>,
     id: Hash64,

@@ -2243,6 +2243,23 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
         assert_eq!(scope.remaining_quanta, 1);
     }
     assert!(first.bond_budget().unwrap().claim_row(&id).unwrap().open);
+    // A proven post-Final producer offence can collect only from this claim's
+    // outstanding principal. The same lot then enters any retirement net of
+    // the Court debit.
+    let mut charged = TransitionBuilder::new(&first, &p, false, false, false, false, &extras);
+    let scope_before = charged.state.bmr1_retirement_lot_scope(model, 512).unwrap();
+    bmr1::review_hold::open(&mut charged, case, 130).unwrap();
+    charged.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
+        &qf1_terminal_court::key(b'Y', &model.as_bytes()), Some(&case)).unwrap();
+    let original_bond = charged.state.bond(&bond).unwrap().clone();
+    let offence = palw_court_conviction_offence_id_v1(&bond.0, &id);
+    assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, 1, 131).unwrap(), Some(1));
+    let scope_after = charged.state.bmr1_retirement_lot_scope(model, 512).unwrap();
+    assert_eq!(scope_after.mining_sompi + 1, scope_before.mining_sompi);
+    assert_eq!(charged.state.bond(&bond).unwrap().collateral + 1, original_bond.collateral);
+    assert_eq!(charged.state.bond(&bond).unwrap().slashed, original_bond.slashed + 1);
+    assert_eq!(charged.state.bmr1_producer_tail(bond, 131).unwrap() + 1, original);
+    bmr1::review_hold::close(&mut charged, case).unwrap();
     // Only the second, unspent quantum is subject to a subsequent review.
     let mut reviewing = TransitionBuilder::new(&first, &p, false, false, false, false, &extras);
     let review_key = qf1_terminal_court::key(b'Y', &case.terms.model.as_bytes());
