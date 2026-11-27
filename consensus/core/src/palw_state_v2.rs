@@ -18273,7 +18273,7 @@ fn activate_due_classes(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlockCont
                 dormant.status = PalwClassStatusV2::Dormant { since_daa: ctx.daa_score };
                 builder.write_class(class_id, Some(dormant))?;
                 if let Some(bond) = record.registrant_bond {
-                    builder.move_registration_exposure(class_id, bond, ctx.daa_score, false)?;
+                    builder.move_registration_exposure(class_id, bond, false)?;
                 }
                 continue;
             }
@@ -18876,7 +18876,7 @@ fn apply_class_reclamation(
         dormant.status = PalwClassStatusV2::Dormant { since_daa: ctx.daa_score };
         builder.write_class(*id, Some(dormant))?;
         if let Some(bond) = record.registrant_bond {
-            builder.move_registration_exposure(*id, bond, ctx.daa_score, false)?;
+            builder.move_registration_exposure(*id, bond, false)?;
         }
         if returned > 0 {
             redistribute_permille_v1(builder, returned, None)?;
@@ -20553,7 +20553,7 @@ fn apply_class_registration_v1(
     if let Some(bond) = registrant
         && bond != palw_genesis_registrant_bond_v1()
     {
-        builder.move_registration_exposure(*class_id, bond, ctx.daa_score, true)?;
+        builder.move_registration_exposure(*class_id, bond, true)?;
     }
     // **#12 (b): the burn, taken.** Through `slash_bond`'s write — `collateral` down,
     // `slashed` up — because `slashed` is what the bond's release spend must destroy

@@ -92,6 +92,9 @@ pub struct Fow1SuccessfulFinalV1 {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=3) {
+        return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame);
+    }
     if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'L' { return crate::palw_bmr1::Lot::scan_native_wire_v1(frame); }
     if key == MAD2_AUTHORITY_KEY {

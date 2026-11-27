@@ -403,7 +403,7 @@ pub(super) fn try_attest_claim_certification_v1(
             if row.held_reward == 0 {
                 return Err(refuse("FOW1 certification has no attestor liability exposure"));
             }
-            attestor_lock_v1(builder, ctx, signer, &row.claim, row.held_reward)?;
+            attestor_lock_v1(builder, ctx, signer, &row, Some(Hash64::from_bytes(row.class_id)), row.held_reward)?;
         }
         // lane GC-DUTY (`palw_gate_c_attestor_liability_v1`): a positive attestor of a chain (`'S'`) or kernel (`'K'`) claim answers
         // for it the same way — a lock over the claim's gain; a court conviction of the claim charges it. Negative or withheld
@@ -425,7 +425,8 @@ pub(super) fn try_attest_claim_certification_v1(
                 _ => None,
             };
             if let Some(gain) = gain {
-                attestor_lock_v1(builder, ctx, signer, &row.claim, gain)?;
+                let model = (key.first() == Some(&CERTIFICATION_CLAIM_PREFIX_V1)).then(|| Hash64::from_bytes(row.class_id));
+                attestor_lock_v1(builder, ctx, signer, &row, model, gain)?;
             }
         }
         row.attestations.push(PalwEligibilityAttestationRowV1 {
@@ -449,9 +450,8 @@ fn native_attestor_lock_v39(
 ) -> Result<(), PalwStateV2Error> {
     use crate::palw_g14_lane_closure_v1::*;
     let mirror = builder.params.rfc0018_v1().copied().ok_or_else(|| refuse("native attestor lock requires RFC-0018"))?;
-    let exposure = super::palw_native_mining_fold_v39::claim(builder.state.kernel_route.as_ref().unwrap(), &claim.as_bytes())?
-        .price
-        .reserved_exposure;
+    let native = super::palw_native_mining_fold_v39::claim(builder.state.kernel_route.as_ref().unwrap(), &claim.as_bytes())?;
+    let exposure = native.price.reserved_exposure;
     let amount = palw_kernel_signer_lock_amount_v1(u64::try_from(exposure).unwrap_or(u64::MAX), mirror.certification.k.min(255) as u8);
     let record = builder.state.bonds.get(signer).ok_or(PalwStateV2Error::MissingBond(*signer))?;
     if (record.collateral as u128).saturating_sub(builder.committed_at(signer, ctx.daa_score)?) < amount as u128 {
@@ -465,6 +465,7 @@ fn native_attestor_lock_v39(
         amount,
         locked_daa: ctx.daa_score,
     };
+    super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, *claim, Hash64::from_bytes(native.model), *signer, amount.into(), true)?;
     builder.write_kernel_row(PALW_G14_LANE_CLOSURE_TABLE_V1, key, Some(borsh::to_vec(&row).expect("fixed lock row")))?;
     builder.note_kernel_bond(signer)?;
     Ok(())
@@ -475,7 +476,8 @@ fn attestor_lock_v1(
     builder: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
     signer: &PalwBondKeyV2,
-    claim: &[u8; 64],
+    certification: &PalwClaimCertificationRowV1,
+    model: Option<Hash64>,
     gain: u64,
 ) -> Result<(), PalwStateV2Error> {
     use crate::palw_g14_lane_closure_v1::*;
@@ -487,6 +489,10 @@ fn attestor_lock_v1(
     let record = builder.state.bonds.get(signer).ok_or(PalwStateV2Error::MissingBond(*signer))?;
     if (record.collateral as u128).saturating_sub(builder.committed_at(signer, ctx.daa_score)?) < amount as u128 {
         return Err(refuse("the attestor cannot back its Gate C liability lock (GC-DUTY)"));
+    }
+    let claim = &certification.claim;
+    if let Some(model) = model {
+        super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(*claim), model, *signer, amount.into(), true)?;
     }
     let key = palw_native_attestor_lock_key_v1(&palw_kernel_bond_id_v1(signer), claim);
     let row = PalwKernelSignerLockRowV1 {
@@ -520,10 +526,26 @@ fn attestor_locks_of_row_v1(
         .collect()
 }
 
+fn close_attestor_lot(
+    builder: &mut TransitionBuilder<'_>, row_key: &[u8], lock: &crate::palw_g14_lane_closure_v1::PalwKernelSignerLockRowV1,
+) -> Result<(), PalwStateV2Error> {
+    if !builder.extras.private_common_admission || lock.amount == 0 {
+        return Ok(());
+    }
+    // Kernel certification stores a kernel binding ID in class_id. Only the
+    // rows whose class_id denotes the canonical model can own these lots.
+    if !matches!(row_key.first().copied(), Some(CERTIFICATION_CLAIM_PREFIX_V1 | CERTIFICATION_FOW1_PREFIX_V1 | CERTIFICATION_NATIVE_MINING_PREFIX_V39)) {
+        return Ok(());
+    }
+    let row = row_of::<PalwClaimCertificationRowV1>(&builder.state, row_key).ok_or_else(|| refuse("missing Gate C lot certification"))?;
+    super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(lock.claim), Hash64::from_bytes(row.class_id), lock.seat, lock.amount.into(), false)
+}
+
 /// **lane GC-DUTY: a conviction charges every positive attestor's lock** on the claim of `row_key` (burned). Returns the total.
 pub(super) fn charge_attestor_locks_of_row_v1(builder: &mut TransitionBuilder<'_>, row_key: &[u8]) -> Result<u64, PalwStateV2Error> {
     let mut total = 0u64;
     for (key, lock) in attestor_locks_of_row_v1(builder, row_key) {
+        close_attestor_lot(builder, row_key, &lock)?;
         builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
         let held = builder.state.bonds.get(&lock.seat).map(|b| b.collateral).unwrap_or(0).min(lock.amount);
         if held > 0 {
@@ -535,7 +557,8 @@ pub(super) fn charge_attestor_locks_of_row_v1(builder: &mut TransitionBuilder<'_
 
 /// lane GC-DUTY: the claim of `row_key` left its liability unconvicted — its attestors' locks are released.
 pub(super) fn release_attestor_locks_of_row_v1(builder: &mut TransitionBuilder<'_>, row_key: &[u8]) -> Result<(), PalwStateV2Error> {
-    for (key, _) in attestor_locks_of_row_v1(builder, row_key) {
+    for (key, lock) in attestor_locks_of_row_v1(builder, row_key) {
+        close_attestor_lot(builder, row_key, &lock)?;
         builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
     }
     Ok(())
@@ -574,6 +597,7 @@ fn native_attestor_locks_v39(
 pub(super) fn charge_native_attestor_locks_v39(builder: &mut TransitionBuilder<'_>, claim: &Hash64) -> Result<u64, PalwStateV2Error> {
     let mut total = 0u64;
     for (key, lock) in native_attestor_locks_v39(builder, claim) {
+        close_attestor_lot(builder, &certification_native_key_v39(&palw_native_certification_id_v39(claim)), &lock)?;
         builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
         let held = builder.state.bonds.get(&lock.seat).map(|b| b.collateral).unwrap_or(0).min(lock.amount);
         if held > 0 {
@@ -584,7 +608,8 @@ pub(super) fn charge_native_attestor_locks_v39(builder: &mut TransitionBuilder<'
 }
 /// G-N2: the claim left its liability uncharged — its attestors' locks are released.
 pub(super) fn release_native_attestor_locks_v39(builder: &mut TransitionBuilder<'_>, claim: &Hash64) -> Result<(), PalwStateV2Error> {
-    for (key, _) in native_attestor_locks_v39(builder, claim) {
+    for (key, lock) in native_attestor_locks_v39(builder, claim) {
+        close_attestor_lot(builder, &certification_native_key_v39(&palw_native_certification_id_v39(claim)), &lock)?;
         builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
     }
     Ok(())
@@ -1612,6 +1637,15 @@ mod gc_duty_tests {
 
     #[test]
     fn fow1_committed_final_uses_independent_draw_votes_and_existing_prosecution_clock() {
+        fow1_draw_and_prosecution(false);
+    }
+
+    #[test]
+    fn bmr1_fow1_gate_c_lots_follow_the_original_draw_and_prosecution() {
+        fow1_draw_and_prosecution(true);
+    }
+
+    fn fow1_draw_and_prosecution(common: bool) {
         use crate::{palw_execution_lane_v1::PalwExecSeedAnchorV1, palw_rfc0018_v1::PalwRfc0018MirrorV1};
 
         let policy = PalwSecurityCertificationPolicyV1 {
@@ -1635,7 +1669,7 @@ mod gc_duty_tests {
         let producer_key = ml_dsa_87::generate_key_pair([31; 32]);
         let mut state = state();
         state.bonds.get_mut(&bond(1)).unwrap().pubkey = producer_key.verification_key.as_ref().to_vec();
-        let extras = PalwTransitionExtrasV1 { private_moe2_registration: true, ..extras() };
+        let extras = PalwTransitionExtrasV1 { private_moe2_registration: true, private_common_admission: common, ..extras() };
         let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
         let at = |daa| PalwBlockContextV2 { block: Hash64::from_u64_word(400 + daa), daa_score: daa, blue_score: daa, subsidy: 0 };
         super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &at(1)).unwrap();
@@ -1798,13 +1832,20 @@ mod gc_duty_tests {
                 let dissent_row: PalwClaimCertificationRowV1 = row_of(&dissent_state.state, &key).unwrap();
                 assert_eq!(dissent_row.positive_positions(), row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().positive_positions());
                 assert_eq!(dissent_state.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n)), 0);
+                assert!(dissent_state.state.bmr1_source(bond(n)).is_none());
                 assert!(duties(&tb.state, 1, 15).is_empty());
                 assert!(duties(&tb.state, n, drawn.deadline_daa).is_empty());
                 assert!(duties(&reapplied, n, 15).is_empty());
                 try_attest_claim_certification_v1(&mut tb, &at(15), &bond(n), &signed).unwrap().unwrap();
                 assert!(duties(&tb.state, n, 15).is_empty());
                 assert!(try_attest_claim_certification_v1(&mut tb, &at(15), &bond(n), &signed).unwrap().is_err());
-                assert!(tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n)) > 0);
+                let locked = tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n));
+                assert!(locked > 0);
+                if common {
+                    let lot = tb.state.bmr1_lot(bond(n), 1).unwrap();
+                    assert_eq!((lot.model, lot.remaining, lot.purpose), (subject.class, locked, crate::palw_bmr1::Purpose::GateC));
+                    assert_eq!(tb.state.bmr1_source(bond(n)).unwrap().reserved, locked);
+                }
             }
         }
         sweep_security_certification_v1(&mut tb, &at(18)).unwrap();

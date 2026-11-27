@@ -104,6 +104,15 @@ impl Source {
         self.debit(lot, expected, lot.remaining)
     }
 
+    /// The native owner closed the original event-bound reservation. Timed
+    /// lots still require the dated release path.
+    pub(crate) fn end_native_hold(self, lot: Lot) -> Result<(Self, Lot), Refusal> {
+        if !lot.held || lot.liability_until.is_some() {
+            return Err(Refusal::Held);
+        }
+        self.debit(Lot { held: false, ..lot }, lot.sequence, lot.remaining)
+    }
+
     pub fn release(self, lot: Lot, daa: u64, review: bool, expected: u64) -> Result<(Self, Lot), Refusal> {
         if lot.liability_until.is_some_and(|until| daa <= until) || lot.held || (review && lot.purpose.subject_to_retirement()) {
             return Err(Refusal::Held);

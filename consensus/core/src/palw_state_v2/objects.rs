@@ -2528,7 +2528,7 @@ fn apply_object_batch_05_v1(
             // reservation returns. The class keeps its share (freeze moves no permille) — the
             // exposure is the price of the REGISTRY slot, and a frozen class occupies none.
             if let Some(bond) = record.registrant_bond {
-                builder.move_registration_exposure(*class_id, bond, ctx.daa_score, false)?;
+                builder.move_registration_exposure(*class_id, bond, false)?;
             }
             let mut frozen = record;
             frozen.status = PalwClassStatusV2::Frozen { since_daa: ctx.daa_score };

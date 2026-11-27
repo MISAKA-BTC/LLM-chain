@@ -1146,6 +1146,8 @@ fn accept_slice_v2(
     {
         let held = builder.state.reserved_exposure.get(&slice.executor_bond).copied().unwrap_or(0);
         let next = held.checked_add(root.executor_exposure).ok_or(PalwStateV2Error::Overflow("exec v2 executor exposure"))?;
+        super::bmr1::duty_exposure(builder, super::bmr1::Duty::Executor, slice.root_claim_id, root.class_id,
+            slice.executor_bond, root.executor_exposure, true)?;
         builder.write_exposure(slice.executor_bond, Some(next))?;
     }
     builder.write_exec_slice(
@@ -1333,6 +1335,7 @@ fn release_executor_exposure_v2(
         let held = builder.state.reserved_exposure.get(&bond).copied().unwrap_or(0);
         let next =
             held.checked_sub(root.executor_exposure).ok_or(PalwStateV2Error::Overflow("exec v2 executor exposure underflow"))?;
+        super::bmr1::duty_exposure(builder, super::bmr1::Duty::Executor, *id, root.class_id, bond, root.executor_exposure, false)?;
         builder.write_exposure(bond, if next == 0 { None } else { Some(next) })?;
     }
     Ok(())

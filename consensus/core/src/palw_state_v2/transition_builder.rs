@@ -667,13 +667,13 @@ impl<'a> TransitionBuilder<'a> {
     /// **ADR-0056 Decision 3: take the registry's price, or give it back.** One function for both
     /// directions so the two can never disagree about the amount — the reservation is the
     /// parameter's value at the moment it is taken, and release subtracts exactly that.
-    pub(super) fn move_registration_exposure(&mut self, model: Hash64, bond: PalwBondKeyV2, daa: u64, take: bool) -> Result<(), PalwStateV2Error> {
+    pub(super) fn move_registration_exposure(&mut self, model: Hash64, bond: PalwBondKeyV2, take: bool) -> Result<(), PalwStateV2Error> {
         let amount = self.params.registration_exposure_sompi() as u128;
         if amount == 0 {
             return Ok(()); // Decision 3 is off on this network.
         }
         if self.extras.private_common_admission {
-            super::bmr1::registration_exposure(self, model, bond, daa, take)?;
+            super::bmr1::registration_exposure(self, model, bond, take)?;
         }
         let current = self.state.registration_exposure.get(&bond).copied().unwrap_or(0);
         let next = if take {
@@ -8146,6 +8146,10 @@ impl<'a> TransitionBuilder<'a> {
             reserved.push(seat.bond);
             let current = self.state.reserved_exposure.get(&seat.bond).copied().unwrap_or(0);
             let next = current.checked_add(seat_exposure).ok_or(PalwStateV2Error::Overflow("seat exposure"))?;
+            if self.extras.private_common_admission && seat_exposure != 0 {
+                let model = self.state.claim(&claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
+                super::bmr1::duty_exposure(self, super::bmr1::Duty::PanelSeat, claim_id, model, seat.bond, seat_exposure, true)?;
+            }
             self.write_exposure(seat.bond, Some(next))?;
         }
         self.write_panel_duties(claim_id, Some(PalwPanelDutyRowV1 { seats: on_duty, seat_exposure }))?;
@@ -8171,6 +8175,10 @@ impl<'a> TransitionBuilder<'a> {
         for seat in row.seats.keys() {
             let current = self.state.reserved_exposure.get(seat).copied().unwrap_or(0);
             let next = current.checked_sub(row.seat_exposure).ok_or(PalwStateV2Error::Overflow("seat exposure underflow"))?;
+            if self.extras.private_common_admission && row.seat_exposure != 0 {
+                let model = self.state.claim(claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
+                super::bmr1::duty_exposure(self, super::bmr1::Duty::PanelSeat, *claim_id, model, *seat, row.seat_exposure, false)?;
+            }
             self.write_exposure(*seat, if next == 0 { None } else { Some(next) })?;
         }
         self.write_panel_duties(*claim_id, None)?;

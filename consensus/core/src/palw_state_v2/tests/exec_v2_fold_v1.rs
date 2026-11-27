@@ -2823,6 +2823,37 @@ mod amendment_1 {
     }
 
     #[test]
+    fn bmr1_executor_and_panel_duties_use_distinct_lots_of_one_bond() {
+        use crate::palw_bmr1::Purpose;
+        let (p, parent, claim, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let worker = bond_key(20);
+        let root = parent.exec_v2_root_v1(&claim).unwrap();
+        let model = root.class_id;
+        let amount = u64::try_from(root.executor_exposure).unwrap();
+        let mut extras = xx_slices(slices.iter().map(|k| k.covered.clone()).collect());
+        extras.private_common_admission = true;
+        let (after, delta) = step_with(&parent, &p, 50, 120, &[], &extras).unwrap();
+        let source = after.bmr1_source(worker).unwrap();
+        assert_eq!((source.sequence, source.reserved), (1, amount), "two accepted slices of the same worker reserve once");
+        let miner = after.bmr1_lot(worker, 1).unwrap();
+        assert_eq!((miner.model, miner.purpose, miner.remaining), (model, Purpose::Mining, amount));
+        assert_eq!(revert_delta_v2(&after, &delta, &p).unwrap().state_root(), parent.state_root());
+        assert_eq!(apply_delta_v2(&parent, &delta, &p).unwrap().state_root(), after.state_root());
+        let mut b = TransitionBuilder::new(&after, &p, false, false, false, false, &extras);
+        let seat = PalwPanelSeatV2 { bond: worker, operator_id: source.owner };
+        b.reserve_seat_duties_with(claim, &[seat], 7, 121).unwrap();
+        let panel = b.state.bmr1_lot(worker, 2).unwrap();
+        assert_eq!((panel.model, panel.purpose, panel.remaining), (model, Purpose::Panel, 7));
+        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount + 7);
+        b.release_seat_duties(&claim).unwrap();
+        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount);
+        assert_eq!(b.state.bmr1_lot(worker, 2).unwrap().remaining, 0);
+        assert_eq!(b.state.bmr1_lot(worker, 1), Some(miner));
+        super::super::super::palw_exec_v2_fold::on_claim_voided_v2(&mut b, &claim, 122).unwrap();
+        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, 0);
+    }
+
+    #[test]
     fn exec_slice_signed_for_one_retention_term_cannot_attach_to_a_longer_fork() {
         let (p, original, native, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
         let old = &slices[0];
