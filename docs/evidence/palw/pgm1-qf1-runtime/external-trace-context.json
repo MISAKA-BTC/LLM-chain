@@ -22,5 +22,24 @@
   "scope": "Fixed-scale QF1 8B, one prediction on Metal. Independent verifier with the same local trace context reproduced all four roots and Ticket.",
   "legacy_default_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
   "changed_context_digest": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
-  "changed_context_error": "complete replay differs from external Original ticket"
+  "changed_context_error": "complete replay differs from external Original ticket",
+  "retained_handoff": {
+    "input_positions": 1,
+    "generation_limit": 1,
+    "trace_init_bytes": 235,
+    "trace_init_sha256": "a4039ff5464954a17960238b3811e3dde536eb4777d4fde2900656428727cedc",
+    "retained_bytes": {
+      "allocated_bytes_after_seal": 6053888,
+      "logical_bytes": 6000352
+    },
+    "producer_gpu_kernels": 1841,
+    "cpu_replay_gpu_kernels": 0,
+    "cpu_verified_ticket_hex": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "terminal_relations": {
+      "end": "ChallengeNotEstablished",
+      "scope": "local_qf1_terminal_relations",
+      "stop": "ChallengeNotEstablished"
+    },
+    "scope": "Retained Metal producer followed by independent CPU replay. The verifier supplied the job ID and external claim identity, opened TRACE leaf 0 for the context and limit, and exported the Input and Answer trees from the generation. All output IDs, Stop, Readout, four roots and Ticket matched."
+  }
 }
