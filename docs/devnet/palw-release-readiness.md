@@ -229,6 +229,8 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 - Step 4 `39efb415e`。Step 3の有償決済済み停止Archivalを `tfo3-consumed-receipt --compare-virtual-utxos --paid-archive-handoff CONFIG SALT CLAIM AWARD TIP STOPPED_ARCHIVAL_DB` で渡せる。v9の新規受賞は公開1席のreplay receiptを生成する。全用途別lotを同一台帳で比較するには別claimの旧Gate C担保、有罪裁定で実回収した記録の同居が必要。これらの正の件数は未実測。
 - 定期pruning `0e2429db8`、`e55550f9f`。Prunedノードは60秒ごとに期限切れprefix履歴を最大64件回収し、満杯だった時だけ1秒後に次のバッチを試す。各回でIBD・完了済みcheckpoint・PALW snapshotを再確認し、保留理由と実回収件数をdebugログに出す。期限切れ129件と期限当日1件を使う実タイマーfixtureを追加。再現フィルタは `periodic_prefix_gc_runs_while_the_node_is_idle -- --ignored --test-threads=1`。新しい実装の回収速度と実ディスク効果は一括検証待ち。
 - 実空きと回収判定 `6954996e0`、`4c285554b`、`bc48e5c7e`。retentionの定期GC・容量GCはunlinkした割当bytesと前後のvolume実空きを記録する。容量回収中に共有extent等で実際のheadroomが増えなければ、別の回収対象へ進む。元の不足量を次の回収依頼の上限とし、計測不能時は回収を中断する。対象回帰 `reported_unlinks_without_measured_headroom_do_not_end_pressure_recovery` は一括実行待ち。
+- 継続負荷のprefix履歴照合 `584bee233`、`eeff55aaa`、`b13029622`。GCのexpiry indexを1ページ進めた時点で次の期限を読み、対象checkpointの期限切れ行を排出できたか記録する。対象profileの2台の起動ログとGCのdebugログを保存し、`python3 scripts/drills/check_pruned_retention_cycles.py PRUNED1.log PRUNED2.log --from-daa START --retention-daa WINDOW --periods N` で各期間の実回収行数と終了時の滞留を照合する。異なるpeer ID・同じgenesisと合意設定・有効な容量枠・複数の保持期間が必要。これはprefix履歴の検査であり、DB全体の実容量・Court資料・継続処理の実測は別途照合する。実走は未実施。
+
 
 
 
