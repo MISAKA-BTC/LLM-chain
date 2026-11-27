@@ -673,31 +673,35 @@ impl StorageBudget {
 
     /// Run every reclaimer once; the bytes they report freed.
     pub fn run_reclaimers(&self, mode: ReclaimMode) -> u64 {
-        {
-            let state = self.state.lock();
-            if !state.usage_known || state.physical_free.is_none() {
-                return 0;
-            }
-        }
-        let reclaimers: Vec<_> = self.reclaimers.lock().clone();
-        let mut freed = 0u64;
+        let initial = self.snapshot();
+        if !initial.usage_known || initial.physical_free.is_none() { return 0; }
+        let reclaimers = self.reclaimers.lock().clone();
+        let mut reported = 0u64;
+        let mut headroom = initial.headroom;
         for r in reclaimers {
-            if let ReclaimMode::UnderPressure { need } = mode
-                && freed >= need
-            {
-                break;
-            }
-            let mode = match mode {
-                ReclaimMode::UnderPressure { need } => ReclaimMode::UnderPressure { need: need.saturating_sub(freed) },
-                m => m,
+            let request = match mode {
+                ReclaimMode::UnderPressure { need } => {
+                    let remaining = initial.headroom.saturating_add(need).saturating_sub(headroom);
+                    if remaining == 0 { break; }
+                    ReclaimMode::UnderPressure { need: remaining }
+                }
+                ReclaimMode::Obsolete => ReclaimMode::Obsolete,
             };
-            let got = r.reclaim(mode);
-            if got > 0 {
-                log::info!("[storage] reclaimer {} freed {} bytes ({:?})", r.name(), got, mode);
+            let bytes = r.reclaim(request);
+            if bytes > 0 {
+                log::info!("[storage] reclaimer {} reported {} bytes ({:?})", r.name(), bytes, request);
+                reported = reported.saturating_add(bytes);
+                if matches!(mode, ReclaimMode::UnderPressure { .. }) {
+                    // Unlinking shared extents can lower the managed allocation
+                    // while leaving the limiting volume headroom unchanged.
+                    self.refresh_measurement();
+                    let snapshot = self.snapshot();
+                    if !snapshot.usage_known || snapshot.physical_free.is_none() { break; }
+                    headroom = snapshot.headroom;
+                }
             }
-            freed = freed.saturating_add(got);
         }
-        freed
+        reported
     }
 
     /// Scan and probe, without changing the pause state.
@@ -1544,6 +1548,24 @@ mod tests {
         assert_eq!(r.calls.lock().first(), Some(&ReclaimMode::Obsolete), "obsolete reclaim runs before any reservation");
         assert_eq!(staging.bytes(), 17 * MB);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reported_unlinks_without_measured_headroom_do_not_end_pressure_recovery() {
+        let root = tempdir("shared-pressure");
+        let b = budget_50mb(&root, 2 * MB);
+        b.refresh_measurement();
+        b.register_reclaimer(FnReclaimer::new("shared-extents", |_| MB));
+        let called = Arc::new(Mutex::new(Vec::new()));
+        let observed = called.clone();
+        b.register_reclaimer(FnReclaimer::new("next", move |mode| {
+            observed.lock().push(mode);
+            0
+        }));
+        let mode = ReclaimMode::UnderPressure { need: MB };
+        assert_eq!(b.run_reclaimers(mode), MB);
+        assert_eq!(&*called.lock(), &[mode]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A reclaimer that models the retention janitor's contract: it frees only unowed material and
