@@ -244,7 +244,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             # Budget for the remaining paid run, including variance, within the worker's limit.
             hash_limit = 1 << 32
             if paid:
-                remaining_blocks = paid.max_total_blue - (paid.checkpoint['state']['blueScore'] if paid.checkpoint else 0)
+                remaining_blocks = paid.max_total_blue - block_read(clients[0], before['sink'])['header']['blueScore']
                 hash_limit = min(1 << 62, max(hash_limit, remaining_blocks * (2 << 24)))
             gpu = stack.enter_context(subprocess.Popen([sys.executable, worker, '--dir', nonce_dir, '--seconds', str(paid.job['timeout']) if paid else ('230' if resume else '150'),
                                      '--hash-limit', str(hash_limit)], stdout=gpu_log, stderr=gpu_log))
