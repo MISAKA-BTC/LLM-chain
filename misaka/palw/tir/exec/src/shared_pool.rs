@@ -57,6 +57,32 @@ pub fn reserve_scratch(
     reserve_named(directory, SCRATCH_POOL, capacity, bytes, Some(check))
 }
 
+pub(crate) const RETAINED_POOL: &str = "pgm1-retained-pool-v1";
+pub const DECODER_RETAINED_LEASE: &str = ".palw-retained-quota-v1";
+
+/// Charge the finalized decoder payload in the same local ledger used by QF1 generations.
+/// The staged directory owns the reservation across rename and worker exit.
+pub fn retain_decoder_output(
+    directory: &std::path::Path,
+    capacity: std::num::NonZeroU64,
+    bytes: u64,
+    staged: &std::path::Path,
+    check: AdmissionCheck,
+) -> std::io::Result<()> {
+    let record = reserve_named(directory, RETAINED_POOL, capacity, bytes, Some(check))?;
+    transfer_retained(record, &staged.join(DECODER_RETAINED_LEASE))
+}
+
+pub(crate) fn transfer_retained(record: tempfile::NamedTempFile, marker: &std::path::Path) -> std::io::Result<()> {
+    record.as_file().sync_all()?;
+    std::fs::hard_link(record.path(), marker)?;
+    // Persist the ledger name before the generation's own publication sync.
+    let (_fd, path) = record.keep()?;
+    let ledger = path.parent().expect("ledger record has a parent");
+    std::fs::File::open(ledger)?.sync_all()?;
+    std::fs::File::open(ledger.parent().expect("pool has a parent"))?.sync_all()
+}
+
 /// A scratch file whose final length is unknown until its input reaches EOF.
 pub struct GrowingScratch {
     #[cfg(any(target_os = "linux", target_os = "macos"))]

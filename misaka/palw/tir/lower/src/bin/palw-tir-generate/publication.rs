@@ -16,17 +16,26 @@ pub fn stage(dest: &Path) -> io::Result<Stage> {
     }
 }
 
-pub fn publish(stage: Stage, dest: &Path, check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+pub fn publish(
+    stage: Stage,
+    dest: &Path,
+    check: impl Fn() -> io::Result<()>,
+    retain: impl FnOnce(u64, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     // The payload contains the completed report and (for producers) its Readout.
     // Flush them before making either visible at the public job path.
+    let mut bytes = 0u64;
     for entry in stage.path().read_dir()? {
         check()?;
         let entry = entry?;
         if !entry.file_type()?.is_file() {
             return Err(io::Error::other("unexpected entry in completed job directory"));
         }
-        File::open(entry.path())?.sync_all()?;
+        let file = File::open(entry.path())?;
+        file.sync_all()?;
+        bytes = bytes.checked_add(file.metadata()?.len()).ok_or_else(|| io::Error::other("completed output size overflow"))?;
     }
+    retain(bytes, stage.path())?;
     File::open(stage.path())?.sync_all()?;
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let destination_parent = File::open(parent)?;
@@ -75,15 +84,26 @@ mod tests {
             std::fs::write(stage.path().join("readout.i32le"), [1, 2, 3, 4]).unwrap();
             stage
         };
+        let retain = |bytes, dir: &Path| {
+            assert_eq!(bytes, 6);
+            misaka_palw_tir_exec::shared_pool::retain_decoder_output(
+                parent.path(), 6.try_into().unwrap(), bytes, dir, std::sync::Arc::new(|| Ok(())),
+            )
+        };
         let checks = Cell::new(0);
-        let err = publish(prepare(), &dest, || {
-            checks.set(checks.get() + 1);
-            if checks.get() == 3 { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
-        })
+        let err = publish(
+            prepare(),
+            &dest,
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 3 { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
+            },
+            retain,
+        )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert!(!dest.exists());
-        publish(prepare(), &dest, || Ok(())).unwrap();
+        publish(prepare(), &dest, || Ok(()), retain).unwrap();
         assert_eq!(std::fs::read(dest.join("report.json")).unwrap(), b"{}");
         assert_eq!(std::fs::read(dest.join("readout.i32le")).unwrap(), [1, 2, 3, 4]);
     }

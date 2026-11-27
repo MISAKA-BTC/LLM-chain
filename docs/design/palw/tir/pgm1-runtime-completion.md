@@ -467,6 +467,10 @@ SmolLM2-135M と日本語 Mixtral で CPU と Metal Panel の重み予算を各 
 
 各 worker の保存予算は候補試験の `--producer-output-bytes` と `--panel-output-bytes` で指定できる。`--record-resources` は各ジョブの境界で、レポートと Readout の論理バイト数、未フラッシュのバイト数、OS がファイルに割り当てたバイト数を記録する。M1 Max で保存予算を各 2 MiB にした HEX64 の固定ジョブ 1 件では、SmolLM2-135M の保存量は生成側 40,644 B・Panel 24,981 B、日本語 tiny Mixtral は 38,896 B・21,207 B だった。割当量は順に 45,056 B・28,672 B、40,960 B・24,576 B。Panel は元の Readout を参照し、保存するのはレポート 1 個。両モデルで過去の固定ジョブの全出力 token と Ticket、Readout digest に一致した。この集計は確定したファイルを対象とし、KV とチェックポイントは別に計上する。[ファイル別の保存量・ジョブ境界の観測値](../../../evidence/palw/pgm1-common-runtime/published-output-storage.json)
 
+保存済みの世代を複数 worker で共有容量に収めるには、同一ファイルシステム上の `--retained-pool-directory` と総量 `--retained-pool-bytes` を指定する。公開の直前にレポートと Readout の確定済み論理サイズを QF1 と共通の保存台帳へ予約し、世代の隠しファイル `.palw-retained-quota-v1` に予約を結び付ける。worker 終了後も世代のディレクトリごと保持し、世代を削除すると後続の予約で容量を再利用できる。コピー先は元世代と別の保存先であり、台帳のリンクを含めた同一ディレクトリの移動と区別する。作成途中の使用量にはジョブ別の `--output-budget-bytes`、一時入力と KV には scratch 台帳が適用される。
+
+検証済みチェックポイント各 2 件から生成・再検証の結果を再公開した。SmolLM2 の生成側は 78,699 B、日本語 tiny Mixtral は 75,441 B を終了後も保持した。その状態で同じ台帳を使う Panel は容量不足で公開前に停止し、試験用の生成世代を削除して再試行すると、それぞれ 41,835 B・34,481 B を保存して元の全レコードを再現した。公開直前の取り消し後に同じ容量と宛先で再試行する試験も実施した。[台帳容量・ファイル内訳・拒否理由・Ticket](../../../evidence/palw/pgm1-common-runtime/shared-retained-output.json)
+
 技術試験は Linux・macOS 上で worker ごとの実時間と OS が観測した最大 RSS を記録する。CPU 生成・Metal Panel の最大 RSS は SmolLM2-135M で 228,098,048 B・134,119,424 B、日本語 Mixtral で 376,995,840 B・226,574,336 B。Panel 内の重み予算と GPU バッファの予約量はそれぞれ別項目に収録する。統合メモリ上の RSS と GPU 予約を単純に足した値を物理使用量として扱わない。
 
 候補試験は、バッチの各回答について、最終 token と停止の開示を Panel の出力から生成し、モデル非保有の検査器で Ticket・停止理由・実長・最終 token を照合する。再起動試験の実記録 4 件では Dense の EOS・LIMIT は各 1,520 B、日本語 Mixtral の LIMIT は各 1,308 B の資料で検査できた。[各回答の開示サイズと検査時間](../../../evidence/palw/pgm1-common-runtime/batch-terminal-court.json)

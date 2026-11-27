@@ -174,6 +174,13 @@ struct Args {
     /// Zero-based record to which explicit position/decision checkpoint flags apply.
     #[arg(long, requires = "batch_checkpoints")]
     checkpoint_record: Option<usize>,
+    /// Same-filesystem ledger charging all completed generations until their directories are removed.
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires_all = ["publish_job", "retained_pool_bytes"])]
+    retained_pool_directory: Option<PathBuf>,
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires = "retained_pool_directory")]
+    retained_pool_bytes: Option<std::num::NonZeroU64>,
     /// Maximum combined temporary bytes for nonseekable prompts and independent replay jobs.
     #[arg(long)]
     input_spool_bytes: Option<u64>,
@@ -1161,6 +1168,14 @@ fn main() {
             ctrlc::set_handler(move || signal.cancel()).map_err(|e| e.to_string())?;
             control.check()?;
             let dir = publication::stage(dest).map_err(|e| format!("job destination {}: {e}", dest.display()))?;
+            #[cfg(unix)]
+            if let Some(pool) = &a.retained_pool_directory {
+                use std::os::unix::fs::MetadataExt;
+                let meta = pool.metadata().map_err(|e| format!("retained pool {}: {e}", pool.display()))?;
+                if !meta.is_dir() || meta.dev() != dir.path().metadata().map_err(|e| e.to_string())?.dev() {
+                    return Err("retained pool must be a directory on the publication filesystem".into());
+                }
+            }
             a.out = Some(dir.path().join("report.json"));
             if a.replay_readout.is_none() {
                 a.readout_out = Some(dir.path().join("readout.i32le"))
@@ -1253,7 +1268,16 @@ fn main() {
         }
         #[cfg(feature = "node-runtime")]
         if let (Some(stage), Some(dest)) = (stage, a.publish_job.as_ref()) {
-            publication::publish(stage, dest, || control.check().map_err(std::io::Error::other))
+            let retain = |bytes, path: &Path| {
+                if let (Some(directory), Some(capacity)) = (&a.retained_pool_directory, a.retained_pool_bytes) {
+                    let signal = control.clone();
+                    misaka_palw_tir_exec::shared_pool::retain_decoder_output(
+                        directory, capacity, bytes, path, std::sync::Arc::new(move || signal.check()),
+                    ).map_err(|e| std::io::Error::new(e.kind(), format!("retained output reservation: {e}")))?;
+                }
+                Ok(())
+            };
+            publication::publish(stage, dest, || control.check().map_err(std::io::Error::other), retain)
                 .map_err(|e| format!("publishing {}: {e}", dest.display()))?;
         }
         Ok(())

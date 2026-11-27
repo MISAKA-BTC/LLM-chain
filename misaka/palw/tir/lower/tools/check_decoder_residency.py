@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -872,6 +873,28 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     sealed = json.loads((published / "report.json").read_bytes())
     assert sealed["records"] == products["records"] and (published / "readout.i32le").read_bytes() == rows.read_bytes()
     assert all(stat["verified_rows"] and stat["written_bytes"] for stat in sealed["file_kv"])
+    # A completed generation owns the charge after the producer exits. Deleting a test
+    # generation releases its capacity for the next process, including a retry of the same job.
+    pool = work / "retained-pool"
+    pool.mkdir()
+    payload = sum(p.stat().st_size for p in published.iterdir())
+    hold = work / "retained-output"
+    retry = work / "retained-retry"
+    options = [*common, "--prompts", jobs, "--retained-pool-directory", pool, "--retained-pool-bytes", payload + 512]
+    invalid = list(options)
+    invalid[invalid.index("--retained-pool-directory") + 1] = jobs
+    refused = run(worker, *invalid, "--publish-job", hold, "--progress-every", 1, should_pass=False)
+    assert "publication filesystem" in refused.stderr and "decoder progress" not in refused.stderr and not hold.exists()
+    run(worker, *options, "--publish-job", hold)
+    marker = hold / ".palw-retained-quota-v1"
+    charged = sum((hold / name).stat().st_size for name in ("report.json", "readout.i32le"))
+    assert marker.read_bytes() == charged.to_bytes(8, "little")
+    assert marker.stat().st_nlink == 2
+    failed = run(worker, *options, "--publish-job", retry, should_pass=False)
+    assert "retained output reservation" in failed.stderr and not retry.exists()
+    shutil.rmtree(hold)
+    run(worker, *options, "--publish-job", retry)
+    assert json.loads((retry / "report.json").read_bytes())["records"] == products["records"]
     run(worker, *produce, should_pass=False)
     race = work / "concurrent"
     race_args = [binaries / worker, *map(str, [*common, "--prompts", jobs, "--publish-job", race])]
@@ -1117,8 +1140,12 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
                artifact, tokenizer, frame, jobs, framed_spec["digest"], "--court-checker", binaries / "palw-check-ticket-tile",
                "--limit", "1", "--panel-weight-bytes", str(1 << 20), "--kv-host-bytes", str(1 << 20),
                "--kv-disk-bytes", str(4 << 20), "--readout-sample", "1,0,0"]
-        sample = json.loads(subprocess.check_output(cmd, env=dict(os.environ, RAYON_NUM_THREADS="2"),
-                                                    stderr=subprocess.PIPE))["sampled_readout"]
+        trial_pool = work / "candidate-retained-pool"
+        trial_pool.mkdir()
+        cmd += ["--retained-pool-directory", trial_pool, "--retained-pool-bytes", str(1 << 20)]
+        trial = json.loads(subprocess.check_output(cmd, env=dict(os.environ, RAYON_NUM_THREADS="2"), stderr=subprocess.PIPE))
+        assert all(u["logical_bytes"] == u["retained_charge_bytes"] for u in trial["published_storage"].values())
+        sample = trial["sampled_readout"]
         assert (sample["record"], sample["decision"], sample["wrong_ticket_exit"], sample["other_job_exit"]) == (1, 0, 1, 1)
         check_greedy_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_history_fixture(binaries, work, artifact, products, generate, framed_replay, run)

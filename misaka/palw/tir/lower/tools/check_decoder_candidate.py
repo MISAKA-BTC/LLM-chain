@@ -23,16 +23,22 @@ def file_hash(path):
 
 def published_storage(directory, budget):
     files = {}
+    retained = None
     for path in sorted(directory.iterdir()):
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"unexpected published file: {path.name}")
         info = path.stat()
+        if path.name == ".palw-retained-quota-v1":
+            require(info.st_size == 8 and info.st_nlink >= 2, "invalid retained output quota marker")
+            retained = int.from_bytes(path.read_bytes(), "little")
+            continue
         files[path.name] = {"logical_bytes": info.st_size,
                             "allocated_bytes": info.st_blocks * 512 if hasattr(info, "st_blocks") else None}
     logical = sum(item["logical_bytes"] for item in files.values())
     require(budget is None or logical <= budget, "published files exceed the requested worker output budget")
+    require(retained is None or retained == logical, "retained charge differs from published payload")
     allocated = [item["allocated_bytes"] for item in files.values()]
-    return {"budget_bytes": budget, "logical_bytes": logical,
+    return {"budget_bytes": budget, "logical_bytes": logical, "retained_charge_bytes": retained,
             "allocated_bytes": sum(allocated) if None not in allocated else None, "files": files}
 
 
@@ -98,6 +104,8 @@ def measure(args, work):
     require(description["tokenizer_id"] == tokenizer_id, "candidate tokenizer differs from artifact")
     common += ["--trace-positions", "--expect-decoder", args.spec, "--kv-host-bytes", str(args.kv_host_bytes),
                "--kv-disk-bytes", str(args.kv_disk_bytes)]
+    if args.retained_pool_directory is not None:
+        common += ["--retained-pool-directory", args.retained_pool_directory, "--retained-pool-bytes", str(args.retained_pool_bytes)]
     if args.record_resources:
         common.append("--record-resources")
     if args.fixed_target is not None:
@@ -176,13 +184,17 @@ def measure(args, work):
     court_seconds = time.monotonic() - start
     require(file_hash(checker) == checker_hash, "Court executable changed during comparison")
     require(file_hash(model) == model_hash and file_hash(runtime) == binary_hash, "candidate inputs changed during comparison")
+    storage = {"producer": published_storage(producer, args.producer_output_bytes),
+               "panel": published_storage(panel, args.panel_output_bytes)}
+    if args.retained_pool_directory is not None:
+        charges = [usage["retained_charge_bytes"] for usage in storage.values()]
+        require(None not in charges and sum(charges) <= args.retained_pool_bytes, "retained payload charge missing or over capacity")
     return {
         "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
         "artifact_sha256": model_hash, "runtime_sha256": binary_hash, "tokenizer_sha256": tokenizer_sha256,
         "jobs_sha256": file_hash(jobs), "frame_sha256": file_hash(frame), "decoder_spec": description,
         "terminal_checks": terminals,
-        "published_storage": {"producer": published_storage(producer, args.producer_output_bytes),
-                              "panel": published_storage(panel, args.panel_output_bytes)},
+        "published_storage": storage,
         "sampled_readout": {"record": selected, "decision": decision, "position": position, "first_lane": lane, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
                             "wrong_ticket_exit": refusal.returncode, "other_job_exit": other_job_exit, "checker_sha256": checker_hash,
@@ -208,12 +220,16 @@ if __name__ == "__main__":
     parser.add_argument("--deadline-ms", type=int, help="apply this deadline separately to each publication worker")
     for role in ("producer", "panel"):
         parser.add_argument(f"--{role}-output-bytes", type=int, help=f"limit total logical bytes published by the {role}")
+    parser.add_argument("--retained-pool-directory", type=Path, help="shared ledger for both completed worker outputs")
+    parser.add_argument("--retained-pool-bytes", type=int, help="logical retained payload capacity shared with other jobs")
     parser.add_argument("--producer-weight-bytes", type=int, help="limit weight placement for CPU description and production")
     parser.add_argument("--metal-buffer-bytes", type=int, help="require a Metal Panel with at least one GPU operation")
     parser.add_argument("--readout-sample", type=readout_coordinate, default=(0, 0, 0), metavar="RECORD,DECISION,FIRST_LANE",
                         help="check the 64-lane Readout tile at this zero-based batch coordinate")
     parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory and staged output sizes at record boundaries to stderr")
     args = parser.parse_args()
+    if (args.retained_pool_directory is None) != (args.retained_pool_bytes is None):
+        parser.error("supply both retained pool directory and capacity")
     with tempfile.TemporaryDirectory(prefix="palw-candidate-") as temporary:
         try:
             result = measure(args, Path(temporary))
