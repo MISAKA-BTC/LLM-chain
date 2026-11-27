@@ -118,6 +118,7 @@ class OrdinaryWork:
         if not state['admitted']:
             return None
         before = self.claims(clients[1])
+        starting_draws = clients[1].call('getPalwNodeStatus')['draws']
         permit = clock.directory / 'ordinary-8k-parent'
         with tempfile.NamedTemporaryFile(dir=clock.directory) as tmp:
             tmp.write(view['sink'].encode('ascii'))
@@ -132,7 +133,12 @@ class OrdinaryWork:
                         break
                     time.sleep(.25)
                 else:
-                    self.record('noSelectedLead', parent=view['sink'], daa=state['daa'], seconds=self.seconds)
+                    producer = clients[1].call('getPalwNodeStatus')
+                    self.record('noSelectedLead', parent=view['sink'], daa=state['daa'], seconds=self.seconds,
+                                startingDraws=starting_draws, endingDraws=producer['draws'],
+                                producerState=producer['producerState'], producerReason=producer['producerReason'])
+                    require(producer['draws'] > starting_draws,
+                            '8K turn ended before any complete draw; preserving the selected parent')
                     return None
             finally:
                 permit.unlink()
