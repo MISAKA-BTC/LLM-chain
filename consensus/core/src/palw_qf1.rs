@@ -218,29 +218,50 @@ pub fn stop_reason(prompt_len: u32, answer: &[u32], limit: u32) -> Result<Stop, 
 /// Feed residuals in layer order and the final normalized vector at each
 /// prediction position. Validate the entire step before advancing the state.
 pub struct Readout {
-    chunks: ChunkStream,
+    sink: ReadoutSink,
     steps: u32,
+}
+
+enum ReadoutSink {
+    Trace(ChunkStream),
+    Digest(Box<State>),
+}
+
+impl ReadoutSink {
+    fn push(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Trace(chunks) => chunks.push(bytes),
+            Self::Digest(hash) => {
+                hash.update(bytes);
+            }
+        }
+    }
 }
 
 impl Default for Readout {
     fn default() -> Self {
-        Self { chunks: ChunkStream::new(), steps: 0 }
+        Self { sink: ReadoutSink::Trace(ChunkStream::new()), steps: 0 }
     }
 }
 
 impl Readout {
+    /// Compute the canonical digest for numerical replay. Finish returns an empty record list.
+    pub fn digest_only() -> Self {
+        Self { sink: ReadoutSink::Digest(Box::new(hash(64, readout_chunks::DOMAIN))), steps: 0 }
+    }
+
     pub fn step(&mut self, vectors: &[&[i16]; ROLES]) -> Result<(), &'static str> {
         if self.steps >= MAX_NEW || vectors.iter().any(|v| v.len() != WIDTH || v.contains(&i16::MIN)) {
             return Err("invalid QF1 readout step");
         }
-        self.chunks.push(&[1]);
-        self.chunks.push(&self.steps.to_le_bytes());
+        self.sink.push(&[1]);
+        self.sink.push(&self.steps.to_le_bytes());
         let mut row = [0u8; WIDTH * 2];
         for vector in vectors {
             for (dst, value) in row.chunks_exact_mut(2).zip(*vector) {
                 dst.copy_from_slice(&value.to_le_bytes());
             }
-            self.chunks.push(&row);
+            self.sink.push(&row);
         }
         self.steps += 1;
         Ok(())
@@ -250,9 +271,12 @@ impl Readout {
         if answer.len() != self.steps as usize {
             return Err("QF1 answer/readout count mismatch");
         }
-        self.chunks.push(&[255]);
-        self.chunks.push(&self.steps.to_le_bytes());
-        Ok(self.chunks.finish())
+        self.sink.push(&[255]);
+        self.sink.push(&self.steps.to_le_bytes());
+        Ok(match self.sink {
+            ReadoutSink::Trace(chunks) => chunks.finish(),
+            ReadoutSink::Digest(hash) => (*hash.finalize().as_array(), Vec::new()),
+        })
     }
 }
 
@@ -486,6 +510,10 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(include_str!("../../../docs/design/palw/models/qf1/conformance-vectors.json")).unwrap();
         assert_eq!(faster_hex::hex_string(&z), v["synthetic_one_step"]["z_hex"]);
+        let mut digest_only = Readout::digest_only();
+        assert!(digest_only.step(&invalid).is_err());
+        digest_only.step(&views).unwrap();
+        assert_eq!(digest_only.finish(3, &[151645], 8).unwrap(), (z, Vec::new()));
         let mut message = readout_chunks::DOMAIN.to_vec();
         message.push(1);
         message.extend_from_slice(&0u32.to_le_bytes());

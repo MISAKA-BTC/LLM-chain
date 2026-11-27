@@ -1,6 +1,7 @@
 //! RFC-0066 logical records from the TIR executor. Each leaf binds the final
 //! count. Replay can stream directly with the signed answer length; a producer
 //! can buffer canonical records until numerical execution determines Stop.
+mod spool;
 use super::{LocalAnswer, LocalInstance};
 use crate::{NodeValue, StepSink, TirExecutor};
 use kaspa_consensus_core::{
@@ -12,6 +13,7 @@ use kaspa_consensus_core::{
     palw_tir_step_v1::PalwTirJobShapeV1,
 };
 use misaka_palw_tir::{DType, TirError, TirErrorKind, TirResult};
+use spool::{BodySpool, SpoolPlan};
 
 pub struct LocalTrace {
     pub answer: LocalAnswer,
@@ -82,7 +84,8 @@ pub(super) struct Trace {
     layout: Geometry,
     input: TreeRoot,
     tree: TreeBuilder<4>,
-    buffered: Option<Vec<u8>>,
+    spool_plan: Option<SpoolPlan>,
+    buffered: Option<BodySpool>,
     stop_record: Vec<u8>,
     final_chunk_record: Vec<u8>,
     next: u64,
@@ -128,6 +131,7 @@ impl Trace {
             layout,
             input,
             tree,
+            spool_plan: None,
             buffered: None,
             stop_record: Vec::new(),
             final_chunk_record: Vec::new(),
@@ -151,15 +155,22 @@ impl Trace {
 
     /// Producer route. Init has already been encoded by begin; retain it
     /// along with subsequent records until numerical stopping fixes the count.
-    pub(super) fn buffer_until_stop(&mut self) {
-        self.buffered = Some(self.record.clone());
+    pub(super) fn buffer_until_stop(&mut self, budget: usize) {
+        self.spool_plan = Some(SpoolPlan::new(self.record.len(), self.layout.tiles, self.steps, budget));
     }
 
     pub(super) fn buffer_reservation(&self) -> u64 {
-        if self.buffered.is_some() { Self::BUFFER_LIMIT as u64 } else { 0 }
+        self.spool_plan.map_or(0, |plan| plan.host_bytes())
     }
 
-    const BUFFER_LIMIT: usize = 1 << 30;
+    pub(super) fn open_spool(&mut self) -> Result<(), String> {
+        if let Some(plan) = self.spool_plan.take() {
+            let mut spool = BodySpool::open(plan)?;
+            spool.push(&self.record)?;
+            self.buffered = Some(spool);
+        }
+        Ok(())
+    }
 
     pub(super) fn resolve_length(&mut self, instance: &LocalInstance<'_>, steps: u32, cap: u64) -> Result<(), String> {
         let Some(records) = self.buffered.take() else { return Ok(()) };
@@ -176,13 +187,7 @@ impl Trace {
                 Some(layout.count - 1),
             ],
         )?;
-        let mut rest = records.as_slice();
-        while !rest.is_empty() {
-            let length = u32::from_le_bytes(rest[1..5].try_into().unwrap()) as usize;
-            let (record, remaining) = rest.split_at(5 + length);
-            tree.push(record)?;
-            rest = remaining;
-        }
+        records.replay(self.next, |record| tree.push(record))?;
         self.tree = tree;
         self.steps = steps;
         self.layout = layout;
@@ -199,15 +204,7 @@ impl Trace {
         let len = u32::try_from(self.record.len() - 5).map_err(|_| "QF1 record length")?;
         self.record[1..5].copy_from_slice(&len.to_le_bytes());
         if let Some(buffer) = &mut self.buffered {
-            let required = buffer.len().checked_add(self.record.len()).ok_or("QF1 buffer size overflow")?;
-            if required > Self::BUFFER_LIMIT {
-                return Err("QF1 producer trace buffer exceeds 1 GiB");
-            }
-            if required > buffer.capacity() {
-                let target = required.max(buffer.capacity().saturating_mul(2)).min(Self::BUFFER_LIMIT);
-                buffer.try_reserve_exact(target - buffer.len()).map_err(|_| "QF1 producer trace allocation failed")?;
-            }
-            buffer.extend_from_slice(&self.record);
+            buffer.push(&self.record)?;
         } else {
             self.tree.push(&self.record)?;
         }

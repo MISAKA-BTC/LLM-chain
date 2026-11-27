@@ -22,6 +22,7 @@ pub struct LocalInstance<'a> {
     space: PalwTirStepSpaceV1,
     readout: ReadoutBinding,
     identity: Identity,
+    trace_spool_bytes: usize,
     work_model: OnceLock<Result<WorkModel, String>>,
 }
 
@@ -87,8 +88,19 @@ impl<'a> LocalInstance<'a> {
             space,
             readout,
             identity: Identity { descriptor, inventory, class: class_id, tokenizer: class.tokenizer_id },
+            trace_spool_bytes: 1 << 30,
             work_model,
         })
+    }
+
+    /// Local scratch quota for an Original whose final trace length is unknown.
+    /// Larger jobs use a preallocated temporary file on Linux and macOS.
+    pub fn with_trace_spool_bytes(mut self, bytes: usize) -> Result<Self, String> {
+        if bytes == 0 || bytes > isize::MAX as usize {
+            return Err("invalid QF1 trace spool byte budget".into());
+        }
+        self.trace_spool_bytes = bytes;
+        Ok(self)
     }
 
     pub fn identity(&self) -> Identity {
@@ -148,7 +160,7 @@ impl<'a> LocalInstance<'a> {
     ) -> Result<LocalTrace, String> {
         let request = TraceRequest { context_digest, answer_len: limit, open };
         let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
-        trace.buffer_until_stop();
+        trace.buffer_until_stop(self.trace_spool_bytes);
         let answer = self.drive(prompt, limit, max_leaves, job, seed, Some(&mut trace), None)?;
         trace.finish(answer)
     }
@@ -182,8 +194,11 @@ impl<'a> LocalInstance<'a> {
         // One position of i16 rows + chunk records (including Vec growth),
         // compression scratch, and the canonical token result.
         let row_bytes = (2 * ROLES * WIDTH) as u64;
-        let chunks = (64 + (5 + row_bytes) * u64::from(limit)).div_ceil(4096);
-        let extra = row_bytes + 32768 + 2 * chunks * size_of::<palw_qf1::readout_chunks::HashChunk>() as u64;
+        let chunks = if trace.is_some() { u64::from(palw_qf1::readout_chunks::record_count(limit)?) } else { 0 };
+        let extra = row_bytes
+            + 32768
+            + u64::from(limit) * size_of::<u32>() as u64
+            + 2 * chunks * size_of::<palw_qf1::readout_chunks::HashChunk>() as u64;
         let _lease = memory::reserve_v1(
             &memory::memory_reserver_v1(),
             "tir-qf1-local",
@@ -193,6 +208,9 @@ impl<'a> LocalInstance<'a> {
                 .and_then(|n| n.checked_add(trace.as_deref().map_or(0, Trace::buffer_reservation)))
                 .ok_or("QF1 memory quote overflow")?,
         )?;
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.open_spool()?;
+        }
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.
         // An observer that needs internal nodes still selects the unfused route.
@@ -214,7 +232,7 @@ impl<'a> LocalInstance<'a> {
             next: 0,
             rows: std::array::from_fn(|_| Vec::with_capacity(WIDTH)),
         };
-        let mut readout = Readout::default();
+        let mut readout = if trace.is_some() { Readout::default() } else { Readout::digest_only() };
         let mut tokens = Vec::with_capacity(limit as usize);
         loop {
             sink.next = 0;

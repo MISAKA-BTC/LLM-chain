@@ -180,6 +180,35 @@ fn qf1_original_requires_actual_stop_and_complete_trace_budget() {
     assert_eq!(&o.record[5..69], id.as_byte_slice());
 }
 
+#[test]
+fn qf1_producer_spool_matches_replay_after_eos_and_limit() {
+    use misaka_palw_tir_exec::node::qf1::TraceRequest;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let (artifact, norm) = artifact(&dir.path().join("producer.palwtir"));
+    let job = Hash64::from_u64_word(7);
+    let seed = [9; 32];
+    let tiny = bind(&artifact, norm).with_trace_spool_bytes(512).unwrap();
+    assert!(tiny.produce_trace(&[7], 3, 400000, job, seed, job, None).err().unwrap().contains("body spool reservation"));
+    let instance = bind(&artifact, norm);
+    for (prompt, limit) in [(&[7][..], 3), (&[9][..], 3), (&[9, 2][..], 1)] {
+        let produced = instance.produce_trace(prompt, limit, 400000, job, seed, job, Some(1)).unwrap();
+        let answer = instance.replay(prompt, limit, 400000, job, seed).unwrap();
+        check(prompt, limit, &answer);
+        let request = TraceRequest { context_digest: job, answer_len: answer.tokens.len() as u32, open: Some(1) };
+        let replay = instance.replay_trace(prompt, limit, 400000, job, seed, request).unwrap();
+        assert_eq!(produced.answer.tokens, answer.tokens);
+        assert_eq!(produced.answer.z, answer.z);
+        assert_eq!(produced.answer.stop, answer.stop);
+        assert_eq!(produced.roots, replay.roots);
+        assert_eq!(produced.ticket, replay.ticket);
+        for opening in
+            [produced.opening.as_ref().unwrap(), &produced.stop_opening, &produced.end_openings[0], &produced.end_openings[1]]
+        {
+            assert!(replay.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings));
+        }
+    }
+}
+
 /// Reopen the packed full model through the node. The archived independent reference used
 /// the same 111 tokens before the registration range and court commitment changes.
 #[test]

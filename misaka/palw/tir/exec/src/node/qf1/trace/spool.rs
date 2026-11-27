@@ -1,0 +1,165 @@
+//! Transient canonical body records. Stop fixes the leaf count before replay.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::fs::File;
+use std::io::Read;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::io::{BufReader, BufWriter, Seek, Write};
+
+// Largest TirValue envelope: 5 framing bytes, 18 coordinate bytes, 64 i32 lanes.
+const MAX_RECORD: usize = 5 + 18 + 64 * 4;
+const IO_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) struct SpoolPlan {
+    limit: usize,
+}
+
+impl SpoolPlan {
+    pub(super) fn new(init: usize, tiles: u64, steps: u32, budget: usize) -> Self {
+        // A DecodeDecision has five u32 fields and its envelope.
+        let bound = tiles.saturating_mul(MAX_RECORD as u64).saturating_add(u64::from(steps) * 25 + init as u64);
+        Self { limit: bound.min(budget as u64) as usize }
+    }
+    fn on_disk(self) -> bool {
+        cfg!(any(target_os = "linux", target_os = "macos")) && self.limit > IO_BYTES
+    }
+    pub(super) fn host_bytes(self) -> u64 {
+        if self.on_disk() { (IO_BYTES + MAX_RECORD + 2 * size_of::<blake2b_simd::State>()) as u64 } else { self.limit as u64 }
+    }
+}
+
+enum Storage {
+    Memory(Vec<u8>),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    File(BufWriter<File>, Box<blake2b_simd::State>),
+}
+
+pub(super) struct BodySpool {
+    storage: Storage,
+    limit: usize,
+    used: usize,
+}
+
+impl BodySpool {
+    pub(super) fn open(plan: SpoolPlan) -> Result<Self, String> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if plan.on_disk() {
+            let file = tempfile::tempfile().map_err(|e| format!("QF1 create trace spool: {e}"))?;
+            rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, plan.limit as u64)
+                .map_err(|e| format!("QF1 reserve {} trace spool bytes: {e}", plan.limit))?;
+            return Ok(Self {
+                storage: Storage::File(BufWriter::with_capacity(IO_BYTES, file), Box::new(blake2b_simd::State::new())),
+                limit: plan.limit,
+                used: 0,
+            });
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(plan.limit).map_err(|_| "QF1 reserve trace memory")?;
+        Ok(Self { storage: Storage::Memory(bytes), limit: plan.limit, used: 0 })
+    }
+
+    pub(super) fn push(&mut self, record: &[u8]) -> Result<(), &'static str> {
+        let next = self.used.checked_add(record.len()).ok_or("QF1 body spool size overflow")?;
+        if record.len() > MAX_RECORD || next > self.limit {
+            return Err("QF1 producer trace exceeds body spool reservation");
+        }
+        match &mut self.storage {
+            Storage::Memory(bytes) => bytes.extend_from_slice(record),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Storage::File(file, digest) => {
+                file.write_all(record).map_err(|_| "QF1 write trace spool")?;
+                digest.update(record);
+            }
+        }
+        self.used = next;
+        Ok(())
+    }
+
+    pub(super) fn replay(self, count: u64, push: impl FnMut(&[u8]) -> Result<(), &'static str>) -> Result<(), String> {
+        match self.storage {
+            Storage::Memory(bytes) => replay(bytes.as_slice(), count, push),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Storage::File(writer, expected) => {
+                let mut file = writer.into_inner().map_err(|e| format!("QF1 flush trace spool: {e}"))?;
+                file.rewind().map_err(|e| format!("QF1 rewind trace spool: {e}"))?;
+                let mut digest = blake2b_simd::State::new();
+                let mut push = push;
+                replay(BufReader::with_capacity(IO_BYTES, file.take(self.used as u64)), count, |record| {
+                    digest.update(record);
+                    push(record)
+                })?;
+                if digest.finalize() != expected.finalize() {
+                    return Err("QF1 body spool checksum mismatch".into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn replay(mut source: impl Read, count: u64, mut push: impl FnMut(&[u8]) -> Result<(), &'static str>) -> Result<(), String> {
+    let mut record = [0; MAX_RECORD];
+    for _ in 0..count {
+        source.read_exact(&mut record[..5]).map_err(|e| format!("QF1 read trace header: {e}"))?;
+        let length = u32::from_le_bytes(record[1..5].try_into().unwrap()) as usize;
+        let payload = record[5..].get_mut(..length).ok_or("QF1 oversized spool record")?;
+        source.read_exact(payload).map_err(|e| format!("QF1 read trace payload: {e}"))?;
+        push(&record[..5 + length])?;
+    }
+    if source.read(&mut record[..1]).map_err(|e| format!("QF1 read trace tail: {e}"))? != 0 {
+        return Err("QF1 extra body spool records".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_body_replays_exact_bytes_for_both_sizes() {
+        let mut record = [0xa7; MAX_RECORD];
+        record[1..5].copy_from_slice(&((MAX_RECORD - 5) as u32).to_le_bytes());
+        for count in [1, 512] {
+            let plan = SpoolPlan::new(0, count, 0, 1 << 20);
+            if plan.on_disk() {
+                assert!(plan.host_bytes() < plan.limit as u64);
+            }
+            let mut spool = BodySpool::open(plan).unwrap();
+            for i in 0..count {
+                record[5..13].copy_from_slice(&i.to_le_bytes());
+                spool.push(&record).unwrap();
+            }
+            assert!(spool.push(&record).is_err());
+            let mut index = 0u64;
+            spool
+                .replay(count, |bytes| {
+                    record[5..13].copy_from_slice(&index.to_le_bytes());
+                    assert_eq!(bytes, record);
+                    index += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(index, count);
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn same_length_disk_corruption_fails_seal() {
+        let mut spool = BodySpool::open(SpoolPlan::new(0, 512, 1, 1 << 20)).unwrap();
+        spool.push(&[1, 1, 0, 0, 0, 17]).unwrap();
+        let Storage::File(writer, _) = &mut spool.storage else { panic!("expected disk spool") };
+        writer.flush().unwrap();
+        writer.get_mut().rewind().unwrap();
+        writer.get_mut().write_all(&[2]).unwrap();
+        assert_eq!(spool.replay(1, |_| Ok(())).unwrap_err(), "QF1 body spool checksum mismatch");
+    }
+
+    #[test]
+    fn malformed_body_cannot_be_sealed() {
+        for body in [&[1, 0][..], &[1, 2, 0, 0, 0, 42], &[1, 255, 255, 255, 255], &[1, 0, 0, 0, 0, 42]] {
+            assert!(replay(body, 1, |_| Ok(())).is_err());
+        }
+    }
+}
