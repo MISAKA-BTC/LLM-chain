@@ -4,10 +4,15 @@ use super::{
     TirArtifactV1,
     decoder_spec::DecoderSpec,
     decoder_work::{check_position_token, open_ticket_tile},
+    inventory::{TirByteSourceV1, individual_openings},
+    residency::{InstanceBytes, authenticate_instance},
 };
 use kaspa_consensus_core::{
     Hash64,
-    palw_artifact::{PalwArtifactOpeningV1, PalwArtifactOperandV1, palw_artifact_opening_path_len_v1, verify_artifact_opening_v1},
+    palw_artifact::{
+        PalwArtifactMultiproofStreamV1, PalwArtifactOpeningV1, PalwArtifactOperandV1, palw_artifact_opening_path_len_v1,
+        verify_artifact_multiproof_v1, verify_artifact_opening_v1,
+    },
     palw_tir_court_v1::PalwTirInventoryIndexV1,
 };
 use misaka_palw_tir::{
@@ -157,13 +162,13 @@ fn prepare_parameters(
         return Err("frame does not bind decoder".into());
     }
     let p = &model.plan().program;
-    let tree = model.inventory_tree()?;
-    if tree.root().as_bytes() != decoder.inventory_root {
-        return Err("inventory changed".into());
+    let index = PalwTirInventoryIndexV1::new(p).ok_or("invalid inventory")?;
+    if model.composite_ref().is_some() || index.leaf_count() != decoder.inventory_leaves {
+        return Err("expected a single weight inventory matching the decoder".into());
     }
     let mut pieces = BTreeMap::new();
     evaluate(p, &mut |j, l, i| {
-        let (leaf, offset) = coords(p, tree.index(), j, l, i)?;
+        let (leaf, offset) = coords(p, &index, j, l, i)?;
         let count = pieces.len();
         let piece = match pieces.entry(leaf) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -171,24 +176,53 @@ fn prepare_parameters(
                 if count >= MAX_PIECES {
                     return Err("parameter operand budget exceeded".into());
                 }
-                entry.insert(tree.open_with(p, model, leaf).ok_or("missing parameter piece")?)
+                let (param, layer, start, len) = index.piece_of(leaf).ok_or("unknown parameter piece")?;
+                let mut bytes = vec![0u8; len as usize];
+                model.read_bytes(param, layer, u64::from(start), &mut bytes)?;
+                entry.insert(PalwArtifactOperandV1 {
+                    tensor_name: p.params[param as usize].name.clone(),
+                    layer,
+                    row_start: start,
+                    bytes,
+                })
             }
         };
         let dtype = p.params[j as usize].dtype;
-        let start = offset.checked_sub(u64::from(piece.operand.row_start)).ok_or("invalid piece")?;
+        let start = offset.checked_sub(u64::from(piece.row_start)).ok_or("invalid piece")?;
         let at = usize::try_from(start).map_err(|_| "invalid offset")?;
-        Ok(dtype.decode_le(piece.operand.bytes.get(at..at + dtype.width()).ok_or("invalid parameter range")?))
+        Ok(dtype.decode_le(piece.bytes.get(at..at + dtype.width()).ok_or("invalid parameter range")?))
     })?;
     let mut out = tag.to_vec();
     field(&mut out, &decoder.encode())?;
     field(&mut out, frame)?;
     field(&mut out, &model.header().program)?;
     out.push(pieces.len() as u8);
-    for (leaf, op) in pieces {
-        out.extend(leaf.to_le_bytes());
-        out.extend(op.operand.bytes);
-        for h in op.path {
-            out.extend(h.as_bytes());
+    if !pieces.is_empty() {
+        // The demanded leaves are known now. Keep their sibling branches while scanning weights.
+        let draw: Vec<_> = pieces.keys().copied().collect();
+        let mut stream = PalwArtifactMultiproofStreamV1::new(index.leaf_count(), &draw).ok_or("invalid parameter draw")?;
+        let mut tile = vec![0u8; 64 << 10];
+        let read = |j, l, start, buf: &mut [u8]| model.read_bytes(j, l, start, buf);
+        for (j, l) in model.plan().param_instances_in_order() {
+            authenticate_instance(
+                p,
+                j,
+                l,
+                InstanceBytes::Paged { tile: &mut tile, read: &read },
+                &|| Ok(()),
+                &mut |hash| stream.push(hash),
+                &mut |_, _| {},
+            )?;
+        }
+        let operands = pieces.into_iter().collect::<Vec<_>>();
+        let proof = stream.finish(&operands).ok_or("parameter bytes differ from scanned inventory")?;
+        verify_artifact_multiproof_v1(&proof, Hash64::from_bytes(decoder.inventory_root)).map_err(|e| e.to_string())?;
+        for (leaf, opening) in individual_openings(proof)? {
+            out.extend(leaf.to_le_bytes());
+            out.extend_from_slice(&opening.opened[0].1.bytes);
+            for hash in opening.siblings {
+                out.extend(hash.as_bytes());
+            }
         }
     }
     model.check_weights_unmodified()?;
