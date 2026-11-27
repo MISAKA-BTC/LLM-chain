@@ -256,6 +256,15 @@ fn run() -> Result<std::process::ExitCode, String> {
             println!("challenger does not beat selected token: {} {}", compared.selected_logit, compared.candidate_logit);
             return Ok(std::process::ExitCode::SUCCESS);
         }
+        [mode, file, spec, attempt, ticket] if mode == "check-interior-eos" => {
+            use misaka_palw_tir_exec::node::decoder_work::{MAX_READOUT_OPENING_BYTES, check_ticket_interior_eos};
+            if check_ticket_interior_eos(&hex(spec)?, &hex(attempt)?, &hex(ticket)?, &read(file, MAX_READOUT_OPENING_BYTES)?)? {
+                eprintln!("authenticated generation after EOS");
+                return Ok(std::process::ExitCode::from(2));
+            }
+            println!("interior token permits continuation");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         [mode, file, spec, attempt, ticket] if mode == "check-end" => {
             use misaka_palw_tir_exec::node::decoder_work::{MAX_READOUT_OPENING_BYTES, TerminalOutcome, check_ticket_end};
             match check_ticket_end(&hex(spec)?, &hex(attempt)?, &hex(ticket)?, &read(file, MAX_READOUT_OPENING_BYTES)?)? {
@@ -335,6 +344,7 @@ fn run() -> Result<std::process::ExitCode, String> {
             "  check-projection PARAMS DIGEST ATTEMPT TICKET POSITION TOKEN OUTPUT_TILE INPUT_TILES...\n",
             "  logit-index PROGRAM DIGEST POSITION TOKEN\n",
             "  check-decision PROGRAM SELECTED_TILE CANDIDATE_TILE ANSWER_PATH DIGEST ATTEMPT TICKET POSITION SELECTED CANDIDATE\n",
+            "  check-interior-eos ANSWER_OPENING DIGEST ATTEMPT TICKET\n",
             "  check-end END_OPENING DIGEST ATTEMPT TICKET\n",
             "  check-readout OPENING READOUT_PATH DIGEST ATTEMPT TICKET POSITION FIRST_LANE\n",
             "  prepare-pre MODEL LIMIT EOS|none FRAME_BYTES POSITION TOKEN FIRST_LANE OUTPUT\n",

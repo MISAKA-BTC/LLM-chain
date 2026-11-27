@@ -203,7 +203,7 @@ target/debug/palw-check-ticket-tile check-end end.bin "$digest" "$attempt" "$tic
 
 共通 worker は各判断で提出 token と再実行した token を比較する。回答の不足・余分な token・早い EOS を区別でき、最初に異なる判断の番号と両値を返す。保存済みの判断も復帰時に照合し、不一致の判断を含む新しい Panel checkpoint の保存を拒否する。Trace では位置と相違フィールド、Readout では不一致 lane の両整数値、四 Root・件数では該当する木の名前を表示する。
 
-`check_decoder_decision_dispute.py` は、独立して固定した descriptor・attempt・Ticket、元 claim と Panel のレポートから、最初に選択 token が異なる位置を特定する。まず `--coordinates` で必要なタイルを取得し、Panel の独立レポートに対する opening 再実行にそれぞれ `--open-trace-tile` を渡す。元 claim の数値位置 commitment が一致する場合は、提出された Answer と二つの logit を同一 Ticket へ結び直し、モデル非保有検査器で反証が成立した場合に資料を保存する。位置 commitment が違う場合はその位置の資料、長さだけが違う場合は terminal の資料を要する。
+`check_decoder_decision_dispute.py` は、独立して固定した descriptor・attempt・Ticket、元 claim と Panel のレポートから、最初に選択 token が異なる位置を特定する。まず `--coordinates` で必要なタイルを取得し、Panel の独立レポートに対する opening 再実行にそれぞれ `--open-trace-tile` を渡す。元 claim の数値位置 commitment が一致する場合は、提出された Answer と二つの logit を同一 Ticket へ結び直し、モデル非保有検査器で反証が成立した場合に資料を保存する。位置 commitment が違う場合はその位置の資料を要する。回答が共通の接頭辞を持ち長さだけが違う場合、または停止理由が違う場合は、元 claim の End を検査する。回答途中の EOS は、その token の Answer 開示ひとつで検査できる。どちらもモデル重みやタイル再実行を必要とせず、元 claim に矛盾を確認したときに限り同じコマンドで資料を保存する。SmolLM2 と日本語 Mixtral の実行記録に途中 EOS・早すぎる LIMIT・停止理由の反転を個別に注入し、各 Ticket の反証を検査した。[6 件の固定 Ticket と開示ファイル](../../../evidence/palw/pgm1-common-runtime/terminal-disputes.json)
 
 ```sh
 python3 -B misaka/palw/tir/lower/tools/check_decoder_decision_dispute.py prepare \

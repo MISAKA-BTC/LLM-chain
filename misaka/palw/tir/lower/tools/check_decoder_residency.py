@@ -878,7 +878,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     with rows.open("rb") as stream:
         verify_work(stopped, fixed_jobs, stream, eos_spec["digest"])
     if ticket_tiles:
-        from export_ticket_tile import export_end
+        from export_ticket_tile import export_end, export_interior_token
         end_path = work / "end-opening.bin"
         for original in (stopped, products):
             # The earlier forged-ticket test mutates record zero of products.
@@ -889,6 +889,15 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             end_path.write_bytes(export_end(original, record))
             result = run(checker, *args, rec["work"]["ticket"])
             assert result.stdout.split() == [rec["work"]["stop"], str(len(rec["generated"])), str(rec["generated"][-1])]
+            if len(rec["generated"]) > 1:
+                token_path = work / "interior-opening.bin"
+                interior = export_interior_token(original, record, 0)
+                token_path.write_bytes(interior)
+                pins = [spec["digest"], rec["attempt"], rec["work"]["ticket"]]
+                assert run(checker, "check-interior-eos", token_path, *pins).returncode == 0
+                for damaged in (interior[:-1], interior + b"x", interior[:-1] + bytes([interior[-1] ^ 1])):
+                    token_path.write_bytes(damaged)
+                    assert run(checker, "check-interior-eos", token_path, *pins, should_pass=False).returncode == 1
             altered = deepcopy(original)
             bad = altered["records"][record]
             bad["work"]["stop"] = "EOS" if rec["work"]["stop"] == "LIMIT" else "LIMIT"

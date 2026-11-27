@@ -48,11 +48,25 @@ def work_headers(work):
     return roots, b"".join(struct.pack("<Q", n) + root for n, root in roots)
 
 
+def export_interior_token(report, record, index):
+    require(0 <= record < len(report["records"]), "unknown record")
+    rec, desc = report["records"][record], report["decoder_spec"]
+    roots, headers = work_headers(rec["work"])
+    tokens = rec["generated"]
+    require(0 <= index < len(tokens) - 1 and len(tokens) == roots[1][0], "invalid interior answer position")
+    token, path, top = work_path(2, len(tokens), index, (struct.pack("<I", value) for value in tokens))
+    prefix = bytes.fromhex(desc["digest"]) + bytes.fromhex(rec["attempt"])
+    require(digest("MISAKA/PALW/TIR/hex64-work/root/v1", prefix + struct.pack("<BQ", 2, len(tokens)) + top) == roots[1][1],
+            "answer opening differs from work root")
+    return b"PALWEOS1" + headers + descriptor_fields(desc) + struct.pack("<I", index) + token + path
+
+
 def export_end(report, record):
     require(0 <= record < len(report["records"]), "unknown record")
     rec, desc = report["records"][record], report["decoder_spec"]
     roots, headers = work_headers(rec["work"])
     y = rec["generated"]
+    require(rec["work"]["stop"] in ("EOS", "LIMIT"), "unknown stop reason")
     require(len(y) == roots[1][0] > 0, "incorrect answer length")
     last, y_path, y_top = work_path(2, len(y), len(y)-1, (struct.pack("<I", token) for token in y))
     records = trace_records(rec["trace_positions"], rec["input_ids"], y, desc["max_new_tokens"],

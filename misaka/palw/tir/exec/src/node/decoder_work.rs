@@ -389,6 +389,25 @@ fn verify_work_leaf(
     Ok(())
 }
 
+/// Check whether generation continued past an authenticated EOS in Answer.
+pub fn check_ticket_interior_eos(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], mut data: &[u8]) -> Result<bool, String> {
+    if data.len() > MAX_READOUT_OPENING_BYTES || take(&mut data, 8)? != b"PALWEOS1" {
+        return Err("invalid interior answer opening".into());
+    }
+    let (counts, roots) = headers(spec, attempt, ticket, &mut data)?;
+    let desc = read_descriptor(spec, &mut data)?;
+    let index = u64::from(u32::from_le_bytes(array(&mut data)?));
+    if index + 1 >= counts[1] {
+        return Err("expected a non-final answer position".into());
+    }
+    let token = array::<4>(&mut data)?;
+    verify_work_leaf(spec, attempt, 2, counts[1], index, &token, roots[1], &mut data)?;
+    if !data.is_empty() {
+        return Err("trailing interior answer opening".into());
+    }
+    Ok(desc.eos == Some(u32::from_le_bytes(token)))
+}
+
 /// Open the last answer and the terminal Trace record. Earlier answer tokens are outside this local check.
 pub fn check_ticket_end(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], mut data: &[u8]) -> Result<TerminalOutcome, String> {
     if data.len() > MAX_READOUT_OPENING_BYTES || take(&mut data, 8)? != b"PALWEND1" {

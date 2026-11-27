@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 
 from check_decoder_work import require
-from export_ticket_tile import export, export_logit_program, export_position_token, opening_for_claim, select_opening
+from export_ticket_tile import export, export_end, export_interior_token, export_logit_program, export_position_token, opening_for_claim, select_opening
 
 
 MATERIAL = {"program.bin": 1 << 20, "selected.bin": 6519, "challenger.bin": 6519, "answer.path": 32 * 64}
@@ -21,6 +21,10 @@ def court_command(args, position, selected, challenger):
 
 
 def verify_bundle(args, work):
+    with args.bundle.open("rb") as stream:
+        terminal = {b"PALWEND1": "check-end", b"PALWEOS1": "check-interior-eos"}.get(stream.read(8))
+    if terminal:
+        return subprocess.run([args.checker, terminal, args.bundle, args.spec, args.attempt, args.ticket]).returncode
     limits = {**MATERIAL, "decision.json": 4096}
     require(args.bundle.stat().st_size <= sum(limits.values()) + 4096, "oversized decision bundle")
     with zipfile.ZipFile(args.bundle) as bundle:
@@ -51,9 +55,26 @@ def inspect(args, work):
             "record differs from pinned attempt or Ticket")
     require(local["input_ids"] == original["input_ids"] and original["input_ids"], "different or empty input")
     pair = next(((i, a, b) for i, (a, b) in enumerate(zip(original["generated"], local["generated"])) if a != b), None)
+    tokens = original["generated"]
+    eos = claim["decoder_spec"]["eos"]
+    interior = next((i for i, token in enumerate(tokens[:-1]) if token == eos), None)
+    if interior is not None or (pair is None and (tokens != local["generated"] or original["work"]["stop"] != local["work"]["stop"])):
+        if interior is None:
+            data, command = export_end(claim, args.record), "check-end"
+        else:
+            data, command = export_interior_token(claim, args.record, interior), "check-interior-eos"
+        path = work / "terminal.bin"
+        path.write_bytes(data)
+        checked = subprocess.run([args.checker, command, path, args.spec, args.attempt, args.ticket], capture_output=True, text=True)
+        require(checked.returncode == 2, "terminal contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
+        if args.evidence:
+            with tempfile.NamedTemporaryFile(dir=args.evidence.parent) as output:
+                output.write(data)
+                output.flush()
+                os.link(output.name, args.evidence)
+        return dict(record=args.record, kind=command, coordinates=[], interior_position=interior, court_exit=2,
+                    court_result=checked.stderr.strip())
     if pair is None:
-        if len(original["generated"]) != len(local["generated"]):
-            raise ValueError("answers have a common prefix and different lengths: check the terminal opening")
         raise ValueError("no differing token decision in these answers")
     decision, selected, challenger = pair
     position = len(original["input_ids"]) - 1 + decision
@@ -106,7 +127,7 @@ if __name__ == "__main__":
     prepare.add_argument("--record", type=int, default=0)
     mode = prepare.add_mutually_exclusive_group()
     mode.add_argument("--coordinates", action="store_true", help="report the tile coordinates for an opening replay")
-    mode.add_argument("--evidence", type=Path, help="save the verified Court inputs in a new ZIP file")
+    mode.add_argument("--evidence", type=Path, help="save the verified Court inputs as a decision ZIP or native terminal opening")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="palw-decision-") as temp:
