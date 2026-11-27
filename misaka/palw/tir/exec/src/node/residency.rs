@@ -585,9 +585,19 @@ impl TirWeightStoreV1 {
         cache_limit: u64,
         rules: TirTierRulesV1,
     ) -> Result<TirResidencyArithmeticV1, String> {
+        let policy = TirResidencyPolicyV1::HybridBytes { budget_bytes: budget, cache_bytes: cache_limit };
+        Self::projection_weight_quote(container, policy, rules)
+    }
+
+    /// Use the same projection placement as artifact open, including a reusable per-layer slab.
+    pub fn projection_weight_quote(
+        container: &PalwTirContainerV1,
+        policy: TirResidencyPolicyV1,
+        rules: TirTierRulesV1,
+    ) -> Result<TirResidencyArithmeticV1, String> {
         let tiers = TirTiersV1::of(&container.program, rules);
         let mut a = tiers.arithmetic();
-        super::projection_store::ProjectionStore::placement(&container.program, &tiers, &mut a, budget, cache_limit)?;
+        super::projection_store::ProjectionStore::placement(&container.program, &tiers, &mut a, policy)?;
         Ok(a)
     }
 
@@ -603,8 +613,8 @@ impl TirWeightStoreV1 {
         let tiers = TirTiersV1::of(program, rules);
         let mut a = tiers.arithmetic();
         let Some(budget) = policy.budget_for(a.weight_bytes) else { return Ok(TirStoreOpenV1::PageCache) };
-        let selected = if let Some(cache_limit) = policy.projection_cache_limit() {
-            Some(super::projection_store::ProjectionStore::placement(program, &tiers, &mut a, budget, cache_limit)?)
+        let selected = if policy.projection_cache_limit().is_some() {
+            Some(super::projection_store::ProjectionStore::placement(program, &tiers, &mut a, policy)?)
         } else {
             None
         };
@@ -627,11 +637,7 @@ impl TirWeightStoreV1 {
         }
         let placement = super::memory::standalone_weight_lease(budget)?;
         let mut projections = match selected {
-            Some(selected) => super::projection_store::ProjectionStore::allocate(
-                selected,
-                a.projection_tile_bytes,
-                matches!(policy, TirResidencyPolicyV1::LayerCachedBytes { .. }).then_some(a.projection_cache_bytes),
-            )?,
+            Some(selected) => super::projection_store::ProjectionStore::allocate(selected, a.projection_tile_bytes)?,
             None => Default::default(),
         };
         // The inventory's own refusals first (an instance past 4 GiB, a leaf count past u32): the pass

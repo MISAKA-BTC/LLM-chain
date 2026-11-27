@@ -275,11 +275,21 @@ history once, appends rows in position order, and publishes the batch after the
 last layer succeeds. A failed tile restores its starting position and visible
 histories. The decision that predicts the first output still runs separately.
 
-With `--projection-cache-bytes`, this mode reuses the same cache allowance at
-each layer. The first position can fill it with complete projection rows, which
-later positions in that layer can read from memory. Carry buffers for the
+With a stated weight budget and at least two positions in the effective batch,
+the runtime allocates a reusable projection cache from the remaining weight
+budget after pinned weights, routed weights, in-flight work and the streaming
+tile. Its size is capped by the largest set of rows that can share the cache
+at one time (one layer, or the global projections). The
+first position fills it with complete rows and later positions in that layer
+read them from memory. Set `--projection-cache-bytes` to a smaller byte limit
+to cap this allocation, or to zero to disable it. The same policy is used by
+`plan`, `replay` and `trace`. Carry buffers for the
 batched positions enter the host reservation before execution. The default
 batch size is one.
+
+For the nine-token 8B verification run with a 64 MiB weight budget, automatic
+placement cut logical projection reads from 63.13 GB to 52.86 GB at the same
+peak host reservation. [Measured reads and invocation arguments](../../../evidence/palw/pgm1-qf1-runtime/automatic-layer-cache.json)
 
 Original production and verification stage committed records in one buffer per
 position within the current batch. The runtime derives the sizes from the

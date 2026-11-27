@@ -59,6 +59,7 @@ impl LayerCache {
 pub(super) struct ProjectionPlacement {
     params: BTreeSet<u16>,
     prefixes: BTreeMap<(u16, Option<u16>), usize>,
+    layer_bytes: Option<u64>,
 }
 
 impl ProjectionStore {
@@ -66,9 +67,10 @@ impl ProjectionStore {
         p: &TirProgramV1,
         tiers: &TirTiersV1,
         a: &mut TirResidencyArithmeticV1,
-        budget: u64,
-        cache_limit: u64,
+        policy: super::TirResidencyPolicyV1,
     ) -> Result<ProjectionPlacement, String> {
+        let cache_limit = policy.projection_cache_limit().ok_or("expected streamed projection policy")?;
+        let budget = policy.budget_for(a.weight_bytes).ok_or("missing projection budget")?;
         let selected = Self::eligible(p);
         let mut largest_row = 0;
         let mut largest_tensor = 0;
@@ -104,6 +106,24 @@ impl ProjectionStore {
         // projections have priority over projections used only at readout.
         let mut remaining = cache_limit.min(a.routed_capacity(budget).saturating_sub(a.routed_bytes));
         let mut prefixes = BTreeMap::new();
+        if matches!(policy, super::TirResidencyPolicyV1::LayerCachedBytes { .. }) {
+            // Only one owner can occupy the slab at a time. Round to whole
+            // rows independently for each possible owner before taking the max.
+            let mut owners = BTreeMap::<Option<u16>, u64>::new();
+            for &j in &selected {
+                let t = &tiers.params[j as usize];
+                let width = u64::from(p.params[j as usize].shape[1]);
+                for &layer in &t.instances {
+                    let used = owners.entry(layer).or_default();
+                    if width != 0 {
+                        let bytes = (remaining - *used).min(t.instance_bytes);
+                        *used += bytes / width * width;
+                    }
+                }
+            }
+            a.projection_cache_bytes = owners.into_values().max().unwrap_or(0);
+            return Ok(ProjectionPlacement { params: selected, prefixes, layer_bytes: Some(a.projection_cache_bytes) });
+        }
         for layered in [true, false] {
             for &j in &selected {
                 if remaining == 0 {
@@ -124,16 +144,16 @@ impl ProjectionStore {
                 }
             }
         }
-        Ok(ProjectionPlacement { params: selected, prefixes })
+        Ok(ProjectionPlacement { params: selected, prefixes, layer_bytes: None })
     }
 
-    pub fn allocate(placement: ProjectionPlacement, tile_bytes: u64, layer_cache: Option<u64>) -> Result<Self, String> {
+    pub fn allocate(placement: ProjectionPlacement, tile_bytes: u64) -> Result<Self, String> {
         let mut tile = Vec::new();
         let len = usize::try_from(tile_bytes).map_err(|_| "projection tile exceeds address space")?;
         tile.try_reserve_exact(len).map_err(|_| "cannot allocate projection tile")?;
         tile.resize(len, 0);
         let mut prefixes = BTreeMap::new();
-        if let Some(bytes) = layer_cache {
+        if let Some(bytes) = placement.layer_bytes {
             let len = usize::try_from(bytes).map_err(|_| "layer cache exceeds address space")?;
             let mut data = Vec::new();
             data.try_reserve_exact(len).map_err(|_| "cannot allocate layer projection cache")?;
@@ -181,6 +201,36 @@ impl ProjectionStore {
 mod tests {
     use super::*;
     use misaka_palw_tir::{TirError, TirErrorKind};
+
+    #[test]
+    fn layer_slab_reserves_only_the_largest_owner_and_rounds_to_whole_rows() {
+        use super::super::TirResidencyPolicyV1;
+        use misaka_palw_tir::{builder::ProgramBuilder, program::HISTORY_BOUND_V1_SMALL};
+
+        let mut p = ProgramBuilder::new(8, HISTORY_BOUND_V1_SMALL);
+        let w = p.param("projection", DType::I8, &[4, 8], true);
+        let x = p.konst(DType::I16, &[8, 1], &[1; 8]);
+        let pre = p.block("pre", vec![]).finish(&[]);
+        let mut body = p.block("body", vec![]);
+        let y = body.matmul(w, x, DType::I64);
+        body.commit(y);
+        let body = body.finish(&[]);
+        let mut post = p.block("post", vec![]);
+        let y = post.cast(Ref::Input(0), DType::I32);
+        let Ref::Node(logits) = post.commit(y) else { unreachable!() };
+        let post = post.finish(&[]);
+        let p = p.finish(pre, vec![body; 4], post, logits);
+        let tiers = TirTiersV1::of(&p, Default::default());
+        for (limit, slab) in [(7, 0), (19, 16), (128, 32)] {
+            let mut a = tiers.arithmetic();
+            let policy = TirResidencyPolicyV1::LayerCachedBytes { budget_bytes: 4096, cache_bytes: limit };
+            let placement = ProjectionStore::placement(&p, &tiers, &mut a, policy).unwrap();
+            assert_eq!(a.projection_bytes, 128);
+            assert_eq!(a.projection_cache_bytes, slab);
+            let allocated = ProjectionStore::allocate(placement, a.projection_tile_bytes).unwrap();
+            assert_eq!(allocated.layer_cache.unwrap().into_inner().unwrap().data.len() as u64, slab);
+        }
+    }
 
     #[test]
     fn layer_cache_indexes_complete_prefixes_and_changes_owner() {
