@@ -58,3 +58,10 @@ RAYON_NUM_THREADS=3 RUST_MIN_STACK=67108864 cargo test --locked -p misaka-palw-s
   --bin palw-qf1-runtime --features metal compare_first_and_warm_qf1_jobs \
   -- --ignored --nocapture --test-threads=1
 ```
+
+上限試験の出力は Python の QF1 参照実装でも照合する。実際の回答長を `--verify-answer-length` に渡した `plan` と、生成側の JSON を用意して下記を実行する。入力・回答・Readout の Root と Ticket を参照 codec で計算し、停止理由・実位置数・Readout chunk 数を検査する。TRACE 件数には対象 program の plan が返した body tile 数を用いる。`--replay` を渡すと、別の全面再実行で得た TRACE Root を含む四 Root と、モデル・tokenizer・出力も照合する。
+
+```sh
+python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
+  "$input_ids" "$producer_report" "$actual_length_plan" --replay "$verifier_report"
+```
