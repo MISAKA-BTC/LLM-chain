@@ -3,6 +3,79 @@
 use super::*;
 use kaspa_consensus_core::{block::Block, palw_state_v2::PalwChainStateV2};
 
+/// Count live rows at one selected tip. Cross-test unions cannot satisfy this
+/// inventory. Legacy and converted markets can coexist under separate owners.
+fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'static str, usize> {
+    use kaspa_consensus_core::{
+        palw_bmr1::{Lot, Purpose},
+        palw_state_v2::{PalwBondKeyV2, PalwClaimSourceV2, palw_court_conviction_offence_id_v1},
+    };
+    let mut rows = std::collections::BTreeMap::from([
+        ("legacyMarket", state.model_markets_iter().count()), ("moe3Market", 0), ("positionBalance", 0),
+        ("permanentLp", 0), ("registrantLot", 0), ("miningLot", 0), ("panelLot", 0), ("gateCLot", 0),
+        ("modelRetirement", 0), ("courtCollection", 0), ("outstandingReceipt", 0),
+    ]);
+    for (model, _) in state.classes_iter() {
+        if let Some(market) = state.moe3_market(*model) {
+            market.effective_reserve().unwrap();
+            *rows.get_mut("moe3Market").unwrap() += 1;
+        }
+        if let Some(record) = state.bmr1_retirement(*model) {
+            assert_eq!(record.ballot.model, *model);
+            *rows.get_mut("modelRetirement").unwrap() += 1;
+        }
+    }
+    let Some(route) = state.kernel_route_state_v1() else { return rows };
+    // The isolated QF1/MAD2 economic owner occupies native table 212.
+    for ((_, key), bytes) in route.aux.range((212, Vec::new())..).take_while(|((table, _), _)| *table == 212) {
+        if let Some(raw) = key.strip_prefix(b"MOE3r").filter(|raw| raw.len() == 64) {
+            let claim = Hash64::from_bytes(raw.try_into().unwrap());
+            if let Some(receipt) = state.moe3_award_receipt(claim) {
+                assert!(state.moe3_work_consumed(receipt.work));
+                if receipt.lp_cash > 0 && receipt.lp_atoms > 0 && state.moe3_market(receipt.model).is_some() {
+                    *rows.get_mut("permanentLp").unwrap() += 1;
+                }
+            }
+        } else if key.starts_with(b"MOE3p") && key.len() == 5 + 64 + 68 {
+            use kaspa_consensus_core::tx::TransactionOutpoint;
+            let model = Hash64::from_bytes(key[5..69].try_into().unwrap());
+            let miner = PalwBondKeyV2(TransactionOutpoint::new(
+                Hash64::from_bytes(key[69..133].try_into().unwrap()), u32::from_be_bytes(key[133..].try_into().unwrap()),
+            ));
+            if state.moe3_position_atoms(model, miner) > 0 {
+                *rows.get_mut("positionBalance").unwrap() += 1;
+            }
+        } else if key.first() == Some(&b'L') && key.len() == 77 {
+            if let Ok(lot) = borsh::from_slice::<Lot>(bytes)
+                && lot.remaining > 0 && state.bmr1_lot(lot.funding, lot.index) == Some(lot) {
+                let category = match lot.purpose {
+                    Purpose::Registrant => "registrantLot", Purpose::Mining => "miningLot",
+                    Purpose::Panel => "panelLot", Purpose::GateC => "gateCLot",
+                };
+                *rows.get_mut(category).unwrap() += 1;
+            }
+        } else if let Some(raw) = key.strip_prefix(b"BMR1/court-collection/").filter(|raw| raw.len() == 64) {
+            let judgement = Hash64::from_bytes(raw.try_into().unwrap());
+            if let Some(collection) = state.bmr1_court_collection(judgement) {
+                assert_eq!(judgement, palw_court_conviction_offence_id_v1(&collection.funding.0, &collection.claim));
+                if collection.offence.collected > 0 {
+                    *rows.get_mut("courtCollection").unwrap() += 1;
+                }
+            }
+        } else if key.len() == 129 && key[0] == b'U' {
+            let model = Hash64::from_bytes(key[1..65].try_into().unwrap());
+            let id = Hash64::from_bytes(key[65..].try_into().unwrap());
+            if let Some(claim) = state.claim(&id)
+                && claim.class_id == model && borsh::from_slice::<PalwBondKeyV2>(bytes).ok() == Some(claim.bond)
+                && let PalwClaimSourceV2::FreePrompt { quanta, spent } = &claim.source
+                && spent.len() < *quanta as usize {
+                *rows.get_mut("outstandingReceipt").unwrap() += 1;
+            }
+        }
+    }
+    rows
+}
+
 pub(in crate::pipeline::virtual_processor::tests) async fn compare_launch_transition(
     prefix: &TestConsensus,
     cfg: &Config,
@@ -95,9 +168,11 @@ pub(in crate::pipeline::virtual_processor::tests) async fn compare_launch_transi
         let rows = wire_rows(&archive);
         assert!(!rows.is_empty());
         assert_eq!(rows, wire_rows(&receiver));
+        let inventory = economic_inventory(&left);
+        assert_eq!(inventory, economic_inventory(&right));
         let digest = Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(&rows).unwrap()).into());
         eprintln!("launch economy {}", serde_json::json!({
-            "stage": stage, "economic": economic, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
+            "stage": stage, "economic": economic, "inventory": inventory, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
             "utxoRows": rows.len(), "allUtxoRowsSha3_512": digest,
             "archiveJournal": market_journal_usage(&archive), "prunedJournal": market_journal_usage(&receiver),
         }));

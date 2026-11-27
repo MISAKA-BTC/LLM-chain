@@ -166,6 +166,11 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
             raise RuntimeError('missed node directories during sampling')
         if tuple(boundaries) != expected:
             raise RuntimeError(f'missing media observation boundaries: {set(expected) - boundaries.keys()}')
+        # The rollback can legitimately remove the tested record. All positive
+        # classes must coexist on A, on cold reopen, and again after reapply.
+        same_ledger = fixture == 'retirement' and all(
+            bool(point['inventory']) and all(count > 0 for count in point['inventory'].values())
+            for point in checkpoints if point['stage'] in ('fresh-ibd', 'cold-reopen', 'reapply'))
         phases = {}
         for phase in operations:
             before, after = (boundaries[f'{phase}-{edge}'] for edge in ('start', 'end'))
@@ -175,7 +180,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
                 peakVolumeUsedIncreaseBytes=before['volumeFreeBytes'] - min(row['volumeFreeBytes'] for row in window),
                 sampledPrunedPeakAllocatedBytes=max(row['pruned'] for row in window),
                 prunedAllocatedChangeBytes=after['inodeAllocatedBytes']['pruned'] - before['inodeAllocatedBytes']['pruned'])
-        return dict(test=test, exitCode=worker.returncode, boundaries=boundaries, phases=phases,
+        return dict(test=test, exitCode=worker.returncode, fullEconomicInventory=same_ledger, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth,
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
@@ -193,8 +198,12 @@ if __name__ == '__main__':
     parser.add_argument('binary', type=Path)
     parser.add_argument('scratch_parent', type=Path)
     parser.add_argument('--fixture', choices=('market', 'retirement'), default='market')
+    parser.add_argument('--require-all-assets', action='store_true',
+                        help='require all launch asset classes on the same restored and reapplied ledger')
     parser.add_argument('--output', type=Path, help='write complete evidence to a new JSON file')
     args = parser.parse_args()
+    if args.require_all_assets and args.fixture != 'retirement':
+        parser.error('--require-all-assets requires an economic transition fixture')
     report = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), fixture=args.fixture)
     encoded = json.dumps(report, indent=2)
     if args.output:
@@ -202,3 +211,5 @@ if __name__ == '__main__':
             stream.write(encoded + '\n')
     else:
         print(encoded)
+    if args.require_all_assets and not report['fullEconomicInventory']:
+        raise SystemExit('incomplete economic inventory; see checkpoint counts')
