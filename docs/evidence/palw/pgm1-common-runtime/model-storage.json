@@ -1,0 +1,102 @@
+{
+  "scope": "Filesystem-reported logical and allocated bytes of pinned runtime artifacts and tokenizers at measurement. Files may share blocks. The Dense 135M candidate trial also sampled these inputs at publication and reproduced the known records and Readout.",
+  "models": [
+    {
+      "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+      "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+      "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+      "model_storage": {
+        "artifact": {
+          "logical_bytes": 180336256,
+          "allocated_bytes": 180338688
+        },
+        "tokenizer": {
+          "logical_bytes": 2104556,
+          "allocated_bytes": 2105344
+        }
+      }
+    },
+    {
+      "model": "if001/tiny_mixtral_ja_instruction",
+      "revision": "d57642b9391aa39abb1c1100303d34b383da499a",
+      "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "tokenizer_sha256": "525fac6c78288d1334ece7e0300bb6554e71aaa818e71993da5fe86a35ee0717",
+      "model_storage": {
+        "artifact": {
+          "logical_bytes": 306189176,
+          "allocated_bytes": 306192384
+        },
+        "tokenizer": {
+          "logical_bytes": 2216348,
+          "allocated_bytes": 2220032
+        }
+      }
+    },
+    {
+      "model": "HuggingFaceTB/SmolLM2-360M-Instruct",
+      "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+      "decoder": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+      "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+      "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+      "model_storage": {
+        "artifact": {
+          "logical_bytes": 436395264,
+          "allocated_bytes": 436396032
+        },
+        "tokenizer": {
+          "logical_bytes": 2104556,
+          "allocated_bytes": 2105344
+        }
+      }
+    }
+  ],
+  "dense_trial": {
+    "runtime_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+    "jobs_sha256": "646dd2a1bcff0359e54ee6018a2fb9de0ea0e44f99e4925315acbf116be97be3",
+    "records_sha256": "3e0e810b3b6eec0730ea76112d2bd9a1647829f46c662933ea29089ec34904c5",
+    "readout_sha256": "e72d3259735553af96cff429ae71eff53c75c7f6ffbaa01a649e379a5bd9ffb1",
+    "model_storage": {
+      "artifact": {
+        "logical_bytes": 180336256,
+        "allocated_bytes": 180338688
+      },
+      "tokenizer": {
+        "logical_bytes": 2104556,
+        "allocated_bytes": 2105344
+      }
+    },
+    "published_storage": {
+      "producer": {
+        "budget_bytes": null,
+        "logical_bytes": 41708,
+        "retained_charge_bytes": null,
+        "allocated_bytes": 45056,
+        "files": {
+          "readout.i32le": {
+            "logical_bytes": 18432,
+            "allocated_bytes": 20480
+          },
+          "report.json": {
+            "logical_bytes": 23276,
+            "allocated_bytes": 24576
+          }
+        }
+      },
+      "panel": {
+        "budget_bytes": null,
+        "logical_bytes": 24860,
+        "retained_charge_bytes": null,
+        "allocated_bytes": 28672,
+        "files": {
+          "report.json": {
+            "logical_bytes": 24860,
+            "allocated_bytes": 28672
+          }
+        }
+      }
+    }
+  }
+}

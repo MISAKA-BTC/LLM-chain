@@ -4,7 +4,6 @@ use super::{
     TirArtifactV1,
     decoder_spec::DecoderSpec,
     decoder_work::{check_position_token, open_ticket_tile},
-    inventory::TirByteSourceV1,
 };
 use kaspa_consensus_core::{
     Hash64,
@@ -162,25 +161,30 @@ fn prepare_parameters(
     if tree.root().as_bytes() != decoder.inventory_root {
         return Err("inventory changed".into());
     }
-    let mut leaves = BTreeSet::new();
+    let mut pieces = BTreeMap::new();
     evaluate(p, &mut |j, l, i| {
         let (leaf, offset) = coords(p, tree.index(), j, l, i)?;
-        leaves.insert(leaf);
-        if leaves.len() > MAX_PIECES {
-            return Err("parameter operand budget exceeded".into());
-        }
+        let count = pieces.len();
+        let piece = match pieces.entry(leaf) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                if count >= MAX_PIECES {
+                    return Err("parameter operand budget exceeded".into());
+                }
+                entry.insert(tree.open_with(p, model, leaf).ok_or("missing parameter piece")?)
+            }
+        };
         let dtype = p.params[j as usize].dtype;
-        let mut buf = [0; 16];
-        model.read_bytes(j, l, offset, &mut buf[..dtype.width()])?;
-        Ok(dtype.decode_le(&buf[..dtype.width()]))
+        let start = offset.checked_sub(u64::from(piece.operand.row_start)).ok_or("invalid piece")?;
+        let at = usize::try_from(start).map_err(|_| "invalid offset")?;
+        Ok(dtype.decode_le(piece.operand.bytes.get(at..at + dtype.width()).ok_or("invalid parameter range")?))
     })?;
     let mut out = tag.to_vec();
     field(&mut out, &decoder.encode())?;
     field(&mut out, frame)?;
     field(&mut out, &model.header().program)?;
-    out.push(leaves.len() as u8);
-    for leaf in leaves {
-        let op = tree.open_with(p, model, leaf).ok_or("missing parameter piece")?;
+    out.push(pieces.len() as u8);
+    for (leaf, op) in pieces {
         out.extend(leaf.to_le_bytes());
         out.extend(op.operand.bytes);
         for h in op.path {

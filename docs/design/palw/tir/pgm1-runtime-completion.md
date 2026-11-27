@@ -38,6 +38,8 @@ SmolLM2-135M と日本語 Mixtral の候補ごとに、元の HF revision・重�
 
 別サイズの SmolLM2-360M も同じ資料生成経路で処理した。artifact・実行仕様・固定 target 付き試行は 360M 自身のものを照合し、同じ質問の整数版と FP32 版は両方 4/6。32 試行の連続運転・Readout ペア比較は 360M の測定資料が揃うまで UNKNOWN とする。[SmolLM2-360M の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense-360m.json)
 
+候補試験は実行に使った PALW artifact と tokenizer を SHA-256 で再照合し、それぞれのファイル長とファイルシステムの割当バイト数を報告する。生成側・Panel が保存した出力は別計上する。3 候補を同じ方法で測り、SmolLM2-135M は実採掘入力の全記録と Readout を照合して公開時の値も確認した。[モデル別の論理容量・割当容量と公開出力](../../../evidence/palw/pgm1-common-runtime/model-storage.json)
+
 共通 worker の候補試験を実行した後、次のコマンドでローカル測定を対象へ結び付ける。品質、連続運転、Readout 比較の各入力は任意で、省略した測定は UNKNOWN となる。descriptor の正規バイト列・フレーム・生成規則を再構成し、測定資料間の識別子、短答の採点、同じ試行の出力と Ticket、Readout ペア数を照合する。
 
 ```sh
@@ -342,6 +344,8 @@ Llama fixture の 96 件・6,528 位置で、最後の record の End・Readout�
 ### 出力投影の 1 語を算術再計算する
 
 `projection-indices` は固定済み program から、post block 内で logits に先行する最後の committed 活性ベクトルの全タイルと、指定語の出力タイルを順に返す。Panel はこれらを同じ試行・位置で開く。モデル保有側の `prepare-projection` は認証された活性を使って指定された 1 語だけを参照評価し、実際に読んだ重み・再量子化パラメータの inventory 片と経路を出力する。`check-projection` はモデルファイルを使わず、同一 Ticket に対する各タイルと不変 descriptor に対する各パラメータ片を照合し、同じ語の整数演算を TIR 参照評価器で再計算する。
+
+Court 資料の作成では、一つの演算が同じ重み断片の複数要素を参照しても、断片を初回に読み出して以後の参照と開示に再使用する。保持上限は 16 断片。実モデルの Dense と MoE で最終活性と出力投影の計 4 件を照合し、パラメータ開示の全バイトと独立検査器の再計算値が従来版に一致した。[対象の位置・計算値・開示ダイジェスト](../../../evidence/palw/pgm1-common-runtime/court-parameter-piece-reuse.json)
 
 演算の種類が事前に分からないときは、`--model MODEL` を指定する。元 Ticket に結び付いたタイルの slot、layer、node から pre・layer・post のどこで相違したかを判別し、対応する局所検査を選ぶ。対象入力の追加開示が必要な場合はその座標を返す。算術不一致の資料を保存するときは `--evidence` に新規ファイルを指定する。
 
