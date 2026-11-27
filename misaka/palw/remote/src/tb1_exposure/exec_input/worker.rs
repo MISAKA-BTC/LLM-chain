@@ -1,7 +1,8 @@
 //! Supervision of the verifier's locally configured QF1 process.
 use super::LocalOriginalBody;
 use std::{
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read},
+    os::{fd::{AsRawFd, OwnedFd}, unix::{net::UnixStream, process::CommandExt}},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -14,44 +15,59 @@ pub struct Qf1WorkerPaths<'a> {
     pub runtime_config: &'a Path,
 }
 
-pub(super) fn replay_body(command: &mut Command, deadline: Instant) -> io::Result<LocalOriginalBody> {
-    // A fixed-size result is independent of context length. A temporary file
-    // lets the parent enforce its own deadline even if the child stops reading.
-    const MAX_BODY: u64 = 4096;
-    let mut output = tempfile::tempfile()?;
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
-    let mut child = command.arg("--worker-original-body")
-        .arg("--job-timeout-ms").arg(remaining.as_millis().to_string())
-        .stdin(Stdio::null()).stdout(output.try_clone()?).spawn()?;
+pub(super) fn replay_body(mut command: Command, deadline: Instant) -> io::Result<LocalOriginalBody> {
+    const MAX_BODY: usize = 4096;
+    let remaining = || {
+        deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
+    };
+    let (mut reader, writer) = UnixStream::pair()?;
+    reader.set_nonblocking(true)?;
+    command.arg("--worker-original-body").arg("--job-timeout-ms").arg(remaining()?.as_millis().to_string());
+    let mut child = command.process_group(0).stdin(Stdio::null()).stdout(Stdio::from(OwnedFd::from(writer))).spawn()?;
+    drop(command); // Only the child should keep the write end open.
+    let mut reaped = false;
     let result = (|| {
+        let mut bytes = Vec::new();
+        let mut buf = [0; 1024];
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(io::ErrorKind::TimedOut.into());
+            let timeout = remaining()?.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+            let mut fd = libc::pollfd { fd: reader.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: the reader owns this descriptor and poll receives one entry.
+            let ready = unsafe { libc::poll(&mut fd, 1, timeout) };
+            if ready == 0 { continue; }
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted { continue; }
+                return Err(error);
             }
-            if output.metadata()?.len() > MAX_BODY {
-                return Err(io::Error::other("QF1 worker exceeded the Original body size limit"));
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) if n <= MAX_BODY - bytes.len() => bytes.extend_from_slice(&buf[..n]),
+                Ok(_) => return Err(io::Error::other("QF1 worker exceeded the Original body size limit")),
+                Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => continue,
+                Err(e) => return Err(e),
             }
+        }
+        loop {
+            let left = remaining()?;
             if let Some(status) = child.try_wait()? {
+                reaped = true;
                 if !status.success() {
                     return Err(io::Error::other(format!("QF1 replay worker exited with {status}")));
                 }
                 break;
             }
-            std::thread::sleep(remaining.min(Duration::from_millis(20)));
-        }
-        output.seek(SeekFrom::Start(0))?;
-        let mut bytes = Vec::new();
-        output.take(MAX_BODY + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BODY {
-            return Err(io::Error::other("oversized QF1 worker result"));
+            std::thread::sleep(left.min(Duration::from_millis(20)));
         }
         serde_json::from_slice(&bytes).map_err(io::Error::other)
     })();
-    if result.is_err() {
+    if result.is_err() && !reaped {
+        // The unreaped leader reserves this process-group ID. Cancel GPU helpers
+        // that inherited the group before waiting for the leader.
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -70,7 +86,7 @@ mod tests {
         let run = |script: &str, budget| {
             let mut child = Command::new("/bin/sh");
             child.args(["-c", script, "worker"]).env("BODY", serde_json::to_string(&body).unwrap());
-            replay_body(&mut child, Instant::now() + budget)
+            replay_body(child, Instant::now() + budget)
         };
         let budget = Duration::from_secs(5);
         assert_eq!(run("printf '%s' \"$BODY\"", budget).unwrap(), body);
@@ -78,6 +94,18 @@ mod tests {
         assert!(run("printf '{'", budget).is_err());
         assert!(run("printf '%5000s' ''", budget).is_err());
         assert_eq!(run("exec sleep 5", Duration::from_millis(30)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn rejected_response_releases_descendant_handles() {
+        let (mut probe, inherited) = UnixStream::pair().unwrap();
+        probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 5 & printf '%5000s' ''; wait", "worker"])
+            .stderr(Stdio::from(OwnedFd::from(inherited)));
+        let err = replay_body(command, Instant::now() + Duration::from_secs(5)).unwrap_err();
+        assert!(err.to_string().contains("size limit"));
+        assert_eq!(probe.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
@@ -107,7 +135,7 @@ mod tests {
         }
         command.arg(body.roots[0].to_string()).arg("--verify-original").arg(body.counts[1].to_string())
             .arg(faster_hex::hex_string(&body.ticket)).arg("--verify-trace-count").arg(body.counts[3].to_string());
-        assert_eq!(replay_body(&mut command, Instant::now() + Duration::from_secs(300)).unwrap(), body);
+        assert_eq!(replay_body(command, Instant::now() + Duration::from_secs(300)).unwrap(), body);
     }
 
 }

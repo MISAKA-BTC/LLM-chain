@@ -332,8 +332,8 @@ impl LocalReplayDraw {
     ) -> io::Result<[u8; 64]> {
         let mut tokens = tempfile::NamedTempFile::new()?;
         serde_json::to_writer(tokens.as_file_mut(), input.tokens())?;
-        let mut command = self.published_worker_command(native, input, key, paths, tokens.path())?;
-        let replay = worker::replay_body(&mut command, deadline)?;
+        let command = self.published_worker_command(native, input, key, paths, tokens.path())?;
+        let replay = worker::replay_body(command, deadline)?;
         let (body, owner) = read_published_qf1_original(native, self.receipt)?;
         if replay != body || input.read_qf1_original(native, self.receipt, &body, &owner)? != self.original {
             return Err(invalid("worker replay differs from published PANEL Original"));
