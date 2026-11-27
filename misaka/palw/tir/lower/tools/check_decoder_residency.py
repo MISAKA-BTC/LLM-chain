@@ -160,6 +160,19 @@ def check_greedy_fixture(binaries, work, artifact, products, generate, replay_ar
     offline = [sys.executable, "-B", tool, "verify", bundle, binaries / checker, *args[-3:]]
     assert subprocess.run(offline, capture_output=True).returncode == 2
     assert subprocess.run([*offline[:-1], "00" * 32], capture_output=True).returncode == 1
+    # A separately replayed record zero must also adjudicate the same claim at batch index one.
+    batched = deepcopy(disputed)
+    batched["records"] = [multi["records"][1], disputed["records"][0]]
+    disputed_path.write_text(json.dumps(batched))
+    replay_path.write_text(json.dumps(dict(multi, records=multi["records"][:1])))
+    assigned = work / "assigned-decision.zip"
+    assert subprocess.run([*args, "--record", "1", "--assigned-panel", "--evidence", assigned], capture_output=True).returncode == 1
+    assert not assigned.exists()
+    replay_path.write_text(json.dumps(dict(multi, records=[rec], trace_openings=[o for o in multi["trace_openings"] if o["record"] == 0])))
+    assert json.loads(subprocess.check_output([*args, "--record", "1", "--assigned-panel", "--evidence", assigned]))["court_exit"] == 2
+    assert subprocess.run([assigned if item == bundle else item for item in offline], capture_output=True).returncode == 2
+    replay_path.write_text(json.dumps(multi))
+    disputed_path.write_text(json.dumps(disputed))
     unchanged = bundle.read_bytes()
     assert subprocess.run([*args, "--evidence", bundle], capture_output=True).returncode == 1 and bundle.read_bytes() == unchanged
     wrong_ticket = [*args[:-1], "00" * 32, "--evidence", work / "wrong.zip"]
@@ -1391,6 +1404,19 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
                     assert result["status"] == "different-readout" and result["coordinate"] == selected["coordinate"]
                     assert source["trace_opening"] == opened["trace_opening"] and source["records"][1]["work"]["ticket"] == pinned
                     selected = result
+                    solo = dict(opened, records=[opened["records"][1]], trace_opening=dict(opened["trace_opening"], record=0))
+                    local_file, solo_file, solo_rows = (work / name for name in ("batch-claim.json", "solo-panel.json", "solo-rows"))
+                    local_file.write_text(json.dumps(without))
+                    solo_file.write_text(json.dumps(solo))
+                    solo_rows.write_bytes(raw[lengths[0] * framed_spec["width"] * 4:])
+                    portable = work / "solo-panel.zip"
+                    cmd = [sys.executable, "-B", Path(__file__).with_name("localize_decoder_trace.py"),
+                           local_file, solo_file, binaries / checker, framed_spec["digest"], attempts[1], pinned,
+                           opened["records"][1]["work"]["ticket"], "--record", "1", "--assigned-panel",
+                           "--claim-readout", stream_file, "--panel-readout", solo_rows, "--evidence", portable]
+                    localized = json.loads(subprocess.check_output(cmd))
+                    assert localized["coordinate"] == result["coordinate"] and localized["panel_record"] == 0 and "court_result" in localized
+                    portable.unlink()
             try:
                 save_readout_dispute(report, selected, stream_file, binaries / checker, framed_spec["digest"],
                                      attempts[1], pinned, evidence, work)

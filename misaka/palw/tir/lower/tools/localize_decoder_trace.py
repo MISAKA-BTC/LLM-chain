@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from decoder_report import selected_report
+from decoder_report import panel_report, selected_report
 from check_decoder_work import check_descriptor, require
 from export_ticket_tile import export, export_logit_program, export_position_token, export_readout, export_record_tiles, export_prefix, find_opening, position_prefixes, select_opening, tile_suffix
 
@@ -339,6 +339,7 @@ if __name__ == "__main__":
     for name in ("spec", "attempt", "claim_ticket", "panel_ticket"):
         parser.add_argument(name, help="independently pinned " + name)
     parser.add_argument("--record", type=int, default=0)
+    parser.add_argument("--assigned-panel", action="store_true", help="use a singleton Panel replay for the original claim batch record")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--model", type=Path, help="select the arithmetic checker for the localized pre, layer or post tile")
     mode.add_argument("--post-model", type=Path, help="plan or check the localized post-block activation or output projection")
@@ -356,7 +357,7 @@ if __name__ == "__main__":
             answer_lengths = [] if args.claim_readout else None
             claim = selected_report(args.claim, args.record, answer_lengths=answer_lengths)
             panel_lengths = [] if args.panel_readout else None
-            panel = selected_report(args.panel, args.record, answer_lengths=panel_lengths)
+            panel = panel_report(args.panel, args.record, assigned=args.assigned_panel, answer_lengths=panel_lengths)
             result = localize(claim, panel, args.record,
                               args.spec, args.attempt, [args.claim_ticket, args.panel_ticket], args.checker, Path(tmp))
             if (args.panel_readout and result["status"] == "matching-position-prefix"
@@ -382,6 +383,8 @@ if __name__ == "__main__":
                 elif args.evidence:
                     result["court_result"] = save_readout_dispute(claim, result, args.claim_readout, args.checker,
                                                                   *pins, args.evidence, directory, answer_lengths)
+        if args.assigned_panel:
+            result["panel_record"] = 0
         print(json.dumps(result, indent=2))
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

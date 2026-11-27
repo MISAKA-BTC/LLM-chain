@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from decoder_report import selected_report
+from decoder_report import panel_report, selected_report
 from check_decoder_work import require
 from export_ticket_tile import export, export_end, export_interior_token, export_logit_program, export_position_token, find_opening, opening_for_claim
 
@@ -77,7 +77,7 @@ def verify_bundle(args, work):
 
 def inspect(args, work):
     claim = selected_report(args.claim, args.record)
-    panel = selected_report(args.panel, args.record)
+    panel = panel_report(args.panel, args.record, assigned=args.assigned_panel)
     require(claim["decoder_spec"] == panel["decoder_spec"] and claim["decoder_spec"]["digest"] == args.spec,
             "decoder differs from pinned specification")
     require(0 <= args.record < min(len(panel["records"]), len(claim["records"])), "unknown record")
@@ -169,6 +169,7 @@ if __name__ == "__main__":
         for name in ["spec", "attempt", "ticket"]:
             command.add_argument(name, help="independently pinned " + name)
     prepare.add_argument("--record", type=int, default=0)
+    prepare.add_argument("--assigned-panel", action="store_true", help="use a singleton Panel replay for the original claim batch record")
     mode = prepare.add_mutually_exclusive_group()
     mode.add_argument("--coordinates", action="store_true", help="report the tile coordinates for an opening replay")
     mode.add_argument("--evidence", type=Path, help="save the verified Court inputs as a decision ZIP or native terminal opening")
@@ -177,6 +178,9 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="palw-decision-") as temp:
             if args.action == "verify":
                 raise SystemExit(verify_bundle(args, Path(temp)))
-            print(json.dumps(inspect(args, Path(temp)), indent=2))
+            result = inspect(args, Path(temp))
+            if args.assigned_panel:
+                result["panel_record"] = 0
+            print(json.dumps(result, indent=2))
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

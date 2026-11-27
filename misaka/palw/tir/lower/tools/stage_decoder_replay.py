@@ -57,8 +57,9 @@ def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_targe
                 check(single, fixed_job, dst, spec, fixed_target)
             except ValueError as error:
                 raise ValueError(f"source record {index}: {error}") from error
-        (bundle / "report.json").write_text(json.dumps(single))
-        (bundle / "jobs.json").write_text(json.dumps(fixed_job))
+        for name, document in (("report.json", single), ("jobs.json", fixed_job)):
+            with (bundle / name).open("w", encoding="utf-8") as output:
+                json.dump(document, output)
         bundle.rename(destination)
     return {"source_record": index, "replay_record": 0, "attempt": attempt, "ticket": ticket, "rows": count}
 

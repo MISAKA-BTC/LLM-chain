@@ -1,0 +1,25 @@
+{
+  "scope": "Trained SmolLM2-360M. Original last claim compared with a separately executed Metal singleton. For the negative case the first opened claim was moved to the last batch position, its first Readout lane altered and its Ticket resealed. Panel opening remained at record zero.",
+  "matching": {
+    "record": 31,
+    "status": "matching-readout",
+    "decisions": 8,
+    "width": 960,
+    "panel_record": 0
+  },
+  "disputed": {
+    "record": 31,
+    "status": "different-readout",
+    "coordinate": "31,101,8960",
+    "decision": 0,
+    "lane": 0,
+    "court_result": "authenticated Readout mismatch at lane 0: trace -199828, Readout -199827",
+    "panel_record": 0
+  },
+  "decoder": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+  "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+  "ticket": "c0ce301524b9536ff15f4c8ea6d67859b7a5a280e574c349b6d620a01cc774ec",
+  "panel_ticket": "cee30834363bf2b9b49d159d9f2c4a06da0b1e7bbb22c7009048ba80bf81bc48",
+  "correct_ticket_exit": 2,
+  "other_ticket_exit": 1
+}

@@ -122,3 +122,29 @@ def selected_report(path, index, *, answer_lengths=None):
     if index >= len(records):
         raise ValueError("unknown record")
     return dict(reader.metadata, records=records)
+
+
+def panel_report(path, index, *, assigned=False, answer_lengths=None):
+    """Map a separately replayed singleton panel report to the original claim's batch coordinate."""
+    if not assigned:
+        return selected_report(path, index, answer_lengths=answer_lengths)
+    reader = DecoderReport(path)
+    records = reader.records()
+    record = next(records, None)
+    if record is None or next(records, None) is not None or index < 0:
+        raise ValueError("assigned Panel report must contain one record")
+    report = dict(reader.metadata, records=[record])
+    # The local batch index addresses report data. The authenticated attempt and Ticket
+    # stay intact and are checked by the caller before any opening is used.
+    openings = list(report.get("trace_openings", []))
+    if "trace_opening" in report:
+        openings.append(report["trace_opening"])
+    for opening in openings:
+        if type(opening["record"]) is not int or opening["record"] != 0:
+            raise ValueError("unexpected assigned Panel opening record")
+        opening["record"] = index
+    report["records"][:0] = [None] * index
+    if answer_lengths is not None:
+        answer_lengths.extend([0] * index)
+        answer_lengths.append(len(record["generated"]))
+    return report
