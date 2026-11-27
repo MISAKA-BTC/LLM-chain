@@ -5,13 +5,13 @@ use std::{
     io::{self, Read, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 #[cfg(unix)]
 use std::{
     os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Child, Command, Stdio},
-    sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const READY: &[u8; 8] = b"PGMPRJ01";
@@ -132,20 +132,35 @@ impl Drop for Connection {
     }
 }
 
+/// Completed projection transactions, including work discarded after a position retry.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjectionTransfers {
+    pub requests: u64,
+    pub request_bytes: u64,
+    pub reply_bytes: u64,
+    pub elapsed_us: u64,
+    pub slowest_us: u64,
+}
+
 /// Starts the local helper after QF1 admits the transfer workspace.
 pub struct ProjectionProcess {
     path: PathBuf,
     cap: usize,
+    transfers: Mutex<ProjectionTransfers>,
     #[cfg(unix)]
     connection: Mutex<Option<Connection>>,
 }
 
 impl ProjectionProcess {
+    pub fn transfers(&self) -> ProjectionTransfers {
+        *self.transfers.lock().unwrap()
+    }
+
     pub fn new(path: &Path, cap: NonZeroUsize) -> io::Result<Self> {
         #[cfg(not(unix))]
         return Err(io::Error::other("projection helper requires Unix sockets"));
         #[cfg(unix)]
-        Ok(Self { path: path.to_owned(), cap: tile_limit(cap)?, connection: Mutex::new(None) })
+        Ok(Self { path: path.to_owned(), cap: tile_limit(cap)?, transfers: Mutex::default(), connection: Mutex::new(None) })
     }
 }
 
@@ -188,9 +203,22 @@ impl ProjectionKernel for ProjectionProcess {
             let mut total = 0;
             for (w, dst) in weights.chunks(rows * x.len()).zip(out.chunks_mut(rows)) {
                 check()?;
+                let start = Instant::now();
                 match connection.tile(w, &x_bytes, dst) {
-                    Ok(0) => return Ok(0),
-                    Ok(calls) => total += calls,
+                    Ok(calls) => {
+                        let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let mut stats = self.transfers.lock().unwrap();
+                        stats.requests += 1;
+                        stats.request_bytes += (8 + w.len() + x_bytes.len()) as u64;
+                        stats.reply_bytes += 8;
+                        stats.elapsed_us = stats.elapsed_us.saturating_add(elapsed);
+                        stats.slowest_us = stats.slowest_us.max(elapsed);
+                        if calls == 0 {
+                            return Ok(0);
+                        }
+                        stats.reply_bytes += (dst.len() * 8) as u64;
+                        total += calls;
+                    }
                     Err(e) => {
                         *slot = None;
                         return Err(TirError::new(TirErrorKind::Missing, format!("projection helper: {e}")));

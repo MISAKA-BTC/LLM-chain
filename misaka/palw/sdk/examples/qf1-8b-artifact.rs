@@ -600,6 +600,13 @@ fn replay(
         "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
     });
     if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
+    if let Some(p) = &provider {
+        let t = p.transfers();
+        report["wgpu_projection_transfers"] = json!({
+            "completed_requests":t.requests, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
+            "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us
+        });
+    }
     report["prompt_token_ids_root"] = json!(answer.prompt_token_ids_root.to_string());
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

@@ -582,3 +582,10 @@ transfer and execution workspaces. A row wider than the configured tile
 runs on CPU. Each socket operation has a 30-second inactivity timeout.
 The CLI's process-memory samples describe the parent. Helper RSS, graphics
 driver allocations and shader compilation are outside those samples.
+
+The [one-position QF1 worker runs](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
+record separate producer and verifier executions against the CPU reference.
+The CLI also reports completed socket requests, frame bytes sent and
+received, and total and maximum round-trip time. Those times include
+worker execution, queueing and readback. Completed exchanges can include
+tiles from a position that subsequently retried.

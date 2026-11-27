@@ -114,6 +114,10 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     let mut untouched = [123];
     assert_eq!(process.project(&[0; 9], &[1; 9], &mut untouched, &|| Ok(())).unwrap(), 0);
     assert_eq!(untouched, [123]);
+    let transfers = process.transfers();
+    assert_eq!(transfers.requests, 2);
+    assert_eq!(transfers.request_bytes, 2 * (8 + 8) + 12);
+    assert_eq!(transfers.reply_bytes, 2 * 8 + 3 * 8);
 }
 
 mod projection_frames {
