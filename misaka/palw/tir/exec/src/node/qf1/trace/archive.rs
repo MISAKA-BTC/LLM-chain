@@ -1,6 +1,7 @@
 //! Optional local TRACE material. Each generation has sequential record and
 //! offset files and one sequential digest file per tree level.
 use super::{TraceOpening, TreeBuilder, TreeKind, TreeRoot};
+use kaspa_consensus_core::palw_qf1;
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
@@ -8,13 +9,15 @@ use std::{
 };
 use tempfile::TempDir;
 
-const MAGIC: &[u8; 8] = b"QF1TRC01";
+const TRACE_ONLY: &[u8; 8] = b"QF1TRC01";
+const MAGIC: &[u8; 8] = b"QF1TRC02";
 const IO: usize = 8192;
 const END_BYTES: u64 = 297;
 const MANIFEST_BYTES: u64 = 8 + 32 + 4 * (8 + 64) + 32;
 
 pub(super) struct Plan {
     parent: PathBuf,
+    values: u64,
     records: u64,
     count: u64,
     padded: u64,
@@ -43,16 +46,23 @@ pub fn retained_trace_file_bytes(body_bytes: u64, chunks: u32, max_leaves: u64) 
     Ok(Shape::new(body_bytes, chunks, max_leaves)?.total)
 }
 
+/// Canonical token and Readout leaves saved with a complete generation.
+pub fn retained_value_bytes(prompt: u32, limit: u32) -> Result<u64, &'static str> {
+    palw_qf1::check_capacity(prompt, limit)?;
+    Ok(4 * (u64::from(prompt) + u64::from(limit)) + 64)
+}
+
 impl Plan {
-    pub(super) fn new(parent: &Path, budget: u64, body: u64, chunks: u32, count: u64) -> Result<Self, String> {
+    pub(super) fn new(parent: &Path, budget: u64, body: u64, chunks: u32, count: u64, values: u64) -> Result<Self, String> {
         let Shape { records, padded, total } = Shape::new(body, chunks, count)?;
+        let total = total.checked_add(values).ok_or("QF1 retained Original size overflow")?;
         if total > budget {
             return Err(format!("QF1 retained TRACE requires {total} file bytes; provided {budget}"));
         }
-        Ok(Self { parent: parent.to_owned(), records, count, padded })
+        Ok(Self { parent: parent.to_owned(), records, count, padded, values })
     }
     pub(super) fn host_bytes(&self) -> u64 {
-        (u64::from(self.padded.ilog2()) + 3) * (IO as u64 + 256) + 4096
+        (u64::from(self.padded.ilog2()) + 4) * (IO as u64 + 256) + 4096
     }
 }
 
@@ -90,13 +100,14 @@ pub(super) struct Writer {
     dir: TempDir,
     manifest: tempfile::NamedTempFile,
     records: Output,
+    values: Output,
     offsets: Output,
     levels: Vec<Output>,
     failed: bool,
 }
 
 impl Writer {
-    pub(super) fn open(plan: Plan) -> io::Result<Self> {
+    pub(super) fn open(plan: Plan, prompt: &[u32]) -> io::Result<Self> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("qf1-");
         #[cfg(unix)]
@@ -109,12 +120,16 @@ impl Writer {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         rustix::fs::fallocate(manifest.as_file(), rustix::fs::FallocateFlags::empty(), 0, MANIFEST_BYTES)?;
         let records = Output::new(&dir.path().join("records"), plan.records)?;
+        let mut values = Output::new(&dir.path().join("values"), plan.values)?;
+        for token in prompt {
+            values.write(&token.to_le_bytes())?;
+        }
         let offsets = Output::new(&dir.path().join("offsets"), plan.count * 8)?;
         let mut levels = Vec::new();
         for h in 0..=plan.padded.ilog2() {
             levels.push(Output::new(&dir.path().join(format!("level-{h}")), (plan.padded >> h) * 64)?);
         }
-        Ok(Self { dir, manifest, records, offsets, levels, failed: false })
+        Ok(Self { dir, manifest, records, values, offsets, levels, failed: false })
     }
     fn node(&mut self, h: u32, i: u64, digest: &[u8; 64]) {
         if !self.failed {
@@ -140,12 +155,26 @@ impl Writer {
         }
         Ok(result)
     }
-    pub(super) fn publish(self, attempt: [u8; 32], roots: &[TreeRoot; 4], ticket: [u8; 32]) -> io::Result<PathBuf> {
+    pub(super) fn publish(
+        mut self,
+        attempt: [u8; 32],
+        roots: &[TreeRoot; 4],
+        ticket: [u8; 32],
+        answer: &super::LocalAnswer,
+    ) -> io::Result<PathBuf> {
         let count = roots[3].count();
         let padded = count.next_power_of_two();
         if self.offsets.used != count * 8 {
             return Err(io::Error::other("TRACE record count mismatch"));
         }
+        if self.values.used != 4 * roots[0].count() || answer.tokens.len() as u64 != roots[1].count() {
+            return Err(io::Error::other("QF1 retained token count mismatch"));
+        }
+        for token in &answer.tokens {
+            self.values.write(&token.to_le_bytes())?;
+        }
+        self.values.write(&answer.z)?;
+        self.values.seal()?;
         self.records.seal()?;
         self.offsets.seal()?;
         for (h, level) in self.levels.into_iter().enumerate() {
@@ -179,7 +208,7 @@ impl Writer {
 /// Read a sealed generation using the TRACE identity supplied by the Original.
 pub struct RetainedTrace {
     dir: PathBuf,
-    root: TreeRoot,
+    manifest: Manifest,
 }
 
 fn array<const N: usize>(file: &mut File) -> io::Result<[u8; N]> {
@@ -188,10 +217,18 @@ fn array<const N: usize>(file: &mut File) -> io::Result<[u8; N]> {
     Ok(data)
 }
 
+struct Manifest {
+    attempt: [u8; 32],
+    roots: [TreeRoot; 4],
+    ticket: [u8; 32],
+    has_values: bool,
+}
+
 impl RetainedTrace {
     pub fn open(dir: &Path, expected: TreeRoot) -> io::Result<Self> {
         let mut file = File::open(dir.join("manifest"))?;
-        if file.metadata()?.len() != MANIFEST_BYTES || &array::<8>(&mut file)? != MAGIC {
+        let magic = array::<8>(&mut file)?;
+        if file.metadata()?.len() != MANIFEST_BYTES || (&magic != MAGIC && &magic != TRACE_ONLY) {
             return Err(io::Error::other("invalid QF1 TRACE manifest"));
         }
         let attempt = array(&mut file)?;
@@ -200,15 +237,15 @@ impl RetainedTrace {
             let count = u64::from_le_bytes(array(&mut file)?);
             roots[i] = TreeRoot::from_claimed_digest(attempt, kind, count, array(&mut file)?).map_err(io::Error::other)?;
         }
-        if roots[3] != expected
-            || array::<32>(&mut file)? != kaspa_consensus_core::palw_qf1::ticket(roots.each_ref()).map_err(io::Error::other)?
-        {
+        let ticket = array::<32>(&mut file)?;
+        if roots[3] != expected || ticket != palw_qf1::ticket(roots.each_ref()).map_err(io::Error::other)? {
             return Err(io::Error::other("QF1 retained generation identity mismatch"));
         }
-        Ok(Self { dir: dir.to_owned(), root: expected })
+        Ok(Self { dir: dir.to_owned(), manifest: Manifest { attempt, roots, ticket, has_values: &magic == MAGIC } })
     }
     pub fn opening(&self, index: u64) -> io::Result<TraceOpening> {
-        if index >= self.root.count() {
+        let root = self.manifest.roots[3];
+        if index >= root.count() {
             return Err(io::Error::other("TRACE index outside Original"));
         }
         let mut offsets = File::open(self.dir.join("offsets"))?;
@@ -225,14 +262,85 @@ impl RetainedTrace {
         record.resize(5 + len, 0);
         records.read_exact(&mut record[5..])?;
         let mut siblings = Vec::new();
-        for h in 0..self.root.count().next_power_of_two().ilog2() {
+        for h in 0..root.count().next_power_of_two().ilog2() {
             let mut level = File::open(self.dir.join(format!("level-{h}")))?;
             let offset = ((index >> h) ^ 1).checked_mul(64).ok_or_else(|| io::Error::other("TRACE digest offset overflow"))?;
             level.seek(SeekFrom::Start(offset))?;
             siblings.push(array(&mut level)?);
         }
-        if !self.root.verify_opening(index, &record, &siblings) {
+        if !root.verify_opening(index, &record, &siblings) {
             return Err(io::Error::other("retained TRACE opening differs from Original"));
+        }
+        Ok(TraceOpening { index, record, siblings })
+    }
+}
+
+/// Model-free reader bound to the ticket and TRACE identity of an external Original.
+pub struct RetainedOriginal(RetainedTrace);
+
+impl RetainedOriginal {
+    pub fn open(dir: &Path, trace: TreeRoot, ticket: [u8; 32]) -> io::Result<Self> {
+        let reader = RetainedTrace::open(dir, trace)?;
+        if !reader.manifest.has_values || reader.manifest.ticket != ticket {
+            return Err(io::Error::other("retained Original format or ticket mismatch"));
+        }
+        Ok(Self(reader))
+    }
+
+    /// All four roots are bound to the externally supplied ticket at open.
+    pub fn roots(&self) -> [TreeRoot; 4] {
+        self.0.manifest.roots
+    }
+
+    /// Last Answer and fixed Stop record at the authenticated Original counts.
+    pub fn stop_openings(&self) -> io::Result<[TraceOpening; 2]> {
+        let counts = self.0.manifest.roots.map(|root| root.count());
+        let stop = palw_qf1::terminal::stop_index(counts)?;
+        Ok([self.opening(TreeKind::Answer, counts[1] - 1)?, self.0.opening(stop)?])
+    }
+
+    /// Last ReadoutChunk and End in canonical Court wire order.
+    pub fn end_openings(&self) -> io::Result<[TraceOpening; 2]> {
+        let count = self.0.manifest.roots[3].count();
+        let chunk = count.checked_sub(2).ok_or_else(|| io::Error::other("absent QF1 End records"))?;
+        Ok([self.0.opening(chunk)?, self.0.opening(chunk + 1)?])
+    }
+
+    pub fn opening(&self, kind: TreeKind, index: u64) -> io::Result<TraceOpening> {
+        let manifest = &self.0.manifest;
+        let [x, y, z, _] = manifest.roots;
+        if kind == TreeKind::Trace {
+            return self.0.opening(index);
+        }
+        let prompt = u32::try_from(x.count()).map_err(io::Error::other)?;
+        let steps = u32::try_from(y.count()).map_err(io::Error::other)?;
+        let expected_bytes = retained_value_bytes(prompt, steps).map_err(io::Error::other)?;
+        let (root, offset, width) = match kind {
+            TreeKind::Input => (x, 0, 4),
+            TreeKind::Answer => (y, 4 * x.count(), 4),
+            TreeKind::Readout => (z, expected_bytes - 64, 64),
+            TreeKind::Trace => unreachable!(),
+        };
+        let mut tree = TreeBuilder::new(manifest.attempt, kind, root.count(), root.count(), Some(index)).map_err(io::Error::other)?;
+        let mut file = File::open(self.0.dir.join("values"))?;
+        if file.metadata()?.len() != expected_bytes {
+            return Err(io::Error::other("invalid retained Original leaf file length"));
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        let mut reader = io::BufReader::new(file);
+        let mut leaf = [0; 64];
+        let mut record = Vec::new();
+        for pos in 0..root.count() {
+            let bytes = &mut leaf[..width];
+            reader.read_exact(bytes)?;
+            tree.push(bytes).map_err(io::Error::other)?;
+            if pos == index {
+                record.extend_from_slice(bytes);
+            }
+        }
+        let (actual, siblings) = tree.finish().map_err(io::Error::other)?;
+        if actual != root {
+            return Err(io::Error::other("retained value differs from Original"));
         }
         Ok(TraceOpening { index, record, siblings })
     }

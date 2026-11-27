@@ -1,0 +1,73 @@
+{
+  "scope": "Private numerical Original production, complete replay and model-free disclosure in separate processes on Apple M1 Max",
+  "input_tokens": [
+    151644,
+    8948
+  ],
+  "generation_limit": 1,
+  "attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+  "weight_budget_bytes": 67108864,
+  "kv_spill_budgets": {
+    "disk_bytes": 294912,
+    "host_payload_bytes": 12800
+  },
+  "output_tokens": [
+    43323
+  ],
+  "processed_positions": 2,
+  "stop": "Limit",
+  "readout_z": "f46b09114dcd6285b5462021244b20a32c367f2e32518235625304297777c47aff99fb4475ca1d9badf3aa66a561a93bf3617a862dcaec7ccf8d93b9dba405a9",
+  "tree_counts": [
+    2,
+    1,
+    1,
+    37206
+  ],
+  "roots": [
+    "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+    "eef20f3fdd8443326615050cae0f3e4dd7b53065e688b218b2ac7dc6528206d5602133f9d1a7ee38a805c0ace88d43c3310ed997c0886c44729967860fc07149",
+    "f99ac6a266c25a7ed9825f596ac42ed1ea3c581fbae85efcf31248b0dd8f69e48864dc2a8447f9d3ccb3dc321591ac9afdaf83ff6b580e890259beff69e29588",
+    "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
+  ],
+  "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+  "producer": {
+    "backend": "metal",
+    "launches": 6993,
+    "execution_ms": 6315,
+    "body_spool_bytes": 5910185
+  },
+  "complete_replay": {
+    "backend": "cpu",
+    "metal_launches": 0,
+    "execution_ms": 12024,
+    "producer_spool_used": false,
+    "externally_supplied_ticket_matched": true
+  },
+  "retained_file_bytes": 14603428,
+  "value_file_bytes": 76,
+  "model_free_openings": {
+    "input": {
+      "index": 1,
+      "bytes": 4,
+      "siblings": 1
+    },
+    "answer": {
+      "index": 0,
+      "bytes": 4,
+      "siblings": 0
+    },
+    "readout": {
+      "index": 0,
+      "bytes": 64,
+      "siblings": 0
+    },
+    "trace": {
+      "index": 13791,
+      "bytes": 151,
+      "siblings": 16
+    }
+  },
+  "wrong_ticket_rejected": true
+}

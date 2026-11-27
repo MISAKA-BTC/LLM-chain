@@ -352,15 +352,41 @@ fn qf1_spilled_windows_match_private_history_across_eviction() {
 
 #[test]
 fn qf1_retained_trace_reopens_arbitrary_paths_after_producer_exit() {
-    use misaka_palw_tir_exec::node::qf1::RetainedTrace;
+    use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot};
+    use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RetainedTrace};
     use std::io::Write;
     if let Some(path) = std::env::var_os("MISAKA_TEST_TRACE_DIR") {
-        use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot};
         let digest: Hash64 = std::env::var("MISAKA_TEST_TRACE_ROOT").unwrap().parse().unwrap();
         let count: u64 = std::env::var("MISAKA_TEST_TRACE_COUNT").unwrap().parse().unwrap();
         let root = TreeRoot::from_claimed_digest([4; 32], TreeKind::Trace, count, digest.as_bytes()).unwrap();
         let reader = RetainedTrace::open(std::path::Path::new(&path), root).unwrap();
         assert_eq!(reader.opening(count / 3).unwrap().index, count / 3);
+        let ticket = std::env::var("MISAKA_TEST_ORIGINAL_TICKET").unwrap().parse::<kaspa_hashes::Hash>().unwrap();
+        let original = RetainedOriginal::open(std::path::Path::new(&path), root, ticket.as_bytes()).unwrap();
+        assert_eq!(original.opening(TreeKind::Input, 0).unwrap().record, 7u32.to_le_bytes());
+        assert_eq!(original.opening(TreeKind::Readout, 0).unwrap().record.len(), 64);
+        use kaspa_consensus_core::palw_qf1::terminal::{Qf1TerminalContext, TerminalOutcome};
+        let roots = original.roots();
+        let digests = roots.map(|r| Hash64::from_bytes(r.digest));
+        let court = Qf1TerminalContext { attempt: [4; 32], counts: roots.map(|r| r.count()), roots: &digests, decode_limit: 3 };
+        let [answer, stop] = original.stop_openings().unwrap();
+        let outcome = court
+            .judge_stop(
+                u32::from_le_bytes(answer.record.try_into().unwrap()),
+                &stop.record.try_into().unwrap(),
+                &answer.siblings.into_iter().map(Hash64::from_bytes).collect::<Vec<_>>(),
+                &stop.siblings.into_iter().map(Hash64::from_bytes).collect::<Vec<_>>(),
+            )
+            .unwrap();
+        assert_eq!(outcome, TerminalOutcome::ChallengeNotEstablished);
+        let mut wire = Vec::new();
+        for o in original.end_openings().unwrap() {
+            wire.extend_from_slice(&o.record);
+            wire.extend(o.siblings.into_iter().flatten());
+        }
+        assert_eq!(court.judge_end(&wire).unwrap(), TerminalOutcome::ChallengeNotEstablished);
+        wire[0] ^= 1;
+        assert!(court.judge_end(&wire).is_err());
         return;
     }
     let dir = kaspa_database::utils::get_kaspa_tempdir();
@@ -382,6 +408,7 @@ fn qf1_retained_trace_reopens_arbitrary_paths_after_producer_exit() {
         .args(["--exact", std::thread::current().name().expect("test name")])
         .env("MISAKA_TEST_TRACE_DIR", &path)
         .env("MISAKA_TEST_TRACE_COUNT", root.count().to_string())
+        .env("MISAKA_TEST_ORIGINAL_TICKET", kaspa_hashes::Hash::from_bytes(expected.ticket).to_string())
         .env("MISAKA_TEST_TRACE_ROOT", Hash64::from_bytes(root.digest).to_string())
         .status()
         .unwrap();
@@ -393,6 +420,17 @@ fn qf1_retained_trace_reopens_arbitrary_paths_after_producer_exit() {
     }
     assert!(reader.opening(root.count()).is_err());
     assert!(RetainedTrace::open(&path, expected.roots[0]).is_err());
+    let original = RetainedOriginal::open(&path, root, expected.ticket).unwrap();
+    for (kind, root) in [TreeKind::Input, TreeKind::Answer, TreeKind::Readout, TreeKind::Trace].into_iter().zip(expected.roots) {
+        let index = root.count() - 1;
+        let opening = original.opening(kind, index).unwrap();
+        assert!(root.verify_opening(index, &opening.record, &opening.siblings));
+        assert!(original.opening(kind, root.count()).is_err());
+    }
+    assert!(RetainedOriginal::open(&path, root, [0; 32]).is_err());
+    std::fs::OpenOptions::new().write(true).open(path.join("values")).unwrap().write_all(&0u32.to_le_bytes()).unwrap();
+    assert!(original.opening(TreeKind::Input, 0).is_err());
+    assert!(original.opening(TreeKind::Answer, 0).is_ok());
     std::fs::OpenOptions::new().write(true).open(path.join("records")).unwrap().write_all(&[255]).unwrap();
     assert!(reader.opening(0).is_err());
     assert!(reader.opening(1).is_ok());

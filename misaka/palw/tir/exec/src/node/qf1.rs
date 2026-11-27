@@ -14,7 +14,10 @@ use kaspa_consensus_core::{
 };
 use std::sync::OnceLock;
 use trace::Trace;
-pub use trace::{LocalTrace, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes, retained_trace_file_bytes};
+pub use trace::{
+    LocalTrace, RetainedOriginal, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes,
+    retained_trace_file_bytes, retained_value_bytes,
+};
 
 /// The manifest digest binds source inventory and conversion recipe. Scale
 /// references are in POST_BLOCK[0..36], FINAL_NORM order in that manifest.
@@ -250,7 +253,7 @@ impl<'a> LocalInstance<'a> {
                 .ok_or("QF1 memory quote overflow")?,
         )?;
         if let Some(trace) = trace.as_deref_mut() {
-            trace.open_spool()?;
+            trace.open_spool(prompt)?;
         }
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.

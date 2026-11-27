@@ -24,6 +24,9 @@ impl LocalOriginalBody {
 
 impl LocalOriginal<'_, '_> {
     pub fn stop_witness(&self) -> io::Result<StopWitness> {
+        if let Some(material) = self.retained_material()? {
+            return StopWitness::from_retained(&material);
+        }
         let trace = self.trace();
         let answer = &trace.answer.tokens;
         let token = *answer.last().ok_or_else(|| invalid("empty answer"))?;
@@ -51,6 +54,16 @@ impl LocalOriginal<'_, '_> {
 }
 
 impl StopWitness {
+    pub fn from_retained(original: &misaka_palw_tir_exec::node::qf1::RetainedOriginal) -> io::Result<Self> {
+        let [answer, stop] = original.stop_openings()?;
+        Ok(Self {
+            token: u32::from_le_bytes(answer.record.as_slice().try_into().map_err(|_| invalid("invalid retained token width"))?),
+            stop: stop.record.as_slice().try_into().map_err(|_| invalid("unsupported Stop width"))?,
+            answer_path: answer.siblings.into_iter().map(Hash64::from_bytes).collect(),
+            trace_path: stop.siblings.into_iter().map(Hash64::from_bytes).collect(),
+        })
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut wire = Vec::new();
         wire.extend_from_slice(&self.token.to_le_bytes());

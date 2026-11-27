@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
     palw_tb1::qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalCarrier},
     palw_tir_class_v1::PalwTirClassV1,
 };
-use misaka_palw_tir_exec::node::qf1::{LocalTrace, RetainedTrace};
+use misaka_palw_tir_exec::node::qf1::{LocalTrace, RetainedOriginal, RetainedTrace};
 use serde::{Deserialize, Serialize};
 
 pub const LOCAL_ORIGINAL_DOMAIN: &[u8] = b"MISAKA/private/QF1/local-original-signature/v1";
@@ -142,6 +142,10 @@ impl BranchQf1Execution {
     /// Open local material against the owner's Original authenticated on this branch.
     pub fn retained_trace(&self, generation: &std::path::Path) -> io::Result<RetainedTrace> {
         RetainedTrace::open(generation, self.trace_root)
+    }
+
+    pub fn retained_original(&self, generation: &std::path::Path) -> io::Result<RetainedOriginal> {
+        RetainedOriginal::open(generation, self.trace_root, self.ticket)
     }
 
     pub fn parent(&self) -> Hash64 {
@@ -330,6 +334,13 @@ pub struct LocalOriginal<'i, 't> {
 impl LocalOriginal<'_, '_> {
     pub fn trace(&self) -> &LocalTrace {
         &self.trace
+    }
+    pub(super) fn retained_material(&self) -> io::Result<Option<RetainedOriginal>> {
+        self.trace
+            .retained_generation
+            .as_deref()
+            .map(|path| RetainedOriginal::open(path, self.trace.roots[3], self.trace.ticket))
+            .transpose()
     }
     pub fn body(&self) -> LocalOriginalBody {
         LocalOriginalBody::from_trace(&self.trace)

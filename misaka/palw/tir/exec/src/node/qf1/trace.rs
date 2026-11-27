@@ -5,7 +5,7 @@ mod archive;
 mod spool;
 use super::{LocalAnswer, LocalInstance};
 use crate::{NodeValue, StepSink, TirExecutor};
-pub use archive::{RetainedTrace, retained_trace_file_bytes};
+pub use archive::{RetainedOriginal, RetainedTrace, retained_trace_file_bytes, retained_value_bytes};
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{
@@ -211,7 +211,14 @@ impl Trace {
         let bytes = body_spool_bytes(&instance.space, self.len, self.steps)?;
         self.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes)?);
         if let Some((parent, budget)) = &instance.archive {
-            self.archive_plan = Some(archive::Plan::new(parent, *budget, bytes, self.layout.chunks, self.layout.count)?);
+            self.archive_plan = Some(archive::Plan::new(
+                parent,
+                *budget,
+                bytes,
+                self.layout.chunks,
+                self.layout.count,
+                retained_value_bytes(self.len, self.steps)?,
+            )?);
         }
         Ok(())
     }
@@ -220,9 +227,9 @@ impl Trace {
         self.spool_plan.map_or(0, |plan| plan.host_bytes()) + self.archive_plan.as_ref().map_or(0, |plan| plan.host_bytes())
     }
 
-    pub(super) fn open_spool(&mut self) -> Result<(), String> {
+    pub(super) fn open_spool(&mut self, prompt: &[u32]) -> Result<(), String> {
         if let Some(plan) = self.archive_plan.take() {
-            self.archive = Some(archive::Writer::open(plan).map_err(|e| e.to_string())?);
+            self.archive = Some(archive::Writer::open(plan, prompt).map_err(|e| e.to_string())?);
         }
         if let Some(plan) = self.spool_plan.take() {
             let mut spool = BodySpool::open(plan)?;
@@ -388,7 +395,8 @@ impl Trace {
         };
         let roots = [self.input, y, z, trace];
         let ticket = palw_qf1::ticket(roots.each_ref())?;
-        let retained_generation = self.archive.map(|a| a.publish(self.s, &roots, ticket)).transpose().map_err(|e| e.to_string())?;
+        let retained_generation =
+            self.archive.map(|a| a.publish(self.s, &roots, ticket, &answer)).transpose().map_err(|e| e.to_string())?;
         let opening = self.opening.map(|(index, record)| TraceOpening { index, record, siblings });
         let stop_opening = TraceOpening {
             index: self.layout.count - 2 - u64::from(self.layout.chunks),

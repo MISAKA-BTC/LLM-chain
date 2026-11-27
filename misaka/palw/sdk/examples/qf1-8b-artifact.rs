@@ -94,6 +94,9 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
     let chunks = palw_qf1::readout_chunks::record_count(limit)?;
     let max_trace_leaves = u64::try_from(tiles)? + u64::from(chunks) + u64::from(limit) + 3;
     let retained_bytes = misaka_palw_tir_exec::node::qf1::retained_trace_file_bytes(body, chunks, max_trace_leaves)?;
+    let original_bytes = retained_bytes
+        .checked_add(misaka_palw_tir_exec::node::qf1::retained_value_bytes(prompt, limit)?)
+        .ok_or("QF1 retained Original size overflow")?;
     let kv = space
         .hist_instances()
         .iter()
@@ -118,7 +121,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
             "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
             "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
             "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
-            "logical_history_bytes":kv,"body_spool_bytes":body,"max_trace_leaves":max_trace_leaves,"retained_trace_file_bytes":retained_bytes,
+            "logical_history_bytes":kv,"body_spool_bytes":body,"max_trace_leaves":max_trace_leaves,"retained_trace_file_bytes":retained_bytes,"retained_original_file_bytes":original_bytes,
             "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
         })
     );
@@ -130,6 +133,7 @@ struct TraceOptions<'a> {
     kv: Option<(u64, u64)>,
     retention: Option<(&'a Path, u64)>,
     body_bytes: Option<usize>,
+    expected: Option<(u32, [u8; 32])>,
 }
 
 impl<'a> TraceOptions<'a> {
@@ -151,23 +155,42 @@ impl<'a> TraceOptions<'a> {
                     options.body_bytes = Some(bytes.parse()?);
                     rest
                 }
-                _ => return Err("invalid or duplicate trace storage option".into()),
+                [flag, length, ticket, rest @ ..] if flag == "--verify-original" && options.expected.is_none() => {
+                    options.expected = Some((length.parse()?, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes()));
+                    rest
+                }
+                _ => return Err("invalid or duplicate trace option".into()),
             }
+        }
+        if options.expected.is_some() && (options.retention.is_some() || options.body_bytes.is_some()) {
+            return Err("producer storage options supplied for complete Original replay".into());
         }
         Ok(options)
     }
 }
 
-fn open_trace(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64) -> Result<()> {
+fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64, original: Option<(&str, &str)>) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot};
-    use misaka_palw_tir_exec::node::qf1::RetainedTrace;
+    use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RetainedTrace};
     let root = TreeRoot::from_claimed_digest(
         attempt.parse::<kaspa_hashes::Hash>()?.as_bytes(),
         TreeKind::Trace,
         count,
         digest.parse::<Hash64>()?.as_bytes(),
     )?;
-    let open = RetainedTrace::open(dir, root)?.opening(index)?;
+    let open = match original {
+        Some((ticket, kind)) => {
+            let kind = match kind {
+                "input" => TreeKind::Input,
+                "answer" => TreeKind::Answer,
+                "readout" => TreeKind::Readout,
+                "trace" => TreeKind::Trace,
+                _ => return Err("unknown QF1 tree kind".into()),
+            };
+            RetainedOriginal::open(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes())?.opening(kind, index)?
+        }
+        None => RetainedTrace::open(dir, root)?.opening(index)?,
+    };
     println!(
         "{}",
         json!({"index":open.index,"record":open.record,"siblings":open.siblings.into_iter().map(|h|Hash64::from_bytes(h).to_string()).collect::<Vec<_>>()})
@@ -211,12 +234,22 @@ fn replay(
     let exec_start = std::time::Instant::now();
     let (answer, trace_result) = if trace {
         let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
-        let run = local.produce_trace(&ids, limit, cap, job, [0; 32], context, Some(1))?;
+        let run = match options.expected {
+            Some((answer_len, ticket)) => {
+                let request = misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: context, answer_len, open: Some(1) };
+                let replay = local.replay_trace(&ids, limit, cap, job, [0; 32], request)?;
+                if replay.ticket != ticket {
+                    return Err("complete replay differs from external Original ticket".into());
+                }
+                replay
+            }
+            None => local.produce_trace(&ids, limit, cap, job, [0; 32], context, Some(1))?,
+        };
         let opening = run.opening.ok_or("missing requested local trace opening")?;
         if !run.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings) {
             return Err("local trace opening failed verification".into());
         }
-        let spool = run.spool.ok_or("missing producer spool measurements")?;
+        let spool = run.spool.as_ref();
         let kv_io = run.kv_spill.map(|usage| {
             json!({
                 "read_bytes": usage.read_bytes,
@@ -231,9 +264,10 @@ fn replay(
             "trace_count": run.roots[3].count(),
             "attempt": kaspa_hashes::Hash::from_bytes([0;32]).to_string(),
             "kv_io": kv_io,
-            "spool_reserved_bytes": spool.reserved_bytes,
-            "spool_written_bytes": spool.written_bytes,
-            "spool_file_backed": spool.file_backed,
+            "complete_replay": options.expected.is_some(),
+            "spool_reserved_bytes": spool.map(|s|s.reserved_bytes),
+            "spool_written_bytes": spool.map(|s|s.written_bytes),
+            "spool_file_backed": spool.map(|s|s.file_backed),
             "roots": run.roots.map(|root| Hash64::from_bytes(root.digest).to_string()),
             "ticket": run.ticket
         });
@@ -414,7 +448,10 @@ fn main() -> Result<()> {
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None),
         [cmd, parent, section, input, limit] if cmd == "replay-tiles" => tiles(parent, section, Some((input, limit.parse()?))),
         [cmd, dir, attempt, count, root, index] if cmd == "open-trace" => {
-            open_trace(Path::new(dir), attempt, count.parse()?, root, index.parse()?)
+            open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,None)
+        }
+        [cmd, dir, attempt, count, root, ticket, kind, index] if cmd == "open-original" => {
+            open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,Some((ticket,kind)))
         }
         [cmd, file, prompt, limit, budget] if cmd == "plan" => plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?),
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
@@ -433,8 +470,9 @@ fn main() -> Result<()> {
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
+            "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
