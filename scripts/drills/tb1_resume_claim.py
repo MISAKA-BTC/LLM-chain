@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 
 from copy_closed_rocksdb import copy_closed_db
 from palw_devnet_reorg import agreed, connect
+from palw_devnet_snapshot import copy_stopped_tree
 from protected_claim_observation import block_read, require
 from protected_historical_clock import ProtectedHistoricalClock
 from protected_private_registration_run import wait_until
@@ -49,6 +50,9 @@ def capture_capacity(directory):
 def restore_peer(source, target, *, indexed=True):
     net = Path('misaka-testnet-12')
     data = net / 'datadir'
+    retained = source / net / 'palw-retention'
+    if retained.is_symlink() or any(path.is_symlink() for path in retained.rglob('*')):
+        raise ValueError('retained claim materials must be local to the sealed peer')
     (target / data / 'consensus').mkdir(parents=True)
     databases = [data / 'meta']
     if indexed:
@@ -58,8 +62,8 @@ def restore_peer(source, target, *, indexed=True):
         copy_closed_db(source / db, target / db)
     for path in ('rfc12-private-probe-v1.json', net / 'palw-drill-genesis'):
         shutil.copyfile(source / path, target / path)
-    if (source / net / 'palw-retention').exists():
-        shutil.copytree(source / net / 'palw-retention', target / net / 'palw-retention')
+    if retained.exists():
+        copy_stopped_tree(retained, target / net / 'palw-retention', min_free_bytes=512 << 20)
 
 
 def retained_peer_files(work, claim, capture):
