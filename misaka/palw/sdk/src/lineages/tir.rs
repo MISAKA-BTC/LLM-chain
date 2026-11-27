@@ -45,8 +45,9 @@ pub fn select_standalone_backend(name: &str) -> Result<bool, String> {
     Ok(metal)
 }
 
-/// Resolve a local physical backend before quotation. Auto selects the bounded
-/// GQA Metal path only with an explicit heap allowance on a unified adapter.
+/// Resolve the local physical backend before quotation. The initial automatic
+/// policy stays on CPU pending device/profile performance and duty-deadline
+/// qualification. A device allowance alone does not qualify a profile.
 pub fn select_budgeted_standalone_backend(
     name: &str, host: Option<std::num::NonZeroU64>, heap: Option<u64>,
 ) -> Result<bool, String> {
@@ -58,13 +59,7 @@ pub fn select_budgeted_standalone_backend(
     }
     let name = match name {
         "cpu" if heap.is_some() => return Err("CPU backend cannot use a device budget".into()),
-        "auto" => {
-            if heap.is_some() && misaka_palw_tir_exec::fused::metal::metal_environment().is_some_and(|device| device.unified_memory) {
-                "metal-gqa"
-            } else {
-                "cpu"
-            }
-        }
+        "auto" => "cpu",
         explicit => explicit,
     };
     select_standalone_backend(name)

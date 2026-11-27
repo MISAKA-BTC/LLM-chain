@@ -143,6 +143,14 @@ mod tests {
     }
 
     #[test]
+    fn an_allowance_alone_does_not_promote_auto_to_gpu() {
+        let config = RuntimeConfig::parse(&format!("{CPU}device_budget_mib = 1")).unwrap();
+        let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(config.backend, Some(config.host), config.device)
+            .unwrap();
+        assert!(!metal);
+    }
+
+    #[test]
     fn sample_config_and_job_options_share_one_run() {
         let c = RuntimeConfig::parse(include_str!("../../../../../docs/design/palw/tir/examples/pgm1-runtime.toml")).unwrap();
         let flags = ["--timeout-ms".to_owned(), "1000".to_owned()];
