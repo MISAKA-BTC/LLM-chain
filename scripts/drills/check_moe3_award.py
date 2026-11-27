@@ -111,6 +111,43 @@ def service_outputs(args, peers, award, funding, tip):
     return dict(plan=plan, sourceCarriage=cut, batches=batches, outputs=points)
 
 
+def settled_payments(peers, tip, payments):
+    """Date the final service output by the block accepting its coinbase."""
+    last = payments['batches'][-1]['acceptingBlock']
+    accepted = block_read(peers[0], last)['header']['daaScore']
+    require(accepted == max(row['blockDaaScore'] for row in payments['outputs'].values()),
+            'latest service acceptance differs from the observed UTXOs')
+    sink_daa = block_read(peers[0], tip)['header']['daaScore']
+    agreed = None
+    for peer in peers:
+        require(hash64(peer.call('getBlockDagInfo')['sink']) == tip, 'settlement read started at another tip')
+        row = peer.call('getPalwSettlement', dict(daaScore=accepted))
+        require(row['available'] is True and row['settled'] is True and row['daaScore'] == accepted
+                and row['sinkDaa'] == sink_daa, 'latest service payment is not settled at the recorded tip')
+        evidence = dict(acceptedBlock=last, acceptedDaa=accepted, selectedTip=tip, sinkDaa=sink_daa,
+                        depth=row['depth'], depthIsLowerBound=row['depthIsLowerBound'], retiredAt=row.get('dnsRetiredAt'))
+        if evidence['retiredAt'] is None:
+            require(row['safeFrontierDaa'] >= accepted, 'PALW frontier has not reached the payment')
+            evidence.update(safeFrontierDaa=row['safeFrontierDaa'], safeFrontierBlueScore=row['safeFrontierBlueScore'])
+        else:
+            snapshot = row['nativeSettlement']
+            require(snapshot['generation'] == tip and snapshot['retirementDaa'] == evidence['retiredAt'],
+                    'native settlement snapshot belongs to another generation or ruleset')
+            safe = hash64(snapshot['safe'])
+            safe_block = block_read(peer, safe)
+            require(safe_block['header']['daaScore'] > accepted, 'native safe block does not cover the payment DAA')
+            # getVirtualChainFromBlock may return multiple pages. Bind safe to the
+            # exact selected suffix that accepted the coinbase at this tip.
+            suffix = chain_read(peer, last, 4096, tip=tip, include_transactions=False)
+            require(safe in suffix['addedChainBlockHashes'], 'native safe block is outside the payment suffix')
+            evidence.update(safeBlock=safe, safeDaa=safe_block['header']['daaScore'],
+                            policyId=snapshot['policyId'], generation=snapshot['generation'])
+        require(hash64(peer.call('getBlockDagInfo')['sink']) == tip, 'tip changed during settlement read')
+        require(agreed is None or agreed == evidence, 'peers disagree on the payment settlement frontier')
+        agreed = evidence
+    return agreed
+
+
 def check_trade(before, after, award):
     purchase, lp_cash = award['purchaseSompi'], award['lpCashSompi']
     inventory = int(before['inventory'])
@@ -157,8 +194,9 @@ def observe(args):
         check_trade(before, after, award)
         funding = funding_output(args, peers, award)
         services = service_outputs(args, peers, award, funding, tip)
+        settlement = settled_payments(peers, tip, services)
         require(sinks() == selected, 'selected tip moved during capture')
-        return dict(ports=args.ports, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services,
+        return dict(ports=args.ports, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services, settlement=settlement,
                     marketTransition=dict(block=terminal, child=path[0], beforeCarriage=before_cut, before=before,
                                           afterCarriage=after_cut, after=after))
 
