@@ -505,3 +505,11 @@ hardware, set e.g. `MISAKA_TIR_GPU_POOL_BYTES=1073741824` in the worker
 environment to cap the capacity advertised to the host broker at 1 GiB.
 This is a startup observation. Driver usage can change after admission.
 A separate-pool setting on unified hardware fails before the handshake.
+
+The wgpu worker retains at most 128 compiled pipelines and 4 MiB of WGSL
+source keys per device. On a miss it evicts least-recently-used entries
+until both limits fit. An oversized shader can run without entering the
+cache. Each device compiles one pipeline at a time, and commands already
+recorded keep their wgpu references through submission. The limits cover
+cache ownership. Driver allocations, pending commands and compiler scratch
+also contribute to process or device usage.

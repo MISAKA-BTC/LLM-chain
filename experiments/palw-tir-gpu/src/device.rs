@@ -7,10 +7,13 @@
 //! adapter lacks the feature has no TIR device and runs the CPU executor, which is always correct:
 //! the backend is an accelerator, never a requirement.
 //!
-//! Pipelines are compiled once per distinct WGSL source and cached for the device's life (a kernel
+//! A bounded cache reuses pipelines by WGSL source and operand count (a kernel
 //! is specialised per operand forms and per primitive attributes, see [`crate::wgsl`]).
 
 use std::collections::HashMap;
+
+mod pipeline_cache;
+use pipeline_cache::PipelineCache;
 use std::sync::{Arc, Mutex};
 
 /// Why no TIR device is available (the caller runs the CPU executor instead).
@@ -44,7 +47,7 @@ pub struct GpuDevice {
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
     pub limits: wgpu::Limits,
-    pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
+    pipelines: Mutex<PipelineCache>,
     layouts: Mutex<HashMap<usize, Arc<wgpu::BindGroupLayout>>>,
 }
 
@@ -72,7 +75,7 @@ impl GpuDevice {
             trace: Default::default(),
         }))
         .map_err(|e| DeviceError::Request(e.to_string()))?;
-        Ok(GpuDevice { adapter, device, queue, info, limits, pipelines: Mutex::new(HashMap::new()), layouts: Mutex::new(HashMap::new()) })
+        Ok(GpuDevice { adapter, device, queue, info, limits, pipelines: Mutex::new(PipelineCache::new(128, 4 << 20)), layouts: Mutex::new(HashMap::new()) })
     }
 
     /// Exercise the same elementwise pipeline and status/readback path as a cell
@@ -146,9 +149,13 @@ impl GpuDevice {
     /// it panics with the compiler's message: every source this crate generates is compiled by the
     /// conformance suite.
     pub fn pipeline(&self, src: &str, n_ops: usize) -> Arc<wgpu::ComputePipeline> {
-        if let Some(p) = self.pipelines.lock().unwrap_or_else(|p| p.into_inner()).get(src) {
-            return Arc::clone(p);
-        }
+        // Serialize misses so concurrent recorders cannot compile duplicate
+        // pipelines or multiply the transient compiler working set.
+        let mut cache = self.pipelines.lock().unwrap_or_else(|p| p.into_inner());
+        cache.get_or_compile(src, n_ops, || self.compile_pipeline(src, n_ops))
+    }
+
+    fn compile_pipeline(&self, src: &str, n_ops: usize) -> Arc<wgpu::ComputePipeline> {
         let layout = self.layout(n_ops);
         let pl = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("palw-tir-gpu kernel"),
@@ -159,21 +166,19 @@ impl GpuDevice {
             label: Some("palw-tir-gpu kernel"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
         });
-        let pipeline = Arc::new(self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        Arc::new(self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("palw-tir-gpu kernel"),
             layout: Some(&pl),
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
             cache: None,
-        }));
-        self.pipelines.lock().unwrap_or_else(|p| p.into_inner()).insert(src.to_string(), Arc::clone(&pipeline));
-        pipeline
+        }))
     }
 
     /// Pipelines compiled so far.
     pub fn pipeline_count(&self) -> usize {
-        self.pipelines.lock().unwrap_or_else(|p| p.into_inner()).len()
+        self.pipelines.lock().unwrap_or_else(|p| p.into_inner()).compilations
     }
 
     /// Block until every submitted command has finished.
