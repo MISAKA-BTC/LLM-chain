@@ -95,7 +95,7 @@ def collect(args):
             'paid reclamation requires distinct retained and expired claim materials')
     physical = restored['phases']['gc']
     require(physical['retainedMaterialAllocationReleasedBytes'] > 0 and physical['volumeFreeChangeBytes'] > 0
-            and paid_gc['janitorReportedBytes'] == inputs[1]['bytes'],
+            and paid_gc['janitorReportedBytes'] == physical['retainedMaterialAllocationReleasedBytes'],
             'paid reclamation did not free the expired material and release physical capacity')
     source = restored['handoff']
     for key, restored_key in [('tip', 'sourceTip'), ('stateRoot', 'sourceRoot'), ('claim', 'claim'),
