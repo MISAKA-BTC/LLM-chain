@@ -57,6 +57,40 @@ pub fn reserve_scratch(
     reserve_named(directory, SCRATCH_POOL, capacity, bytes, Some(check))
 }
 
+/// A scratch file whose final length is unknown until its input reaches EOF.
+pub struct GrowingScratch {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pool: ledger::SharedBudget,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    lease: Option<tempfile::NamedTempFile>,
+    bytes: u64,
+}
+
+impl GrowingScratch {
+    pub fn open(directory: &std::path::Path, capacity: std::num::NonZeroU64, check: AdmissionCheck) -> std::io::Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let pool = ledger::SharedBudget::open_named(directory, SCRATCH_POOL, capacity.get(), Some(check), None)?;
+            Ok(Self { pool, lease: None, bytes: 0 })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (directory, capacity, check);
+            Err(std::io::Error::other("shared scratch requires Linux or macOS"))
+        }
+    }
+
+    pub fn grow(&mut self, additional: u64) -> std::io::Result<()> {
+        if additional != 0 {
+            let total = self.bytes.checked_add(additional).ok_or_else(|| std::io::Error::other("scratch size overflow"))?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            self.pool.grow(&mut self.lease, additional, total)?;
+            self.bytes = total;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn reserve_named(
     directory: &std::path::Path,
     name: &str,

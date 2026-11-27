@@ -496,6 +496,60 @@ def check_indexed_input(binaries, work, common, jobs, expected):
             replayed = json.loads((panel / "report.json").read_bytes())
             assert replayed["records"] == expected and replayed["input_spooled_bytes"] == len(submitted) + len(fixed)
 
+    # The spool remains live during execution and competes with the KV file in the same pool.
+    kv_bytes = max(item["file_bytes"] for item in report["file_kv"])
+    capacity = len(payload) + kv_bytes
+    for delta in (-1, 0):
+        pool = work / f"pipe-scratch-{delta}"
+        target = work / f"pipe-scratch-output-{delta}"
+        pool.mkdir()
+        opts = ["--scratch-pool-directory", pool, "--scratch-pool-bytes", str(capacity + delta)]
+        result = subprocess.run([*worker, "--prompts", "/dev/stdin", "--publish-job", target, *opts],
+                                input=payload, capture_output=True, env=env, timeout=30)
+        if delta:
+            assert result.returncode == 1 and b"KV scratch reservation" in result.stderr and not target.exists()
+        else:
+            assert result.returncode == 0, result.stderr
+            assert json.loads((target / "report.json").read_bytes())["records"] == expected
+
+    oversize = work / "oversize-pipe"
+    result = subprocess.run([*worker, "--prompts", "/dev/stdin", "--publish-job", oversize, *opts],
+                            input=payload + b" " * (kv_bytes + 1), capture_output=True, env=env, timeout=30)
+    assert result.returncode == 1 and b"input spool scratch reservation" in result.stderr and not oversize.exists()
+
+    # Hold a pipe at EOF admission with all bytes leased. A different live process must
+    # observe that charge, and SIGKILL must release it for the exact-capacity retry.
+    import time
+    held = work / "held-pipe-output"
+    retry = work / "after-pipe-kill"
+    with subprocess.Popen([*worker, "--prompts", "/dev/stdin", "--publish-job", held, *opts],
+                          stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
+        try:
+            child.stdin.write(payload + b" " * kv_bytes)
+            child.stdin.flush()
+            until = time.monotonic() + 10
+            ledger = pool / "pgm1-scratch-pool-v1"
+            while time.monotonic() < until:
+                try:
+                    if any(p.read_bytes() == capacity.to_bytes(8, "little") for p in ledger.glob("lease-*")):
+                        break
+                except FileNotFoundError:
+                    pass
+                time.sleep(.01)
+            else:
+                raise AssertionError("pipe did not reserve its full scratch capacity")
+            args = [*worker, "--prompts", jobs, "--publish-job", retry, *opts]
+            blocked = subprocess.run(args, env=env, capture_output=True, timeout=30)
+            assert blocked.returncode == 1 and b"0 available" in blocked.stderr and not retry.exists()
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+    assert not held.exists()
+    args[args.index("--publish-job") + 1] = held
+    resumed = subprocess.run(args, env=env, capture_output=True, timeout=30)
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads((held / "report.json").read_bytes())["records"] == expected
+
     # A FIFO with no writer blocks in open(), before the first JSON byte is available.
     fifo = work / "idle-job-pipe"
     os.mkfifo(fifo)

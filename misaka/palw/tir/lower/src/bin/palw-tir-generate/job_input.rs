@@ -28,7 +28,7 @@ pub(super) fn check(
     if frame.is_some() && records.len() == 0 {
         return Err("framed work requires at least one job".into());
     }
-    let mut fixed = args.replay_inputs.as_ref().map(|path| open(path, control, spool_remaining)).transpose()?;
+    let mut fixed = args.replay_inputs.as_ref().map(|path| open(path, args, control, spool_remaining)).transpose()?;
     if fixed.as_ref().is_some_and(|jobs| jobs.records.len() != records.len()) {
         return Err("replay input record count mismatch".into());
     }

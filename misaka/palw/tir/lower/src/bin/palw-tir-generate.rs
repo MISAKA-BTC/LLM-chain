@@ -654,7 +654,7 @@ fn run_loaded(
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
     let spool_budget = a.input_spool_bytes.unwrap_or(u64::MAX);
     let mut spool_remaining = spool_budget;
-    let submitted = record_index::open(prompts, control, &mut spool_remaining)?;
+    let submitted = record_index::open(prompts, a, control, &mut spool_remaining)?;
     let mut recs = submitted.records;
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
     #[cfg(feature = "node-runtime")]

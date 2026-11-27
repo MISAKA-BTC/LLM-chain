@@ -1,6 +1,8 @@
 //! Replay a regular JSON file one checked record at a time. Keep the open inode and a
 //! digest of each originally observed object so in-place edits cannot change later jobs.
-use super::{ExecutionControl, InputFile};
+use super::{Args, ExecutionControl, InputFile};
+#[cfg(feature = "node-runtime")]
+use misaka_palw_tir_exec::shared_pool::GrowingScratch;
 use serde::{
     Deserializer,
     de::{self, DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -33,6 +35,8 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 pub(super) struct Records {
     file: File,
     spans: Vec<Span>,
+    #[cfg(feature = "node-runtime")]
+    _scratch: Option<GrowingScratch>,
 }
 
 impl Records {
@@ -62,6 +66,8 @@ struct IndexSource<'a> {
     input: InputFile,
     spool: Option<File>,
     remaining: &'a mut u64,
+    #[cfg(feature = "node-runtime")]
+    scratch: Option<GrowingScratch>,
 }
 
 impl Read for IndexSource<'_> {
@@ -69,6 +75,10 @@ impl Read for IndexSource<'_> {
         let n = self.input.read(buf)?;
         if let Some(spool) = &mut self.spool {
             let left = self.remaining.checked_sub(n as u64).ok_or_else(|| io::Error::other("input spool byte budget exceeded"))?;
+            #[cfg(feature = "node-runtime")]
+            if let Some(scratch) = &mut self.scratch {
+                scratch.grow(n as u64).map_err(|e| io::Error::new(e.kind(), format!("input spool scratch reservation: {e}")))?;
+            }
             spool.write_all(&buf[..n])?;
             *self.remaining = left;
         }
@@ -146,16 +156,44 @@ impl<'de> Visitor<'de> for Envelope<'_> {
     }
 }
 
-pub(super) fn open(path: &Path, control: &ExecutionControl, remaining: &mut u64) -> Result<JobBatch<Records>, String> {
+pub(super) fn open(path: &Path, args: &Args, control: &ExecutionControl, remaining: &mut u64) -> Result<JobBatch<Records>, String> {
     let context = |err: &dyn fmt::Display| format!("{}: {err}", path.display());
     let input = InputFile::open(path, control).map_err(|e| context(&e))?;
     let spool = if input.regular().is_none() { Some(tempfile::tempfile().map_err(|e| context(&e))?) } else { None };
-    let mut reader = BufReader::new(IndexSource { input, spool, remaining });
+    #[cfg(not(feature = "node-runtime"))]
+    let _ = args;
+    #[cfg(feature = "node-runtime")]
+    let scratch = match (&spool, &args.scratch_pool_directory, args.scratch_pool_bytes) {
+        (Some(_), Some(directory), Some(capacity)) => {
+            let signal = control.clone();
+            Some(GrowingScratch::open(directory, capacity, std::sync::Arc::new(move || signal.check())).map_err(|e| context(&e))?)
+        }
+        _ => None,
+    };
+    let mut reader = BufReader::with_capacity(
+        64 << 10,
+        IndexSource {
+            input,
+            spool,
+            remaining,
+            #[cfg(feature = "node-runtime")]
+            scratch,
+        },
+    );
     let end = Cell::new(0);
     let mut de = serde_json::Deserializer::from_reader(Counted { inner: &mut reader, end: &end });
     let batch = de.deserialize_map(Envelope(&end)).map_err(|e| context(&e))?;
     de.end().map_err(|e| context(&e))?;
     let source = reader.into_inner();
     let file = source.spool.or_else(|| source.input.into_regular()).expect("seekable batch backing");
-    Ok(JobBatch { records: Records { file, spans: batch.records }, decoder_spec: batch.decoder_spec, readout: batch.readout })
+    Ok(JobBatch {
+        records: Records {
+            file,
+            spans: batch.records,
+            #[cfg(feature = "node-runtime")]
+            _scratch: source.scratch,
+        },
+        decoder_spec: batch.decoder_spec,
+        readout: batch.readout,
+    })
 }

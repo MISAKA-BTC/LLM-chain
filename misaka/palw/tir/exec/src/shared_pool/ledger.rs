@@ -130,6 +130,18 @@ impl SharedBudget {
 
     pub(crate) fn reserve(&self, bytes: u64) -> io::Result<NamedTempFile> {
         let _lock = self.lock()?;
+        self.reserve_locked(bytes, bytes)
+    }
+
+    pub(super) fn grow(&self, lease: &mut Option<NamedTempFile>, additional: u64, total: u64) -> io::Result<()> {
+        let _lock = self.lock()?;
+        // Admission counts the live old record, so request only the difference. Install the
+        // complete replacement and release the old lease before another worker scans the ledger.
+        *lease = Some(self.reserve_locked(additional, total)?);
+        Ok(())
+    }
+
+    fn reserve_locked(&self, bytes: u64, recorded: u64) -> io::Result<NamedTempFile> {
         let protected = self.admission.reserved_bytes != [0; 3];
         let mut used = [0u64; 4];
         for entry in fs::read_dir(&self.dir)? {
@@ -203,7 +215,7 @@ impl SharedBudget {
         self.check_wait()?;
         let mut record = Builder::new().prefix("lease-").tempfile_in(&self.dir)?;
         flock(record.as_file(), FlockOperation::LockExclusive)?;
-        record.write_all(&bytes.to_le_bytes())?;
+        record.write_all(&recorded.to_le_bytes())?;
         if protected {
             record.write_all(&[self.admission.priority as u8])?;
         }
