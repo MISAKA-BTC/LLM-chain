@@ -2709,6 +2709,7 @@ async fn exercise_prepared_exec_certificate(
             assert!(public_end_material_request(node.api().as_ref(), opened.hash(), original, record).unwrap().is_none());
             let retry = stable_panel::evidence_transactions(node, packets);
             assert!(read_marker(&stable_panel::heartbeat_with_transactions(node, new_miner_data(), retry)).is_none());
+            assert!(pending.qf1_public_answer_request(original, record).is_none());
             if let Some(answer) = resident_answer {
                 let txs = material_process::verified_pair(node, &answer, material_process::ANSWER_PAYER);
                 let expected = kaspa_consensus_core::palw_tb1::panel_material::encode_material_reply(key, &end, &end_path).unwrap();
@@ -2718,9 +2719,21 @@ async fn exercise_prepared_exec_certificate(
                 let answered = node.take(answer, "resident provider answers public End request").await;
                 let (_, supplied_state) = node.chain.tip_state();
                 assert_eq!(supplied_state.qf1_answered_trace_opening(original, &answered, 1), Some((end.as_slice(), end_path.as_flattened())));
+                assert_eq!(supplied_state.qf1_public_answer_request(original, record), Some(opened.hash()));
+                assert!(supplied_state.qf1_public_answer_opening(original, &answered, chunk_record).is_none());
+                await_certificate_fixture_checkpoint(node, &answered.header).await;
+                let idle_pool = stable_panel::panel_mempool(node);
+                let idle = stable_panel::heartbeat_from_pool(node, &idle_pool, vec![]);
+                let late = node.take(idle, "late verifier joins after published answers").await;
+                await_certificate_fixture_checkpoint(node, &late.header).await;
+                let (_, late_state) = node.chain.tip_state();
                 let api = node.api().as_ref();
-                let branch = inputs.derive_native_at_parent(api, &supplied_state, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
-                let filings = branch.public_end_refutation_from_history(api, &supplied_state, original, 4).unwrap();
+                let branch = inputs.derive_native_at_parent(api, &late_state, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+                assert_eq!(branch.public_end_refutation_from_requests(api, &late_state, original, 1).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock);
+                assert_eq!(branch.public_end_refutation_from_history(api, &late_state, original, 2).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock);
+                let filings = branch.public_end_refutation_from_requests(api, &late_state, original, 2).unwrap();
                 let txs = stable_panel::evidence_transactions(node, filings);
                 let evidence_id = txs[0].id();
                 let evidence_input = txs[0].inputs[0].previous_outpoint;

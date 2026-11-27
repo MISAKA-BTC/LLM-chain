@@ -548,6 +548,22 @@ impl PalwChainStateV2 {
         Ok((case.pending && daa < case.deadline && !self.qf1_court_status(original).refuted).then_some(case))
     }
 
+    /// Selected request block for a fulfilled shared position. Older seat requests
+    /// retain their individual keys and continue to use the historical reply path.
+    pub fn qf1_public_answer_request(
+        &self, original: Hash64, record: crate::palw_tb1::panel_material::PublicEndRecord,
+    ) -> Option<Hash64> {
+        let case: PanelMaterialCase = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, record.request_key(original)))?;
+        (!case.pending && case.index.checked_add(record as u64) == Some(case.count)).then_some(case.request)
+    }
+
+    pub fn qf1_public_answer_opening<'a>(
+        &self, original: Hash64, reply: &'a crate::block::Block, record: crate::palw_tb1::panel_material::PublicEndRecord,
+    ) -> Option<(&'a [u8], &'a [u8])> {
+        if material_reply_actor(reply)? != record.request_key(original) { return None; }
+        self.qf1_answered_trace_opening(original, reply, record as u64)
+    }
+
     pub fn qf1_panel_material_pending(&self, original: Hash64) -> bool {
         let Some(route) = self.kernel_route.as_ref() else { return false };
         let prefix = key(b'M', &original.as_bytes());

@@ -69,6 +69,46 @@ impl BranchExecInput<'_> {
         self.public_terminal_refutation(native, state, original, kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::End, &disclosure)
     }
 
+    /// Read shared replies forward from their accepted requests. The body budget
+    /// covers the two request-to-response intervals, regardless of how late the
+    /// verifier starts. The original filing deadline still applies.
+    pub fn public_end_refutation_from_requests(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64, mut remaining: usize,
+    ) -> io::Result<[Vec<u8>; 2]> {
+        use kaspa_consensus_core::palw_tb1::{panel_material::PublicEndRecord::{End, LastChunk}, qf1_terminal_carrier::Qf1TerminalRelation};
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let (_, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing native QF1 Original"))?;
+        let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+        if point.block != self.parent || native.get_sink() != self.parent { return Err(io::ErrorKind::WouldBlock.into()); }
+        if point.daa_score >= deadline { return Err(io::ErrorKind::TimedOut.into()); }
+        let mut disclosure = Vec::new();
+        for (record, size) in [(LastChunk, LAST_CHUNK_BYTES), (End, END_BYTES)] {
+            let mut cursor = state.qf1_public_answer_request(original, record).ok_or(io::ErrorKind::WouldBlock)?;
+            'reply: loop {
+                if remaining == 0 || cursor == self.parent { return Err(io::ErrorKind::WouldBlock.into()); }
+                let page = native.get_virtual_chain_from_block(cursor, Some(remaining.min(64))).map_err(io::Error::other)?;
+                let Some(&last) = page.added.last() else { return Err(io::ErrorKind::WouldBlock.into()) };
+                if !page.removed.is_empty() || !native.is_chain_ancestor_of(last, self.parent).map_err(io::Error::other)? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                for hash in page.added {
+                    remaining -= 1;
+                    let block = super::original::read_accepted_block(native, hash)?;
+                    if let Some((bytes, path)) = state.qf1_public_answer_opening(original, &block, record) {
+                        if bytes.len() != size { return Err(invalid("unexpected size for shared QF1 End record")); }
+                        disclosure.extend_from_slice(bytes);
+                        disclosure.extend_from_slice(path);
+                        break 'reply;
+                    }
+                }
+                cursor = last;
+            }
+        }
+        if crate::tb1_exposure::stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        self.public_terminal_refutation(native, state, original, Qf1TerminalRelation::End, &disclosure)
+    }
+
     fn end_openings_from_history(
         &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         original: Hash64, max_blocks: usize,
