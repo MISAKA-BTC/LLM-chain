@@ -11,6 +11,9 @@ RUNTIME = re.compile(rb'PALW storage runtime: peer=([a-f0-9-]{36}) genesis=([a-f
                      rb'archival=(true|false) storage_cap_bytes=(None|Some\((\d+)\))')
 PREFIX = re.compile(rb'PALW prefix GC: point=([a-f0-9]{128}) checkpoint=([a-f0-9]{128}) checkpoint_daa=(\d+) '
                     rb'rows=(\d+) drained=(true|false) next_expiry=(None|Some\((\d+)\))')
+HELD = re.compile(rb'PALW prefix GC held: reason=([A-Z_]+)')
+ROCKS = re.compile(rb'PALW GC RocksDB: checkpoint=([a-f0-9]{128}) live_sst_bytes=(None|Some\((\d+)\)) '
+                   rb'pending_compaction_bytes=(None|Some\((\d+)\))')
 MATERIAL = re.compile(rb'GC removed_groups=(\d+) unlinked_allocated_bytes=(\d+) volume_free_before=(\d+) volume_free_after=(\d+)')
 
 
@@ -20,6 +23,8 @@ def observe(path, first, end, period):
     last_daa = None
     coverage_start = coverage_end = False
     physical = []
+    holds = {}
+    checkpoint = None
     runtime = None
     with path.open('rb') as stream:
         for line in stream:
@@ -30,13 +35,23 @@ def observe(path, first, end, period):
                                 archival=startup[4] == b'true', capBytes=int(startup[6]) if startup[6] else None)
                 require(runtime is None or runtime == identity, 'run log contains multiple node identities or storage settings')
                 runtime = identity
+            held = HELD.search(line)
+            if held:
+                reason = held[1].decode()
+                holds[reason] = holds.get(reason, 0) + 1
+            sample = ROCKS.search(line)
+            if sample and checkpoint == sample[1] and first <= last_daa < end:
+                window = windows[(last_daa - first) // period]
+                for field, value in [('peakLiveSstBytes', sample[3]), ('peakPendingCompactionBytes', sample[5])]:
+                    if value is not None:
+                        window[field] = max(window.get(field, 0), int(value))
             point = PREFIX.search(line)
             if point:
                 daa, removed = int(point[3]), int(point[4])
                 drained = point[5] == b'true'
                 require(drained == (point[7] is None or int(point[7]) >= daa), 'GC deadline contradicts its drain indicator')
                 require(last_daa is None or daa >= last_daa, 'retention checkpoint went backwards')
-                last_daa = daa
+                last_daa, checkpoint = daa, point[2]
                 coverage_start |= daa <= first
                 coverage_end |= daa >= end
                 if first <= daa < end:
@@ -49,7 +64,7 @@ def observe(path, first, end, period):
                 physical.append(dict(checkpointDaaAtPreviousSample=last_daa, removedGroups=groups,
                                      unlinkedAllocatedBytes=allocated, volumeFreeBefore=before, volumeFreeAfter=after))
     return dict(log=str(path.resolve()), sha256=digest.hexdigest(), runtime=runtime, covered=coverage_start and coverage_end,
-                periods=windows, materialCollections=physical)
+                periods=windows, materialCollections=physical, heldTicksAcrossLog=holds)
 
 
 if __name__ == '__main__':

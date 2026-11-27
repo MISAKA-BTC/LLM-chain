@@ -70,9 +70,18 @@ impl VirtualStateProcessor {
         if self.palw_state_params_v2.is_none() {
             return Ok(0);
         }
-        let Some(_import) = self.pruning_import_session_lock.try_lock() else { return Ok(0) };
-        let Some(pruning) = self.pruning_point_store.try_read() else { return Ok(0) };
-        let Some(meta) = self.pruning_meta_stores.try_read() else { return Ok(0) };
+        let Some(_import) = self.pruning_import_session_lock.try_lock() else {
+            debug!("PALW prefix GC held: reason=IMPORT_LOCK_BUSY");
+            return Ok(0);
+        };
+        let Some(pruning) = self.pruning_point_store.try_read() else {
+            debug!("PALW prefix GC held: reason=PRUNING_POINT_BUSY");
+            return Ok(0);
+        };
+        let Some(meta) = self.pruning_meta_stores.try_read() else {
+            debug!("PALW prefix GC held: reason=PRUNING_METADATA_BUSY");
+            return Ok(0);
+        };
         let point = pruning.pruning_point()?;
         let checkpoint = pruning.retention_checkpoint()?;
         if meta.import_session()?.active.is_some() || !meta.try_pruning_utxoset_stable_flag()? {
@@ -83,7 +92,10 @@ impl VirtualStateProcessor {
             debug!("PALW prefix GC held: reason=RETENTION_CHECKPOINT_NOT_READY point={point} checkpoint={checkpoint}");
             return Ok(0);
         }
-        let Some(palw) = self.palw_state_v2_store.try_write() else { return Ok(0) };
+        let Some(palw) = self.palw_state_v2_store.try_write() else {
+            debug!("PALW prefix GC held: reason=PALW_STATE_BUSY");
+            return Ok(0);
+        };
         if palw.pruning_snapshot_key()?.is_none_or(|(captured, _)| captured != point) {
             debug!("PALW prefix GC held: reason=PRUNING_SNAPSHOT_NOT_READY point={point} checkpoint={checkpoint}");
             return Ok(0);
@@ -94,8 +106,17 @@ impl VirtualStateProcessor {
         if count != 0 {
             self.db.write(batch)?;
         }
+        drop(palw);
+        drop(meta);
+        drop(pruning);
+        drop(_import);
         let drained = next.is_none_or(|until| until >= daa);
         debug!("PALW prefix GC: point={point} checkpoint={checkpoint} checkpoint_daa={daa} rows={count} drained={drained} next_expiry={next:?}");
+        debug!(
+            "PALW GC RocksDB: checkpoint={checkpoint} live_sst_bytes={:?} pending_compaction_bytes={:?}",
+            self.db.property_int_value("rocksdb.live-sst-files-size").ok().flatten(),
+            self.db.property_int_value("rocksdb.estimate-pending-compaction-bytes").ok().flatten(),
+        );
         Ok(count)
     }
 
