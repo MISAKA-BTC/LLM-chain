@@ -1,0 +1,31 @@
+{
+  "reference": "one-position.json#common",
+  "input_ids": [
+    151644
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "generation_limit": 1,
+  "leaf_cap": 32000000,
+  "weight_budget_bytes": 67108864,
+  "metal_heap_bytes": 1048576,
+  "kv_host_bytes": 6400,
+  "kv_disk_bytes": 147456,
+  "original": {
+    "body_replay_us": 57035,
+    "merkle_seal_us": 21163,
+    "publish_us": 84825,
+    "trace_count": 19862,
+    "complete_replay": false,
+    "execution_ms": 4560
+  },
+  "verifier": {
+    "body_replay_us": null,
+    "merkle_seal_us": 9229,
+    "publish_us": null,
+    "trace_count": 19862,
+    "complete_replay": true,
+    "execution_ms": 6031
+  },
+  "measurement": "Single local runs on Apple M1 Max. Monotonic wall times, OS-managed cache. Each compared with the pinned CPU roots, output and ticket. No throughput comparison."
+}

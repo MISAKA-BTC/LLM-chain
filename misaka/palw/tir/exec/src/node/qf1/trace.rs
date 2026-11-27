@@ -23,7 +23,19 @@ pub use spool::TraceSpoolUsage;
 // Framing, position, stage, layer, node, lane offset, lane count and dtype.
 const TILE_HEADER_BYTES: usize = 23;
 
+/// Monotonic wall time of completed trace operations, local to one invocation.
+#[derive(Clone, Copy, Debug)]
+pub struct TraceTimings {
+    /// Re-read the producer spool and feed its records to the final tree.
+    pub body_replay: Option<std::time::Duration>,
+    /// Finish the trace tree and derive the ticket from all four roots.
+    pub merkle_seal: std::time::Duration,
+    /// Flush and publish the retained generation.
+    pub publish: Option<std::time::Duration>,
+}
+
 pub struct LocalTrace {
+    pub timings: TraceTimings,
     /// Transient body storage used by an Original. Known-length replay writes directly to its tree.
     pub spool: Option<TraceSpoolUsage>,
     pub kv_spill: Option<super::KvSpillUsage>,
@@ -182,6 +194,7 @@ pub(super) struct Trace {
     archive: Option<archive::Writer>,
     buffered: Option<BodySpool>,
     spool_usage: Option<TraceSpoolUsage>,
+    body_replay_time: Option<std::time::Duration>,
     stop_record: Vec<u8>,
     final_chunk_record: Vec<u8>,
     next: u64,
@@ -236,6 +249,7 @@ impl Trace {
             archive: None,
             buffered: None,
             spool_usage: None,
+            body_replay_time: None,
             stop_record: Vec::new(),
             final_chunk_record: Vec::new(),
             next: 0,
@@ -321,6 +335,7 @@ impl Trace {
             ],
         )?;
         let mut index = 0u64;
+        let start = std::time::Instant::now();
         records.replay(self.next, |record| {
             if index % 1024 == 0 {
                 self.control.check()?;
@@ -331,6 +346,7 @@ impl Trace {
                 None => tree.push(record),
             }
         })?;
+        self.body_replay_time = Some(start.elapsed());
         self.tree = tree;
         self.steps = steps;
         self.layout = layout;
@@ -438,6 +454,7 @@ impl Trace {
 
     pub(super) fn finish(mut self, answer: LocalAnswer, progress: &mut super::Progress<'_>) -> Result<LocalTrace, String> {
         progress.record(super::RunPhase::MerkleSeal);
+        let seal_start = std::time::Instant::now();
         let (y, z) = self.tail.ok_or("missing QF1 End")?;
         let (trace, [siblings, stop_path, chunk_path, end_path]) = match &mut self.archive {
             Some(archive) => archive.finish_tree(self.tree, &self.control)?,
@@ -446,16 +463,19 @@ impl Trace {
         let roots = [self.input, y, z, trace];
         let ticket = palw_qf1::ticket(roots.each_ref())?;
         self.control.check()?;
+        let merkle_seal = seal_start.elapsed();
         progress.state.root_sealed = true;
         if self.archive.is_some() {
             progress.record(super::RunPhase::Publish);
         }
+        let publish_start = self.archive.as_ref().map(|_| std::time::Instant::now());
         let (retained_generation, retained_files) = self
             .archive
             .map(|a| a.publish(self.s, &roots, ticket, &answer, &self.control))
             .transpose()
             .map_err(|e| e.to_string())?
             .unzip();
+        let publish = publish_start.map(|start| start.elapsed());
         progress.state.material_durable = retained_generation.is_some();
         let opening = self.opening.map(|(index, record)| TraceOpening { index, record, siblings });
         let stop_opening = TraceOpening {
@@ -468,6 +488,7 @@ impl Trace {
             TraceOpening { index: self.layout.count - 1, record: self.record, siblings: end_path },
         ];
         Ok(LocalTrace {
+            timings: TraceTimings { body_replay: self.body_replay_time, merkle_seal, publish },
             retained_generation,
             retained_files,
             kv_spill: answer.kv_spill,

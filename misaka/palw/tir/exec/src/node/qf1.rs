@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use trace::Trace;
 pub use trace::{
-    LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage,
+    LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, TraceTimings,
     body_spool_bytes, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes,
 };
 
@@ -669,6 +669,7 @@ mod control_tests {
             });
         let run = instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).unwrap();
         assert_eq!(*host_observed.lock().unwrap(), plan.execution_host_bytes);
+        assert!(run.timings.body_replay.is_some() && run.timings.publish.is_some());
         assert_eq!(run.spool.unwrap().reserved_bytes, plan.spool_file_bytes);
         assert_eq!(run.answer.stop, Stop::Eos);
         assert!(run.roots[3].count() < plan.trace_leaves);
@@ -711,6 +712,8 @@ mod control_tests {
         assert_eq!(staged.siblings, opening.siblings);
         let request = TraceRequest { context_digest: id, answer_len: 1, open: Some(4) };
         let replay = bind(4).replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket)).unwrap();
+        assert!(serial.timings.body_replay.is_some() && serial.timings.publish.is_none());
+        assert!(replay.timings.body_replay.is_none() && replay.timings.publish.is_none());
         assert_eq!(replay.roots, serial.roots);
         assert_eq!(replay.kv_spill.unwrap().batched_positions, 6);
     }

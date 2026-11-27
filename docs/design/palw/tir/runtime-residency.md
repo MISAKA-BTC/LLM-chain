@@ -294,3 +294,16 @@ reference ticket and all four roots. All 23 retained files matched the serial
 run byte for byte. A separate process reproduced the ticket using the batched
 verifier. The 8K entries in the same report are capacity estimates.
 [Batch conformance results](../../../evidence/palw/pgm1-qf1-runtime/batched-original.json)
+
+## 12. Trace finalization timings
+
+The `trace` command reports three monotonic wall-clock measurements in its
+result. They can be collected with progress logging disabled.
+
+| JSON field | Work measured |
+| --- | --- |
+| `trace.body_replay_us` | Read the producer spool after Stop and feed its records to the final trace tree and any retained writer. Known-length replay returns null. |
+| `trace.merkle_seal_us` | Finish the trace tree, obtain its opening paths and derive the ticket. Hashing performed earlier as records arrived is outside this interval. |
+| `trace.publish_us` | Seal the retained files and publish the durable manifest. Runs without retention return null. |
+
+The values describe one local execution and use microseconds. [QF1 8B producer and verifier measurements](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)

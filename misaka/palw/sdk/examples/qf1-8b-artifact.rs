@@ -418,6 +418,9 @@ fn replay(
         }
         let spool = run.spool.as_ref();
         let trace_result = json!({
+            "body_replay_us":run.timings.body_replay.map(|d|d.as_micros()),
+            "merkle_seal_us":run.timings.merkle_seal.as_micros(),
+            "publish_us":run.timings.publish.map(|d|d.as_micros()),
             "retained_generation": run.retained_generation,
             "retained_files":run.retained_files.map(|u|json!({"logical_bytes":u.logical_bytes,"allocated_bytes_after_seal":u.allocated_bytes})),
             "trace_count": run.roots[3].count(),
