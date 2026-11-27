@@ -1704,6 +1704,7 @@ async fn exercise_prepared_exec_certificate(
     slot: &kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     registration: &[u8],
     inputs: &ExecInputBatch<'_>,
+    observer_model: Option<&misaka_palw_tir_exec::node::qf1::LocalInstance<'_>>,
     replay: Option<(&ExecInputBatch<'_>, &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>)>,
     readout: Option<(&misaka_palw_tir_exec::node::TirArtifactV1, &kaspa_consensus_core::palw_qf1::ReadoutMetadata)>,
 ) {
@@ -1919,7 +1920,15 @@ async fn exercise_prepared_exec_certificate(
     let trace_count = u64::from(record_count(t).unwrap()) + stop_index + 2;
     let input = 1u32.to_le_bytes();
     let synthetic_z = [0; 64];
-    let input = TreeRoot::build(correct_attempt, TreeKind::Input, std::iter::once(input.as_slice()), 1).unwrap();
+    let input = if end_case && observer_model.is_some() {
+        let (_, state) = node.chain.tip_state();
+        let branch = inputs.derive_native_at_parent(node.api().as_ref(), &state, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+        let tokens = branch.derived().tokens();
+        let bytes: Vec<_> = tokens.iter().map(|token| token.to_le_bytes()).collect();
+        TreeRoot::build(correct_attempt, TreeKind::Input, bytes.iter().map(|word| word.as_slice()), tokens.len() as u64).unwrap()
+    } else {
+        TreeRoot::build(correct_attempt, TreeKind::Input, std::iter::once(input.as_slice()), 1).unwrap()
+    };
     let readout_root = TreeRoot::build(correct_attempt, TreeKind::Readout, std::iter::once(synthetic_z.as_slice()), 1).unwrap();
     let (chunk, mut end) = crate::pipeline::virtual_processor::tests::qf1_terminal_records::single_token_end(
         [&input, &answer, &readout_root], &synthetic_z,
@@ -2614,6 +2623,12 @@ async fn exercise_prepared_exec_certificate(
 
         if replay.is_some() {
             let (_, admitted) = node.chain.tip_state();
+            if let Some(model) = observer_model {
+                let (claimed, actual) = inputs.replay_live_original(
+                    node.api().as_ref(), &admitted, original, node.config.params.max_block_mass as usize, model,
+                ).unwrap();
+                assert_eq!(claimed, actual);
+            }
             let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(approval.hash()).unwrap();
             let reverted = revert_delta_v2(&admitted, &journal, &node.bundle.state).unwrap();
             assert_eq!(reverted.state_root(), state.state_root());
@@ -2636,6 +2651,20 @@ async fn exercise_prepared_exec_certificate(
             use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::public_end_material_request;
             assert_eq!(draw.selected.len(), 1, "the public Court fixture uses one G14 replay seat");
+            let api = node.api().as_ref();
+            let (tip, approved_state) = node.chain.tip_state();
+            let (claims, next) = api.palw_qf1_live_original_page(tip, None).unwrap();
+            assert!(next.is_none());
+            let [(discovered, _)] = claims.as_slice() else { panic!("expected one live Original") };
+            assert_eq!(approved_state.qf1_panel_approval_block(*discovered), Some(approval.hash()));
+            let limit = node.config.params.max_block_mass as usize;
+            let model = observer_model.unwrap();
+            assert_eq!(inputs.replay_live_original(api, &state, *discovered, limit, model).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            let (claimed, actual) = inputs.replay_live_original(api, &approved_state, *discovered, limit, model).unwrap();
+            assert_eq!(claimed.roots[0], actual.roots[0]);
+            assert_ne!(claimed.roots[3], actual.roots[3]);
+            let original = *discovered;
+            peer_log!("public verifier discovered and replayed approved Original {} on the selected history", original);
             let funding = if std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some() {
                 let payment = material_process::fund_roles(node);
                 let id = payment.id();
@@ -4150,6 +4179,7 @@ async fn run(stable: bool, registered: bool) {
                 &slot,
                 context,
                 &inputs,
+                std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").and(instance.as_ref()),
                 (native_replay_fixture() || native_input_fault().is_some()).then(|| (&inputs, instance.as_ref().unwrap())),
                 readout.as_ref().map(|(artifact, metadata)| (*artifact, metadata)),
             )

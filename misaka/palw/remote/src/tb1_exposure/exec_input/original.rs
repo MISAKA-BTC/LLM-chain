@@ -443,6 +443,40 @@ impl DerivedExecInput<'_> {
     }
 }
 
+impl ExecInputBatch<'_> {
+    /// Audit a live Original discovered on the selected ledger. The signed
+    /// publication identifies the EXEC slot. The caller needs no PANEL key.
+    pub fn replay_live_original(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        original: Hash64,
+        max_close_bytes: usize,
+        instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+    ) -> io::Result<(LocalOriginalBody, LocalOriginalBody)> {
+        let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        if native.get_sink() != point.block {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let (block, deadline) = state.qf1_original_receipt(original).ok_or(io::ErrorKind::NotFound)?;
+        if point.daa_score >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let source = read_accepted_block(native, block)?;
+        let reference = Moe2AwardReference::from_transactions(source.transactions.iter()).map_err(|why| invalid(why.reason()))?;
+        if reference.claim != original {
+            return Err(invalid("public replay reference differs from the selected Original"));
+        }
+        let branch = self.derive_native_at_parent(native, state, reference.close, reference.slot, max_close_bytes)?;
+        let result = branch.replay_accepted_original(native, block, original, instance)?;
+        if crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(result)
+    }
+}
+
 impl BranchExecInput<'_> {
     /// Independently determine Stop before rebuilding the trace. The producer's
     /// signed length is part of the comparison, including when it is wrong.

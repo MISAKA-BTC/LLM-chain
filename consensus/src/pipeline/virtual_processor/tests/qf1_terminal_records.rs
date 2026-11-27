@@ -21,7 +21,8 @@ pub(super) fn single_token_end(roots: [&TreeRoot; 3], readout: &[u8; 64]) -> (Ve
     for root in roots {
         end.extend_from_slice(root.digest.as_slice());
     }
-    for field in [1u32; 3] {
+    let prompt_len = u32::try_from(roots[0].count()).unwrap();
+    for field in [prompt_len, 1, prompt_len] {
         end.extend_from_slice(&field.to_le_bytes());
     }
     end.extend_from_slice(&0u64.to_le_bytes());
