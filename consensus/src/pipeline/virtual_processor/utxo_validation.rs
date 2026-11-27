@@ -2749,7 +2749,7 @@ impl VirtualStateProcessor {
                 let close = Block::from_arcs(close, body);
                 return Ok(Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
                     .ok()
-                    .map(Qf1TerminalUpdate::Original));
+                    .map(|receipt| Qf1TerminalUpdate::Original(receipt.with_acceptance_rules(&self.native_redemption_params_v33))));
             }
             return Ok(Qf1OriginalAdmission::prepare(
                 &chain,
@@ -2810,12 +2810,11 @@ impl VirtualStateProcessor {
             palw_tb1::{candidate_carriage::profile_transition_tag, qf1_work_carrier::{FINAL_TAG, work_disclosure}},
             subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         };
-        if !self.private_common_admission || !candidate.transactions.iter().any(|tx| {
+        if !self.native_redemption_params_v33.private_fow1_public_final() || !candidate.transactions.iter().any(|tx| {
             tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == FINAL_TAG
         }) || profile_transition_tag(&candidate.transactions, true, true, self.private_public_material).ok() != Some(Some(FINAL_TAG)) {
             return Ok(None);
         }
-        let Some(params) = self.palw_state_params_v2.as_ref() else { return Ok(None) };
         let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
         let daa = candidate.header.daa_score;
         let Some((_, deadline)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
@@ -2838,7 +2837,7 @@ impl VirtualStateProcessor {
             block: candidate.hash(), daa_score: daa, blue_score: candidate.header.blue_score,
             subsidy: self.coinbase_manager.calc_block_subsidy(daa),
         };
-        Ok(Qf1TerminalUpdate::successful_fow1_final(state, params, parent, point, &work))
+        Ok(Qf1TerminalUpdate::successful_fow1_final(state, parent, point, &work))
     }
 
     pub(super) fn prepare_qf1_material_request(

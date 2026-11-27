@@ -479,6 +479,7 @@ pub fn palw_private_qf1_filing_source_genesis(
     isolated_g14_genesis(base, plan, &[QF1_FILING_SOURCE_MARKER, panel.as_byte_slice()].concat())
 }
 
+const PUBLIC_FINAL_MARKER: &[u8] = b"FOW1PF1";
 const COMMON_ADMISSION_MARKER: &[u8] = b"MAD2CM1";
 const RETAINED_EXEC_ROOTS_MARKER: &[u8] = b"MD2PNL6";
 const RETAINED_PANEL_MARKER: &[u8] = b"MD2PNL5";
@@ -561,6 +562,15 @@ pub fn palw_private_common_admission_genesis(
     mad2_ledger_genesis(base, plan, panel, COMMON_ADMISSION_MARKER)
 }
 
+/// A separate private genesis binds RFC-0011 public Court to newly accepted Originals.
+pub fn palw_private_fow1_public_final_genesis(
+    base: &crate::config::genesis::GenesisBlock,
+    plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan,
+    panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    mad2_ledger_genesis(base, plan, panel, PUBLIC_FINAL_MARKER)
+}
+
 fn mad2_ledger_genesis(
     base: &crate::config::genesis::GenesisBlock, plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan, panel: Hash64, marker: &[u8],
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
@@ -573,7 +583,7 @@ fn mad2_ledger_genesis(
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
     let tail = &profile[marker..];
-    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER)).or_else(|| tail.strip_prefix(QF1_FILING_SOURCE_MARKER)).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER)).or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER))?;
+    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER)).or_else(|| tail.strip_prefix(QF1_FILING_SOURCE_MARKER)).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER)).or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER)).or_else(|| tail.strip_prefix(PUBLIC_FINAL_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -650,7 +660,7 @@ impl Params {
         let plan = self.private_tb1_bootstrap_plan()?;
         let payload = self.genesis.coinbase_payload;
         let end = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len())?;
-        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_BURN_MARKER, 4), (MAD2_EXEC_INTENT_MARKER, 4), (RETAINED_PANEL_MARKER, 5), (RETAINED_EXEC_ROOTS_MARKER, 6), (COMMON_ADMISSION_MARKER, 7)]
+        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_BURN_MARKER, 4), (MAD2_EXEC_INTENT_MARKER, 4), (RETAINED_PANEL_MARKER, 5), (RETAINED_EXEC_ROOTS_MARKER, 6), (COMMON_ADMISSION_MARKER, 7), (PUBLIC_FINAL_MARKER, 8)]
             .into_iter().find(|(marker, _)| payload[..end].ends_with(marker)).map(|(_, version)| (plan, version))
     }
 
@@ -676,7 +686,11 @@ impl Params {
     }
 
     pub fn private_common_admission(&self) -> bool {
-        self.mad2_profile().is_some_and(|(_, version)| version == 7)
+        self.mad2_profile().is_some_and(|(_, version)| version >= 7)
+    }
+
+    pub fn private_fow1_public_final(&self) -> bool {
+        self.mad2_profile().is_some_and(|(_, version)| version == 8)
     }
 
     pub fn private_retained_exec_roots(&self) -> bool {
@@ -688,11 +702,11 @@ impl Params {
     }
 
     pub fn private_qf1_public_material(&self) -> bool {
-        self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_PUBLIC_MATERIAL_MARKER) || profile.ends_with(QF1_FILING_SOURCE_MARKER))
+        self.private_fow1_public_final() || self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_PUBLIC_MATERIAL_MARKER) || profile.ends_with(QF1_FILING_SOURCE_MARKER))
     }
 
     pub fn private_qf1_filing_source(&self) -> bool {
-        self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_FILING_SOURCE_MARKER))
+        self.private_fow1_public_final() || self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_FILING_SOURCE_MARKER))
     }
 
     fn private_qf1_profile(&self) -> Option<&[u8]> {

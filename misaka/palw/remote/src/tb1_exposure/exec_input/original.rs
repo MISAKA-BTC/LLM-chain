@@ -198,7 +198,6 @@ impl BranchExecInput<'_> {
         readout: &ReadoutMetadata,
         opening: &PalwArtifactOpeningV1,
         parent: &PalwChainStateV2,
-        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
         candidate_daa: u64,
     ) -> io::Result<[Vec<u8>; 3]> {
         use crate::tb1_exposure::stable_import_epoch;
@@ -221,7 +220,7 @@ impl BranchExecInput<'_> {
         let work = resolve_certified_work(
             &self.input.chain, parent, source, &close, &original, &disclosure[TAG.len()..],
         ).map_err(|why| io::Error::other(format!("FOW1 Final work unavailable: {why:?}")))?;
-        if work.key() != execution.work || Qf1TerminalUpdate::fow1_final_marker(parent, params, self.parent, candidate_daa, &work).is_none() {
+        if work.key() != execution.work || Qf1TerminalUpdate::fow1_final_marker(parent, self.parent, candidate_daa, &work).is_none() {
             return Err(invalid("FOW1 Final is unavailable for this candidate"));
         }
         if stable_import_epoch(native)? != epoch || native.get_sink() != self.parent {

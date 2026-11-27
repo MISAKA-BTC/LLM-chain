@@ -1797,6 +1797,42 @@ mod gc_duty_tests {
         assert_eq!(outstanding.exec_reservation_pruning_ceiling(|_, _, _| unreachable!()), Ok(None));
         tb.settle_anchor(11, true).unwrap();
         let parent_state = tb.state.clone();
+        if common {
+            use crate::palw_tb1::panel_reply_carrier::PanelReplayDuty;
+            let mut public = TransitionBuilder::new(&parent_state, &params, false, false, false, false, &extras);
+            public.write_class(subject.class, Some(PalwClassStateV2 {
+                artifact_root: h(97), slash_value_per_pwu: 1, pwu_rule: PalwPwuRuleV2::DerivedV1 { pwu_per_inference: 1 },
+                status: PalwClassStatusV2::Active, registered_daa: 0, registrant_bond: None, fused_attention: false,
+            })).unwrap();
+            super::super::common_admission::install_genesis_market(&mut public, subject.class, h(97)).unwrap();
+            let profile_key = [b"FOW1G14A".as_slice(), claim.as_byte_slice()].concat();
+            public.write_kernel_row_encoded_v1(court_table, &profile_key, Some(&h(82))).unwrap();
+            public.write_kernel_row_encoded_v1(court_table, &court_key(b'b'), Some(&bond(1))).unwrap();
+            assert!(close_final(&mut public).is_err(), "a replay approval without its selected duty cannot authorize payment");
+            let mut draw = PanelReplayDuty {
+                chain: h(1).as_bytes(), original: claim, original_block: h(82), certificate: h(88),
+                deadline: final_daa, duty: h(89).as_bytes(), selected: vec![h(3), h(4)],
+            };
+            public.write_kernel_row_encoded_v1(court_table, &court_key(b'D'), Some(&draw)).unwrap();
+            assert!(close_final(&mut public).is_err(), "the new profile requires exactly one assigned replay");
+            draw.selected.pop();
+            public.write_kernel_row_encoded_v1(court_table, &court_key(b'D'), Some(&draw)).unwrap();
+            let before = public.state.state_root();
+            let start = public.entries.len();
+            close_final(&mut public).unwrap();
+            assert!(row_of::<PalwClaimCertificationRowV1>(&public.state, &key).is_none());
+            assert!(!subject.is_security_certified(&public.state, &params, final_daa));
+            assert_eq!(subject.certified_payment(&public.state, &params, final_daa).unwrap().miner, bond(1));
+            assert!(subject.certified_payment(&public.state, &params, final_daa - 1).is_none());
+            let delta = PalwStateDeltaV2 { point: at(final_daa), entries: public.entries[start..].to_vec() };
+            let undo = revert_delta_v2(&public.state, &delta, &params).unwrap();
+            assert_eq!(undo.state_root(), before);
+            assert!(subject.certified_payment(&undo, &params, final_daa).is_none());
+            let redo = apply_delta_v2(&undo, &delta, &params).unwrap();
+            assert_eq!(subject.certified_payment(&redo, &params, final_daa), subject.certified_payment(&public.state, &params, final_daa));
+            public.write_kernel_row(court_table, court_key(b'A'), None).unwrap();
+            assert!(subject.certified_payment(&public.state, &params, final_daa).is_none());
+        }
         let absent = Fow1SuccessfulFinalV1 { subject: missing, ..finality.clone() };
         assert!(fold_terminal_court(&mut tb, Some(at(11).block), &at(final_daa), Qf1TerminalUpdate::SuccessFinal(absent)).is_err());
         assert_eq!(tb.state.state_root(), parent_state.state_root());

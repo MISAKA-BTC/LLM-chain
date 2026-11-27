@@ -523,21 +523,37 @@ impl Fow1CertificationSubjectV1 {
         params: &crate::palw_state_v2::PalwStateParamsV2,
         now: u64,
     ) -> Option<Fow1CertifiedPaymentV1> {
-        let row = self.certified_row(state, params, now)?;
         let producer = self.producer?;
         let payout = state.bond(&producer)?.payout_payload;
-        (row.producer_bond == crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&producer)
-            && row.payout_payload == payout.as_bytes()
-            && crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) == self.beneficiary)
-            .then_some(Fow1CertifiedPaymentV1 {
-                miner: producer,
-                settled_at_final: state.qf1_settled_at_final(self.work),
-                evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(row.final_daa, params.window_court()),
-                workers_vest: params.rcore_plus_active_at(row.final_daa),
-                reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(
-                    params, self.accepted_daa, row.final_daa,
-                ),
-            })
+        let final_daa = if state.fow1_public_original(self.source.claim).is_some() {
+            let receipt = state.fow1_public_final_receipt(self.id())?;
+            let mut current = state.fow1_public_final_cut(self, now)?;
+            current.final_daa = receipt.final_daa;
+            let owner = Some(Hash64::from_bytes(*self.id()));
+            if receipt.final_daa > now || receipt.final_daa < self.original_deadline || current != receipt
+                || !self.matches_original_receipt(state) || state.qf1_final_work_owner(self.work) != owner
+                || state.qf1_final_attempt_owner(&self.source.attempt) != owner
+            {
+                return None;
+            }
+            receipt.final_daa
+        } else {
+            let row = self.certified_row(state, params, now)?;
+            if row.producer_bond != crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&producer)
+                || row.payout_payload != payout.as_bytes()
+                || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) != self.beneficiary
+            {
+                return None;
+            }
+            row.final_daa
+        };
+        Some(Fow1CertifiedPaymentV1 {
+            miner: producer,
+            settled_at_final: state.qf1_settled_at_final(self.work),
+            evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(final_daa, params.window_court()),
+            workers_vest: params.rcore_plus_active_at(final_daa),
+            reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, self.accepted_daa, final_daa),
+        })
     }
 
     fn certified_row(
@@ -546,6 +562,9 @@ impl Fow1CertificationSubjectV1 {
         params: &crate::palw_state_v2::PalwStateParamsV2,
         now: u64,
     ) -> Option<PalwClaimCertificationRowV1> {
+        if state.fow1_public_original(self.source.claim).is_some() {
+            return None;
+        }
         let mirror = params.rfc0018_v1().filter(|mirror| mirror.gate_c_at(now))?;
         let key = certification_fow1_key_v1(&self.id);
         let row = state.kernel_route_state_v1()?.aux_row::<PalwClaimCertificationRowV1>(PALW_SECURITY_CERTIFICATION_TABLE_V1, &key)?;

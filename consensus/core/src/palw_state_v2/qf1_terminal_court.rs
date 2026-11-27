@@ -117,22 +117,77 @@ pub struct Fow1SuccessfulFinalV1 {
     pub(super) subject: Fow1CertificationSubjectV1,
 }
 
+// The two fixed-width prefixes distinguish the acceptance contract from its eventual successful Final.
+const PUBLIC_ORIGINAL: &[u8; 8] = b"FOW1G14A";
+const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
+
+fn public_key(prefix: &[u8; 8], id: Hash64) -> Vec<u8> {
+    [prefix.as_slice(), id.as_byte_slice()].concat()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub(crate) struct PublicFinalReceipt {
+    pub(crate) claim: Hash64,
+    pub(crate) approval: Hash64,
+    pub(crate) actor: Hash64,
+    pub(crate) duty: [u8; 64],
+    pub(crate) miner: PalwBondKeyV2,
+    pub(crate) payout: Hash64,
+    pub(crate) final_daa: u64,
+}
+
+wire_struct!(PublicFinalReceipt; Hash64, Hash64, Hash64, [u8; 64], PalwBondKeyV2, Hash64, u64);
+
+impl PalwChainStateV2 {
+    pub(crate) fn fow1_public_original(&self, claim: Hash64) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(PUBLIC_ORIGINAL, claim))
+    }
+
+    pub(crate) fn fow1_public_final_receipt(&self, subject: &[u8; 64]) -> Option<PublicFinalReceipt> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(PUBLIC_FINAL, Hash64::from_bytes(*subject)))
+    }
+
+    pub(crate) fn fow1_public_final_cut(
+        &self, subject: &Fow1CertificationSubjectV1, daa: u64,
+    ) -> Option<PublicFinalReceipt> {
+        let claim = subject.source.claim;
+        let (original, deadline) = self.qf1_original_receipt(claim)?;
+        let draw = self.qf1_panel_draw(claim)?;
+        let [actor] = draw.selected.as_slice() else { return None };
+        if self.fow1_public_original(claim) != Some(original)
+            || (draw.original, draw.original_block, draw.deadline) != (claim, original, deadline)
+            || subject.original_deadline != deadline
+            || self.qf1_court_outcome_at(claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
+        {
+            return None;
+        }
+        let approval = self.qf1_panel_approval_block(claim)?;
+        let miner = subject.producer()?;
+        if self.qf1_original_producer(claim, original) != Some(miner) {
+            return None;
+        }
+        let payout = self.bond(&miner)?.payout_payload;
+        if crate::palw_tb1::exec_registration::bonded_beneficiary(&miner, payout) != subject.beneficiary {
+            return None;
+        }
+        Some(PublicFinalReceipt { claim, approval, actor: *actor, duty: draw.duty, miner, payout, final_daa: daa })
+    }
+}
+
 impl Qf1TerminalUpdate {
     /// Resolve a Final request against authenticated EXEC work and the candidate clock.
     pub fn successful_fow1_final(
         state: &PalwChainStateV2,
-        params: &PalwStateParamsV2,
         parent: Hash64,
         point: PalwBlockContextV2,
         work: &crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
     ) -> Option<([u8; 64], Self)> {
-        let marker = Self::fow1_final_marker(state, params, parent, point.daa_score, work)?;
+        let marker = Self::fow1_final_marker(state, parent, point.daa_score, work)?;
         Some((marker, Self::SuccessFinal(Fow1SuccessfulFinalV1 { parent, point, subject: work.certification_subject() })))
     }
 
     pub fn fow1_final_marker(
         state: &PalwChainStateV2,
-        params: &PalwStateParamsV2,
         parent: Hash64,
         daa: u64,
         work: &crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
@@ -141,7 +196,7 @@ impl Qf1TerminalUpdate {
         let (work_parent, _, _) = work.registered_readout();
         if work_parent != parent || !subject.closes_replayed_original(state, parent, daa)
             || !state.common_model_mining_authorized(subject.class, daa)
-            || !params.rfc0018_v1().is_some_and(|m| m.gate_c_governs(daa))
+            || state.fow1_public_final_cut(&subject, daa).is_none()
             || state.qf1_final_work_owner(subject.work).is_some()
             || state.qf1_final_attempt_owner(&subject.source.attempt).is_some()
             || state.private_moe2_work_claim(&subject.work).is_some()
@@ -164,6 +219,12 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.len() == PUBLIC_ORIGINAL.len() + 64 && key.starts_with(PUBLIC_ORIGINAL) {
+        return Hash64::scan_native_wire_v1(frame);
+    }
+    if key.len() == PUBLIC_FINAL.len() + 64 && key.starts_with(PUBLIC_FINAL) {
+        return PublicFinalReceipt::scan_native_wire_v1(frame);
+    }
     if key == super::moe3_award::RETRY { return super::moe3_award::PendingMarket::scan_native_wire_v1(frame); }
     if let Some(rest) = key.strip_prefix(b"MOE3") && matches!(rest.len(), 9 | 33 | 65 | 133) {
         return match (rest.first(), rest.len()) {
@@ -870,6 +931,9 @@ pub(super) fn fold_terminal_court(
             if let Some(producer) = original.producer {
                 builder.write_kernel_row(TABLE, key(b'b', &original.original.as_bytes()), Some(borsh::to_vec(&producer).expect("fixed bond")))?;
             }
+            if original.public_final {
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(PUBLIC_ORIGINAL, original.original), Some(&original.block))?;
+            }
             let receipt = borsh::to_vec(&(original.block, original.deadline)).expect("fixed QF1 Original receipt");
             return builder.write_kernel_row(TABLE, key(b'R', &original.original.as_bytes()), Some(receipt));
         }
@@ -894,7 +958,20 @@ pub(super) fn fold_terminal_court(
             {
                 return Err(mismatch("FOW1 Final attempt or numerical work is already attributed"));
             }
-            super::palw_security_certification_fold_v1::commit_fow1_final_v1(builder, point, &finality)?;
+            if builder.state.fow1_public_original(subject.source.claim).is_some() {
+                let receipt = builder.state.fow1_public_final_cut(subject, point.daa_score)
+                    .ok_or(mismatch("FOW1 Final lacks selected one-seat replay and closed public Court"))?;
+                let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
+                if !row.model.is_some_and(|(model, _)| model == subject.class) || row.liability_sompi == 0
+                    || !builder.state.common_model_mining_authorized(subject.class, point.daa_score)
+                    || !builder.state.bond(&receipt.miner).is_some_and(|bond| matches!(bond.status, PalwBondStatusV2::Active))
+                {
+                    return Err(mismatch("FOW1 Final lost its funding, admission or active producer"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(PUBLIC_FINAL, Hash64::from_bytes(*subject.id())), Some(&receipt))?;
+            } else {
+                super::palw_security_certification_fold_v1::commit_fow1_final_v1(builder, point, &finality)?;
+            }
             let owner = borsh::to_vec(&Hash64::from_bytes(*subject.id())).expect("fixed FOW1 subject");
             let work_receipt = borsh::to_vec(&(Hash64::from_bytes(*subject.id()), builder.state.settled_attempt_finals()))
                 .expect("fixed FOW1 Final receipt");

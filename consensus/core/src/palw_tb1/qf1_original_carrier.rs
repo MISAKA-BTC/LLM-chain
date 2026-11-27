@@ -87,6 +87,7 @@ impl<'a> Qf1OriginalCarrier<'a> {
 /// The signed subject and original deadline used by the native Court.
 #[derive(Clone)]
 pub struct Qf1OriginalAdmission {
+    pub(crate) public_final: bool,
     pub(crate) class: Hash64,
     pub(crate) original: Hash64,
     pub(crate) block: Hash64,
@@ -104,6 +105,12 @@ pub(crate) struct CertifiedQf1Original {
 }
 
 impl Qf1OriginalAdmission {
+    /// Bind the selected ruleset at admission. A replay of this receipt uses its original generation.
+    pub fn with_acceptance_rules(mut self, params: &crate::config::params::Params) -> Self {
+        self.public_final = self.panel_intake.is_some() && params.private_fow1_public_final();
+        self
+    }
+
     pub fn prepare(
         chain: &[u8; 64],
         parent: &PalwChainStateV2,
@@ -117,6 +124,7 @@ impl Qf1OriginalAdmission {
         source.reference.check_parent_reservation(parent, block.header.daa_score)?;
         let (_, registration) = authenticate_original(chain, source, close_daa, block)?;
         Ok(Self {
+            public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -155,6 +163,7 @@ impl Qf1OriginalAdmission {
         let producer = super::exec_registration::original_producer(&block.transactions, parent, registration.beneficiary, &consent)
             .ok().flatten();
         Ok(Self {
+            public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
