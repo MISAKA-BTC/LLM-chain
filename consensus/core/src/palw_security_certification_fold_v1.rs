@@ -528,29 +528,50 @@ fn attestor_locks_of_row_v1(
 
 fn close_attestor_lot(
     builder: &mut TransitionBuilder<'_>, row_key: &[u8], lock: &crate::palw_g14_lane_closure_v1::PalwKernelSignerLockRowV1,
-) -> Result<(), PalwStateV2Error> {
+) -> Result<Option<crate::palw_bmr1::Source>, PalwStateV2Error> {
     if !builder.extras.private_common_admission || lock.amount == 0 {
-        return Ok(());
+        return Ok(None);
     }
     // Kernel certification stores a kernel binding ID in class_id. Only the
     // rows whose class_id denotes the canonical model can own these lots.
     if !matches!(row_key.first().copied(), Some(CERTIFICATION_CLAIM_PREFIX_V1 | CERTIFICATION_FOW1_PREFIX_V1 | CERTIFICATION_NATIVE_MINING_PREFIX_V39)) {
-        return Ok(());
+        return Ok(None);
     }
     let row = row_of::<PalwClaimCertificationRowV1>(&builder.state, row_key).ok_or_else(|| refuse("missing Gate C lot certification"))?;
-    super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(lock.claim), Hash64::from_bytes(row.class_id), lock.seat, lock.amount.into(), false)
+    if row.claim != lock.claim {
+        return Err(refuse("Gate C lot belongs to another claim"));
+    }
+    super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(lock.claim), Hash64::from_bytes(row.class_id), lock.seat, lock.amount.into(), false)?;
+    let source = builder.state.bmr1_source(lock.seat).ok_or_else(|| refuse("missing Gate C funding source"))?;
+    Ok(Some(source))
+}
+
+fn charge_attestor_lock(
+    builder: &mut TransitionBuilder<'_>, row_key: &[u8], key: Vec<u8>, lock: &crate::palw_g14_lane_closure_v1::PalwKernelSignerLockRowV1,
+) -> Result<u64, PalwStateV2Error> {
+    let source = close_attestor_lot(builder, row_key, lock)?;
+    builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
+    let available = if let Some(source) = source {
+        let backing = builder.state.bond(&lock.seat).ok_or(PalwStateV2Error::MissingBond(lock.seat))?;
+        if backing.operator_id != source.owner || source.funding != lock.seat {
+            return Err(refuse("Gate C lot funding identity changed"));
+        }
+        // This lock just closed. The source's remaining reservations belong to
+        // other duties, even if a prior debit reduced the bond's net collateral.
+        backing.collateral.saturating_sub(source.reserved)
+    } else {
+        builder.state.bond(&lock.seat).map_or(0, |bond| bond.collateral)
+    };
+    let debit = available.min(lock.amount);
+    if debit == 0 { return Ok(0); }
+    builder.slash_bond(lock.seat, u128::from(debit))
 }
 
 /// **lane GC-DUTY: a conviction charges every positive attestor's lock** on the claim of `row_key` (burned). Returns the total.
 pub(super) fn charge_attestor_locks_of_row_v1(builder: &mut TransitionBuilder<'_>, row_key: &[u8]) -> Result<u64, PalwStateV2Error> {
     let mut total = 0u64;
     for (key, lock) in attestor_locks_of_row_v1(builder, row_key) {
-        close_attestor_lot(builder, row_key, &lock)?;
-        builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
-        let held = builder.state.bonds.get(&lock.seat).map(|b| b.collateral).unwrap_or(0).min(lock.amount);
-        if held > 0 {
-            total = total.saturating_add(builder.slash_bond(lock.seat, held as u128)?);
-        }
+        total = total.saturating_add(charge_attestor_lock(builder, row_key, key, &lock)?);
     }
     Ok(total)
 }
@@ -597,12 +618,7 @@ fn native_attestor_locks_v39(
 pub(super) fn charge_native_attestor_locks_v39(builder: &mut TransitionBuilder<'_>, claim: &Hash64) -> Result<u64, PalwStateV2Error> {
     let mut total = 0u64;
     for (key, lock) in native_attestor_locks_v39(builder, claim) {
-        close_attestor_lot(builder, &certification_native_key_v39(&palw_native_certification_id_v39(claim)), &lock)?;
-        builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
-        let held = builder.state.bonds.get(&lock.seat).map(|b| b.collateral).unwrap_or(0).min(lock.amount);
-        if held > 0 {
-            total = total.saturating_add(builder.slash_bond(lock.seat, held as u128)?);
-        }
+        total = total.saturating_add(charge_attestor_lock(builder, &certification_native_key_v39(&palw_native_certification_id_v39(claim)), key, &lock)?);
     }
     Ok(total)
 }
@@ -1955,6 +1971,29 @@ mod gc_duty_tests {
             (2..=4).map(|n| tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n))).sum::<u64>()
         };
         assert!(locked(&tb) > 0, "withdrawal alone does not release liability");
+        if common {
+            // A prior debit left only one sompi above another model's live
+            // mining lot. The Gate C conviction may collect that one once.
+            let seat = (2..=4).map(bond).find(|b| tb.state.bmr1_source(*b).is_some()).unwrap();
+            let mut short = TransitionBuilder::new(&tb.state, &params, false, false, false, false, &extras);
+            super::super::bmr1::duty_exposure(&mut short, super::super::bmr1::Duty::Producer, h(122), h(123), seat, 200, true).unwrap();
+            let other = short.state.bmr1_lot(seat, 2).unwrap();
+            let debit = short.state.bond(&seat).unwrap().collateral - 201;
+            short.slash_bond(seat, debit.into()).unwrap();
+            let before = short.state.clone();
+            let first_entry = short.entries.len();
+            short.write_kernel_row(court_table, court_key(b'O'), Some(borsh::to_vec(&(0u32, true)).unwrap())).unwrap();
+            sweep_security_certification_v1(&mut short, &at(23)).unwrap();
+            assert_eq!(short.state.bond(&seat).unwrap().collateral, 200);
+            assert_eq!(short.state.bmr1_lot(seat, 2), Some(other));
+            assert_eq!(short.state.bmr1_lot(seat, 1).unwrap().remaining, 0);
+            assert_eq!(short.state.bmr1_source(seat).unwrap().reserved, 200);
+            let delta = PalwStateDeltaV2 { point: at(23), entries: short.entries[first_entry..].to_vec() };
+            assert_eq!(revert_delta_v2(&short.state, &delta, &params).unwrap().state_root(), before.state_root());
+            assert_eq!(apply_delta_v2(&before, &delta, &params).unwrap().state_root(), short.state.state_root());
+            sweep_security_certification_v1(&mut short, &at(24)).unwrap();
+            assert_eq!(short.state.bond(&seat).unwrap().collateral, 200);
+        }
         tb.write_kernel_row(court_table, court_key(b'O'), Some(borsh::to_vec(&(0u32, true)).unwrap())).unwrap();
         sweep_security_certification_v1(&mut tb, &at(23)).unwrap();
         assert_eq!(locked(&tb), 0);
