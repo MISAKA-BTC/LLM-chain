@@ -176,7 +176,24 @@ impl PruningProcessor {
         // On start-up, check if any pruning workflows require recovery. We wait for the first processing message to arrive
         // in order to make sure the node is already connected and receiving blocks before we start background recovery operations
         let mut recovered = false;
-        while let Ok(PruningProcessingMessage::Process { sink_ghostdag_data }) = self.receiver.recv() {
+        let gc_ticks = if self.config.is_archival { crossbeam_channel::never() } else { crossbeam_channel::tick(Duration::from_secs(60)) };
+        loop {
+            let sink_ghostdag_data = crossbeam_channel::select! {
+                recv(self.receiver) -> message => match message {
+                    Ok(PruningProcessingMessage::Process { sink_ghostdag_data }) => sink_ghostdag_data,
+                    Ok(PruningProcessingMessage::Exit) | Err(_) => break,
+                },
+                recv(gc_ticks) -> _ => {
+                    if recovered && !self.is_consensus_exiting.load(Ordering::Relaxed) {
+                        match self.virtual_processor.gc_expired_prefix_history() {
+                            Ok(0) => {}
+                            Ok(rows) => debug!("Periodic PALW pruning reclaimed {rows} expired prefix history records"),
+                            Err(error) => warn!("Periodic PALW pruning deferred: {error}"),
+                        }
+                    }
+                    continue;
+                }
+            };
             if !recovered && !self.recover_pruning_workflows_if_needed() {
                 // Recovery could fail for several reasons:
                 // (a) Consensus has exited while it was undergoing

@@ -10,15 +10,20 @@ use kaspa_database::{
 };
 
 fn context() -> TestContext {
+    context_with_config(|_| {})
+}
+
+fn context_with_config(edit: impl FnOnce(&mut kaspa_consensus_core::config::Config)) -> TestContext {
     let catalog = palw_v2_test_catalog();
     let bundle = palw_v2_test_bundle_funded_for(&catalog, 8);
-    let config = ConfigBuilder::new(MAINNET_PARAMS)
+    let mut config = ConfigBuilder::new(MAINNET_PARAMS)
         .skip_proof_of_work()
         .edit_consensus_params(|p| {
             p.palw_consensus_mode = PalwConsensusMode::ConsensusV2(bundle.clone());
             *p = p.clone().with_palw_v2_cadence();
         })
         .build();
+    edit(&mut config);
     TestContext::new(TestConsensus::new(&config))
 }
 /// Real configured genesis classes have canonical builtin declarations. The
@@ -556,4 +561,90 @@ async fn pruning_snapshot_declaration_read_fault_aborts_sparse_and_complete_expo
     }
     vp.db.delete(&key).unwrap();
     assert!(read(false).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn periodic_prefix_gc_drains_a_fixed_checkpoint_without_expiring_its_boundary() {
+    check_periodic_prefix_gc(false).await;
+}
+
+#[tokio::test]
+#[ignore = "waits for the production pruning worker's 60-second interval"]
+async fn periodic_prefix_gc_runs_while_the_node_is_idle() {
+    check_periodic_prefix_gc(true).await;
+}
+
+async fn check_periodic_prefix_gc(wait_for_worker: bool) {
+    use kaspa_consensus_core::{
+        palw_constraint_stream_carriage_v1::{PalwConstraintStreamActionV1, PalwConstraintStreamMoveV1},
+        palw_constraint_stream_court_v1::PalwConstraintStreamPhaseV1,
+        palw_prefix_family_court_v1::PalwPrefixCourtActionV1,
+        palw_prefix_history_v1::PalwPrefixHistoryRecordV1,
+        palw_state_v2::PalwBondKeyV2,
+        tx::TransactionOutpoint,
+    };
+    let mut ctx = context_with_config(|config| {
+        config.params.blockrate.finality_depth = 3;
+        config.params.blockrate.pruning_depth = 6;
+    });
+    let mut points = Vec::new();
+    for _ in 0..6 {
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+        points.push(ctx.consensus.get_sink());
+    }
+    let point = points[3];
+    let vp = ctx.consensus.virtual_processor();
+    let daa = vp.headers_store.get_daa_score(point).unwrap();
+    assert!(daa > 1);
+    vp.with_pruning_snapshots_before_delete_v1(point, || ()).unwrap();
+    let mut batch = rocksdb::WriteBatch::default();
+    let mut boundary = None;
+    for n in 0..66 {
+        let record = PalwPrefixHistoryRecordV1::new(
+            Default::default(), 1, point, 0, if n == 65 { daa } else { daa - 1 },
+            PalwConstraintStreamMoveV1 {
+                version: 1, claim: point, reserver: PalwBondKeyV2(TransactionOutpoint::new(point, 0)),
+                reserved_daa: 0, seed_id: kaspa_hashes::Hash64::from_u64_word(n + 1), phase: PalwConstraintStreamPhaseV1::PrefixCourt,
+                action: PalwConstraintStreamActionV1::Prefix(PalwPrefixCourtActionV1::FinishTile),
+                signature: vec![7; kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN],
+            },
+        ).unwrap();
+        vp.palw_state_v2_store.read().insert_prefix_history_record_batch_v1(&mut batch, &record).unwrap();
+        if n == 65 {
+            boundary = Some(kaspa_consensus_core::palw_prefix_history_v1::PalwPrefixHistoryRequestV1 {
+                head: record.head_v1().unwrap(), sequence: record.sequence, material_until_daa: daa, claim: record.movement.claim,
+                owner: record.movement.reserver, reserved_daa: record.movement.reserved_daa, seed_id: record.movement.seed_id,
+            });
+        }
+    }
+    vp.pruning_point_store.write().set_batch(&mut batch, point, 1).unwrap();
+    vp.pruning_point_store.write().set_retention_period_root(&mut batch, point).unwrap();
+    vp.pruning_meta_stores.write().set_utxoset_position(&mut batch, point).unwrap();
+    vp.db.write(batch).unwrap();
+    assert_eq!(vp.gc_expired_prefix_history().unwrap(), 0, "unfinished pruning checkpoint");
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.pruning_point_store.write().set_retention_checkpoint(&mut batch, point).unwrap();
+    vp.db.write(batch).unwrap();
+    let busy = vp.pruning_import_session_lock.lock();
+    assert_eq!(vp.gc_expired_prefix_history().unwrap(), 0);
+    drop(busy);
+    let before = vp.palw_state_v2_store.read().tip_record().unwrap().unwrap().state_root;
+    assert_eq!(vp.gc_expired_prefix_history().unwrap(), 64);
+    if wait_for_worker {
+        let start = std::time::Instant::now();
+        loop {
+            let mut probe = rocksdb::WriteBatch::default();
+            if vp.palw_state_v2_store.read().gc_prefix_history_batch_v1(&mut probe, daa, 1).unwrap() == 0 {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(75), "idle worker did not reclaim expired history");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    } else {
+        assert_eq!(vp.gc_expired_prefix_history().unwrap(), 1);
+    }
+    assert_eq!(vp.gc_expired_prefix_history().unwrap(), 0);
+    let store = vp.palw_state_v2_store.read();
+    assert!(store.prefix_history_record_v1(&boundary.unwrap()).unwrap().is_some());
+    assert_eq!(store.tip_record().unwrap().unwrap().state_root, before);
 }

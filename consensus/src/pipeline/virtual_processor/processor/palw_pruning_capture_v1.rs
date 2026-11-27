@@ -61,6 +61,35 @@ impl VirtualStateProcessor {
             .map_err(PalwPruningCaptureFaultV1::store)
     }
 
+    /// Drain one bounded expiry batch even when the pruning point stays fixed.
+    /// Use the completed retention checkpoint and hold the import/point generation
+    /// through the DB write. A busy transition leaves the batch for the next tick.
+    pub(crate) fn gc_expired_prefix_history(&self) -> kaspa_database::prelude::StoreResult<usize> {
+        if self.palw_state_params_v2.is_none() {
+            return Ok(0);
+        }
+        let Some(_import) = self.pruning_import_session_lock.try_lock() else { return Ok(0) };
+        let Some(pruning) = self.pruning_point_store.try_read() else { return Ok(0) };
+        let Some(meta) = self.pruning_meta_stores.try_read() else { return Ok(0) };
+        let point = pruning.pruning_point()?;
+        let checkpoint = pruning.retention_checkpoint()?;
+        if checkpoint == self.genesis.hash || checkpoint != pruning.retention_period_root()? || meta.utxoset_position()? != point
+            || meta.import_session()?.active.is_some() || !meta.try_pruning_utxoset_stable_flag()? {
+            return Ok(0);
+        }
+        let Some(palw) = self.palw_state_v2_store.try_write() else { return Ok(0) };
+        if palw.pruning_snapshot_key()?.is_none_or(|(captured, _)| captured != point) {
+            return Ok(0);
+        }
+        let daa = self.headers_store.get_daa_score(checkpoint)?;
+        let mut batch = WriteBatch::default();
+        let count = palw.gc_prefix_history_batch_v1(&mut batch, daa, 64)?;
+        if count != 0 {
+            self.db.write(batch)?;
+        }
+        Ok(count)
+    }
+
     // A short, nonblocking generation read. An import/point change is a local
     // retry, never permission to publish a snapshot from another generation.
     fn pruning_capture_context_v1(&self) -> Result<PruningCaptureContextV1, PalwPruningCaptureFaultV1> {
