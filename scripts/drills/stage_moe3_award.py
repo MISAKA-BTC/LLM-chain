@@ -7,6 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from misaka_wrpc_json import WsRpc
+from paid_moe3_source import publish
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, hash64, require
 
@@ -43,8 +44,7 @@ def stage(args):
                     args.fixture, '--execute-paid-qf1', args.config, 'fow1-paid-qf1-v1',
                     state, view['parent'], view['root'], request], timeout=args.timeout))
             # Retain the same signatures before the first mempool mutation so partial submission can resume.
-            with args.packet.open('x') as out:
-                json.dump(built, out, separators=(',', ':'))
+            publish(args.packet, built)
         packet = built['result']
         require(built['attempt'] == trial['attempt'] and built['close'] == trial['close']
                 and packet['claim'] == trial['claim'] and packet['work'] == trial['work']
