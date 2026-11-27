@@ -2159,7 +2159,14 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
 
     let id = h64(0xfc);
     let bond = bond_key(1);
-    let accepted = fold(&init.state, ctx(2, 101, 2), &[fp_commit(0xfc, 40, 2)], PalwBlockWorkV3::None);
+    let point = PalwBlockContextV2 { subsidy: 10, ..ctx(2, 101, 2) };
+    let accepted = fold(&init.state, point, &[fp_commit(0xfc, 40, 2)], PalwBlockWorkV3::None);
+    let model = accepted.claim(&id).unwrap().class_id;
+    let cap = accepted.bond_budget().unwrap().claim_row(&id).unwrap().reserved.reward_sompi;
+    assert!(cap > 0);
+    let opening = accepted.bmr1_receipt_scope(model, 1).unwrap();
+    assert_eq!((opening.claims, opening.remaining_quanta, opening.unissued_budget_sompi), (1, 2, u128::from(cap)));
+    assert_eq!(accepted.bmr1_receipt_scope(h64(87), 0).unwrap().claims, 0);
     let original = accepted.bond_budget().unwrap().claim_row(&id).unwrap().liability_sompi;
     assert!(original > accepted.claim(&id).unwrap().reserved);
     assert_eq!(u128::from(accepted.bmr1_source(bond).unwrap().reserved), original);
@@ -2175,7 +2182,19 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
         fold(&bound, ctx(4, 103, 4), &[PalwConsensusObjectV2::ReceiptLicensed { claim: id, receipts: vec![] }], PalwBlockWorkV3::None);
     let final_state = fold(&licensed, ctx(5, 124, 5), &[], PalwBlockWorkV3::None);
     assert_eq!(final_state.bmr1_producer_tail(bond, 124).unwrap(), original);
-    let first = fold(&final_state, ctx(6, 130, 6), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 0)));
+    let spend_point = PalwBlockContextV2 { subsidy: 10, ..ctx(6, 130, 6) };
+    let first = fold(&final_state, spend_point, &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 0)));
+    let partial = first.bmr1_receipt_scope(model, 2).unwrap();
+    assert!(first.bmr1_receipt_scope(model, 1).is_err());
+    let drawn = first.bond_budget().unwrap().claim_row(&id).unwrap().consumed.reward_sompi;
+    assert!(drawn > 0 && drawn < cap);
+    assert_eq!((partial.claims, partial.remaining_quanta, partial.unissued_budget_sompi), (1, 1, u128::from(cap - drawn)));
+    assert_ne!(partial.digest, opening.digest);
+    // Spending the other index gives identical totals, but a different right to cancel.
+    let sibling = fold(&final_state, spend_point, &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
+    let sibling_scope = sibling.bmr1_receipt_scope(model, 2).unwrap();
+    assert_eq!(sibling_scope.unissued_budget_sompi, partial.unissued_budget_sompi);
+    assert_ne!(sibling_scope.digest, partial.digest);
     assert!(first.bond_budget().unwrap().claim_row(&id).unwrap().open);
     // Only the second, unspent quantum is subject to a subsequent review.
     let mut reviewing = TransitionBuilder::new(&first, &p, false, false, false, false, &extras);
@@ -2202,6 +2221,7 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     assert!(!old_review.state.bmr1_receipt_held(id, 131));
     spend_at(&old_review.state, &p, &ctx(6, 131, 6), &fp_spend(0xfc, 0)).unwrap();
     let expired = fold(&reviewing.state, ctx(7, 150, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
+    assert_eq!(expired.bmr1_receipt_scope(model, 0).unwrap().claims, 0);
     assert!(!expired.bmr1_receipt_held(id, 131)); // Final consumption removed the right.
     let last = fold(&first, ctx(7, 131, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
     assert_eq!(last.bond_budget().unwrap().kept_liability_v1(&bond), original);

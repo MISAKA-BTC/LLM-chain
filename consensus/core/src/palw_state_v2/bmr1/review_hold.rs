@@ -5,7 +5,7 @@ use crate::palw_tb1::mad2_admission::review::{Action, Record};
 use crate::tx::TransactionOutpoint;
 
 // Isolated profile capacity, one scheduling unit per case plus one per lot.
-const PRIVATE_UNWIND_UNITS: u32 = 512;
+pub(in crate::palw_state_v2) const PRIVATE_UNWIND_UNITS: u32 = 512;
 const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("invalid BMR1 review hold ledger");
 
 fn scheduled(deadline: u64, model: Hash64) -> Vec<u8> {

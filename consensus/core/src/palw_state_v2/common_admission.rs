@@ -34,7 +34,8 @@ impl PalwChainStateV2 {
         if current_lots.registrant_sompi > opening.lots.registrant_sompi || current_lots.mining_sompi > opening.lots.mining_sompi {
             return Err(PalwStateV2Error::DeltaMismatch("BMR1 outstanding collateral exceeds opening scope"));
         }
-        Ok(Some(crate::palw_bmr1::ReviewCollateral { opening, current_lots }))
+        let receipts = self.bmr1_receipt_scope(terms.model, bmr1::review_hold::PRIVATE_UNWIND_UNITS)?;
+        Ok(Some(crate::palw_bmr1::ReviewCollateral { opening, current_lots, receipts }))
     }
 
     fn review_context(&self, terms: &review::Terms) -> Option<review::Context> {

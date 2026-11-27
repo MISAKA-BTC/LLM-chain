@@ -18,6 +18,72 @@ fn receipt_key(model: Hash64, claim: Hash64) -> Vec<u8> {
 }
 
 impl PalwChainStateV2 {
+    /// Hash the original claim, spent indices and the native budget that can
+    /// still fund a receipt. Limit both claim reads and hashed indices.
+    pub(super) fn bmr1_receipt_scope(&self, model: Hash64, limit: u32) -> Result<crate::palw_bmr1::ReceiptScope, PalwStateV2Error> {
+        use crate::palw_bmr1::ReceiptScope;
+        use crate::palw_bond_budget_v1::{PALW_BUDGET_BLOCK_UNIT_V1, PalwBudgetOriginV1};
+        use sha3::{Digest, Sha3_512};
+        let invalid = PalwStateV2Error::DeltaMismatch;
+        let route = self.kernel_route.as_ref().ok_or(invalid("BMR1 receipt scope has no native ledger"))?;
+        let prefix = key(b'U', &model.as_bytes());
+        let mut hash = Sha3_512::new().chain_update(b"MISAKA/private/BMR1/receipt-rights/v1").chain_update(model.as_bytes());
+        let mut scope = ReceiptScope { digest: Hash64::default(), claims: 0, remaining_quanta: 0, unissued_budget_sompi: 0 };
+        let mut room = limit;
+        for ((_, k), v) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
+            room = room.checked_sub(1).ok_or(invalid("BMR1 receipt scope exceeds work limit"))?;
+            let id = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid("invalid BMR1 receipt key"))?);
+            let funding: PalwBondKeyV2 = borsh::from_slice(v).map_err(|_| invalid("invalid BMR1 receipt funding"))?;
+            let claim = self.claim(&id).ok_or(invalid("BMR1 receipt claim missing"))?;
+            let PalwClaimSourceV2::FreePrompt { quanta, spent } = &claim.source else { return Err(invalid("BMR1 receipt source changed")) };
+            let used = u32::try_from(spent.len()).map_err(|_| invalid("invalid BMR1 receipt spend count"))?;
+            if claim.bond != funding || claim.class_id != model || matches!(claim.phase, PalwClaimPhaseV2::Voided { .. })
+                || used >= *quanta || spent.last().is_some_and(|i| i >= quanta)
+            {
+                return Err(invalid("BMR1 receipt marker disagrees with claim"));
+            }
+            room = room.checked_sub(used).ok_or(invalid("BMR1 receipt scope exceeds work limit"))?;
+            hash.update(id.as_bytes());
+            hash.update(v);
+            hash.update(claim.accepted_block.as_bytes());
+            hash.update(claim.accepted_daa.to_le_bytes());
+            hash.update(claim.execution_root.as_bytes());
+            hash.update(claim.trace_retention_daa.to_le_bytes());
+            hash.update(quanta.to_le_bytes());
+            hash.update(used.to_le_bytes());
+            for index in spent {
+                hash.update(index.to_le_bytes());
+            }
+            let budget = self.bond_budget().and_then(|book| book.claim_row(&id));
+            if let Some(row) = budget {
+                if row.bond != funding || row.accepted_daa != claim.accepted_daa
+                    || !matches!(row.origin, PalwBudgetOriginV1::FreePrompt | PalwBudgetOriginV1::Legacy)
+                {
+                    return Err(invalid("BMR1 receipt budget source changed"));
+                }
+                if row.origin == PalwBudgetOriginV1::FreePrompt
+                    && (row.consumed.block_units > row.reserved.block_units
+                        || u64::from(used).checked_mul(PALW_BUDGET_BLOCK_UNIT_V1) != Some(row.consumed.block_units))
+                {
+                    return Err(invalid("BMR1 receipt budget and spent indices disagree"));
+                }
+                hash.update([1]);
+                hash.update(borsh::to_vec(row).expect("fixed receipt budget"));
+                if row.open && row.origin == PalwBudgetOriginV1::FreePrompt {
+                    let remaining = row.reserved.reward_sompi.checked_sub(row.consumed.reward_sompi)
+                        .ok_or(invalid("BMR1 receipt reward exceeds original budget"))?;
+                    scope.unissued_budget_sompi += u128::from(remaining);
+                }
+            } else {
+                hash.update([0]);
+            }
+            scope.claims += 1;
+            scope.remaining_quanta += u64::from(quanta - used);
+        }
+        scope.digest = Hash64::from_bytes(hash.finalize().into());
+        Ok(scope)
+    }
+
     pub fn bmr1_receipt_held(&self, id: Hash64, daa: u64) -> bool {
         let Some(route) = &self.kernel_route else { return false };
         let Some(claim) = self.claim(&id) else { return false };

@@ -63,11 +63,22 @@ pub struct OpeningAssets {
     pub market: crate::palw_model_market_v1::moe3::MarketAmounts,
 }
 
-/// Selected-parent evidence for the collateral and pool portion of a retirement decision.
+/// FreePrompt rights still recorded at the selected parent. Reward capacity is
+/// denominated in sompi but has never been issued or placed in an escrow.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceiptScope {
+    pub digest: Hash64,
+    pub claims: u32,
+    pub remaining_quanta: u64,
+    pub unissued_budget_sompi: u128,
+}
+
+/// Selected-parent evidence for the collateral, pool and FreePrompt receipt rights.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReviewCollateral {
     pub opening: OpeningAssets,
     pub current_lots: RetirementLotScope,
+    pub receipts: ReceiptScope,
 }
 
 pub(crate) type RetirementLotKey = (Hash64, PalwBondKeyV2, u64);

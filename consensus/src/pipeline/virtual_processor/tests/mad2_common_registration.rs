@@ -227,7 +227,9 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         assert!(rig.api().palw_bmr1_review_collateral(parent, terms.case_id).is_err());
         if terms.action == review::Action::Open {
             assert_eq!(assets.review, review::Record { terms, block });
-            assert_eq!(current.unwrap().current_lots, assets.lots);
+            let scope = current.unwrap();
+            assert_eq!(scope.current_lots, assets.lots);
+            assert_eq!((scope.receipts.claims, scope.receipts.remaining_quanta, scope.receipts.unissued_budget_sompi), (0, 0, 0));
             assert_eq!(assets.authority, authority);
             assert_eq!(assets.market, before.moe3_market(model).unwrap());
             assert_eq!(assets.lots, before.bmr1_retirement_lot_scope(model, 512).unwrap());
@@ -243,6 +245,7 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
             let cold = stable_panel::reopen_checkpoint(&rig.config, &path);
             let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
             assert_eq!(reopened.bmr1_opening_assets(terms.case_id), Some(assets));
+            assert_eq!(reopened.bmr1_review_collateral(terms.case_id, reopened.last_point().unwrap().daa_score).unwrap(), current);
             assert_eq!(reopened.retirement_review(model), after.retirement_review(model));
             assert_eq!(reopened.bmr1_registrant_lot(model), after.bmr1_registrant_lot(model));
             assert_eq!(reopened.state_root(), after.state_root());
