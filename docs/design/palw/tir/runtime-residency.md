@@ -682,6 +682,10 @@ initializes all active result rows and sends the signed little-endian result
 payload in one write operation. The buffers are released with the connection.
 For 512 equal 1 MiB tiles, allocator requests in the transport loop fell from
 1,536 to 3. Cumulative requested bytes fell from 542,113,792 to 1,058,816.
+The parent also reuses its receive buffer and submits each eight-byte tile
+header in one write. It copies rows into the executor output only after a
+complete reply. Across 512 requests with 256 result rows each, parent
+allocation requests fell from 513 to 2.
 [Transport allocation measurements and 8B independent replay](../../../evidence/palw/pgm1-qf1-runtime/worker-frame-storage.json)
 
 The projection worker reports its adapter name, backend, device type, IDs,

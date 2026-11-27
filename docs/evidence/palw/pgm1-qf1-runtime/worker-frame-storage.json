@@ -51,5 +51,62 @@
     "request_bytes": 7569936432,
     "reply_bytes": 12545120,
     "matches_cpu_results_and_roots": true
+  },
+  "parent_receive_buffer": {
+    "scope": "Allocations in the parent across 512 calls through an already started legacy Unix socket worker. Each request had 16 signed input lanes, 4096 weight bytes and 256 signed i64 output rows. The peer checked every input byte and the parent checked every returned row. Includes allocation, zero-allocation and reallocation requests, excludes worker startup.",
+    "alternating_pairs": 16,
+    "before": {
+      "allocation_requests": 513,
+      "cumulative_requested_bytes": 1048640,
+      "elapsed_us": [
+        14415,
+        14616,
+        13862,
+        11838,
+        9379,
+        9941,
+        13072,
+        10803,
+        13096,
+        12005,
+        13864,
+        13635,
+        8897,
+        9947,
+        10301,
+        10556
+      ],
+      "median_us": 11921.5
+    },
+    "after": {
+      "allocation_requests": 2,
+      "cumulative_requested_bytes": 2112,
+      "elapsed_us": [
+        10220,
+        12404,
+        10240,
+        8651,
+        14922,
+        9927,
+        9659,
+        11901,
+        10273,
+        16019,
+        10531,
+        14548,
+        10560,
+        12239,
+        14551,
+        9917
+      ],
+      "median_us": 10545.5
+    },
+    "private_8b_complete_replay": {
+      "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+      "completed_requests": 7686,
+      "committed_gpu_kernels": 7686,
+      "host_peak_reserved_bytes": 1664838500,
+      "interrupted_requests": 0
+    }
   }
 }

@@ -279,6 +279,7 @@ struct Connection {
     socket: UnixStream,
     timing: bool,
     prior_activation: Option<Vec<u8>>,
+    reply: Vec<u8>,
 }
 
 #[cfg(unix)]
@@ -318,7 +319,7 @@ impl Connection {
             .stdout(Stdio::from(OwnedFd::from(remote)))
             .stderr(Stdio::null())
             .spawn()?;
-        let mut connection = Self { child, socket, timing: false, prior_activation: None };
+        let mut connection = Self { child, socket, timing: false, prior_activation: None, reply: Vec::new() };
         let mut channel = ControlledSocket { socket: &mut connection.socket, bytes: &mut WireBytes::default(), check };
         let mut ready = [0; 8];
         channel.read_exact(&mut ready)?;
@@ -351,8 +352,10 @@ impl Connection {
         let mut socket = ControlledSocket { socket: &mut self.socket, bytes, check };
         let repeated = self.prior_activation.as_deref() == Some(x);
         let width = (x.len() / 2) as u32 | if repeated { REPEAT_ACTIVATION } else { 0 };
-        socket.write_all(&width.to_le_bytes())?;
-        socket.write_all(&(out.len() as u32).to_le_bytes())?;
+        let mut header = [0; 8];
+        header[..4].copy_from_slice(&width.to_le_bytes());
+        header[4..].copy_from_slice(&(out.len() as u32).to_le_bytes());
+        socket.write_all(&header)?;
         socket.write_all(signed_bytes(weights))?;
         if !repeated {
             socket.write_all(x)?;
@@ -368,9 +371,10 @@ impl Connection {
             socket.read_exact(&mut sample)?;
         }
         if calls > 0 {
-            let mut bytes = vec![0; out.len() * 8];
-            socket.read_exact(&mut bytes)?;
-            for (dst, word) in out.iter_mut().zip(bytes.chunks_exact(8)) {
+            // A short reply must leave every caller-owned output row untouched.
+            resize_frame(&mut self.reply, std::mem::size_of_val(out))?;
+            socket.read_exact(&mut self.reply)?;
+            for (dst, word) in out.iter_mut().zip(self.reply.chunks_exact(8)) {
                 *dst = i64::from_le_bytes(word.try_into().unwrap());
             }
         }

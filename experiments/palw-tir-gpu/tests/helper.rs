@@ -360,19 +360,27 @@ fn cancellation_reaps_a_worker_stalled_mid_reply() {
     assert_eq!((stats.request_bytes, stats.reply_bytes), (0, 0));
     assert_eq!(stats.last_tile_error_kind, Some(std::io::ErrorKind::Other));
     assert_eq!(process.project(&[1], &[1], &mut dst, &|| Ok(())).unwrap_err().kind, TirErrorKind::Missing);
-    // Return a complete dispatch count and only half of the i64 result.
+    // Fill the receive buffer, then truncate the next (smaller) tile. Neither
+    // bytes from the previous reply nor a partial word may reach the caller.
+    let first = dir.join("worker.first");
+    fs::write(&first, [1u64.to_le_bytes(), (-75i64).to_le_bytes(), 3i64.to_le_bytes()].concat()).unwrap();
     let reply = dir.join("worker.reply");
     fs::write(&reply, [1u64.to_le_bytes().as_slice(), &[7; 4]].concat()).unwrap();
-    fs::write(&script, b"#!/bin/sh\nprintf PGMPRJ01\ndd bs=1 count=11 of=/dev/null 2>/dev/null\ncat \"$0.reply\"\n").unwrap();
+    fs::write(&script, b"#!/bin/sh\nprintf PGMPRJ01\ndd bs=1 count=12 of=/dev/null 2>/dev/null\ncat \"$0.first\"\ndd bs=1 count=11 of=/dev/null 2>/dev/null\ncat \"$0.reply\"\n").unwrap();
     process.check_ready().unwrap();
+    let mut good = [0; 2];
+    assert_eq!(process.project(&[-25, 1], &[3], &mut good, &|| Ok(())).unwrap(), 1);
+    assert_eq!(good, [-75, 3]);
     assert!(process.project(&[1], &[1], &mut dst, &|| Ok(())).is_err());
     assert_eq!(dst, [42]);
     let stats = process.transfers();
-    assert_eq!(stats.acknowledged_dispatches, 0);
+    assert_eq!(stats.acknowledged_dispatches, 1);
+    assert_eq!((stats.request_bytes, stats.reply_bytes), (12, 24));
     assert_eq!(stats.interrupted_requests, 2);
     assert_eq!((stats.interrupted_request_bytes, stats.interrupted_reply_bytes), (22, 12));
     assert_eq!(stats.last_tile_error_kind, Some(std::io::ErrorKind::UnexpectedEof));
     fs::remove_file(script).unwrap();
+    fs::remove_file(first).unwrap();
     fs::remove_file(reply).unwrap();
     fs::remove_file(waiting).unwrap();
     fs::remove_dir(dir).unwrap();
