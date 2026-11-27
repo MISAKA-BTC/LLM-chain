@@ -38,6 +38,8 @@ HF キャッシュと同じシンボリックリンク構成で SmolLM2-135M と
 
 PALWTIR1 の再取り込みは同じファイルシステムで新しいファイルを組み立て、指定された入力の固定条件を再確認してから既存ファイルと置き換える。Llama・Mixtral の fixture で、保存済み chunk の 1 byte を同じ長さのまま変更すると、再変換は失敗し、以前の成果物の digest と他ジョブのファイルを保持した。保存を要求しない chunk は変換ごとの一時領域に置く。保存する場合は同一プロセス内の 8 writer が同じディレクトリに計 64 chunk を並列に書き、全件を読み戻した。
 
+macOS で SmolLM2-135M と日本語 tiny Mixtral の変換プロセスを、chunk 書き込み中と PALWTIR1 組み立て中にそれぞれ SIGKILL した。4 回とも直前に使用できていた成果物を保持した。同じ保存先で再試行すると、終了した変換の一時領域を回収し、固定済み SHA-256 と一致するモデルを再生成した。共有ストアにあった別ファイルも保持した。Unix の回収処理は一時ディレクトリの識別子とロックを照合し、稼働中の変換を保護する。試験の対象はプロセスの強制終了で、電源断は未測定。[中断した段階・回収対象の論理バイト数・再生成結果](../../../evidence/palw/pgm1-common-runtime/import-recovery.json)・[再実行用コマンド](../../../../misaka/palw/tir/lower/tools/check_import_recovery.py)
+
 `palw-tir-convert` の出力を `palw-tir-generate` で開き、重み予算を `--weight-budget-bytes`、Metal のバッファ予算を `--metal-buffer-bytes` で指定できる。予算はそれぞれ重みストアとデバイスバッファを対象にする。CPU の通常配置と予算付き配置は同じ推論処理を呼ぶ。`--integer-logits` は全語彙の整数 logits を位置順に i64 little-endian で書き出す。テンソル全体の f32 変換による差の消失を避け、失敗時は直前の完了ファイルを保持する。
 
 ```sh

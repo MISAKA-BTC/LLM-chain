@@ -94,7 +94,8 @@ pub fn convert_to_container(
             std::fs::create_dir_all(parent).map_err(store_error)?;
             parent
         };
-        Some(tempfile::Builder::new().prefix(".palw-chunks-").tempdir_in(base).map_err(store_error)?)
+        let name = store_dir.file_name().unwrap_or(store_dir.as_os_str());
+        Some(crate::leased_stage::create(base, name, crate::leased_stage::Purpose::Chunks).map_err(store_error)?)
     };
     let chunk_path = scratch.as_ref().map_or(store_dir, |dir| dir.path());
     let store = ChunkStore::open(chunk_path).map_err(store_error)?;
@@ -591,7 +592,8 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(output_error(e)),
             };
-            let staging = tempfile::Builder::new().prefix(".palw-import-").tempdir_in(parent).map_err(output_error)?;
+            let name = destination.file_name().ok_or_else(|| output_error(std::io::ErrorKind::InvalidInput.into()))?;
+            let staging = crate::leased_stage::create(parent, name, crate::leased_stage::Purpose::Import).map_err(output_error)?;
             let staged = staging.path().join("model.palwtir");
             let report = convert_to_container(prep, &loader, &stats, &policy, &store_dir, &staged, &copts, &progress("materialise"))?;
             if req.gguf_source.is_some() {
@@ -600,10 +602,18 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             if let Some(pin) = &req.full_court_source_pin {
                 pin.verify_files(&req.model)?;
             }
-            if let Some(permissions) = previous_permissions {
-                std::fs::set_permissions(&staged, permissions).map_err(output_error)?;
+            {
+                let file = std::fs::File::options().write(true).open(&staged).map_err(output_error)?;
+                if let Some(permissions) = previous_permissions {
+                    file.set_permissions(permissions).map_err(output_error)?;
+                }
+                file.sync_all().map_err(output_error)?;
             }
             std::fs::rename(&staged, &destination).map_err(output_error)?;
+            #[cfg(unix)]
+            std::fs::File::open(parent).and_then(|f| f.sync_all()).map_err(|e| {
+                LowerError::Io(format!("{}: model published but directory sync failed: {e}", destination.display()))
+            })?;
             log(format!(
                 "{}: {} tensors, {:.1} MiB in the tensors, {:.1} MiB file; {} chunks ({} distinct); file digest {}",
                 req.out.display(),

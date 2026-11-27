@@ -1,0 +1,46 @@
+[
+  {
+    "source": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+    "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "interruptions": [
+      {
+        "phase": "chunks",
+        "exit": -9,
+        "abandoned_file_bytes": 4194352,
+        "prior_artifact_preserved": true
+      },
+      {
+        "phase": "container",
+        "exit": -9,
+        "abandoned_file_bytes": 188677611,
+        "prior_artifact_preserved": true
+      }
+    ],
+    "retry_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "retry_reclaimed_stages": true,
+    "retained_file_preserved": true
+  },
+  {
+    "source": "if001/tiny_mixtral_ja_instruction",
+    "revision": "d57642b9391aa39abb1c1100303d34b383da499a",
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "interruptions": [
+      {
+        "phase": "chunks",
+        "exit": -9,
+        "abandoned_file_bytes": 4194352,
+        "prior_artifact_preserved": true
+      },
+      {
+        "phase": "container",
+        "exit": -9,
+        "abandoned_file_bytes": 318754067,
+        "prior_artifact_preserved": true
+      }
+    ],
+    "retry_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "retry_reclaimed_stages": true,
+    "retained_file_preserved": true
+  }
+]
