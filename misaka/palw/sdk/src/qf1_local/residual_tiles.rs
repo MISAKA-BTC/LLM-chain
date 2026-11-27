@@ -61,6 +61,51 @@ fn check_shift(parent: &TirArtifactV1, projection: &str, layer: Option<u16>, del
     Ok(())
 }
 
+pub(super) fn program() -> Result<Qf1Program> {
+    residual_tile_program(tiled_logits_scheme_id_v1().as_bytes()).map_err(|e| e.to_string())
+}
+
+pub(super) fn manifest_digest() -> Hash64 {
+    blake2b_512_keyed(b"MISAKA/private/QF1/residual-tiles/v1", RECIPE)
+}
+
+fn readout_scales(rows: &[Layer]) -> Result<[Hash64; ROLES]> {
+    if rows.len() != ROLES - 1 || rows.iter().any(|row| row.residual.len() != 64) {
+        return Err("wrong residual readout scale geometry".into());
+    }
+    let mut scales = [blake2b_512_keyed(b"MISAKA/private/QF1/scale/v1", b"i16 Q10"); ROLES];
+    for (scale, row) in scales.iter_mut().zip(rows) {
+        *scale = blake2b_512_keyed(b"MISAKA/private/QF1/i16-contiguous-64-fraction-bits/v1", &row.residual);
+    }
+    Ok(scales)
+}
+
+pub(super) const FULL_ROOT: &str =
+    "98ef4077c2d83fb415ac6820ce9433961781e1783226ba40c2392e0e99567de38e53e95140909ff89757c04ff056d3fd142e9162119327f2df3fea48e860e061";
+
+pub(super) fn portable_readout_parameters() -> Result<(Hash64, [Hash64; ROLES])> {
+    let rows: Vec<Layer> = serde_json::from_slice(RECIPE).map_err(|e| e.to_string())?;
+    Ok((manifest_digest(), readout_scales(&rows)?))
+}
+
+/// Bind the ordinary, exported PALWTIR1 using its complete numerical inventory.
+pub(super) fn bind_portable(artifact: &TirArtifactV1) -> Result<LocalInstance<'_>> {
+    let manifest = manifest_digest();
+    let model = program()?;
+    let class = artifact.class()?;
+    if artifact.composite_ref().is_some()
+        || artifact.header().meta != manifest.to_string()
+        || class.program != model.program.encode()
+        || class.layout != layout(&model.program)
+        || class.tokenizer_id.to_string() != TOKENIZER
+        || artifact.inventory_root()?.0.to_string() != FULL_ROOT
+    {
+        return Err("wrong portable residual-tile QF1 instance".into());
+    }
+    let (_, scales) = portable_readout_parameters()?;
+    LocalInstance::bind_full_weights(artifact, manifest, model.final_norm, &scales)
+}
+
 pub struct Candidate {
     model: Qf1Program,
     tables: Tables,
@@ -73,14 +118,12 @@ pub struct Candidate {
 impl Candidate {
     pub fn over(parent: &TirArtifactV1) -> Result<Self> {
         let original = bind(parent)?.identity();
-        let model = residual_tile_program(tiled_logits_scheme_id_v1().as_bytes()).map_err(|e| e.to_string())?;
+        let model = program()?;
         let program = &model.program;
         let split = u16::try_from(parent.plan().program.params.len()).map_err(|e| e.to_string())?;
         palw_tir_composite_rule_v1(&parent.plan().program, program, u32::from(split)).map_err(|e| e.to_string())?;
         let rows: Vec<Layer> = serde_json::from_slice(RECIPE).map_err(|e| e.to_string())?;
-        if rows.len() != ROLES - 1 {
-            return Err("wrong scale schedule depth".into());
-        }
+        let scales = readout_scales(&rows)?;
         let indices: BTreeMap<_, _> =
             program.params.iter().enumerate().skip(usize::from(split)).map(|(j, d)| (d.name.as_str(), j as u16)).collect();
         let mut data = BTreeMap::new();
@@ -95,8 +138,6 @@ impl Candidate {
             }
             Ok(())
         };
-        let q10 = blake2b_512_keyed(b"MISAKA/private/QF1/scale/v1", b"i16 Q10");
-        let mut scales = [q10; ROLES];
         let mut prev = vec![15_u8; 64];
         for (i, row) in rows.iter().enumerate() {
             let layer = Some(i as u16);
@@ -133,7 +174,6 @@ impl Candidate {
                 add(name, layer, delta)?;
             }
             add("tile.product.shift", layer, vec![24 + row.up - row.product])?;
-            scales[i] = blake2b_512_keyed(b"MISAKA/private/QF1/i16-contiguous-64-fraction-bits/v1", &row.residual);
             prev.clone_from(&row.residual);
         }
         let last = *prev.iter().max().unwrap();
@@ -144,7 +184,7 @@ impl Candidate {
             palw_tir_inventory_section_root_v1(program, split..program.params.len() as u16, &tables).map_err(|e| e.to_string())?;
         let reference =
             PalwTirCompositeRefV1 { p: u32::from(split), parent_class: original.class, parent_root: original.inventory, adapter_root };
-        let manifest = blake2b_512_keyed(b"MISAKA/private/QF1/residual-tiles/v1", RECIPE);
+        let manifest = manifest_digest();
         let record = TirCompositeV1 {
             p: reference.p,
             parent_class: Some(original.class),

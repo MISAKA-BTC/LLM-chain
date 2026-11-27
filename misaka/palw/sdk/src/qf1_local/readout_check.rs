@@ -1,5 +1,5 @@
-//! Authenticated Readout and history sources in the fixed-scale Original.
-use super::{INVENTORY_ROOT, TOKENIZER, fixed_readout_parameters, layout, program};
+//! Authenticated Readout and history sources in a pinned QF1 Original.
+use super::{INVENTORY_ROOT, TOKENIZER, fixed_readout_parameters, layout, program, residual_tiles};
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{
@@ -77,8 +77,19 @@ struct OriginalLayout {
     first_chunk: u64,
 }
 
-fn original_layout(archive: &RetainedOriginal, context: Hash64, limit: u32) -> Result<OriginalLayout, String> {
-    let model = program()?;
+#[derive(Clone, Copy)]
+pub enum Profile {
+    FixedScale,
+    PortableTiles,
+}
+
+fn original_layout(archive: &RetainedOriginal, context: Hash64, limit: u32, profile: Profile) -> Result<OriginalLayout, String> {
+    let (model, inventory, (manifest, scales)) = match profile {
+        Profile::FixedScale => (program()?, INVENTORY_ROOT, fixed_readout_parameters()),
+        Profile::PortableTiles => {
+            (residual_tiles::program()?, residual_tiles::FULL_ROOT, residual_tiles::portable_readout_parameters()?)
+        }
+    };
     let class = PalwTirClassV1 {
         version: PALW_TIR_CLASS_VERSION_V1,
         program: model.program.encode(),
@@ -87,12 +98,8 @@ fn original_layout(archive: &RetainedOriginal, context: Hash64, limit: u32) -> R
     };
     let space = PalwTirStepSpaceV1::new(&class).map_err(|e| e.to_string())?;
     let binding = ReadoutBinding::from_step_space(&space, model.final_norm)?;
-    let (manifest, scales) = fixed_readout_parameters();
-    let descriptor = binding.instance_descriptor(
-        manifest,
-        class.class_id(&INVENTORY_ROOT.parse().map_err(|_| "invalid pinned inventory")?),
-        &scales,
-    );
+    let descriptor =
+        binding.instance_descriptor(manifest, class.class_id(&inventory.parse().map_err(|_| "invalid pinned inventory")?), &scales);
     archive.check_context(context, descriptor, limit).map_err(|e| e.to_string())?;
     let [prompt, answer, _, trace] = archive.roots();
     let prompt = u32::try_from(prompt.count()).map_err(|_| "invalid prompt length")?;
@@ -120,10 +127,23 @@ pub fn kv_tile(
     history: &str,
     tile: usize,
 ) -> Result<[u8; 128], String> {
+    kv_tile_for(Profile::FixedScale, archive, context, limit, position, layer, history, tile)
+}
+
+pub fn kv_tile_for(
+    profile: Profile,
+    archive: &RetainedOriginal,
+    context: Hash64,
+    limit: u32,
+    position: u32,
+    layer: usize,
+    history: &str,
+    tile: usize,
+) -> Result<[u8; 128], String> {
     if !matches!(history, "key" | "value") {
         return Err("expected key or value history".into());
     }
-    let OriginalLayout { space, job, .. } = original_layout(archive, context, limit)?;
+    let OriginalLayout { space, job, .. } = original_layout(archive, context, limit, profile)?;
     if position >= job.positions || layer >= space.program.schedule.layers.len() {
         return Err("KV coordinate outside Original".into());
     }
@@ -148,8 +168,8 @@ pub fn kv_tile(
 }
 
 /// Check one Readout compression against its registered source bytes and preceding chain.
-pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32) -> Result<bool, String> {
-    let OriginalLayout { space, binding, job, steps, first_chunk } = original_layout(archive, context, limit)?;
+pub fn check_for(profile: Profile, archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32) -> Result<bool, String> {
+    let OriginalLayout { space, binding, job, steps, first_chunk } = original_layout(archive, context, limit, profile)?;
     if index >= record_count(steps)? {
         return Err("chunk outside admitted answer".into());
     }
@@ -199,4 +219,8 @@ pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32
         offset += n;
     }
     Ok(current.verify(steps, index, previous.as_ref(), &source))
+}
+
+pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32) -> Result<bool, String> {
+    check_for(Profile::FixedScale, archive, context, limit, index)
 }

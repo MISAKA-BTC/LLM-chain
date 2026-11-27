@@ -335,6 +335,13 @@ fn a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candi
     drop(results);
     let retry = TirArtifactV1::open_composite_over(&exact, &spath, &r).unwrap();
     assert_eq!(seen("candidate", Arc::new(retry), 1), want);
+
+    // A held parent remains usable after its artifact has been moved.
+    std::fs::rename(&ppath, dir.0.join("archived-parent.palwtir")).unwrap();
+    for held in [&mapped_parent, &resident_parent] {
+        let candidate = TirArtifactV1::open_composite_over(held, &spath, &r).unwrap();
+        assert_eq!(seen("candidate", Arc::new(candidate), 1), want);
+    }
 }
 
 #[test]

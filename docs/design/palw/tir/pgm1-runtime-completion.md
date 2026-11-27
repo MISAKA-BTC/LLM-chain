@@ -59,11 +59,13 @@ python3 -B misaka/palw/tir/lower/tools/measure_qf1_quality.py "$new_reports" "$t
 
 QF1 の対照では、各問の第 1 試行と同じ試行値・テンプレート・質問・生成上限を使い、入力列から 64 桁だけを除いた。3 問とも上限の 8 token に達し、受理表現一致は **0/3**。出力を読んでも 3 問に正答していない。したがって今回の誤答は challenge の 64 桁を取り除いても再現する。固定小数点変換、入力テンプレート、元のモデルのどこに原因があるかはこの比較では判定できない。同じ測定コマンドに `--without-digits` を付けると、対照の実行または保存済み報告の監査ができる。[対照 3 問の全入力・回答・Ticket](../../../evidence/palw/pgm1-common-runtime/quality-qf1-control.json)
 
-同じ QF1 artifact の量子化済み重みと行スケールを読み、Hugging Face の Qwen3 を FP32 で実行した。質問・token ID・停止規則・生成上限は native と共通。首都・加算は全試行で正答し、事前の受理表現との一致は 64 桁あり **4/6**、なし **2/3**。反対語は答えを言い切る前に 8 token に達した。同じ FP32 計算で各ブロック末尾の残差だけを I16 Q15 の範囲に収めると、一致は **0/6・0/3** に落ちた。9 入力の prefill では、第 1 層の出力 3,354,624 成分中 9,981、最終層では同数中 3,147,533 がこの範囲を超えた。この範囲制限だけで当該 3 問の劣化は再現する。固定小数点版の他の演算や元の BF16 checkpoint との差は、この実験では個別に測っていない。[全回答・層別の範囲超過数](../../../evidence/palw/pgm1-common-runtime/quality-qf1-fp32-residual.json)
+同じ QF1 artifact の量子化済み重みと行スケールを読み、Hugging Face の Qwen3 を FP32 で実行した。質問・token ID・停止規則・生成上限は native と共通。首都・加算は全試行で正答し、事前の受理表現との一致は 64 桁あり **4/6**、なし **2/3**。反対語は答えを言い切る前に 8 token に達した。同じ FP32 計算で各ブロック末尾の残差だけを QF1 の対称範囲（±32767/32768）に収めると、一致は **0/6・0/3** に落ちた。9 入力の prefill では、第 1 層の出力 3,354,624 成分中 9,981、最終層では同数中 3,147,538 がこの範囲を超えた。この範囲制限だけで当該 3 問の劣化は再現する。固定小数点版の他の演算や元の BF16 checkpoint との差は、この実験では個別に測っていない。[全回答・層別の範囲超過数](../../../evidence/palw/pgm1-common-runtime/quality-qf1-fp32-residual.json)
 
 ```sh
 python3 -B misaka/palw/tir/lower/tools/compare_qf1_residual_quality.py "$model" "$tokenizer" --device mps
 ```
+
+64 成分ごとの残差スケールを持つ QF1 候補の単一ファイル（8,835,229,568 bytes、class `b1da96d1…`）を通常の `plan`・`replay`・`trace` で扱える。worker は固定した変換 recipe・program・layout・tokenizer・重みの全 inventory を照合する。既存の固定スケール QF1 とこの候補は別の descriptor を持つ。1 入力・1 判断で CPU が保存した Original を Metal が独立再実行し、19,862 件の Trace を含む四 Root と Ticket が一致した。Readout と KV の局所 checker は `--portable-tiles` でこの候補の descriptor を選ぶ。保存した資料だけで Readout chunk と先頭層の K・V の開示を照合し、ゼロに置き換えた K と、別 descriptor の Init を拒否した。ファイル配置はランタイムの選択で、公開のモデル採用・発効はチェーン担当の範囲となる。[CPU・Metal の四 Root とモデル非保有での局所検査](../../../evidence/palw/pgm1-common-runtime/qf1-portable-tile-court.json)・[固定された portable artifact](../../../evidence/palw/mas1-qf1-native-2026-11-21/qf1-native-tile-artifacts.json)
 
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 

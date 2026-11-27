@@ -56,6 +56,21 @@ pub fn bind(a: &TirArtifactV1) -> Result<LocalInstance<'_>, String> {
     LocalInstance::bind(a, manifest, model.final_norm, &scales)
 }
 
+/// The two pinned private numerical profiles accepted by the standalone worker.
+pub fn standalone_program(manifest: &str) -> Result<Qf1Program, String> {
+    if manifest == MANIFEST {
+        program()
+    } else if manifest == residual_tiles::manifest_digest().to_string() {
+        residual_tiles::program()
+    } else {
+        Err("unknown standalone QF1 conversion manifest".into())
+    }
+}
+
+pub fn bind_standalone(a: &TirArtifactV1) -> Result<LocalInstance<'_>, String> {
+    if a.header().meta == MANIFEST { bind(a) } else { residual_tiles::bind_portable(a) }
+}
+
 fn fixed_readout_parameters() -> (kaspa_hashes::Hash64, [kaspa_hashes::Hash64; ROLES]) {
     let manifest = blake2b_512_keyed(b"MISAKA/private/QF1/manifest/v1", MANIFEST.as_bytes());
     let mut scales = [blake2b_512_keyed(b"MISAKA/private/QF1/scale/v1", b"i16 Q15"); ROLES];

@@ -24,7 +24,8 @@ QUALITY = EVIDENCE / "pgm1-common-runtime"
 sys.path.insert(0, str(CLASS))
 from check_class import check, exact, field, integer, program_declarations
 
-MINIMUM, MAXIMUM = -1., 32767 / 32768
+MAXIMUM = 32767 / 32768
+MINIMUM = -MAXIMUM
 RATIOS = {"model.embed_tokens.weight": 32768, "lm_head.weight": 4,
           "self_attn.q_proj.weight": 1, "self_attn.k_proj.weight": 1, "self_attn.v_proj.weight": 1,
           "self_attn.o_proj.weight": 32, "mlp.down_proj.weight": 32, "mlp.up_proj.weight": 1,
@@ -152,10 +153,10 @@ def run(model, tokenizer, device):
         rows.append(row)
     if stamp != file_stamp():
         raise ValueError("model file changed during comparison")
-    return dict(scope="Greedy HF eager Qwen3 with reconstructed PALWTIR row scales, FP32 activations, and an arm clamping only completed block outputs to signed I16 Q15 range. Native results from the recorded integer producer.",
+    return dict(scope="Greedy HF eager Qwen3 with reconstructed PALWTIR row scales, FP32 activations, and an arm clamping only completed block outputs to QF1 symmetric Q15 rails. Native results from the recorded integer producer.",
                 class_id=identity["class_id"], artifact_root=identity["artifact_root"], tokenizer=digest,
                 suite_sha256=hashlib.sha256(suite_raw).hexdigest(), torch=torch.__version__,
-                transformers=transformers.__version__, device=device, input_reports=input_reports, prefill_unclamped=peaks, cases=rows)
+                transformers=transformers.__version__, device=device, input_reports=input_reports, block_clamp_bounds=[MINIMUM, MAXIMUM], prefill_unclamped=peaks, cases=rows)
 
 
 if __name__ == "__main__":

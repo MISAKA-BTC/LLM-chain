@@ -1,5 +1,5 @@
 {
-  "scope": "Greedy HF eager Qwen3 with reconstructed PALWTIR row scales, FP32 activations, and an arm clamping only completed block outputs to signed I16 Q15 range. Native results from the recorded integer producer.",
+  "scope": "Greedy HF eager Qwen3 with reconstructed PALWTIR row scales, FP32 activations, and an arm clamping only completed block outputs to QF1 symmetric Q15 rails. Native results from the recorded integer producer.",
   "class_id": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
   "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
   "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
@@ -11,6 +11,10 @@
     "quality-qf1.json": "142156f29c1f496cd20ff9961ea2eab4de6d7c12ba8589b5bbabaf4f4bd1abe3",
     "quality-qf1-control.json": "e10a036d033497b1615c98c1dec59a5a78070a96977be61090e68da559a4e10b"
   },
+  "block_clamp_bounds": [
+    -0.999969482421875,
+    0.999969482421875
+  ],
   "prefill_unclamped": [
     {
       "layer": 0,
@@ -27,7 +31,7 @@
     {
       "layer": 2,
       "peak_abs": 76.85781860351562,
-      "outside_i16_q15": 19582,
+      "outside_i16_q15": 19583,
       "elements": 3354624
     },
     {
@@ -45,187 +49,187 @@
     {
       "layer": 5,
       "peak_abs": 58.666465759277344,
-      "outside_i16_q15": 105022,
+      "outside_i16_q15": 105026,
       "elements": 3354624
     },
     {
       "layer": 6,
       "peak_abs": 22075.947265625,
-      "outside_i16_q15": 186574,
+      "outside_i16_q15": 186585,
       "elements": 3354624
     },
     {
       "layer": 7,
       "peak_abs": 22076.822265625,
-      "outside_i16_q15": 243169,
+      "outside_i16_q15": 243173,
       "elements": 3354624
     },
     {
       "layer": 8,
       "peak_abs": 22077.95703125,
-      "outside_i16_q15": 313256,
+      "outside_i16_q15": 313266,
       "elements": 3354624
     },
     {
       "layer": 9,
       "peak_abs": 22079.697265625,
-      "outside_i16_q15": 330717,
+      "outside_i16_q15": 330723,
       "elements": 3354624
     },
     {
       "layer": 10,
       "peak_abs": 22080.458984375,
-      "outside_i16_q15": 332726,
+      "outside_i16_q15": 332732,
       "elements": 3354624
     },
     {
       "layer": 11,
       "peak_abs": 22081.56640625,
-      "outside_i16_q15": 385245,
+      "outside_i16_q15": 385258,
       "elements": 3354624
     },
     {
       "layer": 12,
       "peak_abs": 22083.62109375,
-      "outside_i16_q15": 476936,
+      "outside_i16_q15": 476945,
       "elements": 3354624
     },
     {
       "layer": 13,
       "peak_abs": 22088.732421875,
-      "outside_i16_q15": 518550,
+      "outside_i16_q15": 518564,
       "elements": 3354624
     },
     {
       "layer": 14,
       "peak_abs": 22091.517578125,
-      "outside_i16_q15": 556299,
+      "outside_i16_q15": 556309,
       "elements": 3354624
     },
     {
       "layer": 15,
       "peak_abs": 22094.533203125,
-      "outside_i16_q15": 619964,
+      "outside_i16_q15": 619982,
       "elements": 3354624
     },
     {
       "layer": 16,
       "peak_abs": 22520.59765625,
-      "outside_i16_q15": 629998,
+      "outside_i16_q15": 630006,
       "elements": 3354624
     },
     {
       "layer": 17,
       "peak_abs": 22518.791015625,
-      "outside_i16_q15": 680972,
+      "outside_i16_q15": 680985,
       "elements": 3354624
     },
     {
       "layer": 18,
       "peak_abs": 22519.912109375,
-      "outside_i16_q15": 767672,
+      "outside_i16_q15": 767706,
       "elements": 3354624
     },
     {
       "layer": 19,
       "peak_abs": 22518.693359375,
-      "outside_i16_q15": 932164,
+      "outside_i16_q15": 932193,
       "elements": 3354624
     },
     {
       "layer": 20,
       "peak_abs": 22516.66015625,
-      "outside_i16_q15": 1101630,
+      "outside_i16_q15": 1101647,
       "elements": 3354624
     },
     {
       "layer": 21,
       "peak_abs": 22516.74609375,
-      "outside_i16_q15": 1305318,
+      "outside_i16_q15": 1305339,
       "elements": 3354624
     },
     {
       "layer": 22,
       "peak_abs": 22515.28515625,
-      "outside_i16_q15": 1487469,
+      "outside_i16_q15": 1487485,
       "elements": 3354624
     },
     {
       "layer": 23,
       "peak_abs": 22513.171875,
-      "outside_i16_q15": 1762147,
+      "outside_i16_q15": 1762176,
       "elements": 3354624
     },
     {
       "layer": 24,
       "peak_abs": 22513.666015625,
-      "outside_i16_q15": 1958503,
+      "outside_i16_q15": 1958522,
       "elements": 3354624
     },
     {
       "layer": 25,
       "peak_abs": 22514.1796875,
-      "outside_i16_q15": 2131834,
+      "outside_i16_q15": 2131847,
       "elements": 3354624
     },
     {
       "layer": 26,
       "peak_abs": 22514.75390625,
-      "outside_i16_q15": 2252355,
+      "outside_i16_q15": 2252371,
       "elements": 3354624
     },
     {
       "layer": 27,
       "peak_abs": 22516.123046875,
-      "outside_i16_q15": 2379317,
+      "outside_i16_q15": 2379337,
       "elements": 3354624
     },
     {
       "layer": 28,
       "peak_abs": 22518.583984375,
-      "outside_i16_q15": 2536356,
+      "outside_i16_q15": 2536368,
       "elements": 3354624
     },
     {
       "layer": 29,
       "peak_abs": 22518.94140625,
-      "outside_i16_q15": 2617833,
+      "outside_i16_q15": 2617843,
       "elements": 3354624
     },
     {
       "layer": 30,
       "peak_abs": 22519.103515625,
-      "outside_i16_q15": 2699046,
+      "outside_i16_q15": 2699056,
       "elements": 3354624
     },
     {
       "layer": 31,
       "peak_abs": 22514.859375,
-      "outside_i16_q15": 2797865,
+      "outside_i16_q15": 2797874,
       "elements": 3354624
     },
     {
       "layer": 32,
       "peak_abs": 22511.71484375,
-      "outside_i16_q15": 2928607,
+      "outside_i16_q15": 2928618,
       "elements": 3354624
     },
     {
       "layer": 33,
       "peak_abs": 22466.64453125,
-      "outside_i16_q15": 3011937,
+      "outside_i16_q15": 3011946,
       "elements": 3354624
     },
     {
       "layer": 34,
       "peak_abs": 17982.451171875,
-      "outside_i16_q15": 3105493,
+      "outside_i16_q15": 3105499,
       "elements": 3354624
     },
     {
       "layer": 35,
       "peak_abs": 14357.86328125,
-      "outside_i16_q15": 3147533,
+      "outside_i16_q15": 3147538,
       "elements": 3354624
     }
   ],
@@ -265,16 +269,16 @@
       },
       "block_clamp": {
         "ids": [
-          220,
-          8026,
-          18174,
-          118519,
-          83595,
-          126656,
-          67749,
-          51085
+          110689,
+          71704,
+          67895,
+          107184,
+          11,
+          75752,
+          84396,
+          1587
         ],
-        "text": " ersistenceoret民族文化 nextPage出会ByKey.bundle",
+        "text": "感应-extra��后者,vernистемatt",
         "accepted": false
       }
     },
@@ -313,16 +317,16 @@
       },
       "block_clamp": {
         "ids": [
-          103529,
-          112640,
-          44995,
-          21708,
-          90378,
-          108259,
-          12491,
-          93066
+          118991,
+          126394,
+          20719,
+          113678,
+          99294,
+          29185,
+          4023,
+          104461
         ],
-        "text": "模样揭晓 thereafterleans shepherd不代表�nore",
+        "text": "厥боoeff很好地升Wrongamples却是",
         "accepted": false
       }
     },
@@ -360,16 +364,16 @@
       },
       "block_clamp": {
         "ids": [
-          18300,
-          103357,
-          78633,
-          101932,
-          74659,
-          77889,
-          29765,
-          83218
+          116768,
+          111285,
+          43288,
+          113497,
+          5609,
+          106976,
+          59852,
+          75445
         ],
-        "text": "Implemented泼UDGE整体uptimeeyaieces-readable",
+        "text": "进城叫我这一经RA看得pliant-anchor",
         "accepted": false
       }
     },
@@ -407,16 +411,16 @@
       },
       "block_clamp": {
         "ids": [
-          104927,
-          109107,
-          12,
-          100107,
-          108737,
-          108737,
-          2574,
-          20221
+          11,
+          103134,
+          1447,
+          11,
+          86,
+          99321,
+          956,
+          1447
         ],
-        "text": "是我一圈-殖难免难免urch出",
+        "text": ",优点:\n\n,w往ra:\n\n",
         "accepted": false
       }
     },
@@ -455,16 +459,16 @@
       },
       "block_clamp": {
         "ids": [
-          53619,
-          119376,
-          67644,
-          1846,
-          2989,
-          100662,
-          1846,
-          5551
+          102940,
+          13,
+          198,
+          198,
+          49056,
+          198,
+          198,
+          198
         ],
-        "text": "those晌Recommend those important保持 those immedi",
+        "text": "叉.\n\naisy\n\n\n",
         "accepted": false
       }
     },
@@ -503,16 +507,16 @@
       },
       "block_clamp": {
         "ids": [
-          107281,
-          27112,
-          103714,
-          100220,
-          100084,
-          22661,
-          111439,
-          101908
+          105885,
+          16,
+          16,
+          16,
+          109938,
+          42206,
+          748,
+          76816
         ],
-        "text": "分行 nowhere出处主题巧enticate区域内整个",
+        "text": "的意见111的记忆 imagin’s Tester",
         "accepted": false
       }
     },
@@ -551,16 +555,16 @@
       },
       "block_clamp": {
         "ids": [
-          102705,
-          13,
-          12817,
-          102612,
-          111775,
-          103656,
-          65337,
-          113243
+          220,
+          119841,
+          122734,
+          15098,
+          146962,
+          13934,
+          5518,
+          54155
         ],
-        "text": "集成.owed长时间原件汲 Sight经验和",
+        "text": " 枋剟 Untʽ coordinatesrapperusterity",
         "accepted": false
       }
     },
@@ -598,16 +602,16 @@
       },
       "block_clamp": {
         "ids": [
-          47031,
-          13,
-          108942,
-          14661,
-          106382,
-          113647,
-          76641,
-          90574
+          51849,
+          103181,
+          100280,
+          103427,
+          145071,
+          42388,
+          99004,
+          109525
         ],
-        "text": " bodily.转发agem开业跟她 nuisanceardy",
+        "text": "ousand热血诸而出┋.inputsificance即便是",
         "accepted": false
       }
     },
@@ -646,16 +650,16 @@
       },
       "block_clamp": {
         "ids": [
-          220,
-          87029,
-          87029,
-          220,
-          92358,
-          19466,
-          39409,
-          12
+          32850,
+          918,
+          110564,
+          106739,
+          85597,
+          38809,
+          84333,
+          15
         ],
-        "text": " notatednotated ưaQuoteentric-",
+        "text": "joint.l是非一处 Bbwessen'](0",
         "accepted": false
       }
     }

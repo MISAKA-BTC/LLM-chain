@@ -46,7 +46,7 @@ use crate::tiers::{TirTierRulesV1, TirTiersV1};
 /// Where an artifact's params `0..p` (all of them, for a single artifact) are.
 enum TirWeightsV1 {
     /// Mapped in place; the page cache decides what is in memory.
-    Mapped(MappedFile),
+    Mapped(Arc<MappedFile>),
     /// Held within a budget, read through the file descriptor (ADR-0112).
     Resident(Arc<TirWeightStoreV1>),
 }
@@ -57,7 +57,7 @@ pub struct TirArtifactV1 {
     params: TirParams<'static>,
     plan: TirPlan,
     /// The file's container — for a composite, the PARENT's, which serves params `0..p`.
-    container: PalwTirContainerV1,
+    container: Arc<PalwTirContainerV1>,
     /// The inventory tree, built on the first opening (a court close; never at load).
     tree: OnceLock<Result<TirHeldInventoryTreeV1, String>>,
     /// The inventory root and leaf count, derived once.
@@ -256,7 +256,7 @@ impl TirArtifactV1 {
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, String> {
         check()?;
-        let container = PalwTirContainerV1::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let container = Arc::new(PalwTirContainerV1::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
         let plan = TirPlan::compile(&container.program).map_err(|e| format!("{}: {e}", path.display()))?;
         let what = path.display().to_string();
         let declined = match TirWeightStoreV1::open_checked(&container, policy, rules, check, progress).map_err(|e| format!("{what}: {e}"))? {
@@ -278,8 +278,8 @@ impl TirArtifactV1 {
             TirStoreOpenV1::Declined(d) => Some(d),
             TirStoreOpenV1::PageCache => None,
         };
-        let map = MappedFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let params = bind(&plan, &what, check, &|j, layer| container.locate(j, layer).map(|(off, len)| (&map, off, len)))?;
+        let map = Arc::new(MappedFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
+        let params = bind(&plan, &what, check, &|j, layer| container.locate(j, layer).map(|(off, len)| (map.as_ref(), off, len)))?;
         Ok(TirArtifactV1 {
             params,
             plan,
@@ -312,7 +312,7 @@ impl TirArtifactV1 {
         parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
         if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root) {
-            let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
             return Self::composite_resident(store, container, section, r);
         }
         Self::composite_mapped(parent, section, r, parent_root)
@@ -331,13 +331,13 @@ impl TirArtifactV1 {
         if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root)
             && (policy.projection_cache_limit().is_none() || store.policy() == policy)
         {
-            let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
             return Self::composite_resident(store, container, section, r);
         }
         if policy == TirResidencyPolicyV1::PageCache {
             return Self::composite_mapped(parent, section, r, parent_root);
         }
-        let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
         match TirWeightStoreV1::open(&container, policy, TirTierRulesV1::default())
             .map_err(|e| format!("{}: {e}", parent.display()))?
         {
@@ -351,21 +351,18 @@ impl TirArtifactV1 {
         }
     }
 
-    /// **A composite candidate over a parent artifact this node holds** — served by the parent's
-    /// residency when it has one (shared, not reopened), mapped beside it otherwise.
+    /// A candidate shares the held parent's checked container and mapping or resident store.
+    /// The section can be opened after the parent path has moved to a new generation.
     pub fn open_composite_over(parent: &TirArtifactV1, section: &Path, r: &PalwTirCompositeRefV1) -> Result<Self, String> {
         if parent.composite.is_some() {
             return Err(format!("{}: a composite candidate is no parent", section.display()));
         }
+        parent.check_weights_unmodified()?;
         match &parent.weights {
-            TirWeightsV1::Resident(store) => {
-                let container = PalwTirContainerV1::open(&parent.container.path)
-                    .map_err(|e| format!("{}: {e}", parent.container.path.display()))?;
-                Self::composite_resident(store.clone(), container, section, r)
-            }
-            TirWeightsV1::Mapped(_) => {
+            TirWeightsV1::Resident(store) => Self::composite_resident(store.clone(), parent.container.clone(), section, r),
+            TirWeightsV1::Mapped(map) => {
                 let (root, _) = parent.inventory_root()?;
-                Self::composite_mapped(&parent.container.path, section, r, Some(root))
+                Self::composite_from_mapping(parent.container.clone(), map.clone(), section, r, Some(root))
             }
         }
     }
@@ -376,8 +373,19 @@ impl TirArtifactV1 {
         r: &PalwTirCompositeRefV1,
         parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
-        let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        let map = MappedFile::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
+        let map = Arc::new(MappedFile::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
+        Self::composite_from_mapping(container, map, section, r, parent_root)
+    }
+
+    fn composite_from_mapping(
+        container: Arc<PalwTirContainerV1>,
+        map: Arc<MappedFile>,
+        section: &Path,
+        r: &PalwTirCompositeRefV1,
+        parent_root: Option<Hash64>,
+    ) -> Result<Self, String> {
+        let parent = &container.path;
         let opened = PalwTirSectionV1::open(section, r.p).map_err(|e| format!("{}: {e}", section.display()))?;
         let section_map = MappedFile::open(section).map_err(|e| format!("{}: {e}", section.display()))?;
         palw_tir_composite_rule_v1(&container.program, &opened.program, r.p)
@@ -397,7 +405,7 @@ impl TirArtifactV1 {
         let what = format!("{} over {}", section.display(), parent.display());
         let params = bind(&plan, &what, &|| Ok(()), &|j, layer| {
             if u32::from(j) < r.p {
-                container.locate(j, layer).map(|(off, len)| (&map, off, len))
+                container.locate(j, layer).map(|(off, len)| (map.as_ref(), off, len))
             } else {
                 opened.locate(j, layer).map(|(off, len)| (&section_map, off, len))
             }
@@ -425,7 +433,7 @@ impl TirArtifactV1 {
     /// read of the candidate's ever falls back to a whole one.
     fn composite_resident(
         store: Arc<TirWeightStoreV1>,
-        container: PalwTirContainerV1,
+        container: Arc<PalwTirContainerV1>,
         section: &Path,
         r: &PalwTirCompositeRefV1,
     ) -> Result<Self, String> {

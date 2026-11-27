@@ -129,7 +129,7 @@ fn projection_read_estimate(
     })
 }
 
-/// Size an Original from the fixed-scale header, optionally binding the full weight inventory.
+/// Size an Original from a pinned QF1 header, optionally binding the full weight inventory.
 fn plan(
     path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<'_>, config: Option<&RuntimeConfig>,
 ) -> Result<()> {
@@ -156,7 +156,7 @@ fn plan(
     let cache_limit = config.map_or(options.cache_limit, |c| c.cache);
     let batch = config.map(|c| c.batch).or(options.batch).map_or(1, |b| b.get());
     let file = misaka_palw_tir_artifact::PalwTirContainerV1::open(path)?;
-    let expected = misaka_palw_sdk::qf1_local::program()?;
+    let expected = misaka_palw_sdk::qf1_local::standalone_program(&file.header.meta)?;
     let class = PalwTirClassV1 {
         version: PALW_TIR_CLASS_VERSION_V1,
         program: file.header.program.clone(),
@@ -165,10 +165,9 @@ fn plan(
     };
     if file.program != expected.program
         || class.layout != layout(&file.program)
-        || file.header.meta != MANIFEST
         || class.tokenizer_id.to_string() != TOKENIZER
     {
-        return Err("unexpected fixed-scale QF1 header".into());
+        return Err("unexpected standalone QF1 header".into());
     }
     let batch = batch.min(prompt.saturating_sub(1)).max(1);
     let policy = standalone_weight_policy(Some(budget), cache_limit, batch, config.map(|c| c.host))?;
@@ -333,7 +332,7 @@ fn plan(
         if artifact.header() != &file.header {
             return Err("QF1 artifact header changed during planning".into());
         }
-        let model = bind(&artifact)?;
+        let model = misaka_palw_sdk::qf1_local::bind_standalone(&artifact)?;
         let identity = model.identity();
         let (_, leaves) = artifact.inventory_root()?;
         artifact.check_weights_unmodified()?;
@@ -526,6 +525,14 @@ fn claimed_trace(attempt: &str, count: u64, digest: &str) -> Result<kaspa_consen
 const OPENING_MEMORY: u64 = 256 << 10;
 // Includes constructing and validating the pinned QF1 graph for source coordinates.
 const SOURCE_CHECK_MEMORY: u64 = OPENING_MEMORY + (2 << 20);
+
+fn readout_profile(flags: &[String]) -> (misaka_palw_sdk::qf1_local::readout_check::Profile, &[String]) {
+    use misaka_palw_sdk::qf1_local::readout_check::Profile;
+    match flags {
+        [flag, rest @ ..] if flag == "--portable-tiles" => (Profile::PortableTiles, rest),
+        _ => (Profile::FixedScale, flags),
+    }
+}
 
 fn disclosure_resources(flags: &[String], bytes: u64) -> Result<(
     misaka_palw_tir_exec::node::qf1::RunControl,
@@ -839,7 +846,7 @@ fn replay(
         }
     };
     let worker_before_seal = std::sync::Mutex::new(None);
-    let mut local = bind(&a)?.with_gpu_required(options.gpu_required);
+    let mut local = misaka_palw_sdk::qf1_local::bind_standalone(&a)?.with_gpu_required(options.gpu_required);
     if let Some(control) = &open_control { control.check()?; }
     if let Some(p) = &provider { local = local.with_gpu_projection(p); }
     if let Some((dir, capacity)) = options.retained_pool { local = local.with_retained_pool(dir, capacity); }
@@ -1186,6 +1193,14 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>) -> Result<()> {
         }
         artifact.check_weights_unmodified()?;
         report["output_ids"] = json!(answers);
+        if misaka_palw_tir_exec::fused::metal::metal_enabled() {
+            let (answered, handed_back) = misaka_palw_tir_exec::fused::metal::metal_counts();
+            if answered == 0 {
+                return Err("residual-tile replay completed without a Metal kernel".into());
+            }
+            report["metal_answered_calls"] = json!(answered);
+            report["metal_handed_back_calls"] = json!(handed_back);
+        }
         report["logits_sha256"] = json!(hashes);
         report["input_ids"] = json!(ids);
         report["stop"] = json!(if is_eos(token) { "Eos" } else { "Limit" });
@@ -1258,6 +1273,13 @@ pub(crate) fn run() -> Result<()> {
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None),
+        [cmd, parent, section, input, limit, backend, heap] if cmd == "replay-tiles" => {
+            if !misaka_palw_sdk::lineages::tir::select_standalone_backend(backend)? {
+                return Err("replay-tiles device heap requires metal or metal-gqa".into());
+            }
+            misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(heap.parse()?)?;
+            tiles(parent, section, Some((input, limit.parse()?)))
+        }
         [cmd, parent, section, input, limit] if cmd == "replay-tiles" => tiles(parent, section, Some((input, limit.parse()?))),
         [cmd, parent] if cmd == "recover-originals" => {
             let reclaimed = misaka_palw_tir_exec::node::qf1::recover_retained_generations(Path::new(parent))?;
@@ -1306,6 +1328,7 @@ pub(crate) fn run() -> Result<()> {
         }
         [cmd, dir, attempt, count, root, ticket, context, limit, position, layer, history, tile, candidate, flags @ ..] if cmd == "check-kv-tile" => {
             let root = claimed_trace(attempt, count.parse()?, root)?;
+            let (profile, flags) = readout_profile(flags);
             let (control, _lease) = disclosure_resources(flags, SOURCE_CHECK_MEMORY)?;
             let archive = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
                 Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control,
@@ -1319,8 +1342,8 @@ pub(crate) fn run() -> Result<()> {
             let mut bytes = [0; 128];
             file.read_exact(&mut bytes)?;
             if file.read(&mut [0])? != 0 { return Err("expected a 128-byte KV tile file".into()); }
-            let actual = misaka_palw_sdk::qf1_local::readout_check::kv_tile(
-                &archive, context.parse()?, limit.parse()?, position.parse()?, layer.parse()?, history, tile.parse()?,
+            let actual = misaka_palw_sdk::qf1_local::readout_check::kv_tile_for(
+                profile, &archive, context.parse()?, limit.parse()?, position.parse()?, layer.parse()?, history, tile.parse()?,
             )?;
             println!("{}", json!({"scope":"local_qf1_kv_append_source","tile_matches":actual == bytes}));
             Ok(())
@@ -1328,11 +1351,12 @@ pub(crate) fn run() -> Result<()> {
         [cmd, dir, attempt, count, root, ticket, context, limit, index, flags @ ..] if cmd == "check-readout-chunk" => {
             let root = claimed_trace(attempt, count.parse()?, root)?;
             let index = index.parse()?;
+            let (profile, flags) = readout_profile(flags);
             let (control, _lease) = disclosure_resources(flags, SOURCE_CHECK_MEMORY)?;
             let archive = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
                 Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control,
             )?;
-            let matches = misaka_palw_sdk::qf1_local::readout_check::check(&archive, context.parse()?, limit.parse()?, index)?;
+            let matches = misaka_palw_sdk::qf1_local::readout_check::check_for(profile, &archive, context.parse()?, limit.parse()?, index)?;
             println!("{}", json!({"scope":"local_qf1_readout_chunk","index":index,"compression_matches":matches}));
             Ok(())
         }
@@ -1401,11 +1425,11 @@ pub(crate) fn run() -> Result<()> {
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "export-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <stop|end> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "check-kv-tile <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <position> <layer> <key|value> <tile-index> <128-byte-file> [--timeout-ms <ms>] [--runtime-config <file>] | ",
-            "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
+            "check-kv-tile <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <position> <layer> <key|value> <tile-index> <128-byte-file> [--portable-tiles] [--timeout-ms <ms>] [--runtime-config <file>] | ",
+            "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [--timeout-ms <milliseconds>] | ",
+            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
         .into()),
