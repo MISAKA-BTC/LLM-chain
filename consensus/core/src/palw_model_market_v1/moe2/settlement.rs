@@ -1245,6 +1245,60 @@ mod tests {
     }
 
     #[test]
+    fn pending_legacy_wire_contracts_complete_once_at_their_original_price() {
+        let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+        for (legacy_tag, miner, panel) in [(0u8, 500, 0), (1, 400, 100)] {
+            // Original claim-keyed MOE2 Borsh terms. Write the historical field
+            // order and numeric tags independently of the current terms encoder.
+            let mut bytes = Vec::new();
+            bytes.extend([11; 64]); // claim
+            bytes.extend([12; 64]); // funding transaction
+            bytes.extend(7u32.to_le_bytes());
+            bytes.extend([13; 64]); // model
+            bytes.extend([14; 64]); // artifact
+            bytes.extend(policy.digest().as_bytes());
+            bytes.extend([15; 64]); // original price anchor
+            for value in [2u64, 8, 1000, 300, 1, 10_000, 200, 10_000] {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.push(legacy_tag);
+            bytes.extend(0u16.to_le_bytes()); // exact anchor quote
+            bytes.extend(10_000u32.to_le_bytes());
+            let contract: Moe2SettlementTerms = borsh::from_slice(&bytes).unwrap();
+            assert_eq!(borsh::to_vec(&contract).unwrap(), bytes);
+            let model = Moe2RegisteredModel { model: contract.model, artifact_root: contract.artifact_root,
+                registration_daa: 1, owner: None, allocation: Moe2ModelAllocation::Additional(market()) };
+            let mut book = Moe2SettlementBook::default();
+            book.models.insert(model.model, model);
+            book.admit(contract, |anchor, id| (anchor == Hash64::from_bytes([15; 64]) && id == model.model).then_some(model)).unwrap();
+            let key = contract.reservation_key();
+            let mut budget = PalwBondBudgetStateV1::new(0, &policy);
+            budget.reserve_liable(&policy, 3000, key, contract.funding_bond, Some((model.model, 0)), 2,
+                PalwBudgetVectorV1 { reward_sompi: 1000, ..Default::default() }, 2000, PalwBudgetOriginV1::Attempt, true,
+                &mut Vec::new()).unwrap();
+            let pending_book = borsh::to_vec(&book).unwrap();
+            let pending_budget = borsh::to_vec(&budget).unwrap();
+            let mut book: Moe2SettlementBook = borsh::from_slice(&pending_book).unwrap();
+            let mut budget: PalwBondBudgetStateV1 = borsh::from_slice(&pending_budget).unwrap();
+            let at = Moe2Position { point: PalwBlockContextV2 { block: h(20), blue_score: 3, daa_score: 3, subsidy: 1000 }, ordinal: 1 };
+            let mut funded = funding(contract.claim, at, 1000);
+            funded.miner_now = miner;
+            funded.panel_now = panel;
+            let mut journal = Vec::new();
+            let (paid, undo) = book.settle_recorded(contract.claim, at, contract.quote_anchor, &funded, &mut budget, &mut journal).unwrap();
+            assert_eq!((paid.miner_now, paid.panel_now, paid.vest_until), (miner, panel, None));
+            let receipt = book.receipt(&contract.claim).unwrap();
+            assert_eq!((receipt.purchase, receipt.liquidity, receipt.purchased_units, receipt.liquidity_units), (300, 200, 2307, 1183));
+            assert_eq!(budget.claim_row(&key).unwrap().consumed.reward_sompi, 1000);
+            assert_eq!(book.settle(contract.claim, at, contract.quote_anchor, &funded, &mut budget, &mut journal),
+                Err(Moe2SettlementError::AlreadySettled));
+            assert_eq!(model.allocation.quote_reward(1000, Moe2WorkerPlan::Moe3Atoms, contract.limits), Err(Moe2QuoteRefusal::OutsideQuote));
+            book.revert_settlement(&undo, &mut budget, &mut journal).unwrap();
+            assert_eq!((borsh::to_vec(&book).unwrap(), borsh::to_vec(&budget).unwrap()), (pending_book, pending_budget));
+        }
+    }
+
+    #[test]
     fn anchored_slippage_and_current_price_impact_hold_both_legs_and_worker_reward() {
         let model = Moe2RegisteredModel {
             model: h(1),
