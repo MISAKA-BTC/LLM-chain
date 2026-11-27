@@ -220,6 +220,8 @@ Step 3 の分離単体試験。作業ツリーのルートで `CARGO="$(rustup w
 
 Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_protected_inventory_acceptance test_rfc12_retirement_reconciliation test_rfc12_retirement_drill`。RPC応答fixtureと廃止の照合・試験制御について25件成功、終了0。実台帳での11分類照合は未検証。
 
+11月28日、別の物理ボリュームが未接続で、本体の実空きは約9.70 GiB。 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/drills/measure_devnet_snapshot_rotation.py --volume-directory .` で一時領域に各8 MiBの3世代を作成。2世代の署名履歴を保持し、旧1世代の退役で割当とvolume実空きの双方が8,400,896 B改善した。終了0。一時領域は終了時に解放した。S3の起動条件12.25 GiBには約2.55 GiB不足。現行ソースの一括リンク済み3点は未生成。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
