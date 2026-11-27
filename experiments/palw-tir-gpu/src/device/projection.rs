@@ -88,10 +88,28 @@ impl GpuDevice {
         plan.in_ivs = vec![Interval::of(DType::I8), Interval::of(DType::I16)];
         let mut recorder = Recorder::new(self, 1);
         let result = recorder.node(&plan, &[&w, &x], &[rows, 1], 0).map_err(|e| format!("wgpu projection tile unavailable: {e:?}"))?;
-        if recorder.finish()[0] != 0 {
+        // Return status and all rows with the dispatch, in one submission.
+        let output_bytes = rows as u64 * 8;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("projection result and status"),
+            size: output_bytes + 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let status = recorder.status.clone();
+        let enc = recorder.encoder();
+        enc.copy_buffer_to_buffer(&result.buf, 0, &staging, 0, output_bytes);
+        enc.copy_buffer_to_buffer(&status, 0, &staging, output_bytes, 4);
+        let submission = self.queue.submit([recorder.enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+        self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None }).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let data = staging.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
+        let (bytes, status_word) = data.split_at(output_bytes as usize);
+        if status_word != [0; 4] {
             return Err("wgpu projection tile returned an arithmetic error".into());
         }
-        let bytes = self.read_bytes(&result.buf, 0, rows as u64 * 8);
         for (dst, word) in output.iter_mut().zip(bytes.chunks_exact(8)) {
             *dst = i64::from_le_bytes(word.try_into().unwrap());
         }

@@ -137,12 +137,21 @@ impl GpuDevice {
     /// A contiguous tensor of `shape` in `form`, holding the elements of `data` (which has the
     /// dtype and element count of the tensor).
     pub fn upload(&self, data: Slice<'_>, form: Form, shape: &[usize]) -> DevTensor {
-        let bytes = pack(data, form);
-        let mut padded = bytes;
-        padded.resize(form.bytes(data.len()) as usize, 0);
+        // Full i8 projection rows are already in P8 wire order. Feed an
+        // aligned tile straight to wgpu without converting or copying its lanes.
+        let size = form.bytes(data.len()) as usize;
+        let mut storage;
+        let contents = match (data, form) {
+            (Slice::I8(v), Form::P8) if v.len() == size => bytemuck::cast_slice(v),
+            _ => {
+                storage = pack(data, form);
+                storage.resize(size, 0);
+                &storage
+            }
+        };
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("tir tensor"),
-            contents: &padded,
+            contents,
             usage: TENSOR_USAGE,
         });
         DevTensor { buf: Arc::new(buf), form, dtype: data.dtype(), layout: Layout::contiguous(shape) }
