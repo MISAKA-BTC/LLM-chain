@@ -166,7 +166,31 @@ impl VirtualStateProcessor {
         let parent_state = || self.tb1_template_parent_state(parent);
         use kaspa_consensus_core::palw_tb1::{mad2_admission, mad2_quorum, mad2_proposal};
         if self.private_common_admission && matches!(tag, mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
-            if let Some((marker, _)) = parent_state()?.common_admission_update(&template.block.transactions, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score, &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok()) {
+            let state = parent_state()?;
+            if let Some((marker, update)) = state.common_admission_update(
+                &template.block.transactions, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score,
+                &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok(),
+            ) {
+                if let Qf1TerminalUpdate::RetirementReview(case) = &update
+                    && let Some(model) = case.opening_model()
+                {
+                    use crate::model::stores::virtual_state::VirtualStateStoreReader;
+                    use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+
+                    // A sibling may change the funding view without changing
+                    // the selected parent. Pin the entire template parent set.
+                    let stores = self.virtual_stores.read();
+                    let virtual_state = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
+                    let parents = template.block.header.direct_parents();
+                    if virtual_state.ghostdag_data.selected_parent != parent || virtual_state.parents.len() != parents.len()
+                        || !parents.iter().all(|hash| virtual_state.parents.contains(hash))
+                    {
+                        return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
+                    }
+                    if !state.bmr1_review_funding_available(model, |point| stores.utxo_set.get(point).map(|entry| entry.amount)) {
+                        return Ok(());
+                    }
+                }
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }
             return Ok(());

@@ -325,6 +325,10 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 let lot = before.bmr1_registrant_lot(model).unwrap();
                 assert_eq!(scope.lot_debits.len(), 1);
                 assert_eq!(scope.lot_debits[0].lot, lot);
+                let backing = before.bond(&lot.funding).unwrap().collateral;
+                assert!(before.bmr1_review_funding_available(model, |point| (*point == lot.funding.0).then_some(backing)));
+                assert!(!before.bmr1_review_funding_available(model, |_| None));
+                assert!(!before.bmr1_review_funding_available(model, |_| backing.checked_sub(1)));
                 // An unrelated fee input leaves the same signed cut valid;
                 // spending its bond in either transaction position does not.
                 let spend = |outpoint| Transaction::new(

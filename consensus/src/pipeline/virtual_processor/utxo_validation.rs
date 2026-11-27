@@ -2609,7 +2609,16 @@ impl VirtualStateProcessor {
         }
         if self.private_common_admission {
             if let Some((expected, update)) = state.common_admission_update(&candidate.transactions, self.palw_network_domain_v2().as_bytes(), header.daa_score, &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok())
-                && marker == expected { return Ok(Some(update)); }
+                && marker == expected
+            {
+                if let Qf1TerminalUpdate::RetirementReview(case) = &update
+                    && let Some(model) = case.opening_model()
+                    && !state.bmr1_review_funding_available(model, |point| funding_view.get(point).map(|entry| entry.amount))
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(update));
+            }
         } else if self.private_mad2_ballot_ledger && let Some(authority) = state.mad2_admission_authority() {
             use kaspa_consensus_core::palw_tb1::{mad2_proposal, mad2_quorum};
             if let Some(proposal) = mad2_proposal::opening(&candidate.transactions, authority, header.daa_score)

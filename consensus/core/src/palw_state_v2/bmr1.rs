@@ -221,6 +221,29 @@ impl PalwChainStateV2 {
         self.visit_retirement_lots(model, limit, |_| ())
     }
 
+    /// Check each backing output once against the UTXO view at the candidate,
+    /// which includes the accepted mergeset. A source can own several lots.
+    pub fn bmr1_review_funding_available(
+        &self,
+        model: Hash64,
+        mut unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> bool {
+        let mut previous = None;
+        let mut funded = true;
+        let scope = self.visit_retirement_lots(model, review_hold::PRIVATE_UNWIND_UNITS, |debit| {
+            let funding = debit.lot.funding;
+            if funded && previous != Some(funding) {
+                // On the first debit of a bond the projection is its current
+                // net collateral less exactly this lot. Other lots, including
+                // protected duties, must still have their backing.
+                let required = debit.remaining_bond_collateral.checked_add(debit.lot.remaining);
+                funded = required.zip(unspent_amount(&funding.0)).is_some_and(|(required, actual)| actual >= required);
+                previous = Some(funding);
+            }
+        });
+        scope.is_ok() && funded
+    }
+
     pub(super) fn visit_retirement_lots(
         &self,
         model: Hash64,
