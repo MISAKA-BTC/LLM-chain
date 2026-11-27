@@ -165,5 +165,64 @@
       "storage_write_bytes": 0,
       "system_memory_pressure_level": 1
     }
+  },
+  "framed_moe": {
+    "runtime_sha256": "cb430994e3e73c8280601b2389d6b84499e902494b71fb780da1c542e80fee0c",
+    "records_sha256": "9b9005bd927c12e37d3e13316048a7dd38c557e03a300a24ccdf8a3257fe4085",
+    "readout_sha256": "f4dde2510abf295717d5194343323ccd0af8eec697c0f1586cee94f0d310f548",
+    "jobs_sha256": "2c392dee423ba82147e591edd9c628b0d8d19d0c18c9ef378c79fc2e3734bd25",
+    "producer_seconds": 253.916,
+    "panel_seconds": 170.557,
+    "producer_projection_worker": {
+      "acknowledged_dispatches": 16896,
+      "activation_bytes_omitted": 28723200,
+      "adapter": {
+        "backend": "Metal",
+        "device_type": "IntegratedGpu",
+        "driver": "",
+        "name": "Apple M1 Max"
+      },
+      "below_minimum_projections": 3520,
+      "below_minimum_weight_bytes": 867778560,
+      "elapsed_us": 204096945,
+      "host_workspace_bytes": 51380224,
+      "kernel_timing": {
+        "p95_upper_ns": 65536,
+        "samples": 264,
+        "total_ns": 9835714
+      },
+      "min_weight_bytes": 1048576,
+      "reply_bytes": 86186496,
+      "request_bytes": 8467171328,
+      "requests": 16896,
+      "shared_pool_capacity_bytes": null,
+      "tile_bytes": 524288
+    },
+    "sampled_readout": {
+      "record": 0,
+      "decision": 0,
+      "position": 80,
+      "first_lane": 0,
+      "tile_index": 3256,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1126,
+      "opening_sha256": "7003c3e4c721cbb85b5540ee5c9ad50cbdd807fb41a9a740510a1236ad96419a",
+      "row_evidence_sha256": "3fe407cf6dfb74fc781e90f25db61c11171a2c3ee92fa62b2f11fccfc9b22322",
+      "wrong_ticket_exit": 1,
+      "other_job_exit": null,
+      "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
+      "material_and_check_seconds": 0.021
+    },
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "LIMIT",
+        "answer_length": 8,
+        "opening_bytes": 1308,
+        "opening_sha256": "ed4c1d402916cafeaabf3daf621404bb361302b7fb5ea6065302f02aa36162fc",
+        "material_and_check_seconds": 0.012
+      }
+    ],
+    "ticket": "4f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d"
   }
 }

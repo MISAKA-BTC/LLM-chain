@@ -106,6 +106,8 @@ GPU 受付・入力パイプの一時保存・KV scratch 予約・公開時の�
 
 `--projection-min-weight-bytes` は、指定量より小さい i8 投影を CPU で計算する。比較対象のサイズは executor が渡した連続重み領域で、helper 転送用のタイル分割前に判定する。未指定時は従来の配置を使う。候補試験では役割ごとに `--producer-projection-min-weight-bytes`、`--panel-projection-min-weight-bytes` で指定できる。M1 Max の teacher-forced 8 位置では、SmolLM2-135M（下限 512 KiB）の送信バイトが 25.02%、日本語 Mixtral（下限 1 MiB）が 9.31% 減り、両方で全語彙の整数 logits が常駐 CPU と一致した。Dense で下限を 1 MiB にすると同じ結果を全量 CPU で得た。GPU dispatch はゼロで、この設定は GPU 実績の対象外となる。試行の境界では推論プロセスと helper を個別に観測する。2 件の fixture で helper の RSS は最大 29,032,448 バイト、区間ディスク読み込みは 16,384 バイトだった。[設定別の転送量・GPU 時間標本・整数出力とメモリ観測](../../../evidence/palw/pgm1-common-runtime/wgpu-projection-threshold.json)
 
+日本語 Mixtral の実採掘入力（81 入力・8 判断）でも、生成側の下限を 1 MiB にすると転送は 9,336,780,288 から 8,467,171,328 バイト、GPU dispatch は 20,416 から 16,896 回になった。独立 CPU Panel と全記録・Readout が一致し、End と Readout の局所検査資料は下限なしの試行と同一だった。同時負荷下の生成は 253.916 秒、Panel は 170.557 秒。[同一採掘入力の測定結果](../../../evidence/palw/pgm1-common-runtime/wgpu-projection-threshold.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。
