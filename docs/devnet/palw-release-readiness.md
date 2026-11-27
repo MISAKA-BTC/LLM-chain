@@ -228,6 +228,8 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 ### 11月28日 実装の再監査と追加接続
 
+Step 4 の追加実測。下記「常駐holder 2プロセスの自動要求・応答とTCP収録」の初回配送設定で、現行の `target/debug/deps/kaspa_consensus-44da767ddc291312 private_registered_tb1_pending_freeze --ignored --test-threads=1 --nocapture` を実行した。登録tokenizerに `~/.local/share/misaka-t12-handoff/2026-11-22/inputs/misaka-revised-docs.93V32hbU/tokenizer.json`、`RUST_MIN_STACK=67108864` を指定。要求と応答の収録時のUTXOは52・53行で、Pruned新規同期後の応答側rootは `52906b3072aacc1db305d779b819c8f8071291726ed2f6c925ec76e5bd9f4d002d2e2da1cf095501e89c769eb8aaa3f47fbdbd273b0e29ea66449b5b1cea16e9`。再起動と往復reorgの照合、EndのCourt裁定まで14.44秒、終了0。ログはホスト上の `/tmp/misaka-qf1-holder.XT1cdzvG`。有償v9の自然成熟と同一受賞の最終試験は引き続き未実測。
+
 - Step 2 `f1eff222a`。新規workのjob JSONで `stop_at_mature=true` とすると、真正な同一jobのEXEC・PANEL証明書、Original、抽選、選択cutを照合し、3ピア正常終了後に成熟点を保存する。再開は同じ入力で `stop_at_mature=false` にし、`--resume-paid 元run --work 新規記録先` を渡す。元3 DBと署名journalを再利用し、同一genesis・job・tip・期限を再確認する。実checkpointの現物は未確認。
 - Step 3 `393449a4c`、`7be8062d8`、`27036478f`。旧MOE2の二形式で未決済のwireを読み、元価格で決済、重複拒否、逆適用のバイト一致を照合するfixtureを追加した。旧決済の入口でMOE3消費済みclaim・仕事キーを拒否する。停止済み有償台帳のfixtureは実受賞まで差分を戻し、予約を復元して通常の一回消費状態へ再適用する。
 - Step 4 `8f717cc80`、`81e8ffdf0`、`886ecc8cb`。実台帳の資料保持判断と分類別物理使用量をIBD・再起動・reorgで照合する。通常GCを同じ有償台帳で測るには `measure_pruned_market_fixture.py` の `--fixture all --handoff HANDOFF.json --paid-materials HELD.material EXPIRED.material --require-all-assets --require-physical-reclaim` を指定する。同一genesis・台帳の保護中と期限切れのFPC1入力をscratchに複製し、期限・job pin・root・元のmtimeを検証する。元台帳の実回収済みCourt資産と両資料の現物が必要。
