@@ -83,6 +83,23 @@ pub fn verify_readout_tile(
         return Err(invalid("incorrect decoder Readout fragment length"));
     }
     let frame = verify_tile(key, pos, index, expected_root, opening)?;
+    if readout_fragment(frame, pos, source, first_lane)? != expected {
+        return Err(invalid("decoder Readout fragment differs from authenticated producer tile"));
+    }
+    Ok(())
+}
+
+/// Parse one authenticated tile against the decoder's canonical Readout coordinates.
+pub(super) fn readout_fragment<'a>(
+    frame: &'a [u8],
+    pos: u32,
+    source: &crate::readout::DecoderReadout,
+    first_lane: u32,
+) -> TirResult<&'a [u8]> {
+    if first_lane >= source.width || !first_lane.is_multiple_of(64) {
+        return Err(invalid("unaligned or out-of-range Readout lane"));
+    }
+    let count = (source.width - first_lane).min(64) as u8;
     // Encode the expected canonical producer independently of the observation sink.
     let mut header = Vec::with_capacity(24);
     header.extend(pos.to_le_bytes());
@@ -94,10 +111,10 @@ pub fn verify_readout_tile(
     header.extend(source.width.to_le_bytes());
     header.extend(first_lane.to_le_bytes());
     header.push(count);
-    if frame.strip_prefix(header.as_slice()) != Some(expected) {
-        return Err(invalid("decoder Readout fragment differs from authenticated producer tile"));
-    }
-    Ok(())
+    frame
+        .strip_prefix(header.as_slice())
+        .filter(|v| v.len() == usize::from(count) * 4)
+        .ok_or_else(|| invalid("incorrect authenticated Readout producer coordinates"))
 }
 
 impl DecoderPositionTrace {

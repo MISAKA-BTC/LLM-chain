@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_PIECES: usize = 16;
 pub const MAX_COURT_BYTES: usize = 1 << 20;
-const FRAME_DOMAIN: &[u8] = b"MISAKA/PALW/TIR/hex64-decoder-frame/v1";
 
 pub struct PreCarryRequest {
     pub position: u32,
@@ -213,12 +212,7 @@ pub fn check_pre_carry(
     let base = read_field(&mut evidence)?;
     let frame = read_field(&mut evidence)?;
     let program = read_field(&mut evidence)?;
-    if blake2b_simd::Params::new().key(FRAME_DOMAIN).hash(frame).as_bytes() != spec
-        || !frame.starts_with(blake2b_simd::Params::new().key(super::decoder_spec::DOMAIN).hash(base).as_bytes())
-    {
-        return Err("pre-carry decoder identity mismatch".into());
-    }
-    let desc: DecoderSpec = borsh::from_slice(base).map_err(|e| e.to_string())?;
+    let desc = DecoderSpec::from_hex64_preimages(spec, base, frame)?;
     if blake2b_simd::blake2b(program).as_bytes() != desc.program_digest {
         return Err("incorrect TIR program".into());
     }

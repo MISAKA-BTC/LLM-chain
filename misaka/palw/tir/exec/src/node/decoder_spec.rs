@@ -23,6 +23,16 @@ pub struct DecoderSpec {
 }
 
 impl DecoderSpec {
+    /// Recover the source coordinates only after both layers of the independently pinned profile match.
+    pub fn from_hex64_preimages(expected: &[u8; 64], base: &[u8], frame: &[u8]) -> Result<Self, String> {
+        if blake2b_simd::Params::new().key(b"MISAKA/PALW/TIR/hex64-decoder-frame/v1").hash(frame).as_bytes() != expected
+            || !frame.starts_with(blake2b_simd::Params::new().key(DOMAIN).hash(base).as_bytes())
+        {
+            return Err("decoder identity mismatch".into());
+        }
+        borsh::from_slice(base).map_err(|e| e.to_string())
+    }
+
     pub fn from_artifact(model: &TirArtifactV1, max_new_tokens: u32, eos: Option<u32>) -> Result<Self, String> {
         if model.header().tokenizer_id == [0; 64] {
             return Err("decoder specification requires a pinned tokenizer".into());

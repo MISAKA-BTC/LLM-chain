@@ -20,12 +20,12 @@ def digest(path):
 
 def reseal_changed_tile(replay):
     """Negative fixture: change a numerical lane and seal the new bytes in consistent work roots."""
-    from check_decoder_work import digest, tree, trace_records
+    from check_decoder_work import digest
     altered = deepcopy(replay)
     spec, opening = altered["decoder_spec"], altered["trace_opening"]
     rec = altered["records"][opening["record"]]
-    work, pos = rec["work"], opening["position"]
-    key, attempt = bytes.fromhex(spec["digest"]), bytes.fromhex(rec["attempt"])
+    pos = opening["position"]
+    key = bytes.fromhex(spec["digest"])
     raw = bytearray.fromhex(opening["tile_hex"])
     raw[-1] ^= 1
     opening["tile_hex"] = raw.hex()
@@ -43,6 +43,14 @@ def reseal_changed_tile(replay):
     assert next(siblings, None) is None
     rec["trace_positions"][pos]["root"] = digest("MISAKA/PALW/TIR/local-decoder-trace/position/v1",
                                                   key + struct.pack("<IQ", pos, opening["tiles"]) + node).hex()
+    reseal_work_roots(rec, spec)
+    return altered
+
+
+def reseal_work_roots(rec, spec):
+    from check_decoder_work import digest, tree, trace_records
+    work = rec["work"]
+    key, attempt = bytes.fromhex(spec["digest"]), bytes.fromhex(rec["attempt"])
     roots = list(zip(work["counts"][:3], map(bytes.fromhex, work["roots"][:3]), strict=True))
     records = trace_records(rec["trace_positions"], rec["input_ids"], rec["generated"], spec["max_new_tokens"],
                             spec["width"], work["stop"] == "EOS", roots)
@@ -50,7 +58,29 @@ def reseal_changed_tile(replay):
     work["roots"][3] = roots[3][1].hex()
     work["ticket"] = digest("MISAKA/PALW/TIR/hex64-work/ticket/v1",
                             key + attempt + b"".join(struct.pack("<Q", n) + r for n, r in roots), 32).hex()
-    return altered
+
+
+def reseal_changed_readout(replay, raw):
+    from check_decoder_work import tree
+    altered = deepcopy(replay)
+    spec, opening = altered["decoder_spec"], altered["trace_opening"]
+    record, pos = opening["record"], opening["position"]
+    rec = altered["records"][record]
+    width = spec["width"]
+    decision = pos + 1 - len(rec["input_ids"])
+    start = 4 * width * sum(len(r["generated"]) for r in altered["records"][:record])
+    lane = (opening["index"] - rec["trace_positions"][pos]["readout_first_tile"]) * 64
+    changed = bytearray(raw)
+    changed[start + 4 * (decision * width + lane)] ^= 1
+    def leaves():
+        for d in range(len(rec["generated"])):
+            for first in range(0, width, 64):
+                offset = start + 4 * (d * width + first)
+                yield struct.pack("<II", d, first) + changed[offset:offset + 4 * min(64, width-first)]
+    _, z = tree(3, leaves(), bytes.fromhex(spec["digest"]), bytes.fromhex(rec["attempt"]))
+    rec["work"]["roots"][2] = z.hex()
+    reseal_work_roots(rec, spec)
+    return altered, changed
 
 
 def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
@@ -211,6 +241,20 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             for invalid in [witness[:-1], witness + bytes(64), bytes(8192)]:
                 path.write_bytes(invalid)
                 run(checker, *args, should_pass=False)
+        from export_ticket_tile import export_readout
+        row_file = work / "readout-opening.bin"
+        pos = opened["trace_opening"]["position"]
+        raw = rows.read_bytes()
+        for report, values, expected_exit in [(opened, raw, 0), (reseal_changed_tile(opened), raw, 2),
+                                               (*reseal_changed_readout(opened, raw), 2)]:
+            path.write_bytes(export(report))
+            row_bytes = export_readout(report, io.BytesIO(values))
+            row_file.write_bytes(row_bytes)
+            cmd = ["check-readout", path, row_file, framed_spec["digest"], attempts[1],
+                   report["records"][1]["work"]["ticket"], pos, 0]
+            assert run(checker, *cmd, should_pass=expected_exit == 0).returncode == expected_exit
+            row_file.write_bytes(row_bytes[:-1])
+            assert run(checker, *cmd, should_pass=False).returncode == 1
         from export_ticket_tile import export_position_token
         position = 0
         token = second["input_ids"][position]
@@ -268,6 +312,27 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert stopped["records"][0]["work"]["stop"] == "EOS"
     with rows.open("rb") as stream:
         verify_work(stopped, fixed_jobs, stream, eos_spec["digest"])
+    if ticket_tiles:
+        from export_ticket_tile import export_end
+        end_path = work / "end-opening.bin"
+        for original in (stopped, products):
+            # The earlier forged-ticket test mutates record zero of products.
+            record = 0 if original is stopped else 1
+            rec = original["records"][record]
+            spec = original["decoder_spec"]
+            args = ["check-end", end_path, spec["digest"], rec["attempt"]]
+            end_path.write_bytes(export_end(original, record))
+            result = run(checker, *args, rec["work"]["ticket"])
+            assert result.stdout.split() == [rec["work"]["stop"], str(len(rec["generated"])), str(rec["generated"][-1])]
+            altered = deepcopy(original)
+            bad = altered["records"][record]
+            bad["work"]["stop"] = "EOS" if rec["work"]["stop"] == "LIMIT" else "LIMIT"
+            reseal_work_roots(bad, spec)
+            opening = export_end(altered, record)
+            end_path.write_bytes(opening)
+            assert run(checker, *args, bad["work"]["ticket"], should_pass=False).returncode == 2
+            end_path.write_bytes(opening[:-1])
+            assert run(checker, *args, bad["work"]["ticket"], should_pass=False).returncode == 1
     adapter["hex_digits"][0] = adapter["hex_digits"][1]
     frame.write_text(json.dumps(adapter))
     assert "duplicate attempt digit" in generate(*opts, "--describe-decoder", should_pass=False)

@@ -3,20 +3,101 @@
 import argparse
 import json
 import struct
+import os
 from pathlib import Path
 
-from check_decoder_work import digest, require, trace_records
+from check_decoder_work import digest, require, trace_records, decoder_bytes
 
 
-def opening_path(level, at):
-    out = bytearray()
-    while len(level) > 1:
-        if (at ^ 1) < len(level):
-            out += level[at ^ 1]
-        level = [digest("misaka-palw/artifact/node/v1", level[i] + level[i+1]) if i+1 < len(level) else level[i]
-                 for i in range(0, len(level), 2)]
-        at //= 2
-    return bytes(out), level[0]
+def work_path(kind, count, target, records):
+    """Consume ordered leaf records once, keeping the selected record and one hash per level."""
+    require(0 <= target < count < 2**64, "invalid work opening coordinate")
+    source = iter(records)
+    siblings, selected = [], None
+
+    def walk(start, size):
+        nonlocal selected
+        if size == 1:
+            raw = next(source, None)
+            require(raw is not None, "missing work leaf")
+            if start == target:
+                selected = raw
+            return digest("MISAKA/PALW/TIR/hex64-work/leaf/v1", struct.pack("<BQ", kind, start) + raw)
+        left_size = 1 << ((size-1).bit_length()-1)
+        left = walk(start, left_size)
+        right = walk(start+left_size, size-left_size)
+        if start <= target < start+size:
+            siblings.append(right if target < start+left_size else left)
+        return digest("misaka-palw/artifact/node/v1", left + right)
+
+    top = walk(0, count)
+    require(next(source, None) is None, "trailing work leaves")
+    return selected, b"".join(siblings), top
+
+
+def descriptor_fields(desc):
+    base, frame = decoder_bytes(desc), bytes.fromhex(desc["canonical_hex"])
+    return struct.pack("<II", len(base), len(frame)) + base + frame
+
+
+def work_headers(work):
+    require(work["codec"] == "hex64-work-v1", "incorrect work codec")
+    roots = list(zip(work["counts"], map(bytes.fromhex, work["roots"]), strict=True))
+    require(len(roots) == 4 and all(len(v) == 64 for _, v in roots), "invalid work headers")
+    return roots, b"".join(struct.pack("<Q", n) + root for n, root in roots)
+
+
+def export_end(report, record):
+    require(0 <= record < len(report["records"]), "unknown record")
+    rec, desc = report["records"][record], report["decoder_spec"]
+    roots, headers = work_headers(rec["work"])
+    y = rec["generated"]
+    require(len(y) == roots[1][0] > 0, "incorrect answer length")
+    last, y_path, y_top = work_path(2, len(y), len(y)-1, (struct.pack("<I", token) for token in y))
+    records = trace_records(rec["trace_positions"], rec["input_ids"], y, desc["max_new_tokens"],
+                            desc["width"], rec["work"]["stop"] == "EOS", roots[:3])
+    end, t_path, t_top = work_path(4, roots[3][0], roots[3][0]-1, records)
+    prefix = bytes.fromhex(desc["digest"]) + bytes.fromhex(rec["attempt"])
+    for kind, top in [(2, y_top), (4, t_top)]:
+        count, expected = roots[kind-1]
+        require(digest("MISAKA/PALW/TIR/hex64-work/root/v1", prefix + struct.pack("<BQ", kind, count) + top) == expected,
+                "end material differs from work roots")
+    return b"PALWEND1" + headers + descriptor_fields(desc) + last + end + y_path + t_path
+
+
+def export_readout(replay, stream):
+    opening = replay["trace_opening"]
+    records = replay["records"]
+    record = opening["record"]
+    require(0 <= record < len(records), "unknown record")
+    run, desc = records[record], replay["decoder_spec"]
+    width, pos = desc["width"], opening["position"]
+    require(width > 0 and 0 <= pos < len(run["trace_positions"]), "invalid Readout coordinates")
+    decision = pos + 1 - len(run["input_ids"])
+    require(0 <= decision < len(run["generated"]), "no decision at position")
+    chunks = (width + 63) // 64
+    chunk = opening["index"] - run["trace_positions"][pos]["readout_first_tile"]
+    require(0 <= chunk < chunks, "requested tile outside Readout")
+    target = decision * chunks + chunk
+    count = len(run["generated"]) * chunks
+    require(count == run["work"]["counts"][2], "Readout leaf count")
+    stream.seek(0, os.SEEK_END)
+    require(stream.tell() == 4 * width * sum(len(r["generated"]) for r in records), "Readout file length")
+    stream.seek(4 * width * sum(len(r["generated"]) for r in records[:record]))
+    def row_leaves():
+        for i in range(count):
+            row, tile = divmod(i, chunks)
+            lane = tile * 64
+            n = min(64, width-lane) * 4
+            raw = stream.read(n)
+            require(len(raw) == n, "short Readout chunk")
+            yield struct.pack("<II", row, lane) + raw
+
+    leaf, path, top = work_path(3, count, target, row_leaves())
+    root = digest("MISAKA/PALW/TIR/hex64-work/root/v1", bytes.fromhex(desc["digest"]) +
+                  bytes.fromhex(run["attempt"]) + struct.pack("<BQ", 3, count) + top)
+    require(root.hex() == run["work"]["roots"][2], "Readout differs from original root")
+    return b"PALWROW1" + descriptor_fields(desc) + leaf[8:] + path
 
 
 def export_position_token(replay):
@@ -26,9 +107,7 @@ def export_position_token(replay):
     inputs, answer = row["input_ids"], row["generated"]
     require(0 <= pos < len(inputs) + len(answer) - 1, "invalid consumed token")
     ids, kind, at = (inputs, 1, pos) if pos < len(inputs) else (answer, 2, pos-len(inputs))
-    leaves = [digest("MISAKA/PALW/TIR/hex64-work/leaf/v1", struct.pack("<BQI", kind, i, token))
-              for i, token in enumerate(ids)]
-    path, top = opening_path(leaves, at)
+    _, path, top = work_path(kind, len(ids), at, (struct.pack("<I", token) for token in ids))
     root = digest("MISAKA/PALW/TIR/hex64-work/root/v1", bytes.fromhex(replay["decoder_spec"]["digest"]) +
                   bytes.fromhex(row["attempt"]) + struct.pack("<BQ", kind, len(ids)) + top)
     require(root.hex() == row["work"]["roots"][kind-1], "incorrect token root")
@@ -45,21 +124,14 @@ def export(replay):
     entry = positions[pos]
     require(0 <= index < opening["tiles"] == entry["tiles"], "unknown tile")
     work, spec = rec["work"], replay["decoder_spec"]
-    require(work["codec"] == "hex64-work-v1", "incorrect work codec")
-    roots = list(zip(work["counts"], map(bytes.fromhex, work["roots"]), strict=True))
-    require(len(roots) == 4 and all(len(v) == 64 for _, v in roots), "invalid work headers")
-    out = bytearray(b"PALWTOP1")
-    for count, root in roots:
-        out += struct.pack("<Q", count) + root
+    roots, headers = work_headers(work)
+    out = bytearray(b"PALWTOP1" + headers)
     out += struct.pack("<I", entry["tiles"]) + bytes.fromhex(entry["root"])
     first = entry.get("readout_first_tile")
     out += b"\0" if first is None else b"\1" + struct.pack("<Q", first)
     leaves = trace_records(positions, rec["input_ids"], rec["generated"], spec["max_new_tokens"],
                            spec["width"], work["stop"] == "EOS", roots[:3])
-    level = [digest("MISAKA/PALW/TIR/hex64-work/leaf/v1", struct.pack("<BQ", 4, i) + leaf)
-             for i, leaf in enumerate(leaves)]
-    require(len(level) == roots[3][0], "trace count mismatch")
-    path, top = opening_path(level, pos)
+    _, path, top = work_path(4, roots[3][0], pos, leaves)
     out += path
     spec_digest, attempt = bytes.fromhex(spec["digest"]), bytes.fromhex(rec["attempt"])
     require(len(spec_digest) == 64 and len(attempt) == 32, "invalid spec or attempt")
@@ -83,11 +155,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("replay", type=Path)
     parser.add_argument("opening", type=Path)
-    parser.add_argument("--execution-token", action="store_true", help="export the path for the token consumed at this position")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--readout", type=Path, help="open the matching decision and lanes from the raw Readout file")
+    mode.add_argument("--end", type=int, metavar="RECORD", help="open the final answer token and terminal record")
+    mode.add_argument("--execution-token", action="store_true", help="export the path for the token consumed at this position")
     args = parser.parse_args()
     try:
         replay = json.loads(args.replay.read_bytes())
-        data = export_position_token(replay) if args.execution_token else export(replay)
+        if args.end is not None:
+            data = export_end(replay, args.end)
+        elif args.readout:
+            with args.readout.open("rb") as rows:
+                data = export_readout(replay, rows)
+        else:
+            data = export_position_token(replay) if args.execution_token else export(replay)
         with args.opening.open("xb") as f:
             f.write(data)
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error) as e:

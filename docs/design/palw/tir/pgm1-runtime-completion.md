@@ -93,6 +93,26 @@ target/debug/palw-check-ticket-tile tile.bin "$digest" "$attempt" "$ticket" "$po
 
 検査器は四組の件数・Root から Ticket を照合し、指定位置のレコードから TRACE Root までの経路と、数値タイルから位置別 Root までの経路を順に検査する。これで元の試行が記録した値を取り出せる。算術裁定にはさらに、登録済み演算と、その入力タイルと出力タイルを同じ試行に結び付けた再計算が必要になる。[実モデル二系列の開示資料](../../../evidence/palw/pgm1-common-runtime/ticket-position-tiles.json)
 
+### 同一 Ticket の Readout と停止理由を局所照合する
+
+`check-readout` は、決定位置・先頭 lane を指定して、Readout Root が保持する最大 64 個の i32 と、Trace Root が保持する最終層の同じ lane を比較する。デコーダ digest から出力元の block・layer・node・slot・幅を確認し、位置レコードから先頭タイルを取得する。両方の経路が元の Ticket に一致した場合に限り、不一致の先頭 lane と両側の値を返す。資料作成は対象ジョブの Readout を 1 回順に読み、選んだ断片と木の深さに比例するハッシュを保持する。
+
+```sh
+# panel.json は対象の Readout タイルを --open-trace-tile で開いた再実行報告
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json trace.bin
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json row.bin --readout producer.rows
+target/debug/palw-check-ticket-tile check-readout trace.bin row.bin "$digest" "$attempt" "$ticket" "$position" "$lane"
+```
+
+`check-end` は保存済みの生成報告から最終回答 token と終端レコードを開く。固定した EOS・生成上限を読み、停止理由、最終 token、実位置数、回答長、Readout 件数、終端に格納した三つの Root を照合する。先行する全回答に早期 EOS がないことは全面再実行で検査する。どちらの CLI も一致は終了コード 0、資料不備は 1、認証済みの不一致は 2 を返す。通常 Node はモデルや報告全体を読み込まず、対象の開示ファイルだけを受け取る。
+
+```sh
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py producer.json end.bin --end 0
+target/debug/palw-check-ticket-tile check-end end.bin "$digest" "$attempt" "$ticket"
+```
+
+実 SmolLM2・Mixtral の最終判断で、Trace 側だけ、Readout 側だけを別々に変更して再封印したところ、局所検査がそれぞれ lane 127、lane 64 に不一致を特定した。停止理由の反転も両系列で拒否した。[資料サイズ・検査時間・再封印した各 Ticket](../../../evidence/palw/pgm1-common-runtime/ticket-readout-court.json)
+
 ### 入力埋め込みの局所算術検査
 
 `check-pre` は、pre block の第 1 carry を生成する TIR ノードを固定済みプログラムから選び、指定位置の最大 64 lane を参照評価器で再計算する。SmolLM2 と Mixtral の対象プログラムでは、入力 token で embedding とスケール値を引き、整数乗算、丸め付き除算、i32 範囲への clamp を行う。入力中の位置では Input Root、生成中の位置では直前の生成 token を Answer Root へ照合する。モデル重みを保有する側は、評価器が実際に参照したパラメータ片と inventory の経路を提出する。検査側は同じ decoder digest に固定された program・inventory と、Ticket に固定された Trace タイルを使う。

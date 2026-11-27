@@ -1,0 +1,127 @@
+{
+  "scope": "Local HEX64 work ticket; 64 i32 lanes from final generation decision. Debug build on M1 Max under concurrent QF1 load; checker includes process startup and reading both files, median of five runs. Export timer includes constructing and writing the Readout opening from in-memory source rows, excludes model replay.",
+  "results": [
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "case": "original",
+      "position": 108,
+      "decision": 7,
+      "first_lane": 64,
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "trace_bytes": 1743,
+      "readout_evidence_bytes": 1018,
+      "checker_median_ms": 6.526,
+      "readout_export_ms": 0.316,
+      "exit_code": 0,
+      "result": "Readout matches committed final carry"
+    },
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "case": "altered Trace",
+      "position": 108,
+      "decision": 7,
+      "first_lane": 64,
+      "ticket": "4fbacc4786d8f3dbd799112b2ff219aaa11fb42fde9a67615a43654e9e8c1c11",
+      "trace_bytes": 1743,
+      "readout_evidence_bytes": 1018,
+      "checker_median_ms": 6.299,
+      "readout_export_ms": 0.326,
+      "exit_code": 2,
+      "result": "authenticated Readout mismatch at lane 127: trace 17105728, Readout 328512"
+    },
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "case": "altered Readout",
+      "position": 108,
+      "decision": 7,
+      "first_lane": 64,
+      "ticket": "26fca9d00a1079c3d78b824a968c4bf724b39020bb8bfd827d3b30670a36af7a",
+      "trace_bytes": 1743,
+      "readout_evidence_bytes": 1018,
+      "checker_median_ms": 6.355,
+      "readout_export_ms": 0.387,
+      "exit_code": 2,
+      "result": "authenticated Readout mismatch at lane 64: trace 80934, Readout 80935"
+    },
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "case": "original",
+      "position": 87,
+      "decision": 7,
+      "first_lane": 64,
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "trace_bytes": 1807,
+      "readout_evidence_bytes": 998,
+      "checker_median_ms": 5.986,
+      "readout_export_ms": 0.318,
+      "exit_code": 0,
+      "result": "Readout matches committed final carry"
+    },
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "case": "altered Trace",
+      "position": 87,
+      "decision": 7,
+      "first_lane": 64,
+      "ticket": "d43a69efcdbfb682aacf5b125d0aa1383c0700a28fa61c7b487aa97a54c685f9",
+      "trace_bytes": 1807,
+      "readout_evidence_bytes": 998,
+      "checker_median_ms": 6.472,
+      "readout_export_ms": 0.339,
+      "exit_code": 2,
+      "result": "authenticated Readout mismatch at lane 127: trace 53567840, Readout 36790624"
+    },
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "case": "altered Readout",
+      "position": 87,
+      "decision": 7,
+      "first_lane": 64,
+      "ticket": "c3160359dcdc4ce22c72d8912fbfb86b9fe4d6fd74026818378f46f588448e0b",
+      "trace_bytes": 1807,
+      "readout_evidence_bytes": 998,
+      "checker_median_ms": 6.474,
+      "readout_export_ms": 0.362,
+      "exit_code": 2,
+      "result": "authenticated Readout mismatch at lane 64: trace -167146045, Readout -167146046"
+    }
+  ],
+  "terminal": [
+    {
+      "family": "dense",
+      "altered_stop": false,
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "bytes": 1520,
+      "median_ms": 6.749,
+      "exit_code": 0,
+      "result": "EOS 8 2"
+    },
+    {
+      "family": "dense",
+      "altered_stop": true,
+      "ticket": "d5289c0478a18c07184dad7b0b08235867e87d963f0597830bed15bd7a804fa4",
+      "bytes": 1520,
+      "median_ms": 6.051,
+      "exit_code": 2,
+      "result": "authenticated terminal mismatch: stop reason"
+    },
+    {
+      "family": "moe",
+      "altered_stop": false,
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "bytes": 1308,
+      "median_ms": 6.601,
+      "exit_code": 0,
+      "result": "LIMIT 8 1174"
+    },
+    {
+      "family": "moe",
+      "altered_stop": true,
+      "ticket": "ac58754d4543bf6b576fc5e75b47605c0259417ca8e7cc9ad7bc4fc0b96fca71",
+      "bytes": 1308,
+      "median_ms": 5.978,
+      "exit_code": 2,
+      "result": "authenticated terminal mismatch: stop reason"
+    }
+  ]
+}

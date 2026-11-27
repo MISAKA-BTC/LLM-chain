@@ -51,19 +51,26 @@ def trace_records(positions, ids, y, limit, width, stopped, roots):
     yield struct.pack("<BBIIII",2,stopped,len(positions),len(y),limit,y[-1]) + b"".join(r for _,r in roots)
 
 
+def u32s(values):
+    return b"".join(struct.pack("<I", x) for x in values)
+
+
+def decoder_bytes(desc):
+    eos = desc["eos"]
+    eos_bytes = b"\0" if eos is None else b"\1" + u32s([eos])
+    return (bytes.fromhex(desc["program_blake2b512"]) + bytes.fromhex(desc["inventory_root"]) +
+            u32s([desc["inventory_leaves"]]) + bytes.fromhex(desc["tokenizer_id"]) +
+            u32s([desc["max_new_tokens"]]) + eos_bytes +
+            struct.pack("<BHHII", desc["block"], desc["layer"], desc["node"], desc["slot"], desc["width"]))
+
+
 def check(report, jobs, stream, expected_spec):
     desc = report["decoder_spec"]
     spec = bytes.fromhex(expected_spec)
     require(len(spec) == 64 and desc["digest"] == expected_spec, "decoder digest")
     frame = desc["attempt_frame"]
-    def u32s(values):
-        return b"".join(struct.pack("<I", x) for x in values)
+    base = decoder_bytes(desc)
     eos = desc["eos"]
-    eos_bytes = b"\0" if eos is None else b"\1" + u32s([eos])
-    base = (bytes.fromhex(desc["program_blake2b512"]) + bytes.fromhex(desc["inventory_root"]) +
-            u32s([desc["inventory_leaves"]]) + bytes.fromhex(desc["tokenizer_id"]) +
-            u32s([desc["max_new_tokens"]]) + eos_bytes +
-            struct.pack("<BHHII", desc["block"], desc["layer"], desc["node"], desc["slot"], desc["width"]))
     base_digest = digest("MISAKA/PALW/TIR/local-decoder-final-carry/v1", base)
     canonical = base_digest + b"".join(u32s([len(frame[k]), *frame[k]]) for k in ("prefix", "hex_digits", "middle", "suffix"))
     domain = "MISAKA/PALW/TIR/hex64-decoder-frame/v1"

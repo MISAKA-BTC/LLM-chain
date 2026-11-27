@@ -39,6 +39,36 @@ fn request(pos: &str, token: &str, lane: &str) -> Result<PreCarryRequest, String
 fn run() -> Result<std::process::ExitCode, String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, file, spec, attempt, ticket] if mode == "check-end" => {
+            use misaka_palw_tir_exec::node::decoder_work::{MAX_READOUT_OPENING_BYTES, TerminalOutcome, check_ticket_end};
+            match check_ticket_end(&hex(spec)?, &hex(attempt)?, &hex(ticket)?, &read(file, MAX_READOUT_OPENING_BYTES)?)? {
+                TerminalOutcome::Matches { eos, answer_len, last } => {
+                    println!("{} {answer_len} {last}", if eos { "EOS" } else { "LIMIT" })
+                }
+                TerminalOutcome::Mismatch(field) => {
+                    eprintln!("authenticated terminal mismatch: {field}");
+                    return Ok(std::process::ExitCode::from(2));
+                }
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, tile, row, spec, attempt, ticket, pos, lane] if mode == "check-readout" => {
+            use misaka_palw_tir_exec::node::decoder_work::{MAX_READOUT_OPENING_BYTES, check_ticket_readout};
+            if let Some(d) = check_ticket_readout(
+                &hex(spec)?,
+                &hex(attempt)?,
+                &hex(ticket)?,
+                pos.parse().map_err(|_| "position")?,
+                lane.parse().map_err(|_| "lane")?,
+                &read(tile, MAX_TICKET_TILE_BYTES)?,
+                &read(row, MAX_READOUT_OPENING_BYTES)?,
+            )? {
+                eprintln!("authenticated Readout mismatch at lane {}: trace {}, Readout {}", d.lane, d.trace, d.readout);
+                return Ok(std::process::ExitCode::from(2));
+            }
+            println!("Readout matches committed final carry");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         [mode, model, limit, eos, frame, pos, token, lane, out] if mode == "prepare-pre" => {
             let frame = read(frame, MAX_COURT_BYTES)?;
             let q = request(pos, token, lane)?;
@@ -79,6 +109,8 @@ fn run() -> Result<std::process::ExitCode, String> {
     let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
         return Err(concat!(
             "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
+            "  check-end END_OPENING DIGEST ATTEMPT TICKET\n",
+            "  check-readout OPENING READOUT_PATH DIGEST ATTEMPT TICKET POSITION FIRST_LANE\n",
             "  prepare-pre MODEL LIMIT EOS|none FRAME_BYTES POSITION TOKEN FIRST_LANE OUTPUT\n",
             "  check-pre OPENING SOURCES TOKEN_PATH DIGEST ATTEMPT TICKET POSITION TOKEN FIRST_LANE"
         )

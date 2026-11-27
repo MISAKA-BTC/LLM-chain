@@ -199,8 +199,28 @@ pub fn open_ticket_tile<'a>(
     ticket: &[u8; 32],
     pos: u32,
     index: u32,
-    mut witness: &'a [u8],
+    witness: &'a [u8],
 ) -> Result<&'a [u8], String> {
+    Ok(open_position_tile(spec, attempt, ticket, pos, TileIndex::Absolute(index), witness)?.bytes)
+}
+
+enum TileIndex {
+    Absolute(u32),
+    Readout { chunk: u32, chunks: u32 },
+}
+struct OpenTile<'a> {
+    bytes: &'a [u8],
+    counts: [u64; 4],
+    roots: [Hash64; 4],
+}
+fn open_position_tile<'a>(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    pos: u32,
+    selection: TileIndex,
+    mut witness: &'a [u8],
+) -> Result<OpenTile<'a>, String> {
     use super::decoder_trace::{TILE_DOMAIN, verify_tile};
     use kaspa_consensus_core::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1};
 
@@ -220,6 +240,16 @@ pub fn open_ticket_tile<'a>(
         return Err("incorrect decision marker".into());
     }
     let first = if decision { take(&mut witness, 8)? } else { &[] };
+    let index = match selection {
+        TileIndex::Absolute(i) => i,
+        TileIndex::Readout { chunk, chunks } => {
+            let first = u64::from_le_bytes(first.try_into().map_err(|_| "position has no Readout")?);
+            if chunk >= chunks || first.checked_add(u64::from(chunks)).is_none_or(|end| end > u64::from(tiles)) {
+                return Err("Readout range outside position".into());
+            }
+            (first + u64::from(chunk)) as u32
+        }
+    };
     if index >= tiles || (decision && u64::from_le_bytes(first.try_into().expect("8 bytes")) >= u64::from(tiles)) {
         return Err("tile outside position".into());
     }
@@ -250,8 +280,140 @@ pub fn open_ticket_tile<'a>(
     let operand = PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: bytes.to_vec() };
     let proof = PalwArtifactMultiproofV1 { leaf_count: tiles, opened: vec![(index, operand)], siblings };
     verify_tile(spec, pos, index, position_root, &proof).map_err(|e| e.to_string())?;
-    Ok(bytes)
+    Ok(OpenTile { bytes, counts, roots })
 }
 
 /// Header, two paths of at most 32 siblings each and at most 2048 bytes of tile data.
 pub const MAX_TICKET_TILE_BYTES: usize = 8 + 4 * 72 + 4 + 64 + 1 + 8 + 2 * 32 * 64 + 2 + 2048;
+
+pub const MAX_READOUT_OPENING_BYTES: usize = 1 << 20;
+
+pub struct ReadoutDifference {
+    pub lane: u32,
+    pub trace: i32,
+    pub readout: i32,
+}
+
+fn read_descriptor(spec: &[u8; 64], row: &mut &[u8]) -> Result<super::decoder_spec::DecoderSpec, String> {
+    let base_len = u32::from_le_bytes(array(row)?) as usize;
+    let frame_len = u32::from_le_bytes(array(row)?) as usize;
+    super::decoder_spec::DecoderSpec::from_hex64_preimages(spec, take(row, base_len)?, take(row, frame_len)?)
+}
+
+/// Compare the committed Readout against its committed numerical source in the same ticket.
+pub fn check_ticket_readout(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    pos: u32,
+    lane: u32,
+    tile: &[u8],
+    mut row: &[u8],
+) -> Result<Option<ReadoutDifference>, String> {
+    if row.len() > MAX_READOUT_OPENING_BYTES || take(&mut row, 8)? != b"PALWROW1" {
+        return Err("invalid Readout opening".into());
+    }
+    let desc = read_descriptor(spec, &mut row)?;
+    if lane >= desc.width || !lane.is_multiple_of(64) {
+        return Err("invalid Readout lane".into());
+    }
+    let chunks = desc.width.div_ceil(64);
+    let t = open_position_tile(spec, attempt, ticket, pos, TileIndex::Readout { chunk: lane / 64, chunks }, tile)?;
+    let source =
+        crate::readout::DecoderReadout { block: desc.block, layer: desc.layer, node: desc.node, slot: desc.slot, width: desc.width };
+    let values = super::decoder_trace::readout_fragment(t.bytes, pos, &source, lane).map_err(|e| e.to_string())?;
+    let decision = u64::from(pos) + 1 - t.counts[0];
+    if t.counts[1] > u64::from(desc.max_new_tokens) || t.counts[1].checked_mul(u64::from(chunks)) != Some(t.counts[2]) {
+        return Err("invalid number of Readout leaves".into());
+    }
+    let at = decision * u64::from(chunks) + u64::from(lane / 64);
+    let raw = take(&mut row, values.len())?;
+    let leaf = hash(
+        b"MISAKA/PALW/TIR/hex64-work/leaf/v1",
+        &[&[3], &at.to_le_bytes(), &(decision as u32).to_le_bytes(), &lane.to_le_bytes(), raw],
+    );
+    let top = path_top(at, t.counts[2], leaf, &mut row)?;
+    if !row.is_empty()
+        || hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[3], &t.counts[2].to_le_bytes(), &top.as_bytes()])
+            != t.roots[2]
+    {
+        return Err("Readout fragment differs from ticket root".into());
+    }
+    for (i, (a, b)) in values.chunks_exact(4).zip(raw.chunks_exact(4)).enumerate() {
+        if a != b {
+            return Ok(Some(ReadoutDifference {
+                lane: lane + i as u32,
+                trace: i32::from_le_bytes(a.try_into().expect("i32")),
+                readout: i32::from_le_bytes(b.try_into().expect("i32")),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+pub enum TerminalOutcome {
+    Matches { eos: bool, answer_len: u32, last: u32 },
+    Mismatch(&'static str),
+}
+
+fn verify_work_leaf(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    kind: u8,
+    count: u64,
+    index: u64,
+    bytes: &[u8],
+    root: Hash64,
+    path: &mut &[u8],
+) -> Result<(), String> {
+    let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[kind], &index.to_le_bytes(), bytes]);
+    let top = path_top(index, count, leaf, path)?;
+    if hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[kind], &count.to_le_bytes(), &top.as_bytes()]) != root {
+        return Err("work leaf differs from ticket root".into());
+    }
+    Ok(())
+}
+
+/// Open the last answer and the terminal Trace record. Earlier answer tokens are outside this local check.
+pub fn check_ticket_end(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], mut data: &[u8]) -> Result<TerminalOutcome, String> {
+    if data.len() > MAX_READOUT_OPENING_BYTES || take(&mut data, 8)? != b"PALWEND1" {
+        return Err("invalid end opening".into());
+    }
+    let (counts, roots) = headers(spec, attempt, ticket, &mut data)?;
+    let desc = read_descriptor(spec, &mut data)?;
+    let token = array::<4>(&mut data)?;
+    let last = u32::from_le_bytes(token);
+    let mut end = take(&mut data, 2 + 4 * 4 + 3 * 64)?;
+    verify_work_leaf(spec, attempt, 2, counts[1], counts[1] - 1, &token, roots[1], &mut data)?;
+    verify_work_leaf(spec, attempt, 4, counts[3], counts[3] - 1, end, roots[3], &mut data)?;
+    if !data.is_empty() {
+        return Err("trailing end opening".into());
+    }
+    let [tag, stopped] = array(&mut end)?;
+    let positions = u32::from_le_bytes(array(&mut end)?);
+    let answer_len = u32::from_le_bytes(array(&mut end)?);
+    let limit = u32::from_le_bytes(array(&mut end)?);
+    let terminal_token = u32::from_le_bytes(array(&mut end)?);
+    let eos = desc.eos == Some(last);
+    let bad = if tag != 2 {
+        Some("record type")
+    } else if u64::from(positions) != counts[3] - 1 || u64::from(answer_len) != counts[1] {
+        Some("execution length")
+    } else if limit != desc.max_new_tokens || answer_len > limit {
+        Some("generation limit")
+    } else if terminal_token != last {
+        Some("last answer token")
+    } else if stopped != u8::from(eos) || (!eos && answer_len != limit) {
+        Some("stop reason")
+    } else if desc.width == 0 || u64::from(answer_len) * u64::from(desc.width.div_ceil(64)) != counts[2] {
+        Some("Readout count")
+    } else if roots[..3].iter().zip(end.chunks_exact(64)).any(|(root, bytes)| root.as_bytes() != bytes) {
+        Some("terminal roots")
+    } else {
+        None
+    };
+    Ok(match bad {
+        Some(reason) => TerminalOutcome::Mismatch(reason),
+        None => TerminalOutcome::Matches { eos, answer_len, last },
+    })
+}
