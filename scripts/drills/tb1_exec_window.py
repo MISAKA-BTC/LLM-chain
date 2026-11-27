@@ -144,11 +144,21 @@ def anchor_history(client, tip, claim):
     seen = set()
     counts = {}
     attempts = []
-    for height in range(257):
+    # A naturally matured close can be thousands of blocks beyond intake. Bound
+    # the walk by the actual acceptance height and strict selected-parent descent.
+    accepted_score = block_read(client, claim['acceptedBlock'])['header']['blueScore']
+    height = 0
+    child_score = None
+    while True:
         if parent == claim['acceptedBlock']:
+            require(child_score is None or accepted_score < child_score, 'invalid acceptance blue score')
             return dict(tip=tip, acceptedBlock=parent, slot=slot, selectedSuccessors=height,
                         distinctBlocks=len(seen), algorithmsAtOrAfterSlot=counts, attemptsAtOrAfterSlot=attempts)
         block = block_read(client, parent)
+        score = block['header']['blueScore']
+        require(score > accepted_score and (child_score is None or score < child_score),
+                'accepted block is not on the observed selected-parent path')
+        child_score = score
         verbose = block['verboseData']
         previous = verbose['selectedParentHash']
         merged = set(verbose['mergeSetBluesHashes'] + verbose['mergeSetRedsHashes']) - {previous, parent}
@@ -163,7 +173,7 @@ def anchor_history(client, tip, claim):
                 if algo in (6, 9):
                     attempts.append(dict(block=block_id, daa=header['daaScore'], algo=algo, includedBy=parent))
         parent = previous
-    raise ValueError('accepted block not in bounded selected suffix')
+        height += 1
 
 
 def observe_producer(clock, clients, seat, saved, expected, step, require_claim, panels):
