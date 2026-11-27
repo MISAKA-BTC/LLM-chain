@@ -23,3 +23,25 @@ pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<Moe2Aw
     if request.parent != parent { return Err("private source request is for another selected parent".into()); }
     source_template_reference(genesis, request.extra_data.as_bytes()).map(Some).map_err(str::to_owned)
 }
+
+/// A paid-profile signer can hand its sealed award to a separate submitBlock
+/// client. Publish exactly once so the observer never sees a partial block.
+pub(super) fn award_export(txs: &[kaspa_consensus_core::tx::Transaction]) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(path) = std::env::var_os("MISAKA_PRIVATE_MOE3_SIGNED_AWARD") else { return Ok(None) };
+    let path = std::path::PathBuf::from(path);
+    if path.exists() { return Err("private signed award already published".into()); }
+    if !txs.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        && tx.payload.as_slice() == kaspa_consensus_core::palw_state_v2::moe3_award::TAG) {
+        return Err("waiting for the funded MOE3 award in the private template".into());
+    }
+    Ok(Some(path))
+}
+
+pub(super) fn export(path: &std::path::Path, block: &kaspa_consensus_core::block::Block) -> Result<(), String> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("signed award needs an output directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer(tmp.as_file_mut(), &kaspa_rpc_core::RpcBlock::from(block)).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist_noclobber(path).map_err(|e| e.to_string())?;
+    Ok(())
+}

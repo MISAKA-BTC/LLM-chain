@@ -2327,6 +2327,12 @@ impl PalwProducerService {
             session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
                 .await.map_err(|e| e.to_string())?;
         }
+        #[cfg(feature = "private-integration-config")]
+        let award_export = if self.consensus_config.params.private_paid_qf1() && rider.is_none() {
+            private_source::award_export(&template.block.transactions)?
+        } else {
+            None
+        };
         // Even isSynced=true can describe a stranded local branch. The
         // existing PartitionWatch participation gate supplies the peer evidence;
         // a single heavy refused candidate is never a new stopping condition.
@@ -2967,6 +2973,21 @@ impl PalwProducerService {
             }
             self.checked_producer_publish_v1(session, context_epoch).await?;
             require_fresh_routing_v2()?;
+            #[cfg(feature = "private-integration-config")]
+            if let Some(path) = &award_export {
+                private_source::export(path, &block)?;
+                let selected = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                    while session.async_get_sink().await != hash {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                });
+                palw_until_exit_v1(&self.shutdown.listener, selected).await
+                    .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: awaiting external award submission"))?
+                    .map_err(|_| format!("external award {hash} did not become selected"))?;
+                let announced = palw_attempt_announcement_v1(material, envelope);
+                palw_until_exit_v1(&self.shutdown.listener, self.flow_context.broadcast_palw_material(message, announced)).await;
+                return Ok(Some((hash, message)));
+            }
             if !facts.is_base_class {
                 info!(
                     "[{PALW_PRODUCER}] submitting model attempt block {hash}, claim {message}, class {} at template DAA {} after {} s; local validation and public acceptance are still pending",
