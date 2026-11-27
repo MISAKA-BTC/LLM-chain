@@ -653,7 +653,15 @@ fn metal_environment() -> Option<serde_json::Value> {
 }
 
 fn worker_device_info(p: &misaka_palw_tir_exec::projection_process::ProjectionProcess) -> serde_json::Value {
-    json!(p.device_info().map(|d| json!({
+    json!(p.adapter_info().map(|(d, limits)| json!({
+        "adapter_limits":limits.map(|l| json!({
+            "max_buffer_bytes":l.max_buffer_bytes, "max_storage_binding_bytes":l.max_binding_bytes,
+            "storage_offset_alignment":l.storage_offset_alignment, "storage_buffers_per_stage":l.storage_bindings,
+            "bindings_per_group":l.group_bindings,"workgroup_invocations":l.workgroup_invocations,
+            "workgroup_xyz":l.workgroup_xyz,"workgroup_storage_bytes":l.workgroup_storage_bytes,
+            "workgroups_per_dimension":l.workgroups_per_dimension,"subgroup_size_range":l.subgroup_size_range,
+            "subgroup_supported":l.subgroup_supported,"shader_int64_enabled":l.shader_int64_enabled
+        })),
         "name":d.name, "backend":d.backend, "device_type":d.device_type,
         "driver":d.driver, "driver_info":d.driver_info, "vendor_id":d.vendor_id, "device_id":d.device_id,
         "unified_memory":d.separate_pool_bytes.is_none(), "separate_pool_bytes_at_startup":d.separate_pool_bytes

@@ -19,7 +19,7 @@ const READY: &[u8; 8] = b"PGMPRJ01";
 pub const DEVICE_LEASE_HELD: &[u8; 8] = b"PGMPRJDL";
 const START_FAILED: &[u8; 8] = b"PGMPRJER";
 mod device_info;
-pub use device_info::{INFO_ENV, WorkerDeviceInfo};
+pub use device_info::{INFO_ENV, LIMITS_ENV, WorkerAdapterLimits, WorkerDeviceInfo};
 pub const TIMING_ENV: &str = "MISAKA_TIR_PROJECTION_TIMING_V1";
 pub const REUSE_ENV: &str = "MISAKA_TIR_PROJECTION_REUSE_V1";
 const REUSE_READY: &[u8; 8] = b"PGMPRJA1";
@@ -321,7 +321,7 @@ impl Connection {
         pool_limit: Option<NonZeroU64>,
         pool_directory: Option<&Path>,
         check: &dyn Fn() -> TirResult<()>,
-    ) -> io::Result<(Self, Option<WorkerDeviceInfo>)> {
+    ) -> io::Result<(Self, Option<(WorkerDeviceInfo, Option<WorkerAdapterLimits>)>)> {
         let (socket, remote) = UnixStream::pair()?;
         let timeout = Some(Duration::from_millis(50));
         socket.set_read_timeout(timeout)?;
@@ -349,6 +349,7 @@ impl Connection {
         };
         let child = command
             .env(INFO_ENV, "1")
+            .env(LIMITS_ENV, "1")
             .env(TIMING_ENV, "1")
             .env(REUSE_ENV, "1")
             .stdin(Stdio::from(OwnedFd::from(remote.try_clone()?)))
@@ -365,6 +366,11 @@ impl Connection {
             }
             channel.read_exact(&mut ready)?;
         }
+        let limits = if &ready == device_info::LIMITS_FRAME {
+            let limits = WorkerAdapterLimits::read(&mut channel)?;
+            channel.read_exact(&mut ready)?;
+            Some(limits)
+        } else { None };
         if &ready == START_FAILED {
             let message = device_info::read_text(&mut channel)?;
             return Err(io::Error::other(format!("projection helper startup: {message}")));
@@ -379,9 +385,9 @@ impl Connection {
                     return Err(io::Error::other("worker did not confirm sufficient capacity within the discrete GPU pool limit"));
                 }
             }
-            return Ok((connection, Some(info)));
+            return Ok((connection, Some((info, limits))));
         }
-        if &ready != READY {
+        if &ready != READY || limits.is_some() {
             return Err(invalid());
         }
         if pool_limit.is_some() {
@@ -504,7 +510,7 @@ pub struct ProjectionProcess {
     pool_directory: Option<PathBuf>,
     active_jobs: Mutex<usize>,
     transfers: Mutex<ProjectionTransfers>,
-    device_info: Mutex<Option<WorkerDeviceInfo>>,
+    device_info: Mutex<Option<(WorkerDeviceInfo, Option<WorkerAdapterLimits>)>>,
     #[cfg(unix)]
     connection: Mutex<Option<Connection>>,
 }
@@ -542,6 +548,11 @@ impl ProjectionProcess {
     }
 
     pub fn device_info(&self) -> Option<WorkerDeviceInfo> {
+        self.device_info.lock().unwrap().as_ref().map(|(info, _)| info.clone())
+    }
+
+    /// Identity and optional limits from the same successful worker handshake.
+    pub fn adapter_info(&self) -> Option<(WorkerDeviceInfo, Option<WorkerAdapterLimits>)> {
         self.device_info.lock().unwrap().clone()
     }
 

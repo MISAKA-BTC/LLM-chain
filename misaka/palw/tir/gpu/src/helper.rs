@@ -46,6 +46,19 @@ fn projections(amount: &std::ffi::OsStr, shared: Option<(&std::ffi::OsStr, &std:
     let provider = ProjectionProvider::new(&device, cap);
     let _job = provider.job_guard();
     let wants_info = std::env::var_os(projection_process::INFO_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
+    if wants_info && std::env::var_os(projection_process::LIMITS_ENV).as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let l = &device.limits;
+        projection_process::WorkerAdapterLimits {
+            max_buffer_bytes: l.max_buffer_size, max_binding_bytes: l.max_storage_buffer_binding_size,
+            storage_offset_alignment: l.min_storage_buffer_offset_alignment, storage_bindings: l.max_storage_buffers_per_shader_stage,
+            group_bindings: l.max_bindings_per_bind_group, workgroup_invocations: l.max_compute_invocations_per_workgroup,
+            workgroup_xyz: [l.max_compute_workgroup_size_x, l.max_compute_workgroup_size_y, l.max_compute_workgroup_size_z],
+            workgroup_storage_bytes: l.max_compute_workgroup_storage_size, workgroups_per_dimension: l.max_compute_workgroups_per_dimension,
+            subgroup_size_range: [device.info.subgroup_min_size, device.info.subgroup_max_size],
+            subgroup_supported: device.adapter.features().contains(wgpu::Features::SUBGROUP),
+            shader_int64_enabled: device.device.features().contains(wgpu::Features::SHADER_INT64),
+        }.write_frame(&mut writer)?;
+    }
     let info = wants_info.then(|| {
         let adapter = &device.info;
         projection_process::WorkerDeviceInfo {

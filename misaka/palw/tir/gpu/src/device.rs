@@ -25,6 +25,8 @@ pub enum DeviceError {
     NoAdapter(String),
     /// The adapter lacks `SHADER_INT64`: it cannot hold an exact 64-bit accumulator natively.
     NoInt64(String),
+    /// A mandatory startup kernel cannot run within the reported compute limits.
+    ComputeLimit(String),
     /// The adapter refused the device request.
     Request(String),
 }
@@ -34,6 +36,7 @@ impl std::fmt::Display for DeviceError {
         match self {
             DeviceError::NoAdapter(m) => write!(f, "no GPU adapter: {m}"),
             DeviceError::NoInt64(m) => write!(f, "the adapter has no SHADER_INT64: {m}"),
+            DeviceError::ComputeLimit(m) => write!(f, "insufficient GPU compute limits: {m}"),
             DeviceError::Request(m) => write!(f, "the device request failed: {m}"),
         }
     }
@@ -53,6 +56,25 @@ pub struct GpuDevice {
     layouts: Mutex<HashMap<usize, Arc<wgpu::BindGroupLayout>>>,
 }
 
+/// The integer startup probes use a 256-lane pointwise pass, a 64-entry
+/// argmax workgroup array, and two operands plus params, output and status.
+fn check_compute_limits(limits: &wgpu::Limits) -> Result<(), DeviceError> {
+    for (name, available, required) in [
+        ("max_compute_invocations_per_workgroup", u64::from(limits.max_compute_invocations_per_workgroup), 256),
+        ("max_compute_workgroup_size_x", u64::from(limits.max_compute_workgroup_size_x), 256),
+        ("max_compute_workgroup_storage_size", u64::from(limits.max_compute_workgroup_storage_size), 256),
+        ("max_storage_buffers_per_shader_stage", u64::from(limits.max_storage_buffers_per_shader_stage), 5),
+        ("max_bindings_per_bind_group", u64::from(limits.max_bindings_per_bind_group), 5),
+        ("max_storage_buffer_binding_size", limits.max_storage_buffer_binding_size, 4096),
+        ("max_buffer_size", limits.max_buffer_size, 4096),
+    ] {
+        if available < required {
+            return Err(DeviceError::ComputeLimit(format!("{name} is {available}, requires {required}")));
+        }
+    }
+    Ok(())
+}
+
 impl GpuDevice {
     /// The high-performance adapter, if it is a TIR device.
     pub fn new() -> Result<Self, DeviceError> {
@@ -68,6 +90,7 @@ impl GpuDevice {
         }
         // Every limit the adapter has: the kernels size their buffers and dispatches against them.
         let limits = adapter.limits();
+        check_compute_limits(&limits)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("palw-tir-gpu"),
             required_features: wgpu::Features::SHADER_INT64 | (adapter.features() & wgpu::Features::TIMESTAMP_QUERY),
@@ -207,5 +230,26 @@ impl GpuDevice {
     /// Block until every submitted command has finished.
     pub fn wait(&self) {
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("the device answers a poll");
+    }
+}
+
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn startup_checks_mandatory_kernel_limits_before_requesting_a_device() {
+        let baseline = wgpu::Limits::default();
+        assert!(check_compute_limits(&baseline).is_ok());
+        for (limits, name) in [
+            (wgpu::Limits { max_compute_workgroup_size_x: 255, ..baseline.clone() }, "max_compute_workgroup_size_x"),
+            (wgpu::Limits { max_compute_invocations_per_workgroup: 255, ..baseline.clone() }, "max_compute_invocations_per_workgroup"),
+            (wgpu::Limits { max_storage_buffers_per_shader_stage: 4, ..baseline.clone() }, "max_storage_buffers_per_shader_stage"),
+            (wgpu::Limits { max_storage_buffer_binding_size: 4095, ..baseline.clone() }, "max_storage_buffer_binding_size"),
+            (wgpu::Limits { max_buffer_size: 4095, ..baseline.clone() }, "max_buffer_size"),
+        ] {
+            assert!(check_compute_limits(&limits).unwrap_err().to_string().contains(name));
+        }
     }
 }

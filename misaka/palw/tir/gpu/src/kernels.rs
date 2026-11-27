@@ -32,6 +32,8 @@ use crate::wgsl::{self, EwKey, EwOp, GemmKey, GemvKey, MatMulKey, ReduceKey, Sum
 /// correct, since it IS the CPU executor's kernel under the same plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Unsupported {
+    /// Binding, buffer or dispatch dimensions exceed this adapter's limits.
+    AdapterLimit,
     /// The plan computes the node in `i128`.
     I128Work,
     /// The node's value is stored as `i128`.
@@ -217,7 +219,17 @@ impl<'d> Recorder<'d> {
     }
 
     /// Record one dispatch of `src` over `groups` workgroups.
-    pub fn dispatch(&mut self, src: &str, params: &Params, out: &wgpu::Buffer, ins: &[&wgpu::Buffer], groups: (u32, u32, u32)) {
+    pub fn dispatch(&mut self, src: &str, params: &Params, out: &wgpu::Buffer, ins: &[&wgpu::Buffer], groups: (u32, u32, u32)) -> Result<(), Unsupported> {
+        let limits = &self.dev.limits;
+        let bindings = ins.len() + 3;
+        let binding_bytes = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        if bindings > limits.max_storage_buffers_per_shader_stage.min(limits.max_bindings_per_bind_group) as usize
+            || groups.0.max(groups.1).max(groups.2) > limits.max_compute_workgroups_per_dimension
+            || [out, &self.status].into_iter().chain(ins.iter().copied()).any(|buffer| buffer.size() > binding_bytes)
+            || params.0.len().max(1) as u64 * 4 > binding_bytes
+        {
+            return Err(Unsupported::AdapterLimit);
+        }
         let pipeline = self.dev.pipeline(src, ins.len());
         let mut words = params.0.clone();
         if words.is_empty() {
@@ -250,6 +262,7 @@ impl<'d> Recorder<'d> {
         pass.set_bind_group(0, &bg, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, groups.2);
         self.dispatches += 1;
+        Ok(())
     }
 
     /// Workgroups for `items` invocations of `per` each, split over two dimensions past 65,535.
@@ -376,22 +389,31 @@ impl<'d> Recorder<'d> {
         self.log.push(format!("ew:{op:?}{}{}", if wide { ":w128" } else { "" }, if key.ragged { ":rag" } else { "" }));
         let bufs: Vec<&wgpu::Buffer> = ins.iter().map(|(t, _)| &*t.buf).collect();
         let groups = self.groups(n, 256);
-        self.dispatch(&src, &p, out.0, &bufs, groups);
+        self.dispatch(&src, &p, out.0, &bufs, groups)?;
         Ok(())
+    }
+
+    fn alloc_storage(&self, form: Form, len: usize) -> Result<Arc<wgpu::Buffer>, Unsupported> {
+        u32_of(len)?;
+        let limits = &self.dev.limits;
+        if form.bytes(len) > limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) {
+            return Err(Unsupported::AdapterLimit);
+        }
+        Ok(self.dev.alloc(form, len))
     }
 
     /// A fresh contiguous output of `shape` for a node stored as `store` (the CPU executor's storage
     /// type: an `i128` node whose values provably fit `i64` is stored, and here held, as `i64`).
     pub fn output(&self, store: DType, _out_dtype: DType, shape: &[usize]) -> Result<DevTensor, Unsupported> {
         let form = Form::computed(store).ok_or(Unsupported::I128Store)?;
-        Ok(DevTensor { buf: self.dev.alloc(form, numel(shape)), form, dtype: store, layout: Layout::contiguous(shape) })
+        Ok(DevTensor { buf: self.alloc_storage(form, numel(shape))?, form, dtype: store, layout: Layout::contiguous(shape) })
     }
 
     /// Materialise any layout of `x` as a contiguous tensor of `form` (a view the executor must
     /// hand on whole, a `Reshape` of a non-contiguous value, a strided `TopK` operand).
     pub fn materialize(&mut self, x: &DevTensor, form: Form, slot: u32) -> Result<DevTensor, Unsupported> {
         let shape = x.shape().to_vec();
-        let out = DevTensor { buf: self.dev.alloc(form, numel(&shape)), form, dtype: x.dtype, layout: Layout::contiguous(&shape) };
+        let out = DevTensor { buf: self.alloc_storage(form, numel(&shape))?, form, dtype: x.dtype, layout: Layout::contiguous(&shape) };
         self.ew(EwOp::Copy, &shape, (&out.buf, form, &out.layout), &[(x, x.layout)], &[], &[], None, false, slot)?;
         Ok(out)
     }
@@ -666,7 +688,7 @@ impl<'d> Recorder<'d> {
             p.set128(28, node.out.dtype.min_value());
             self.log.push(format!("matmul:{mode:?}:w128{}", if rag != 0 { ":rag" } else { "" }));
             let groups = self.groups(outputs, 256);
-            self.dispatch(&wgsl::matmul_wide_source(a.form, b.form, o.form, mode, rag), &p, &o.buf, &[&*a.buf, &*b.buf], groups);
+            self.dispatch(&wgsl::matmul_wide_source(a.form, b.form, o.form, mode, rag), &p, &o.buf, &[&*a.buf, &*b.buf], groups)?;
             return Ok(o);
         }
         let chunk = i32_chunk(node.in_ivs[0], node.in_ivs[1]).unwrap_or(0);
@@ -675,7 +697,10 @@ impl<'d> Recorder<'d> {
         let a_m = a.layout.strides[ra - 2];
         let aligned = |q: usize| a.layout.offset.is_multiple_of(q) && a_m.is_multiple_of(q) && abs.iter().all(|s| s.is_multiple_of(q));
         // The matrix–vector product over packed weight rows (a decode projection, an expert).
-        let gemv_ok = mode == SumMode::Fast
+        let limits = &self.dev.limits;
+        let group_limit = limits.max_compute_workgroups_per_dimension as usize;
+        let gemv_ok = limits.max_compute_workgroup_storage_size >= 2048
+            && mode == SumMode::Fast
             && rag == 0
             && a.form == Form::P8
             && n == 1
@@ -683,9 +708,10 @@ impl<'d> Recorder<'d> {
             && k.is_multiple_of(4)
             && a.layout.strides[ra - 1] == 1
             && aligned(4)
-            && nbatch <= 65_535;
+            && nbatch <= group_limit;
         if gemv_ok {
-            let vec4 = k.is_multiple_of(16)
+            let vec4 = limits.max_compute_workgroup_storage_size >= 8192
+                && k.is_multiple_of(16)
                 && aligned(16)
                 && chunk >= 16
                 && b.form == Form::S32
@@ -707,23 +733,30 @@ impl<'d> Recorder<'d> {
                 }
             ));
             let (x, y, _) = self.groups(u32_of(m)?, rows_per_wg);
-            self.dispatch(&wgsl::gemv_source(&key), &p, &o.buf, &bufs, (x, y, u32_of(nbatch)?));
+            self.dispatch(&wgsl::gemv_source(&key), &p, &o.buf, &bufs, (x, y, u32_of(nbatch)?))?;
             return Ok(o);
         }
         // Many output columns (a batch of positions): tiled through workgroup memory, i32 terms.
-        if mode == SumMode::Fast && rag == 0 && chunk >= 32 && n >= 8 && m * n >= 4096 && nbatch <= 65_535 {
+        if mode == SumMode::Fast && rag == 0 && chunk >= 32 && n >= 8 && m * n >= 4096
+            && nbatch <= group_limit && n.div_ceil(64) <= group_limit && m.div_ceil(64) <= group_limit
+            && limits.max_compute_workgroup_size_y >= 16 && limits.max_compute_workgroup_storage_size >= 16384
+        {
             p.set(16, chunk / 32);
             let fast_a = a.form == Form::P8 && a.layout.strides[ra - 1] == 1 && k.is_multiple_of(4) && aligned(4);
             let key = GemmKey { a: a.form, b: b.form, out: o.form, fast_a };
             self.log.push(format!("gemm{}", if fast_a { ":p8" } else { "" }));
             let groups = (u32_of(n.div_ceil(64))?, u32_of(m.div_ceil(64))?, u32_of(nbatch)?);
-            self.dispatch(&wgsl::gemm_source(&key), &p, &o.buf, &bufs, groups);
+            self.dispatch(&wgsl::gemm_source(&key), &p, &o.buf, &bufs, groups)?;
             return Ok(o);
         }
         let chunked = chunk >= 2;
         p.set(16, if chunked { chunk } else { 1 });
         // A long contraction with few outputs (attention values over a long history): split K.
-        let split = rag == 0 && (outputs as usize) < 16_384 && k >= 1024;
+        let slice = 256usize;
+        let slices = k.div_ceil(slice);
+        let partials = u64::from(outputs) * slices as u64 * if mode == SumMode::PosNeg { 2 } else { 1 };
+        let split = rag == 0 && outputs < 16_384 && k >= 1024 && partials <= u64::from(u32::MAX)
+            && Form::I64.bytes(partials as usize) <= limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
         let key = MatMulKey { a: a.form, b: b.form, out: if split { Form::I64 } else { o.form }, mode, chunked, split, rag };
         self.log.push(format!(
             "matmul:{mode:?}{}{}{}",
@@ -733,19 +766,16 @@ impl<'d> Recorder<'d> {
         ));
         if !split {
             let groups = self.groups(outputs, 256);
-            self.dispatch(&wgsl::matmul_source(&key), &p, &o.buf, &bufs, groups);
+            self.dispatch(&wgsl::matmul_source(&key), &p, &o.buf, &bufs, groups)?;
             return Ok(o);
         }
-        let slice = 256usize;
-        let slices = k.div_ceil(slice);
         p.set(24, u32_of(slice)?);
         p.set(25, u32_of(slices)?);
-        let parts = outputs as usize * slices * if mode == SumMode::PosNeg { 2 } else { 1 };
-        let tmp = self.dev.alloc(Form::I64, parts);
+        let tmp = self.alloc_storage(Form::I64, partials as usize)?;
         let groups = self.groups(u32_of(outputs as usize * slices)?, 256);
-        self.dispatch(&wgsl::matmul_source(&key), &p, &tmp, &bufs, groups);
+        self.dispatch(&wgsl::matmul_source(&key), &p, &tmp, &bufs, groups)?;
         let groups = self.groups(outputs, 256);
-        self.dispatch(&wgsl::splitk_finish_source(mode, o.form), &p, &o.buf, &[&*tmp], groups);
+        self.dispatch(&wgsl::splitk_finish_source(mode, o.form), &p, &o.buf, &[&*tmp], groups)?;
         Ok(o)
     }
 
@@ -769,7 +799,7 @@ impl<'d> Recorder<'d> {
         let o = self.output(node.store, node.out.dtype, out_shape)?;
         let n_out = u32_of(numel(out_shape))?;
         let ext = x.shape()[axis];
-        let cooperative = !wide && ext >= 512;
+        let cooperative = !wide && ext >= 512 && self.dev.limits.max_compute_workgroup_storage_size >= 4096;
         let ragged = self.ragged.map(|r| r.reduce_mode).unwrap_or(0);
         let key = ReduceKey { max, mode, x: x.form, out: o.form, cooperative, wide, ragged };
         self.log.push(format!(
@@ -804,7 +834,7 @@ impl<'d> Recorder<'d> {
             p.set64(20, lo);
         }
         let groups = if cooperative { self.groups(n_out, 1) } else { self.groups(n_out, 256) };
-        self.dispatch(&wgsl::reduce_source(&key), &p, &o.buf, &[&*x.buf], groups);
+        self.dispatch(&wgsl::reduce_source(&key), &p, &o.buf, &[&*x.buf], groups)?;
         Ok(o)
     }
 
@@ -824,7 +854,7 @@ impl<'d> Recorder<'d> {
         p.set(5, u32_of(x.layout.offset)?);
         let output = self.output(DType::Idx, DType::Idx, out_shape)?;
         self.log.push("argmax".to_string());
-        self.dispatch(&wgsl::argmax_source(x.form, wide), &p, &output.buf, &[&x.buf], self.groups(rows, 1));
+        self.dispatch(&wgsl::argmax_source(x.form, wide), &p, &output.buf, &[&x.buf], self.groups(rows, 1))?;
         Ok(output)
     }
 
@@ -857,15 +887,15 @@ impl<'d> Recorder<'d> {
         p.set(3, u32_of(inner)?);
         p.set(4, k);
         p.set(5, u32_of(x.layout.offset)?);
-        let flags = self.dev.alloc(Form::U32, numel(&sh));
+        let flags = self.alloc_storage(Form::U32, numel(&sh))?;
         let groups = self.groups(u32_of(numel(&sh))?, 256);
         self.log.push("topk".to_string());
-        self.dispatch(&wgsl::topk_rank_source(x.form, wide), &p, &flags, &[&*x.buf], groups);
+        self.dispatch(&wgsl::topk_rank_source(x.form, wide), &p, &flags, &[&*x.buf], groups)?;
         let o = self.output(DType::Idx, DType::Idx, out_shape)?;
         p.set(0, u32_of(outer * inner)?);
         let flags_t = DevTensor { buf: flags, form: Form::U32, dtype: DType::Idx, layout: Layout::contiguous(&sh) };
         let groups = self.groups(u32_of(outer * inner)?, 64);
-        self.dispatch(&wgsl::topk_emit_source(), &p, &o.buf, &[&*flags_t.buf], groups);
+        self.dispatch(&wgsl::topk_emit_source(), &p, &o.buf, &[&*flags_t.buf], groups)?;
         Ok(o)
     }
 }
@@ -914,5 +944,33 @@ mod argmax_tests {
         let winner = command.argmax_contiguous(&scores, 0, &[1, 2], true).unwrap();
         assert_eq!(command.finish()[0], 0);
         assert_eq!(dev.download(&winner).to_i128s(), [63, 130]);
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use misaka_palw_tir_exec::Slice;
+
+    #[test]
+    fn limited_workgroup_memory_selects_exact_alternate_kernels() {
+        let Ok(mut dev) = GpuDevice::new() else { return };
+        let k = 1024;
+        let w = dev.upload(Slice::I8(&vec![-128; 4 * k]), Form::P8, &[4, k]);
+        let x = dev.upload(Slice::I16(&vec![-32768; k]), Form::S32, &[k, 1]);
+        let mut plan = NodePlan::for_kernel(Prim::MatMul, DType::I64, Acc::Fast64);
+        plan.in_ivs = vec![Interval::of(DType::I8), Interval::of(DType::I16)];
+        for (bytes, kernel) in [(8192, "gemv:vec4"), (8191, "gemv:i32"), (2047, "matmul:Fast:i32:split")] {
+            dev.limits.max_compute_workgroup_storage_size = bytes;
+            let mut recorder = Recorder::new(&dev, 1);
+            let out = recorder.node(&plan, &[&w, &x], &[4, 1], 0).unwrap();
+            assert_eq!(recorder.log[0], kernel);
+            assert_eq!(recorder.finish(), [0]);
+            assert_eq!(dev.download(&out).to_i128s(), [4_294_967_296; 4]);
+        }
+        dev.limits.max_storage_buffer_binding_size = 4095;
+        let mut recorder = Recorder::new(&dev, 1);
+        assert!(matches!(recorder.node(&plan, &[&w, &x], &[4, 1], 0), Err(Unsupported::AdapterLimit)));
+        assert_eq!(recorder.dispatches, 0);
     }
 }

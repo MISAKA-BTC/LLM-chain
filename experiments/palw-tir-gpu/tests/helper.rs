@@ -110,6 +110,14 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     process.check_ready().unwrap();
     let info = process.device_info().expect("the projection worker observed its adapter");
     assert!(!info.name.is_empty() && !info.backend.is_empty());
+    let (_, limits) = process.adapter_info().unwrap();
+    let limits = limits.expect("worker reported the limits of its live adapter");
+    assert!(limits.shader_int64_enabled && limits.workgroup_invocations >= 256);
+    assert!(limits.workgroup_xyz[0] >= 256 && limits.storage_bindings >= 5 && limits.group_bindings >= 5);
+    assert!(limits.max_buffer_bytes >= 4096 && limits.max_binding_bytes >= 4096);
+    assert!(limits.storage_offset_alignment.is_power_of_two());
+    assert!(limits.subgroup_size_range[0] <= limits.subgroup_size_range[1]);
+
     assert_ne!(info.separate_pool_bytes, Some(0));
     let mut out = [0; 3];
     let x = [-2, 3, -4, 5];

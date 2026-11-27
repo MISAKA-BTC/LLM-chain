@@ -760,6 +760,21 @@ With `plan --authenticate` (after the plan arguments), the runtime opens the wei
 
 The positional planner also accepts `cpu --wgpu-projection-tile-bytes N`.
 
+The projection worker reports its adapter's binding sizes, storage offset
+alignment, binding counts, workgroup dimensions, invocations, shared storage,
+subgroup range and integer feature state in `wgpu_worker_device.adapter_limits`.
+Older workers can omit this observation. Current kernels bind entire buffers
+at offset zero. Subgroup support is recorded for diagnostics. The integer
+kernels use ordinary compute workgroups and their startup arithmetic probes.
+
+Before requesting a device, the worker checks the 256-lane pointwise geometry,
+the 64-entry argmax workgroup array and the binding widths and counts needed
+by the startup probes. Kernel selection then uses the adapter's limits.
+For example, vectorized packed GEMV needs 8192 bytes of
+workgroup storage, the smaller GEMV needs 2048 bytes, and tiled GEMM needs
+16384 bytes and a 16-by-16 workgroup. Smaller limits can select the general
+integer matrix product. Dispatch validates the actual bound buffers and grid.
+
 At projection worker startup, a discrete adapter must have space in its
 observed separate pool for the provider quote (64 times the weight tile
 plus 1 MiB). `MISAKA_TIR_GPU_POOL_BYTES` can reduce that pool. A separate

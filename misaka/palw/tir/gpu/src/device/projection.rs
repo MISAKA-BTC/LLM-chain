@@ -78,12 +78,16 @@ impl<'a> ProjectionProvider<'a> {
 impl ProjectionProvider<'_> {
     fn run(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>, sample: bool) -> TirResult<(u64, Option<u64>)> {
         let k = activation.len();
-        let binding = self.device.limits.max_storage_buffer_binding_size as usize / 16 * 16;
+        let limits = &self.device.limits;
+        let binding = usize::try_from(limits.max_storage_buffer_binding_size.min(limits.max_buffer_size))
+            .unwrap_or(usize::MAX) / 16 * 16;
         if k == 0 || out.len().checked_mul(k) != Some(weights.len()) {
             return Err(TirError::new(TirErrorKind::Shape, "invalid projection geometry"));
         }
         let rows = self.weight_tile_bytes.get().min(binding).min(u32::MAX as usize) / k;
-        let rows = rows.min(binding / 8);
+        // The readback also carries status, alignment padding and optional timestamps.
+        let staging_rows = usize::try_from(limits.max_buffer_size.saturating_sub(24) / 8).unwrap_or(usize::MAX);
+        let rows = rows.min(binding / 8).min(staging_rows);
         if rows == 0 || k > binding / 4 {
             return Ok((0, None));
         }
@@ -140,7 +144,10 @@ impl GpuDevice {
             return Err("invalid wgpu projection tile shape".into());
         }
         // With u32-indexed input, even k products of the two signed extrema fit i64.
-        let limit = self.limits.max_storage_buffer_binding_size as u64;
+        if rows as u64 * 8 + if sample { 24 } else { 4 } > self.limits.max_buffer_size {
+            return Err("wgpu projection readback exceeds adapter buffer size".into());
+        }
+        let limit = self.limits.max_storage_buffer_binding_size.min(self.limits.max_buffer_size);
         for (form, count) in [(Form::P8, weights.len()), (Form::S32, k), (Form::I64, rows)] {
             if form.bytes(count) > limit {
                 return Err("wgpu projection tile exceeds adapter binding size".into());
