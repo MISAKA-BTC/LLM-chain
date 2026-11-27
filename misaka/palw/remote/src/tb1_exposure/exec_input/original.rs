@@ -443,7 +443,15 @@ impl DerivedExecInput<'_> {
     }
 }
 
-impl ExecInputBatch<'_> {
+/// Local monitoring result. Only a checked relation carries Court payloads.
+#[derive(Debug)]
+pub enum PublicOriginalAudit {
+    Matches,
+    TraceGeometry { filing: [Vec<u8>; 2] },
+    MismatchNeedsOpenings,
+}
+
+impl<'a> ExecInputBatch<'a> {
     /// Audit a live Original discovered on the selected ledger. The signed
     /// publication identifies the EXEC slot. The caller needs no PANEL key.
     pub fn replay_live_original(
@@ -454,6 +462,41 @@ impl ExecInputBatch<'_> {
         max_close_bytes: usize,
         instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<(LocalOriginalBody, LocalOriginalBody)> {
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let (block, branch) = self.live_original_branch(native, state, original, max_close_bytes)?;
+        let result = branch.replay_accepted_original(native, block, original, instance)?;
+        if crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(result)
+    }
+
+    /// Independently replay a discovered claim and localize a signed geometry
+    /// violation before requesting trace openings. Other mismatches stay unresolved.
+    pub fn audit_live_original(
+        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64,
+        max_close_bytes: usize, model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+    ) -> io::Result<PublicOriginalAudit> {
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let (block, branch) = self.live_original_branch(native, state, original, max_close_bytes)?;
+        let (claimed, actual) = branch.replay_accepted_original(native, block, original, model)?;
+        let result = if claimed == actual {
+            PublicOriginalAudit::Matches
+        } else if let Some(filing) = branch.public_trace_geometry_case(native, state, original, model)? {
+            PublicOriginalAudit::TraceGeometry { filing }
+        } else {
+            PublicOriginalAudit::MismatchNeedsOpenings
+        };
+        if native.get_sink() != branch.parent() || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(result)
+    }
+
+    /// Resolve the live receipt and its published EXEC reference at one selected tip.
+    pub fn live_original_branch(
+        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64, max_close_bytes: usize,
+    ) -> io::Result<(Hash64, BranchExecInput<'a>)> {
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         if native.get_sink() != point.block {
@@ -469,11 +512,10 @@ impl ExecInputBatch<'_> {
             return Err(invalid("public replay reference differs from the selected Original"));
         }
         let branch = self.derive_native_at_parent(native, state, reference.close, reference.slot, max_close_bytes)?;
-        let result = branch.replay_accepted_original(native, block, original, instance)?;
-        if crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        if native.get_sink() != point.block || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(result)
+        Ok((block, branch))
     }
 }
 

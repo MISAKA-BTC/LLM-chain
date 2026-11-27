@@ -227,7 +227,7 @@ impl Qf1TerminalRuling {
         }
         source.reference.check_parent_reservation(parent, candidate.header.daa_score)?;
         let (original, registration) = authenticate_original(&chain, source, slot_close_daa, original_block)?;
-        let (ruling, marker) = Self::judge(chain, source.reference, original_block.hash(), original, &registration, candidate, None)?;
+        let (ruling, marker) = Self::judge::<true>(chain, source.reference, original_block.hash(), original, &registration, candidate, None)?;
         ruling.committed(candidate, marker)
     }
 
@@ -241,7 +241,7 @@ impl Qf1TerminalRuling {
         original_block: &Block,
         candidate: &Block,
     ) -> Result<Self, &'static str> {
-        let (ruling, marker) = Self::judge_certified(chain, parent, source, close, original_block, candidate)?;
+        let (ruling, marker) = Self::judge_certified::<true>(chain, parent, source, close, original_block, candidate)?;
         ruling.committed(candidate, marker)
     }
 
@@ -251,7 +251,7 @@ impl Qf1TerminalRuling {
         chain: [u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>,
         close: &Block, original_block: &Block, candidate: &Block,
     ) -> Option<[u8; 64]> {
-        let (ruling, marker) = Self::judge_certified(chain, parent, source, close, original_block, candidate).ok()?;
+        let (ruling, marker) = Self::judge_certified::<false>(chain, parent, source, close, original_block, candidate).ok()?;
         ruling.refuted.then_some(marker)
     }
 
@@ -262,7 +262,7 @@ impl Qf1TerminalRuling {
         Ok(self)
     }
 
-    fn judge_certified(
+    fn judge_certified<const REQUIRE_COMMITMENT: bool>(
         chain: [u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>,
         close: &Block, original_block: &Block, candidate: &Block,
     ) -> Result<(Self, [u8; 64]), &'static str> {
@@ -277,10 +277,10 @@ impl Qf1TerminalRuling {
         if deadline != registration.deadline_exclusive_daa {
             return Err("QF1 Court case differs from the admitted deadline");
         }
-        Self::judge(chain, reference, admitted_block, original, &registration, candidate, Some((parent, context)))
+        Self::judge::<REQUIRE_COMMITMENT>(chain, reference, admitted_block, original, &registration, candidate, Some((parent, context)))
     }
 
-    fn judge(
+    fn judge<const REQUIRE_COMMITMENT: bool>(
         chain: [u8; 64],
         reference: Moe2AwardReference,
         original_block: Hash64,
@@ -336,7 +336,8 @@ impl Qf1TerminalRuling {
                 let (parent, context) = certified.ok_or("QF1 case requires a certified EXEC Original")?;
                 let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
                 let marker = hash(case_domain).chain_update(carrier.disclosure).finalize().into();
-                if qf1_marker(candidate) != Some(marker) {
+                // A template computes its marker here. Imported blocks must already commit it.
+                if REQUIRE_COMMITMENT && qf1_marker(candidate) != Some(marker) {
                     return Err("QF1 case differs from the candidate commitment");
                 }
                 let outcome = match relation {

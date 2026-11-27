@@ -95,6 +95,18 @@ impl BranchExecInput<'_> {
         relation: Qf1TerminalRelation,
         disclosure: &[u8],
     ) -> io::Result<[Vec<u8>; 2]> {
+        self.check_public_terminal_relation(native, state, original, relation, disclosure)?
+            .ok_or_else(|| invalid("opening establishes no public refutation"))
+    }
+
+    fn check_public_terminal_relation(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        relation: Qf1TerminalRelation,
+        disclosure: &[u8],
+    ) -> io::Result<Option<[Vec<u8>; 2]>> {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
@@ -116,13 +128,22 @@ impl BranchExecInput<'_> {
             return Err(invalid("QF1 evidence differs from the signed Original or funding reference"));
         }
         self.input.verify_original_block(native, self.parent, block, original)?;
-        if self.judge_terminal_carrier(native, original, &body, carrier)?.outcome != TerminalOutcome::ComputationRefuted {
-            return Err(invalid("opening establishes no public refutation"));
-        }
+        let outcome = self.judge_terminal_carrier(native, original, &body, carrier)?.outcome;
         if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok([payload, reference.encode().to_vec()])
+        Ok((outcome == TerminalOutcome::ComputationRefuted).then(|| [payload, reference.encode().to_vec()]))
+    }
+
+    /// Check the signed trace length using the registered program. This local
+    /// relation needs neither a producer opening nor a supplied fault position.
+    pub fn public_trace_geometry_case(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64, model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+    ) -> io::Result<Option<[Vec<u8>; 2]>> {
+        self.input.check_qf1_instance_binding(model).map_err(io::Error::other)?;
+        let disclosure = model.program_disclosure().map_err(io::Error::other)?;
+        self.check_public_terminal_relation(native, state, original, Qf1TerminalRelation::TraceGeometry, &disclosure)
     }
 
     /// Reconstruct a refuting verdict from the accepted evidence. The caller

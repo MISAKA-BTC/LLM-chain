@@ -22,6 +22,7 @@ pub struct LocalInstance<'a> {
     space: PalwTirStepSpaceV1,
     readout: ReadoutBinding,
     identity: Identity,
+    metadata: palw_qf1::ReadoutMetadata,
     work_model: OnceLock<Result<WorkModel, String>>,
 }
 
@@ -88,12 +89,19 @@ impl<'a> LocalInstance<'a> {
             space,
             readout,
             identity: Identity { descriptor, inventory, class: class_id, tokenizer: class.tokenizer_id },
+            metadata: palw_qf1::ReadoutMetadata { manifest, final_norm, scales: *scales },
             work_model,
         })
     }
 
     pub fn identity(&self) -> Identity {
         self.identity
+    }
+
+    /// Public preimage for the Court's registered-program and Readout checks.
+    pub fn program_disclosure(&self) -> Result<Vec<u8>, String> {
+        let layout = borsh::to_vec(&self.artifact.class()?.layout).map_err(|err| err.to_string())?;
+        borsh::to_vec(&(layout, &self.metadata)).map_err(|err| err.to_string())
     }
 
     /// Identify the numerical QF1 computation using its actual input IDs and

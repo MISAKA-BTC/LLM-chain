@@ -2118,6 +2118,10 @@ async fn exercise_prepared_exec_certificate(
         let (claimed, actual) = branch.replay_accepted_original(node.api().as_ref(), original_block, original, instance).unwrap();
         assert_ne!(claimed.counts[1], actual.counts[1]);
         assert_eq!(actual, expected);
+        let audit = inputs.audit_live_original(
+            node.api().as_ref(), &parent, original, node.config.params.max_block_mass as usize, instance,
+        ).unwrap();
+        assert!(matches!(audit, misaka_palw_remote::tb1_exposure::exec_input::PublicOriginalAudit::MismatchNeedsOpenings));
         assert!(parent.qf1_panel_approval_block(original).is_none());
         peer_log!("FOW1 independent replay found actual answer length {} against signed {}", actual.counts[1], claimed.counts[1]);
         return;
@@ -2624,10 +2628,11 @@ async fn exercise_prepared_exec_certificate(
         if replay.is_some() {
             let (_, admitted) = node.chain.tip_state();
             if let Some(model) = observer_model {
-                let (claimed, actual) = inputs.replay_live_original(
-                    node.api().as_ref(), &admitted, original, node.config.params.max_block_mass as usize, model,
-                ).unwrap();
-                assert_eq!(claimed, actual);
+                let api = node.api().as_ref();
+                let audit = inputs.audit_live_original(api, &admitted, original, node.config.params.max_block_mass as usize, model).unwrap();
+                assert!(matches!(audit, misaka_palw_remote::tb1_exposure::exec_input::PublicOriginalAudit::Matches));
+                let (_, branch) = inputs.live_original_branch(api, &admitted, original, node.config.params.max_block_mass as usize).unwrap();
+                assert!(branch.public_trace_geometry_case(api, &admitted, original, model).unwrap().is_none());
             }
             let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(approval.hash()).unwrap();
             let reverted = revert_delta_v2(&admitted, &journal, &node.bundle.state).unwrap();
@@ -2660,10 +2665,58 @@ async fn exercise_prepared_exec_certificate(
             let limit = node.config.params.max_block_mass as usize;
             let model = observer_model.unwrap();
             assert_eq!(inputs.replay_live_original(api, &state, *discovered, limit, model).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-            let (claimed, actual) = inputs.replay_live_original(api, &approved_state, *discovered, limit, model).unwrap();
+            let original = *discovered;
+            if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_GEOMETRY").is_some() {
+                use misaka_palw_remote::tb1_exposure::exec_input::PublicOriginalAudit;
+                let audit = inputs.audit_live_original(api, &approved_state, original, limit, model).unwrap();
+                let PublicOriginalAudit::TraceGeometry { filing: filings } = audit else { panic!("unlocalized trace geometry") };
+                let pool = stable_panel::panel_mempool(node);
+                let txs = stable_panel::evidence_transactions(node, filings);
+                let evidence = txs[0].id();
+                let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+                let marker = read_marker(&template).expect("public geometry filing must create a Court commitment");
+                let candidate = template.clone().to_immutable();
+                let public_case = Qf1TerminalCarrier::from_block(&candidate).unwrap().relation;
+                assert_eq!(public_case, Qf1TerminalRelation::TraceGeometry);
+                let mut wrong_marker = marker;
+                wrong_marker[0] ^= 1;
+                let (source, _) = approved_state.qf1_original_receipt(original).unwrap();
+                let reference = Moe2AwardSource::from_transactions(candidate.transactions.iter()).unwrap();
+                let api = node.api().as_ref();
+                let source = api.get_block(source).unwrap();
+                let close = api.get_block(reference.reference.close).unwrap();
+                let check = |block: &Block| kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
+                    chain, &approved_state, reference, &close, &source, block,
+                );
+                assert!(check(&candidate).is_ok());
+                let mut wrong_miner = new_miner_data();
+                wrong_miner.extra_data = wrong_marker.to_vec();
+                let carriers = candidate.transactions.iter().skip(1).cloned().collect();
+                let wrong = stable_panel::heartbeat_with_transactions(node, wrong_miner, carriers).to_immutable();
+                assert!(check(&wrong).is_err());
+                let case = node.take(template, "public trace geometry case after replay approval").await;
+                pool.handle_new_block_transactions(node.api().as_ref(), case.header.daa_score, &case.transactions).unwrap();
+                let (_, pending) = node.chain.tip_state();
+                assert_eq!(pending.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
+                assert!(pending.qf1_terminal_blocks_award(original));
+                let api = node.api().as_ref();
+                let (_, branch) = inputs.live_original_branch(api, &pending, original, limit).unwrap();
+                let verdict = branch.public_terminal_verdict_request(api, &pending, original, case.hash()).unwrap();
+                let txs = stable_panel::evidence_transactions(node, [verdict]);
+                let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+                let decision = node.take(template, "Court adjudicates publicly located trace geometry violation").await;
+                let (_, decided) = node.chain.tip_state();
+                assert_eq!(decided.qf1_court_outcome(original), Some(Qf1CourtOutcome::Refuted));
+                if node.config.params.private_qf1_filing_source() {
+                    let receipt = decided.qf1_first_refutation(original).unwrap();
+                    assert_eq!((receipt.case, receipt.decision, receipt.filing.transaction), (case.hash(), decision.hash(), evidence));
+                }
+                peer_log!("public trace geometry refuted Original {} at {} before any material requests", original, decision.hash());
+                return;
+            }
+            let (claimed, actual) = inputs.replay_live_original(api, &approved_state, original, limit, model).unwrap();
             assert_eq!(claimed.roots[0], actual.roots[0]);
             assert_ne!(claimed.roots[3], actual.roots[3]);
-            let original = *discovered;
             peer_log!("public verifier discovered and replayed approved Original {} on the selected history", original);
             let funding = if std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some() {
                 let payment = material_process::fund_roles(node);
