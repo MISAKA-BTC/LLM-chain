@@ -1,4 +1,27 @@
-"""Submit one real-model paid trial on an already prepared, running local devnet."""
+"""Submit one real-model paid trial on three running local peers.
+
+The isolated genesis, admission YES and registered fixed-scale Qwen3-8B class
+must already be on all peers. The preparation child opens the state immediately
+after the joint TB1 preparation. Holders and normal block production must remain
+active throughout. Set the local clock so the selected panel has time to replay.
+
+Use absolute paths to the real artifact, tokenizer, UTF-8 job and private seed
+files. Each fee input names point {transactionId,index}, its RPC output,
+accepting_daa, payer_seed, and fee_cap (sompi). Use distinct spendable inputs.
+The close request includes artifact, tokenizer, job, owner_seed, funder_seed,
+accepted (common YES block), beneficiary, accounting, nonce (32 octets), slot,
+decode_limit, max_leaves, deadline_exclusive, close_funding, program_funding.
+The quote object supplies funding_bond, valid_from, deadline, limits and
+price_limits. Amount fields and basis-point fields mirror Moe2QuantityLimits
+and Moe2PriceLimits. The driver derives the quote anchor and close parent.
+
+Original, replay and final requests each supply artifact, tokenizer and job.
+Their operation objects carry stage plus, respectively, owner_seed/producer_seed/
+producer_bond/fees[3], panel_seed/fee, and fees[3]. All seed files hold raw
+32 bytes. The driver fills the accepted close, slot and Original block.
+A losing signed trial exits 3 after recording its actual ticket. A successful
+run writes the selected child, Final block, work, attempt and observed roots.
+"""
 import argparse
 from contextlib import ExitStack, closing
 import json
@@ -14,7 +37,7 @@ from protected_claim_observation import block_read, hash64, require
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--fixture', type=Path, required=True)
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--ports', type=int, nargs=3, required=True, metavar=('PRODUCER', 'PANEL', 'OBSERVER'))
@@ -84,7 +107,11 @@ def main():
             with tempfile.NamedTemporaryFile(dir=args.output) as fd:
                 cut = pinned_carriage(client, child, fd)
                 fd.flush()
-                return run(command, fd.name, cut['parent'], cut['root'], *params)
+                result = run(command, fd.name, cut['parent'], cut['root'], *params)
+                if command == '--read-paid-qf1':
+                    result['stateRoot'] = cut['root']
+                    result['carriageSha256'] = cut['sha256']
+                return result
 
         def wait_state(client, condition, *params):
             previous = None
@@ -129,6 +156,12 @@ def main():
 
         close_request = json.loads(args.close.read_text())
         close_request['parent'] = common_tip()
+        if isinstance(close_request.get('quote'), dict):
+            child = block_read(clients[0], args.preparation_child)
+            preparation = child['verboseData']['selectedParentHash']
+            quote_anchor = block_read(clients[0], preparation)['verboseData']['selectedParentHash']
+            declared = close_request['quote'].setdefault('quote_anchor', quote_anchor)
+            require(declared == quote_anchor, 'quote anchor differs from the preparation parent')
         close_plan = save('close-request.json', close_request)
         built = from_state(clients[0], args.preparation_child, '--build-paid-qf1-close', close_plan)
         close, close_file = submit('close', clients[0], built)
