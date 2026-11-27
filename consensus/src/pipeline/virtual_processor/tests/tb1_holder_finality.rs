@@ -3044,6 +3044,10 @@ async fn exercise_prepared_exec_certificate(
             let (payload, marker) = branch.signed_panel_mismatch(api, &before_notice, original, carrier, selected[0], [99; 32]).unwrap();
             let (payload, marker) = if end_case {
                 let depth = if reply_only { 4 } else if split_answer { 5 } else { 3 };
+                assert_eq!(branch.public_end_refutation_from_history(api, &before_notice, original, depth - 1).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock);
+                assert_eq!(branch.public_end_refutation_from_history(api, &before_notice, original, depth).unwrap(),
+                    [carrier.encode().unwrap(), reference.encode().to_vec()]);
                 assert_eq!(branch.signed_panel_end_from_history(api, &before_notice, original, depth - 1, selected[0], [99; 32]).unwrap_err().kind(),
                     std::io::ErrorKind::WouldBlock);
                 let signed = branch.signed_panel_end_from_history(api, &before_notice, original, depth, selected[0], [99; 32]).unwrap();

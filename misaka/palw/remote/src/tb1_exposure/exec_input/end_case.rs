@@ -51,6 +51,28 @@ impl BranchExecInput<'_> {
         entropy: [u8; 32],
     ) -> io::Result<(Vec<u8>, [u8; 64])> {
         use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation};
+        let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing native PANEL draw"))?;
+        if !draw.selected.contains(&kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&key.verification_key)) {
+            return Err(invalid("signer is outside the native PANEL draw"));
+        }
+        let (original_block, disclosure) = self.end_openings_from_history(native, state, original, max_blocks)?;
+        let carrier = Qf1TerminalCarrier { original_block, relation: Qf1TerminalRelation::End, disclosure: &disclosure };
+        self.signed_panel_mismatch(native, state, original, carrier, key, entropy)
+    }
+
+    /// File both published End openings without access to the producer's files or a seat key.
+    pub fn public_end_refutation_from_history(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64, max_blocks: usize,
+    ) -> io::Result<[Vec<u8>; 2]> {
+        let (_, disclosure) = self.end_openings_from_history(native, state, original, max_blocks)?;
+        self.public_terminal_refutation(native, state, original, kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::End, &disclosure)
+    }
+
+    fn end_openings_from_history(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64, max_blocks: usize,
+    ) -> io::Result<(Hash64, Vec<u8>)> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (original_block, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing native QF1 Original"))?;
         let point = state.last_point().ok_or_else(|| invalid("missing native PANEL parent"))?;
@@ -61,9 +83,6 @@ impl BranchExecInput<'_> {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing native PANEL draw"))?;
-        if !draw.selected.contains(&kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&key.verification_key)) {
-            return Err(invalid("signer is outside the native PANEL draw"));
-        }
         let mut openings = [None, None];
         let mut cursor = self.parent;
         for _ in 0..max_blocks {
@@ -87,13 +106,10 @@ impl BranchExecInput<'_> {
         let [Some(chunk), Some(end)] = openings else {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "QF1 End openings unavailable in selected PANEL history"));
         };
-        let disclosure = [chunk, end].concat();
-        let carrier = Qf1TerminalCarrier { original_block, relation: Qf1TerminalRelation::End, disclosure: &disclosure };
-        let signed = self.signed_panel_mismatch(native, state, original, carrier, key, entropy)?;
-        if crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(signed)
+        Ok((original_block, [chunk, end].concat()))
     }
 }
 
