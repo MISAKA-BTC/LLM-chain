@@ -529,6 +529,16 @@ cross-process comparison with
 On an Apple M1 Max the Metal adapter served 14 cells and 68 positions in
 the mirrored comparison with the CPU.
 
+A caller linking the isolated wgpu crate can install its `ProjectionProvider`
+on one ordinary `TirExecutor` with `set_projection_kernel`. The refined
+fast-i64 MatMul path accepts contiguous i8 weight rows and an i16 input
+column. Both resident operands and streamed weight tiles use this dispatch.
+The provider splits complete rows at its weight-upload limit, polls
+execution control between submissions, and exposes the completed tile count.
+If a single row exceeds the limit the executor computes the dot on the CPU.
+Other activations, result checks and observed nodes retain their normal TIR
+execution paths. The provider's tile limit counts weight bytes alone.
+
 The cell worker reads the selected adapter's memory topology during startup.
 A Metal adapter with unified memory advertises a shared host pool. A discrete
 Metal adapter quotes its recommended working set minus already allocated

@@ -73,6 +73,7 @@ pub(crate) fn project(
     out_shape: &[usize],
     out: &mut Buf,
     scratch: &mut Scratch,
+    projection: Option<&dyn crate::kernels::matmul::ProjectionKernel>,
     check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<bool> {
     let mut first = 0;
@@ -85,7 +86,7 @@ pub(crate) fn project(
         let rows = bytes.len() / k;
         let weights = ParamData::from_le_bytes(misaka_palw_tir::DType::I8, bytes)?;
         let lhs = Opd { data: weights.slice(), layout: Layout::contiguous(&[rows, k]) };
-        crate::kernels::matmul::matmul_controlled(node, &lhs, rhs, &[rows, 1], &mut result, scratch, check)?;
+        crate::kernels::matmul::matmul_controlled(node, &lhs, rhs, &[rows, 1], &mut result, scratch, projection, check)?;
         let Buf::I64(values) = &result else {
             return Err(TirError::new(TirErrorKind::Shape, "projection result type"));
         };

@@ -7,6 +7,52 @@ use misaka_palw_tir_exec::{
     plan::{Acc, NodePlan},
 };
 
+use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
+use misaka_palw_tir_exec::kernels::matmul::ProjectionKernel;
+use std::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+/// One adapter used by the ordinary TIR executor for exact projection dots.
+/// Each submission uploads at most the specified number of weight bytes.
+pub struct ProjectionProvider<'a> {
+    device: &'a GpuDevice,
+    weight_tile_bytes: NonZeroUsize,
+    completed_tiles: AtomicU64,
+}
+
+impl<'a> ProjectionProvider<'a> {
+    pub fn new(device: &'a GpuDevice, weight_tile_bytes: NonZeroUsize) -> Self {
+        Self { device, weight_tile_bytes, completed_tiles: AtomicU64::new(0) }
+    }
+
+    pub fn completed_tiles(&self) -> u64 {
+        self.completed_tiles.load(Ordering::Relaxed)
+    }
+}
+
+impl ProjectionKernel for ProjectionProvider<'_> {
+    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<bool> {
+        let k = activation.len();
+        let binding = self.device.limits.max_storage_buffer_binding_size as usize / 16 * 16;
+        if k == 0 || out.len().checked_mul(k) != Some(weights.len()) {
+            return Err(TirError::new(TirErrorKind::Shape, "invalid projection geometry"));
+        }
+        let rows = self.weight_tile_bytes.get().min(binding).min(u32::MAX as usize) / k;
+        let rows = rows.min(binding / 8);
+        if rows == 0 || k > binding / 4 {
+            return Ok(false);
+        }
+        for (w, dst) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
+            check()?;
+            self.device.projection_tile(w, activation, dst).map_err(|e| TirError::new(TirErrorKind::Missing, e))?;
+            self.completed_tiles.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(true)
+    }
+}
+
 impl GpuDevice {
     /// Compute complete i8 weight rows times one i16 activation, accumulating in i64.
     /// Publish the caller's output only after the command status and readback succeed.
@@ -58,5 +104,48 @@ mod tests {
             assert!(dev.projection_tile(&weights[1..], &x, &mut actual).is_err());
             assert_eq!(actual, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod executor_tests {
+    use super::*;
+    use misaka_palw_tir::{Ref, TensorType, builder::ProgramBuilder};
+    use misaka_palw_tir_exec::{NoSink, NodeValue, StepSink, TirExecutor, TirParams, TirPlan};
+
+    #[test]
+    fn ordinary_position_uses_bounded_tiles_and_can_retry_after_interruption() {
+        let Ok(device) = GpuDevice::new() else { return };
+        let provider = ProjectionProvider::new(&device, NonZeroUsize::new(32).unwrap());
+        let mut p = ProgramBuilder::new(4, 1 << 18);
+        let w = p.konst(DType::I8, &[5, 16], &(0..80).map(|i| i - 40).collect::<Vec<_>>());
+        let x = p.konst(DType::I16, &[16, 1], &(0..16).map(|i| 17 - i * 2).collect::<Vec<_>>());
+        let mut pre = p.block("projection", vec![]);
+        let y = pre.matmul(w, x, DType::I64);
+        let y = pre.cast(y, DType::I32);
+        let pre = pre.finish(&[y]);
+        let mut post = p.block("head", vec![TensorType::fixed(DType::I32, &[5, 1])]);
+        let y = post.reshape_fixed(Ref::CarryIn(0), &[5]);
+        let Ref::Node(logits) = post.commit(y) else { unreachable!() };
+        let post = post.finish(&[]);
+        let plan = TirPlan::compile(&p.finish(pre, vec![], post, logits)).unwrap();
+        let params = TirParams::new(&plan);
+        let mut cpu = TirExecutor::new(&plan, &params).unwrap();
+        cpu.step(0, &mut NoSink).unwrap();
+
+        struct Cancel<'a>(&'a ProjectionProvider<'a>);
+        impl StepSink for Cancel<'_> {
+            fn node(&mut self, _: &NodeValue<'_>) {}
+            fn check_execution(&self) -> TirResult<()> {
+                if self.0.completed_tiles() > 0 { Err(TirError::new(TirErrorKind::Operand, "cancelled")) } else { Ok(()) }
+            }
+        }
+        let mut accelerated = TirExecutor::new(&plan, &params).unwrap();
+        accelerated.set_projection_kernel(&provider);
+        assert_eq!(accelerated.step(0, &mut Cancel(&provider)).unwrap_err().msg, "cancelled");
+        assert_eq!((accelerated.pos(), provider.completed_tiles()), (0, 1));
+        accelerated.step(0, &mut NoSink).unwrap();
+        assert_eq!(provider.completed_tiles(), 4);
+        assert_eq!(cpu.logits().1.to_i128s(), accelerated.logits().1.to_i128s());
     }
 }

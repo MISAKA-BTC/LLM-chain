@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 mod pipeline_cache;
 mod projection;
+pub use projection::ProjectionProvider;
 use pipeline_cache::PipelineCache;
 use std::sync::{Arc, Mutex};
 

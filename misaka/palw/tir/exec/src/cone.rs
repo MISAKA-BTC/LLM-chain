@@ -214,7 +214,7 @@ pub fn eval_cone(
                     out = Buf::from_i128s(s.dtype, &all);
                     Ok(None)
                 }
-                _ => eval_compute(plan, bp, node, (block, ni as u16), &rd, &vals, out_shape, &mut out, &mut scratch, &|| Ok(())),
+                _ => eval_compute(plan, bp, node, (block, ni as u16), &rd, &vals, out_shape, &mut out, &mut scratch, None, &|| Ok(())),
             }
         };
         slots[ni] = out;

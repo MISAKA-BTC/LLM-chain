@@ -285,6 +285,7 @@ pub(crate) fn eval_compute(
     out_shape: &[usize],
     out: &mut Buf,
     scratch: &mut Scratch,
+    projection: Option<&dyn matmul::ProjectionKernel>,
     check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<Option<Val>> {
     let layer = rd.layer;
@@ -397,12 +398,13 @@ pub(crate) fn eval_compute(
                     out_shape,
                     out,
                     scratch,
+                    projection,
                     check,
                 )? {
                     return Ok(None);
                 }
             }
-            matmul::matmul_controlled(node, &o(0)?, &o(1)?, out_shape, out, scratch, check)?;
+            matmul::matmul_controlled(node, &o(0)?, &o(1)?, out_shape, out, scratch, projection, check)?;
             Ok(None)
         }
         Prim::ReduceSum { .. } | Prim::ReduceMax { .. } => {
@@ -498,6 +500,7 @@ pub struct TirExecutor<'a> {
     fused: Option<Vec<Option<crate::fused::OccFused>>>,
     /// The kernel whose deliberately broken variant runs ([`Self::set_fused_fault`]); test only.
     fused_fault: Option<usize>,
+    projection: Option<&'a dyn matmul::ProjectionKernel>,
     run: RunBufs,
     /// A cell allocates and executes only this immutable occurrence scope.
     cell_occ: Option<std::ops::Range<usize>>,
@@ -517,6 +520,7 @@ impl<'a> TirExecutor<'a> {
             occ_plans,
             fused: None,
             fused_fault: None,
+            projection: None,
             run: RunBufs::initial(plan),
             cell_occ: None,
             work: WorkBufs {
@@ -588,6 +592,7 @@ impl<'a> TirExecutor<'a> {
             occ_plans,
             fused: None,
             fused_fault: None,
+            projection: None,
             run: RunBufs::initial_with(plan, |k| touched.contains(&k)),
             cell_occ: Some(occ),
             work: WorkBufs {
@@ -604,6 +609,11 @@ impl<'a> TirExecutor<'a> {
                 node_profile: (0..nb).map(|b| vec![0; plan.blocks[b].nodes.len()]).collect(),
             },
         })
+    }
+
+    /// Select a projection provider for this executor, including streamed weight tiles.
+    pub fn set_projection_kernel(&mut self, kernel: &'a dyn matmul::ProjectionKernel) {
+        self.projection = Some(kernel);
     }
 
     /// **One position of a cell**: occurrences `occ` of position [`Self::pos`], from `carry_in` (the carry-out lanes of occurrence
@@ -1216,6 +1226,7 @@ impl<'a> TirExecutor<'a> {
                                 out_shape,
                                 &mut out,
                                 &mut work.scratch,
+                                self.projection,
                                 &|| sink.check_execution(),
                             )
                         };

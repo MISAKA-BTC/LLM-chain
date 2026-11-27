@@ -111,8 +111,15 @@ fn for_chunks<T: Send>(res: &mut [T], work_per_output: usize, body: impl Fn(usiz
     }
 }
 
+/// Optional per-executor implementation of contiguous i8 weight rows times an i16
+/// column. The refined plan has established that every dot fits i64. Return false
+/// to use the ordinary kernel, or an error to abort this position.
+pub trait ProjectionKernel: Send + Sync {
+    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<bool>;
+}
+
 pub fn matmul(node: &NodePlan, a: &Opd<'_>, b: &Opd<'_>, out_shape: &[usize], out: &mut Buf, scratch: &mut Scratch) -> TirResult<()> {
-    matmul_controlled(node, a, b, out_shape, out, scratch, &|| Ok(()))
+    matmul_controlled(node, a, b, out_shape, out, scratch, None, &|| Ok(()))
 }
 
 pub(crate) fn matmul_controlled(
@@ -122,6 +129,7 @@ pub(crate) fn matmul_controlled(
     out_shape: &[usize],
     out: &mut Buf,
     scratch: &mut Scratch,
+    projection: Option<&dyn ProjectionKernel>,
     check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<()> {
     check()?;
@@ -132,7 +140,7 @@ pub(crate) fn matmul_controlled(
             let res = &mut scratch.r64;
             res.clear();
             res.resize(g.outputs(), 0);
-            fast64(a.data, b.data, &g, res, check)?;
+            fast64(a.data, b.data, &g, res, projection, check)?;
             narrow(res, out, store, None)
         }
         Acc::Fast128 | Acc::Pn64 | Acc::Pn128 => {
@@ -220,9 +228,10 @@ macro_rules! mm_dispatch {
     };
 }
 
-fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<()> {
-    #[cfg(all(feature = "metal", target_os = "macos"))]
-    if crate::fused::metal::metal_enabled()
+fn fast64(
+    a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], projection: Option<&dyn ProjectionKernel>, check: &dyn Fn() -> TirResult<()>,
+) -> TirResult<()> {
+    if (projection.is_some() || crate::fused::metal::metal_enabled())
         && g.n == 1
         && g.a_k == 1
         && g.b_k == 1
@@ -231,9 +240,17 @@ fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], check: &dyn Fn()
         && let (Slice::I8(weights), Slice::I16(x)) = (a, b)
         && let Some(weights) = weights.get(*ao..).and_then(|rest| rest.get(..g.m.checked_mul(g.k)?))
         && let Some(x) = x.get(*bo..).and_then(|rest| rest.get(..g.k))
-        && crate::fused::metal::gemv(weights, x, res, check)?
     {
-        return Ok(());
+        if let Some(kernel) = projection {
+            if kernel.project(weights, x, res, check)? {
+                return check();
+            }
+        } else {
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            if crate::fused::metal::gemv(weights, x, res, check)? {
+                return Ok(());
+            }
+        }
     }
     #[cfg(all(feature = "metal", target_os = "macos"))]
     if crate::fused::metal::metal_enabled()
