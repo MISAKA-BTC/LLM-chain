@@ -51,6 +51,7 @@ Optional --private-probe-source-verifier-economics-policy=ABSOLUTE_BORSH supplie
 tb1-v1, tb1-native-v1, tb1-short-v1 and both fow1 profiles require --private-probe-tb1-dir=DIR containing public plan.borsh and panel.borsh.
   fow1-paid-qf1-v1 enables the fixed-scale Qwen3-8B rehearsal on its own private genesis.
   fow1-public-final-v1 commits the one-seat RFC-0011 claim generation on a separate private genesis.
+  fow1-paid-qf1-v1 additionally accepts --private-probe-extra-tb1-holder=DIR for a second independently enrolled holder.
   tb1-short-v1 pins a separate genesis for DAA-1 registration and native settlement.
   tb1-native-v1 binds a separate genesis and uses the isolated native-v1 settlement policy at DAA 1.
   Offline first enrollment: --private-probe-enroll-tb1-holder=DIR with plan.borsh, signing.seed, storage.key and outbox/.
@@ -154,6 +155,7 @@ fn split(args: Vec<String>) -> Result<PrivateFlags, String> {
                         | "--private-probe-kernel-replace"
                         | "--private-probe-retirement-daa"
                         | "--private-probe-enroll-tb1-holder"
+                        | "--private-probe-extra-tb1-holder"
                         | "--private-probe-tb1-dir"
                         | "--private-probe-g14-at"
                         | "--private-probe-g14-set"
@@ -215,6 +217,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         .map(|n| n.parse::<u64>().map_err(|_| "private retirement DAA must be u64".to_owned()))
         .transpose()?;
     let enrollment = flags.values.remove("--private-probe-enroll-tb1-holder");
+    let extra_holder = flags.values.remove("--private-probe-extra-tb1-holder");
+    if extra_holder.is_some() && profile != "fow1-paid-qf1-v1" {
+        return Err("the second holder requires the isolated paid rehearsal".into());
+    }
     let tb1_dir = flags.values.remove("--private-probe-tb1-dir");
     let tb1_profile = matches!(profile.as_str(), "tb1-v1" | "tb1-native-v1" | "tb1-short-v1" | "fow1-public-final-v1" | "fow1-paid-qf1-v1");
     if tb1_profile != tb1_dir.is_some() || (tb1_profile && retirement_daa.is_some()) {
@@ -452,11 +458,15 @@ fn run(raw: Vec<String>) -> Result<(), String> {
     {
         return Err("private manifest/bootstrap/paid-export modes are exclusive; paid export needs its request".into());
     }
-    let args = match Args::parse(flags.ordinary) {
+    let mut args = match Args::parse(flags.ordinary) {
         Ok(args) => args,
         Err(e) if matches!(e.kind(), clap::error::ErrorKind::DisplayVersion | clap::error::ErrorKind::DisplayHelp) => e.exit(),
         Err(e) => return Err(e.to_string()),
     };
+    if extra_holder.is_some() && args.palw_tb1_holder_dir.is_none() {
+        return Err("co-located holder requires its own primary holder directory".into());
+    }
+    args.private_extra_tb1_holder_dir = extra_holder;
     if args.network() != palw_drill_network_v1() || args.palw_drill_genesis_salt.is_some() || args.override_params_file.is_some() {
         return Err("private entry requires testnet-12 and refuses ordinary genesis/parameter overrides".into());
     }

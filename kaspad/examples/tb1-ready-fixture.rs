@@ -22,6 +22,8 @@ mod moe2_archive;
 mod moe3_award;
 #[path = "tb1-ready-fixture/paid_qf1.rs"]
 mod paid_qf1;
+#[path = "tb1-ready-fixture/paid_bootstrap.rs"]
+mod paid_bootstrap;
 
 fn fixture_params(
     salt: &PalwDrillSaltV1,
@@ -64,6 +66,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         .committed_root();
     if command == "--read-moe2-worker-outputs" {
         return moe2_archive::observe(&state, &params, committed, rest);
+    }
+    if matches!(command, "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready") {
+        return paid_bootstrap::phase(&params, &state, committed, config.as_ref(), command, rest);
     }
     if command == "--read-paid-qf1" {
         return paid_qf1::inspect(&params, &state, rest);
@@ -428,7 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-qf1" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-qf1" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -462,15 +467,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    // Allow DAA to start and the BFT registration to activate before exchange.
+    let prefix = if profile == "fow1-paid-qf1-v1" { 48 } else { 0 };
+    let windows = if prefix > 0 { [[17, 25, 200_000], [240_000, 300_000, 600_000]] } else { windows };
     let plan = Tb1BootstrapPlan {
         isolation: admission_terms.as_deref().map(mad2_authority::assignment_digest).unwrap_or(Hash64::from_bytes([17; 64])),
         holder_keys: [0, 1, 2, 3].map(|i| keys[i].as_slice().try_into().unwrap()),
-        exchange_blue: 1,
-        complaint_blue: 3,
-        reveal_blue: 4,
-        consistent_blue: 6,
-        ready_blue: 13,
-        rounds: windows,
+        exchange_blue: prefix + 1,
+        complaint_blue: prefix + 3,
+        reveal_blue: prefix + 4,
+        consistent_blue: prefix + 6,
+        ready_blue: prefix + 13,
+        rounds: windows.map(|round| round.map(|height| height + prefix)),
     };
     let encoded = borsh::to_vec(&plan)?;
     fs::write(path.join("plan.borsh"), &encoded)?;
@@ -543,6 +551,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         enroll_private_tb1_holder(&params, &holder)?;
     }
     let mut meta = describe(&salt, &params, &plan)?;
+    if params.private_paid_qf1() {
+        let split=paid_bootstrap::fees(&params,&salt)?;
+        let dir=path.join("paid");fs::create_dir(&dir)?;
+        fs::write(dir.join("split.json"),serde_json::to_vec(&split)?)?;
+        let card=kaspa_consensus_core::config::drill::palw_t12_drill_cards_v1(&salt);
+        let mut panel=serde_json::Map::new();
+        let write_seed=|name:&str, seed:[u8;32]| -> std::io::Result<()> {
+            let mut file=fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join(name))?;
+            file.write_all(&seed)?;file.sync_all()
+        };
+        write_seed("funding.seed",card[4].bond.seed)?;
+        write_seed("producer.seed",card[5].bond.seed)?;
+        write_seed("owner.seed",[82;32])?;
+        for i in 5..=7u8 {
+            let actor=actor_id(&libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i;32]).verification_key);
+            let name=format!("panel-{i}.seed");write_seed(&name,[i;32])?;
+            panel.insert(actor.to_string(),serde_json::json!(dir.join(name).canonicalize()?));
+        }
+        let outpoint=|i:usize| kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt,card[i].premine_index);
+        meta["paid"]=serde_json::json!({"fundingBond":outpoint(4),"producerBond":outpoint(5),"panelKeys":panel,"prefix":prefix,"split":split});
+    }
     meta["splits"] = serde_json::json!(splits);
     println!("{meta}");
     Ok(())

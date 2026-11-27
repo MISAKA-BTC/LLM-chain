@@ -96,10 +96,40 @@ impl<'a> OpenProposal<'a> {
             return Err(invalid("no matching pending common proposal"));
         }
         if native.get_sink() != tip || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(Self::common(roster, authority, proposal, anchor))
+    }
+
+    fn common(roster: &'a AdmissionRoster<'a>, authority: kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
+        proposal: &AdmissionProposal, anchor: Hash64) -> Self {
+        let marker = proposal.commitment(authority);
         // Replacing a proposal or anchor on a fork cannot create another signing slot.
         let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/MAD2/vote-key/v2").chain_update(authority.marker)
             .chain_update(proposal.model.as_bytes()).chain_update(proposal.generation.to_be_bytes()).finalize().into();
-        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger: true, common: true, registered: None })
+        Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger: true, common: true, registered: None }
+    }
+
+    /// Read the same pending proposal from a node-verified carriage pinned by its child header.
+    pub fn read_common_carriage(roster: &'a AdmissionRoster<'a>, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        anchor: Hash64) -> io::Result<Self> {
+        let point = state.last_point().ok_or_else(|| invalid("empty common admission carriage"))?;
+        let authority = state.mad2_admission_authority().ok_or_else(|| invalid("missing admission authority"))?;
+        let proposal = state.common_admission_pending(anchor, point.daa_score).ok_or_else(|| invalid("missing active common proposal"))?;
+        if authority.marker != roster.commitment(roster.keys.len())? || authority.policy != proposal.policy || authority.version != proposal.policy_version {
+            return Err(invalid("common carriage differs from assigned authority"));
+        }
+        Ok(Self::common(roster, authority, &proposal, anchor))
+    }
+
+    /// Sign only after re-opening this proposal on the supplied pinned state. Share
+    /// the immutable per-authority, model and generation journal with the online signer.
+    pub fn sign_common_carriage(&self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, directory: &std::path::Path,
+        slot: u32, key: &MLDSA65KeyPair, decision: Vote, randomness: [u8; 32]) -> io::Result<MLDSA65Signature> {
+        let open = Self::read_common_carriage(self.roster, state, self.anchor)?;
+        if !self.common || self.proposal != open.proposal || self.vote_key != open.vote_key
+            || self.roster.keys.get(slot as usize).map(|k|k.as_slice()) != Some(key.verification_key.as_slice()) {
+            return Err(invalid("different common proposal or assigned signer"));
+        }
+        sign_reserved(directory, self.vote_key, slot, key, self.ballot(decision), self.sign_domain(), randomness)
     }
 
     fn sign_domain(&self) -> &'static [u8] {

@@ -1,0 +1,115 @@
+"""Enroll and register the paid Qwen class on a fresh three-peer selected chain."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from time import monotonic
+
+from palw_devnet_spent import pinned_carriage
+from protected_claim_observation import block_read, require
+from protected_inventory_acceptance import observe_transaction
+
+
+class PaidBootstrap:
+    def __init__(self, path, work):
+        self.job = json.loads(path.read_text())
+        for field in ('artifact', 'tokenizer', 'job'):
+            self.job[field] = str(Path(self.job[field]).resolve(strict=True))
+        for field in ('limits', 'price_limits', 'decode_limit', 'max_leaves', 'deadline_exclusive', 'quote_deadline',
+                      'timeout', 'max_blocks', 'fee_cap', 'node_cap_bytes'):
+            require(field in self.job, 'paid job missing ' + field)
+        self.floor = int(self.job.get('min_free_bytes', 12 * 1024**3))
+        self.growth = int(self.job.get('max_growth_bytes', 256 * 1024**2))
+        require(min(self.floor, self.growth, self.job['timeout'], self.job['max_blocks'], self.job['node_cap_bytes']) > 0,
+                'paid bootstrap requires positive storage and execution budgets')
+        self.work = work
+        self.free = shutil.disk_usage(work.parent).free
+        self.deadline = monotonic() + self.job['timeout']
+        require(self.free >= self.floor + self.growth, 'insufficient disk reserve for fresh three-peer trial')
+
+    def check(self):
+        free = shutil.disk_usage(self.work).free
+        require(free >= self.floor and self.free - free < self.growth, 'paid bootstrap reached disk budget')
+        require(monotonic() < self.deadline, 'paid bootstrap timed out')
+
+    def register(self, clients, expected, config, generator, meta, view, step):
+        paid = meta['paid']
+        split = paid['split']
+        view = step(view, split['id'])
+        view = step(view)
+        evidences = [observe_transaction(c, dict(**expected, version=1, scanFromBlock=meta['genesis'], transactionId=split['id']),
+                                         maximum_chain_blocks=2) for c in clients]
+        accepting = evidences[0]['acceptingBlock']
+        require(all(e['acceptingBlock'] == accepting for e in evidences), 'paid fee split differs between peers')
+        self.split_daa = block_read(clients[0], accepting)['header']['daaScore']
+        def phase(stage, anchor):
+            self.check()
+            with tempfile.NamedTemporaryFile(dir=self.work) as stream:
+                cut = pinned_carriage(clients[0], view['sink'], stream)
+                stream.flush()
+                require(all(pinned_carriage(c, view['sink']) == cut for c in clients[1:]), 'paid admission carriage differs')
+                headers = [block_read(c, view['sink'])['header']['palwStateRoot'] for c in clients]
+                require(len(set(headers)) == 1, 'peers disagree on selected header commitment')
+                args = [generator, '--paid-' + stage, config, 'fow1-paid-qf1-v1', stream.name, cut['parent'], cut['root'], headers[0],
+                        self.job['artifact'], config / 'paid/split.json', str(self.split_daa), anchor, str(self.job['fee_cap'])]
+                return json.loads(subprocess.check_output(args, timeout=max(1, self.deadline-monotonic())))
+        while block_read(clients[0], view['sink'])['header']['daaScore'] < 2:
+            require(block_read(clients[0], view['sink'])['header']['blueScore'] < paid['prefix']-9,
+                    'DAA activation missed the admission schedule')
+            view = step(view)
+        anchor = meta['genesis']
+        self.blocks = {}
+        for stage in ('enroll', 'propose', 'vote', 'register'):
+            txs = phase(stage, anchor)['transactions']
+            ids = [clients[0].call('submitTransaction', dict(transaction=t, allowOrphan=False))['transactionId'] for t in txs]
+            carrying = step(view, ids[-1])
+            block = block_read(clients[0], carrying['sink'], transactions=True)
+            have = {tx['verboseData']['transactionId']:tx['payload'] for tx in block['transactions']}
+            require(all(have.get(i) == tx['payload'] for i, tx in zip(ids, txs)), 'incomplete paid admission ' + stage)
+            self.blocks[stage] = carrying['sink']
+            anchor = carrying['sink']
+            view = step(carrying)
+        height = block_read(clients[0], view['sink'])['header']['blueScore']
+        require(height <= paid['prefix'], 'admission exceeded TB1 schedule')
+        for _ in range(height, paid['prefix']):
+            view = step(view)
+        self.admission = phase('ready', self.blocks['vote'])
+        return view
+
+    def execute(self, generator, config, meta, ports, prepared_child, advance):
+        from paid_qf1_run import main
+        paid, job, ready = meta['paid'], self.job, self.admission
+        actor_dir = config / 'paid'
+        def fee(index):
+            split = paid['split']
+            return dict(point=dict(transactionId=split['id'], index=index), output=split['transaction']['outputs'][index],
+                        accepting_daa=self.split_daa, payer_seed=str(actor_dir / 'funding.seed'), fee_cap=job['fee_cap'])
+        common = {k:job[k] for k in ('artifact','tokenizer','job')}
+        close = dict(**common, **{k:job[k] for k in ('decode_limit','max_leaves','deadline_exclusive')},
+                     quote=dict(funding_bond=paid['fundingBond'], valid_from=ready['daa'], deadline=job['quote_deadline'],
+                                limits=job['limits'], price_limits=job['price_limits']),
+                     owner_seed=str(actor_dir/'owner.seed'), funder_seed=str(actor_dir/'funding.seed'),
+                     accepted=ready['accepted'], beneficiary=ready['beneficiary'], accounting=ready['accounting'],
+                     nonce=list(os.urandom(32)), slot=0, close_funding=fee(5), program_funding=fee(6))
+        original = dict(stage='original', producer_seed=str(actor_dir/'producer.seed'), owner_seed=str(actor_dir/'owner.seed'),
+                        producer_bond=paid['producerBond'], fees=[fee(i) for i in (7,8,9)])
+        replay = dict(stage='replay', panel_seeds=paid['panelKeys'], fee=fee(10))
+        final = dict(stage='final', fees=[fee(i) for i in (11,12,13)])
+        result = self.work / 'paid-final'
+        argv = ['--fixture',str(generator),'--config',str(config),'--ports',*map(str,ports),'--preparation-child',prepared_child,
+                '--output',str(result),'--timeout',str(max(1,int(self.deadline-monotonic()))),'--max-blocks',str(job['max_blocks']),
+                '--min-free-bytes',str(self.floor),'--max-growth-bytes',str(self.growth)]
+        for name, body in [('close',close),('original',dict(**common,operation=original)),('replay',dict(**common,operation=replay)),
+                           ('final',dict(**common,operation=final))]:
+            path = actor_dir / (name+'.json')
+            with path.open('x') as out:
+                json.dump(body,out)
+            argv.extend(['--'+name,str(path)])
+        receipt = dict(genesis=meta['genesis'], admissionBlocks=self.blocks, classAdmission=ready, rpcPorts=ports,
+                       holderCount=4, preparationChild=prepared_child, feeSplit=paid['split']['id'], splitAcceptingDaa=self.split_daa)
+        with (self.work / 'paid-bootstrap.json').open('x') as out:
+            json.dump(receipt,out)
+        main(argv, advance)
+        return dict(**receipt, result=json.loads((result/'result.json').read_text()))

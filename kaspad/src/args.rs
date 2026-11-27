@@ -263,6 +263,9 @@ pub struct Args {
     pub palw_kernel_export_dir: Option<String>,
     /// Enrolled private bootstrap holder configuration and release outbox.
     pub palw_tb1_holder_dir: Option<String>,
+    /// Optional second independent holder in a local, three-node paid rehearsal.
+    #[cfg(feature = "private-integration-config")]
+    pub private_extra_tb1_holder_dir: Option<String>,
     /// **Lane KNODE**: a relay carries the `.palwresp` answers in this directory for open demands (`--palw-kernel-relay-dir`).
     pub palw_kernel_relay_dir: Option<String>,
     /// **Lane KNODE, DRILL ONLY**: kernel-route injections (`--palw-drill-kernel-inject`, repeatable; needs a drill salt).
@@ -1024,6 +1027,8 @@ impl Default for Args {
             palw_kernel_register_class_dry_run: false,
             palw_kernel_export_dir: None,
             palw_tb1_holder_dir: None,
+            #[cfg(feature = "private-integration-config")]
+            private_extra_tb1_holder_dir: None,
             palw_kernel_relay_dir: None,
             palw_drill_kernel_inject: Vec::new(),
             palw_drill_kernel_flood: 0,
@@ -4268,6 +4273,8 @@ impl Args {
             palw_kernel_post_job: m.get_one::<String>("palw-kernel-post-job").cloned().or(defaults.palw_kernel_post_job),
             palw_kernel_register_class: m.get_one::<String>("palw-kernel-register-class").cloned(),
             palw_kernel_register_class_dry_run: m.get_flag("palw-kernel-register-class-dry-run"),
+            #[cfg(feature = "private-integration-config")]
+            private_extra_tb1_holder_dir: None,
             palw_tb1_holder_dir: m.get_one::<String>("palw-tb1-holder-dir").cloned().or(defaults.palw_tb1_holder_dir),
             palw_kernel_export_dir: m.get_one::<String>("palw-kernel-export-dir").cloned().or(defaults.palw_kernel_export_dir),
             palw_kernel_relay_dir: m.get_one::<String>("palw-kernel-relay-dir").cloned().or(defaults.palw_kernel_relay_dir),

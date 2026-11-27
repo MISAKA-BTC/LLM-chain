@@ -18,7 +18,7 @@ from protected_inventory_acceptance import observe_transaction
 from protected_private_registration_run import retry_retained_sink, wait_until
 
 
-def quorum_support(rows, dirs, rounds, end_cut):
+def quorum_support(rows, dirs, rounds, end_cut, prefix=0):
     # Read the signed wire fields again from the bytes matched in each accepted
     # block. The chosen fee inputs alone do not establish common VSS ends.
     support = {}
@@ -30,7 +30,7 @@ def quorum_support(rows, dirs, rounds, end_cut):
         holder = int.from_bytes(packet[80:84], 'big')
         transcript = packet[84:148].hex()
         require(packet[148:212].hex() == end_cut and holder == row['slot'], 'Ready cites a different end or holder')
-        require(round_id in rounds and dealer < 3 and 6 < row['blueScore'] <= 13, 'Ready outside the planned set or window')
+        require(round_id in rounds and dealer < 3 and prefix + 6 < row['blueScore'] <= prefix + 13, 'Ready outside the planned set or window')
         record = support.setdefault((round_id, dealer), dict(transcript=transcript, holders=[]))
         require(record['transcript'] == transcript and holder not in record['holders'], 'conflicting or duplicate support')
         record['holders'].append(holder)
@@ -43,7 +43,16 @@ def quorum_support(rows, dirs, rounds, end_cut):
     return groups
 
 
-def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False, maturity_schedule=False, require_claim=False, producer_prefix=None, panels=False):
+def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False, maturity_schedule=False, require_claim=False, producer_prefix=None, panels=False, paid_job=None):
+    paid = None
+    if paid_job:
+        from paid_qf1_bootstrap import PaidBootstrap
+        require(profile == 'fow1-paid-qf1-v1' and quorum and not any((resume, producer, panels, maturity_schedule)),
+                'paid preparation requires a fresh isolated paid quorum')
+        paid = PaidBootstrap(paid_job, work)
+    require((profile == 'fow1-paid-qf1-v1') == bool(paid), 'paid profile requires --paid-job')
+    node_count = 3 if paid else 4
+    holder_nodes = [0, 1, 2, 0] if paid else list(range(4))
     if panels:
         require(require_claim, 'independent panels require a producer claim fixture')
     if producer_prefix:
@@ -80,7 +89,10 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
     expected = dict(genesisHash=meta['genesis'], consensusParamsId=meta['consensusParamsId'])
     node_args = ['--private-probe-salt=' + '1f' * 32, '--private-probe-tb1-dir=' + str(config),
                  '--testnet', '--netsuffix=12', '--nodnsseed', '--outpeers=0', '--disable-upnp', '--unsaferpc',
-                 '--nologfiles', '--ram-scale=0.15', '--palw-host-memory-budget=10737418240', '--palw-host-node-count=4']
+                 '--nologfiles', '--ram-scale=0.15', '--palw-host-memory-budget=10737418240', f'--palw-host-node-count={node_count}']
+    prefix = meta['paid']['prefix'] if paid else 0
+    if paid:
+        node_args.append(f"--storage-cap-bytes={paid.job['node_cap_bytes']}")
     if quorum:
         require(meta['registrationFromDaa'] == 1, 'quorum fixture requires tb1-short-v1 with registration at DAA 1')
     dirs = [config / f'holder-{i}' for i in range(4)]
@@ -105,11 +117,16 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                 require(json.loads(peers.read_bytes()) == addresses, 'saved VSS routes differ')
             else:
                 peers.write_text(json.dumps(addresses))
+        if paid:
+            sockets[3].close()
+        for i, directory in enumerate(dirs[:node_count]):
             for sock in sockets[i::4]:
                 sock.close()
             args = [*node_args, '--appdir=' + str(work / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
+            if paid and i == 0:
+                args.append('--private-probe-extra-tb1-holder=' + str(dirs[3]))
             if producer and i in seats:
                 seat, seed = seats[i]
                 args.extend(['--palw-produce' if i == 3 else '--palw-panel', '--utxoindex', '--enable-unsynced-mining', '--palw-producer-key=' + str(seed),
@@ -122,7 +139,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             clock.start_peer(f'peer-{i}', binary, args, heartbeat_permit=permit, heartbeat_nonce_dir=nonce_dir if permit else None)
         clock.seal(timeout=60)
         startup_deadline = time.monotonic() + 150
-        for port in ports[12:]:
+        for port in ports[12:12+node_count]:
             def ready():
                 clock._alive()
                 return connect(port)
@@ -132,8 +149,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         wait_until(time.monotonic()+30, lambda: all(c.call('getConnectedPeerInfo')['peerInfo'] for c in clients) or None)
         if not resume:
             wait_until(time.monotonic()+45, lambda: all(f'slot {i} completed 60 authenticated VSS transfers'
-                        in (clock.directory / f'peer-{i}.log').read_text() for i in range(4)) or None)
-        manifests = [json.loads((work / f'db-{i}/rfc12-private-probe-v1.json').read_bytes()) for i in range(4)]
+                        in (clock.directory / f'peer-{holder_nodes[i]}.log').read_text() for i in range(4)) or None)
+        manifests = [json.loads((work / f'db-{i}/rfc12-private-probe-v1.json').read_bytes()) for i in range(node_count)]
         require(all(m == manifests[0] and m['genesis'] == meta['genesis'] and m['skipProofOfWork'] is False
                     and m['consensusParamsId'] == meta['consensusParamsId'] for m in manifests), 'private policy mismatch')
         require((manifests[0]['retirement'] is not None) == (profile != 'tb1-v1'), 'unexpected settlement policy')
@@ -143,13 +160,13 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     'producer peers disagree on saved close')
         else:
             require(before and before['sink'] == (saved['terminalSink'] if resume else meta['genesis']), 'wrong starting sink')
-        for split in meta.get('splits', []):
+        for split in meta.get('splits', []) + ([meta['paid']['split']] if paid else []):
             reply = clients[0].call('submitTransaction', dict(transaction=split['transaction'], allowOrphan=False))
             require(reply['transactionId'] == split['id'], 'unexpected fee split transaction ID')
         if metal:
             worker = Path(__file__).with_name('tfo3-heartbeat-metal') / 'worker.py'
             gpu_log = stack.enter_context((work / 'nonce-worker.log').open('w'))
-            gpu = stack.enter_context(subprocess.Popen([sys.executable, worker, '--dir', nonce_dir, '--seconds', '230' if resume else '150',
+            gpu = stack.enter_context(subprocess.Popen([sys.executable, worker, '--dir', nonce_dir, '--seconds', str(paid.job['timeout']) if paid else ('230' if resume else '150'),
                                      '--hash-limit', str(1 << 32)], stdout=gpu_log, stderr=gpu_log))
             stack.callback(gpu.terminate)
         # H2 may withhold a second heartbeat in the same DAA relay slot.
@@ -161,6 +178,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                            and (not before or v['sink'] != before['sink']))
             retry_retained_sink(clients, views, relay_missing=True)
         def step(view, transaction_id=None):
+            if paid:
+                paid.check()
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
         if producer:
             from tb1_exec_window import observe_producer, replay_producer_prefix
@@ -171,16 +190,18 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         if resume:
             from tb1_exec_window import audit
             return audit(clock, clients, dirs, meta, saved, before, step, verifier_cut)
+        if paid:
+            before = paid.register(clients, expected, config, generator, meta, before, step)
         selected = []
         for _ in range(6):
             before = step(before)
             header = block_read(clients[0], before['sink'])['header']
-            require(header['blueScore'] == len(selected)+1 and header['powAlgoId'] == 8, 'unexpected selected heartbeat')
+            require(header['blueScore'] == prefix+len(selected)+1 and header['powAlgoId'] == 8, 'unexpected selected heartbeat')
             selected.append(before['sink'])
         split_acceptance = {}
         for split in meta.get('splits', []):
             evidence = [observe_transaction(c, dict(**expected, version=1, scanFromBlock=meta['genesis'],
-                                                    transactionId=split['id']), maximum_chain_blocks=6)
+                                                    transactionId=split['id']), maximum_chain_blocks=prefix+6)
                         for c in clients]
             require(len({e['acceptingBlock'] for e in evidence}) == 1, 'peers disagree on fee split acceptance')
             split_acceptance[split['id']] = evidence[0]['acceptingBlock']
@@ -201,7 +222,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             rows = {}
             # A quiet relay queue may flush on the next block. First check
             # that each holder's ordinary local mempool admitted its own row.
-            for i, client in enumerate(clients):
+            for i, node in enumerate(holder_nodes):
+                client = clients[node]
                 entries = client.call('getMempoolEntries', dict(includeOrphanPool=False, filterTransactionPool=False))['mempoolEntries']
                 local = [e for e in entries if published.get(e['transaction']['payload'], (None,))[0] == i]
                 points = json.loads((dirs[i] / 'ready-fees.json').read_text())['outpoints']
@@ -233,7 +255,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                       published.get(e['transaction']['payload']), e['fee']) for e in entries], file=sys.stderr)
             raise
         view = before
-        for blue in range(7, 13):
+        for blue in range(prefix+7, prefix+13):
             view = step(view)
             block = block_read(clients[0], view['sink'], transactions=True)
             require(block['header']['blueScore'] == blue, 'unexpected carrying height')
@@ -255,15 +277,15 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                                             maximum_chain_blocks=8) for c in clients]
             require(len({e['acceptingBlock'] for e in evidence}) == 1, 'peers disagree on Ready acceptance')
             row['acceptingBlock'] = evidence[0]['acceptingBlock']
-        groups = quorum_support(rows, dirs, meta['rounds'], before['sink']) if quorum else []
+        groups = quorum_support(rows, dirs, meta['rounds'], before['sink'], prefix) if quorum else []
         execution = None
         preparation = None
         if quorum:
             ready_cut = final
             blue = block_read(clients[0], ready_cut['sink'])['header']['blueScore']
-            for _ in range(blue, 13):
+            for _ in range(blue, prefix+13):
                 ready_cut = step(ready_cut)
-            require(block_read(clients[0], ready_cut['sink'])['header']['blueScore'] == 13, 'missed preparation parent')
+            require(block_read(clients[0], ready_cut['sink'])['header']['blueScore'] == prefix+13, 'missed preparation parent')
             packet = (b'TB1PRE01' + bytes([7, 7]) + (config / 'plan.borsh').read_bytes()).hex()
             funding = json.loads((dirs[0] / 'ready-fees.json').read_text())['preparation']['outpoint']
             def funded_preparation():
@@ -281,7 +303,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             preparation = wait_until(time.monotonic()+30, funded_preparation)
             carrying = step(ready_cut, preparation['transactionId'])
             block = block_read(clients[0], carrying['sink'], transactions=True)
-            require(block['header']['blueScore'] == 14 and any(tx['payload'] == packet for tx in block['transactions']),
+            require(block['header']['blueScore'] == prefix+14 and any(tx['payload'] == packet for tx in block['transactions']),
                     'preparation absent at scheduled blue score')
             payload = bytes.fromhex(block['transactions'][0]['payload'])
             extra = payload[19 + payload[18]:]
@@ -310,7 +332,11 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             change, = change_tx['outputs']
             accepting_daa = block_read(clients[0], final['sink'])['header']['daaScore']
             close_parent = step(final)
-            require(block_read(clients[0], close_parent['sink'])['header']['blueScore'] == 16, 'missed EXEC close parent')
+            require(block_read(clients[0], close_parent['sink'])['header']['blueScore'] == prefix+16, 'missed EXEC close parent')
+            if paid:
+                def advance(txid):
+                    return step(agreed(clients, expected), txid)
+                return paid.execute(generator, config, meta, ports[12:15], final['sink'], advance)
             signed = json.loads(subprocess.check_output([generator, '--build-close', config, profile, state_path,
                 carrying['sink'], states[0]['root'], close_parent['sink'], preparation['transactionId'],
                 json.dumps(change), str(accepting_daa)], timeout=45))
@@ -426,8 +452,10 @@ if __name__ == '__main__':
     for option in ('node', 'generator', 'work'):
         parser.add_argument('--'+option, type=Path, required=True)
     parser.add_argument('--metal', action='store_true', help='use the local bounded Metal nonce search')
-    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1'], default='tb1-native-v1')
+    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1', 'fow1-paid-qf1-v1'], default='tb1-native-v1')
     parser.add_argument('--maturity-schedule', action='store_true', help='pin later release deadlines in a fresh quorum genesis')
+    parser.add_argument('--paid-job', type=Path, help='fresh three-peer paid trial JSON with artifact, tokenizer, job, limits, '
+                        'price_limits, decode_limit, max_leaves, deadline_exclusive, quote_deadline, timeout, max_blocks, fee_cap, node_cap_bytes')
     parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
     parser.add_argument('--require-producer-claim', action='store_true', help='verify a new attempt claim on all four peers')
     parser.add_argument('--producer-prefix', type=Path, help='replay retained heartbeat bodies before a producer claim regression')
@@ -438,7 +466,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     source = args.resume_producer or args.resume_exec_window
     result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum,
-                 source.resolve(strict=True) if source else None, bool(args.resume_producer), args.maturity_schedule, args.require_producer_claim, args.producer_prefix, args.independent_panels)
+                 source.resolve(strict=True) if source else None, bool(args.resume_producer), args.maturity_schedule, args.require_producer_claim, args.producer_prefix, args.independent_panels, args.paid_job)
     (args.work / 'result.json').write_text(json.dumps(result, indent=2)+'\n')
     if args.require_producer_claim:
         require(result['acceptedAttempt'] is not None, 'bounded producer run ended without a verified attempt claim')

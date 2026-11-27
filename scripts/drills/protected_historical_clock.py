@@ -41,7 +41,7 @@ class ClockBarrierError(RuntimeError):
 
 class ProtectedHistoricalClock:
     def __init__(self, directory, genesis, genesis_ms, initial_ms, *, profile="protected-v3"):
-        if profile not in ("protected-v3", "tb1-v1", "tb1-native-v1", "tb1-short-v1"):
+        if profile not in ("protected-v3", "tb1-v1", "tb1-native-v1", "tb1-short-v1", "fow1-paid-qf1-v1"):
             raise ValueError("historical observation requires a supported private node profile")
         self.profile = profile
         directory = Path(directory)

@@ -36,7 +36,7 @@ from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, hash64, require
 
 
-def main():
+def main(argv=None, advance=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--fixture', type=Path, required=True)
     parser.add_argument('--config', type=Path, required=True)
@@ -49,7 +49,7 @@ def main():
     parser.add_argument('--max-blocks', type=int, required=True, help='maximum chain advance per submission')
     parser.add_argument('--min-free-bytes', type=int, default=12 * 1024**3)
     parser.add_argument('--max-growth-bytes', type=int, default=256 * 1024**2)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     require(len(set(args.ports)) == 3 and args.timeout > 0 and args.max_blocks > 0 and args.min_free_bytes > 0 and args.max_growth_bytes > 0,
             'three distinct local peers and positive budgets required')
     profile = 'fow1-paid-qf1-v1'
@@ -115,13 +115,17 @@ def main():
 
         def wait_state(client, condition, *params):
             previous = None
+            start = block_read(client, common_tip())['header']['blueScore']
             while True:
                 tip = common_tip()
                 if tip != previous:
+                    require(block_read(client,tip)['header']['blueScore'] - start <= args.max_blocks, 'state wait exceeded block budget')
                     audit = from_state(client, tip, '--read-paid-qf1', *params)
                     if condition(audit):
                         return tip, audit
                     previous = tip
+                if advance:
+                    advance(None)
                 time.sleep(0.25)
 
         def submit(stage, client, built):
@@ -132,6 +136,8 @@ def main():
             height = block_read(client, before)['header']['blueScore']
             ids = [client.call('submitTransaction', {'transaction':tx, 'allowOrphan':False})['transactionId'] for tx in txs]
             save(stage + '-submitted.json', {'before': before, 'transactionIds': ids, 'packet': built})
+            if advance:
+                advance(ids[-1])
             cursor = before
             while True:
                 tip = common_tip()
@@ -175,8 +181,11 @@ def main():
                 tip, audit = wait_state(client, lambda row: row['certificate'] is not None, close)
             else:
                 spec['operation']['original_block'] = str(original_block.resolve())
-                condition = (lambda row: row['draw'] and len(row['draw']) == 1) if stage == 'replay' else (lambda row: row['replayVerified'])
+                condition = (lambda row: row['draw'] and len(row['draw']) == 1) if stage == 'replay' else (lambda row: row['replayVerified'] and row['daa'] >= row['drawDeadline'])
                 tip, audit = wait_state(client, condition, close, claim)
+            if stage == 'replay' and 'panel_seeds' in spec['operation']:
+                seeds = spec['operation'].pop('panel_seeds')
+                spec['operation']['panel_seed'] = seeds[audit['draw'][0]]
             save(stage + '-before.json', audit)
             built = from_state(client, tip, '--execute-paid-qf1', save(stage + '-request.json',spec))
             if stage == 'original' and built.get('won') is False:

@@ -84,7 +84,7 @@ fn seed(path: &std::path::Path) -> Result<[u8; 32], Box<dyn std::error::Error>> 
     read(path, 32)?.try_into().map_err(|_| "expected a 32-byte signing seed".into())
 }
 
-fn randomness() -> std::io::Result<[u8; 32]> {
+pub(super) fn randomness() -> std::io::Result<[u8; 32]> {
     let mut bytes = [0; 32];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes)
@@ -492,6 +492,7 @@ pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]
         let claim = claim.parse()?;
         status["original"] = serde_json::json!(state.qf1_original_receipt(claim));
         status["draw"] = serde_json::json!(state.qf1_panel_draw(claim).map(|r| r.selected));
+        status["drawDeadline"] = serde_json::json!(state.qf1_panel_draw(claim).map(|r| r.deadline));
         status["approval"] = serde_json::json!(state.qf1_panel_approval_block(claim));
         status["replayVerified"] = serde_json::json!(
             state.qf1_court_outcome(claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::ReplayVerified)
