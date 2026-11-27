@@ -12,6 +12,25 @@ pub struct ProcessMemoryUsage {
     pub peak_reserved_bytes: u64,
 }
 
+/// Local scheduling priority assigned by the trusted worker supervisor.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum HostPriority {
+    #[default]
+    New = 0,
+    Ongoing = 1,
+    Panel = 2,
+    Court = 3,
+}
+
+/// Incremental host capacity reserved for ongoing work, Panel replay and Court
+/// material supply, respectively. Higher priorities may use all lower bands.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SharedHostAdmission {
+    pub priority: HostPriority,
+    pub reserved_bytes: [u64; 3],
+}
+
 pub struct ProcessMemoryBudget {
     capacity: u64,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -64,14 +83,26 @@ impl ProcessMemoryBudget {
         directory: &std::path::Path,
         check: Option<super::AdmissionCheck>,
     ) -> Result<Arc<Self>, String> {
+        Self::install_shared_admission(capacity, directory, check, None)
+    }
+
+    /// The first caller fixes the shared pool's bands. A caller without an
+    /// explicit policy joins an existing protected pool at the lowest priority.
+    pub fn install_shared_admission(
+        capacity: NonZeroU64,
+        directory: &std::path::Path,
+        check: Option<super::AdmissionCheck>,
+        admission: Option<SharedHostAdmission>,
+    ) -> Result<Arc<Self>, String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let shared = super::shared_budget::SharedBudget::open(directory, capacity.get(), check).map_err(|e| e.to_string())?;
+            let shared =
+                super::shared_budget::SharedBudget::open(directory, capacity.get(), check, admission).map_err(|e| e.to_string())?;
             Self::install_pool(Arc::new(Self { capacity: capacity.get(), shared: Some(shared), usage: Mutex::default() }))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (capacity, directory, check);
+            let _ = (capacity, directory, check, admission);
             Err("shared standalone host pool requires Linux or macOS".into())
         }
     }
@@ -105,6 +136,18 @@ impl ProcessMemoryBudget {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             _shared: shared,
         }))
+    }
+
+    /// Configured scheduling bands for this worker, including inherited bands.
+    pub fn shared_host_admission(&self) -> Option<SharedHostAdmission> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            self.shared.as_ref().map(|pool| pool.admission)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            None
+        }
     }
 
     pub fn usage(&self) -> ProcessMemoryUsage {

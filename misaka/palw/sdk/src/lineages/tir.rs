@@ -116,6 +116,18 @@ pub fn standalone_memory_limits_with_pool_check(
     directory: Option<&std::path::Path>,
     check: Option<misaka_palw_tir_exec::node::memory::AdmissionCheck>,
 ) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    standalone_memory_limits_with_admission(host, metal, heap, directory, check, None)
+}
+
+/// Install a local scheduling class and fixed reserve bands in the shared host ledger.
+pub fn standalone_memory_limits_with_admission(
+    host: Option<std::num::NonZeroU64>, metal: bool, heap: Option<u64>, directory: Option<&std::path::Path>,
+    check: Option<misaka_palw_tir_exec::node::memory::AdmissionCheck>,
+    admission: Option<misaka_palw_tir_exec::node::memory::SharedHostAdmission>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    if admission.is_some() && directory.is_none() {
+        return Err("priority reserves require a shared host pool directory".into());
+    }
     if directory.is_some() && host.is_none() {
         return Err("shared host pool requires a host budget".into());
     }
@@ -132,7 +144,7 @@ pub fn standalone_memory_limits_with_pool_check(
     }
     use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
     host.map(|cap| match directory {
-        Some(dir) => ProcessMemoryBudget::install_shared_checked(cap, dir, check),
+        Some(dir) => ProcessMemoryBudget::install_shared_admission(cap, dir, check, admission),
         None => ProcessMemoryBudget::install(cap),
     })
     .transpose()

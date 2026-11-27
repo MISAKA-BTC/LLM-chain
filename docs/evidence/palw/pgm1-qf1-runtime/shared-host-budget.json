@@ -38,5 +38,28 @@
   "crash_recovery_test": "node::memory::shared_budget::tests::workers_share_capacity_and_recover_after_process_death",
   "crash_recovery_result": "7 bytes in a child process and 4 bytes in its parent saturate an 11-byte pool. One further byte is refused. Killing the child makes exactly 7 bytes available to the parent.",
   "composite_race_test": "a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candidate_runs",
-  "platform": "macOS"
+  "platform": "macOS",
+  "priority_bands": {
+    "capacity_bytes": 2147483648,
+    "admission": {
+      "court_reserved_bytes": 33554432,
+      "ongoing_reserved_bytes": 33554432,
+      "panel_reserved_bytes": 2034237440,
+      "priority": "Panel"
+    },
+    "new_capacity_bytes": 46137344,
+    "concurrent_refusals": {
+      "new_defaults": "Error: \"<model>: tir-weight-placement: shared TIR host pool priority New requested 67108864 bytes, 46137344 available of 2147483648\"",
+      "new_explicit": "Error: \"<model>: tir-weight-placement: shared TIR host pool priority New requested 67108864 bytes, 46137344 available of 2147483648\"",
+      "mismatched": "Error: \"host pool priority reserves differ from its configuration\"",
+      "old_client": "Error: \"invalid host pool configuration\""
+    },
+    "panel_replay": {
+      "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+      "host_peak_reserved_bytes": 1563117412,
+      "leases_remaining_after_exit": 0,
+      "complete_replay": true
+    },
+    "scope": "Same-user CLI processes sharing one private pool. A locally assigned Panel-priority CPU verifier held its placement while two new jobs, a client with a conflicting policy, and a pre-priority binary requested admission. Verifier tokens, Stop, Readout, roots and Ticket matched the reference."
+  }
 }

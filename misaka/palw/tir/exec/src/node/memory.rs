@@ -5,7 +5,7 @@
 mod process_budget;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod shared_budget;
-pub use process_budget::{ProcessMemoryBudget, ProcessMemoryUsage};
+pub use process_budget::{HostPriority, ProcessMemoryBudget, ProcessMemoryUsage, SharedHostAdmission};
 
 use std::sync::{Arc, OnceLock};
 

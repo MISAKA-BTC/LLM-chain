@@ -275,6 +275,24 @@ A live file lock owns each reservation. After a process exits, the next admissio
 can reclaim its records. The per-process peak counter reports that process's
 reservations. System page cache and other programs' memory use are outside this pool.
 
+The supervisor can set aside host bytes for previously accepted work, Panel
+replay and Court material supply. With `--host-pool-dir`, the option
+`--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>`
+sets the worker's priority and the three incremental reserves. The first
+worker fixes those reserves for that pool. Subsequent workers may supply
+matching values or omit the option to join at `new` priority. Pools
+initialized without reserves retain their original configuration format.
+Older workers refuse to enter a pool with protected capacity.
+
+New jobs collectively may use capacity minus all three reserves. Ongoing
+work and new jobs together may also use the ongoing reserve. Panel workers
+may use the remaining capacity up to the Court reserve. Court workers may
+use the full pool. Every allocation checks these limits against live leases
+under the directory lock. No existing lease is revoked. Priority applies
+only to host allocation by cooperating processes launched by the local
+supervisor. Native claim authentication and duty selection remain with the node.
+[Concurrent 8B replay and new-job admissions](../../../evidence/palw/pgm1-qf1-runtime/shared-host-budget.json)
+
 ## 11. Batched QF1 prefill
 
 The `replay`, `trace` and `replay-tiles` commands stream the JSON array of

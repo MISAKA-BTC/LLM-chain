@@ -311,6 +311,7 @@ struct RunOptions<'a> {
     projection_cache: Option<u64>,
     host_bytes: Option<std::num::NonZeroU64>,
     host_pool: Option<&'a Path>,
+    host_admission: Option<misaka_palw_tir_exec::node::memory::SharedHostAdmission>,
     expected: Option<(u32, [u8; 32])>,
 }
 
@@ -335,6 +336,20 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, dir, rest @ ..] if flag == "--host-pool-dir" && options.host_pool.is_none() => {
                     options.host_pool = Some(Path::new(dir));
+                    rest
+                }
+                [flag, class, ongoing, panel, court, rest @ ..] if flag == "--host-pool-admission" && options.host_admission.is_none() => {
+                    use misaka_palw_tir_exec::node::memory::{HostPriority, SharedHostAdmission};
+                    let priority = match class.as_str() {
+                        "new" => HostPriority::New,
+                        "ongoing" => HostPriority::Ongoing,
+                        "panel" => HostPriority::Panel,
+                        "court" => HostPriority::Court,
+                        _ => return Err("expected host pool priority new, ongoing, panel or court".into()),
+                    };
+                    options.host_admission = Some(SharedHostAdmission {
+                        priority, reserved_bytes: [ongoing.parse()?, panel.parse()?, court.parse()?],
+                    });
                     rest
                 }
                 [flag, size, rest @ ..] if flag == "--prefill-batch" && options.prefill_batch.is_none() => {
@@ -583,8 +598,8 @@ fn replay(
         let opening = open_control.clone();
         Some(Arc::new(move || execution.get().or(opening.as_ref()).map_or(Ok(()), RunControl::check)))
     } else { None };
-    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool_check(
-        options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool, ledger_check,
+    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_admission(
+        options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool, ledger_check, options.host_admission,
     )?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
     let thermal_start = misaka_palw_tir_exec::fused::metal::host_thermal_state();
@@ -811,6 +826,11 @@ fn replay(
         "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
         "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
     });
+    if let Some(admission) = host.as_ref().and_then(|p| p.shared_host_admission()) {
+        let [ongoing, panel, court] = admission.reserved_bytes;
+        report["shared_host_admission"] = json!({"priority":format!("{:?}",admission.priority),
+            "ongoing_reserved_bytes":ongoing,"panel_reserved_bytes":panel,"court_reserved_bytes":court});
+    }
     report["metal_fallback_input_bytes"] = json!(misaka_palw_tir_exec::fused::metal::metal_fallback_input_bytes());
     if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
     if let Some(p) = &provider {
@@ -1089,8 +1109,8 @@ fn main() -> Result<()> {
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",
