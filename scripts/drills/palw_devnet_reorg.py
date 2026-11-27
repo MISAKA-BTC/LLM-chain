@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-from misaka_wrpc_json import WsRpc
+from misaka_wrpc_json import PaidPeerRpc, WsRpc
 from palw_devnet import peers
 from palw_devnet_volume import S3_FREE_FLOOR, volume_writer
 from palw_devnet_run import latest
@@ -29,9 +29,10 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def connect(port, timeout=6):
+def connect(port, timeout=6, *, paid=False):
     try:
-        return WsRpc('127.0.0.1', port, timeout=timeout)
+        client = PaidPeerRpc if paid else WsRpc
+        return client('127.0.0.1', port, timeout=timeout)
     except OSError:
         return None
 

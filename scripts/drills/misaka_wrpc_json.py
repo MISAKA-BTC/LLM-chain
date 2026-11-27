@@ -88,6 +88,29 @@ class WsRpc:
             pass
 
 
+class PaidPeerRpc:
+    """Keep a slow paid replay alive across timeouts on read-only chain identity RPCs."""
+
+    def __init__(self, host, port, timeout=60):
+        self.host, self.port, self.timeout = host, port, timeout
+        self.client = WsRpc(host, port, timeout=timeout)
+
+    def call(self, method, params=None):
+        attempts = 3 if method in ('getBlockDagInfo', 'getPalwNodeStatus') else 1
+        for attempt in range(attempts):
+            try:
+                return self.client.call(method, params)
+            except socket.timeout:
+                self.client.close()
+                if attempt + 1 == attempts:
+                    raise
+                # An interrupted frame cannot be resumed by sending another request on this socket.
+                self.client = WsRpc(self.host, self.port, timeout=self.timeout)
+
+    def close(self):
+        self.client.close()
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("WRPC_PORT", "26314"))
     c = WsRpc(port=port)

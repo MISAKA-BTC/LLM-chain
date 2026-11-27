@@ -32,7 +32,7 @@ import subprocess
 import tempfile
 import time
 
-from misaka_wrpc_json import WsRpc
+from misaka_wrpc_json import PaidPeerRpc
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, hash64, require
 
@@ -94,7 +94,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
         return path
 
     with ExitStack() as stack:
-        clients = [stack.enter_context(closing(WsRpc('127.0.0.1', p))) for p in args.ports]
+        clients = [stack.enter_context(closing(PaidPeerRpc('127.0.0.1', p))) for p in args.ports]
         plan = run('--describe')
         genesis = plan['genesis']
         for c in clients:
