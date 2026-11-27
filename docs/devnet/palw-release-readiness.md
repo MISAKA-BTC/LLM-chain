@@ -52,6 +52,10 @@ P0の残件は既存VM生成経路の予約への接続、保存理由・復元�
 
 ### Step 1（Round 22）進行中
 
+- `e7eb59eb2` では価格式付きescrowを、原claimの記録とlotからclaimへの逆引きの両方で照合する。回収計画に指定できる額を、存続中のclaim義務と予算義務の大きい方までに制限した。通常のattemptからできたlotで、別claim・別index・予算終了後に廃止審査だけで凍結された余剰への指定を拒否した。
+- `6a0214d97` では隔離profileのCourt指名と先行commitのrevealに同じ受取資格検査を適用した。異なるbondに同一operator IDを登録できた履歴で、被裁定者の別bondを拒否し、別operatorの先行commitをrevealしたブロックのdelta逆適用・再適用で各親子のstate rootが一致した。operator IDの一致を検査するもので、異なる鍵同士の実所有者を推定しない。
+- 下記Step 1のcargo設定でpackageとfilterを `-p kaspa-consensus-core --lib bmr1 -- --test-threads=1` に置き換え、`--features evm` は外した。最終ビルドで11件成功、0.47秒、終了コード0。同じ実行ファイルを `rcore_s7_reporter --test-threads=1` で実行し16件成功、0.03秒、終了コード0（1件共通）。受取資格fixtureは100 sompi回収済みの裁定記録を入力とする。実際の元本減額から支出可能な出力・burnまでの通算は未検証。
+
 - `4a04b2015` は廃止審査対象のlotごとに、減額予定を順に適用した後の原資予約額とbond元本残高を算出する。同一bondに属するPanelとMinerの用途分離、対象モデル外の資金、既存登録lotを短時間fixtureで確認した。coreの `bmr1` 10件が0.51秒、終了コード0。実際のCourt回収と支払・burnは未接続。
 
 - `3859d0c34` は `consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs` を更新。隔離genesisの通常ブロックテンプレートと選択状態のfoldで、測定参照あり・なしの両方について、同一モデルの初回登録、MOE3市場の原子作成、登録者担保lotを照合した。2票のcarrierと3票のNOでは登録・市場が成立せず、期限切れ・kernel不一致の提案は開かれなかった。genesisモデルの停止・解除、登録差分の逆適用、DBのcheckpointからのコールド再起動、再承認時の市場の一意性も確認した。
