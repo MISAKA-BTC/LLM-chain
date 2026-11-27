@@ -456,12 +456,14 @@ def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, 
         finally:
             os.close(fd)
         cached = work / f"reused-{role}"
-        # Cache-only replay needs no scratch allocation, even for multiple records.
+        # Cache-only replay holds the mapped weights but needs no file KV for any record.
         success = run(worker, *batch, "--batch-checkpoint-bytes", budget, "--publish-job", cached,
-                      "--scratch-pool-directory", work, "--scratch-pool-bytes", 1)
+                      "--scratch-pool-directory", work, "--scratch-pool-bytes", 1,
+                      "--host-pool-directory", work, "--host-pool-bytes", common[0].stat().st_size)
         assert success.stderr.count("restored batch record=") == 2
         report = json.loads((cached / "report.json").read_bytes())
         assert report["records"] == expected and report["file_kv"] == [{"restored_complete_record": True}]*2
+        assert report["host_placement"]["worker_peak_reserved_bytes"] == common[0].stat().st_size
         original = files[0].read_bytes()
         files[0].write_bytes(original[:-1])
         run(worker, *batch, "--publish-job", denied, should_pass=False)
@@ -695,6 +697,35 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert json.loads((panel / "report.json").read_bytes())["scratch_pool_capacity_bytes"] == largest
     assert sorted(p.name for p in panel.iterdir()) == ["report.json"]
     assert json.loads((panel / "report.json").read_bytes())["records"] == products["records"]
+    # Mapped weights stay charged across records; file-KV host payload is returned between them.
+    peak_host = artifact.stat().st_size + max(kv["host_payload_bytes"] for kv in sealed["file_kv"])
+    for limit in (peak_host - 1, peak_host):
+        host_pool = work / f"host-pool-{limit}"
+        host_pool.mkdir()
+        dest = work / f"host-job-{limit}"
+        host_args = [*common, "--prompts", jobs, "--publish-job", dest, "--host-pool-directory", host_pool,
+                     "--host-pool-bytes", limit]
+        result = run(worker, *host_args, should_pass=limit == peak_host)
+        if limit == peak_host:
+            report = json.loads((dest / "report.json").read_bytes())
+            assert report["host_placement"] == dict(pool_capacity_bytes=limit, worker_peak_reserved_bytes=limit,
+                                                    worker_remaining_reserved_bytes=0, priority="New", reserved_bands_bytes=[0, 0, 0])
+            assert report["records"] == products["records"]
+        else:
+            assert "tir-decoder-kv" in result.stderr and not dest.exists()
+    # A trusted supervisor fixes priority bands in the shared QF1 ledger before dispatch.
+    parent = work / "protected-host"
+    ledger = parent / "pgm1-host-pool-v1"
+    ledger.mkdir(mode=0o700, parents=True)
+    bands = [0, peak_host, 1]
+    (ledger / "capacity").write_bytes(struct.pack("<Q8sQQQ", peak_host + 1, b"PGM1RES1", *bands))
+    target = work / "protected-replay"
+    args = [*replay_job[:-1], target, "--host-pool-directory", parent, "--host-pool-bytes", peak_host + 1]
+    assert "priority New" in run(worker, *args, should_pass=False).stderr and not target.exists()
+    run(worker, *args, "--host-pool-priority", "panel")
+    report = json.loads((target / "report.json").read_bytes())
+    assert report["host_placement"]["priority"] == "Panel" and report["host_placement"]["reserved_bands_bytes"] == bands
+    assert report["records"] == products["records"]
     for host, disk in [(0, 1 << 20), (1 << 20, 0)]:
         output = work / f"undersized-{host}"
         failed = run(worker, artifact, *pinned_frame, "--prompts", jobs, "--publish-job", output,

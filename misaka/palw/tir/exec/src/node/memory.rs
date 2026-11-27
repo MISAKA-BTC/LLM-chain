@@ -32,6 +32,12 @@ pub(super) fn standalone_weight_lease(bytes: u64) -> Result<Option<TirMemoryLeas
     RESERVER.get().and_then(|r| r.standalone.as_ref()).map(|pool| pool.reserve("tir-weight-placement", bytes)).transpose()
 }
 
+/// Charge the file-backed decoder KV payload when its worker installed a standalone host ledger.
+pub fn standalone_decoder_kv_lease(bytes: u64) -> Result<TirMemoryLeaseV1, String> {
+    let pool = RESERVER.get().and_then(|r| r.standalone.as_ref()).ok_or("decoder KV requires an installed host pool")?;
+    pool.reserve("tir-decoder-kv", bytes)
+}
+
 /// Installed once by the daemon. The callback must reserve before returning and its
 /// owned guard must release on Drop. No consensus flag, object or price is changed.
 pub fn set_tir_memory_reserver_v1(reserver: TirMemoryReserverV1) -> bool {

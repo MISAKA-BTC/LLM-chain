@@ -75,15 +75,36 @@ impl ProcessMemoryBudget {
         check: Option<super::AdmissionCheck>,
         admission: Option<SharedHostAdmission>,
     ) -> Result<Arc<Self>, String> {
+        Self::install_shared_policy(capacity, directory, check, admission, admission.unwrap_or_default().priority)
+    }
+
+    /// Join the configured reserve bands using the scheduling priority assigned by the local operator.
+    pub fn join_shared_priority(
+        capacity: NonZeroU64,
+        directory: &std::path::Path,
+        check: Option<super::AdmissionCheck>,
+        priority: super::HostPriority,
+    ) -> Result<Arc<Self>, String> {
+        Self::install_shared_policy(capacity, directory, check, None, priority)
+    }
+
+    fn install_shared_policy(
+        capacity: NonZeroU64,
+        directory: &std::path::Path,
+        check: Option<super::AdmissionCheck>,
+        admission: Option<SharedHostAdmission>,
+        priority: super::HostPriority,
+    ) -> Result<Arc<Self>, String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let shared =
-                crate::shared_pool::ledger::SharedBudget::open(directory, capacity.get(), check, admission).map_err(|e| e.to_string())?;
+            let mut shared = crate::shared_pool::ledger::SharedBudget::open(directory, capacity.get(), check, admission)
+                .map_err(|e| e.to_string())?;
+            shared.admission.priority = priority;
             Self::install_pool(Arc::new(Self { capacity: capacity.get(), shared: Some(shared), usage: Mutex::default() }))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (capacity, directory, check, admission);
+            let _ = (capacity, directory, check, admission, priority);
             Err("shared standalone host pool requires Linux or macOS".into())
         }
     }

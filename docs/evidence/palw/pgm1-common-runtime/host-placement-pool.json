@@ -1,0 +1,60 @@
+{
+  "capacity_bytes": 315004672,
+  "protected_bands": [
+    0,
+    134375424,
+    0
+  ],
+  "unoccupied_panel_band_bytes": 134375424,
+  "before_panel": "tir-weight-placement: shared TIR host pool priority New requested 134217728 bytes, 0 available of 315004672",
+  "simultaneous_lease_bytes": [
+    157696,
+    292992,
+    134217728,
+    180336256
+  ],
+  "third_worker": "tir-weight-placement: shared TIR host pool priority New requested 180336256 bytes, 0 available of 315004672",
+  "killed_producer_exit": -9,
+  "after_retry": {
+    "dense": {
+      "host": {
+        "pool_capacity_bytes": 315004672,
+        "priority": "New",
+        "reserved_bands_bytes": [
+          0,
+          134375424,
+          0
+        ],
+        "worker_peak_reserved_bytes": 180629248,
+        "worker_remaining_reserved_bytes": 0
+      },
+      "weight_placement_bytes": 180336256,
+      "kv_host_bytes": 292992,
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "metal_calls": 26070
+    },
+    "moe": {
+      "host": {
+        "pool_capacity_bytes": 315004672,
+        "priority": "Panel",
+        "reserved_bands_bytes": [
+          0,
+          134375424,
+          0
+        ],
+        "worker_peak_reserved_bytes": 134375424,
+        "worker_remaining_reserved_bytes": 0
+      },
+      "weight_placement_bytes": 134217728,
+      "kv_host_bytes": 157696,
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "metal_calls": 8688
+    }
+  },
+  "ledger_wait": {
+    "exit": 124,
+    "diagnostic": "palw-tir-generate: host admission: decoder execution deadline exceeded"
+  },
+  "scope": "M1 Max. SmolLM2-135M mapped producer and tiny Japanese Mixtral streamed Metal Panel. The shared ledger accounts for logical weight placement and file-backed KV host payload. Worker RSS and output storage are separate measurements.",
+  "validation": "Both completed records, including four roots and Ticket, equaled the independently saved reference records. The retried producer Readout matched byte for byte. No failed job was published and all leases were released."
+}

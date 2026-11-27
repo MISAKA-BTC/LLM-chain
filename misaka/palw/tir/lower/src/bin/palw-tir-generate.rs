@@ -26,6 +26,17 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[cfg(feature = "node-runtime")]
+fn host_priority(value: &str) -> Result<misaka_palw_tir_exec::shared_pool::HostPriority, String> {
+    use misaka_palw_tir_exec::shared_pool::HostPriority;
+    match value {
+        "new" => Ok(HostPriority::New),
+        "ongoing" => Ok(HostPriority::Ongoing),
+        "panel" => Ok(HostPriority::Panel),
+        _ => Err("expected new, ongoing, or panel".into()),
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "palw-tir-generate", about = "Greedy generation with a PALWTIR1 artifact on the typed backend")]
 struct Args {
@@ -40,6 +51,18 @@ struct Args {
     /// Run eligible kernels on Metal with this device buffer budget in bytes.
     #[arg(long)]
     metal_buffer_bytes: Option<std::num::NonZeroU64>,
+    /// Share host placement reservations with workers using this directory (including QF1).
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires_all = ["host_pool_bytes", "kv_disk_bytes"])]
+    host_pool_directory: Option<PathBuf>,
+    /// Total host pool capacity for weight placement and the live file-backed KV payload.
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires = "host_pool_directory")]
+    host_pool_bytes: Option<std::num::NonZeroU64>,
+    /// Scheduling priority assigned by the local supervisor in an existing host pool (new, ongoing, panel).
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires = "host_pool_directory", value_parser = host_priority)]
+    host_pool_priority: Option<misaka_palw_tir_exec::shared_pool::HostPriority>,
     /// Directory for cooperating GPU workers on the same device.
     #[arg(long, requires_all = ["publish_job", "metal_buffer_bytes", "device_pool_bytes"])]
     device_pool_directory: Option<PathBuf>,
@@ -723,9 +746,11 @@ fn run_loaded(
         let exists = cached.as_ref().map(|(path, _)| path.try_exists()).transpose().map_err(|e| e.to_string())?.unwrap_or(false);
         #[cfg(feature = "node-runtime")]
         let reuse = exists && !selected && !a.open_trace_tile.iter().any(|&[r, _, _]| r as usize == record);
-        // Drop the scratch lease after the executor closes its private KV file.
+        // Release the KV reservations after the executor drops the pager.
         #[cfg(feature = "node-runtime")]
         let _scratch_lease;
+        #[cfg(feature = "node-runtime")]
+        let _kv_host_lease;
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let mut exec = DecoderSession::new(exec);
@@ -738,8 +763,16 @@ fn run_loaded(
                 .checked_add(a.new_tokens.saturating_sub(1))
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or("KV position count overflow")?;
-            if let (Some(directory), Some(capacity)) = (&a.scratch_pool_directory, a.scratch_pool_bytes) {
-                let kv = misaka_palw_tir_exec::node::qf1::kv_spill_capacity(plan, positions).map_err(|e| e.to_string())?;
+            let kv = (a.host_pool_bytes.is_some() || a.scratch_pool_bytes.is_some())
+                .then(|| misaka_palw_tir_exec::node::qf1::kv_spill_capacity(plan, positions))
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            if let Some(kv) = &kv
+                && a.host_pool_bytes.is_some()
+            {
+                _kv_host_lease = misaka_palw_tir_exec::node::memory::standalone_decoder_kv_lease(kv.host_payload_bytes)?;
+            }
+            if let (Some(kv), Some(directory), Some(capacity)) = (&kv, &a.scratch_pool_directory, a.scratch_pool_bytes) {
                 let signal = control.clone();
                 _scratch_lease = misaka_palw_tir_exec::shared_pool::reserve_scratch(
                     directory,
@@ -1143,7 +1176,33 @@ fn main() {
                 .map_err(|e| format!("GPU admission: {e}"))?,
             );
         }
+        #[cfg(feature = "node-runtime")]
+        let host_pool = if let (Some(dir), Some(capacity)) = (&a.host_pool_directory, a.host_pool_bytes) {
+            let signal = control.clone();
+            Some(
+                misaka_palw_tir_exec::node::memory::ProcessMemoryBudget::join_shared_priority(
+                    capacity,
+                    dir,
+                    Some(std::sync::Arc::new(move || signal.check())),
+                    a.host_pool_priority.unwrap_or_default(),
+                )
+                .map_err(|e| format!("host admission: {e}"))?,
+            )
+        } else {
+            None
+        };
         let mut report = run(&a, &control)?;
+        #[cfg(feature = "node-runtime")]
+        if let Some(pool) = host_pool {
+            let usage = pool.usage();
+            report["host_placement"] = serde_json::json!({
+                "pool_capacity_bytes": a.host_pool_bytes,
+                "worker_peak_reserved_bytes": usage.peak_reserved_bytes,
+                "worker_remaining_reserved_bytes": usage.reserved_bytes,
+                "priority": format!("{:?}", a.host_pool_priority.unwrap_or_default()),
+                "reserved_bands_bytes": pool.shared_host_admission().unwrap_or_default().reserved_bytes
+            });
+        }
         if let Some(capacity) = a.device_pool_bytes {
             report["metal"]["shared_pool_capacity_bytes"] = serde_json::json!(capacity.get());
         }

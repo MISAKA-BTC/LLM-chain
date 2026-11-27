@@ -340,6 +340,10 @@ CLI の終了コードは一致が 0、資料不足・別試行・別 token 等�
 M1 Max で実重みの SmolLM2 と Mixtral を各一回ずつ、CPU で生成し Metal で再実行した。両役割で 2 位置処理後に SIGINT を送ると、3.42～9.87 ms で終了し、公開先と一時ディレクトリは残らなかった。同じ公開先で先頭から再試行し、常駐 KV で記録した四 Root・Ticket・Readout と照合した。KV ファイルの実割当は Dense が 2,514,944 バイト、MoE が 901,120 バイト。CPU 生成と Panel 再実行の所要時間はそれぞれ Dense が 46.07 秒と 33.95 秒、MoE が 23.78 秒と 32.44 秒だった。同じ実機で QF1 も実行中の測定である。[ジョブ別の計測値と条件](../../../evidence/palw/pgm1-common-runtime/managed-file-kv.json)
 
 
+ファイル KV を使う共通 worker は `--host-pool-directory DIR --host-pool-bytes TOTAL` で QF1 と同じホスト台帳に参加できる。重みをマップする場合はファイル長、ストリームする場合は配置予算を、モデルを保持する間だけ予約する。各レコードの実行前に KV ページャの生存 window とチェックサムのバイト数を加え、ページャの終了時に返す。完了済みレコードだけの復元は重みの予約だけで実行できる。`host_placement` は worker 自身の予約ピークと実行後残量を返す。これは重みと KV の論理配置量であり、プロセスの RSS・Trace・出力バッファはそれぞれ別に計測する。
+
+既存台帳の優先枠はローカルの管理者が設定する。worker の既定は `new`。継続ジョブは `--host-pool-priority ongoing`、検証用 Panel は `--host-pool-priority panel` で設定済みの枠を継承できる。この指定はローカルのスケジューリングにだけ使用する。M1 Max の試験では、SmolLM2 の生成とストリーム配置の日本語 Mixtral Panel が 315,004,672 B の枠を共有した。Panel 用に残した容量への新規生成の割り込み、使用中の過剰予約、ロック待ちの期限超過を拒否し、生成プロセスを強制終了した後に同じ出力先で完了した。[台帳の予約量・優先枠・Ticket](../../../evidence/palw/pgm1-common-runtime/host-placement-pool.json)
+
 一時 KV ファイルを使う worker に `--scratch-pool-directory DIR --scratch-pool-bytes TOTAL` を指定すると、QF1 と同じ台帳で一時ファイルの論理バイト数を制限できる。各レコードは実入力長・生成上限・モデルの KV 形状から必要量を求め、ファイル作成前に予約する。レコードの終了で予約を解放し、完了済みレコードの復元では新規予約を消費しない。ファイルシステムでの実割当はブロックサイズに依存するため別に測定する。
 
 SmolLM2 生成の 2,511,360 バイトと Mixtral Panel の 901,120 バイトで合計 3,412,480 バイトの枠を使い切り、3 番目のジョブを空き 0 で拒否した。生成側の強制終了後に再予約でき、両ジョブの全レコードが CPU の記録に一致した。台帳ロックを保持した試験では 5 秒の期限で未公開のまま終了した。[論理量・実割当・期限と Ticket](../../../evidence/palw/pgm1-common-runtime/scratch-pool-jobs.json)
