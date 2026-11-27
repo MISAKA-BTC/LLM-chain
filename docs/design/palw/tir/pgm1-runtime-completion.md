@@ -65,6 +65,8 @@ SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予
 
 `--record-resources` は worker ごとに OS が計上したストレージの累積読み書きも採取する。macOS は Darwin の process rusage、Linux は /proc の read_bytes・write_bytes を用いる。soak レポートの `storage_read_bytes.interval_bytes` と `storage_write_bytes.interval_bytes` は初回と最終のレコード境界の差で、境界を取得できなければ null になる。モデルを開く前後や公開完了後まで含むプロセス全期間の I/O、システム全体の SSD 書き込み量はこの差からは分からない。
 
+生成側と Panel がローカルの job を公開し終えると、`--record-resources` は `decoder publication` を標準エラーに記録する。`worker_to_publication_us` は引数解析直後から、結果を排他的に配置して親ディレクトリの同期が成功するまでの経過時間。`finish_report_us` は最終レポートの組み立て、`publish_us` はファイル同期・設定された保持予算の確保・配置とディレクトリ同期に要した時間である。チェーンの claim 受付や受賞には別の時計を使う。macOS の小規模 CPU 試験（6 件、408 位置）で、生成側 2.623 秒・Panel 2.549 秒で同期を完了し、公開処理は両者とも約 18 ms だった。[各境界・公開後の OS 観測値](../../../evidence/palw/pgm1-common-runtime/local-publication-io.json)
+
 同じキャッシュ設定を使った実採掘入力の Panel 再実行でも、CPU 原本の全位置、Readout、生成列、四 Root・Ticket が一致した。モデルを持たない検査器で End を照合し、キャッシュが有効なまま両系列の局所検査まで通った。[元の試行、キャッシュ使用量、開示と照合](../../../evidence/palw/pgm1-common-runtime/hybrid-framed-panel.json)
 
 ### 同じ Llama 系列への別サイズの追加

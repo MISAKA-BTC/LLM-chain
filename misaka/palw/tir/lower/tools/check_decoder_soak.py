@@ -129,6 +129,7 @@ def audit(quality, jobs, trial, log):
             require(ref["ticket"] == result["work"]["ticket"] and ref["integer"]["ids"] == result["output_ids"],
                     f"historical reference differs at record {index}")
     samples = {"producer": [], "panel": []}
+    publications = {}
     with log.open() as source:
         for line in source:
             if line.startswith("decoder resources "):
@@ -137,6 +138,17 @@ def audit(quality, jobs, trial, log):
                 require(role in samples and row["completed_records"] == len(samples[role]) and
                         row["total_records"] == len(records), "missing or out-of-order resource sample")
                 samples[role].append(row)
+            elif line.startswith("decoder publication "):
+                event = json.loads(line.removeprefix("decoder publication "))
+                role = event["role"]
+                require(role in samples and role not in publications and len(samples[role]) == len(records) + 1,
+                        "duplicate or out-of-order publication")
+                durations = [event[k] for k in ("finish_report_us", "publish_us", "worker_to_publication_us")]
+                require(all(type(d) is int and d >= 0 for d in durations) and
+                        durations[2] >= sum(durations[:2]) + samples[role][-1]["elapsed_ms"] * 1000,
+                        "invalid publication times")
+                publications[role] = event
+    require(not publications or set(publications) == set(samples), "missing publication event")
     for role, rows in samples.items():
         require(len(rows) == len(records) + 1, f"incomplete {role} samples")
         if "published_storage" in trial:
@@ -144,7 +156,7 @@ def audit(quality, jobs, trial, log):
     prefixes = count_prefill_prefixes(trial["decoder_spec"]["attempt_frame"], records)
     require(prefixes["input_positions"] == sum(result["input_tokens"] for result in attempts),
             "reported input positions differ from framed workload")
-    return {"prefill_prefixes": prefixes, "records": len(records), "matched_reference_tickets": len(quality["framed"]),
+    return {"publication": publications or None, "prefill_prefixes": prefixes, "records": len(records), "matched_reference_tickets": len(quality["framed"]),
             "decisions": sum(len(result["output_ids"]) for result in attempts),
             "positions": sum(result["input_tokens"] + len(result["output_ids"]) - 1 for result in attempts),
             "boundaries": {role: boundary_usage(rows) for role, rows in samples.items()}, "samples": samples}

@@ -1293,6 +1293,8 @@ fn main() {
         if let Some(capacity) = a.device_pool_bytes {
             report["metal"]["shared_pool_capacity_bytes"] = serde_json::json!(capacity.get());
         }
+        #[cfg(feature = "node-runtime")]
+        let finish_start = Instant::now();
         if a.publish_job.is_some() {
             job_output::finish(
                 a.out.as_deref().ok_or("missing staged report path")?,
@@ -1324,8 +1326,20 @@ fn main() {
                 }
                 Ok(())
             };
+            let publish_start = Instant::now();
             publication::publish(stage, dest, || control.check().map_err(std::io::Error::other), retain)
                 .map_err(|e| format!("publishing {}: {e}", dest.display()))?;
+            if a.record_resources {
+                let published = Instant::now();
+                let sample = serde_json::json!({
+                    "role": if a.replay_readout.is_some() { "panel" } else { "producer" },
+                    "finish_report_us": publish_start.duration_since(finish_start).as_micros(),
+                    "publish_us": published.duration_since(publish_start).as_micros(),
+                    "worker_to_publication_us": published.duration_since(start).as_micros(),
+                    "process_memory": misaka_palw_tir_exec::node::process_memory::sample(),
+                });
+                eprintln!("decoder publication {sample}");
+            }
         }
         Ok(())
     })();
