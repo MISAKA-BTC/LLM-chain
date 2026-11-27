@@ -88,6 +88,9 @@ struct Args {
     /// Maximum weight bytes per request to the projection worker.
     #[arg(long, requires = "projection_helper")]
     projection_tile_bytes: Option<std::num::NonZeroUsize>,
+    /// Keep projections smaller than this many i8 weight bytes on the CPU before transport tiling.
+    #[arg(long, requires = "projection_helper")]
+    projection_min_weight_bytes: Option<std::num::NonZeroUsize>,
     /// Directory for cooperating GPU workers on the same device.
     #[arg(long, requires = "device_pool_bytes", conflicts_with = "describe_decoder")]
     device_pool_directory: Option<PathBuf>,
@@ -303,6 +306,10 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
     let mut report = run_artifact(a, control, projection.as_ref())?;
     if let Some(provider) = projection {
         report["projection_worker"] = provider.report(a);
+        #[cfg(feature = "node-runtime")]
+        {
+            report["projection_worker"]["process_memory"] = serde_json::json!(provider.process_memory());
+        }
     }
     if let Some(bytes) = a.metal_buffer_bytes.filter(|_| !a.describe_decoder) {
         let (answered, fallbacks) = metal::metal_counts();
@@ -659,7 +666,7 @@ fn greedy(exec: &DecoderSession<'_>) -> u32 {
 #[cfg(feature = "node-runtime")]
 fn report_record_resources(
     a: &Args, completed: usize, total: usize, start: Instant, first_token: Option<(Instant, Instant, &str)>,
-    records: Option<&job_output::Records>, readout: Option<&ReadoutFile<'_>>,
+    records: Option<&job_output::Records>, readout: Option<&ReadoutFile<'_>>, projection: Option<&DecoderProjection>,
 ) {
     if !a.record_resources {
         return;
@@ -673,6 +680,7 @@ fn report_record_resources(
         })),
         "role": if a.replay_readout.is_some() { "panel" } else { "producer" },
         "process_memory": misaka_palw_tir_exec::node::process_memory::sample(),
+        "projection_process_memory": projection.and_then(DecoderProjection::process_memory),
         "metal_allocated_bytes": gpu.map(|m| m.allocated_bytes),
         "staged_report": records.and_then(job_output::Records::storage_sample),
         "staged_readout": readout.and_then(|rows| match &rows.io {
@@ -894,7 +902,7 @@ fn run_loaded(
     let mut first_token = None;
     for record in 0..record_count {
         #[cfg(feature = "node-runtime")]
-        report_record_resources(a, record, record_count, t0, first_token.take(), staged_records.as_ref(), readout.as_ref());
+        report_record_resources(a, record, record_count, t0, first_token.take(), staged_records.as_ref(), readout.as_ref(), projection);
         #[cfg(feature = "node-runtime")]
         let record_start = Instant::now();
         #[cfg(all(feature = "node-runtime", feature = "metal", target_os = "macos"))]
@@ -1247,7 +1255,7 @@ fn run_loaded(
         }
     }
     #[cfg(feature = "node-runtime")]
-    report_record_resources(a, record_count, record_count, t0, first_token, staged_records.as_ref(), readout.as_ref());
+    report_record_resources(a, record_count, record_count, t0, first_token, staged_records.as_ref(), readout.as_ref(), projection);
     check_weights()?;
     let pf = prefill_n as f64 / prefill_s.max(1e-9);
     let dc = decode_n as f64 / decode_s.max(1e-9);

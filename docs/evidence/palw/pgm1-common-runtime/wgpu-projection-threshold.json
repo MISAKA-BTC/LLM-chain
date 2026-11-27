@@ -1,0 +1,169 @@
+{
+  "scope": "Two eight-position full-vocabulary integer comparisons against resident CPU reference. M1 Max, three threads, 512 KiB wire tiles, 512 MiB shared host pool. Minimum weights apply to the contiguous projection offered by the executor before helper tiling. Nonisolated workload.",
+  "worker_sha256": "cb430994e3e73c8280601b2389d6b84499e902494b71fb780da1c542e80fee0c",
+  "baseline_worker_sha256": "3f5af0590e3d4ca14729be7b03863c1c0b912636421708a46fcac880e8d28857",
+  "helper_sha256": "bcd7e83f7b44bb85e9f308c76925cae2f7e5ff85b1ccafc8bcb952ee51566e04",
+  "models": [
+    {
+      "family": "dense",
+      "input_sha256": "12d59b751113d8e876f8dd82b954c7c697bcd305caaf54a5964daac68b568955",
+      "model_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "integer_logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "positions": 8,
+      "worker": {
+        "acknowledged_dispatches": 1440,
+        "activation_bytes_omitted": 1566720,
+        "adapter": {
+          "backend": "Metal",
+          "device_type": "IntegratedGpu",
+          "driver": "",
+          "name": "Apple M1 Max"
+        },
+        "below_minimum_projections": 968,
+        "below_minimum_weight_bytes": 212336640,
+        "elapsed_us": 13672555,
+        "host_workspace_bytes": 51380224,
+        "kernel_timing": {
+          "p95_upper_ns": 43708,
+          "samples": 23,
+          "total_ns": 901501
+        },
+        "min_weight_bytes": 524288,
+        "reply_bytes": 7027200,
+        "request_bytes": 638035200,
+        "requests": 1440,
+        "shared_pool_capacity_bytes": null,
+        "tile_bytes": 524288
+      },
+      "baseline": {
+        "acknowledged_dispatches": 2408,
+        "adapter": {
+          "backend": "Metal",
+          "device_type": "IntegratedGpu",
+          "driver": "",
+          "name": "Apple M1 Max"
+        },
+        "elapsed_us": 30653819,
+        "host_workspace_bytes": 51380224,
+        "reply_bytes": 9991808,
+        "request_bytes": 850932544,
+        "requests": 2408,
+        "shared_pool_capacity_bytes": null,
+        "tile_bytes": 524288
+      }
+    },
+    {
+      "family": "moe",
+      "input_sha256": "a2fdc26ac7ac8b68a326178dec04cf1b51472eaf9d897f283fd7d2fdf6ec9f1b",
+      "model_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2",
+      "positions": 8,
+      "worker": {
+        "acknowledged_dispatches": 1536,
+        "activation_bytes_omitted": 2611200,
+        "adapter": {
+          "backend": "Metal",
+          "device_type": "IntegratedGpu",
+          "driver": "",
+          "name": "Apple M1 Max"
+        },
+        "below_minimum_projections": 320,
+        "below_minimum_weight_bytes": 78888960,
+        "elapsed_us": 19828857,
+        "host_workspace_bytes": 51380224,
+        "kernel_timing": {
+          "p95_upper_ns": 41500,
+          "samples": 24,
+          "total_ns": 868752
+        },
+        "min_weight_bytes": 1048576,
+        "reply_bytes": 7835136,
+        "request_bytes": 769742848,
+        "requests": 1536,
+        "shared_pool_capacity_bytes": null,
+        "tile_bytes": 524288
+      },
+      "baseline": {
+        "acknowledged_dispatches": 1856,
+        "adapter": {
+          "backend": "Metal",
+          "device_type": "IntegratedGpu",
+          "driver": "",
+          "name": "Apple M1 Max"
+        },
+        "elapsed_us": 19755561,
+        "host_workspace_bytes": 51380224,
+        "reply_bytes": 8826368,
+        "request_bytes": 848798208,
+        "requests": 1856,
+        "shared_pool_capacity_bytes": null,
+        "tile_bytes": 524288
+      }
+    }
+  ],
+  "dense_cpu_only_at_1_mib": {
+    "acknowledged_dispatches": 0,
+    "activation_bytes_omitted": 0,
+    "adapter": {
+      "backend": "Metal",
+      "device_type": "IntegratedGpu",
+      "driver": "",
+      "name": "Apple M1 Max"
+    },
+    "below_minimum_projections": 1688,
+    "below_minimum_weight_bytes": 849346560,
+    "elapsed_us": 0,
+    "host_workspace_bytes": 51380224,
+    "kernel_timing": {
+      "p95_upper_ns": null,
+      "samples": 0,
+      "total_ns": 0
+    },
+    "min_weight_bytes": 1048576,
+    "reply_bytes": 0,
+    "request_bytes": 0,
+    "requests": 0,
+    "shared_pool_capacity_bytes": null,
+    "tile_bytes": 524288
+  },
+  "fixture_helper_observation": {
+    "worker_sha256": "219416ed74a64e60dce07d18e49acf7d0c57a8b1c0511c14abbd88c4fb3ff8e4",
+    "records": 2,
+    "helper": {
+      "resident_bytes": {
+        "first": 28344320,
+        "last": 29032448,
+        "sampled_max": 29032448,
+        "available_samples": 3
+      },
+      "storage_read_bytes": {
+        "first": 372736,
+        "last": 389120,
+        "sampled_max": 389120,
+        "available_samples": 3,
+        "interval_bytes": 16384
+      },
+      "storage_write_bytes": {
+        "first": 0,
+        "last": 0,
+        "sampled_max": 0,
+        "available_samples": 3,
+        "interval_bytes": 0
+      }
+    },
+    "worker_rss": {
+      "first": 13303808,
+      "last": 15319040,
+      "sampled_max": 15319040,
+      "available_samples": 3
+    },
+    "publication_helper": {
+      "lifetime_peak_physical_footprint_bytes": 13255280,
+      "physical_footprint_bytes": 13107824,
+      "resident_bytes": 29032448,
+      "storage_read_bytes": 389120,
+      "storage_write_bytes": 0,
+      "system_memory_pressure_level": 1
+    }
+  }
+}

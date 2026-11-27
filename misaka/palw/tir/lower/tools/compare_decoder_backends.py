@@ -30,6 +30,7 @@ def accelerator_settings(trial, role, backend):
     require(worker["adapter"].get("device_type") in ("IntegratedGpu", "DiscreteGpu", "VirtualGpu"),
             "wgpu adapter did not identify a GPU for acceleration measurement")
     settings = {key: worker[key] for key in ("tile_bytes", "shared_pool_capacity_bytes", "host_workspace_bytes", "adapter")}
+    settings["min_weight_bytes"] = worker.get("min_weight_bytes", 0)
     settings["helper_sha256"] = helpers[role]
     return settings
 

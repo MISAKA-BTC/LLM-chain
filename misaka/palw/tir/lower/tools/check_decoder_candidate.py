@@ -95,12 +95,16 @@ def measure(args, work):
         helper = getattr(args, role + "_projection_helper")
         tile = getattr(args, role + "_projection_tile_bytes")
         require((helper is None) == (tile is None), f"supply both {role} projection helper and tile size")
+        minimum = getattr(args, role + "_projection_min_weight_bytes")
+        require(minimum is None or (helper is not None and minimum > 0), f"invalid {role} minimum projection size")
         projection_flags[role] = []
         if helper is not None:
             require(metal is None and 0 < tile <= 8 << 20, f"invalid {role} projection provider configuration")
             helper = helper.resolve(strict=True)
             helper_hashes[role] = (helper, file_hash(helper))
             projection_flags[role] = ["--projection-helper", helper, "--projection-tile-bytes", str(tile)]
+            if minimum is not None:
+                projection_flags[role] += ["--projection-min-weight-bytes", str(minimum)]
     tokenizer_id, tokenizer_sha256 = tokenizer_hashes(args.tokenizer)
     jobs = work / "jobs.json"
     frame = work / "frame.json"
@@ -169,6 +173,15 @@ def measure(args, work):
         batch_records_hash.update(record_hashes[-1])
 
     original = check_report(producer / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, capture_producer)
+    def check_helper(role, metadata):
+        if role not in helper_hashes:
+            return
+        stats = metadata["projection_worker"]
+        minimum = getattr(args, role + "_projection_min_weight_bytes") or 0
+        require(stats.get("min_weight_bytes", 0) == minimum, f"{role} helper projection threshold differs")
+        require(stats["acknowledged_dispatches"] > 0, f"{role} helper did not execute a projection")
+
+    check_helper("producer", original)
     producer_kv, producer_weights = original["file_kv"], original.get("weights")
     ticket, attempt = attempts[selected]["work"]["ticket"], attempts[selected]["attempt"]
     if args.producer_metal_buffer_bytes is not None:
@@ -210,10 +223,9 @@ def measure(args, work):
                     and host["worker_remaining_reserved_bytes"] == 0, f"{role} host placement or release differs")
         if args.scratch_pool_bytes is not None:
             require(metadata["scratch_pool_capacity_bytes"] == args.scratch_pool_bytes, f"{role} scratch pool differs")
-    for role, (path, expected_hash) in helper_hashes.items():
-        metadata = original if role == "producer" else replay
-        require(metadata["projection_worker"]["acknowledged_dispatches"] > 0, f"{role} helper did not execute a projection")
-        require(file_hash(path) == expected_hash, f"{role} projection helper changed during trial")
+    check_helper("panel", replay)
+    for role, (path, digest) in helper_hashes.items():
+        require(file_hash(path) == digest, f"{role} projection helper changed during trial")
     for role, weights, limit in (("producer", producer_weights, args.producer_projection_cache_bytes),
                                  ("Panel", replay["weights"], args.panel_projection_cache_bytes)):
         if limit is not None:
@@ -295,6 +307,7 @@ if __name__ == "__main__":
     for role in ("producer", "panel"):
         parser.add_argument(f"--{role}-projection-helper", type=Path, help=f"require a wgpu projection worker for the {role}")
         parser.add_argument(f"--{role}-projection-tile-bytes", type=int)
+        parser.add_argument(f"--{role}-projection-min-weight-bytes", type=int, help="keep smaller projections on the CPU")
         parser.add_argument(f"--{role}-projection-cache-bytes", type=int, help=f"retain projection rows inside the {role} weight budget")
         parser.add_argument(f"--{role}-output-bytes", type=int, help=f"limit total logical bytes published by the {role}")
     for pool in ("host", "scratch"):

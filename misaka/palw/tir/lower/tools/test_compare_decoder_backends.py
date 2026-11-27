@@ -79,7 +79,7 @@ class CompareBackends(unittest.TestCase):
         for role in result["roles"].values():
             self.assertEqual(role["wgpu_worker_seconds"], 3)
             self.assertEqual(role["worker_speedup"], 2)
-        for key, value in (("acknowledged_dispatches", 0), ("tile_bytes", 64),
+        for key, value in (("acknowledged_dispatches", 0), ("tile_bytes", 64), ("min_weight_bytes", 128),
                            ("shared_pool_capacity_bytes", 512), ("host_workspace_bytes", 1),
                            ("adapter", {"name": "other", "backend": "Vulkan", "device_type": "DiscreteGpu"}),
                            ("adapter", {"name": "software", "backend": "Vulkan", "device_type": "Cpu"})):

@@ -57,19 +57,27 @@ def boundary_usage(rows):
         measured = [value for value in values if value is not None]
         return {"first": values[0], "last": values[-1], "sampled_max": max(measured, default=None),
                 "available_samples": len(measured)}
+
+    def process_usage(field):
+        samples = [row.get(field) or {} for row in rows]
+        usage = {"resident_bytes": span([sample.get("resident_bytes") for sample in samples])}
+        for counter in ("storage_read_bytes", "storage_write_bytes"):
+            values = [sample.get(counter) for sample in samples]
+            measured = [v for v in values if v is not None]
+            require(all(type(v) is int and v >= 0 for v in measured)
+                    and all(a <= b for a, b in zip(measured, measured[1:])), f"invalid {field} {counter}")
+            usage[counter] = span(values)
+            usage[counter]["interval_bytes"] = (values[-1] - values[0]
+                                                if values[0] is not None and values[-1] is not None else None)
+        return usage
+
     result = {
         "record_intervals_ms": {"sum": sum(durations), "median": statistics.median(durations), "max": max(durations)},
-        "resident_bytes": span([(row["process_memory"] or {}).get("resident_bytes") for row in rows]),
         "metal_allocated_bytes": span([row["metal_allocated_bytes"] for row in rows]),
+        **process_usage("process_memory"),
     }
-    for counter in ("storage_read_bytes", "storage_write_bytes"):
-        values = [(row["process_memory"] or {}).get(counter) for row in rows]
-        measured = [v for v in values if v is not None]
-        require(all(type(v) is int and v >= 0 for v in measured)
-                and all(a <= b for a, b in zip(measured, measured[1:])), f"invalid process {counter}")
-        result[counter] = span(values)
-        result[counter]["interval_bytes"] = (values[-1] - values[0]
-                                             if values[0] is not None and values[-1] is not None else None)
+    if any(row.get("projection_process_memory") is not None for row in rows):
+        result["projection_process_memory"] = process_usage("projection_process_memory")
     if any("first_token" in row for row in rows):
         require(all("first_token" in row for row in rows) and rows[0]["first_token"] is None,
                 "incomplete first-token observations")
