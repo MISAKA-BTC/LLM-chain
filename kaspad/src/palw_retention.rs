@@ -679,7 +679,9 @@ impl PalwRetentionJanitor {
     /// plan still pins every capture the chain can demand, so a target it cannot reach is reported,
     /// never met by deleting owed material).
     fn pass(&self) -> (usize, u64, u64) {
-        let (free, reserve) = match kaspa_utils::storage_budget::global() {
+        let budget = kaspa_utils::storage_budget::global();
+        let volume_before = volume_space_v1(&self.dir);
+        let (free, reserve) = match budget {
             Some(budget) => {
                 use kaspa_utils::storage_budget::StorageCategory;
                 let snapshot = budget.snapshot();
@@ -692,11 +694,21 @@ impl PalwRetentionJanitor {
                 (snapshot.headroom, budget.config().resume_margin_bytes.saturating_add(over_target))
             }
             None => {
-                let (free, total) = volume_space_v1(&self.dir).unwrap_or((u64::MAX, 0));
+                let (free, total) = volume_before.unwrap_or((u64::MAX, 0));
                 (free, if total == 0 { 0 } else { retention_reserve_bytes_v1(total) })
             }
         };
-        self.pass_with(free, reserve)
+        let (removed, allocated, budget_shortfall) = self.pass_with(free, reserve);
+        if removed == 0 { return (removed, allocated, budget_shortfall); }
+        let free_after = self.report_reclaim(removed, allocated, volume_before.map(|(free, _)| free));
+        // Shared extents or concurrent writers can absorb most of an unlink.
+        // The physical floor is met only by observed free space on this volume.
+        let short = if budget.is_none() {
+            free_after.map_or(reserve, |after| reserve.saturating_sub(after))
+        } else {
+            budget_shortfall
+        };
+        (removed, allocated, short)
     }
 
     /// **The storage budget's reclaimer** (G14): the time rule and abandoned partial writes in
@@ -706,13 +718,25 @@ impl PalwRetentionJanitor {
     pub fn reclaim_for_budget(&self, mode: kaspa_utils::storage_budget::ReclaimMode) -> u64 {
         let need = crate::storage_capacity::reclaim_need(mode);
         // `free = need, reserve = 2·need` asks the space rule for exactly `need` bytes (0: time rule only).
-        let (_, bytes, short) = self.pass_with(need, need.saturating_mul(2));
+        let before = volume_space_v1(&self.dir).map(|(free, _)| free);
+        let (removed, bytes, short) = self.pass_with(need, need.saturating_mul(2));
+        if removed > 0 { self.report_reclaim(removed, bytes, before); }
         if short > 0 {
             warn!(
-                "[{PALW_RETENTION}] the storage budget asked for {need} bytes; {short} bytes could not be freed without                  deleting material the chain can still demand, so they were not"
+                "[{PALW_RETENTION}] the storage budget asked for {need} bytes; {short} bytes of requested allocation remain after pruning eligible files"
             );
         }
         bytes
+    }
+
+    fn report_reclaim(&self, removed: usize, allocated: u64, before: Option<u64>) -> Option<u64> {
+        let after = volume_space_v1(&self.dir).map(|(free, _)| free);
+        if let (Some(before), Some(after)) = (before, after) {
+            info!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume_free_before={before} volume_free_after={after}");
+        } else {
+            warn!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume measurement unavailable");
+        }
+        after
     }
 
     fn pass_with(&self, free: u64, reserve: u64) -> (usize, u64, u64) {
@@ -775,10 +799,7 @@ impl PalwRetentionJanitor {
             self.attempt_horizon.as_secs() / 60
         );
         loop {
-            let (removed, bytes, short) = self.pass();
-            if removed > 0 {
-                info!("[{PALW_RETENTION}] pruned {removed} retained file group(s), {} MB", bytes / 1_000_000);
-            }
+            let (_, _, short) = self.pass();
             if short > 0 {
                 warn!(
                     "[{PALW_RETENTION}] the retention volume is still {} MB under its free-space floor: what is left is \
