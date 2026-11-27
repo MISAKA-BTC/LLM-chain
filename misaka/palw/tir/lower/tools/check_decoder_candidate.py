@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a pinned HEX64 model candidate through producer and independent Panel processes."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -95,7 +96,7 @@ def readout_coordinate(value):
     return record, decision, lane
 
 
-def measure(args, work):
+def measure(args, work, court_directory=None):
     require(not args.metal_shared_weights or args.metal_buffer_bytes is not None, "shared Panel weights require a Metal buffer budget")
     if args.producer_metal_shared_weights:
         require(args.producer_metal_buffer_bytes is not None and args.producer_weight_bytes is not None,
@@ -224,6 +225,8 @@ def measure(args, work):
     def check_panel(index, record):
         require(record_digest(record) == record_hashes[index], f"record {index}: Panel replay mismatch")
         terminals.append(check_terminal(checker, description, record, index, args.spec, work))
+        if court_directory is not None:
+            shutil.copyfile(work / "end.bin", court_directory / f"end-{index}.bin")
         opening_records.append(record if index == selected else None)
 
     # The replay worker compares each row to the submission and publishes its verified report.
@@ -271,6 +274,9 @@ def measure(args, work):
         other_job_exit = subprocess.run(check_other, capture_output=True).returncode
         require(other_job_exit == 1, "Court accepted the opening for another job or failed unexpectedly")
     court_seconds = time.monotonic() - start
+    if court_directory is not None:
+        for path in (opening, row):
+            shutil.copyfile(path, court_directory / path.name)
     require(file_hash(checker) == checker_hash, "Court executable changed during comparison")
     model_storage = {"artifact": pinned_file_storage(model, model_hash),
                      "tokenizer": pinned_file_storage(args.tokenizer, tokenizer_sha256)}
@@ -339,10 +345,20 @@ if __name__ == "__main__":
     parser.add_argument("--readout-sample", type=readout_coordinate, default=(0, 0, 0), metavar="RECORD,DECISION,FIRST_LANE",
                         help="check the 64-lane Readout tile at this zero-based batch coordinate")
     parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory and staged output sizes at record boundaries to stderr")
+    parser.add_argument("--court-directory", type=Path, help="publish checked End and sampled Readout files to this new directory")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="palw-candidate-") as temporary:
+    with ExitStack() as temporary:
         try:
-            result = measure(args, Path(temporary))
+            work = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="palw-candidate-")))
+            court = None
+            if args.court_directory is not None:
+                require(not args.court_directory.exists(), "Court destination already exists")
+                staging = temporary.enter_context(tempfile.TemporaryDirectory(dir=args.court_directory.parent))
+                court = Path(staging) / "evidence"
+                court.mkdir()
+            result = measure(args, work, court)
+            if court is not None:
+                court.rename(args.court_directory)
         except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError, struct.error) as error:
             parser.exit(1, f"candidate check failed: {error}\n")
     print(json.dumps(result, indent=2))

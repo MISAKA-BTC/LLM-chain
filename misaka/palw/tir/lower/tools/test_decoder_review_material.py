@@ -3,7 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
-from decoder_review_material import check_attempts
+from decoder_review_material import check_attempts, check_readout_sample
 
 
 class DecoderReviewMaterial(unittest.TestCase):
@@ -42,3 +42,13 @@ class DecoderReviewMaterial(unittest.TestCase):
                     ends.append(dict(ends[0], record=len(ends)))
                 with self.assertRaises(ValueError):
                     self.check(records, ends)
+
+    def test_readout_sample_matches_its_claim_geometry(self):
+        sample, attempts = self.trial["sampled_readout"], self.trial["attempts"]
+        record = check_readout_sample(sample, attempts, self.spec)
+        self.assertEqual(record, attempts[sample["record"]])
+        for key, value in (("record", len(attempts)), ("position", record["input_tokens"] - 2),
+                           ("decision", True), ("first_lane", 1), ("first_lane", self.spec["width"]),
+                           ("wrong_ticket_exit", True)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check_readout_sample(dict(sample, **{key: value}), attempts, self.spec)

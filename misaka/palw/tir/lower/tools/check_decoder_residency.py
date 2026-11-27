@@ -1289,10 +1289,27 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             directory = work / f"candidate-{pool}-pool"
             directory.mkdir()
             cmd += [f"--{pool}-pool-directory", directory, f"--{pool}-pool-bytes", str(capacity)]
+        court_directory = work / "candidate-court"
+        cmd += ["--court-directory", str(court_directory)]
         trial = json.loads(subprocess.check_output(cmd, env=dict(os.environ, RAYON_NUM_THREADS="2"), stderr=subprocess.PIPE))
         assert all(u["logical_bytes"] == u["retained_charge_bytes"] for u in trial["published_storage"].values())
         sample = trial["sampled_readout"]
         assert (sample["record"], sample["decision"], sample["wrong_ticket_exit"], sample["other_job_exit"]) == (1, 0, 1, 1)
+        from decoder_review_material import recheck_court
+        checker = binaries / "palw-check-ticket-tile"
+        rechecked = recheck_court(trial, court_directory, checker)
+        assert rechecked["end_checks"] == 2 and rechecked["sampled_ticket"] == second["work"]["ticket"]
+        # Swapping two genuine End openings must also fail when the supplied file hashes are updated.
+        swapped = deepcopy(trial)
+        first_end = court_directory / "end-0.bin"
+        first_end.write_bytes((court_directory / "end-1.bin").read_bytes())
+        swapped["terminal_checks"][0].update(opening_bytes=first_end.stat().st_size, opening_sha256=digest(first_end))
+        try:
+            recheck_court(swapped, court_directory, checker)
+        except subprocess.CalledProcessError as error:
+            assert error.returncode == 1
+        else:
+            raise AssertionError("accepted another claim's Court opening")
         check_greedy_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_history_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_trace_localization(binaries, work, artifact, generate, framed_replay)

@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import subprocess
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -48,7 +50,61 @@ def check_attempts(attempts, terminals, desc, *, full_work):
     return decisions, positions
 
 
-def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None):
+def check_readout_sample(sample, attempts, desc):
+    index = uint(sample["record"], 32)
+    require(index < len(attempts), "Readout record outside batch")
+    record = attempts[index]
+    decision = uint(sample["position"], 32) - (record["input_tokens"] - 1)
+    require(0 <= decision < len(record["output_ids"]) and same_json(sample.get("decision", decision), decision),
+            "Readout position outside assigned decision")
+    lane = uint(sample["first_lane"], 32)
+    require(lane % 64 == 0 and lane < desc["width"], "Readout lane outside assigned tile")
+    require(same_json(sample["wrong_ticket_exit"], 1), "missing wrong-ticket rejection")
+    if "other_job_exit" in sample:
+        require(same_json(sample["other_job_exit"], 1 if len(attempts) > 1 else None), "invalid other-job result")
+    return record
+
+
+def recheck_court(trial, directory, checker):
+    desc, attempts = trial["decoder_spec"], trial["attempts"]
+    sample = trial["sampled_readout"]
+    record = check_readout_sample(sample, attempts, desc)
+    require(all("opening_sha256" in end for end in trial["terminal_checks"])
+            and "opening_sha256" in sample and "row_evidence_sha256" in sample, "trial lacks retained Court file hashes")
+    with checker.open("rb") as stream:
+        checker_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+
+    with tempfile.TemporaryDirectory() as temporary:
+        def material(name, size, digest, limit):
+            source = directory / name
+            require(source.is_file() and 0 < uint(size, 32) <= limit, f"invalid Court material: {name}")
+            with source.open("rb") as stream:
+                data = stream.read(size + 1)
+            require(len(data) == size and hashlib.sha256(data).hexdigest() == digest, f"Court material differs: {name}")
+            copied = Path(temporary) / name
+            copied.write_bytes(data)
+            return copied
+
+        def pins(job):
+            return [desc["digest"], job["attempt"], job["work"]["ticket"]]
+
+        for index, (job, end) in enumerate(zip(attempts, trial["terminal_checks"], strict=True)):
+            path = material(f"end-{index}.bin", end["opening_bytes"], end["opening_sha256"], 1 << 20)
+            result = subprocess.check_output([checker, "check-end", path, *pins(job)], text=True)
+            ids = job["output_ids"]
+            require(result.split() == [job["work"]["stop"], str(len(ids)), str(ids[-1])], "Court End differs from claim")
+            path.unlink()
+        opening = material("tile.bin", sample["opening_bytes"], sample["opening_sha256"], 6519)
+        row = material("row.bin", sample["row_evidence_bytes"], sample["row_evidence_sha256"], 1 << 20)
+        subprocess.run([checker, "check-readout", opening, row, *pins(record), str(sample["position"]), str(sample["first_lane"])],
+                       stdout=subprocess.PIPE, check=True)
+    with checker.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == checker_hash, "Court checker changed during review")
+    return {"checker_sha256": checker_hash, "end_checks": len(attempts), "sampled_attempt": record["attempt"],
+            "sampled_ticket": record["work"]["ticket"], "position": sample["position"], "first_lane": sample["first_lane"]}
+
+
+def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None):
     sources = {}
 
     def load(role, path):
@@ -70,7 +126,7 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
     for key in ("artifact_sha256", "tokenizer_sha256"):
         require(trial[key] == model[key], f"trial {key} differs from suite")
     check_attempts(trial["attempts"], trial["terminal_checks"], desc, full_work=True)
-    require(trial["sampled_readout"]["wrong_ticket_exit"] == 1, "missing wrong-ticket rejection")
+    check_readout_sample(trial["sampled_readout"], trial["attempts"], desc)
     result = {
         "scope": "Local runtime measurements supplied for BFT review. No vote or network activation is recorded here.",
         "model": {key: value for key, value in model.items() if key not in ("cases", "frame")},
@@ -81,6 +137,9 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         "predictability_on_unseen_attempts": "UNKNOWN", "minimum_cost_of_a_valid_ticket": "UNKNOWN",
         "network_base_compatibility": "UNKNOWN",
     }
+    require((court_directory is None) == (court_checker is None), "supply both Court directory and checker")
+    if court_directory is not None:
+        result["model_free_recheck"] = recheck_court(trial, court_directory, court_checker.resolve(strict=True))
     if "model_storage" in trial:
         result["local_trial"]["model_storage"] = trial["model_storage"]
     if quality_path:
@@ -112,6 +171,7 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
             require(soak[key] == trial[key], f"soak {key} differs")
         if quality_path:
             require(soak["quality_sha256"] == sources["quality"]["sha256"], "soak quality reference differs")
+        check_readout_sample(soak["readout_check"], soak["attempts"], desc)
         count = soak["records"]
         decisions, positions = check_attempts(soak["attempts"], soak["terminal_checks"], desc, full_work=False)
         require(same_json([count, soak["decisions"], soak["positions"]], [len(soak["attempts"]), decisions, positions]),
@@ -163,9 +223,11 @@ if __name__ == "__main__":
     parser.add_argument("trial", type=Path, help="candidate trial or a collection keyed by HF source")
     for flag in ("quality", "soak", "readout"):
         parser.add_argument("--" + flag, type=Path)
+    parser.add_argument("--court-directory", type=Path, help="retained End and Readout openings for this trial")
+    parser.add_argument("--court-checker", type=Path, help="model-free checker used to recheck the retained openings")
     args = parser.parse_args()
     try:
-        result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout)
+        result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout, args.court_directory, args.court_checker)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
-    except (ValueError, OSError, KeyError, TypeError, OverflowError) as error:
+    except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
         parser.exit(1, f"runtime review material: {error}\n")

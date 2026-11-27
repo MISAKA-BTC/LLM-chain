@@ -559,6 +559,13 @@ palw-tir-generate "$artifact" --attempt-frame "$frame" --expect-decoder "$digest
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。
 
+候補試験に `--court-directory openings` を付けると、全 claim の End 開示と、指定した Readout の Trace タイル・行開示を、検査が成功した後でまとめて保存する。審査側では同じ trial JSON と固定 suite を用い、モデルを取得せずに次のコマンドで再検査できる。各ファイルのサイズと SHA-256 を照合し、外部の Court 検査器に decoder・attempt・Ticket と座標を渡して評価する。結果には実際に使った検査器の SHA-256、End の件数、Readout の検査対象を記録する。
+
+```sh
+python3 -B "$tools/decoder_review_material.py" "$suite" "$model_id" trial.json \
+  --court-directory openings --court-checker target/debug/palw-check-ticket-tile
+```
+
 候補試験の `--readout-sample RECORD,DECISION,FIRST_LANE` で採取するジョブ、判断、64 成分単位の先頭 lane を指定できる。各添字は 0 始まり。2 件の実モデルバッチで 2 件目の第 8 判断を開示した。SmolLM2-135M は lane 512、日本語 tiny Mixtral は lane 576 で、どちらも最終タイルに当たる。元の attempt と Ticket では各開示が一致し、同じバッチの先頭ジョブの実在する attempt と Ticket を渡すと拒否された。保存資料はモデルの重みを使わずに検査できる。ZIP の `samples.json` に `palw-check-ticket-tile` の引数と期待する終了値を収録した。[両モデルの Trace・Readout 開示と再検査用引数](../../../evidence/palw/pgm1-common-runtime/batch-readout-samples.zip)
 
 ```sh
