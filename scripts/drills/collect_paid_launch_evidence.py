@@ -90,6 +90,10 @@ def collect(args):
     for key, restored_key in [('tip', 'sourceTip'), ('stateRoot', 'sourceRoot'), ('claim', 'claim'),
                               ('awardBlock', 'awardBlock'), ('genesis', 'genesis'), ('consensusParamsId', 'consensusParamsId')]:
         require(handoff[key] == source[restored_key], 'restore input differs at ' + key)
+    award_replay = restored['awardRollbackReplay']
+    require(award_replay['award'] == award['awardBlock'] and award_replay['originalTip'] == tip
+            and type(award_replay['transitions']) is int and award_replay['transitions'] > 0,
+            'same-award undo and replay is missing')
     checkpoints = restored['checkpoints']
     require([row['stage'] for row in checkpoints] == ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply'],
             'restore evidence is missing IBD, cold reopen or the two reorg cuts')
@@ -115,7 +119,7 @@ def collect(args):
     return dict(profile=handoff['profile'], **identity, consensusParamsId=award['consensusParamsId'],
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
-                physicalReclaim=market['phases']['gc'], restoration=checkpoints,
+                physicalReclaim=market['phases']['gc'], restoration=checkpoints, awardRollbackReplay=award_replay,
                 storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)
