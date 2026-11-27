@@ -31,6 +31,7 @@ use misaka_palw_tir_exec::node::TirArtifactV1;
 use crate::lineage::{PalwClassEntryV1, PalwLoadedArtifactV1, PalwModelLineageV1, PalwTirClassEntryV1, PalwWeightResidencyV1};
 use misaka_palw_tir_exec::node::{TirResidencyDeclinedV1, TirResidencyPolicyV1, TirResidencyStatsV1};
 
+pub use misaka_palw_tir_exec::fused::metal::set_metal_buffer_budget;
 pub use misaka_palw_tir_exec::node::tir_full_tree_storage_need_v1;
 /// RFC-0006: a shard-only holder's fetch (D-S6).
 pub use misaka_palw_tir_exec::node::{

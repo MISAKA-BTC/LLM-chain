@@ -1,0 +1,41 @@
+{
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+  "processed_positions": 2,
+  "output_ids": [
+    43323
+  ],
+  "stop": "Limit",
+  "readout_z": "f46b09114dcd6285b5462021244b20a32c367f2e32518235625304297777c47aff99fb4475ca1d9badf3aa66a561a93bf3617a862dcaec7ccf8d93b9dba405a9",
+  "metal_dispatches": 17374,
+  "metal_fallbacks": 0,
+  "metal_buffer_heap": {
+    "budget_bytes": 1048576,
+    "peak_allocated_bytes": 1048576,
+    "peak_reserved_bytes": 1048576,
+    "refused": 0
+  },
+  "metal_command_metrics": {
+    "gpu_time_ns": 1000350457,
+    "host_to_shared_copy_bytes": 14728155140,
+    "p95_gpu_time_upper_ns": 131072,
+    "shared_to_host_copy_bytes": 23628816,
+    "timed_commands": 17375
+  },
+  "kv_spill_budgets": {
+    "disk_bytes": 294912,
+    "host_payload_bytes": 12800
+  },
+  "weight_budget_bytes": 67108864,
+  "execution_ms": 10464,
+  "scope": "Private complete QF1 replay on Apple M1 Max; cumulative per-process command metrics include the arithmetic startup probe",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "generation_limit": 1,
+  "trace_count": 37206,
+  "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+  "matched_cpu_four_roots": true,
+  "gpu_time_sample_mean_ns": 57574
+}

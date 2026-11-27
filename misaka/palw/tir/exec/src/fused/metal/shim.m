@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
+#include <math.h>
 
 static id<MTLDevice> g_device;
 static id<MTLCommandQueue> g_queue;
@@ -44,6 +46,115 @@ int tir_metal_available(void) {
     @synchronized([NSObject class]) { (void)once; return ensure() == 1; }
 }
 
+// The command lock is also the device admission lock. A bounded shared heap
+// belongs to one dispatch until its completion fence and autorelease pool drain.
+static NSUInteger g_budget, g_peak_reserved, g_peak_allocated;
+static uint64_t g_refusals, g_host_copies_in, g_host_copies_out;
+static uint64_t g_gpu_samples, g_gpu_ns, g_gpu_histogram[64];
+
+// Aggregate completed command durations in power-of-two nanosecond buckets.
+static void completed(id<MTLCommandBuffer> cmd) {
+    double ns = (cmd.GPUEndTime - cmd.GPUStartTime) * 1e9;
+    if (!isfinite(ns) || ns < 1 || ns >= (double)(UINT64_C(1) << 63)) return;
+    uint64_t ticks = (uint64_t)ceil(ns);
+    unsigned bucket = ticks <= 1 ? 0 : 64 - __builtin_clzll(ticks - 1);
+    if (UINT64_MAX - g_gpu_ns < ticks) return;
+    ++g_gpu_samples;
+    g_gpu_ns += ticks;
+    ++g_gpu_histogram[bucket];
+}
+
+int tir_metal_set_budget(uint64_t bytes) {
+    @synchronized([NSObject class]) {
+        if (!bytes || ensure() != 1 || !g_device.hasUnifiedMemory) return -1;
+        // Existing host leases may have been quoted against this cap.
+        if (g_budget && bytes > g_budget) return -2;
+        g_budget = bytes;
+        return 0;
+    }
+}
+
+void tir_metal_memory_stats(uint64_t *out) {
+    @synchronized([NSObject class]) {
+        out[0] = g_budget;
+        out[1] = g_peak_reserved;
+        out[2] = g_peak_allocated;
+        out[3] = g_refusals;
+        out[4] = g_host_copies_in;
+        out[5] = g_host_copies_out;
+        out[6] = g_gpu_samples;
+        out[7] = g_gpu_ns;
+        out[8] = 0;
+        uint64_t target = g_gpu_samples - g_gpu_samples / 20;
+        for (unsigned i = 0; i < 64 && target; ++i) {
+            if (g_gpu_histogram[i] >= target) { out[8] = UINT64_C(1) << i; break; }
+            target -= g_gpu_histogram[i];
+        }
+    }
+}
+
+static NSUInteger heap_size(const NSUInteger *lengths, NSUInteger count) {
+    NSUInteger total = 0;
+    for (NSUInteger i = 0; i < count; ++i) {
+        if (!lengths[i] || lengths[i] > g_device.maxBufferLength) return 0;
+        MTLSizeAndAlign sa = [g_device heapBufferSizeAndAlignWithLength:lengths[i] options:MTLResourceStorageModeShared];
+        if (!sa.align || !sa.size) return 0;
+        NSUInteger pad = (sa.align - total % sa.align) % sa.align;
+        if (__builtin_add_overflow(total, pad, &total) || __builtin_add_overflow(total, sa.size, &total)) return 0;
+    }
+    NSUInteger page = (NSUInteger)getpagesize();
+    NSUInteger pad = (page - total % page) % page;
+    return __builtin_add_overflow(total, pad, &total) ? 0 : total;
+}
+
+// 2 means the command did not allocate or submit any work and may use the CPU.
+static int admit(const NSUInteger *lengths, NSUInteger count, id<MTLHeap> *heap) {
+    if (!g_budget) return 0;
+    NSUInteger size = heap_size(lengths, count);
+    if (!size || size > g_budget) { ++g_refusals; return 2; }
+    MTLHeapDescriptor *descriptor = [MTLHeapDescriptor new];
+    descriptor.storageMode = MTLStorageModeShared;
+    descriptor.size = size;
+    *heap = [g_device newHeapWithDescriptor:descriptor];
+    if (!*heap) return -2;
+    g_peak_reserved = MAX(g_peak_reserved, size);
+    return 0;
+}
+
+static id<MTLBuffer> buffer(id<MTLHeap> heap, const void *src, NSUInteger length) {
+    id<MTLBuffer> result;
+    if (heap) {
+        result = [heap newBufferWithLength:length options:MTLResourceStorageModeShared];
+        if (result && src) memcpy(result.contents, src, length);
+        g_peak_allocated = MAX(g_peak_allocated, heap.currentAllocatedSize);
+    } else {
+        result = src ? [g_device newBufferWithBytes:src length:length options:MTLResourceStorageModeShared]
+                     : [g_device newBufferWithLength:length options:MTLResourceStorageModeShared];
+    }
+    if (result && src) g_host_copies_in += length;
+    return result;
+}
+
+static BOOL fits_rows(NSUInteger rows, NSUInteger k) {
+    NSUInteger lengths[] = {rows * k, k * sizeof(int16_t), rows * sizeof(int64_t)};
+    NSUInteger size = heap_size(lengths, 3);
+    return size && size <= g_budget;
+}
+
+uint32_t tir_metal_gemv_rows(uint32_t max_rows, uint32_t k) {
+    @synchronized([NSObject class]) {
+        if (!g_budget || fits_rows(max_rows, k)) return max_rows;
+        NSUInteger lo = 0, hi = max_rows;
+        while (lo < hi) {
+            NSUInteger mid = lo + (hi - lo + 1) / 2;
+            if (fits_rows(mid, k)) lo = mid;
+            else hi = mid - 1;
+        }
+        if (!lo) ++g_refusals;
+        return (uint32_t)lo;
+    }
+}
+
 // 0 = done; 1 = a row left the kernel's range (re-run on the CPU); negative = unavailable or failed.
 int tir_metal_unit_rows(int kind, const int32_t* x, uint32_t rows, uint32_t n, int64_t eps, int32_t* out) {
     @synchronized([NSObject class]) {
@@ -53,13 +164,18 @@ int tir_metal_unit_rows(int kind, const int32_t* x, uint32_t rows, uint32_t n, i
             if (count == 0) return 0;
             int64_t params[3] = {kind, (int64_t)n, eps};
             int32_t flag = 0;
-            id<MTLBuffer> bx = [g_device newBufferWithBytes:x length:count * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bo = [g_device newBufferWithLength:count * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bp = [g_device newBufferWithBytes:params length:sizeof(params) options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bf = [g_device newBufferWithBytes:&flag length:4 options:MTLResourceStorageModeShared];
+            NSUInteger lengths[] = {count * 4, count * 4, sizeof(params), sizeof(flag)};
+            id<MTLHeap> heap = nil;
+            int rc = admit(lengths, 4, &heap);
+            if (rc) return rc;
+            id<MTLBuffer> bx = buffer(heap, x, lengths[0]);
+            id<MTLBuffer> bo = buffer(heap, NULL, lengths[1]);
+            id<MTLBuffer> bp = buffer(heap, params, lengths[2]);
+            id<MTLBuffer> bf = buffer(heap, &flag, lengths[3]);
             if (!bx || !bo || !bp || !bf) return -2;
             id<MTLCommandBuffer> cb = [g_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            if (!enc) return -3;
             [enc setComputePipelineState:g_pipe];
             [enc setBuffer:bx offset:0 atIndex:0];
             [enc setBuffer:bo offset:0 atIndex:1];
@@ -72,8 +188,10 @@ int tir_metal_unit_rows(int kind, const int32_t* x, uint32_t rows, uint32_t n, i
             [cb commit];
             [cb waitUntilCompleted];
             if (cb.status != MTLCommandBufferStatusCompleted) return -3;
+            completed(cb);
             if (*(int32_t*)bf.contents != 0) return 1;
             memcpy(out, bo.contents, count * 4);
+            g_host_copies_out += count * 4;
             return 0;
         }
     }
@@ -87,16 +205,22 @@ int tir_metal_gdn(const int32_t* s_now, const int32_t* k, const int32_t* v, cons
         @autoreleasepool {
             size_t s_len = (size_t)h * dv * dk;
             if (s_len == 0) return 0;
-            id<MTLBuffer> bs = [g_device newBufferWithBytes:s_now length:s_len * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bk = [g_device newBufferWithBytes:k length:(size_t)h * dk * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bv = [g_device newBufferWithBytes:v length:(size_t)h * dv * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bq = [g_device newBufferWithBytes:q length:(size_t)h * dk * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bn = [g_device newBufferWithLength:s_len * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bo = [g_device newBufferWithLength:(size_t)h * dv * 4 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> bp = [g_device newBufferWithBytes:p length:(5 + 12 * (size_t)h) * 8 options:MTLResourceStorageModeShared];
+            NSUInteger hd = (NSUInteger)h * dk * 4, hv = (NSUInteger)h * dv * 4;
+            NSUInteger lengths[] = {s_len * 4, hd, hv, hd, s_len * 4, hv, (5 + 12 * (size_t)h) * 8};
+            id<MTLHeap> heap = nil;
+            int rc = admit(lengths, 7, &heap);
+            if (rc) return rc;
+            id<MTLBuffer> bs = buffer(heap, s_now, lengths[0]);
+            id<MTLBuffer> bk = buffer(heap, k, lengths[1]);
+            id<MTLBuffer> bv = buffer(heap, v, lengths[2]);
+            id<MTLBuffer> bq = buffer(heap, q, lengths[3]);
+            id<MTLBuffer> bn = buffer(heap, NULL, lengths[4]);
+            id<MTLBuffer> bo = buffer(heap, NULL, lengths[5]);
+            id<MTLBuffer> bp = buffer(heap, p, lengths[6]);
             if (!bs || !bk || !bv || !bq || !bn || !bo || !bp) return -2;
             id<MTLCommandBuffer> cb = [g_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            if (!enc) return -3;
             [enc setComputePipelineState:g_pipe_gdn];
             [enc setBuffer:bs offset:0 atIndex:0];
             [enc setBuffer:bk offset:0 atIndex:1];
@@ -112,8 +236,10 @@ int tir_metal_gdn(const int32_t* s_now, const int32_t* k, const int32_t* v, cons
             [cb commit];
             [cb waitUntilCompleted];
             if (cb.status != MTLCommandBufferStatusCompleted) return -3;
+            completed(cb);
             memcpy(s_next, bn.contents, s_len * 4);
-            memcpy(out, bo.contents, (size_t)h * dv * 4);
+            memcpy(out, bo.contents, hv);
+            g_host_copies_out += s_len * 4 + hv;
             return 0;
         }
     }
@@ -125,9 +251,13 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
     @synchronized([NSObject class]) {
         if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_gemv || g_gemv.maxTotalThreadsPerThreadgroup < 64) return 1;
         @autoreleasepool {
-            id<MTLBuffer> w = [g_device newBufferWithBytes:weights length:(size_t)rows * k options:MTLResourceStorageModeShared];
-            id<MTLBuffer> v = [g_device newBufferWithBytes:x length:(size_t)k * sizeof(*x) options:MTLResourceStorageModeShared];
-            id<MTLBuffer> y = [g_device newBufferWithLength:(size_t)rows * sizeof(*out) options:MTLResourceStorageModeShared];
+            NSUInteger lengths[] = {(NSUInteger)rows * k, (NSUInteger)k * sizeof(*x), (NSUInteger)rows * sizeof(*out)};
+            id<MTLHeap> heap = nil;
+            int rc = admit(lengths, 3, &heap);
+            if (rc) return rc;
+            id<MTLBuffer> w = buffer(heap, weights, lengths[0]);
+            id<MTLBuffer> v = buffer(heap, x, lengths[1]);
+            id<MTLBuffer> y = buffer(heap, NULL, lengths[2]);
             if (!w || !v || !y) return -1;
             id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -142,7 +272,9 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
             [cmd commit];
             [cmd waitUntilCompleted];
             if (cmd.status != MTLCommandBufferStatusCompleted) return -1;
-            memcpy(out, y.contents, (size_t)rows * sizeof(*out));
+            completed(cmd);
+            memcpy(out, y.contents, lengths[2]);
+            g_host_copies_out += lengths[2];
             return 0;
         }
     }

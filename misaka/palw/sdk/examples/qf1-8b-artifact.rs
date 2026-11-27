@@ -133,6 +133,7 @@ struct TraceOptions<'a> {
     kv: Option<(u64, u64)>,
     retention: Option<(&'a Path, u64)>,
     body_bytes: Option<usize>,
+    metal_bytes: Option<u64>,
     expected: Option<(u32, [u8; 32])>,
 }
 
@@ -153,6 +154,10 @@ impl<'a> TraceOptions<'a> {
                 }
                 [flag, bytes, rest @ ..] if flag == "--body-spool-bytes" && options.body_bytes.is_none() => {
                     options.body_bytes = Some(bytes.parse()?);
+                    rest
+                }
+                [flag, bytes, rest @ ..] if flag == "--metal-buffer-bytes" && options.metal_bytes.is_none() => {
+                    options.metal_bytes = Some(bytes.parse()?);
                     rest
                 }
                 [flag, length, ticket, rest @ ..] if flag == "--verify-original" && options.expected.is_none() => {
@@ -213,6 +218,12 @@ fn replay(
         Some(n) => TirResidencyPolicyV1::StreamedBytes(n),
         None => TirResidencyPolicyV1::PageCache,
     };
+    if let Some(bytes) = options.metal_bytes {
+        if !misaka_palw_tir_exec::fused::metal::metal_enabled() {
+            return Err("metal-buffer-bytes requires the metal backend".into());
+        }
+        misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
+    }
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
     let mut local = bind(&a)?;
@@ -276,6 +287,7 @@ fn replay(
         (local.replay(&ids, limit, cap, job, [0; 32])?, None)
     };
     let exec_millis = exec_start.elapsed().as_millis();
+    let metal = misaka_palw_tir_exec::fused::metal::metal_buffer_stats();
     let (metal_launches, metal_fallbacks) = misaka_palw_tir_exec::fused::metal::metal_counts();
     let weights = a.residency_stats().map(|s| {
         json!({
@@ -288,6 +300,11 @@ fn replay(
         "{}",
         serde_json::to_string_pretty(&json!({
             "open_ms":open_millis,"execution_ms":exec_millis,"weight_store":weights,
+            "metal_buffer_heap":options.metal_bytes.map(|_|json!({"budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,"peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused})),
+            "metal_command_metrics": (metal_launches > 0).then(||json!({
+                "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
+                "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns
+            })),
             "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
             "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
             "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
@@ -470,7 +487,7 @@ fn main() -> Result<()> {
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",

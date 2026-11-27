@@ -3,7 +3,7 @@
 use misaka_palw_tir::{DType, Ref, TensorType, builder::ProgramBuilder, program::HISTORY_BOUND_V1_SMALL};
 use misaka_palw_tir_exec::{
     Buf, NoSink, ParamData, TirExecutor, TirParams, TirPlan,
-    fused::metal::{metal_available, metal_counts, set_metal_backend},
+    fused::metal::{metal_available, metal_buffer_stats, metal_counts, set_metal_backend, set_metal_buffer_budget},
 };
 
 #[test]
@@ -54,7 +54,27 @@ fn tiled_fast64_projection_matches_cpu() {
     set_metal_backend(true).unwrap();
     let before = metal_counts().0;
     let gpu = run();
-    set_metal_backend(false).unwrap();
     assert_eq!(metal_counts().0 - before, 2);
     assert_eq!(gpu, cpu);
+    let budget = 256 << 10;
+    set_metal_buffer_budget(budget).unwrap();
+    let before = metal_counts().0;
+    assert_eq!(run(), cpu);
+    assert!(metal_counts().0 - before > 2);
+    std::thread::scope(|threads| {
+        let first = threads.spawn(&run);
+        let second = threads.spawn(&run);
+        assert_eq!(first.join().unwrap(), cpu);
+        assert_eq!(second.join().unwrap(), cpu);
+    });
+    let measured = metal_buffer_stats();
+    assert!(measured.peak_allocated_bytes > 0 && measured.peak_allocated_bytes <= measured.peak_reserved_bytes);
+    assert!(measured.peak_reserved_bytes <= budget);
+    set_metal_buffer_budget(1).unwrap();
+    assert!(set_metal_buffer_budget(budget).is_err());
+    let before = metal_counts().0;
+    assert_eq!(run(), cpu);
+    assert_eq!(metal_counts().0, before);
+    assert!(metal_buffer_stats().refused > measured.refused);
+    set_metal_backend(false).unwrap();
 }

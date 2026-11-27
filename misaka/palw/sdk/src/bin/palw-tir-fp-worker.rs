@@ -37,6 +37,13 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
     let start = std::time::Instant::now();
+    if let Some(value) = std::env::var_os("MISAKA_PALW_TIR_METAL_BUFFER_BYTES") {
+        if std::env::var("MISAKA_PALW_TIR_BACKEND").as_deref() != Ok("metal") {
+            return Err("MISAKA_PALW_TIR_METAL_BUFFER_BYTES requires the metal backend".into());
+        }
+        let bytes = value.to_str().and_then(|v| v.parse().ok()).ok_or("invalid MISAKA_PALW_TIR_METAL_BUFFER_BYTES")?;
+        misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
+    }
     if let Some(backend) = std::env::var_os("MISAKA_PALW_TIR_BACKEND") {
         match backend.to_str() {
             Some("cpu") => (),

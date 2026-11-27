@@ -12,6 +12,7 @@
 //! on which this module returns `None` and the CPU kernel computes the call — so the GPU never answers a value it did not compute
 //! exactly. Compiled only with the `metal` feature on macOS; otherwise every function answers "not available".
 
+use misaka_palw_tir::TirResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -28,6 +29,9 @@ pub const DEFAULT_MIN_ELEMS: usize = 1 << 15;
 mod ffi {
     unsafe extern "C" {
         pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32) -> i32;
+        pub fn tir_metal_set_budget(bytes: u64) -> i32;
+        pub fn tir_metal_memory_stats(out: *mut u64);
+        pub fn tir_metal_gemv_rows(max_rows: u32, k: u32) -> u32;
         pub fn tir_metal_available() -> i32;
         pub fn tir_metal_gdn(
             s_now: *const i32,
@@ -43,6 +47,68 @@ mod ffi {
         ) -> i32;
         pub fn tir_metal_unit_rows(kind: i32, x: *const i32, rows: u32, n: u32, eps: i64, out: *mut i32) -> i32;
     }
+}
+
+/// Process-local cap on explicit shared Metal buffer heaps. The physical memory is unified.
+pub fn set_metal_buffer_budget(bytes: u64) -> Result<(), String> {
+    if bytes == 0 {
+        return Err("Metal buffer budget must be positive".into());
+    }
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    // SAFETY: no pointers; the bridge serializes updates with dispatches.
+    match unsafe { ffi::tir_metal_set_budget(bytes) } {
+        0 => return Ok(()),
+        -2 => return Err("an active Metal buffer budget can only be tightened".into()),
+        _ => (),
+    }
+    Err("Metal shared buffer budgets require a unified-memory Metal device".into())
+}
+
+#[derive(Default, Debug)]
+pub struct MetalBufferStats {
+    pub budget_bytes: u64,
+    pub peak_reserved_bytes: u64,
+    pub peak_allocated_bytes: u64,
+    pub refused: u64,
+    pub host_to_shared_copy_bytes: u64,
+    pub shared_to_host_copy_bytes: u64,
+    pub timed_commands: u64,
+    pub gpu_time_ns: u64,
+    pub p95_gpu_time_upper_ns: u64,
+}
+
+/// Cumulative high-water marks for the configured heap path.
+pub fn metal_buffer_stats() -> MetalBufferStats {
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    {
+        let mut words = [0; 9];
+        // SAFETY: the bridge writes nine counters while holding the dispatch lock.
+        unsafe { ffi::tir_metal_memory_stats(words.as_mut_ptr()) };
+        let [
+            budget_bytes,
+            peak_reserved_bytes,
+            peak_allocated_bytes,
+            refused,
+            host_to_shared_copy_bytes,
+            shared_to_host_copy_bytes,
+            timed_commands,
+            gpu_time_ns,
+            p95_gpu_time_upper_ns,
+        ] = words;
+        MetalBufferStats {
+            budget_bytes,
+            peak_reserved_bytes,
+            peak_allocated_bytes,
+            refused,
+            host_to_shared_copy_bytes,
+            shared_to_host_copy_bytes,
+            timed_commands,
+            gpu_time_ns,
+            p95_gpu_time_upper_ns,
+        }
+    }
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    MetalBufferStats::default()
 }
 
 /// Whether this build carries the backend and the machine has a Metal device.
@@ -85,14 +151,22 @@ pub fn set_metal_min_elems(n: usize) {
     MIN_ELEMS.store(n, Ordering::SeqCst);
 }
 
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn device_error() -> misaka_palw_tir::TirError {
+    misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Missing, "Metal buffer allocation or command failed")
+}
+
 /// `kind` 0 = `l2_unit_q15`, 1 = `rms_unit_q24`. `x` is `rows * n` elements (each an `i16`/`i32` code). `None`: not taken (flag off,
 /// too small, no backend, or a row beyond the kernel's word) — the caller computes it on the CPU.
-pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<Vec<i128>> {
+pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<TirResult<Vec<i128>>> {
     if !metal_enabled() || n == 0 || x.len() < MIN_ELEMS.load(Ordering::Relaxed) {
         return None;
     }
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
+        if x.len() % n != 0 {
+            return None;
+        }
         let rows = x.len() / n;
         let (rows32, n32) = (u32::try_from(rows).ok()?, u32::try_from(n).ok()?);
         let lanes: Vec<i32> = x.iter().map(|v| i32::try_from(*v).ok()).collect::<Option<_>>()?;
@@ -103,13 +177,13 @@ pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<Ve
         match rc {
             0 => {
                 ANSWERED.fetch_add(1, Ordering::Relaxed);
-                Some(out.into_iter().map(i128::from).collect())
+                Some(Ok(out.into_iter().map(i128::from).collect()))
             }
-            1 => {
+            1 | 2 => {
                 HANDED_BACK.fetch_add(1, Ordering::Relaxed);
                 None
             }
-            _ => None,
+            _ => Some(Err(device_error())),
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -131,14 +205,18 @@ pub(crate) fn gdn_step(
     dims: (usize, usize, usize),
     state_range: (i64, i64),
     heads: &[[i128; 12]],
-) -> Option<(Vec<i32>, Vec<i128>)> {
+) -> Option<TirResult<(Vec<i32>, Vec<i128>)>> {
     if !metal_enabled() || s_now.len() < MIN_ELEMS.load(Ordering::Relaxed) {
         return None;
     }
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
         let (h, dv, dk) = dims;
-        if heads.len() != h || s_now.len() != h * dv * dk {
+        let hv = h.checked_mul(dv)?;
+        let hk = h.checked_mul(dk)?;
+        // The shader receives the flattened head/value row as a uint grid index.
+        u32::try_from(hv).ok()?;
+        if heads.len() != h || s_now.len() != hv.checked_mul(dk)? || k.len() != hk || q.len() != hk || v.len() != hv {
             return None;
         }
         let word = |x: i128| i64::try_from(x).ok();
@@ -171,11 +249,15 @@ pub(crate) fn gdn_step(
                 out.as_mut_ptr(),
             )
         };
-        if rc != 0 {
+        if rc == 2 {
+            HANDED_BACK.fetch_add(1, Ordering::Relaxed);
             return None;
         }
+        if rc != 0 {
+            return Some(Err(device_error()));
+        }
         ANSWERED.fetch_add(1, Ordering::Relaxed);
-        Some((s_next, out.into_iter().map(i128::from).collect()))
+        Some(Ok((s_next, out.into_iter().map(i128::from).collect())))
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
     {
@@ -185,7 +267,7 @@ pub(crate) fn gdn_step(
 }
 
 /// `rms_norm_wide_q36`'s call: `ε` arrives as `eps_zero · 2^eps_shift` already (`None` past 63 bits, which the CPU answers).
-pub(crate) fn rms_wide_rows(x: &[i128], n: usize, eps: i128) -> Option<Vec<i128>> {
+pub(crate) fn rms_wide_rows(x: &[i128], n: usize, eps: i128) -> Option<TirResult<Vec<i128>>> {
     if eps >= 1 << 62 {
         return None;
     }
@@ -194,9 +276,12 @@ pub(crate) fn rms_wide_rows(x: &[i128], n: usize, eps: i128) -> Option<Vec<i128>
 
 /// Exercise native wide arithmetic and a short final lane group once for this device.
 #[cfg(all(feature = "metal", target_os = "macos"))]
-fn projection_available() -> bool {
+fn projection_available() -> TirResult<bool> {
     static PASSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PASSED.get_or_init(|| {
+    if let Some(&passed) = PASSED.get() {
+        return Ok(passed);
+    }
+    let passed = {
         const K: usize = 1025;
         let x = [i16::MIN; K];
         let mut w = [i8::MIN; 2 * K];
@@ -205,8 +290,15 @@ fn projection_available() -> bool {
         let mut sums = [0i64; 2];
         // SAFETY: two complete rows, K activation values and two output lanes.
         let rc = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), sums.as_mut_ptr(), 2, K as u32) };
-        rc == 0 && sums == [((K as i64 - 1) * -128 + 1) * -32768, K as i64 * 127 * -32768]
-    })
+        match rc {
+            0 => (),
+            1 => return Ok(*PASSED.get_or_init(|| false)),
+            2 => return Ok(false),
+            _ => return Err(device_error()),
+        }
+        sums == [((K as i64 - 1) * -128 + 1) * -32768, K as i64 * 127 * -32768]
+    };
+    Ok(*PASSED.get_or_init(|| passed))
 }
 
 /// Payload quota for all three shared buffers of a projection dispatch.
@@ -224,13 +316,19 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64]) -> misaka_palw_ti
         || weights.len() < MIN_ELEMS.load(Ordering::Relaxed)
         || out.len().checked_mul(k) != Some(weights.len())
         || out.is_empty()
-        || !projection_available()
     {
+        return Ok(false);
+    }
+    if !projection_available()? {
+        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
         return Ok(false);
     }
     // x is copied once per tile; each row adds k weight bytes and one i64 result.
     let rows = (GEMV_TILE_BYTES - k * size_of::<i16>()) / (k + size_of::<i64>());
+    // SAFETY: both dimensions are bounded by GEMV_TILE_BYTES above.
+    let rows = unsafe { ffi::tir_metal_gemv_rows(rows.min(out.len()) as u32, k as u32) } as usize;
     if rows == 0 {
+        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
         return Ok(false);
     }
     for (w, result) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
@@ -241,13 +339,11 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64]) -> misaka_palw_ti
             0 => {
                 ANSWERED.fetch_add(1, Ordering::Relaxed);
             }
-            1 => return Ok(false),
-            _ => {
-                return Err(misaka_palw_tir::TirError::new(
-                    misaka_palw_tir::TirErrorKind::Missing,
-                    "Metal projection allocation or dispatch failed",
-                ));
+            1 | 2 => {
+                HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+                return Ok(false);
             }
+            _ => return Err(device_error()),
         }
     }
     Ok(true)

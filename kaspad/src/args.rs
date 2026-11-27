@@ -646,6 +646,8 @@ pub struct Args {
     /// **Run supported integer kernels on the Metal GPU** (RFC-0002 §7 F-6; implies `--palw-tir-fused-kernels`): bit-identical to the CPU
     /// kernels, node software only. Needs a build with `--features palw-tir-metal` on macOS and a Metal device, else refused at startup.
     pub palw_tir_metal: bool,
+    /// Per-process byte cap on shared Metal dispatch buffers.
+    pub palw_tir_metal_buffer_bytes: Option<u64>,
     /// **Do not run the executor self-test before a seat's first possession proof** (RFC-0002 Part II §II.7.5 Proposal B, node
     /// software, no fence). By default a seat runs, once per (class, artifact root), its own executor against the class's reference
     /// evaluator on a few positions — the reference streamed from the artifact — and posts a proof only if they agree; a failure
@@ -1104,6 +1106,7 @@ impl Default for Args {
             palw_drill_tamper_eval: None,
             palw_tir_fused_kernels: false,
             palw_tir_metal: false,
+            palw_tir_metal_buffer_bytes: None,
             palw_no_seat_conformance: false,
             palw_drill_fence4_at: None,
             palw_drill_tamper_leaf: None,
@@ -2929,6 +2932,13 @@ pub fn cli() -> Command {
                 ),
         )
         .arg(
+            Arg::new("palw-tir-metal-buffer-bytes")
+                .long("palw-tir-metal-buffer-bytes")
+                .value_name("bytes")
+                .value_parser(clap::value_parser!(u64).range(1..))
+                .help("Maximum shared Metal buffer heap in bytes per process. Projection tiles shrink to fit this budget."),
+        )
+        .arg(
             Arg::new("palw-no-seat-conformance")
                 .long("palw-no-seat-conformance")
                 .action(clap::ArgAction::SetTrue)
@@ -4385,6 +4395,10 @@ impl Args {
             palw_improve_capture_dir: m.get_one::<String>("palw-improve-capture-dir").cloned(),
             palw_drill_tamper_eval: m.get_one::<String>("palw-drill-tamper-eval").cloned(),
             palw_tir_fused_kernels: m.get_one::<bool>("palw-tir-fused-kernels").copied().unwrap_or(defaults.palw_tir_fused_kernels),
+            palw_tir_metal_buffer_bytes: m
+                .get_one::<u64>("palw-tir-metal-buffer-bytes")
+                .copied()
+                .or(defaults.palw_tir_metal_buffer_bytes),
             palw_tir_metal: m.get_one::<bool>("palw-tir-metal").copied().unwrap_or(defaults.palw_tir_metal),
             palw_no_seat_conformance: m
                 .get_one::<bool>("palw-no-seat-conformance")
@@ -4601,6 +4615,12 @@ impl Args {
         }
 
         args.apply_profile();
+        if args.palw_tir_metal_buffer_bytes.is_some_and(|n| n == 0 || !args.palw_tir_metal) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                "palw-tir-metal-buffer-bytes requires a positive byte count and palw-tir-metal",
+            ));
+        }
         if args.palw_class_streamed_bytes == Some(0)
             || (args.palw_class_streamed_bytes.is_some() && args.palw_class_resident_bytes.is_some())
         {

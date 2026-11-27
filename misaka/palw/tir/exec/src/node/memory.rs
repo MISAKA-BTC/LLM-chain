@@ -334,14 +334,24 @@ fn executor_storage_need(
     let metadata = mul(mul(program_bytes as u128, 64)?, plan.occurrences.len().max(1) as u128)?;
     let work = add(add(mul(values, 32)?, metadata)?, (16 << 20) + u128::from(spilled_kv_bytes.unwrap_or(0)))?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    let work = if crate::fused::metal::metal_enabled() && plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
-        matches!(n.prim, misaka_palw_tir::Prim::MatMul)
-            && n.acc == crate::plan::Acc::Fast64
-            && matches!(n.in_types.as_slice(), [w, x] if w.dtype == misaka_palw_tir::DType::I8 && x.dtype == misaka_palw_tir::DType::I16)
-    }) {
-        // A single synchronous tile is live at a time. Allow a 16 KiB page of
-        // rounding per shared Metal buffer on top of the payload quote.
-        add(work, (crate::fused::metal::GEMV_TILE_BYTES + 3 * (16 << 10)) as u128)?
+    let work = if crate::fused::metal::metal_enabled() {
+        let projections = plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
+            matches!(n.prim, misaka_palw_tir::Prim::MatMul)
+                && n.acc == crate::plan::Acc::Fast64
+                && matches!(n.in_types.as_slice(), [w, x] if w.dtype == misaka_palw_tir::DType::I8 && x.dtype == misaka_palw_tir::DType::I16)
+        });
+        let cap = crate::fused::metal::metal_buffer_stats().budget_bytes;
+        let projection_bytes = (crate::fused::metal::GEMV_TILE_BYTES + 3 * (16 << 10)) as u64;
+        // All commands share one synchronous dispatch slot. Include the unified
+        // heap once in the host lease; fused row and GDN buffers can fill it.
+        let shared = if cap > 0 && (projections || plan.fused_regions().iter().any(|b| !b.is_empty())) {
+            cap
+        } else if projections {
+            projection_bytes
+        } else {
+            0
+        };
+        add(work, u128::from(shared))?
     } else {
         work
     };

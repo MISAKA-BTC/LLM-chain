@@ -1933,6 +1933,10 @@ Do you confirm? (y/n)";
         info!("PALW: IR fused kernels ON (--palw-tir-fused-kernels): byte-identical to the generic kernels, node software only");
     }
     if args.palw_tir_metal {
+        if let Some(bytes) = args.palw_tir_metal_buffer_bytes {
+            misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)
+                .unwrap_or_else(|e| panic!("--palw-tir-metal-buffer-bytes: {e}"));
+        }
         if let Err(e) = misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true) {
             // A flag that cannot be honoured is refused by name rather than ignored.
             panic!("--palw-tir-metal: {e}");
