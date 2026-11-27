@@ -106,7 +106,7 @@ impl AdmissionRoster<'_> {
         &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, plan: &mad2_admission::service::Plan,
         directory: &std::path::Path, slot: u32, key: &MLDSA65KeyPair, randomness: [u8; 32],
     ) -> io::Result<MLDSA65Signature> {
-        use mad2_admission::service::{DOMAIN, PERIOD_DAA};
+        use mad2_admission::service::PERIOD_DAA;
         let epoch = stable_import_epoch(native)?;
         let parent = native.get_sink();
         let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
@@ -120,12 +120,27 @@ impl AdmissionRoster<'_> {
         {
             return Err(invalid("BFT service signing cut, seat or payees differ from enrollment"));
         }
+        let signature = self.sign_service_at_cut(authority, parent, daa, plan, directory, slot, key, randomness)?;
+        if native.get_sink() != parent || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(signature)
+    }
+
+    /// Authorize a private service plan against an independently opened native
+    /// enrollment. The on-chain verifier checks the parent and period once more.
+    pub fn sign_service_at_cut(&self, authority: kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
+        parent: Hash64, daa: u64, plan: &mad2_admission::service::Plan, directory: &std::path::Path, slot: u32,
+        key: &MLDSA65KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA65Signature> {
+        use mad2_admission::service::{DOMAIN, PERIOD_DAA};
+        if plan.parent != parent || Some(plan.period) != (daa / PERIOD_DAA).checked_add(1)
+            || authority.marker != self.commitment(64)? || plan.payees.len() != self.keys.len()
+            || plan.payees.contains(&Hash64::default())
+            || self.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice())
+        { return Err(invalid("service signer, enrollment, period or payout directions differ")); }
         let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/BFT-period-vote-key/v1")
             .chain_update(self.network()).chain_update(authority.marker).chain_update(authority.block.as_byte_slice())
             .chain_update(plan.period.to_be_bytes()).finalize().into();
-        let signature = sign_reserved(directory, vote_key, slot, key, plan.message(self.network(), authority), DOMAIN, randomness)?;
-        if native.get_sink() != parent || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
-        Ok(signature)
+        sign_reserved(directory, vote_key, slot, key, plan.message(self.network(), authority), DOMAIN, randomness)
     }
 
     /// Publish payout directions for the next BFT service period, bound to
@@ -133,7 +148,6 @@ impl AdmissionRoster<'_> {
     pub fn service_plan_payload(&self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment,
         plan: &mad2_admission::service::Plan, rows: &[AdmissionSignature<'_>],
     ) -> io::Result<Vec<u8>> {
-        use mad2_admission::service;
         let epoch = stable_import_epoch(native)?;
         let parent = native.get_sink();
         let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
@@ -142,14 +156,23 @@ impl AdmissionRoster<'_> {
             || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
             || authority.marker != self.commitment(enrollment.max_roster)?
         { return Err(invalid("BFT service plan differs from enrollment")); }
+        let daa = native.get_header(parent).map_err(io::Error::other)?.daa_score;
+        let payload = self.service_payload_at_cut(authority, parent, daa, plan, rows)?;
+        if native.get_sink() != parent || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(payload)
+    }
+
+    pub fn service_payload_at_cut(&self, authority: kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
+        parent: Hash64, daa: u64, plan: &mad2_admission::service::Plan, rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        use mad2_admission::service;
+        if rows.len() > self.keys.len() { return Err(invalid("too many service signers")); }
         let mut bytes = service::TAG.to_vec();
         borsh::to_writer(&mut bytes, plan)?;
         self.append_yes_witness(&mut bytes, parent, rows);
         let tx = kaspa_consensus_core::tx::Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes);
-        let daa = native.get_header(parent).map_err(io::Error::other)?.daa_score;
         service::Plan::verify(std::slice::from_ref(&tx), self.network(), authority, parent, daa)
             .ok_or_else(|| invalid("invalid BFT service authorization"))?;
-        if native.get_sink() != parent || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
         Ok(tx.payload)
     }
 
