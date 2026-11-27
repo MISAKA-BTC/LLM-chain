@@ -144,12 +144,16 @@ impl ParamStore {
         let t = Arc::new(lazy.load()?);
         let bytes = t.data.len() * std::mem::size_of::<f32>();
         let mut c = self.lazy_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if c.held_bytes + bytes <= c.budget_bytes {
+        // Another calibration sequence can finish loading this key while we read the source.
+        if let Some(existing) = c.held.get(&key) {
+            return Ok(PView::Owned(existing.clone()));
+        }
+        if bytes <= c.budget_bytes.saturating_sub(c.held_bytes) {
             c.held_bytes += bytes;
             c.held.insert(key, t.clone());
         } else if !LAZY_REREAD_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             // RFC-0020 §4: a whole tensor that does not fit the cache is read from its source again at every ask — every
-            // position, for a dense linear or an embedding. Correct, but it is the slow (and, for a streamed source, the
+            // position, for a dense linear. Correct, but it is the slow (and, for a streamed source, the
             // re-downloading) trap; say so once.
             eprintln!(
                 "warning: row-streamed calibration re-reads param {p} (layer {layer:?}, {} MiB) whole at every ask: it does not fit \
@@ -555,10 +559,9 @@ impl<'a> Session<'a> {
         for (i, node) in block.nodes.iter().enumerate() {
             let outs: Vec<Vec<Vec<f32>>> = match &node.op {
                 Op::Linear { bias, lora: None } => {
-                    let w = self.param(node.inputs[1], layer)?;
                     let b = if *bias { Some(self.param(node.inputs[2], layer)?) } else { None };
                     let xs = (0..n).map(|j| operand(node.inputs[0], &vals[j], &carries[j])).collect::<Result<Vec<&[f32]>>>()?;
-                    linear_raw_many(&xs, &w.data, w.shape[0], b.as_ref().map(|t| t.data.as_slice()))
+                    self.linear_many(node.inputs[1], layer, &xs, b.as_ref().map(|t| t.data.as_slice()))?
                         .into_iter()
                         .map(|y| vec![y])
                         .collect()
@@ -691,6 +694,38 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Stream an uncached projection by complete output rows. Row blocking never
+    /// changes the reduction order within a dot product (including for batched positions).
+    fn linear_many(&self, weight: Ref, layer: Option<usize>, xs: &[&[f32]], bias: Option<&[f32]>) -> Result<Vec<Vec<f32>>> {
+        let Ref::Param(p) = weight else {
+            return Err(LowerError::eval("linear weight must be a parameter"));
+        };
+        if let Some(lazy) = self.params.lazy_entry(p, layer)
+            && let &[rows, cols] = lazy.shape()
+        {
+            let cache = self.params.lazy_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let row_bytes =
+                cols.checked_mul(std::mem::size_of::<f32>()).ok_or_else(|| LowerError::eval("linear row size overflow"))?;
+            let available = cache.budget_bytes.saturating_sub(cache.held_bytes);
+            if row_bytes > 0 && rows > available / row_bytes && !cache.held.contains_key(&(p, layer)) {
+                drop(cache);
+                let block = ((4 << 20) / row_bytes).max(1);
+                let mut outputs: Vec<_> = xs.iter().map(|_| Vec::with_capacity(rows)).collect();
+                for start in (0..rows).step_by(block) {
+                    let end = start.saturating_add(block).min(rows);
+                    let tile = lazy.rows(start..end)?;
+                    let terms = linear_raw_many(xs, &tile.data, end - start, bias.map(|v| &v[start..end]));
+                    for (output, values) in outputs.iter_mut().zip(terms) {
+                        output.extend(values);
+                    }
+                }
+                return Ok(outputs);
+            }
+        }
+        let w = self.param(weight, layer)?;
+        Ok(linear_raw_many(xs, &w.data, w.shape[0], bias))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn eval_node(
         &mut self,
@@ -708,18 +743,16 @@ impl<'a> Session<'a> {
         let one = |v: Vec<f32>| Ok(vec![v]);
         match &node.op {
             Op::Embedding => {
-                let t = self.param(ins[1], layer)?;
-                let d = t.shape[1];
-                one(t.data[token * d..(token + 1) * d].to_vec())
+                let end = token.checked_add(1).ok_or_else(|| LowerError::eval("embedding token index overflow"))?;
+                one(self.param_rows(ins[1], layer, token..end)?.data)
             }
             Op::PosEmbedding { offset } => {
-                let t = self.param(ins[1], layer)?;
-                let (rows, d) = (t.shape[0], t.shape[1]);
-                let r = pos + offset;
-                if r >= rows {
-                    return Err(LowerError::eval(format!("position {pos} beyond the learned table ({rows} rows)")));
-                }
-                one(t.data[r * d..(r + 1) * d].to_vec())
+                let rows = self.param_shape(ins[1], layer)?[0];
+                let r = pos
+                    .checked_add(*offset)
+                    .filter(|r| *r < rows)
+                    .ok_or_else(|| LowerError::eval(format!("position {pos} beyond the learned table ({rows} rows)")))?;
+                one(self.param_rows(ins[1], layer, r..r + 1)?.data)
             }
             Op::Slice { start, len } => one(x(0)?[*start..start + len].to_vec()),
             Op::Concat => {
@@ -731,9 +764,8 @@ impl<'a> Session<'a> {
             }
             Op::Zeros => one(vec![0.0; node.outs[0].iter().product()]),
             Op::Linear { bias, lora } => {
-                let w = self.param(ins[1], layer)?;
                 let b = if *bias { Some(self.param(ins[2], layer)?) } else { None };
-                let mut y = linear(x(0)?, &w, b.as_ref().map(|t| t.data.as_slice()));
+                let mut y = self.linear_many(ins[1], layer, &[x(0)?], b.as_ref().map(|t| t.data.as_slice()))?.pop().unwrap();
                 if let Some(l) = lora {
                     // Unmerged: y += (num/den)·B·(A·x), in f64 over the f32 operands.
                     let at = if *bias { 3 } else { 2 };

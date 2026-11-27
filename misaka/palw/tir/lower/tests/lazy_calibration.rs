@@ -23,9 +23,13 @@ struct Probe {
     /// The largest tensor read whole, in elements, and the names of the ones read whole.
     max_whole: AtomicUsize,
     whole: std::sync::Mutex<Vec<String>>,
-    /// Row-range reads, and the largest one in elements.
+    /// All row reads, and the largest expert read in elements (dense heads can be larger than the stack).
     row_reads: AtomicUsize,
-    max_rows: AtomicUsize,
+    max_expert_rows: AtomicUsize,
+}
+
+fn expert_weight(name: &str) -> bool {
+    name.contains(".experts.") || name.contains(".block_sparse_moe.input_linear.") || name.contains(".block_sparse_moe.output_linear.")
 }
 
 impl TensorSource for Probe {
@@ -50,7 +54,9 @@ impl TensorSource for Probe {
     fn load_rows(&self, name: &str, rows: Range<usize>) -> Result<Tensor> {
         let t = self.inner.load_rows(name, rows)?;
         self.row_reads.fetch_add(1, Relaxed);
-        self.max_rows.fetch_max(t.numel(), Relaxed);
+        if expert_weight(name) {
+            self.max_expert_rows.fetch_max(t.numel(), Relaxed);
+        }
         Ok(t)
     }
     fn serves_row_ranges(&self) -> bool {
@@ -73,11 +79,15 @@ fn run(name: &str) -> (usize, usize, usize, usize, usize, Vec<String>) {
         max_whole: AtomicUsize::new(0),
         whole: Default::default(),
         row_reads: AtomicUsize::new(0),
-        max_rows: AtomicUsize::new(0),
+        max_expert_rows: AtomicUsize::new(0),
     };
     let lazy = Streamed::new(&prep.hl, &prep.binding, &probe).with_lazy(1, 0);
     let got = run_layer_major(&prep.hl, &lazy, &seqs, true, false, &|_, _| {}).unwrap_or_else(|e| panic!("{name} (lazy): {e}")).stats;
     assert_eq!(got, want, "{name}: the statistics are the resident run's");
+    if name == "hf/llama" {
+        let whole = probe.whole.lock().unwrap();
+        assert!(!whole.iter().any(|n| n == "lm_head.weight" || n.ends_with("q_proj.weight")), "uncached projections use row ranges");
+    }
     // And with a cache that holds everything: the same again.
     let cached = Streamed::new(&prep.hl, &prep.binding, &probe).with_lazy(1, 1 << 30);
     let got =
@@ -89,7 +99,7 @@ fn run(name: &str) -> (usize, usize, usize, usize, usize, Vec<String>) {
         largest,
         probe.max_whole.load(Relaxed),
         probe.row_reads.load(Relaxed),
-        probe.max_rows.load(Relaxed),
+        probe.max_expert_rows.load(Relaxed),
         prep.hl.params.iter().filter(|d| d.shape.len() == 3).map(|d| d.shape.iter().product::<usize>()).max().unwrap_or(0),
         probe.whole.lock().unwrap().clone(),
     )
@@ -97,7 +107,8 @@ fn run(name: &str) -> (usize, usize, usize, usize, usize, Vec<String>) {
 
 #[test]
 fn a_dense_decoders_calibration_is_the_same_with_every_param_lazy() {
-    let (largest, max_whole, _, _, _, _) = run("hf/llama");
+    let (largest, max_whole, reads, _, _, whole) = run("hf/llama");
+    assert!(reads > 0 && !whole.iter().any(|n| n.ends_with("embed_tokens.weight")), "untied token embeddings only need rows");
     assert!(max_whole <= largest, "no tensor was read whole beyond the program's largest param ({max_whole} > {largest})");
 }
 
@@ -107,8 +118,59 @@ fn a_mixtures_expert_stack_is_read_by_the_experts_a_router_selected_and_never_wh
         let (_largest, _max_whole, row_reads, max_rows, stack, whole) = run(name);
         assert!(stack > 0, "{name}: the program has a stack of experts");
         assert!(row_reads > 0, "{name}: experts were read by row range");
-        assert!(max_rows < stack, "{name}: one read of rows ({max_rows} elements) is a fraction of the stack ({stack})");
-        let experts_whole: Vec<&String> = whole.iter().filter(|n| n.contains("expert")).collect();
+        assert!(
+            max_rows > 0 && max_rows < stack,
+            "{name}: one read of rows ({max_rows} elements) is a fraction of the stack ({stack})"
+        );
+        let experts_whole: Vec<&String> = whole.iter().filter(|n| expert_weight(n)).collect();
         assert!(experts_whole.is_empty(), "{name}: an expert tensor was read whole: {experts_whole:?}");
     }
+}
+
+#[test]
+fn learned_position_table_is_calibrated_by_row() {
+    let (_, _, reads, _, _, whole) = run("hf/gpt2");
+    assert!(reads > 0 && !whole.iter().any(|n| n.ends_with("wpe.weight")));
+}
+
+#[test]
+fn concurrent_reads_charge_a_cached_tensor_once() {
+    use misaka_palw_tir_lower::float_ref::{LazyParam, ParamStore};
+    use std::sync::{Arc, Barrier};
+
+    struct ConcurrentWeight(Barrier);
+    impl LazyParam for ConcurrentWeight {
+        fn shape(&self) -> &[usize] {
+            &[2, 2]
+        }
+        fn load(&self) -> Result<Tensor> {
+            self.0.wait();
+            Ok(Tensor::new(vec![2, 2], vec![1.; 4]))
+        }
+        fn rows(&self, _: Range<usize>) -> Result<Tensor> {
+            unreachable!()
+        }
+    }
+
+    let mut store = ParamStore::default();
+    store.set_lazy_cache_bytes(32);
+    store.insert_lazy(0, None, Arc::new(ConcurrentWeight(Barrier::new(2))));
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| assert_eq!(store.view(0, None).unwrap().data, [1.; 4]));
+        }
+    });
+    assert_eq!(store.resident_bytes(), 16);
+}
+
+#[test]
+fn lazy_embeddings_check_the_complete_table_shape_before_reading_any_row() {
+    use misaka_palw_tir_lower::float_ref::stream::OccParams;
+    let (mut model, source) = fidelity::open_model(&fixture("hf/llama"), &LowerOpts::default()).unwrap();
+    let embedding = model.hl.block_params(model.hl.pre).into_iter().find(|p| model.hl.params[*p as usize].shape.len() == 2).unwrap();
+    let shape = &mut model.hl.params[embedding as usize].shape;
+    shape[0] *= 2;
+    shape[1] /= 2;
+    let loader = Streamed::new(&model.hl, &model.binding, source.as_ref()).with_lazy(1, 0);
+    assert!(loader.load(model.hl.pre, None).err().unwrap().to_string().contains("graph needs"));
 }

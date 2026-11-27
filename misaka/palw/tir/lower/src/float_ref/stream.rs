@@ -198,7 +198,14 @@ impl Streamed<'_> {
                 std::mem::transmute::<&(dyn TensorSource + Sync), &'static (dyn TensorSource + Sync)>(self.source),
             )
         };
-        let shape = self.prog.params[pi as usize].shape.clone();
+        let decl = &self.prog.params[pi as usize];
+        let shape = crate::weights::src_shape(&self.binding.srcs[pi as usize], &r, ml, &BTreeMap::new())?;
+        if shape != decl.shape {
+            return Err(LowerError::weights(format!(
+                "param `{}`: checkpoint gives {shape:?}, graph needs {:?}",
+                decl.name, decl.shape
+            )));
+        }
         Ok(Some(Arc::new(StreamedLazy { prog, binding, source, names, p: pi, ml, shape })))
     }
 

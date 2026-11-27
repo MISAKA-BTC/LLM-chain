@@ -36,6 +36,14 @@ Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で�
 
 学習済みの日本語 Mixtral（8 層、6 専門家から 2 つを選択）でも、CPU・Metal と重み常駐・SSD 読み出しを組み合わせた 4 構成で、2 問の生成列と 8 位置 × 35,000 語の整数 logits が一致した。Metal は各生成実行でバッチ内の行列ベクトル積を 2,208 回処理した。重み予算 96,164,864 バイトの構成では、生成中に選択した専門家などの行を計 1,682,988,540 バイト読み出した。M1 Max での decode は常駐 CPU 2.20、常駐 Metal 4.10、SSD 併用 CPU 0.88、SSD 併用 Metal 0.99 位置/秒（ほかの処理と同時実行）。校正の遅延読み込み閾値とスレッド数を変えた再変換で artifact 全体が一致した。同じ 2 問を元の FP32 checkpoint で greedy 生成すると、首都・加算ともに整数版と同じ誤答を返した。採掘 challenge を加えた対照試験の結果は次節に記す。[入力・回答・実測値](../../../evidence/palw/pgm1-common-runtime/tiny-mixtral-ja-instruction.json)
 
+### 同じ Llama 系列への別サイズの追加
+
+学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。
+
+360M の校正統計 612 箇所と 416.2 MiB の変換済みファイルは、変更前・埋め込み行読み・埋め込み行読み＋密行列分割の 3 実行でそれぞれバイト一致した。後二者はともに 2 スレッド・校正キャッシュ 128 MiB で、変換プロセスの最大 RSS は 747,732,992 B と 184,778,752 B。M1 Max で他のジョブも動作中の実測である。
+
+135M と同じ 102 トークンの HEX64 入力に対して、360M の CPU 生成と Metal Panel の全面再実行が四 Root・Ticket を含めて一致した。重み予算 240 MiB の Panel は重み全体読み込み 0 回、Metal 対象演算 36,192 回。回答は `The capital of France is Paris.` と EOS で、元の HF 重みによる CPU FP32 と全 8 token ID が一致した。通常 Node の検査器は最初の Readout 開示を照合し、異なる Ticket を拒否した。採用・発効・受賞はこの試験の対象外。[取得元と固定 revision](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/a10cc1512eabd3dde888204e902eca88bddb4951)・[変換ハッシュ・実行費用・局所検査](../../../evidence/palw/pgm1-common-runtime/smollm2-360m-instruct.json)
+
 ### 採掘 challenge 下の回答品質
 
 各モデルの言語に合わせて、首都・加算・反対語の 3 問を用意した。同じ問題で試行値を 2 通りに変え、HEX64 入力 6 件を実行した。対照 3 件は同じフレームから試行値の 64 桁だけを抜いた。生成上限は 8 トークン。整数版は固定 artifact を Metal で実行し、元の HF 重みの FP32 版には同一の token ID 列を渡した。整数版では実際の Trace・Readout を取得し、四 Root と Ticket を独立した codec で照合した。質問と受理表現は実行前に固定している。[質問・受理表現・重みと tokenizer の identity](../../../evidence/palw/pgm1-common-runtime/quality-suite.json)
