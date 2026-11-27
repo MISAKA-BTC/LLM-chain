@@ -95,6 +95,12 @@ impl PalwChainStateV2 {
         Ok(scope)
     }
 
+    pub fn bmr1_receipt_spend_held(&self, id: Hash64, index: u32, daa: u64) -> bool {
+        self.bmr1_receipt_held(id, daa) && self.claim(&id).is_some_and(|claim| {
+            matches!(&claim.source, PalwClaimSourceV2::FreePrompt { quanta, spent } if index < *quanta && !spent.contains(&index))
+        })
+    }
+
     pub fn bmr1_receipt_held(&self, id: Hash64, daa: u64) -> bool {
         let Some(route) = &self.kernel_route else { return false };
         let Some(claim) = self.claim(&id) else { return false };

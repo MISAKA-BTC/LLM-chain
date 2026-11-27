@@ -193,7 +193,7 @@ pub(crate) fn receipt_items_1_to_5<'a>(
     let PalwClaimPhaseV2::Final { final_daa } = claim.phase else {
         return Err(PalwFpAdmissionV3Error::NotCertified(spend.claim_id));
     };
-    if state.bmr1_receipt_held(spend.claim_id, ctx.daa_score) {
+    if state.bmr1_receipt_spend_held(spend.claim_id, spend.quantum_index, ctx.daa_score) {
         return Err(PalwFpAdmissionV3Error::RetirementReview(spend.claim_id));
     }
     // 1'. RFC-0018 18-A (Gate C): a governed claim licenses receipts only once `SecurityCertified`, and its lane's clock starts at

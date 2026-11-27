@@ -11718,7 +11718,7 @@ impl VirtualStateProcessor {
         // whose commitment's reservation cannot pay it (one block, this block's carve) is refused for the reason the fold would refuse
         // it. `true` for every unbudgeted claim — every claim of every network that never armed `palw_bond_budget_v1` — and the carve
         // is not even read then.
-        if state.bmr1_receipt_held(envelope.spend.claim_id, point.daa_score) {
+        if state.bmr1_receipt_spend_held(envelope.spend.claim_id, envelope.spend.quantum_index, point.daa_score) {
             return Err(format!("claim {} is held by a BMR1 retirement review", envelope.spend.claim_id));
         }
         if !state.bond_budget_spend_fits_v1(state_params, &envelope.spend.claim_id, point.daa_score, || {

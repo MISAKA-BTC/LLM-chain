@@ -2243,6 +2243,17 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
         spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 1)),
         Err(PalwStateV2Error::ExecV2Refused(reason)) if reason.contains("BMR1 retirement review")
     ));
+    for (index, expected) in [
+        (0, PalwFpAdmissionV3Error::QuantumAlreadySpent { claim: id, index: 0 }),
+        (2, PalwFpAdmissionV3Error::QuantumOutOfRange { claim: id, index: 2, quanta: 2 }),
+    ] {
+        let facts = ReceiptSpendFacts { quantum_index: index, ..facts };
+        assert_eq!(receipt_items_1_to_5(&reviewing.state, &ctx(7, 131, 7), 6, 20, &beacon, &facts, None, Some(&p)).unwrap_err(), expected);
+    }
+    assert!(matches!(spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 0)),
+        Err(PalwStateV2Error::QuantumAlreadySpent { index: 0, .. })));
+    assert!(matches!(spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 2)),
+        Err(PalwStateV2Error::QuantumOutOfRange { index: 2, .. })));
     assert!(!reviewing.state.bmr1_receipt_held(id, case.terms.deadline));
     let mut legacy = certify_fp_claim(&p, 40, 2);
     legacy.kernel_route = init.state.kernel_route.clone();
