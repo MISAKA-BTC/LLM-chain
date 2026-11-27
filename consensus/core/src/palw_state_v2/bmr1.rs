@@ -382,7 +382,7 @@ impl PalwChainStateV2 {
             }
             let subtotal = subtotals.entry(bond).or_default();
             *subtotal = subtotal.checked_add(lot.remaining).ok_or(Refusal::Overflow)?;
-            if *subtotal > source.reserved || source.reserved > backing.collateral {
+            if *subtotal > source.reserved || maximum > source.collectible(lot, backing.collateral)? {
                 return Err(Refusal::InsufficientCollateral);
             }
             liabilities.push((lot, maximum));

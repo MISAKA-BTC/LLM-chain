@@ -214,6 +214,16 @@ impl Source {
         Ok((Self { reserved, sequence, ..self }, lot))
     }
 
+    /// A prior slash may have reduced this bond below all nominal reservations.
+    /// Leave every other lot fully backed before pricing this lot's recovery.
+    pub(crate) fn collectible(self, lot: Lot, collateral: u64) -> Result<u64, Refusal> {
+        if lot.funding != self.funding || lot.owner != self.owner || lot.index == 0 || lot.index > self.sequence {
+            return Err(Refusal::WrongSource);
+        }
+        let other = self.reserved.checked_sub(lot.remaining).ok_or(Refusal::InsufficientCollateral)?;
+        Ok(lot.remaining.min(collateral.saturating_sub(other)))
+    }
+
     fn debit(self, lot: Lot, expected: u64, amount: u64) -> Result<(Self, Lot), Refusal> {
         if self.funding != lot.funding || self.owner != lot.owner || lot.index == 0 || lot.index > self.sequence {
             return Err(Refusal::WrongSource);
@@ -353,6 +363,15 @@ mod tests {
     }
     fn funded() -> Source {
         Source { funding: PalwBondKeyV2(TransactionOutpoint::new(id(1), 0)), owner: id(2), reserved: 0, sequence: 0 }
+    }
+
+    #[test]
+    fn court_collects_only_the_backed_portion_of_its_lot() {
+        let (source, mining) = funded().reserve(300, id(7), Purpose::Mining, 100, Some(50)).unwrap();
+        let (source, _) = source.reserve(300, id(8), Purpose::Panel, 200, Some(100)).unwrap();
+        for (collateral, collectible) in [(400, 100), (300, 100), (249, 49), (200, 0), (100, 0)] {
+            assert_eq!(source.collectible(mining, collateral), Ok(collectible));
+        }
     }
 
     #[test]

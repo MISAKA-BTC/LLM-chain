@@ -226,15 +226,10 @@ pub(in crate::palw_state_v2) fn collect_post_final(
         return Err(invalid());
     }
     let ceiling = u64::try_from(tier).unwrap_or(u64::MAX);
-    let debit = amount.min(ceiling);
-    if debit == 0 || builder.state.consumed_offence(&offence).is_some() || builder.state.bmr1_court_collection(offence).is_some() {
-        return Ok(Some(0));
-    }
     let source = builder.state.bmr1_source(bond).ok_or_else(invalid)?;
     let backing = builder.state.bond(&bond).ok_or_else(invalid)?;
-    if source.reserved > backing.collateral {
-        // Other reservations may own the remaining collateral. Never charge
-        // an unauthenticated subset or make payment from a nominal amount.
+    let debit = source.collectible(lot, backing.collateral).map_err(|_| invalid())?.min(ceiling);
+    if debit == 0 || builder.state.consumed_offence(&offence).is_some() || builder.state.bmr1_court_collection(offence).is_some() {
         return Ok(Some(0));
     }
     let duty = CourtLot { duty: Duty::Producer, bond, index: lot.index, maximum: debit };
