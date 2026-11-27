@@ -206,6 +206,10 @@ Step 4 `57b74a1a5`。同じ有償台帳で `legacy_market_seed_cap_sompi` の上
 
 軽量回帰。 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py` は39件成功、3.821秒、終了0。対象は容量ガード、保存世代、停止再開等の管理経路。新しいbuild monitorの増加枠到達時のプロセスグループ停止も含む。10本のPython検証入口で `--help` 終了0を確認した。実際のRust状態遷移・GCや受賞の試験とは別の結果。
 
+11月27日容量の短時間回帰。管理試験39件に加え、`python3 -m unittest discover -s scripts/drills/tests -p test_copy_closed_rocksdb.py` は5件（0.157秒）、同じコマンドで `test_palw_devnet_build_gc.py` 1件（0.003秒）、`test_compact_devnet_raw.py` 1件（0.298秒）、各終了0。停止DB複製時の競合と空き不足、疎ファイルの再回収を検査した。Cargoロック下で同一worktreeの再生成可能な依存成果物をSHA-256で照合し、同一内容の228件をAPFSクローンに置換。volume実空き9,142,976,512→10,161,938,432 B、観測差+1,018,961,920 B。ファイル別明細は `~/.local/share/misaka-devnet-maintenance/clone-identical-build-inputs-1795788492145024000.json`。
+
+Rustの容量予算試験は `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=1 cargo +1.93.0 test --locked --offline -p kaspa-utils --lib storage_budget::tests:: -- --test-threads=1`。現行ソースで19件成功、失敗0、試験0.51秒、終了0。物理空きが増えないunlink後の次の回収処理、保持対象保護、停止・再開を含む。ノードを起動しない単体試験用にvolume監視の空き下限8 GiB、増加枠256 MiBを設定。実空き10,158,956,544→最低10,004,787,200 B、観測最大増加154,169,344 B。S3実走の下限12 GiBとデータ世代は維持した。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
