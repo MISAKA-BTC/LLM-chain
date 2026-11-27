@@ -1,4 +1,9 @@
+import hashlib
+import tempfile
 import unittest
+from pathlib import Path
+
+from check_decoder_candidate import pinned_file_storage
 
 from check_decoder_soak import boundary_usage
 
@@ -10,6 +15,23 @@ def usage(*counts):
 
 
 class DecoderStorageUsage(unittest.TestCase):
+    def test_pinned_storage_checks_the_measured_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "artifact"
+            with path.open("wb") as stream:
+                stream.seek(1048575)
+                stream.write(b"z")
+            expected = hashlib.sha256(path.read_bytes()).hexdigest()
+            stat = path.stat()
+            self.assertEqual(pinned_file_storage(path, expected), {
+                "logical_bytes": 1048576,
+                "allocated_bytes": stat.st_blocks * 512 if hasattr(stat, "st_blocks") else None,
+            })
+            with path.open("r+b") as stream:
+                stream.write(b"x")
+            with self.assertRaisesRegex(ValueError, "candidate input changed"):
+                pinned_file_storage(path, expected)
+
     def test_interval_uses_both_worker_boundaries(self):
         observed = usage(200, None, 234)
         self.assertEqual(observed["storage_read_bytes"]["interval_bytes"], 34)

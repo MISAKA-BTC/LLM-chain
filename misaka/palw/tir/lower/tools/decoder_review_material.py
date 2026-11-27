@@ -6,8 +6,46 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from check_decoder_work import check_descriptor, require, same_json
+from check_decoder_work import check_descriptor, hash64, require, same_json, tree, u32s, uint, work_ticket
 from measure_decoder_quality import normalized
+
+
+def check_attempts(attempts, terminals, desc, *, full_work):
+    require(attempts and len(attempts) == len(terminals), "missing attempt or terminal check")
+    spec = bytes.fromhex(desc["digest"])
+    seen = set()
+    decisions = positions = 0
+    for index, (record, terminal) in enumerate(zip(attempts, terminals)):
+        attempt = bytes.fromhex(record["attempt"])
+        require(len(attempt) == 32 and attempt.hex() == record["attempt"] and attempt not in seen,
+                "invalid or duplicate attempt")
+        seen.add(attempt)
+        ids = record["output_ids"]
+        inputs = uint(record["input_tokens"], 32)
+        limit, eos = desc["max_new_tokens"], desc["eos"]
+        require(inputs > 0 and 0 < len(ids) <= limit and eos not in ids[:-1], "invalid attempt length or early EOS")
+        for token in ids:
+            uint(token, 32)
+        stop = "EOS" if ids[-1] == eos else "LIMIT"
+        require(stop == "EOS" or len(ids) == limit, "short attempt without EOS")
+        work = record["work"] if full_work else record
+        require(work["stop"] == terminal["stop"] == stop and uint(terminal["record"], 32) == index
+                and uint(terminal["answer_length"], 32) == len(ids), "terminal differs from its attempt")
+        if full_work:
+            counts = [inputs, len(ids), len(ids) * ((desc["width"] + 63) // 64), inputs + len(ids)]
+            require(work["codec"] == "hex64-work-v1" and same_json(work["counts"], counts)
+                    and len(work["roots"]) == 4, "invalid work counts or codec")
+            roots = list(zip(counts, map(hash64, work["roots"]), strict=True))
+            require(roots[1] == tree(2, (u32s([token]) for token in ids), spec, attempt), "answer root differs")
+            ticket = work_ticket(spec, attempt, roots)
+            require(work["ticket"] == ticket.hex(), "ticket differs from the four roots")
+            if "fixed_target_decimal" in work or "ticket_meets_target" in work:
+                target = int(work["fixed_target_decimal"])
+                require(0 <= target <= 1 << 256 and str(target) == work["fixed_target_decimal"]
+                        and work["ticket_meets_target"] is (int.from_bytes(ticket, "big") < target), "fixed target differs")
+        decisions += len(ids)
+        positions += inputs + len(ids) - 1
+    return decisions, positions
 
 
 def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None):
@@ -31,8 +69,8 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
             and desc["max_new_tokens"] == suite["max_new_tokens"], "trial generation profile differs from suite")
     for key in ("artifact_sha256", "tokenizer_sha256"):
         require(trial[key] == model[key], f"trial {key} differs from suite")
-    require(trial["attempts"] and len(trial["terminal_checks"]) == len(trial["attempts"])
-            and trial["sampled_readout"]["wrong_ticket_exit"] == 1, "incomplete technical trial")
+    check_attempts(trial["attempts"], trial["terminal_checks"], desc, full_work=True)
+    require(trial["sampled_readout"]["wrong_ticket_exit"] == 1, "missing wrong-ticket rejection")
     result = {
         "scope": "Local runtime measurements supplied for BFT review. No vote or network activation is recorded here.",
         "model": {key: value for key, value in model.items() if key not in ("cases", "frame")},
@@ -43,6 +81,8 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         "predictability_on_unseen_attempts": "UNKNOWN", "minimum_cost_of_a_valid_ticket": "UNKNOWN",
         "network_base_compatibility": "UNKNOWN",
     }
+    if "model_storage" in trial:
+        result["local_trial"]["model_storage"] = trial["model_storage"]
     if quality_path:
         q = load("quality", quality_path)
         require(q["model"] == model_id and q["decoder_spec"] == model["spec"]
@@ -73,8 +113,9 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         if quality_path:
             require(soak["quality_sha256"] == sources["quality"]["sha256"], "soak quality reference differs")
         count = soak["records"]
-        require(count > 0 and len({r["attempt"] for r in soak["attempts"]}) == count == len(soak["attempts"])
-                and len(soak["terminal_checks"]) == count, "incomplete soak batch")
+        decisions, positions = check_attempts(soak["attempts"], soak["terminal_checks"], desc, full_work=False)
+        require(same_json([count, soak["decisions"], soak["positions"]], [len(soak["attempts"]), decisions, positions]),
+                "soak totals differ from recorded attempts")
         if quality_path:
             historical = {r["attempt"]: r for r in q["framed"]}
             for attempt in soak["attempts"]:
@@ -89,6 +130,11 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         require(core["decoder_digest"] == model["spec"], "Readout decoder differs")
         for key in ("artifact_sha256", "tokenizer_sha256", "frame_sha256"):
             require(core[key] == trial[key], f"Readout {key} differs")
+        require(same_json(core["width"], desc["width"]), "Readout width differs from descriptor")
+        for index, row in enumerate(core["records"]):
+            decisions = uint(row["decisions"], 32)
+            require(uint(row["record"], 32) == index and 0 < decisions <= desc["max_new_tokens"]
+                    and uint(row["bytes"], 64) == decisions * desc["width"] * 4, "invalid Readout row extent")
         n = len(core["records"])
         require(n > 0 and core["pairs"] == n * (n - 1) // 2, "Readout pair count differs")
         groups = Counter((r["bytes"], r["sha256"]) for r in core["records"])
@@ -98,8 +144,8 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
             require(core["equal_output_id_pairs"] == sum(v * (v - 1) // 2 for v in answers.values()), "output group counts differ")
             for key in ("jobs_sha256", "readout_sha256"):
                 require(core[key] == soak[key], f"Readout {key} differs from soak")
-            require([v["attempt"] for v in core["records"]] == [v["attempt"] for v in soak["attempts"]],
-                    "Readout attempts differ from soak")
+            require([(v["attempt"], v["decisions"]) for v in core["records"]]
+                    == [(v["attempt"], len(v["output_ids"])) for v in soak["attempts"]], "Readout attempts differ from soak")
         result["readout_reuse_sample"] = {key: core[key] for key in
             ("scope", "jobs_sha256", "readout_sha256", "pairs", "equal_output_id_pairs", "equal_readout_pairs")}
     return result

@@ -13,6 +13,11 @@ def digest(key, data, size=64):
     return hashlib.blake2b(data, key=key.encode("ascii"), digest_size=size).digest()
 
 
+def work_ticket(spec, attempt, roots):
+    payload = spec + attempt + b"".join(struct.pack("<Q", count) + root for count, root in roots)
+    return digest("MISAKA/PALW/TIR/hex64-work/ticket/v1", payload, 32)
+
+
 def require(ok, msg):
     if not ok:
         raise ValueError(msg)
@@ -143,7 +148,7 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
         require(len(positions) == len(ids) + len(y) - 1, "position count")
         stopped = y[-1] == eos
         roots.append(tree(4, trace_records(positions, ids, y, limit, width, stopped, roots), spec, attempt))
-        ticket = digest("MISAKA/PALW/TIR/hex64-work/ticket/v1",spec+attempt+b"".join(struct.pack("<Q",n)+r for n,r in roots),32)
+        ticket = work_ticket(spec, attempt, roots)
         expected_work = {"codec": "hex64-work-v1", "counts": [n for n, _ in roots], "roots": [r.hex() for _, r in roots],
                          "ticket": ticket.hex(), "stop": "EOS" if stopped else "LIMIT"}
         if threshold is not None:

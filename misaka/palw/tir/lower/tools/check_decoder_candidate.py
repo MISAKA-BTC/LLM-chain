@@ -21,6 +21,17 @@ def file_hash(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def file_storage(info):
+    return {"logical_bytes": info.st_size, "allocated_bytes": info.st_blocks * 512 if hasattr(info, "st_blocks") else None}
+
+
+def pinned_file_storage(path, expected_hash):
+    with path.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == expected_hash,
+                f"candidate input changed during comparison: {path.name}")
+        return file_storage(os.fstat(stream.fileno()))
+
+
 def published_storage(directory, budget):
     files = {}
     retained = None
@@ -32,8 +43,7 @@ def published_storage(directory, budget):
             require(info.st_size == 8 and info.st_nlink >= 2, "invalid retained output quota marker")
             retained = int.from_bytes(path.read_bytes(), "little")
             continue
-        files[path.name] = {"logical_bytes": info.st_size,
-                            "allocated_bytes": info.st_blocks * 512 if hasattr(info, "st_blocks") else None}
+        files[path.name] = file_storage(info)
     logical = sum(item["logical_bytes"] for item in files.values())
     require(budget is None or logical <= budget, "published files exceed the requested worker output budget")
     require(retained is None or retained == logical, "retained charge differs from published payload")
@@ -262,7 +272,9 @@ def measure(args, work):
         require(other_job_exit == 1, "Court accepted the opening for another job or failed unexpectedly")
     court_seconds = time.monotonic() - start
     require(file_hash(checker) == checker_hash, "Court executable changed during comparison")
-    require(file_hash(model) == model_hash and file_hash(runtime) == binary_hash, "candidate inputs changed during comparison")
+    model_storage = {"artifact": pinned_file_storage(model, model_hash),
+                     "tokenizer": pinned_file_storage(args.tokenizer, tokenizer_sha256)}
+    require(file_hash(runtime) == binary_hash, "candidate runtime changed during comparison")
     storage = {"producer": published_storage(producer, args.producer_output_bytes),
                "panel": published_storage(panel, args.panel_output_bytes)}
     if args.retained_pool_directory is not None:
@@ -279,7 +291,7 @@ def measure(args, work):
                           "rayon_num_threads": os.environ.get("RAYON_NUM_THREADS"), "record_resources": args.record_resources},
         "terminal_checks": terminals,
         "host_placement": {role: metadata.get("host_placement") for role, metadata in (("producer", original), ("panel", replay))},
-        "published_storage": storage,
+        "model_storage": model_storage, "published_storage": storage,
         "sampled_readout": {"record": selected, "decision": decision, "position": position, "first_lane": lane, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
                             "opening_sha256": file_hash(opening), "row_evidence_sha256": file_hash(row),
