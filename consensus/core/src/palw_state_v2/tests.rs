@@ -26800,6 +26800,16 @@ mod model_market_virtual {
                 &mut journal,
             )
             .unwrap();
+        // Reopen the pending legacy contract with its original price anchor and budget.
+        // The original worker-plan discriminant is part of these historical bytes.
+        let pending = borsh::to_vec(&book).unwrap();
+        let mut book: Moe2SettlementBook = borsh::from_slice(&pending).unwrap();
+        let mut budget: PalwBondBudgetStateV1 = borsh::from_slice(&borsh::to_vec(&budget).unwrap()).unwrap();
+        assert_eq!(borsh::to_vec(&terms.plan).unwrap(), [1]);
+        assert_eq!(budget.claim_row(&source).unwrap().consumed.reward_sompi, 0);
+        assert!(book.entitlement(&terms.claim).is_none());
+        assert!(registered.allocation.quote_reward(reward, Moe2WorkerPlan::Moe3Atoms, terms.limits).is_err());
+        assert!(state.moe3_market(model).is_none() && state.moe3_award_receipt(terms.claim).is_none());
         let before = budget.clone();
         let previous_writes = journal.clone();
         let mut inconsistent = funding;
