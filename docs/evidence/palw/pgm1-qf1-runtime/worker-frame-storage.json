@@ -1,0 +1,55 @@
+{
+  "scope": "Apple M1 Max. A counting System allocator measured the projection server loop for 512 legacy frames from a warm in-memory source with 4096 input lanes, 256 output rows and 1 MiB of signed weights per frame. A test provider checked buffer contents and zeroed output, then filled the reply. The sink counted the frame bytes. Includes allocation, zero-allocation and reallocation requests. Excludes fixture setup and GPU resources.",
+  "alternating_pairs": 12,
+  "before": {
+    "allocation_requests": 1536,
+    "cumulative_requested_bytes": 542113792,
+    "elapsed_us": [
+      16655,
+      19945,
+      16978,
+      17417,
+      18579,
+      16586,
+      16343,
+      17141,
+      18766,
+      18545,
+      19305,
+      17783
+    ],
+    "median_us": 17600.0
+  },
+  "after": {
+    "allocation_requests": 3,
+    "cumulative_requested_bytes": 1058816,
+    "elapsed_us": [
+      12394,
+      13224,
+      12057,
+      11452,
+      12697,
+      12966,
+      10474,
+      11951,
+      13229,
+      11933,
+      11394,
+      13396
+    ],
+    "median_us": 12225.5
+  },
+  "private_8b_replay": {
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "complete_replay": true,
+    "committed_gpu_kernels": 7686,
+    "gpu_required": true,
+    "cpu_retry": null,
+    "peak_host_reserved_bytes": 1664838500,
+    "completed_requests": 7686,
+    "request_bytes": 7569936432,
+    "reply_bytes": 12545120,
+    "matches_cpu_results_and_roots": true
+  }
+}

@@ -77,17 +77,23 @@ fn activation_bytes(values: &[i16]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(values.iter().flat_map(|v| v.to_le_bytes()).collect())
 }
 
-fn read_activation(reader: &mut impl Read, len: usize) -> io::Result<Vec<i16>> {
-    let mut values = vec![0i16; len];
+// Keep transport buffers inside the negotiated tile bound as frame shapes change.
+fn resize_frame<T: Copy + Default>(buffer: &mut Vec<T>, len: usize) -> io::Result<()> {
+    buffer.try_reserve_exact(len.saturating_sub(buffer.len())).map_err(io::Error::other)?;
+    buffer.resize(len, T::default());
+    Ok(())
+}
+
+fn read_activation(reader: &mut impl Read, values: &mut [i16]) -> io::Result<()> {
     // SAFETY: the exclusive byte borrow covers this initialized allocation.
     // Every two-byte pattern is valid for i16, including on a partial read.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(values.as_slice())) };
+    let bytes = unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(values)) };
     reader.read_exact(bytes)?;
     #[cfg(target_endian = "big")]
-    for v in &mut values {
+    for v in values {
         *v = i16::from_le(*v);
     }
-    Ok(values)
+    Ok(())
 }
 
 /// Report device initialization or budget refusal on the same bounded startup channel.
@@ -158,7 +164,9 @@ pub fn serve_tiles(
     }
     writer.flush()?;
     let mut requests = 0u64;
+    let mut weights = Vec::new();
     let mut activation = Vec::new();
+    let mut output = Vec::new();
     loop {
         let mut header = [0; 8];
         if reader.read(&mut header[..1])? == 0 {
@@ -173,12 +181,14 @@ pub fn serve_tiles(
         }
         let rows = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
         let bytes = k.checked_mul(rows).filter(|n| *n > 0 && *n <= cap).ok_or_else(invalid)?;
-        let mut weights = vec![0i8; bytes];
+        resize_frame(&mut weights, bytes)?;
         reader.read_exact(signed_bytes_mut(&mut weights))?;
         if !repeated {
-            activation = read_activation(reader, k)?;
+            resize_frame(&mut activation, k)?;
+            read_activation(reader, &mut activation)?;
         }
-        let mut output = vec![0; rows];
+        output.clear();
+        resize_frame(&mut output, rows)?;
         let (calls, sample_ns) = if timing && requests.is_multiple_of(SAMPLE_INTERVAL) {
             kernel.project_sample(&weights, &activation, &mut output, &|| Ok(()))
         } else {
@@ -191,9 +201,13 @@ pub fn serve_tiles(
             writer.write_all(&sample_ns.unwrap_or(0).to_le_bytes())?;
         }
         if calls != 0 {
-            for value in output {
-                writer.write_all(&value.to_le_bytes())?;
-            }
+            #[cfg(target_endian = "big")]
+            for value in &mut output { *value = value.to_le(); }
+            // SAFETY: initialized i64 rows have no padding and are in wire order.
+            let encoded = unsafe {
+                std::slice::from_raw_parts(output.as_ptr().cast::<u8>(), std::mem::size_of_val(output.as_slice()))
+            };
+            writer.write_all(encoded)?;
         }
         writer.flush()?;
     }

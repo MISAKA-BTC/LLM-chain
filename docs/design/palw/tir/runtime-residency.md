@@ -675,6 +675,15 @@ generation limit. Archive authentication and the optional `--timeout-ms`
 check complete before the command writes the payload.
 [Single-decision, retried and 1,024-decision exports checked in another process](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json)
 
+The local projection helper retains its request weights, activation and result
+buffers across tiles on a connection. Each frame checks its shape against the
+negotiated tile cap before growing any buffer. It fully reads new operands,
+initializes all active result rows and sends the signed little-endian result
+payload in one write operation. The buffers are released with the connection.
+For 512 equal 1 MiB tiles, allocator requests in the transport loop fell from
+1,536 to 3. Cumulative requested bytes fell from 542,113,792 to 1,058,816.
+[Transport allocation measurements and 8B independent replay](../../../evidence/palw/pgm1-qf1-runtime/worker-frame-storage.json)
+
 The projection worker reports its adapter name, backend, device type, IDs,
 driver strings and memory topology at startup. The runtime exposes that
 snapshot as `wgpu_worker_device` in progress and final reports. The

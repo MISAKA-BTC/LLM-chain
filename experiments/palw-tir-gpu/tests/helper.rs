@@ -229,6 +229,42 @@ mod projection_frames {
     }
 
     #[test]
+    fn transport_reuses_storage_across_different_signed_tile_shapes() {
+        struct Dot;
+        impl GpuProjectionKernel for Dot {
+            fn check_ready(&self) -> Result<(), String> { Ok(()) }
+            fn host_workspace_bytes(&self) -> Result<u64, String> { Ok(0) }
+        }
+        impl ProjectionKernel for Dot {
+            fn project(&self, w: &[i8], x: &[i16], out: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+                assert!(out.iter().all(|&v| v == 0));
+                for (dst, row) in out.iter_mut().zip(w.chunks_exact(x.len())) {
+                    *dst = row.iter().zip(x).map(|(&a, &b)| i64::from(a) * i64::from(b)).sum();
+                }
+                Ok(1)
+            }
+        }
+        let mut request = Vec::new();
+        let mut expected = b"PGMPRJ01".to_vec();
+        for (x, w, y) in [
+            (&[-9i16, 3][..], &[2i8, -1, -3, 4][..], &[-21i64, 39][..]),
+            (&[300], &[-1, 0, 1, 2], &[-300, 0, 300, 600]),
+            (&[-2, 3, -5, 11], &[7, -1, 2, 1], &[-16]),
+            (&[8, -4], &[-3, 2], &[-32]),
+        ] {
+            request.extend((x.len() as u32).to_le_bytes());
+            request.extend((y.len() as u32).to_le_bytes());
+            request.extend(w.iter().map(|&v| v as u8));
+            for v in x { request.extend(v.to_le_bytes()); }
+            expected.extend(1u64.to_le_bytes());
+            for v in y { expected.extend(v.to_le_bytes()); }
+        }
+        let mut reply = Vec::new();
+        serve(&Dot, 4.try_into().unwrap(), &mut request.as_slice(), &mut reply).unwrap();
+        assert_eq!(reply, expected);
+    }
+
+    #[test]
     fn refuses_malformed_or_truncated_frames_before_dispatch() {
         let cap = NonZeroUsize::new(16).unwrap();
         for (k, rows) in [(0u32, 1u32), (1, 0), (9, 2), (u32::MAX, u32::MAX)] {
