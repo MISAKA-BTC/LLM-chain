@@ -268,6 +268,15 @@ reservations. System page cache and other programs' memory use are outside this 
 
 ## 11. Batched QF1 prefill
 
+The `replay`, `trace` and `replay-tiles` commands stream the JSON array of
+prompt token IDs before opening the model. A 4 KiB input buffer feeds the
+decoder. It checks the vocabulary and generation-dependent context limit as
+IDs arrive. For an 8,192-position context, a one-token generation limit allows
+8,192 input IDs, and a 1,024-token limit allows 7,169. A 33-token run with
+four eight-position prefill batches and two decisions reproduced the same
+output, readout, four roots and ticket under independent serial CPU replay.
+[33-token Original and verifier results](../../../evidence/palw/pgm1-qf1-runtime/33-token-original.json)
+
 For local replay, Original production and Original verification,
 `--prefill-batch 4` with KV spill budgets evaluates
 up to four prompt positions per layer. The pager loads that layer's previous

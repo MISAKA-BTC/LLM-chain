@@ -1,5 +1,7 @@
 //! Materialize the isolated fixed-scale QF1 conversion in the native PALWTIR1 format.
 //! A replay uses the node reader and local QF1 instance, with a private memory attribution.
+#[path = "qf1-8b-artifact/prompt.rs"]
+mod prompt;
 use kaspa_consensus_core::Hash64;
 use kaspa_hashes::blake2b_512_keyed;
 use misaka_palw_tir_artifact::{PALW_TIR_CONTAINER_MAGIC_V1, container_header_v1};
@@ -322,9 +324,8 @@ fn replay(
         return Err("--prefill-batch requires KV spill budgets".into());
     }
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
-    let ids: Vec<u32> = serde_json::from_slice(&fs::read(input)?)?;
+    let ids = prompt::open(input, limit)?;
     let prompt = u32::try_from(ids.len())?;
-    kaspa_consensus_core::palw_qf1::check_capacity(prompt, limit)?;
     let batch = options.prefill_batch.map_or(1, |b| b.get()).min(prompt.saturating_sub(1)).max(1);
     let policy = weight_policy(weight_budget, options.projection_cache, batch)?;
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
@@ -489,10 +490,11 @@ fn replay(
 }
 
 fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>) -> Result<()> {
-    use kaspa_consensus_core::palw_qf1::{CONTEXT, VOCAB, is_eos};
+    use kaspa_consensus_core::palw_qf1::{VOCAB, is_eos};
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     use misaka_palw_tir_exec::{NoSink, Slice, TirExecutor};
     use sha2::{Digest, Sha256};
+    let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit).map(|ids| (ids, limit))).transpose()?;
     let parent = TirArtifactV1::open(Path::new(parent))?;
     let candidate = Candidate::over(&parent)?;
     let section = Path::new(section);
@@ -539,15 +541,7 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>) -> Result<()> {
             Err(reason) => json!({"daa":daa,"carriable":rules.carriable,"refusal":reason.to_string()}),
         };
     }
-    if let Some((input, limit)) = job {
-        let ids: Vec<u32> = serde_json::from_slice(&fs::read(input)?)?;
-        if ids.is_empty()
-            || !(1..=1024).contains(&limit)
-            || ids.len() + limit as usize - 1 > CONTEXT as usize
-            || ids.iter().any(|&t| t >= VOCAB)
-        {
-            return Err("input exceeds QF1 bounds".into());
-        }
+    if let Some((ids, limit)) = job {
         let mut engine = TirExecutor::new(artifact.plan(), artifact.params())?;
         engine.set_fused(true);
         let mut sink = NoSink;
