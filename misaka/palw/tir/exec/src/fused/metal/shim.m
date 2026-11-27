@@ -55,9 +55,29 @@ int tir_metal_available(void) {
 }
 
 // The command lock is also the device admission lock. A bounded shared heap
-// belongs to one dispatch until its completion fence and autorelease pool drain.
+// is used by one dispatch at a time. A tiled GEMV may keep its fenced buffers
+// until its final tile, or until another kernel needs the shared slot.
 static NSUInteger g_budget, g_peak_reserved, g_peak_allocated;
 static uint64_t g_refusals, g_host_copies_in, g_host_copies_out;
+static uint64_t g_heap_allocations, g_gemv_reuses;
+static uintptr_t g_gemv_owner;
+static id<MTLHeap> g_gemv_heap;
+static id<MTLBuffer> g_weights, g_activation, g_result;
+
+static void release_gemv_buffers(void) {
+    g_gemv_owner = 0;
+    g_weights = nil;
+    g_activation = nil;
+    g_result = nil;
+    g_gemv_heap = nil;
+}
+
+void tir_metal_finish_gemv(uintptr_t owner) {
+    @synchronized([NSObject class]) {
+        if (owner && g_gemv_owner == owner) release_gemv_buffers();
+    }
+}
+
 static uint64_t g_gpu_samples, g_gpu_ns, g_gpu_histogram[64];
 
 // Aggregate completed command durations in power-of-two nanosecond buckets.
@@ -77,6 +97,7 @@ int tir_metal_set_budget(uint64_t bytes) {
         if (!bytes || ensure() != 1 || !g_device.hasUnifiedMemory) return -1;
         // Existing host leases may have been quoted against this cap.
         if (g_budget && bytes > g_budget) return -2;
+        if (g_budget != bytes) release_gemv_buffers();
         g_budget = bytes;
         return 0;
     }
@@ -93,6 +114,9 @@ void tir_metal_memory_stats(uint64_t *out) {
         out[6] = g_gpu_samples;
         out[7] = g_gpu_ns;
         out[8] = 0;
+        out[9] = g_heap_allocations;
+        out[10] = g_gemv_reuses;
+        out[11] = g_gemv_heap ? g_gemv_heap.size : 0;
         uint64_t target = g_gpu_samples - g_gpu_samples / 20;
         for (unsigned i = 0; i < 64 && target; ++i) {
             if (g_gpu_histogram[i] >= target) { out[8] = UINT64_C(1) << i; break; }
@@ -118,6 +142,7 @@ static NSUInteger heap_size(const NSUInteger *lengths, NSUInteger count) {
 // 2 means the command did not allocate or submit any work and may use the CPU.
 static int admit(const NSUInteger *lengths, NSUInteger count, id<MTLHeap> *heap) {
     if (!g_budget) return 0;
+    if (g_gemv_owner) release_gemv_buffers();
     NSUInteger size = heap_size(lengths, count);
     if (!size || size > g_budget) { ++g_refusals; return 2; }
     MTLHeapDescriptor *descriptor = [MTLHeapDescriptor new];
@@ -125,6 +150,7 @@ static int admit(const NSUInteger *lengths, NSUInteger count, id<MTLHeap> *heap)
     descriptor.size = size;
     *heap = [g_device newHeapWithDescriptor:descriptor];
     if (!*heap) return -2;
+    ++g_heap_allocations;
     g_peak_reserved = MAX(g_peak_reserved, size);
     return 0;
 }
@@ -260,18 +286,38 @@ int tir_metal_gdn(const int32_t* s_now, const int32_t* k, const int32_t* v, cons
 
 // Temporary weight storage is capped by the caller's row tile. The command
 // has finished before any shared allocation is read or released.
-int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32_t rows, uint32_t k) {
+int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32_t rows, uint32_t k, uintptr_t owner) {
     @synchronized([NSObject class]) {
         if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_gemv || g_gemv.maxTotalThreadsPerThreadgroup < 64) return 1;
         @autoreleasepool {
             NSUInteger lengths[] = {(NSUInteger)rows * k, (NSUInteger)k * sizeof(*x), (NSUInteger)rows * sizeof(*out)};
-            id<MTLHeap> heap = nil;
-            int rc = admit(lengths, 3, &heap);
-            if (rc) return rc;
-            id<MTLBuffer> w = buffer(heap, weights, lengths[0]);
-            id<MTLBuffer> v = buffer(heap, x, lengths[1]);
-            id<MTLBuffer> y = buffer(heap, NULL, lengths[2]);
-            if (!w || !v || !y) return -2;
+            id<MTLBuffer> w, v, y;
+            if (owner && owner == g_gemv_owner && lengths[0] <= g_weights.length &&
+                lengths[1] == g_activation.length && lengths[2] <= g_result.length) {
+                w = g_weights;
+                v = g_activation;
+                y = g_result;
+                // The caller holds an immutable borrow of x for this whole GEMV.
+                // Every previous command in this slot has crossed its fence.
+                memcpy(w.contents, weights, lengths[0]);
+                g_host_copies_in += lengths[0];
+                ++g_gemv_reuses;
+            } else {
+                id<MTLHeap> heap = nil;
+                int rc = admit(lengths, 3, &heap);
+                if (rc) return rc;
+                w = buffer(heap, weights, lengths[0]);
+                v = buffer(heap, x, lengths[1]);
+                y = buffer(heap, NULL, lengths[2]);
+                if (!w || !v || !y) return -2;
+                if (owner && heap) {
+                    g_gemv_heap = heap;
+                    g_weights = w;
+                    g_activation = v;
+                    g_result = y;
+                    g_gemv_owner = owner;
+                }
+            }
             id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (!enc) return -3;

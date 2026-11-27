@@ -5,7 +5,7 @@ use misaka_palw_tir_exec::{
     fused::metal::{metal_available, metal_buffer_stats, metal_counts, set_metal_backend, set_metal_buffer_budget},
 };
 
-fn projection(rows: u32, k: u32) -> (TirPlan, TirParams<'static>) {
+fn projection(rows: u32, k: u32, lane: i16) -> (TirPlan, TirParams<'static>) {
     let mut p = ProgramBuilder::new(rows, HISTORY_BOUND_V1_SMALL);
     let x = p.param("activation", DType::I16, &[k], false);
     let w = p.param("weights", DType::I8, &[rows, k], false);
@@ -23,7 +23,7 @@ fn projection(rows: u32, k: u32) -> (TirPlan, TirParams<'static>) {
     let program = p.finish(pre, vec![], post, index);
     let plan = TirPlan::compile(&program).unwrap();
     let mut params = TirParams::new(&plan);
-    let x = vec![i16::MIN; k as usize];
+    let x = vec![lane; k as usize];
     let w = (0..rows)
         .flat_map(|r| {
             (0..k).map(move |i| match r % 3 {
@@ -60,7 +60,7 @@ impl<F: Fn() -> bool> StepSink for StopWhen<F> {
 #[test]
 fn tiled_fast64_projection_matches_cpu() {
     let k = 4095;
-    let (plan, params) = projection(1025, k);
+    let (plan, params) = projection(1025, k, i16::MIN);
     let run = || execute(&plan, &params);
     set_metal_backend(false).unwrap();
     let cpu = run();
@@ -82,7 +82,7 @@ fn tiled_fast64_projection_matches_cpu() {
     }
     // Last safe lane-local i32 sum and first contraction needing i64.
     for k in [511 * 64, 511 * 64 + 1] {
-        let (plan, params) = projection(6, k);
+        let (plan, params) = projection(6, k, i16::MIN);
         set_metal_backend(false).unwrap();
         let cpu = execute(&plan, &params);
         set_metal_backend(true).unwrap();
@@ -101,22 +101,70 @@ fn tiled_fast64_projection_matches_cpu() {
     let mut interrupted = TirExecutor::new(&plan, &params).unwrap();
     assert_eq!(interrupted.step(0, &mut StopWhen(|| metal_counts().0 > before)).unwrap_err().msg, "test cancelled");
     assert_eq!(metal_counts().0 - before, 1);
+    assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
     assert_eq!(interrupted.pos(), 0);
     interrupted.step(0, &mut NoSink).unwrap();
     assert_eq!(interrupted.logits().1.to_i128s(), cpu);
     let before = metal_counts().0;
+    let prior = metal_buffer_stats();
     assert_eq!(run(), cpu);
-    assert!(metal_counts().0 - before > 2);
+    let commands = metal_counts().0 - before;
+    assert!(commands > 2);
+    let after = metal_buffer_stats();
+    assert_eq!(after.heap_allocations - prior.heap_allocations, 1);
+    assert_eq!(after.gemv_buffer_reuses - prior.gemv_buffer_reuses, (commands - 1) as u64);
+    assert_eq!(after.retained_gemv_heap_bytes, 0);
+    assert_eq!(after.host_to_shared_copy_bytes - prior.host_to_shared_copy_bytes, u64::from(k) * (1025 + 2));
+    eprintln!("projection completed {commands} Metal tiles with one shared heap");
+
+    // Interleave a different activation between two tiles of the first GEMV.
+    let (other_plan, other_params) = projection(1025, k, 121);
+    set_metal_backend(false).unwrap();
+    let other_cpu = execute(&other_plan, &other_params);
+    set_metal_backend(true).unwrap();
+    let entered = std::cell::Cell::new(false);
+    let mut outer = TirExecutor::new(&plan, &params).unwrap();
+    outer
+        .step(
+            0,
+            &mut StopWhen(|| {
+                if metal_buffer_stats().retained_gemv_heap_bytes > 0 && !entered.replace(true) {
+                    assert_eq!(execute(&other_plan, &other_params), other_cpu);
+                }
+                false
+            }),
+        )
+        .unwrap();
+    assert!(entered.get());
+    assert_eq!(outer.logits().1.to_i128s(), cpu);
+    assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
     std::thread::scope(|threads| {
         let first = threads.spawn(&run);
-        let second = threads.spawn(&run);
+        let second = threads.spawn(|| execute(&other_plan, &other_params));
         assert_eq!(first.join().unwrap(), cpu);
-        assert_eq!(second.join().unwrap(), cpu);
+        assert_eq!(second.join().unwrap(), other_cpu);
     });
     let measured = metal_buffer_stats();
     assert!(measured.peak_allocated_bytes > 0 && measured.peak_allocated_bytes <= measured.peak_reserved_bytes);
     assert!(measured.peak_reserved_bytes <= budget);
-    set_metal_buffer_budget(1).unwrap();
+    let shrank = std::cell::Cell::new(false);
+    let mut shrinking = TirExecutor::new(&plan, &params).unwrap();
+    let before = metal_counts().0;
+    shrinking
+        .step(
+            0,
+            &mut StopWhen(|| {
+                if metal_buffer_stats().retained_gemv_heap_bytes > 0 && !shrank.replace(true) {
+                    set_metal_buffer_budget(1).unwrap();
+                    assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
+                }
+                false
+            }),
+        )
+        .unwrap();
+    assert!(shrank.get());
+    assert_eq!(metal_counts().0 - before, 1);
+    assert_eq!(shrinking.logits().1.to_i128s(), cpu);
     assert!(set_metal_buffer_budget(budget).is_err());
     let before = metal_counts().0;
     assert_eq!(run(), cpu);

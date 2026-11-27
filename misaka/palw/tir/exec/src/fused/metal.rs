@@ -54,7 +54,8 @@ mod ffi {
             positions: u32,
             stride: usize,
         ) -> i32;
-        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32) -> i32;
+        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32, owner: usize) -> i32;
+        pub fn tir_metal_finish_gemv(owner: usize);
         pub fn tir_metal_set_budget(bytes: u64) -> i32;
         pub fn tir_metal_memory_stats(out: *mut u64);
         pub fn tir_metal_fit_rows(max_rows: u32, row_bytes: usize, common_bytes: usize, result_bytes: usize) -> u32;
@@ -101,14 +102,17 @@ pub struct MetalBufferStats {
     pub timed_commands: u64,
     pub gpu_time_ns: u64,
     pub p95_gpu_time_upper_ns: u64,
+    pub heap_allocations: u64,
+    pub gemv_buffer_reuses: u64,
+    pub retained_gemv_heap_bytes: u64,
 }
 
 /// Cumulative high-water marks for the configured heap path.
 pub fn metal_buffer_stats() -> MetalBufferStats {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
-        let mut words = [0; 9];
-        // SAFETY: the bridge writes nine counters while holding the dispatch lock.
+        let mut words = [0; 12];
+        // SAFETY: the bridge writes twelve counters while holding the dispatch lock.
         unsafe { ffi::tir_metal_memory_stats(words.as_mut_ptr()) };
         let [
             budget_bytes,
@@ -120,6 +124,9 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             timed_commands,
             gpu_time_ns,
             p95_gpu_time_upper_ns,
+            heap_allocations,
+            gemv_buffer_reuses,
+            retained_gemv_heap_bytes,
         ] = words;
         MetalBufferStats {
             budget_bytes,
@@ -131,6 +138,9 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             timed_commands,
             gpu_time_ns,
             p95_gpu_time_upper_ns,
+            heap_allocations,
+            gemv_buffer_reuses,
+            retained_gemv_heap_bytes,
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -396,7 +406,7 @@ fn projection_available() -> TirResult<bool> {
         w[K - 1] = 1;
         let mut sums = [0i64; 2];
         // SAFETY: two complete rows, K activation values and two output lanes.
-        let rc = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), sums.as_mut_ptr(), 2, K as u32) };
+        let rc = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), sums.as_mut_ptr(), 2, K as u32, 0) };
         match rc {
             0 => (),
             1 => return Ok(*PASSED.get_or_init(|| false)),
@@ -453,7 +463,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         HANDED_BACK.fetch_add(1, Ordering::Relaxed);
         return Ok(false);
     }
-    // x is copied once per tile; each row adds k weight bytes and one i64 result.
+    // Size the initial tile including x; each row adds k weight bytes and one i64 result.
     let rows = (MATMUL_TILE_BYTES - k * size_of::<i16>()) / (k + size_of::<i64>());
     // SAFETY: both dimensions are bounded by MATMUL_TILE_BYTES above.
     let rows = unsafe { ffi::tir_metal_fit_rows(rows.min(out.len()) as u32, k, k * size_of::<i16>(), size_of::<i64>()) } as usize;
@@ -461,11 +471,29 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         HANDED_BACK.fetch_add(1, Ordering::Relaxed);
         return Ok(false);
     }
+    // A live mutable stack byte uniquely identifies this invocation, even for
+    // reentrant checks or concurrent calls. Only the numeric identity crosses
+    // the bridge. Drop invalidates it before the byte can be reused.
+    struct TileSlot<'a>(&'a mut u8);
+    impl TileSlot<'_> {
+        fn owner(&self) -> usize {
+            std::ptr::from_ref(&*self.0) as usize
+        }
+    }
+    impl Drop for TileSlot<'_> {
+        fn drop(&mut self) {
+            // SAFETY: synchronized release; the bridge never dereferences owner.
+            unsafe { ffi::tir_metal_finish_gemv(self.owner()) };
+        }
+    }
+    let mut marker = 0;
+    let slot = (rows < out.len()).then(|| TileSlot(&mut marker));
+    let owner = slot.as_ref().map_or(0, TileSlot::owner);
     for (w, result) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
         check()?;
         // SAFETY: each complete row has exactly k i8 values, x has k i16
         // values, and the synchronous command writes one i64 per row.
-        let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32) };
+        let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32, owner) };
         #[cfg(test)]
         if status == 0 && command_fault::fired() {
             return Err(device_error(-3));

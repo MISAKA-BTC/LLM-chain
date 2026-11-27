@@ -1,0 +1,100 @@
+{
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "output_ids": [
+    116037
+  ],
+  "processed_positions": 9,
+  "readout_z": "59d0d83cad49687da44aaeaef582a696ba80d2840031435ceeeff960e423ed11cf2084f05c57608d3961f07f55818a4e4d93f640be92aef9f17d3f19388febc5",
+  "cpu_retry": null,
+  "execution_ms": 33067,
+  "weight_budget_bytes": 67108864,
+  "weight_store": {
+    "execution_logical_read_bytes": 62832486472,
+    "gathered_read_bytes": 239688,
+    "logical_read_bytes": 71666013000,
+    "open_logical_read_bytes": 8833526528,
+    "pinned_bytes": 15359744,
+    "projection_cache_bytes": 33554432,
+    "projection_read_bytes": 62832246784,
+    "projection_served_from_cache_bytes": 301989888,
+    "projection_tile_bytes": 4194304,
+    "routed_cache_evictions": 0,
+    "routed_cache_hits": 0,
+    "routed_cache_misses": 0,
+    "routed_read_bytes": 0,
+    "whole_reads": 0
+  },
+  "process_storage_io": {
+    "execution": {
+      "read_bytes": 737280,
+      "write_bytes": 262144
+    },
+    "open": {
+      "read_bytes": 1139990528,
+      "write_bytes": 0
+    }
+  },
+  "metal_buffer_heap": {
+    "allocations": 15525,
+    "budget_bytes": 1048576,
+    "gemv_buffer_reuses": 60209,
+    "peak_allocated_bytes": 1048576,
+    "peak_reserved_bytes": 1048576,
+    "refused": 0,
+    "retained_gemv_heap_bytes": 0
+  },
+  "metal_dispatches": 75730,
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "163143",
+    "67108864",
+    "metal-gqa",
+    "57600",
+    "1327104",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--verify-original",
+    "1",
+    "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "--projection-cache-bytes",
+    "33554432"
+  ],
+  "exit_code": 0,
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "roots": [
+    "31db7c07ca81cbada09b90d3e3ecd5c41d6fe727a53edc6901fa365bc3af95318528d2cf49797203f672d6ec0767b66db996e8d2e85ac4e60cc38b914037bfe9",
+    "0c7a33d63924793297c6adae8ac3d36c98f4c4c1127d20d92acabde84cfdd878a203b862de326256575053f658566d8529e816b5d8a152b2c4742948e817cfc7",
+    "eb4566a8a8f7bb9f15bcb55960a4cf8e55f507387e25371b14225aea59145b1c997bce39784beb83c83c07604c7a4dacf8a2d3c17b4c51db3e5e4fa6fe8c3e94",
+    "89b915882c69a0f6864ac567b105e00fffee5bf5fb116fd9cbe5e1d431563948e2ef91c34356053546da9bc560f33933173140f9c96fafa6ce138e94a85d555c"
+  ],
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "streamed_baseline": "streamed-storage-io.json#nine_position_replay",
+  "reference": "metal-gqa-scores.json#cpu",
+  "scope": "QF1 8B independent Original replay with synchronous bounded GEMV buffer reuse",
+  "previous_run": "hybrid-projection-cache.json",
+  "device_regression": {
+    "test": "tiled_fast64_projection_matches_cpu",
+    "rows": 1025,
+    "contraction_width": 4095,
+    "device_heap_budget_bytes": 262144,
+    "tiles": 17,
+    "heap_allocations": 1,
+    "reused_tiles": 16,
+    "host_to_shared_copy_bytes": 4205565,
+    "on_cancel_retained_heap_bytes": 0,
+    "interleaved_and_concurrent_distinct_activations_match_cpu": true
+  }
+}

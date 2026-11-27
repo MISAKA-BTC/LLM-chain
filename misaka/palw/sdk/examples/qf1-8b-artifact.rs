@@ -439,7 +439,12 @@ fn replay(
             "purpose":purpose, "process_host_budget_bytes":options.host_bytes, "process_host_peak_reserved_bytes":host.as_ref().map(|p|p.usage().peak_reserved_bytes),
             "process_storage_io":{"open":storage_delta(io_start,io_open),"execution":storage_delta(io_open,io_end)},
             "open_ms":open_millis,"execution_ms":exec_millis,"weight_store":weights,
-            "metal_buffer_heap":heap_budget.map(|_|json!({"budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,"peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused})),
+            "metal_buffer_heap":heap_budget.map(|_|json!({
+                "budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,
+                "peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused,
+                "allocations":metal.heap_allocations,"gemv_buffer_reuses":metal.gemv_buffer_reuses,
+                "retained_gemv_heap_bytes":metal.retained_gemv_heap_bytes
+            })),
             "metal_command_metrics": (metal_launches > 0).then(||json!({
                 "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
                 "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns
