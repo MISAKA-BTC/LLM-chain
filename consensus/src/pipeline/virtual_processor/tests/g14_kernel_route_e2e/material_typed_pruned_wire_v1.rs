@@ -825,6 +825,7 @@ fn market_journal_usage(native: &crate::consensus::Consensus) -> serde_json::Val
     let mut rows = 0u64;
     let mut stored_bytes = 0u64;
     let mut court_bytes = 0u64;
+    let mut court_by_kind = std::collections::BTreeMap::<&str, u64>::new();
     for record in native.virtual_processor.db.iterator(IteratorMode::From(prefix, Direction::Forward)) {
         let (key, value) = record.unwrap();
         let Some(id) = key.strip_prefix(prefix) else { break };
@@ -833,12 +834,43 @@ fn market_journal_usage(native: &crate::consensus::Consensus) -> serde_json::Val
         stored_bytes += value.len() as u64;
         let (_, delta) = store.delta_of_retained_v1(block).unwrap();
         for entry in &delta.entries {
-            if matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { .. }) {
-                court_bytes += borsh::object_length(entry).unwrap() as u64;
+            let kind = match entry {
+                PalwDeltaEntryV2::StagedCourtSeed { .. } => "stagedSeed",
+                PalwDeltaEntryV2::StagedCourtMove { .. } => "stagedMove",
+                PalwDeltaEntryV2::Court { .. } => "session",
+                PalwDeltaEntryV2::CourtCloseGroup { .. } => "closeGroup",
+                PalwDeltaEntryV2::CourtCloseChunkArrived { .. } => "closeChunk",
+                PalwDeltaEntryV2::ClassCourtWindow { .. } => "classWindow",
+                PalwDeltaEntryV2::LegacyDispute { .. } => "dispute",
+                _ => continue,
+            };
+            let bytes = borsh::object_length(entry).unwrap() as u64;
+            *court_by_kind.entry(kind).or_default() += bytes;
+            if kind == "stagedSeed" {
+                court_bytes += bytes;
             }
         }
     }
-    serde_json::json!({"deltaRows": rows, "storedDeltaValueBytes": stored_bytes, "stagedCourtDeltaBorshBytes": court_bytes})
+    // Mixed SST blocks cannot be attributed exactly to individual Court entries.
+    // These on-disk key-range estimates exclude unflushed memtables.
+    let db = &native.virtual_processor.db;
+    let range_estimate = |prefix: DatabaseStorePrefixes| {
+        let lower = [prefix as u8];
+        let upper = [lower[0].checked_add(1).unwrap()];
+        db.get_approximate_sizes(&[rocksdb::Range::new(&lower, &upper)])[0]
+    };
+    serde_json::json!({
+        "deltaRows": rows, "storedDeltaValueBytes": stored_bytes, "stagedCourtDeltaBorshBytes": court_bytes,
+        "typedCourtDeltaBorshBytes": court_by_kind,
+        "estimatedFlushedBytes": {
+            "deltaStore": range_estimate(DatabaseStorePrefixes::PalwStateV2Deltas),
+            "currentState": range_estimate(DatabaseStorePrefixes::PalwStateV2Tip),
+            "pruningState": range_estimate(DatabaseStorePrefixes::PalwPruningPointState),
+        },
+        "liveSstBytes": db.property_int_value("rocksdb.live-sst-files-size").unwrap(),
+        "pendingCompactionEstimateBytes": db.property_int_value("rocksdb.estimate-pending-compaction-bytes").unwrap(),
+        "allMemtablesBytes": db.property_int_value("rocksdb.size-all-mem-tables").unwrap(),
+    })
 }
 
 #[path = "launch_economy_pruned_wire.rs"]
