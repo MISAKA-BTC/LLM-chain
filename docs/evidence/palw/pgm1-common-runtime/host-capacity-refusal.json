@@ -1,0 +1,49 @@
+{
+  "scope": "Two fixed fixture attempts, same producer retried after cancelling a live teacher-forced worker. The smaller pool was tested separately.",
+  "worker_sha256": "47cc24e307f5bcba0ecf68418834f557f4031ebc0b1d1abc7481cf8aa4d935d9",
+  "artifact_sha256": "ae1407047d060f678a6d4f343af4bc4db2e5c6d795f73f9a503284500e5cfda6",
+  "intrinsic": {
+    "available_bytes": 9727,
+    "capacity_bytes": 1058303,
+    "deadline_ms": null,
+    "expected_decoder": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+    "kind": "pool_capacity",
+    "pool": "host",
+    "priority_limit_bytes": 1058303,
+    "requested_bytes": 9728,
+    "resulting_lease_bytes": 9728,
+    "retry_condition": "change_request_or_capacity",
+    "stage": "tir-decoder-kv",
+    "worker_other_reserved_bytes": 1048576
+  },
+  "contended": {
+    "available_bytes": 9728,
+    "capacity_bytes": 1058304,
+    "deadline_ms": null,
+    "expected_decoder": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+    "kind": "pool_capacity",
+    "pool": "host",
+    "priority_limit_bytes": 1058304,
+    "requested_bytes": 1048576,
+    "resulting_lease_bytes": 1048576,
+    "retry_condition": "capacity_available",
+    "stage": "tir-weight-placement",
+    "worker_other_reserved_bytes": 0
+  },
+  "cancel_exit": 130,
+  "retry": {
+    "pool_capacity_bytes": 1058304,
+    "priority": "New",
+    "reserved_bands_bytes": [
+      0,
+      0,
+      0
+    ],
+    "worker_peak_reserved_bytes": 1058304,
+    "worker_remaining_reserved_bytes": 0
+  },
+  "tickets": [
+    "dbd192e4f0d48bf1776974491b65c5853d996548bfecc8d4ae689d382ef91c16",
+    "4a94ecc251d1e1846df5732337c4e91aeba5f8881567969106c6becd126e9572"
+  ]
+}

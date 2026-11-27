@@ -1,9 +1,10 @@
 //! Fixed host reservation pool for standalone TIR processes. The daemon installs
 //! its host-wide ledger through the same executor hook.
-use super::{SharedHostAdmission, HostReserver, RESERVER, TirMemoryLeaseV1};
+use super::{HostReserver, RESERVER, SharedHostAdmission, TirMemoryLeaseV1};
+use crate::shared_pool::PoolCapacityError;
 use std::{
     num::NonZeroU64,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,7 +13,10 @@ pub struct ProcessMemoryUsage {
     pub peak_reserved_bytes: u64,
 }
 
+type CapacityObserver = dyn Fn(&'static str, u64, &PoolCapacityError) + Send + Sync;
+
 pub struct ProcessMemoryBudget {
+    capacity_observer: OnceLock<Box<CapacityObserver>>,
     capacity: u64,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shared: Option<crate::shared_pool::ledger::SharedBudget>,
@@ -37,6 +41,7 @@ impl ProcessMemoryBudget {
     pub(in crate::node) fn local(capacity: u64) -> Arc<Self> {
         Arc::new(Self {
             capacity,
+            capacity_observer: OnceLock::new(),
             usage: Mutex::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             shared: None,
@@ -100,7 +105,12 @@ impl ProcessMemoryBudget {
             let mut shared = crate::shared_pool::ledger::SharedBudget::open(directory, capacity.get(), check, admission)
                 .map_err(|e| e.to_string())?;
             shared.admission.priority = priority;
-            Self::install_pool(Arc::new(Self { capacity: capacity.get(), shared: Some(shared), usage: Mutex::default() }))
+            Self::install_pool(Arc::new(Self {
+                capacity: capacity.get(),
+                capacity_observer: OnceLock::new(),
+                shared: Some(shared),
+                usage: Mutex::default(),
+            }))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -121,15 +131,42 @@ impl ProcessMemoryBudget {
         Ok(pool)
     }
 
+    /// Observe shared-ledger capacity refusals before the executor's public string-error boundary.
+    pub fn observe_capacity_refusals(
+        &self,
+        observer: impl Fn(&'static str, u64, &PoolCapacityError) + Send + Sync + 'static,
+    ) -> Result<(), &'static str> {
+        self.capacity_observer.set(Box::new(observer)).map_err(|_| "host capacity observer already installed")
+    }
+
     /// Hold a placement or scratch reservation for the owner's full lifetime.
     pub fn reserve(self: &Arc<Self>, role: &'static str, bytes: u64) -> Result<TirMemoryLeaseV1, String> {
         let mut usage = self.usage.lock().unwrap();
         let free = self.capacity - usage.reserved_bytes;
-        if bytes > free {
-            return Err(format!("TIR host budget refused {role}: requested {bytes} bytes, {free} available of {}", self.capacity));
+        let local_refusal = || format!("TIR host budget refused {role}: requested {bytes} bytes, {free} available of {}", self.capacity);
+        if bytes > free && self.capacity_observer.get().is_none() {
+            return Err(local_refusal());
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let shared = self.shared.as_ref().map(|p| p.reserve(bytes)).transpose().map_err(|e| format!("{role}: {e}"))?;
+        let shared = match &self.shared {
+            Some(pool) => match pool.reserve(bytes) {
+                Ok(lease) => Some(lease),
+                Err(error) => {
+                    let held = usage.reserved_bytes;
+                    drop(usage);
+                    if let (Some(observer), Some(refusal)) =
+                        (self.capacity_observer.get(), error.get_ref().and_then(|e| e.downcast_ref::<PoolCapacityError>()))
+                    {
+                        observer(role, held, refusal);
+                    }
+                    return Err(format!("{role}: {error}"));
+                }
+            },
+            None => None,
+        };
+        if bytes > free {
+            return Err(local_refusal());
+        }
         usage.reserved_bytes += bytes;
         usage.peak_reserved_bytes = usage.peak_reserved_bytes.max(usage.reserved_bytes);
         Ok(Box::new(Reservation {

@@ -87,7 +87,7 @@ GPU 受付・入力パイプの一時保存・KV scratch 予約・公開時の�
 
 統合メモリ機ではホスト台帳で helper の転送作業領域を予約できる。external helper の `--device-pool-directory` と `--device-pool-bytes` は独立した GPU メモリのあるアダプタに対する予約で、統合メモリの M1 Max で指定すると起動時に拒否される。M1 Max の Metal adapter でホスト台帳 512 MiB、weight tile 512 KiB とした場合、各モデル 2 入力・8 位置で CPU の全語彙の整数 logits と一致した。応答済み GPU dispatch は SmolLM2-135M が 2,408 回、日本語 Mixtral が 1,856 回。別の障害試験では起動期限切れと投影中の worker 終了で既存の logits 出力を保持し、どちらも子プロセスを回収した。[照合値・配置・転送・異常終了](../../../evidence/palw/pgm1-common-runtime/wgpu-decoder-projections.json)
 
-学習済み日本語 Mixtral の HEX64 採掘入力（81 token）では、M1 Max の wgpu 生成側が 20,416 回の GPU dispatch を完了し、CPU Panel が独立再実行した。8 個の生成 ID、四 Root、Ticket は保存済みの同一試行と一致した。モデル非保有の検査器は End と Readout の開示を確認し、別 Ticket への転用を拒否した。同時負荷下の生成は 282.486 秒、Panel は 167.668 秒。[試行と局所検査の記録](../../../evidence/palw/pgm1-common-runtime/wgpu-framed-moe.json)
+学習済み日本語 Mixtral の HEX64 採掘入力（81 token）では、M1 Max の wgpu 生成側が 20,416 回の GPU dispatch を完了し、CPU Panel が独立再実行した。8 個の生成 ID、四 Root、Ticket は保存済みの同一試行と一致した。モデル非保有の検査器は End と Readout の開示を確認し、別 Ticket への転用を拒否した。同じ入力・予算で役割を入れ替えても全記録と開示資料が一致した。同時負荷下で、生成は CPU 169.380 秒・wgpu 282.486 秒、Panel は CPU 167.668 秒・wgpu 286.288 秒。外部 helper への送信は生成だけで 9,336,780,288 バイトあり、この構成は双方で CPU より遅かった。[試行と局所検査の記録](../../../evidence/palw/pgm1-common-runtime/wgpu-framed-moe.json)
 
 ### 同じ Llama 系列への別サイズの追加
 
@@ -401,6 +401,8 @@ M1 Max で実重みの SmolLM2 と Mixtral を各一回ずつ、CPU で生成し
 ファイル KV を使う共通 worker は `--host-pool-directory DIR --host-pool-bytes TOTAL` で QF1 と同じホスト台帳に参加できる。重みをマップする場合はファイル長、ストリームする場合は配置予算を、モデルを保持する間だけ予約する。各レコードの実行前に KV ページャの生存 window とチェックサムのバイト数を加え、ページャの終了時に返す。完了済みレコードだけの復元は重みの予約だけで実行できる。`host_placement` は worker 自身の予約ピークと実行後残量を返す。これは重みと KV の論理配置量であり、プロセスの RSS・Trace・出力バッファはそれぞれ別に計測する。
 
 既存台帳の優先枠はローカルの管理者が設定する。worker の既定は `new`。継続ジョブは `--host-pool-priority ongoing`、検証用 Panel は `--host-pool-priority panel` で設定済みの枠を継承できる。この指定はローカルのスケジューリングにだけ使用する。M1 Max の試験では、SmolLM2 の生成とストリーム配置の日本語 Mixtral Panel が 315,004,672 B の枠を共有した。Panel 用に残した容量への新規生成の割り込み、使用中の過剰予約、ロック待ちの期限超過を拒否し、生成プロセスを強制終了した後に同じ出力先で完了した。[台帳の予約量・優先枠・Ticket](../../../evidence/palw/pgm1-common-runtime/host-placement-pool.json)
+
+共有 RAM 不足時の `decoder refusal` は、予約用途、要求量、worker がすでに保持する量、台帳で使用できる量、優先枠の上限を返す。2 件の fixture で、重みを保持したまま KV が 1 バイト不足する場合は `change_request_or_capacity`、別の推論 worker が一時的に重み枠を占有する場合は `capacity_available` となった。後者は競合 worker をキャンセルした後、同じコマンドで両 Ticket と全記録を再現し、ホスト予約を全量解放した。[容量不足・競合・再実行の記録](../../../evidence/palw/pgm1-common-runtime/host-capacity-refusal.json)
 
 一時 KV ファイルを使う worker に `--scratch-pool-directory DIR --scratch-pool-bytes TOTAL` を指定すると、QF1 と同じ台帳で一時ファイルの論理バイト数を制限できる。各レコードは実入力長・生成上限・モデルの KV 形状から必要量を求め、ファイル作成前に予約する。レコードの終了で予約を解放し、完了済みレコードの復元では新規予約を消費しない。ファイルシステムでの実割当はブロックサイズに依存するため別に測定する。
 

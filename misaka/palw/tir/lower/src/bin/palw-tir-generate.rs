@@ -225,20 +225,34 @@ impl Args {
 fn report_pool_refusal(args: &Args, stage: &str, error: &std::io::Error) {
     use misaka_palw_tir_exec::shared_pool::PoolCapacityError;
     if let Some(e) = error.get_ref().and_then(|cause| cause.downcast_ref::<PoolCapacityError>()) {
-        let event = serde_json::json!({
-            "kind": "pool_capacity", "stage": stage, "pool": e.pool,
-            "expected_decoder": args.expect_decoder, "deadline_ms": args.deadline_ms,
-            "requested_bytes": e.requested_bytes, "resulting_lease_bytes": e.resulting_lease_bytes,
-            "available_bytes": e.available_bytes, "capacity_bytes": e.capacity_bytes,
-            "priority_limit_bytes": e.priority_limit_bytes,
-            "retry_condition": if e.resulting_lease_bytes > e.priority_limit_bytes {
-                "change_request_or_capacity"
-            } else {
-                "capacity_available"
-            },
-        });
-        eprintln!("decoder refusal {event}");
+        emit_pool_refusal(args.expect_decoder.as_deref(), args.deadline_ms, stage, e, None);
     }
+}
+
+#[cfg(feature = "node-runtime")]
+fn emit_pool_refusal(
+    decoder: Option<&str>,
+    deadline_ms: Option<u64>,
+    stage: &str,
+    e: &misaka_palw_tir_exec::shared_pool::PoolCapacityError,
+    held: Option<u64>,
+) {
+    let mut event = serde_json::json!({
+        "kind": "pool_capacity", "stage": stage, "pool": e.pool,
+        "expected_decoder": decoder, "deadline_ms": deadline_ms,
+        "requested_bytes": e.requested_bytes, "resulting_lease_bytes": e.resulting_lease_bytes,
+        "available_bytes": e.available_bytes, "capacity_bytes": e.capacity_bytes,
+        "priority_limit_bytes": e.priority_limit_bytes,
+        "retry_condition": if e.resulting_lease_bytes > e.priority_limit_bytes.saturating_sub(held.unwrap_or(0)) {
+            "change_request_or_capacity"
+        } else {
+            "capacity_available"
+        },
+    });
+    if let Some(bytes) = held {
+        event["worker_other_reserved_bytes"] = bytes.into();
+    }
+    eprintln!("decoder refusal {event}");
 }
 
 fn trace_coordinate(s: &str) -> Result<[u32; 3], String> {
@@ -1391,15 +1405,17 @@ fn main() {
         #[cfg(feature = "node-runtime")]
         let host_pool = if let (Some(dir), Some(capacity)) = (&a.host_pool_directory, a.host_pool_bytes) {
             let signal = control.clone();
-            Some(
-                misaka_palw_tir_exec::node::memory::ProcessMemoryBudget::join_shared_priority(
-                    capacity,
-                    dir,
-                    Some(std::sync::Arc::new(move || signal.check())),
-                    a.host_pool_priority.unwrap_or_default(),
-                )
-                .map_err(|e| format!("host admission: {e}"))?,
+            let pool = misaka_palw_tir_exec::node::memory::ProcessMemoryBudget::join_shared_priority(
+                capacity,
+                dir,
+                Some(std::sync::Arc::new(move || signal.check())),
+                a.host_pool_priority.unwrap_or_default(),
             )
+            .map_err(|e| format!("host admission: {e}"))?;
+            let decoder = a.expect_decoder.clone();
+            let deadline = a.deadline_ms;
+            pool.observe_capacity_refusals(move |stage, held, e| emit_pool_refusal(decoder.as_deref(), deadline, stage, e, Some(held)))?;
+            Some(pool)
         } else {
             None
         };

@@ -1014,6 +1014,12 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             assert report["records"] == products["records"]
         else:
             assert "tir-decoder-kv" in result.stderr and not dest.exists()
+            event = json.loads(next(line.removeprefix("decoder refusal ") for line in result.stderr.splitlines()
+                                    if line.startswith("decoder refusal ")))
+            assert event["pool"] == "host" and event["stage"] == "tir-decoder-kv"
+            assert event["worker_other_reserved_bytes"] == artifact.stat().st_size
+            assert event["requested_bytes"] == event["available_bytes"] + 1
+            assert event["priority_limit_bytes"] == limit and event["retry_condition"] == "change_request_or_capacity"
     # A trusted supervisor fixes priority bands in the shared QF1 ledger before dispatch.
     parent = work / "protected-host"
     ledger = parent / "pgm1-host-pool-v1"
