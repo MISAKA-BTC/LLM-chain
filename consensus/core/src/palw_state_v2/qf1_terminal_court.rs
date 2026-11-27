@@ -824,8 +824,11 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::SuccessFinal(finality) if finality.point == *point && selected_parent == Some(finality.parent) => {
             let subject = &finality.subject;
-            if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, subject.class, point.daa_score) {
-                return Err(mismatch("FOW1 Final targets a burn-paused additional model"));
+            if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, subject.class, point.daa_score)
+                || (builder.extras.private_common_admission && (builder.state.common_model_stopped(subject.class)
+                    || builder.state.retirement_review(subject.class).is_some_and(|case| case.active(point.daa_score))))
+            {
+                return Err(mismatch("FOW1 Final targets a stopped model"));
             }
             if !subject.closes_replayed_original(&builder.state, finality.parent, point.daa_score) {
                 return Err(mismatch("FOW1 Final lacks timely authenticated Court closure"));

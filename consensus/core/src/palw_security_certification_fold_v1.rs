@@ -1756,6 +1756,15 @@ mod gc_duty_tests {
             assert_eq!(tb.state.state_root(), before);
         }
         tb.state.bond_budget = Some(reserve(subject.class, 30));
+        if common {
+            let stop_key = super::super::qf1_terminal_court::key(b's', &subject.class.as_bytes());
+            let stop = borsh::to_vec(&(h(96), 1u64, 1u64)).unwrap();
+            tb.write_kernel_row(court_table, stop_key.clone(), Some(stop)).unwrap();
+            let held = tb.state.state_root();
+            assert!(close_final(&mut tb).is_err(), "a model stop in the current fold takes precedence over Final");
+            assert_eq!(tb.state.state_root(), held);
+            tb.write_kernel_row(court_table, stop_key, None).unwrap();
+        }
         let mut outstanding = tb.state.bond_budget().unwrap().clone();
         let read = |close, slot, reservation| {
             assert_eq!((close, slot, reservation), (subject.source.close, subject.source.slot, subject.source.reservation));
