@@ -30,7 +30,13 @@ def submit(args):
     require(sum(t.get('payload') == b'MOE3PAY1'.hex() for t in block['transactions']) == 1, 'missing unique MOE3 award marker')
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=p, timeout=10))) for p in args.ports]
-        for peer in peers:
+        ids = [peer.call('getInfo')['p2pId'] for peer in peers]
+        require(len(set(ids)) == 3 and all(ids), 'RPC ports do not represent three distinct nodes')
+        topology = {}
+        for node_id, peer in zip(ids, peers):
+            adjacent = {row['id'] for row in peer.call('getConnectedPeerInfo')['peerInfo']}
+            require(adjacent and adjacent <= set(ids) - {node_id}, 'unexpected isolated devnet topology')
+            topology[node_id] = sorted(adjacent)
             status = peer.call('getPalwNodeStatus')
             require(status['genesisHash'] == args.genesis and status['consensusParamsId'] == args.params
                     and status['pruningImportStable'], 'peer profile or import mismatch')
@@ -52,7 +58,7 @@ def submit(args):
             if len(received) < len(peers):
                 time.sleep(0.1)
     return dict(genesis=args.genesis, consensusParamsId=args.params, source=source, awardBlock=award,
-                submittedPort=args.ports[0], report=report, selectedAfterMs=received)
+                submittedPort=args.ports[0], nodeIds=ids, topology=topology, report=report, selectedAfterMs=received)
 
 
 if __name__ == '__main__':
