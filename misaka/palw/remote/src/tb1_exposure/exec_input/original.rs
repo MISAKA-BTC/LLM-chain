@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
     palw_tb1::qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalCarrier},
     palw_tir_class_v1::PalwTirClassV1,
 };
-use misaka_palw_tir_exec::node::qf1::LocalTrace;
+use misaka_palw_tir_exec::node::qf1::{LocalTrace, RetainedTrace};
 use serde::{Deserialize, Serialize};
 
 pub const LOCAL_ORIGINAL_DOMAIN: &[u8] = b"MISAKA/private/QF1/local-original-signature/v1";
@@ -71,6 +71,7 @@ pub struct BranchQf1Execution {
     original: Hash64,
     original_block: Hash64,
     work: Hash64,
+    trace_root: TreeRoot,
     attempt: [u8; 32],
     ticket: [u8; 32],
     ticket_meets_target: bool,
@@ -138,6 +139,11 @@ impl PanelApprovedQf1Execution {
 }
 
 impl BranchQf1Execution {
+    /// Open local material against the owner's Original authenticated on this branch.
+    pub fn retained_trace(&self, generation: &std::path::Path) -> io::Result<RetainedTrace> {
+        RetainedTrace::open(generation, self.trace_root)
+    }
+
     pub fn parent(&self) -> Hash64 {
         self.parent
     }
@@ -277,6 +283,8 @@ impl BranchExecInput<'_> {
             original,
             original_block: block,
             work,
+            trace_root: TreeRoot::from_claimed_digest(*input.attempt(), TreeKind::Trace, body.counts[3], body.roots[3].as_bytes())
+                .map_err(invalid)?,
             attempt: *input.attempt(),
             ticket: body.ticket,
             ticket_meets_target: input.terms.threshold()?.admits_ticket_be(&body.ticket),

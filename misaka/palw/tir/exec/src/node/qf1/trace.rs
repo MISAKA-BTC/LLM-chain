@@ -1,9 +1,11 @@
 //! RFC-0066 logical records from the TIR executor. Each leaf binds the final
 //! count. Replay can stream directly with the signed answer length; a producer
 //! can buffer canonical records until numerical execution determines Stop.
+mod archive;
 mod spool;
 use super::{LocalAnswer, LocalInstance};
 use crate::{NodeValue, StepSink, TirExecutor};
+pub use archive::{RetainedTrace, retained_trace_file_bytes};
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{
@@ -21,6 +23,7 @@ pub struct LocalTrace {
     /// Transient body storage used by an Original. Known-length replay writes directly to its tree.
     pub spool: Option<TraceSpoolUsage>,
     pub kv_spill: Option<super::KvSpillUsage>,
+    pub retained_generation: Option<std::path::PathBuf>,
     pub answer: LocalAnswer,
     pub roots: [TreeRoot; 4],
     pub ticket: [u8; 32],
@@ -123,6 +126,8 @@ pub(super) struct Trace {
     input: TreeRoot,
     tree: TreeBuilder<4>,
     spool_plan: Option<SpoolPlan>,
+    archive_plan: Option<archive::Plan>,
+    archive: Option<archive::Writer>,
     buffered: Option<BodySpool>,
     spool_usage: Option<TraceSpoolUsage>,
     pub(super) kv_spill: Option<super::KvSpillUsage>,
@@ -135,6 +140,8 @@ pub(super) struct Trace {
     // Reuse the envelope buffer for every committed tile.
     record: Vec<u8>,
     tail: Option<(TreeRoot, TreeRoot)>,
+    // The final padded tree and retained files are sealed after the executor returns.
+    pub(super) seal_lease: Option<super::memory::TirMemoryLeaseV1>,
 }
 
 impl Trace {
@@ -172,6 +179,8 @@ impl Trace {
             input,
             tree,
             spool_plan: None,
+            archive_plan: None,
+            archive: None,
             buffered: None,
             spool_usage: None,
             kv_spill: None,
@@ -183,6 +192,7 @@ impl Trace {
             post: instance.space.program.schedule.post,
             record: Vec::with_capacity(320),
             tail: None,
+            seal_lease: None,
         };
         let rec = trace.start(0);
         rec.extend_from_slice(request.context_digest.as_byte_slice());
@@ -200,14 +210,20 @@ impl Trace {
     pub(super) fn buffer_until_stop(&mut self, instance: &LocalInstance<'_>) -> Result<(), String> {
         let bytes = body_spool_bytes(&instance.space, self.len, self.steps)?;
         self.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes)?);
+        if let Some((parent, budget)) = &instance.archive {
+            self.archive_plan = Some(archive::Plan::new(parent, *budget, bytes, self.layout.chunks, self.layout.count)?);
+        }
         Ok(())
     }
 
     pub(super) fn buffer_reservation(&self) -> u64 {
-        self.spool_plan.map_or(0, |plan| plan.host_bytes())
+        self.spool_plan.map_or(0, |plan| plan.host_bytes()) + self.archive_plan.as_ref().map_or(0, |plan| plan.host_bytes())
     }
 
     pub(super) fn open_spool(&mut self) -> Result<(), String> {
+        if let Some(plan) = self.archive_plan.take() {
+            self.archive = Some(archive::Writer::open(plan).map_err(|e| e.to_string())?);
+        }
         if let Some(plan) = self.spool_plan.take() {
             let mut spool = BodySpool::open(plan)?;
             spool.push(&self.record)?;
@@ -236,7 +252,11 @@ impl Trace {
                 Some(layout.count - 1),
             ],
         )?;
-        records.replay(self.next, |record| tree.push(record))?;
+        if let Some(archive) = &mut self.archive {
+            records.replay(self.next, |record| archive.push(&mut tree, record))?;
+        } else {
+            records.replay(self.next, |record| tree.push(record))?;
+        }
         self.tree = tree;
         self.steps = steps;
         self.layout = layout;
@@ -254,6 +274,8 @@ impl Trace {
         self.record[1..5].copy_from_slice(&len.to_le_bytes());
         if let Some(buffer) = &mut self.buffered {
             buffer.push(&self.record)?;
+        } else if let Some(archive) = &mut self.archive {
+            archive.push(&mut self.tree, &self.record)?;
         } else {
             self.tree.push(&self.record)?;
         }
@@ -358,11 +380,15 @@ impl Trace {
         Ok(())
     }
 
-    pub(super) fn finish(self, answer: LocalAnswer) -> Result<LocalTrace, String> {
+    pub(super) fn finish(mut self, answer: LocalAnswer) -> Result<LocalTrace, String> {
         let (y, z) = self.tail.ok_or("missing QF1 End")?;
-        let (trace, [siblings, stop_path, chunk_path, end_path]) = self.tree.finish_with_openings()?;
+        let (trace, [siblings, stop_path, chunk_path, end_path]) = match &mut self.archive {
+            Some(archive) => archive.finish_tree(self.tree)?,
+            None => self.tree.finish_with_openings()?,
+        };
         let roots = [self.input, y, z, trace];
         let ticket = palw_qf1::ticket(roots.each_ref())?;
+        let retained_generation = self.archive.map(|a| a.publish(self.s, &roots, ticket)).transpose().map_err(|e| e.to_string())?;
         let opening = self.opening.map(|(index, record)| TraceOpening { index, record, siblings });
         let stop_opening = TraceOpening {
             index: self.layout.count - 2 - u64::from(self.layout.chunks),
@@ -373,7 +399,17 @@ impl Trace {
             TraceOpening { index: self.layout.count - 2, record: self.final_chunk_record, siblings: chunk_path },
             TraceOpening { index: self.layout.count - 1, record: self.record, siblings: end_path },
         ];
-        Ok(LocalTrace { kv_spill: self.kv_spill, spool: self.spool_usage, answer, roots, ticket, opening, stop_opening, end_openings })
+        Ok(LocalTrace {
+            retained_generation,
+            kv_spill: self.kv_spill,
+            spool: self.spool_usage,
+            answer,
+            roots,
+            ticket,
+            opening,
+            stop_opening,
+            end_openings,
+        })
     }
 }
 

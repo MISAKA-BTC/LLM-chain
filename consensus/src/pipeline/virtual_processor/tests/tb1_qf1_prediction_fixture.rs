@@ -350,6 +350,56 @@ fn qf1_spilled_windows_match_private_history_across_eviction() {
     assert_eq!(actual.ticket, expected.ticket);
 }
 
+#[test]
+fn qf1_retained_trace_reopens_arbitrary_paths_after_producer_exit() {
+    use misaka_palw_tir_exec::node::qf1::RetainedTrace;
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("MISAKA_TEST_TRACE_DIR") {
+        use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot};
+        let digest: Hash64 = std::env::var("MISAKA_TEST_TRACE_ROOT").unwrap().parse().unwrap();
+        let count: u64 = std::env::var("MISAKA_TEST_TRACE_COUNT").unwrap().parse().unwrap();
+        let root = TreeRoot::from_claimed_digest([4; 32], TreeKind::Trace, count, digest.as_bytes()).unwrap();
+        let reader = RetainedTrace::open(std::path::Path::new(&path), root).unwrap();
+        assert_eq!(reader.opening(count / 3).unwrap().index, count / 3);
+        return;
+    }
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let (artifact, norm) = artifact(&dir.path().join("trace.palwtir"));
+    let job = Hash64::from_u64_word(13);
+    let run = |instance: &LocalInstance<'_>| instance.produce_trace(&[7], 3, 400000, job, [4; 32], job, None);
+    let bad = bind(&artifact, norm).with_retained_trace(dir.path(), 64).unwrap();
+    assert!(run(&bad).err().unwrap().contains("retained TRACE requires"));
+    let expected = run(&bind(&artifact, norm)).unwrap();
+    let (path, root) = {
+        let durable = bind(&artifact, norm).with_retained_trace(dir.path(), 128 << 20).unwrap();
+        let actual = run(&durable).unwrap();
+        assert_eq!(actual.roots, expected.roots);
+        assert_eq!(actual.ticket, expected.ticket);
+        (actual.retained_generation.unwrap(), actual.roots[3])
+    };
+    // This process loads only the sealed files and the externally supplied root.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().expect("test name")])
+        .env("MISAKA_TEST_TRACE_DIR", &path)
+        .env("MISAKA_TEST_TRACE_COUNT", root.count().to_string())
+        .env("MISAKA_TEST_TRACE_ROOT", Hash64::from_bytes(root.digest).to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let reader = RetainedTrace::open(&path, root).unwrap();
+    for index in [0, 1, root.count() / 2, root.count() - 2, root.count() - 1] {
+        let o = reader.opening(index).unwrap();
+        assert!(root.verify_opening(index, &o.record, &o.siblings));
+    }
+    assert!(reader.opening(root.count()).is_err());
+    assert!(RetainedTrace::open(&path, expected.roots[0]).is_err());
+    std::fs::OpenOptions::new().write(true).open(path.join("records")).unwrap().write_all(&[255]).unwrap();
+    assert!(reader.opening(0).is_err());
+    assert!(reader.opening(1).is_ok());
+    std::fs::remove_file(path.join("manifest")).unwrap();
+    assert!(RetainedTrace::open(&path, root).is_err());
+}
+
 /// Reopen the packed full model through the node. The archived independent reference used
 /// the same 111 tokens before the registration range and court commitment changes.
 #[test]

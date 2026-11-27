@@ -415,16 +415,22 @@ impl<const N: usize> TreeBuilder<N> {
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.push_observing(bytes, |_, _, _| {})
+    }
+
+    /// Report each newly formed node, in increasing position within its level.
+    pub fn push_observing(&mut self, bytes: &[u8], mut observe: impl FnMut(u32, u64, &[u8; 64])) -> Result<(), &'static str> {
         if self.next >= self.root.count {
             return Err("QF1 extra leaf");
         }
-        self.append_hash(self.root.leaf(self.next, bytes)?);
+        self.append_hash(self.root.leaf(self.next, bytes)?, &mut observe);
         Ok(())
     }
 
-    fn append_hash(&mut self, mut node: [u8; 64]) {
+    fn append_hash(&mut self, mut node: [u8; 64], observe: &mut impl FnMut(u32, u64, &[u8; 64])) {
         let mut pos = self.next;
         let mut height = 0;
+        observe(height, pos, &node);
         while pos & 1 == 1 {
             let left = self.stack.pop().expect("completed left sibling");
             for (target, path) in self.path_for.iter().zip(&mut self.paths) {
@@ -440,17 +446,26 @@ impl<const N: usize> TreeBuilder<N> {
             pos >>= 1;
             height += 1;
             node = self.root.parent(height, pos, &left, &node);
+            observe(height, pos, &node);
         }
         self.stack.push(node);
         self.next += 1;
     }
 
-    pub fn finish_with_openings(mut self) -> Result<(TreeRoot, [Vec<[u8; 64]>; N]), &'static str> {
+    pub fn finish_with_openings(self) -> Result<(TreeRoot, [Vec<[u8; 64]>; N]), &'static str> {
+        self.finish_observing(|_, _, _| {})
+    }
+
+    /// Includes all canonical padding nodes needed to close the tree.
+    pub fn finish_observing(
+        mut self,
+        mut observe: impl FnMut(u32, u64, &[u8; 64]),
+    ) -> Result<(TreeRoot, [Vec<[u8; 64]>; N]), &'static str> {
         if self.next != self.root.count {
             return Err("QF1 missing leaf");
         }
         while self.next < self.padded {
-            self.append_hash(*self.root.hash(1).update(&self.next.to_le_bytes()).finalize().as_array());
+            self.append_hash(*self.root.hash(1).update(&self.next.to_le_bytes()).finalize().as_array(), &mut observe);
         }
         self.root.digest = self.stack.pop().expect("nonempty tree");
         Ok((self.root, self.paths))

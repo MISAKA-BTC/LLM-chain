@@ -14,7 +14,7 @@ use kaspa_consensus_core::{
 };
 use std::sync::OnceLock;
 use trace::Trace;
-pub use trace::{LocalTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes};
+pub use trace::{LocalTrace, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes, retained_trace_file_bytes};
 
 /// The manifest digest binds source inventory and conversion recipe. Scale
 /// references are in POST_BLOCK[0..36], FINAL_NORM order in that manifest.
@@ -24,6 +24,7 @@ pub struct LocalInstance<'a> {
     readout: ReadoutBinding,
     identity: Identity,
     trace_spool_bytes: usize,
+    archive: Option<(std::path::PathBuf, u64)>,
     kv_spill: Option<(u64, u64)>,
     work_model: OnceLock<Result<WorkModel, String>>,
 }
@@ -91,6 +92,7 @@ impl<'a> LocalInstance<'a> {
             readout,
             identity: Identity { descriptor, inventory, class: class_id, tokenizer: class.tokenizer_id },
             trace_spool_bytes: 1 << 30,
+            archive: None,
             kv_spill: None,
             work_model,
         })
@@ -112,6 +114,15 @@ impl<'a> LocalInstance<'a> {
             return Err("KV spill budgets must be positive".into());
         }
         self.kv_spill = Some((host_payload_bytes, disk_bytes));
+        Ok(self)
+    }
+
+    /// Publish the Original's records and arbitrary TRACE openings in a new generation under this directory.
+    pub fn with_retained_trace(mut self, parent: &std::path::Path, budget_bytes: u64) -> Result<Self, String> {
+        if budget_bytes == 0 {
+            return Err("retained TRACE budget must be positive".into());
+        }
+        self.archive = Some((parent.to_owned(), budget_bytes));
         Ok(self)
     }
 
@@ -229,7 +240,7 @@ impl<'a> LocalInstance<'a> {
             + 32768
             + u64::from(limit) * size_of::<u32>() as u64
             + 2 * chunks * size_of::<palw_qf1::readout_chunks::HashChunk>() as u64;
-        let _lease = memory::reserve_v1(
+        let lease = memory::reserve_v1(
             &memory::memory_reserver_v1(),
             "tir-qf1-local",
             self.identity.class,
@@ -307,6 +318,7 @@ impl<'a> LocalInstance<'a> {
             trace.kv_spill = pager.map(|p| p.usage);
             trace.resolve_length(self, answer.tokens.len() as u32, max_leaves)?;
             trace.end(&answer, &chunks)?;
+            trace.seal_lease = lease;
         }
         self.artifact.check_weights_unmodified()?;
         Ok(answer)

@@ -92,6 +92,8 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
     let body = body_spool_bytes(&space, prompt, limit)?;
     let tiles = space.running_commit_tiles(&shape, shape.positions);
     let chunks = palw_qf1::readout_chunks::record_count(limit)?;
+    let max_trace_leaves = u64::try_from(tiles)? + u64::from(chunks) + u64::from(limit) + 3;
+    let retained_bytes = misaka_palw_tir_exec::node::qf1::retained_trace_file_bytes(body, chunks, max_trace_leaves)?;
     let kv = space
         .hist_instances()
         .iter()
@@ -116,9 +118,59 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
             "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
             "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
             "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
-            "logical_history_bytes":kv,"body_spool_bytes":body,"max_trace_leaves":u64::try_from(tiles)?+u64::from(chunks)+u64::from(limit)+3,
+            "logical_history_bytes":kv,"body_spool_bytes":body,"max_trace_leaves":max_trace_leaves,"retained_trace_file_bytes":retained_bytes,
             "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
         })
+    );
+    Ok(())
+}
+
+#[derive(Default)]
+struct TraceOptions<'a> {
+    kv: Option<(u64, u64)>,
+    retention: Option<(&'a Path, u64)>,
+    body_bytes: Option<usize>,
+}
+
+impl<'a> TraceOptions<'a> {
+    fn parse(mut args: &'a [String]) -> Result<Self> {
+        let mut options = Self::default();
+        if let [host, disk, rest @ ..] = args
+            && !host.starts_with("--")
+        {
+            options.kv = Some((host.parse()?, disk.parse()?));
+            args = rest;
+        }
+        while !args.is_empty() {
+            args = match args {
+                [flag, dir, bytes, rest @ ..] if flag == "--retain" && options.retention.is_none() => {
+                    options.retention = Some((Path::new(dir), bytes.parse()?));
+                    rest
+                }
+                [flag, bytes, rest @ ..] if flag == "--body-spool-bytes" && options.body_bytes.is_none() => {
+                    options.body_bytes = Some(bytes.parse()?);
+                    rest
+                }
+                _ => return Err("invalid or duplicate trace storage option".into()),
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn open_trace(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64) -> Result<()> {
+    use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot};
+    use misaka_palw_tir_exec::node::qf1::RetainedTrace;
+    let root = TreeRoot::from_claimed_digest(
+        attempt.parse::<kaspa_hashes::Hash>()?.as_bytes(),
+        TreeKind::Trace,
+        count,
+        digest.parse::<Hash64>()?.as_bytes(),
+    )?;
+    let open = RetainedTrace::open(dir, root)?.opening(index)?;
+    println!(
+        "{}",
+        json!({"index":open.index,"record":open.record,"siblings":open.siblings.into_iter().map(|h|Hash64::from_bytes(h).to_string()).collect::<Vec<_>>()})
     );
     Ok(())
 }
@@ -130,7 +182,7 @@ fn replay(
     cap: u64,
     weight_budget: Option<u64>,
     trace: bool,
-    kv: Option<(u64, u64)>,
+    options: TraceOptions<'_>,
 ) -> Result<()> {
     use misaka_palw_tir_exec::node::TirResidencyPolicyV1;
     let policy = match weight_budget {
@@ -141,6 +193,13 @@ fn replay(
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
     let mut local = bind(&a)?;
+    let kv = options.kv;
+    if let Some((dir, bytes)) = options.retention {
+        local = local.with_retained_trace(dir, bytes)?;
+    }
+    if let Some(bytes) = options.body_bytes {
+        local = local.with_trace_spool_bytes(bytes)?;
+    }
     if let Some((host, disk)) = kv {
         local = local.with_kv_spill(host, disk)?;
     }
@@ -158,8 +217,26 @@ fn replay(
             return Err("local trace opening failed verification".into());
         }
         let spool = run.spool.ok_or("missing producer spool measurements")?;
-        let kv_io=run.kv_spill.map(|u|json!({"read_bytes":u.read_bytes,"written_bytes":u.written_bytes,"verified_rows":u.verified_rows,"disk_reserved_bytes":u.capacity.disk_bytes,"host_payload_quote_bytes":u.capacity.host_payload_bytes}));
-        let trace_result = json!({"kv_io":kv_io,"spool_reserved_bytes":spool.reserved_bytes,"spool_written_bytes":spool.written_bytes,"spool_file_backed":spool.file_backed,"roots": run.roots.map(|r| Hash64::from_bytes(r.digest).to_string()), "ticket":run.ticket});
+        let kv_io = run.kv_spill.map(|usage| {
+            json!({
+                "read_bytes": usage.read_bytes,
+                "written_bytes": usage.written_bytes,
+                "verified_rows": usage.verified_rows,
+                "disk_reserved_bytes": usage.capacity.disk_bytes,
+                "host_payload_quote_bytes": usage.capacity.host_payload_bytes
+            })
+        });
+        let trace_result = json!({
+            "retained_generation": run.retained_generation,
+            "trace_count": run.roots[3].count(),
+            "attempt": kaspa_hashes::Hash::from_bytes([0;32]).to_string(),
+            "kv_io": kv_io,
+            "spool_reserved_bytes": spool.reserved_bytes,
+            "spool_written_bytes": spool.written_bytes,
+            "spool_file_backed": spool.file_backed,
+            "roots": run.roots.map(|root| Hash64::from_bytes(root.digest).to_string()),
+            "ticket": run.ticket
+        });
         (run.answer, Some(trace_result))
     } else {
         (local.replay(&ids, limit, cap, job, [0; 32])?, None)
@@ -336,9 +413,12 @@ fn main() -> Result<()> {
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None),
         [cmd, parent, section, input, limit] if cmd == "replay-tiles" => tiles(parent, section, Some((input, limit.parse()?))),
+        [cmd, dir, attempt, count, root, index] if cmd == "open-trace" => {
+            open_trace(Path::new(dir), attempt, count.parse()?, root, index.parse()?)
+        }
         [cmd, file, prompt, limit, budget] if cmd == "plan" => plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?),
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
-            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, None)
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, TraceOptions::default())
         }
         [cmd, file, ids, limit, cap, bytes, backend, kv_args @ ..] if cmd == "trace" => {
             match backend.as_str() {
@@ -347,18 +427,14 @@ fn main() -> Result<()> {
                 _ => return Err("backend must be cpu or metal".into()),
             }
             let budget = if bytes == "mapped" { None } else { Some(bytes.parse()?) };
-            let kv = match kv_args {
-                [] => None,
-                [host,disk] => Some((host.parse()?,disk.parse()?)),
-                _ => return Err("KV spill requires host payload bytes and disk bytes".into())
-            };
-            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, true,kv)
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, true, TraceOptions::parse(kv_args)?)
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] | ",
+            "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
