@@ -118,6 +118,12 @@ def collect(args):
         require(type(row['utxoRows']) is int and row['utxoRows'] > 0,
                 'restore observation has no matching UTXO rows')
         hash64(row['allUtxoRowsSha3_512'])
+    held = inputs[0]
+    held_digest = hash64(held['sha3_512'])
+    require(paid_gc['heldAfterGc'] == [
+        dict(stage=row['stage'], tip=row['tip'], claim=held['claim'], sha3_512=held_digest)
+        for row in checkpoints[1:]
+    ], 'retained material differs after restart or branch selection')
     fresh, reopened, rollback, reapplied = checkpoints
     for row in (fresh, reopened):
         require(row['tip'] == tip and row['stateRoot'] == handoff['stateRoot'] and row['utxoRows'] == ledger['utxoRows'],
