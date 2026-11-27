@@ -541,6 +541,8 @@ wgpu で役割を入れ替えて同じ試行を測る場合は、`python3 compar
 
 最適化ビルドの SmolLM2-135M では、M1 Max で 2 件の同一採掘入力を使って役割を交換し、全記録・Readout・Court 資料が一致した。同時負荷下で 2 件の生成完了まで CPU 243.564 秒・native Metal 153.885 秒（1.58 倍）、独立 Panel の完了まで CPU 123.018 秒・native Metal 150.652 秒（0.82 倍）。各 worker の重み枠 128 MiB、投影キャッシュ 16 MiB、Metal heap 8 MiB。単一の配置で役割によって所要時間の傾向が異なる。[実行ごとの資源・時間と同役割比較](../../../evidence/palw/pgm1-common-runtime/release-dense.json)
 
+同じ最適化ビルドの日本語 Mixtral でも 2 件の採掘入力で全記録・Readout・Court 資料が一致した。生成は CPU 22.135 秒・native Metal 63.889 秒、Panel は CPU 89.638 秒・native Metal 62.616 秒だった。重み枠は 256 MiB。並行負荷を固定していないため、自動選択の基準に用いる単独実測は引き続き必要。[Mixtral の実行記録](../../../evidence/palw/pgm1-common-runtime/release-moe.json)
+
 候補試験でも他ジョブと RAM・一時ディスクを共有する場合は、既存の台帳ディレクトリと容量を `--host-pool-directory`・`--host-pool-bytes`、`--scratch-pool-directory`・`--scratch-pool-bytes` で渡す。生成と Panel の両プロセスで同じ設定を使い、各プロセスのホスト予約ピークと解放後の残量を試験結果の `host_placement` に記録する。
 
 このコマンドの `--producer-weight-bytes` は CPU の descriptor 取得と採掘の両方に適用する。省略時は従来の重み配置を使う。予算は重み配置分であり、プロセス全体の RSS は別に記録する。審査ツールは tokenizer を分割してハッシュ化し、worker の公開 JSON をレコード順に読み、独立 codec で四 Root と Ticket を検査する。Panel の全レコードについて生成側との一致と Court の End 検査を要求する。先頭の Readout 開示用 Trace、ジョブごとの出力要約、公開 JSON の末尾メタデータは保持する。旧配置の JSON は一括読み込みに対応する。独立検証用の `check_decoder_work.py` も、固定済み digest とともに `--descriptor <describe-decoder の JSON>` を指定すると、同じ経路で検査し、末尾の descriptor まで照合する。
