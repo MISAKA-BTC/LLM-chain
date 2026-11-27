@@ -973,4 +973,38 @@ mod limit_tests {
         assert!(matches!(recorder.node(&plan, &[&w, &x], &[4, 1], 0), Err(Unsupported::AdapterLimit)));
         assert_eq!(recorder.dispatches, 0);
     }
+
+    #[test]
+    fn tiled_matrix_and_parallel_sum_match_low_limit_paths() {
+        let Ok(mut dev) = GpuDevice::new() else { return };
+        let w = dev.upload(Slice::I8(&vec![-3; 64 * 32]), Form::P8, &[64, 32]);
+        let x = dev.upload(Slice::I16(&vec![257; 32 * 64]), Form::S32, &[32, 64]);
+        let mut matmul = NodePlan::for_kernel(Prim::MatMul, DType::I64, Acc::Fast64);
+        matmul.in_ivs = vec![Interval::of(DType::I8), Interval::of(DType::I16)];
+        for (storage, y, kernel) in [
+            (16384, 16, "gemm:p8"),
+            (16383, 16, "matmul:Fast:i32"),
+            (16384, 15, "matmul:Fast:i32"),
+        ] {
+            dev.limits.max_compute_workgroup_storage_size = storage;
+            dev.limits.max_compute_workgroup_size_y = y;
+            let mut recorder = Recorder::new(&dev, 1);
+            let out = recorder.node(&matmul, &[&w, &x], &[64, 64], 0).unwrap();
+            assert_eq!(recorder.log[0], kernel);
+            assert_eq!(recorder.finish(), [0]);
+            assert_eq!(dev.download(&out).to_i128s(), vec![-24672; 64 * 64]);
+        }
+        let input: Vec<i32> = (0..1024).map(|n| if n < 512 { i32::MAX } else { i32::MIN }).collect();
+        let values = dev.upload(Slice::I32(&input), Form::S32, &[2, 512]);
+        let sum = NodePlan::for_kernel(Prim::ReduceSum { axis: 1 }, DType::I64, Acc::Fast64);
+        for (storage, kernel) in [(4096, "reduce_sum:Fast:wg"), (4095, "reduce_sum:Fast")] {
+            dev.limits.max_compute_workgroup_storage_size = storage;
+            let mut recorder = Recorder::new(&dev, 1);
+            let out = recorder.node(&sum, &[&values], &[2, 1], 0).unwrap();
+            assert_eq!(recorder.log[0], kernel);
+            assert_eq!(recorder.finish(), [0]);
+            assert_eq!(dev.download(&out).to_i128s(), [512 * i128::from(i32::MAX), 512 * i128::from(i32::MIN)]);
+        }
+    }
+
 }

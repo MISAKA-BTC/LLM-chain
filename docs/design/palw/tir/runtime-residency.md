@@ -774,6 +774,12 @@ For example, vectorized packed GEMV needs 8192 bytes of
 workgroup storage, the smaller GEMV needs 2048 bytes, and tiled GEMM needs
 16384 bytes and a 16-by-16 workgroup. Smaller limits can select the general
 integer matrix product. Dispatch validates the actual bound buffers and grid.
+On M1 Max the QF1 verifier reported 32768 bytes of workgroup storage and
+32-byte storage offsets. With 1 MiB projection tiles its independent run
+matched the reference token, Readout, Stop, 19862 TRACE records, four roots
+and Ticket. Kernel tests separately lowered the reported limits to exercise
+both matrix multiplication paths and both reduction paths on the same GPU.
+[Worker capabilities and QF1 replay](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
 
 At projection worker startup, a discrete adapter must have space in its
 observed separate pool for the provider quote (64 times the weight tile
