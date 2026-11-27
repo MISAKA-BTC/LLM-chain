@@ -74,7 +74,7 @@
     "input_positions": 7169,
     "kv_spill_checksum_bytes": 18874368,
     "kv_spill_disk_bytes": 1207959552,
-    "kv_spill_executor_quote_bytes": 68265901952,
+    "kv_spill_executor_quote_bytes": 42496098176,
     "kv_spill_host_payload_bytes": 52428800,
     "kv_spill_largest_occurrence_bytes": 33554432,
     "logical_history_bytes": 1207959552,
@@ -83,6 +83,7 @@
     "max_trace_leaves": 144656389,
     "payload_authenticated": false,
     "scope": "qf1_original_capacity",
+    "streamed_weight_and_kv_executor_quote_bytes": 3158499200,
     "weight_budget_bytes": 67108864,
     "weight_floor_bytes": 15372032,
     "weight_tile_bytes": 4194304

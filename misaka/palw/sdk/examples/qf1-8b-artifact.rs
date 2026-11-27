@@ -112,6 +112,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
             "scope":"qf1_original_capacity","payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
+            "streamed_weight_and_kv_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_streamed_executor_storage_need(&space,&exec,&ctx,&placement)?,
             "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
             "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
             "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,

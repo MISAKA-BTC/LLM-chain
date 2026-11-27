@@ -188,7 +188,7 @@ pub fn tir_retained_storage_need_v1(
 /// envelope is separate from retained data and full-tree reservations.
 pub fn tir_executor_storage_need_v1(space: &PalwTirStepSpaceV1, plan: &TirPlan, ctx: &PalwJobContextV2) -> Result<u64, String> {
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout.h_tile, None)
+    executor_storage_need(plan, job.positions, space.layout.h_tile, None, None)
 }
 
 /// The same conservative working-buffer envelope for the explicit wide Q24
@@ -205,21 +205,107 @@ pub fn tir_executor_storage_need_wide_q24_v2(
         return Err("the wide step geometry and executor plan name different programs".into());
     }
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout().h_tile, None)
+    executor_storage_need(plan, job.positions, space.layout().h_tile, None, None)
 }
 
 /// Working-buffer envelope for a QF1 run starting from empty file-backed history.
 pub fn qf1_spilled_executor_storage_need(space: &PalwTirStepSpaceV1, plan: &TirPlan, ctx: &PalwJobContextV2) -> Result<u64, String> {
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
     let kv = super::qf1::kv_spill_capacity(plan, job.positions).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes))
+    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes), None)
 }
 
-fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32, spilled_kv_bytes: Option<u64>) -> Result<u64, String> {
+/// Empty-history QF1 execution with both file-backed KV and strictly row-served weights.
+/// Placement comes from the same validated artifact used to compile the plan.
+pub fn qf1_streamed_executor_storage_need(
+    space: &PalwTirStepSpaceV1,
+    plan: &TirPlan,
+    ctx: &PalwJobContextV2,
+    placement: &crate::tiers::TirResidencyArithmeticV1,
+) -> Result<u64, String> {
+    let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
+    let kv = super::qf1::kv_spill_capacity(plan, job.positions).map_err(|e| e.to_string())?;
+    // Pinned params are bounded by the entire pinned set. Gather results are
+    // counted as node outputs, projections consume one shared tile.
+    let operand = placement.pinned_bytes.max(placement.projection_tile_bytes);
+    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes), Some(operand))
+}
+
+/// A single append in the spilled occurrence returns a contiguous view. Follow
+/// only unobserved views whose sole consumer ultimately reads that window with
+/// the generic strided MatMul. Branches, materializations and fusions retain
+/// the full workspace allowance.
+fn borrowed_kv_nodes(plan: &TirPlan, block: usize) -> Vec<bool> {
+    use misaka_palw_tir::{Prim, Ref};
+    let bp = &plan.blocks[block];
+    let n = bp.nodes.len();
+    let mut users = vec![(0usize, 0usize); n];
+    for (consumer, node) in bp.nodes.iter().enumerate() {
+        for input in &node.inputs {
+            if let Ref::Node(i) = *input {
+                users[i as usize].0 += 1;
+                users[i as usize].1 = consumer;
+            }
+        }
+    }
+    for &i in &bp.carry_out {
+        users[i as usize].0 += 1;
+    }
+    if block == usize::from(plan.program.schedule.post) {
+        users[plan.program.logits as usize].0 += 1;
+    }
+    let mut fused = vec![false; n];
+    for region in &plan.fused_regions()[block] {
+        for &i in &region.nodes {
+            fused[i as usize] = true;
+        }
+    }
+    let mut borrowed = vec![false; n];
+    for (start, node) in bp.nodes.iter().enumerate() {
+        if !matches!(node.prim, Prim::HistAppend { .. }) {
+            continue;
+        }
+        let mut path = Vec::new();
+        let mut current = start;
+        let mut contiguous = true;
+        while users[current].0 == 1 && !bp.nodes[current].commit && !fused[current] {
+            path.push(current);
+            let next = users[current].1;
+            if next <= current || fused[next] {
+                break;
+            }
+            match bp.nodes[next].prim {
+                Prim::Reshape if contiguous => (),
+                Prim::Transpose { .. } => contiguous = false,
+                Prim::MatMul => {
+                    for i in path {
+                        borrowed[i] = true;
+                    }
+                    break;
+                }
+                _ => break,
+            }
+            current = next;
+        }
+    }
+    borrowed
+}
+
+fn executor_storage_need(
+    plan: &TirPlan,
+    positions: u32,
+    h_tile: u32,
+    spilled_kv_bytes: Option<u64>,
+    streamed_operand: Option<u64>,
+) -> Result<u64, String> {
     let mut values = 0u128;
-    for block in &plan.blocks {
+    for (bi, block) in plan.blocks.iter().enumerate() {
         let h = u64::from(block.window.unwrap_or(1).min(positions));
-        for node in &block.nodes {
+        let borrowed = spilled_kv_bytes.is_some().then(|| borrowed_kv_nodes(plan, bi));
+        for (i, node) in block.nodes.iter().enumerate() {
+            if borrowed.as_ref().is_some_and(|slots| slots[i]) {
+                continue;
+            }
             values = add(values, mul(u128::from(node.out.elements_at(h)), 16)?)?;
         }
         for carry in &block.carry_in {
@@ -241,7 +327,7 @@ fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32, spilled_kv
         let elements = p.shape.iter().try_fold(1u128, |n, d| mul(n, u128::from(*d)))?;
         Ok::<_, String>(largest.max(mul(elements, p.dtype.width() as u128)?))
     })?;
-    values = add(values, largest_param)?;
+    values = add(values, streamed_operand.map_or(largest_param, |bound| largest_param.min(u128::from(bound))))?;
     // Counting the same canonical Borsh bytes preserves the legacy numerical
     // envelope while avoiding an encoded-program allocation before admission.
     let program_bytes = borsh::object_length(&plan.program).map_err(|error| format!("TIR executor metadata length: {error}"))?;

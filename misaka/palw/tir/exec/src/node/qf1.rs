@@ -203,7 +203,15 @@ impl<'a> LocalInstance<'a> {
         self.space.leaf_count_capped(&ctx, max_leaves).map_err(|e| e.to_string())?;
         let plan = self.artifact.plan();
         let need = match (self.kv_spill, verified_prefix) {
-            (Some(_), None) => memory::qf1_spilled_executor_storage_need(&self.space, plan, &ctx)?,
+            (Some(_), None) => match self.artifact.weight_store() {
+                Some(store)
+                    if self.artifact.composite_ref().is_none()
+                        && matches!(store.policy(), super::TirResidencyPolicyV1::StreamedBytes(_)) =>
+                {
+                    memory::qf1_streamed_executor_storage_need(&self.space, plan, &ctx, &store.arithmetic())?
+                }
+                _ => memory::qf1_spilled_executor_storage_need(&self.space, plan, &ctx)?,
+            },
             (Some(_), Some(_)) => {
                 // The imported checkpoint is materialized during migration to the private KV file.
                 let kv = kv_spill_capacity(plan, len + limit - 1).map_err(|e| e.to_string())?;

@@ -940,8 +940,8 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
     }
 
     fn read_whole(&self, j: u16, layer: Option<u16>) -> Result<ParamData<'static>, String> {
-        if self.projections.params.contains(&j) {
-            return Err("streamed projection requires a tile reader".into());
+        if matches!(self.policy, TirResidencyPolicyV1::StreamedBytes(_)) {
+            return Err("streamed executor operands require their row or tile reader".into());
         }
         let held = self.read_instance(j, layer)?;
         self.whole_reads.fetch_add(1, Ordering::Relaxed);
