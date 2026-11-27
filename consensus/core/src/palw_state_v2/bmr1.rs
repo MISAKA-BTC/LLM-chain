@@ -281,6 +281,21 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &source_key(bond))
     }
 
+    /// An untagged native mining offence has no authority over reserved lots.
+    pub(super) fn collateral_outside_bmr1_lots(&self, bond: PalwBondKeyV2) -> Result<Option<u64>, PalwStateV2Error> {
+        let backing = self.bond(&bond);
+        let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, source_key(bond)))) else {
+            return Ok(backing.map(|record| record.collateral));
+        };
+        let refused = PalwStateV2Error::DeltaMismatch;
+        let source: Source = borsh::from_slice(raw).map_err(|_| refused("invalid BMR1 funding source"))?;
+        let backing = backing.ok_or(refused("missing BMR1 funding bond"))?;
+        if source.funding != bond || source.owner != backing.operator_id {
+            return Err(refused("BMR1 funding identity changed"));
+        }
+        Ok(Some(backing.collateral.saturating_sub(source.reserved)))
+    }
+
     pub fn bmr1_lot(&self, bond: PalwBondKeyV2, index: u64) -> Option<Lot> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &lot_key(bond, index))
     }

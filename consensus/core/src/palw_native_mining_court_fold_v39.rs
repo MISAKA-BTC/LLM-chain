@@ -392,8 +392,15 @@ pub(super) fn convict(
             }
         }
     }
+    // The native mining reservation above is booked by budget ID. It does not
+    // authorize spending a separately indexed BMR1 lot on the same outpoint.
+    let available = if builder.extras.private_common_admission {
+        builder.state.collateral_outside_bmr1_lots(c.producer)?
+    } else {
+        builder.state.bond(&c.producer).map(|bond| bond.collateral)
+    };
     let collectible = crate::palw_g14_lane_closure_v1::palw_native_producer_collectible_v1(
-        builder.state.bonds.get(&c.producer).map(|b| b.collateral),
+        available,
         u64::try_from(exposure).unwrap_or(u64::MAX),
     );
     let collected = if collectible == 0 { 0 } else { builder.slash_bond(c.producer, collectible as u128)? };
@@ -1002,7 +1009,7 @@ mod tests {
 
     #[test]
     fn mining_demand_finder_payment_uses_the_admission_destination() {
-        for common in [false, true] {
+        for (common, reserved, expected_debit) in [(false, 0, 4_000), (true, 0, 4_000), (true, 9_401, 599), (true, 10_000, 0)] {
             use crate::{config::params::ForkActivation, palw_bond_budget_v1::PalwBondBudgetMirrorV1,
                 palw_rfc0018_v1::PalwRfc0018MirrorV1};
             let params = params().with_bond_budget(Some(PalwBondBudgetMirrorV1 {
@@ -1030,6 +1037,9 @@ mod tests {
                 use crate::palw_state_v2::bmr1::{Duty, duty_exposure};
                 duty_exposure(&mut tb, Duty::GateCAttestor, c.claim_hash(), Hash64::from_bytes(c.model), bond(n), 600, true).unwrap();
             }
+            use crate::palw_state_v2::bmr1::{Duty, duty_exposure};
+            duty_exposure(&mut tb, Duty::PanelSeat, h(198), h(199), c.producer, reserved, true).unwrap();
+            let protected = (tb.state.bmr1_source(c.producer), tb.state.bmr1_lot(c.producer, 1));
             let d = open_test_demand(&mut tb, &c);
             let id = d.id;
             let admitted = d.accuser_payout;
@@ -1043,10 +1053,15 @@ mod tests {
             apply(&mut tb, &ctx(d.deadline + 1), &bond(2), &policies, &wire).unwrap();
             let key = |domain: &[u8], id: &Digest| Hash64::from_bytes(object_id(domain, id));
             let refund = &tb.state.pending_payouts[&key(b"misaka-palw/native/g14-mining-demand-refund/v39", &id)];
-            let reward = &tb.state.pending_payouts[&key(b"misaka-palw/native/g14-mining-finder/v39", &c.id)];
+            let reward = tb.state.pending_payouts.get(&key(b"misaka-palw/native/g14-mining-finder/v39", &c.id));
             assert_eq!((refund.amount, refund.payload), (50, admitted));
-            assert_eq!((reward.amount, reward.payload), (1_960, if common { admitted } else { h(203) }));
-            assert_eq!(tb.state.bonds[&c.producer].collateral, 6_000);
+            let finder_amount = expected_debit * 49 / 100;
+            assert_eq!(reward.map(|p| (p.amount, p.payload)),
+                (finder_amount > 0).then_some((finder_amount, if common { admitted } else { h(203) })));
+            assert_eq!(tb.state.bonds[&c.producer].collateral, 10_000 - expected_debit);
+            assert_eq!(tb.state.bonds[&c.producer].slashed, expected_debit);
+            assert_eq!((tb.state.bmr1_source(c.producer), tb.state.bmr1_lot(c.producer, 1)), protected);
+            assert!(native_mining_convicted_v39(&tb.state, &c.claim_hash()));
             let after = tb.state.state_root();
             assert!(apply(&mut tb, &ctx(d.deadline + 2), &bond(2), &policies, &wire).is_err());
             assert_eq!(tb.state.state_root(), after);
