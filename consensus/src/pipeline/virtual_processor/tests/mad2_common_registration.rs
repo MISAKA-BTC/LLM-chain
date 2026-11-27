@@ -432,4 +432,57 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     assert!(after.common_admission_decision(attempted).is_none());
     assert_eq!(after.effective_common_admission(identity.class), Some(approved));
     assert_eq!(after.moe3_market(identity.class), expired.moe3_market(identity.class));
+
+    // Execute a fresh terminal vote through a real template and native acceptance.
+    let terms = review::Terms {
+        action: review::Action::Open,
+        case_id: Hash64::from_u64_word(804),
+        model: identity.class,
+        artifact: identity.inventory,
+        parent: attempted,
+        predecessor: Some(after.retirement_review(identity.class).unwrap().block),
+        sequence: 3,
+        deadline: after.last_point().unwrap().daa_score + 40,
+    };
+    let sign = |message: [u8; 64], domain: &[u8]| keys[..3].iter().map(|k|
+        ml_dsa_65::sign(&k.signing_key, &message, domain, [68; 32]).unwrap()
+    ).collect::<Vec<_>>();
+    let approvals = sign(terms.message(rig.domain.as_bytes(), authority), terms.action.domain());
+    let rows = approvals.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+    let payload = roster.retirement_review_payload(rig.api().as_ref(), &enrollment, &terms, &rows).unwrap();
+    let open = publish(&mut rig, vec![payload]).await;
+    let (_, before) = rig.chain.tip_state();
+    let review = rig.api().palw_bmr1_review_collateral(open, terms.case_id).unwrap().unwrap();
+    use kaspa_consensus_core::palw_tb1::mad2_admission::retirement;
+    let ballot = retirement::Ballot::from_review(roster.genesis, &review).unwrap();
+    let approvals = sign(ballot.message(rig.domain.as_bytes(), authority), retirement::SIGN_DOMAIN);
+    let rows = approvals.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+    let payload = roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, &rows).unwrap();
+    let terminal = publish(&mut rig, vec![payload.clone()]).await;
+    let (_, retired) = rig.chain.tip_state();
+    let record = retired.bmr1_retirement(identity.class).unwrap();
+    assert_eq!((record.ballot, record.block), (ballot, terminal));
+    assert!(retired.moe3_market(identity.class).is_none());
+    assert_eq!(retired.moe3_market(genesis_model), before.moe3_market(genesis_model));
+    assert!(!retired.common_model_mining_authorized(identity.class, terms.deadline));
+    assert!(retired.bmr1_retirement_lot_scope(identity.class, 0).unwrap().count == 0);
+    let lot = before.bmr1_registrant_lot(identity.class).unwrap();
+    assert!(lot.remaining > 0);
+    let old = before.bond(&lot.funding).unwrap();
+    let new = retired.bond(&lot.funding).unwrap();
+    assert_eq!((old.collateral - new.collateral, new.slashed - old.slashed), (lot.remaining, lot.remaining));
+    let (_, delta) = rig.vp().palw_state_v2_store.read().delta_of(terminal).unwrap();
+    let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&retired, &delta, &rig.bundle.state).unwrap();
+    assert_eq!(restored.state_root(), before.state_root());
+    publish(&mut rig, vec![payload]).await;
+    let (_, replay) = rig.chain.tip_state();
+    assert_eq!(replay.bmr1_retirement(identity.class), Some(record));
+    assert_eq!(replay.bond(&lot.funding), Some(new));
+    let path = dir.path().join("retired-model");
+    rig.api().checkpoint_database(&path);
+    let cold = stable_panel::reopen_checkpoint(&rig.config, &path);
+    let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
+    assert_eq!(reopened.bmr1_retirement(identity.class), Some(record));
+    assert_eq!(reopened.state_root(), replay.state_root());
+
 }
