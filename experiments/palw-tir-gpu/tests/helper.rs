@@ -121,7 +121,8 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     assert_eq!(untouched, [123]);
     let transfers = process.transfers();
     assert_eq!(transfers.requests, 2);
-    assert_eq!(transfers.request_bytes, 2 * (8 + 8) + 12);
+    assert_eq!(transfers.request_bytes, 2 * 8 + 8 + 12);
+    assert_eq!(transfers.activation_bytes_omitted, 8);
     assert_eq!(transfers.reply_bytes, 2 * 16 + 3 * 8);
     let pid = process.observe_worker(Some).unwrap();
     assert!(std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status().unwrap().success());
@@ -134,6 +135,14 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     assert_ne!(process.observe_worker(Some), Some(pid));
     assert_eq!(process.project(&weights[..4], &x, &mut untouched, &|| Ok(())).unwrap(), 1);
     assert_eq!(untouched, [891]);
+    assert_eq!(process.transfers().activation_bytes_omitted, 8, "new worker needs the full activation");
+    let changed = [-2, 3, -4, -5];
+    process.project(&weights[..4], &changed, &mut untouched, &|| Ok(())).unwrap();
+    assert_eq!(untouched, [-379]);
+    assert_eq!(process.transfers().activation_bytes_omitted, 8);
+    process.project(&weights[..4], &changed, &mut untouched, &|| Ok(())).unwrap();
+    assert_eq!(untouched, [-379]);
+    assert_eq!(process.transfers().activation_bytes_omitted, 16);
     let active_pid = process.observe_worker(Some).unwrap();
     drop(first_job);
     assert_eq!(process.observe_worker(Some), Some(active_pid));
@@ -185,6 +194,17 @@ mod projection_frames {
             driver_info: String::new(), vendor_id: 0, device_id: 0, separate_pool_bytes: None,
         };
         let frame = [1u8, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0];
+        // A repeat must name the last complete activation on this connection.
+        let cap = 2.try_into().unwrap();
+        for (prior, width) in [(false, 1u32), (true, 2u32)] {
+            let mut request = if prior { frame.to_vec() } else { Vec::new() };
+            request.extend((width | (1 << 31)).to_le_bytes());
+            request.extend(1u32.to_le_bytes());
+            let error = misaka_palw_tir_exec::projection_process::serve_tiles(
+                &Timed, cap, Some(&info), true, true, &mut request.as_slice(), &mut Vec::new(),
+            ).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
         let count = SAMPLE_INTERVAL as usize + 1;
         for (metadata, timing, magic) in [(None, true, b"PGMPRJ01"), (Some(&info), false, b"PGMPRJI1"), (Some(&info), true, b"PGMPRJT1")] {
             let mut reply = Vec::new();

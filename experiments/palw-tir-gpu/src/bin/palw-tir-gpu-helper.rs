@@ -54,7 +54,8 @@ fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let timing = std::env::var_os(projection_process::TIMING_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
-    projection_process::serve_observed(&provider, cap, info.as_ref(), timing, &mut std::io::stdin().lock(), &mut writer)?;
+    let reuse = std::env::var_os(projection_process::REUSE_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
+    projection_process::serve_tiles(&provider, cap, info.as_ref(), timing, reuse, &mut std::io::stdin().lock(), &mut writer)?;
     Ok(())
 }
 

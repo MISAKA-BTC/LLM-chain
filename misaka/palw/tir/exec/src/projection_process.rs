@@ -19,6 +19,9 @@ const START_FAILED: &[u8; 8] = b"PGMPRJER";
 mod device_info;
 pub use device_info::{INFO_ENV, WorkerDeviceInfo};
 pub const TIMING_ENV: &str = "MISAKA_TIR_PROJECTION_TIMING_V1";
+pub const REUSE_ENV: &str = "MISAKA_TIR_PROJECTION_REUSE_V1";
+const REUSE_READY: &[u8; 8] = b"PGMPRJA1";
+const REPEAT_ACTIVATION: u32 = 1 << 31;
 const TIMED_READY: &[u8; 8] = b"PGMPRJT1";
 pub const SAMPLE_INTERVAL: u64 = 64;
 const MAX_TILE: usize = 8 << 20;
@@ -121,37 +124,65 @@ pub fn serve_observed(
     reader: &mut impl Read,
     writer: &mut impl Write,
 ) -> io::Result<()> {
+    serve_tiles(kernel, limit, info, timing, false, reader, writer)
+}
+
+/// Negotiated local protocol extensions. Reuse requires the timed metadata handshake.
+pub fn serve_tiles(
+    kernel: &dyn GpuProjectionKernel,
+    limit: NonZeroUsize,
+    info: Option<&WorkerDeviceInfo>,
+    timing: bool,
+    reuse: bool,
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+) -> io::Result<()> {
     let timing = info.is_some() && timing;
+    let reuse = timing && reuse;
     let cap = tile_limit(limit)?;
     if let Err(reason) = kernel.check_ready() {
         startup_refusal(writer, &reason)?;
         return Err(io::Error::other(reason));
     }
     if let Some(info) = info {
-        writer.write_all(if timing { TIMED_READY } else { device_info::INFO_READY })?;
+        writer.write_all(if reuse {
+            REUSE_READY
+        } else if timing {
+            TIMED_READY
+        } else {
+            device_info::INFO_READY
+        })?;
         info.write(writer)?;
     } else {
         writer.write_all(READY)?;
     }
     writer.flush()?;
     let mut requests = 0u64;
+    let mut activation = Vec::new();
     loop {
         let mut header = [0; 8];
         if reader.read(&mut header[..1])? == 0 {
             return Ok(());
         }
         reader.read_exact(&mut header[1..])?;
-        let k = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let width = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let repeated = width & REPEAT_ACTIVATION != 0;
+        let k = (width & !REPEAT_ACTIVATION) as usize;
+        if repeated && (!reuse || k != activation.len()) {
+            return Err(invalid());
+        }
         let rows = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
         let bytes = k.checked_mul(rows).filter(|n| *n > 0 && *n <= cap).ok_or_else(invalid)?;
         let mut weights = vec![0i8; bytes];
         reader.read_exact(signed_bytes_mut(&mut weights))?;
-        let x = read_activation(reader, k)?;
+        if !repeated {
+            activation = read_activation(reader, k)?;
+        }
         let mut output = vec![0; rows];
         let (calls, sample_ns) = if timing && requests.is_multiple_of(SAMPLE_INTERVAL) {
-            kernel.project_sample(&weights, &x, &mut output, &|| Ok(()))
+            kernel.project_sample(&weights, &activation, &mut output, &|| Ok(()))
         } else {
-            kernel.project(&weights, &x, &mut output, &|| Ok(())).map(|calls| (calls, None))
+            kernel.project(&weights, &activation, &mut output, &|| Ok(())).map(|calls| (calls, None))
         }
         .map_err(io::Error::other)?;
         requests = requests.wrapping_add(1);
@@ -221,6 +252,7 @@ struct Connection {
     child: Child,
     socket: UnixStream,
     timing: bool,
+    prior_activation: Option<Vec<u8>>,
 }
 
 #[cfg(unix)]
@@ -254,12 +286,13 @@ impl Connection {
         let child = command
             .env(INFO_ENV, "1")
             .env(TIMING_ENV, "1")
+            .env(REUSE_ENV, "1")
             .args(["--projection-v1", &cap.to_string()])
             .stdin(Stdio::from(OwnedFd::from(remote.try_clone()?)))
             .stdout(Stdio::from(OwnedFd::from(remote)))
             .stderr(Stdio::null())
             .spawn()?;
-        let mut connection = Self { child, socket, timing: false };
+        let mut connection = Self { child, socket, timing: false, prior_activation: None };
         let mut channel = ControlledSocket { socket: &mut connection.socket, check };
         let mut ready = [0; 8];
         channel.read_exact(&mut ready)?;
@@ -267,8 +300,9 @@ impl Connection {
             let message = device_info::read_text(&mut channel)?;
             return Err(io::Error::other(format!("projection helper startup: {message}")));
         }
-        if &ready == device_info::INFO_READY || &ready == TIMED_READY {
-            connection.timing = &ready == TIMED_READY;
+        if &ready == device_info::INFO_READY || &ready == TIMED_READY || &ready == REUSE_READY {
+            connection.timing = &ready != device_info::INFO_READY;
+            connection.prior_activation = (&ready == REUSE_READY).then(Vec::new);
             let info = WorkerDeviceInfo::read(&mut channel)?;
             if let Some(limit) = pool_limit {
                 let required = worker_workspace_bytes(cap)?;
@@ -287,12 +321,16 @@ impl Connection {
         Ok((connection, None))
     }
 
-    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<(u64, u64)> {
+    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<(u64, u64, usize)> {
         let mut socket = ControlledSocket { socket: &mut self.socket, check };
-        socket.write_all(&((x.len() / 2) as u32).to_le_bytes())?;
+        let repeated = self.prior_activation.as_deref() == Some(x);
+        let width = (x.len() / 2) as u32 | if repeated { REPEAT_ACTIVATION } else { 0 };
+        socket.write_all(&width.to_le_bytes())?;
         socket.write_all(&(out.len() as u32).to_le_bytes())?;
         socket.write_all(signed_bytes(weights))?;
-        socket.write_all(x)?;
+        if !repeated {
+            socket.write_all(x)?;
+        }
         let mut calls = [0; 8];
         socket.read_exact(&mut calls)?;
         let calls = u64::from_le_bytes(calls);
@@ -310,7 +348,11 @@ impl Connection {
                 *dst = i64::from_le_bytes(word.try_into().unwrap());
             }
         }
-        Ok((calls, u64::from_le_bytes(sample)))
+        if !repeated && let Some(previous) = &mut self.prior_activation {
+            previous.clear();
+            previous.extend_from_slice(x);
+        }
+        Ok((calls, u64::from_le_bytes(sample), if repeated { x.len() } else { 0 }))
     }
 }
 
@@ -327,6 +369,7 @@ impl Drop for Connection {
 pub struct ProjectionTransfers {
     pub requests: u64,
     pub request_bytes: u64,
+    pub activation_bytes_omitted: u64,
     pub reply_bytes: u64,
     pub elapsed_us: u64,
     pub slowest_us: u64,
@@ -518,11 +561,12 @@ impl ProjectionKernel for ProjectionProcess {
                 check()?;
                 let start = Instant::now();
                 match connection.tile(w, &x_bytes, dst, check) {
-                    Ok((calls, sample_ns)) => {
+                    Ok((calls, sample_ns, omitted)) => {
                         let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
                         let mut stats = self.transfers.lock().unwrap();
                         stats.requests += 1;
-                        stats.request_bytes += (8 + w.len() + x_bytes.len()) as u64;
+                        stats.request_bytes += (8 + w.len() + x_bytes.len() - omitted) as u64;
+                        stats.activation_bytes_omitted += omitted as u64;
                         stats.reply_bytes += if connection.timing { 16 } else { 8 };
                         if calls == 1 && sample_ns > 0 {
                             stats.kernel_timing.record(sample_ns);

@@ -742,3 +742,12 @@ hold their own device handles through readback. Little-endian hosts borrow
 the input bytes for the socket write and read directly into the worker's
 i16 vector. The wire representation remains little-endian on all hosts.
 [Three-position 8B independent replay with activation reuse](../../../evidence/palw/pgm1-qf1-runtime/gathered-row-cache.json)
+
+Workers can negotiate reuse of the preceding activation on their local
+socket connection. The sender compares every encoded byte. A match keeps
+the width in the tile header and omits the vector payload. The receiver
+requires a prior vector of that width on the same connection. A new
+connection starts empty. Older peers continue sending the complete vector.
+The transport report counts actual request bytes and records skipped
+payload bytes as `activation_bytes_omitted`.
+[Same-ticket 8B transfer measurements](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)

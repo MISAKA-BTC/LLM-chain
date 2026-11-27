@@ -444,7 +444,7 @@ fn worker_device_info(p: &misaka_palw_tir_exec::projection_process::ProjectionPr
 fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::ProjectionProcess) -> serde_json::Value {
     let t = provider.transfers();
     json!({
-        "completed_requests":t.requests, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
+        "completed_requests":t.requests, "activation_bytes_omitted":t.activation_bytes_omitted, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
         "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us,
         "gpu_pass_time": {
             "sample_every_requests":misaka_palw_tir_exec::projection_process::SAMPLE_INTERVAL,
