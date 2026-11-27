@@ -134,7 +134,7 @@ fn plan(
     use misaka_palw_tir_exec::node::qf1::{
         DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_capacity,
     };
-    use misaka_palw_tir_exec::node::{TirWeightStoreV1, tir_executor_storage_need_v1};
+    use misaka_palw_tir_exec::node::{TirWeightStoreV1, memory::HostPriority, tir_executor_storage_need_v1};
     palw_qf1::check_capacity(prompt, limit)?;
     if config.is_some() && (options.cache_limit.is_some() || options.batch.is_some() || options.projection_tile.is_some()) {
         return Err("resource options overlap --runtime-config".into());
@@ -219,15 +219,19 @@ fn plan(
             "projection_logical_io":projection_read_estimate(&placement, policy, prompt, answer_len, batch),
             "trace_leaves":verifier.trace_leaves, "body_tiles":verifier.body_tiles, "readout_chunks":verifier.readout_chunks,
             "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
-            "scratch_file_bytes":scratch_kv, "scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv), "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host.get())),
+            "scratch_file_bytes":scratch_kv, "scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv), "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host_ceiling(HostPriority::New))),
+            "panel_host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host_ceiling(HostPriority::Panel))),
             "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
         }))
     } else { None };
     let configured = if let Some(c) = config {
         let required = total_host;
+        let available = c.host_ceiling(HostPriority::New);
         Some(json!({
-            "fits_configured_budgets":required <= c.host.get() && kv_host_shortfall.unwrap_or(0) == 0 && kv_disk_shortfall.unwrap_or(0) == 0,
-            "host_budget_bytes":c.host.get(), "retained_process_host_bytes":required, "host_shortfall_bytes":required.saturating_sub(c.host.get()),
+            "fits_configured_budgets":required <= available && kv_host_shortfall.unwrap_or(0) == 0 && kv_disk_shortfall.unwrap_or(0) == 0,
+            "host_budget_bytes":c.host.get(), "retained_process_host_bytes":required, "host_shortfall_bytes":required.saturating_sub(available),
+            "new_job_host_ceiling_bytes":available, "bound_producer_host_ceiling_bytes":c.host_ceiling(HostPriority::Ongoing),
+            "panel_host_ceiling_bytes":c.host_ceiling(HostPriority::Panel),
             "kv_ssd_spill":c.kv.is_some(), "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
         }))
     } else { None };
@@ -269,7 +273,7 @@ fn plan(
         .ok_or("QF1 history byte count")?;
     let root_only = json!({
         "process_host_bytes":root_host,"scratch_file_bytes":root_scratch,"scratch_volume_shortfall_bytes":scratch_shortfall(root_scratch),
-        "host_shortfall_bytes":config.map(|c|root_host.saturating_sub(c.host.get())),
+        "host_shortfall_bytes":config.map(|c|root_host.saturating_sub(c.host_ceiling(HostPriority::New))),
         "kv_host_shortfall_bytes":kv_host_shortfall,"kv_disk_shortfall_bytes":kv_disk_shortfall,
         "required_body_spool_limit_bytes":if limit > 1 {retained.body_bytes} else {0},
         "fits_default_body_spool_limit":limit == 1 || retained.body_bytes <= DEFAULT_BODY_SPOOL_BYTES as u64
@@ -298,7 +302,7 @@ fn plan(
     report["scratch_volume_available_bytes"] = json!(scratch_available);
     report["root_only_producer"] = root_only;
     report["numerical_replay"] = json!({
-        "process_host_bytes":replay_total,"host_shortfall_bytes":config.map(|c|replay_total.saturating_sub(c.host.get())),
+        "process_host_bytes":replay_total,"host_shortfall_bytes":config.map(|c|replay_total.saturating_sub(c.host_ceiling(HostPriority::New))),
         "scratch_file_bytes":scratch_kv,"scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv)
     });
     println!("{}", report);

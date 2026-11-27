@@ -293,6 +293,26 @@ only to host allocation by cooperating processes launched by the local
 supervisor. Native claim authentication and duty selection remain with the node.
 [Concurrent 8B replay and new-job admissions](../../../evidence/palw/pgm1-qf1-runtime/shared-host-budget.json)
 
+Workers launched from a native EXEC can share the same ledger through their
+operator's runtime TOML. For example, a 4096 MiB `host_budget_mib` can use these
+incremental reserves. The directory must exist and a relative path resolves
+from the configuration file.
+
+```toml
+[host_pool]
+directory = "."
+ongoing_reserve_mib = 128
+panel_reserve_mib = 256
+court_reserve_mib = 512
+```
+
+A bound producer retaining an Original enters at `ongoing` priority. A worker
+replaying the complete Original for a Panel enters at `panel` priority.
+Ordinary CLI jobs enter at `new` priority. For this example the empty-pool
+ceilings are 3328 MiB for the bound producer, 3584 MiB for the Panel and
+3200 MiB for new jobs. The `plan` command reports these ceilings in bytes.
+At execution, live reservations also count against each priority band.
+
 ## 11. Batched QF1 prefill
 
 The `replay`, `trace` and `replay-tiles` commands stream the JSON array of

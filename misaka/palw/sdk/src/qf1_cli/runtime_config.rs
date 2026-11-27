@@ -1,5 +1,6 @@
 //! Standalone QF1 resource policy, shared by header planning and execution.
 use super::{Result, RunOptions};
+use misaka_palw_tir_exec::node::memory::{HostPriority, SharedHostAdmission};
 use serde::Deserialize;
 use std::{
     fs,
@@ -17,6 +18,7 @@ struct FileConfig {
     #[serde(default)]
     metal_shared_weights: bool,
     host_budget_mib: NonZeroU64,
+    host_pool: Option<HostPoolConfig>,
     weight_budget_mib: NonZeroU64,
     device_budget_mib: Option<NonZeroU64>,
     projection_cache_mib: Option<u64>,
@@ -25,6 +27,15 @@ struct FileConfig {
     kv_ssd_spill: bool,
     kv_host_budget_mib: Option<NonZeroU64>,
     kv_disk_budget_mib: Option<NonZeroU64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostPoolConfig {
+    directory: PathBuf,
+    ongoing_reserve_mib: u64,
+    panel_reserve_mib: u64,
+    court_reserve_mib: u64,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +55,7 @@ pub(super) struct RuntimeConfig {
     pub gpu_required: bool,
     pub metal_shared_weights: bool,
     pub host: NonZeroU64,
+    host_pool: Option<(PathBuf, [u64; 3])>,
     pub weight: u64,
     pub device: Option<u64>,
     pub projection_pool_limit: Option<NonZeroU64>,
@@ -63,6 +75,9 @@ impl RuntimeConfig {
             *helper = path.parent().unwrap_or(Path::new(".")).join(&*helper);
             // Command::new treats a bare relative program name as a PATH lookup.
             if helper.is_relative() { *helper = std::env::current_dir()?.join(&*helper); }
+        }
+        if let Some((directory, _)) = &mut config.host_pool {
+            *directory = path.parent().unwrap_or(Path::new(".")).join(&*directory);
         }
         Ok(config)
     }
@@ -119,9 +134,21 @@ impl RuntimeConfig {
         } else {
             (device_bytes, None)
         };
+        let host_pool = match cfg.host_pool {
+            Some(pool) => {
+                let reserves = [pool.ongoing_reserve_mib, pool.panel_reserve_mib, pool.court_reserve_mib];
+                let total = reserves.iter().try_fold(0u64, |sum, n| sum.checked_add(*n));
+                if pool.directory.as_os_str().is_empty() || total.is_none_or(|n| n > host) {
+                    return Err("host_pool requires a directory and reserves within host_budget_mib".into());
+                }
+                Some((pool.directory, [bytes(reserves[0])?, bytes(reserves[1])?, bytes(reserves[2])?]))
+            }
+            None => None,
+        };
         Ok(Self {
             backend,
             projection,
+            host_pool,
             gpu_required,
             metal_shared_weights: cfg.metal_shared_weights,
             host: NonZeroU64::new(bytes(host)?).unwrap(),
@@ -134,7 +161,16 @@ impl RuntimeConfig {
         })
     }
 
+    /// Maximum available to one job of this class before other jobs acquire leases.
+    pub fn host_ceiling(&self, priority: HostPriority) -> u64 {
+        let protected = self.host_pool.as_ref().map_or(0, |(_, bands)| bands[priority as usize..].iter().sum());
+        self.host.get() - protected
+    }
+
     pub fn configure_run<'a>(&'a self, options: &mut RunOptions<'a>) -> Result<()> {
+        if self.host_pool.is_some() && (options.host_pool.is_some() || options.host_admission.is_some()) {
+            return Err("shared host pool options overlap --runtime-config".into());
+        }
         if options.metal_shared_weights || options.gpu_required
             || options.projection_helper.is_some()
             || options.kv.is_some()
@@ -151,6 +187,17 @@ impl RuntimeConfig {
         options.projection_pool_limit = self.projection_pool_limit;
         options.kv = self.kv;
         options.host_bytes = Some(self.host);
+        if let Some((directory, reserved_bytes)) = &self.host_pool {
+            let priority = if options.worker_original_body {
+                HostPriority::Panel
+            } else if options.worker_retained_original {
+                HostPriority::Ongoing
+            } else {
+                HostPriority::New
+            };
+            options.host_pool = Some(directory);
+            options.host_admission = Some(SharedHostAdmission { priority, reserved_bytes: *reserved_bytes });
+        }
         options.projection_cache = self.cache;
         options.metal_bytes = self.device;
         options.prefill_batch = Some(self.batch);
@@ -188,6 +235,34 @@ mod tests {
         assert!(options.metal_shared_weights);
         for host in ["0", "-1", "32", "9223372036854775807"] {
             assert!(RuntimeConfig::parse(&CPU.replace("4096", host)).is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn bound_workers_use_role_reserves_from_the_same_local_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.toml");
+        let source = format!("{CPU}[host_pool]\ndirectory='ledger'\nongoing_reserve_mib=128\npanel_reserve_mib=256\ncourt_reserve_mib=512");
+        fs::write(&path, &source).unwrap();
+        let cfg = RuntimeConfig::open(&path).unwrap();
+        for (producer, verifier, priority, mib) in [
+            (false, false, HostPriority::New, 3200u64),
+            (true, false, HostPriority::Ongoing, 3328),
+            (false, true, HostPriority::Panel, 3584),
+        ] {
+            let mut opts = RunOptions { worker_retained_original: producer, worker_original_body: verifier, ..Default::default() };
+            cfg.configure_run(&mut opts).unwrap();
+            assert_eq!(cfg.host_ceiling(priority), mib << 20);
+            assert_eq!(opts.host_pool.unwrap(), dir.path().join("ledger"));
+            let policy = opts.host_admission.unwrap();
+            assert_eq!(policy.priority, priority);
+            assert_eq!(policy.reserved_bytes, [128 << 20, 256 << 20, 512 << 20]);
+        }
+        assert_eq!(cfg.host_ceiling(HostPriority::Court), 4096 << 20);
+        let mut duplicate = RunOptions { host_pool: Some(dir.path()), ..Default::default() };
+        assert!(cfg.configure_run(&mut duplicate).is_err());
+        for invalid in [source.replace("512", "4096"), source.replace("ledger", ""), source.replace("panel_reserve", "other_reserve")] {
+            assert!(RuntimeConfig::parse(&invalid).is_err());
         }
     }
 
