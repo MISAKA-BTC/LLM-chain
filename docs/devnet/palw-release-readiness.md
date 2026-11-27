@@ -75,6 +75,8 @@ P0の残件は既存VM生成経路の予約への接続、保存理由・復元�
 
 ### Step 1（Round 22）進行中
 
+- `dce5c4489` で署名付きCourt裁定から発見者のUTXO支出までを隔離fixtureで照合した。通常のcoinbase生成器に支払キューを渡し、生成された取引をUTXO差分へ適用。回収元本1,280,384,610,960 sompiから49%の627,388,459,370 sompiを受取鍵に計上した。同じ署名付き支出はDAA 605で未成熟拒否、606で手数料1 sompiとして受理され、支出差分の適用後は入力消費済みで再使用を拒否した。49%の出力は `3d1ce675d1967c62ce4872d7001aba6c5a7bc066ab8580088be3d6f4dbba8bd5eafee24f0de8cc71623f3efee5c22c552549f843e2fd2c88556a436e97b1bc1e:0`。旧10%でも128,038,461,096 sompiを同じ成熟境界で一回支出できた。下記cargoコマンドのfilterを `court_fraud_renders_49`、次に `t46t_a_proven_court_fraud_still_convicts` に替える。各1件、各1.49秒、終了コード0。成熟幅は試験profileの値。ブロック採掘・複数ノードでの支出受理、用途別lotの実減額とburnの総供給照合は残る。
+
 - TB1の4台再開観測では、claim受理ブロックから257回以上selected parentを遡ると打ち切られ、成熟後の観測結果を書き出せなかった。`cac29883d` は元ブロックのhashとblue score、各親への厳密なscore降下を使う。同一高さの別枝は拒否する。観測器の模擬RPC試験は5,032ブロックの遡及と別枝拒否の2件、0.007秒、終了コード0。
 - `63b114c1c`・`0efa904e8` で4台再開時の保持資料にも既存の空き容量検査付きコピーを適用した。APFSで保存済み `replay-8abe70c93edb5ebe.tar.gz` の `accepted.material`（1,599,245 bytes、SHA-256 `584dd4d79ab84313eda4b3ca90f810f2ec0ec3e8a7ffc5133db807676ae72bcf`）を一時領域に展開し、模擬DBと実資料を通常の `restore_peer` で復元した。書き換え前の複製ファイル専有量0 bytes、復元先内のhard linkを保持し、復元先への書込み後も原本hashが一致した。DB全体の容量測定ではない。DB・復元回帰5件、0.144秒、終了コード0。
 - 既存のnative試験では、EXEC・PANELのjournal再開、share配送とcertificate受理、pruning後の読戻しが1件成功、44.39秒、終了コード0。成熟仕事量をfixtureから与えており、4台が同じgenesisで自然成熟する条件は引き続き未達。
