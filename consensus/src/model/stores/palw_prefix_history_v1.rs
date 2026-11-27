@@ -595,11 +595,11 @@ mod tests {
         wrong.seed_id = Hash64::from_u64_word(99);
         assert!(restored.prefix_history_record_v1(&wrong).is_err());
         let mut batch = WriteBatch::default();
-        assert_eq!(restored.gc_prefix_history_batch_v1(&mut batch, 200, 64).unwrap(), 0);
-        assert_eq!(restored.gc_prefix_history_batch_v1(&mut batch, 201, 1).unwrap(), 1);
+        assert_eq!(restored.gc_prefix_history_page_v1(&mut batch, 200, 64).unwrap(), (0, Some(200)));
+        assert_eq!(restored.gc_prefix_history_page_v1(&mut batch, 201, 1).unwrap(), (1, Some(200)));
         db.write(batch).unwrap();
         let mut batch = WriteBatch::default();
-        assert_eq!(restored.gc_prefix_history_batch_v1(&mut batch, 201, 64).unwrap(), 1);
+        assert_eq!(restored.gc_prefix_history_page_v1(&mut batch, 201, 64).unwrap(), (1, None));
         db.write(batch).unwrap();
         assert!(restored.prefix_history_record_v1(&query(&first)).unwrap().is_none());
     }
