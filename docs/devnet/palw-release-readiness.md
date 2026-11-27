@@ -2,11 +2,13 @@
 
 ## 2026-11-26 改訂後の公開候補設計
 
-11月26日配布の [RFC-0068（MOE3）](../rfc/0068-fractional-position-miner-rewards.md) と [RFC-0069（BMR1）](../rfc/0069-bft-model-retirement-and-role-bonds.md) は採択済み・未有効化。[RFC-0070（MWA1）](../rfc/0070-model-work-accounting-and-exec-credit.md) は提案段階。以下の作業順で第22〜27回の合格条件を更新する。これ以前の実測・決済証跡は当時のprofileに属する。
+現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
+
+11月26日統合後の正本では、[RFC-0007（BFTモデル追加）](../rfc/0007-bft-model-admission.md)・[RFC-0016（MOE3）](../rfc/0016-position-market-and-rewards.md)・[RFC-0017（BMR1）](../rfc/0017-model-stop-and-retirement.md) は採択済み・未有効化。[RFC-0013（MWA1）](../rfc/0013-model-work-accounting.md) は提案段階。以下の作業順で第22〜27回の合格条件を更新する。これ以前の実測・決済証跡は当時のprofileに属する。
 
 | 回 | 改訂後の実装・検証方針 |
 |---|---|
-| 22 | MAD2は測定結果と正規BFT承認による追加を検証する。kernel自動追加は仕様に残し、今回の公開合格条件から外す。MOE3では元genesisを含む全モデルを共通管理し、係数1.0、一意市場とする。新規のfork特別区分・元genesisの管理免除は廃止。BMR1の恒久廃止では対象モデルの登録者・採掘bondと、Panel・Gate Cの個別Court責任を区別して検証する。QF1の常駐配送証跡と公開保留を引き継ぐ。 |
+| 22 | 新規モデル追加・採用はRFC-0007に従い `BFT_DECISION` のみに統一し、`BaseCompatible` 検査・対象に紐づく任意測定資料の追跡・正規BFT承認による原子登録と市場作成を検証する。`KERNEL_AUTO` の自動採用は廃止（kernel解析・lowering・技術互換検査は維持、測定証拠の添付や一律合格閾値は票の有効条件にしない）。MOE3（RFC-0016）では元genesisを含む全モデルを共通管理し、係数1.0、一意市場とする。新規のfork特別区分・元genesisの管理免除は廃止。BMR1（RFC-0017・RFC-0012）の恒久廃止では対象モデルの登録者・採掘bondと、Panel・Gate Cの個別Court責任（検証bondは一律保護）を区別して検証する。QF1の常駐配送証跡と公開保留を引き継ぐ。 |
 | 23 | 同一仕事でFOW1の有償適格性・独立再実行・成功Finalを確認。MWA1の仕事量・報酬・EXEC credit案は別に参照検証し、価格・量子・targetの提案値を公開条件へ組み込むには採択を要する。 |
 | 24 | 新規経済経路はMOE3。POSITIONは小数8桁。原資Cの50%は採掘報酬用POSITION購入、20%は永久LP用POSITION購入、20%はMISAKA側永久LP、5%はPanel・Gate C、5%はBFT。genesisのcreator不在を含む一回決済・端数・供給保存を同じ仕事で照合。旧MOE2の未決済分は元契約で完了させる。 |
 | 25–26 | 移行前後の市場、POSITION残高、永久LP、用途別bond、廃止・slash・未決済receiptを対象状態に含め、PrunedとArchivalのIBD・reorg・再起動後の一致、保持義務、媒体ピークと回収量を測定する。既存市場を再初期化しない。 |
@@ -20,13 +22,13 @@ BMR1のBFT恒久廃止では対象モデルに拘束された該当資産を規�
 
 | 経路・SPEC | 確認した実装入口 | 拒否・保持条件 | 残る公開候補の検証 |
 |---|---|---|---|
-| TFO3・ADR-0176 | private node、PFS3受理、selected state、cold-settlement | quantumの二重使用を拒否。未認証Finalでは報酬を保持 | S3で実受賞の決済・再起動・reorgを確認。全経路接続後の公開候補総合試験が残る |
+| TFO3・旧ADR-0176 | private node、PFS3受理、selected state、cold-settlement | quantumの二重使用を拒否。未認証Finalでは報酬を保持 | S3で実受賞の決済・再起動・reorgを確認。全経路接続後の公開候補総合試験が残る |
 | Pruned Node・RFC-v2 0012 | pruning processor、palw_pruning_capture_v1、row_stream_v1、PALW retention janitor、storage_capacity | pruning pointの状態を確保してから削除。保持義務が不明な資料は保持 | Round 16のTCP取込点DAA 13798と選択先端51258でroot・全73 UTXO一致。未決Court・決済等の実データ、資料取得、容量増加率と公開運用予算は対象別に検証 |
-| TB1・RFC-0061、ADR-0229 | palw_tb1、private_tb1_close、remoteのtb1_exposure | 資格・署名・期限・finalityを検査。finality撤回後のshare公開を停止 | 隔離3プロセスの証跡あり。通常Nodeとholderの配信、再起動、EXEC/PANEL双方の端から端までの確認 |
-| FOW1・RFC-0062、ADR-0230 | TB1 EXEC登録、TIR実行、QF1 Readoutとwork carrier | 入力・seed・契約・Ticketの一致、採用basisに応じた評価条件 | 実LLM内部値から裁定・権利消費まで同一claimで追跡 |
-| QF1・RFC-0066、ADR-0234 | tir/lower、tir/exec、qf1_local、palw_qf1のCourt、qf1_terminal_court | REVIEW_HOLD。artifact、tokenizer、trace、Readoutの一致 | 資料の期限とreorg、実機評価、通常受付とFinal後の権利を隔離profileで照合。公開採掘は別途承認 |
-| MAD2・RFC-0067、ADR-0235 | 非公開MAS1の案件受付・停止適用で、nativeのgenesis登録と選択台帳のclass・artifactを照合 | 元genesisの管理操作を拒否。追加モデルの停止が承認に優先。BFT票をclaim認証に流用しない | kernel自動・BFT YES/NOの二経路、共通技術条件、原子的fork指定、停止集合・履歴を通常処理で検証 |
-| MOE2・RFC-0064、ADR-0232 | palw_model_market_v1/moe2、private_moe2_settlement、remoteのexec_input/moe2 | 永久LPの移転・償還を拒否。過去cohortの資産・責任を保持 | 通常quoteとnative/EVM残高、同じ受賞権利の一回消費、支払と市場更新の原子性 |
+| TB1・RFC-0061、旧ADR-0229 | palw_tb1、private_tb1_close、remoteのtb1_exposure | 資格・署名・期限・finalityを検査。finality撤回後のshare公開を停止 | 隔離3プロセスの証跡あり。通常Nodeとholderの配信、再起動、EXEC/PANEL双方の端から端までの確認 |
+| FOW1・RFC-0062、旧ADR-0230 | TB1 EXEC登録、TIR実行、QF1 Readoutとwork carrier | 入力・seed・契約・Ticketの一致、採用basisに応じた評価条件 | 実LLM内部値から裁定・権利消費まで同一claimで追跡 |
+| QF1・RFC-0066、旧ADR-0234 | tir/lower、tir/exec、qf1_local、palw_qf1のCourt、qf1_terminal_court | REVIEW_HOLD。artifact、tokenizer、trace、Readoutの一致 | 資料の期限とreorg、実機評価、通常受付とFinal後の権利を隔離profileで照合。公開採掘は別途承認 |
+| MAD2・RFC-0067、旧ADR-0235 | 非公開MAS1の案件受付・停止適用で、nativeのgenesis登録と選択台帳のclass・artifactを照合 | 元genesisの管理操作を拒否。追加モデルの停止が承認に優先。BFT票をclaim認証に流用しない | kernel自動・BFT YES/NOの二経路、共通技術条件、原子的fork指定、停止集合・履歴を通常処理で検証 |
+| MOE2・RFC-0064、旧ADR-0232 | palw_model_market_v1/moe2、private_moe2_settlement、remoteのexec_input/moe2 | 永久LPの移転・償還を拒否。過去cohortの資産・責任を保持 | 通常quoteとnative/EVM残高、同じ受賞権利の一回消費、支払と市場更新の原子性 |
 
 ## 保存台帳の基準
 
@@ -2077,51 +2079,3 @@ Rust 1.93.0、locked/offline、前節と同じ登録tokenizer・ビルド設定�
 - reply-only（13.82秒）と1（13.60秒）では先行収録後の台帳から指定Originalで常駐holderを起動し、片側または両側の釣銭から再送できた。
 
 この試験は実際の常駐サービスをlibtestプロセスに組み込む。TCPピアと署名・収録を含む自動配送を検証した。kaspadのCLIからの2台起動・再起動は別の既存試験であり、同一の実行でCLI起動から有償応答までを通す確認は残る。MAD2のkernel採用とfork経済反映はこの試験の対象外。
-
-### RFC-0068改訂後　全モデルの原資配分と保存市場からのMOE3見積り
-
-consensus-coreのMOE3配分器は、1つのcoinbase予算上限とモデル別重みを受け取る。BFT・検証役務の5%ずつを一度だけ計算し、2本のLP脚には同一の最大剰余配分を使う。Miner購入額はモデルごとのLP脚の2倍と残額の按分から求める。購入見積りではu256の積と実購入予算比を使い、正の割当で片脚がdustになる場合、供給不一致、seed下限違反、上限超過を拒否する。旧市場の読取りは実際のholder行を集計してPOSITIONだけを小数8桁のatomsに換算し、既存のMISAKA準備金・seedを引き継ぐ。
-
-Rust 1.93.0で cargo test --locked --offline -p kaspa-consensus-core --features evm --lib moe3 -- --test-threads=1 が4件成功。旧市場のseed・購入をfoldし、台帳snapshotのrootを照合して復元した後にも同一数量を取得した。holder行を欠落させた状態は拒否。7,920ケースの小整数格子では購入成立4,325件・dust拒否3,355件・ゼロ配分240件で配布版の参照計算と一致した。Pythonのcheck_moe3.pyも26件成功。これは配分と見積りの検証で、原資の認証・一回予約、モデル別資産の永続移行、受賞と払出しを同じjournalに記録する通常経路、実S3決済は次の検証対象になる。
-
-### MOE3の原資予約と検証・BFT役務の保持
-
-RFC-0068 §4.2–4.4の隔離会計では、選択ブロックを原資の単位とした。所有側が確定させた対象原資Cをブロック自身のcoinbase subsidyで上限検査し、モデル別weightから同じCを一度だけ配分する。受取先が未確定の検証枠は全額を予約する。明示したplanはPanel/Gate Cの役割と受取先の組ごとに一意で、合計が検証枠に一致する場合に受け付ける。市場見積りは予約を読み取るだけなのでdust・上限違反によってP/Fを取り消さない。
-
-予約は原資ごとにcheckpoint化する。原資ブロック・その選択状態root・期待digestを照合し、保存した原資額、重み、役務planから配分を再計算する。復元には所有側が認証して保持するcheckpointとdigestを要する。古いcheckpointへのロールバックや予約bookの喪失をまたぐ一回性はこの部品だけでは保証できない。
-
-短時間fixtureは同一親から2枝の状態をfoldする。101 sompiの原資からP=5、F=5、市場購入71、MISAKA側LP=20を予約し、市場拒否後も同じcheckpointを返すことを検査する。重複原資、subsidy超過、重複受取行、plan総額不一致、checkpoint欠損・参照不一致を拒否する。Aの切断、Bの予約・切断、Aへの復帰後に元と同一の予約bytesを照合する。再現は Rust 1.93.0 の cargo test --locked --offline -p kaspa-consensus-core --features evm --lib moe3 -- --test-threads=1。
-
-この原資キーは隔離試験用。新profileの所有側で発行予算・weight・役務planの認証と元のcoinbaseからの実引落し、ブロックDBとの原子的な保存、受賞から実資産払出しまでの接続が残る。
-
-実行結果はRustのMOE3関連5件が成功（試験本体0.04秒）、配布版check_moe3.pyの参照試験26件が成功。
-
-### MOE3の原資予約をブロック差分と同じDBバッチに保存する
-
-DB側の `stage_moe3_reservation` は、原資ブロックとfold後のrootを予約の生成点に照合する。原資ごとに1行を保存し、同じ内容の再適用では追加のputを省く。同じブロックに異なる予約条件があればバッチへ追加する前に拒否する。ブロック採択側には、準備からcommitまで排他し、エラー時にはバッチ全体を破棄する責任がある。通常のtip保存はチェーンのwalk終了時に行うため、原資保存のためにブロックごとの全状態コピーは必要ない。
-
-復元には、所有側が選択履歴から認証した原資ブロック・root・予約digestが必要になる。別枝の行は残しても、行の存在から支払資格を導出できない。通常のUTXO commitには採択ブロックの差分と役務資料を同じバッチに書く箇所がある。新profileの実引落し・重み・役務planをそこで認証して予約へ渡す経路と、未払・再編成の責任期限を照合した行回収、pruned IBDでのdigestと行本体の引渡しは未接続。
-
-Rust 1.93.0で `cargo test --locked --offline -p kaspa-consensus --features evm --lib moe3_tip_and_reservation -- --test-threads=1` が1件成功（0.10秒）。同じバイナリで `model::stores::palw_state_v2::tests::` は新規分を含む15件成功。読み取り専用RocksDBがバッチを拒否した後、tip・差分・予約行はいずれも未保存だった。同じ親のA→B→Aで差分を切り替え、A再適用時の予約追加は0バイト。DBを閉じ、別プロセスが同じディレクトリを開いて選択状態と予約配分を復元した。別root・同一原資の異なる条件は拒否した。ENOSPC、電源断、実媒体quota発動時のピークは未検証。
-
-### 第21回の追試　保存EXECでの4台のholder再起動
-
-11月26日、panel-anchor-pacingの4台分の閉鎖DBを空き17 GiBの別ディレクトリに復元し、scheduled-native-closeの元のcustodyと登録済みVSSアドレスで再開した。対象は保存S3と異なるtb1-short-v1。履歴時計に対応した保存ノードを使用した。4台のモデル初期化が従来のRPC待機60秒を超えたため、既存のtb1_ready_peersと同じ全台共有150秒の起動期限を適用した。観測枠は別の150秒。
-
-OSのLISTENソケットと所有PID、各プロセスのappdir・holder引数を照合し、4つの登録ポートすべてで対応するholderの待受けを確認した。4台のRPCで同じEXEC close（DAA 8）が選択枝にあり、共通tipはDAA 43。決済snapshotは全台一致し、frontier・safe・finalizedは空、停止理由はfrontierNotCovered。全台が終了コード0で閉じた。終了後は各holderにexposure journalが2本、releaseファイルが0件。最初のbond年齢適格DAA 5040への到達、成熟後のEXEC/PANEL share配送とcertificate受理は引き続き未達。
-
-4台の終了後、旧generatorがanswer付きの再実行引数を拒否したため、当初のdrill全体は失敗終了した。新generatorで同じ保存ブロック・capture・answerをオフライン再実行し、元のoutput root、capture 1,599,245 B、answer 112 Bが一致した。監視中にはretention空き下限の不足警告も観測した。これは長期の容量合格判定には使わない。再現には上記第3回のresumeコマンドに `--with-holders` を指定し、履歴時計対応nodeとanswer対応generatorを組み合わせる。drillは今後、再実行の前に4台の観測を保存し、最終resultを書き終えたら中間ファイルを回収する。[入力ハッシュ・4台のRPCとソケット・再実行結果](../evidence/palw/tb1-four-holder-reopen-2026-11-26.json)
-
-再試験では同じ4台の保存DBを再度復元し、起動・150秒観測・正常終了・保存ブロックの独立再実行をひとつのdrillで完走した（終了コード0）。上記証跡のcompletedDrillに選択枝の観測、抽選、各ノードの保持資料と再実行結果を記録した。起動用generatorとanswer対応の `--replay-generator` を個別指定した。
-
-### 第22回　MAD2の自動判定とBFT票の接続点
-
-RFC-0067 §3の自動判定には既存の `consensus/core/src/palw_mas1.rs` の `Assessment::decision` がある。実行、衝突、対象scopeの費用、用途、構造、現行規則・資料を評価し、不明項目を保留にする。通常接続に残るのは、選択状態にある対象artifact・kernel契約・policy・世代に対応する検査結果を集め、採用根拠のdigestを同じ状態遷移に記録し、切断時に戻す箇所。登録成功だけではこれらの入力を満たさない。
-
-既存の `mad2_reads_yes_and_no_from_separate_native_proposals` をevm付きkaspa-consensus libtestで実行し1件成功（0.59秒）。4席中3署名のYES・NO、署名不足・重複、より重い枝への切替後の旧票拒否を検査した。このfixtureの対象は旧ForkDesignated提案で、票のcommitmentを載せたheartbeatを読む。MOE3の共通モデル採用行・市場・発行予算の変化を観測する試験は未達。
-
-費用判定の照合では、consensus-coreの `palw_mas1` を直列で実行し4件成功（0.04秒）。cutoff・入力スケジュールの差替え、過去の失敗事例を除いた再審、入力・経路の不足、期限後の採用を検査した。保存QF1の `g-cost-online-calibrated-repeat.json` と `g-cost-repeated-job-one-pass.json` の判定はともにUNKNOWN。現行の `misaka/palw/remote/src/tb1_exposure/qf1.rs` は有償入口で既定の未評価Assessmentを使う。この2件の測定記録から自動採用の成功例は得られず、QF1のREVIEW_HOLDを維持する。別モデルへのKERNEL_AUTO接続には、そのモデルに結合された検査結果が必要。
-
-### S3実受賞の決済境界を実媒体に再構築
-
-保存DBを起動せず、上記のcheck_s3_award_transition.pyをホストAPFS上の新規scratchで再実行した。DAA 8602・8667の各3ピアでは未決済。8703世代の各3ピアで後続Gate C認証、frontier 7866→8247、受付7867の同一UTXO（320,084,650,080 sompi）の決済が一致した。全件で元DBのファイル名・サイズ・mtimeを前後照合した。fixtureのflush済みSST割当は各1,363,968 B。これは決済境界の再構築で使用したSSTの割当で、ノード全体やcompaction中のピークは含まない。[実媒体の再実行結果](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-settlement-apfs-replay.json)
