@@ -62,3 +62,30 @@ class CompareBackends(unittest.TestCase):
         cpu["producer_projection_worker"] = {"acknowledged_dispatches": 10}
         with self.assertRaisesRegex(ValueError, "external projection worker"):
             compare(cpu, trial("producer"))
+
+    def test_wgpu_swapped_roles(self):
+        def external(role):
+            data = trial(role)
+            data[role + "_metal"] = None
+            data["projection_helper_sha256"] = {role: "a" * 64}
+            data[role + "_projection_worker"] = dict(acknowledged_dispatches=3, tile_bytes=32,
+                shared_pool_capacity_bytes=None, host_workspace_bytes=256,
+                adapter={"name": "GPU", "backend": "Metal"})
+            return data
+
+        cpu, gpu = external("panel"), external("producer")
+        result = compare(cpu, gpu, "wgpu")
+        self.assertEqual(result["wgpu"]["helper_sha256"], "a" * 64)
+        for role in result["roles"].values():
+            self.assertEqual(role["wgpu_worker_seconds"], 3)
+            self.assertEqual(role["worker_speedup"], 2)
+        for key, value in (("acknowledged_dispatches", 0), ("tile_bytes", 64),
+                           ("shared_pool_capacity_bytes", 512), ("host_workspace_bytes", 1),
+                           ("adapter", {"name": "other", "backend": "Vulkan"})):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                other = external("producer")
+                other["producer_projection_worker"][key] = value
+                compare(cpu, other, "wgpu")
+        gpu["projection_helper_sha256"]["producer"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            compare(cpu, gpu, "wgpu")

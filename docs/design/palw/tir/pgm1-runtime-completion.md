@@ -516,6 +516,8 @@ SmolLM2-135M の異なる採掘入力 2 件で、レコード開始から最初�
 
 両方の JSON が揃ったら、同じ tools ディレクトリの `python3 compare_decoder_backends.py cpu-producer.json metal-producer.json` で比較する。入力・全 attempt・各位置を含む全 record のダイジェスト、End と Readout の開示資料のダイジェスト、worker 予算を照合してから、同じ役割における CPU 所要秒数 ÷ Metal 所要秒数、および prefill・decode の速度比を出力する。decode の観測値がゼロなら速度比は未測定になる。
 
+wgpu で役割を入れ替えて同じ試行を測る場合は、`python3 compare_decoder_backends.py --backend wgpu cpu-producer.json wgpu-producer.json` を使う。GPU 側の実 dispatch の応答を確認し、helper の SHA-256、adapter、tile 上限、共有プール容量、ホスト作業領域が両試行で一致した場合に、生成側と Panel の速度比を個別に出力する。
+
 このコマンドの `--producer-weight-bytes` は CPU の descriptor 取得と採掘の両方に適用する。省略時は従来の重み配置を使う。予算は重み配置分であり、プロセス全体の RSS は別に記録する。審査ツールは tokenizer を分割してハッシュ化し、worker の公開 JSON をレコード順に読み、独立 codec で四 Root と Ticket を検査する。Panel の全レコードについて生成側との一致と Court の End 検査を要求する。先頭の Readout 開示用 Trace、ジョブごとの出力要約、公開 JSON の末尾メタデータは保持する。旧配置の JSON は一括読み込みに対応する。独立検証用の `check_decoder_work.py` も、固定済み digest とともに `--descriptor <describe-decoder の JSON>` を指定すると、同じ経路で検査し、末尾の descriptor まで照合する。
 
 SmolLM2-135M と日本語 Mixtral で CPU と Metal Panel の重み予算を各 100 MiB に設定し、従来の候補試験と同じ回答・四 Root・Ticket・Readout を取得した。96 試行・6,528 位置の fixture では全 96 件の End を局所検査した。同じレポートを読み全レコードをハッシュする単独の Python プロセスの最大 RSS は、一括読み込みで 29.0 MiB、逐次読み込みで 24.8 MiB だった。[試験入力と照合結果](../../../evidence/palw/pgm1-common-runtime/candidate-streamed-weights.json)
