@@ -166,6 +166,10 @@ def run_configured(paid, clients, reader, config, directory, advance, phase):
         with (directory / (stem + '-result.json')).open('x') as stream:
             json.dump(result, stream)
 
+    if phase == 'before_settlement_observation' and 'legacy_retirement' in paid.job:
+        from paid_model_retirement import apply
+        apply(paid, clients, reader, config, directory, advance)
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

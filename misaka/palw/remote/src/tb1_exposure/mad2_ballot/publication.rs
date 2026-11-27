@@ -176,6 +176,30 @@ impl AdmissionRoster<'_> {
         Ok(tx.payload)
     }
 
+    /// Persist the assigned member's model review vote at this selected parent.
+    pub fn sign_model_review(
+        &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, terms: &mad2_admission::review::Terms,
+        directory: &std::path::Path, slot: u32, key: &MLDSA65KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA65Signature> {
+        let epoch = stable_import_epoch(native)?;
+        let parent = native.get_sink();
+        let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
+            .ok_or_else(|| invalid("missing retirement review authority"))?;
+        if terms.parent != parent || terms.deadline <= native.get_header(parent).map_err(io::Error::other)?.daa_score
+            || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
+            || authority.marker != self.commitment(enrollment.max_roster)?
+            || self.keys.get(slot as usize).map(|k|k.as_slice()) != Some(key.verification_key.as_slice()) {
+            return Err(invalid("retirement review cut, deadline or signer differs"));
+        }
+        let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/BMR1/model-review-vote-key/v1")
+            .chain_update(self.network()).chain_update(authority.marker).chain_update(terms.model.as_byte_slice())
+            .chain_update(terms.sequence.to_be_bytes()).chain_update(parent.as_byte_slice()).finalize().into();
+        let signature = sign_reserved(directory, vote_key, slot, key, terms.message(self.network(),authority),
+            terms.action.domain(), randomness)?;
+        if native.get_sink()!=parent || stable_import_epoch(native)?!=epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(signature)
+    }
+
     /// Assemble the separate case-control quorum against the current native enrollment.
     pub fn retirement_review_payload(
         &self,

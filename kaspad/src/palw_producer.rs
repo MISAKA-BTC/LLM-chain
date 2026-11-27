@@ -1333,6 +1333,14 @@ impl PalwProducerService {
             // runs it on every node, producing or not, once a minute (it ran here, where a node that
             // did not produce never pruned, and where it ran every 300 draws rather than every minute).
             let session = self.consensus_manager.consensus().unguarded_session();
+            #[cfg(feature = "private-integration-clock")]
+            if self.consensus_config.params.private_paid_qf1()
+                && let Err(error) = session.with_consensus_api_v1(|api| {
+                    crate::private_integration::paid_model_retirement::serve(api, &self.consensus_config).map_err(|e| e.to_string())
+                })
+            {
+                warn!("private BMR1 retirement: {error}");
+            }
             #[cfg(feature = "private-integration-config")]
             if self.consensus_config.params.private_paid_qf1() && !private_source::floor_turn(session.async_get_sink().await) {
                 continue;

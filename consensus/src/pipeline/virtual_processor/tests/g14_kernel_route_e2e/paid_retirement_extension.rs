@@ -46,7 +46,6 @@ pub(super) async fn append(
         deadline: last.daa_score.checked_add(40).unwrap(),
     };
     let chain = cfg.params.net.to_string();
-    let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(chain.as_bytes(), Some(cfg.params.genesis.hash));
     let keys = (170..174u8).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect::<Vec<_>>();
     let public = keys.iter().map(|key| key.verification_key.clone()).collect::<Vec<_>>();
     let roster = AdmissionRoster { chain_id: &chain, genesis: cfg.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
@@ -54,9 +53,8 @@ pub(super) async fn append(
     assert_eq!(roster.commitment(enrollment.max_roster).unwrap(), authority.marker);
     let signatures = keys[..3]
         .iter()
-        .map(|key| {
-            ml_dsa_65::sign(&key.signing_key, &terms.message(domain.as_bytes(), authority), terms.action.domain(), [48; 32]).unwrap()
-        })
+        .enumerate()
+        .map(|(i, key)| roster.sign_model_review(node, &enrollment, &terms, journal, i as u32, key, [48; 32]).unwrap())
         .collect::<Vec<_>>();
     let rows =
         signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();

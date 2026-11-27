@@ -378,3 +378,24 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
     );
     Ok(())
 }
+
+pub(super) fn retirement(params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<()> {
+    let [model, case] = args else {
+        return Err("expected model and case".into());
+    };
+    if !params.private_paid_qf1() {
+        return Err("requires isolated paid v9".into());
+    }
+    let model: Hash64 = model.parse()?;
+    let case: Hash64 = case.parse()?;
+    let active = state.retirement_review(model).filter(|r| r.terms.case_id == case);
+    let retired = state.bmr1_retirement(model).filter(|r| r.ballot.case_id == case);
+    println!(
+        "{}",
+        serde_json::json!({"committedRoot":committed,"model":model,"caseId":case,
+        "opening":active.map(|r|r.block),"terminal":retired.map(|r|r.block),
+        "burnedSompi":retired.and_then(|r|r.burned_misaka_sompi()).map(|n|n.to_string()),
+        "quorum":retired.map(|r|Hash64::from_bytes(r.quorum)),"poolLive":state.moe3_market(model).is_some()})
+    );
+    Ok(())
+}

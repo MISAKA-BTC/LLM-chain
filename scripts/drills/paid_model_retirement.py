@@ -1,0 +1,87 @@
+"""Apply one distinct model's authorized BFT retirement on the three live paid peers.
+
+paid job legacy_retirement names model, case_id (Hash64), and max_burn_sompi.
+It uses the enrolled v9 fixture roster, the two remaining split fees, the
+existing producer clock and the live signature journal. The paid award and
+BASE0 model are excluded by the native signer.
+"""
+import json
+from types import SimpleNamespace
+from time import sleep
+
+from check_moe3_award import read_state
+from paid_moe3_source import publish
+from protected_claim_observation import block_read, chain_read, hash64, require
+
+
+def apply(paid, peers, reader, config, evidence, advance):
+    options = paid.job['legacy_retirement']
+    require(isinstance(options, dict) and set(options) == {'model', 'case_id', 'max_burn_sompi'}, 'invalid model retirement inputs')
+    model, case = hash64(options['model']), hash64(options['case_id'])
+    amount = options['max_burn_sompi']
+    require(type(amount) is int or isinstance(amount, str) and amount.isascii() and amount.isdecimal(), 'integer burn cap required')
+    cap = int(amount)
+    require(0 <= cap < 1 << 128 and int(case, 16) != 0, 'invalid retirement amount or case')
+    split = json.loads((config / 'paid/split.json').read_bytes())
+    split_id = hash64(split['id'])
+    genesis = hash64(json.loads((evidence / 'result.json').read_text())['genesis'])
+    clock = paid.work / 'clock'
+    args = SimpleNamespace(reader=reader, config=config, profile='fow1-paid-qf1-v1')
+
+    def tip():
+        paid.check()
+        tips = [peer.call('getBlockDagInfo')['sink'] for peer in peers]
+        require(len(tips) == 3 and len(set(tips)) == 1, 'retirement requires one agreed live tip')
+        return hash64(tips[0])
+
+    def measure(child):
+        return read_state(args, peers, child, '--read-legacy-retirement', [model, case])[1]
+
+    first = tip()
+    before = measure(first)
+    require(before['poolLive'] and before['opening'] is None and before['terminal'] is None, 'expected fresh case and live model pool')
+    stages = []
+    for name, index in [('open', 18), ('close', 19)]:
+        parent = tip()
+        point = {'transactionId': split_id, 'index': index}
+        request = dict(genesis=genesis, parent=parent, model=model, caseId=case, fee=point,
+                       feeCap=paid.job['fee_cap'], maxBurnSompi=str(cap))
+        packet = clock / ('retirement-' + name + '-packet.json')
+        publish(clock / ('retirement-' + name + '-request.json'), request)
+        while not packet.exists():
+            paid.check()
+            require(tip() == parent, 'selected retirement parent moved before signing')
+            sleep(0.1)
+        signed = json.loads(packet.read_bytes())
+        require('error' not in signed, 'native retirement ' + name + ' refused: ' + str(signed.get('error')))
+        require((signed['genesis'], signed['model'], signed['parent'], signed['caseId']) == (genesis, model, parent, case),
+                'different retirement signature scope')
+        tx = signed['transaction']
+        require(len(tx['inputs']) == len(tx['outputs']) == 1 and tx['inputs'][0]['previousOutpoint'] == point
+                and split['transaction']['outputs'][index]['scriptPublicKey'] == tx['outputs'][0]['scriptPublicKey']
+                and 0 < split['transaction']['outputs'][index]['value'] - tx['outputs'][0]['value'] <= paid.job['fee_cap'],
+                'retirement funding or fee differs')
+        require(tip() == parent, 'retirement parent moved before submission')
+        txid = peers[0].call('submitTransaction', {'transaction': tx, 'allowOrphan': False})['transactionId']
+        require(hash64(txid) == signed['id'], 'submitted retirement id differs')
+        advance(txid)
+        carrying = tip()
+        for peer in peers:
+            block = block_read(peer, carrying, transactions=True)
+            require(block['verboseData']['selectedParentHash'] == parent and any(
+                entry['verboseData']['transactionId'] == txid and entry['payload'] == tx['payload'] for entry in block['transactions']),
+                'retirement body does not select its authorized parent')
+        advance(None)
+        child = tip()
+        for peer in peers:
+            accepted = chain_read(peer, carrying, 1, tip=child)['acceptedTransactionIds']
+            require(any(row['acceptingBlockHash'] == child and row['acceptedTransactionIds'].count(txid) == 1 for row in accepted),
+                    'retirement carrier was not accepted')
+        state = measure(child)
+        if name == 'open':
+            require(state['opening'] == carrying and state['terminal'] is None, 'case opening missing')
+        else:
+            require(state['terminal'] == carrying and not state['poolLive'] and state['quorum']
+                    and int(state['burnedSompi']) <= cap, 'retirement differs from authorized settlement')
+        stages.append(dict(transaction=txid, parent=parent, block=carrying, selectedChild=child, state=state))
+    publish(evidence / 'live-retirement.json', dict(model=model, caseId=case, stages=stages))
