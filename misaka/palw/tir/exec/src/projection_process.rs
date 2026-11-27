@@ -28,6 +28,11 @@ fn tile_limit(n: NonZeroUsize) -> io::Result<usize> {
     Ok(n.get())
 }
 
+/// Host and UMA tile allowance, including request and reply buffers on both sides.
+pub fn workspace_bytes(limit: NonZeroUsize) -> io::Result<u64> {
+    Ok(96 * tile_limit(limit)? as u64 + (1 << 20))
+}
+
 // i8 and u8 have the same layout and every byte is valid for both types.
 fn signed_bytes(data: &[i8]) -> &[u8] {
     // SAFETY: the borrow and length are preserved and both element types have identical layout.
@@ -145,7 +150,7 @@ pub struct ProjectionTransfers {
 /// Starts the local helper after QF1 admits the transfer workspace.
 pub struct ProjectionProcess {
     path: PathBuf,
-    cap: usize,
+    cap: NonZeroUsize,
     transfers: Mutex<ProjectionTransfers>,
     #[cfg(unix)]
     connection: Mutex<Option<Connection>>,
@@ -160,7 +165,10 @@ impl ProjectionProcess {
         #[cfg(not(unix))]
         return Err(io::Error::other("projection helper requires Unix sockets"));
         #[cfg(unix)]
-        Ok(Self { path: path.to_owned(), cap: tile_limit(cap)?, transfers: Mutex::default(), connection: Mutex::new(None) })
+        {
+            tile_limit(cap)?;
+            Ok(Self { path: path.to_owned(), cap, transfers: Mutex::default(), connection: Mutex::new(None) })
+        }
     }
 }
 
@@ -168,14 +176,14 @@ impl GpuProjectionKernel for ProjectionProcess {
     fn host_workspace_bytes(&self) -> Result<u64, String> {
         // In-process provider (64W) plus encoded request/response and decoded
         // worker operands on both sides. Driver and compiler allocation is separate.
-        Ok(96 * self.cap as u64 + (1 << 20))
+        workspace_bytes(self.cap).map_err(|e| e.to_string())
     }
     fn check_ready(&self) -> Result<(), String> {
         #[cfg(unix)]
         {
             let mut slot = self.connection.lock().unwrap();
             if slot.is_none() {
-                *slot = Some(Connection::start(&self.path, self.cap).map_err(|e| e.to_string())?);
+                *slot = Some(Connection::start(&self.path, self.cap.get()).map_err(|e| e.to_string())?);
             }
             Ok(())
         }
@@ -193,7 +201,7 @@ impl ProjectionKernel for ProjectionProcess {
             if x.is_empty() || x.len().checked_mul(out.len()) != Some(weights.len()) {
                 return Err(TirError::new(TirErrorKind::Shape, "invalid projection geometry"));
             }
-            let rows = self.cap / x.len();
+            let rows = self.cap.get() / x.len();
             if rows == 0 {
                 return Ok(0);
             }

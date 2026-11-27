@@ -589,3 +589,12 @@ The CLI also reports completed socket requests, frame bytes sent and
 received, and total and maximum round-trip time. Those times include
 worker execution, queueing and readback. Completed exchanges can include
 tiles from a position that subsequently retried.
+
+For both `plan` and execution, the TOML policy accepts
+`backend = "wgpu-projections"`, a `projection_helper` path relative to the
+configuration file (or absolute), and a positive `projection_tile_bytes`
+up to 8388608. This backend requires committed GPU work. Set the host
+and weight budgets as usual. The header-only plan computes the worker
+workspace without starting the helper and includes it in the retained
+producer, numerical replay and independent verifier host requirements.
+The positional planner also accepts `cpu --wgpu-projection-tile-bytes N`.

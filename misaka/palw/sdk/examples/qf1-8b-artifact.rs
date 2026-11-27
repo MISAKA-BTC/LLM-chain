@@ -68,6 +68,7 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
 struct PlanOptions<'a> {
     archive: Option<&'a Path>,
     verification_length: Option<u32>,
+    projection_tile: Option<std::num::NonZeroUsize>,
     cache_limit: Option<u64>,
     batch: Option<std::num::NonZeroU32>,
 }
@@ -77,6 +78,7 @@ impl<'a> PlanOptions<'a> {
         let mut options = Self::default();
         while let [flag, value, rest @ ..] = args {
             match flag.as_str() {
+                "--wgpu-projection-tile-bytes" if options.projection_tile.is_none() => options.projection_tile = Some(value.parse()?),
                 "--storage" if options.archive.is_none() => options.archive = Some(Path::new(value)),
                 "--verify-answer-length" if options.verification_length.is_none() => options.verification_length = Some(value.parse()?),
                 "--projection-cache-bytes" if options.cache_limit.is_none() => options.cache_limit = Some(value.parse()?),
@@ -102,9 +104,14 @@ fn plan(
     };
     use misaka_palw_tir_exec::node::{TirWeightStoreV1, qf1::retained_original_capacity, tir_executor_storage_need_v1};
     palw_qf1::check_capacity(prompt, limit)?;
-    if config.is_some() && (options.cache_limit.is_some() || options.batch.is_some()) {
+    if config.is_some() && (options.cache_limit.is_some() || options.batch.is_some() || options.projection_tile.is_some()) {
         return Err("resource options overlap --runtime-config".into());
     }
+    let projection_tile = config.and_then(|c| c.projection.as_ref().map(|(_, cap)| *cap)).or(options.projection_tile);
+    if projection_tile.is_some() && misaka_palw_tir_exec::fused::metal::metal_enabled() {
+        return Err("wgpu projection helper requires the cpu base backend".into());
+    }
+    let workspace = projection_tile.map(misaka_palw_tir_exec::projection_process::workspace_bytes).transpose()?.unwrap_or(0);
     let cache_limit = config.map_or(options.cache_limit, |c| c.cache);
     let batch = config.map(|c| c.batch).or(options.batch).map_or(1, |b| b.get());
     let file = misaka_palw_tir_artifact::PalwTirContainerV1::open(path)?;
@@ -139,17 +146,19 @@ fn plan(
         (streamed, kv_placement.disk_bytes)
     };
     let replay_bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(&exec, working, limit, batch as usize)?;
-    let replay_total = replay_bytes.checked_add(budget).ok_or("standalone replay host reservation overflow")?;
+    let replay_total = replay_bytes.checked_add(budget).and_then(|n| n.checked_add(workspace)).ok_or("standalone replay host reservation overflow")?;
     let batch_trace = misaka_palw_tir_exec::node::qf1::trace_prefill_quote(&space, &exec, prompt, batch as usize)?;
     let retained =
         retained_original_capacity(&space, prompt, limit, working.checked_add(batch_trace).ok_or("trace batch quote overflow")?)?;
-    let total_host = budget.checked_add(retained.execution_host_bytes).ok_or("standalone host reservation overflow")?;
+    let retained_execution = retained.execution_host_bytes.checked_add(workspace).ok_or("retained projection workspace overflow")?;
+    let total_host = budget.checked_add(retained_execution).ok_or("standalone host reservation overflow")?;
     let kv_limits = config.and_then(|c| c.kv);
     let kv_host_shortfall = kv_limits.map(|(host, _)| kv_placement.host_payload_bytes.saturating_sub(host));
     let kv_disk_shortfall = kv_limits.map(|(_, disk)| kv_placement.disk_bytes.saturating_sub(disk));
     let working_with_staging = working.checked_add(batch_trace).ok_or("trace batch quote overflow")?;
     let verifier = if let Some(answer_len) = options.verification_length {
         let quote = misaka_palw_tir_exec::node::qf1::verifier_execution_quote(&space, prompt, limit, answer_len, working_with_staging)?;
+        let quote = quote.checked_add(workspace).ok_or("verifier projection workspace overflow")?;
         let required = budget.checked_add(quote).ok_or("verifier host reservation overflow")?;
         Some(json!({
             "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
@@ -209,9 +218,9 @@ fn plan(
             "projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
             "trace_prefill_batch_host_bytes":batch_trace,"replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
-            "backend": if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
+            "wgpu_projection_workspace_bytes":workspace,"backend": if projection_tile.is_some() {"wgpu-projections"} else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
             "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
-            "streamed_retained_execution_host_bytes": retained.execution_host_bytes,
+            "streamed_retained_execution_host_bytes": retained_execution,
             "streamed_retained_process_host_bytes":total_host, "retained_run_logical_file_bytes":disk, "storage_volumes":volume_rows,
             "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
             "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
@@ -786,7 +795,6 @@ fn main() -> Result<()> {
         [cmd, file, ids, limit, cap, flag, path, args @ ..] if (cmd == "trace" || cmd == "replay") && flag == "--runtime-config" => {
             let c = RuntimeConfig::open(Path::new(path))?;
             let mut options = RunOptions::parse(args)?;
-            if options.projection_helper.is_some() { return Err("wgpu projection helper requires explicit backend selection".into()); }
             c.configure_run(&mut options)?;
             let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(c.backend, Some(c.host), c.device)?;
             options.metal_bytes = c.device.filter(|_| metal);
@@ -820,7 +828,7 @@ fn main() -> Result<()> {
             "plan <model> <input-length> <decode-limit> --runtime-config <file> [--storage <dir>] [--verify-answer-length <positions>] | ",
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
-            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",

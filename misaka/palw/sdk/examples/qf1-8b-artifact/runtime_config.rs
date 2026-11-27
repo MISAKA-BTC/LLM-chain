@@ -3,14 +3,16 @@ use super::{Result, RunOptions};
 use serde::Deserialize;
 use std::{
     fs,
-    num::{NonZeroU32, NonZeroU64},
-    path::Path,
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    path::{Path, PathBuf},
 };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
     schema: u32,
+    projection_helper: Option<PathBuf>,
+    projection_tile_bytes: Option<NonZeroUsize>,
     backend: Backend,
     host_budget_mib: NonZeroU64,
     weight_budget_mib: NonZeroU64,
@@ -31,10 +33,12 @@ enum Backend {
     Metal,
     MetalGqa,
     GpuRequired,
+    WgpuProjections,
 }
 
 pub(super) struct RuntimeConfig {
     pub backend: &'static str,
+    pub projection: Option<(PathBuf, NonZeroUsize)>,
     pub gpu_required: bool,
     pub host: NonZeroU64,
     pub weight: u64,
@@ -50,7 +54,13 @@ fn bytes(mib: u64) -> Result<u64> {
 
 impl RuntimeConfig {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::parse(&fs::read_to_string(path)?)
+        let mut config = Self::parse(&fs::read_to_string(path)?)?;
+        if let Some((helper, _)) = &mut config.projection {
+            *helper = path.parent().unwrap_or(Path::new(".")).join(&*helper);
+            // Command::new treats a bare relative program name as a PATH lookup.
+            if helper.is_relative() { *helper = std::env::current_dir()?.join(&*helper); }
+        }
+        Ok(config)
     }
 
     fn parse(source: &str) -> Result<Self> {
@@ -58,12 +68,21 @@ impl RuntimeConfig {
         if cfg.schema != 1 {
             return Err("unsupported PGM1 runtime configuration schema".into());
         }
-        let gpu_required = matches!(cfg.backend, Backend::GpuRequired);
+        let gpu_required = matches!(cfg.backend, Backend::GpuRequired | Backend::WgpuProjections);
         let backend = match cfg.backend {
             Backend::Auto => "auto",
-            Backend::Cpu => "cpu",
+            Backend::Cpu | Backend::WgpuProjections => "cpu",
             Backend::Metal => "metal",
             Backend::MetalGqa | Backend::GpuRequired => "metal-gqa",
+        };
+        let projection = match (&cfg.backend, cfg.projection_helper, cfg.projection_tile_bytes) {
+            (Backend::WgpuProjections, Some(path), Some(cap)) if !path.as_os_str().is_empty() => {
+                misaka_palw_tir_exec::projection_process::workspace_bytes(cap)?;
+                Some((path, cap))
+            }
+            (Backend::WgpuProjections, _, _) => return Err("wgpu-projections requires projection_helper and projection_tile_bytes".into()),
+            (_, None, None) => None,
+            _ => return Err("projection helper options require the wgpu-projections backend".into()),
         };
         let host = cfg.host_budget_mib.get();
         if cfg.weight_budget_mib.get() > host {
@@ -85,6 +104,7 @@ impl RuntimeConfig {
         };
         Ok(Self {
             backend,
+            projection,
             gpu_required,
             host: NonZeroU64::new(bytes(host)?).unwrap(),
             weight: bytes(cfg.weight_budget_mib.get())?,
@@ -95,8 +115,9 @@ impl RuntimeConfig {
         })
     }
 
-    pub fn configure_run(&self, options: &mut RunOptions<'_>) -> Result<()> {
+    pub fn configure_run<'a>(&'a self, options: &mut RunOptions<'a>) -> Result<()> {
         if options.gpu_required
+            || options.projection_helper.is_some()
             || options.kv.is_some()
             || options.host_bytes.is_some()
             || options.projection_cache.is_some()
@@ -106,6 +127,7 @@ impl RuntimeConfig {
             return Err("resource options overlap --runtime-config".into());
         }
         options.gpu_required = self.gpu_required;
+        options.projection_helper = self.projection.as_ref().map(|(p, cap)| (p.as_path(), *cap));
         options.kv = self.kv;
         options.host_bytes = Some(self.host);
         options.projection_cache = self.cache;
