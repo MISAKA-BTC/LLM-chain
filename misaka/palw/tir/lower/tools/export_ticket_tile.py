@@ -100,13 +100,35 @@ def export_readout(replay, stream):
     return b"PALWROW1" + descriptor_fields(desc) + leaf[8:] + path
 
 
-def export_position_token(replay):
+def export_logit_program(report, artifact):
+    """Extract only the bounded canonical TIR program and the pinned decoder preimages."""
+    import hashlib
+    with artifact.open("rb") as source:
+        head = source.read(20)
+        require(len(head) == 20 and head[:8] == b"PALWTIR1", "not a PALWTIR1 container")
+        version, header_size, inner_version, program_size = struct.unpack("<HIHI", head[8:])
+        require(version == inner_version == 1 and program_size + 6 <= header_size and program_size <= 1 << 20,
+                "invalid program extent")
+        program = source.read(program_size)
+    desc = report["decoder_spec"]
+    require(len(program) == program_size and hashlib.blake2b(program).hexdigest() == desc["program_blake2b512"],
+            "program differs from reported decoder")
+    material = b"PALWLOG1" + descriptor_fields(desc) + program
+    require(len(material) <= 1 << 20, "decision material exceeds budget")
+    return material
+
+
+def export_position_token(replay, decision=False):
     opening = replay["trace_opening"]
     row = replay["records"][opening["record"]]
     pos = opening["position"]
     inputs, answer = row["input_ids"], row["generated"]
     require(0 <= pos < len(inputs) + len(answer) - 1, "invalid consumed token")
-    ids, kind, at = (inputs, 1, pos) if pos < len(inputs) else (answer, 2, pos-len(inputs))
+    if decision:
+        ids, kind, at = answer, 2, pos + 1 - len(inputs)
+        require(0 <= at < len(answer), "not a prediction")
+    else:
+        ids, kind, at = (inputs, 1, pos) if pos < len(inputs) else (answer, 2, pos-len(inputs))
     _, path, top = work_path(kind, len(ids), at, (struct.pack("<I", token) for token in ids))
     root = digest("MISAKA/PALW/TIR/hex64-work/root/v1", bytes.fromhex(replay["decoder_spec"]["digest"]) +
                   bytes.fromhex(row["attempt"]) + struct.pack("<BQ", kind, len(ids)) + top)
@@ -159,10 +181,16 @@ if __name__ == "__main__":
     mode.add_argument("--readout", type=Path, help="open the matching decision and lanes from the raw Readout file")
     mode.add_argument("--end", type=int, metavar="RECORD", help="open the final answer token and terminal record")
     mode.add_argument("--execution-token", action="store_true", help="export the path for the token consumed at this position")
+    mode.add_argument("--decision-token", action="store_true", help="open the chosen answer at this decision")
+    mode.add_argument("--logit-program", type=Path, help="extract pinned logit geometry from a PALWTIR1 header")
     args = parser.parse_args()
     try:
         replay = json.loads(args.replay.read_bytes())
-        if args.end is not None:
+        if args.logit_program:
+            data = export_logit_program(replay, args.logit_program)
+        elif args.decision_token:
+            data = export_position_token(replay, decision=True)
+        elif args.end is not None:
             data = export_end(replay, args.end)
         elif args.readout:
             with args.readout.open("rb") as rows:

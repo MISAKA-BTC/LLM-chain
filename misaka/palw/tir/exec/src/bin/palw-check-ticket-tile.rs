@@ -39,6 +39,43 @@ fn request(pos: &str, token: &str, lane: &str) -> Result<PreCarryRequest, String
 fn run() -> Result<std::process::ExitCode, String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, program, spec, pos, token] if mode == "logit-index" => {
+            let logits = misaka_palw_tir_exec::node::decoder_work::greedy::DecisionLogits::resolve(
+                &hex(spec)?,
+                pos.parse().map_err(|_| "position")?,
+                &read(program, MAX_COURT_BYTES)?,
+            )?;
+            println!("{}", logits.index(token.parse().map_err(|_| "token")?)?);
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, program, selected_tile, candidate_tile, answer, spec, attempt, ticket, pos, selected, candidate]
+            if mode == "check-decision" =>
+        {
+            let spec = hex(spec)?;
+            let logits = misaka_palw_tir_exec::node::decoder_work::greedy::DecisionLogits::resolve(
+                &spec,
+                pos.parse().map_err(|_| "position")?,
+                &read(program, MAX_COURT_BYTES)?,
+            )?;
+            let compared = logits.compare(
+                &hex(attempt)?,
+                &hex(ticket)?,
+                selected.parse().map_err(|_| "selected token")?,
+                candidate.parse().map_err(|_| "candidate token")?,
+                &read(selected_tile, MAX_TICKET_TILE_BYTES)?,
+                &read(candidate_tile, MAX_TICKET_TILE_BYTES)?,
+                &read(answer, 32 * 64)?,
+            )?;
+            if compared.contradicted {
+                eprintln!(
+                    "greedy decision contradicted: selected {selected} logit {}, challenger {candidate} logit {}",
+                    compared.selected_logit, compared.candidate_logit
+                );
+                return Ok(std::process::ExitCode::from(2));
+            }
+            println!("challenger does not beat selected token: {} {}", compared.selected_logit, compared.candidate_logit);
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         [mode, file, spec, attempt, ticket] if mode == "check-end" => {
             use misaka_palw_tir_exec::node::decoder_work::{MAX_READOUT_OPENING_BYTES, TerminalOutcome, check_ticket_end};
             match check_ticket_end(&hex(spec)?, &hex(attempt)?, &hex(ticket)?, &read(file, MAX_READOUT_OPENING_BYTES)?)? {
@@ -109,6 +146,8 @@ fn run() -> Result<std::process::ExitCode, String> {
     let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
         return Err(concat!(
             "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
+            "  logit-index PROGRAM DIGEST POSITION TOKEN\n",
+            "  check-decision PROGRAM SELECTED_TILE CANDIDATE_TILE ANSWER_PATH DIGEST ATTEMPT TICKET POSITION SELECTED CANDIDATE\n",
             "  check-end END_OPENING DIGEST ATTEMPT TICKET\n",
             "  check-readout OPENING READOUT_PATH DIGEST ATTEMPT TICKET POSITION FIRST_LANE\n",
             "  prepare-pre MODEL LIMIT EOS|none FRAME_BYTES POSITION TOKEN FIRST_LANE OUTPUT\n",

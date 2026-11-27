@@ -18,7 +18,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def reseal_changed_tile(replay):
+def reseal_changed_tile(replay, replacement=None):
     """Negative fixture: change a numerical lane and seal the new bytes in consistent work roots."""
     from check_decoder_work import digest
     altered = deepcopy(replay)
@@ -27,7 +27,10 @@ def reseal_changed_tile(replay):
     pos = opening["position"]
     key = bytes.fromhex(spec["digest"])
     raw = bytearray.fromhex(opening["tile_hex"])
-    raw[-1] ^= 1
+    if replacement is None:
+        raw[-1] ^= 1
+    else:
+        raw = bytearray(replacement)
     opening["tile_hex"] = raw.hex()
     domain = b"MISAKA/PALW/TIR/local-decoder-trace/tile/v1"
     node = digest("misaka-palw/artifact/leaf/v1", struct.pack("<I", len(domain)) + domain +
@@ -81,6 +84,66 @@ def reseal_changed_readout(replay, raw):
     rec["work"]["roots"][2] = z.hex()
     reseal_work_roots(rec, spec)
     return altered, changed
+
+
+def change_selection(replay, token):
+    from check_decoder_work import tree
+    changed = deepcopy(replay)
+    opening, spec = changed["trace_opening"], changed["decoder_spec"]
+    rec = changed["records"][opening["record"]]
+    decision = opening["position"] + 1 - len(rec["input_ids"])
+    rec["generated"][decision] = token
+    leaves = (struct.pack("<I", v) for v in rec["generated"])
+    _, root = tree(2, leaves, bytes.fromhex(spec["digest"]), bytes.fromhex(rec["attempt"]))
+    rec["work"]["roots"][1] = root.hex()
+    reseal_work_roots(rec, spec)
+    return changed
+
+
+def check_greedy_fixture(work, artifact, products, generate, replay_args, run):
+    from export_ticket_tile import export, export_logit_program, export_position_token
+    checker = "palw-check-ticket-tile"
+    program = work / "decision.program"
+    program.write_bytes(export_logit_program(products, artifact))
+    spec = products["decoder_spec"]["digest"]
+    rec = products["records"][0]
+    position = len(rec["input_ids"]) - 1
+    selected = rec["generated"][0]
+    tile = int(run(checker, "logit-index", program, spec, position, selected).stdout)
+    opening = generate(*replay_args, "--open-trace-tile", f"0,{position},{tile}")
+    raw = bytearray.fromhex(opening["trace_opening"]["tile_hex"])
+    first = int.from_bytes(raw[19:23], "little")
+    count = raw[23]
+    other = first if first != selected else first + 1
+    assert first <= other < first+count
+    numerical, answer = work / "decision.tile", work / "decision.answer"
+    def compare(report, actual, candidate, expected, pos=position):
+        numerical.write_bytes(export(report))
+        answer.write_bytes(export_position_token(report, decision=True))
+        record = report["records"][0]
+        result = run(checker, "check-decision", program, numerical, numerical, answer, spec, record["attempt"],
+                     record["work"]["ticket"], pos, actual, candidate, should_pass=expected == 0)
+        assert result.returncode == expected, result.stderr
+    compare(opening, selected, other, 0)
+    compare(opening, selected, selected, 1)
+    compare(opening, selected, 0xffffffff, 1)
+    compare(opening, other, selected, 1)  # wrong answer opening
+    compare(opening, selected, other, 1, pos=position-1)
+    corrupted = bytearray(program.read_bytes())
+    corrupted[-1] ^= 1
+    invalid_program = work / "wrong-decision.program"
+    invalid_program.write_bytes(corrupted)
+    assert run(checker, "logit-index", invalid_program, spec, position, selected, should_pass=False).returncode == 1
+    # Independently choose new lane values, then seal genuine paths for the changed claim.
+    lo, hi = sorted((selected, other))
+    width = (len(raw)-24)//count
+    for low_value, high_value, actual, challenger, status in [(1, 2, lo, hi, 2), (1, 2, hi, lo, 0),
+                                                             (2, 2, hi, lo, 2), (2, 2, lo, hi, 0)]:
+        for token, value in [(lo, low_value), (hi, high_value)]:
+            start = 24 + (token-first)*width
+            raw[start:start+width] = value.to_bytes(width, "little", signed=True)
+        report = change_selection(reseal_changed_tile(opening, raw), actual)
+        compare(report, actual, challenger, status)
 
 
 def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, run):
@@ -432,6 +495,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert "another job or role" in run(worker, *origin, "--publish-job", bad, "--resume-prefill", save, should_pass=False).stderr
     if ticket_tiles:
         from export_ticket_tile import export
+        check_greedy_fixture(work, artifact, products, generate, framed_replay, run)
         path = work / "ticket-tile.bin"
         positions = second["trace_positions"]
         for position, index in [(0, 0), (len(positions)-1, positions[-1]["readout_first_tile"])]:

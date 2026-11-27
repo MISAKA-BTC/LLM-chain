@@ -2,6 +2,8 @@
 //! The frame profile fixes this codec. No registry state or consensus eligibility is inferred.
 use kaspa_consensus_core::{Hash64, palw_artifact::PalwArtifactMerkleFrontierV1};
 
+pub mod greedy;
+
 pub struct DecoderWork {
     attempt: [u8; 32],
     spec: [u8; 64],
@@ -168,7 +170,7 @@ pub fn check_position_token(
     pos: u32,
     token: u32,
     mut tile: &[u8],
-    mut siblings: &[u8],
+    siblings: &[u8],
 ) -> Result<(), String> {
     if siblings.len() > 32 * 64 || take(&mut tile, 8)? != b"PALWTOP1" {
         return Err("invalid token opening".into());
@@ -180,11 +182,23 @@ pub fn check_position_token(
     }
     let (kind, at) = if pos < counts[0] { (1u8, pos) } else { (2u8, pos - counts[0]) };
     let k = usize::from(kind - 1);
+    check_token_path(spec, attempt, kind, at, counts[k], roots[k], token, siblings)
+}
+
+fn check_token_path(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    kind: u8,
+    at: u64,
+    count: u64,
+    root: Hash64,
+    token: u32,
+    mut siblings: &[u8],
+) -> Result<(), String> {
     let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[kind], &at.to_le_bytes(), &token.to_le_bytes()]);
-    let top = path_top(at, counts[k], leaf, &mut siblings)?;
+    let top = path_top(at, count, leaf, &mut siblings)?;
     if !siblings.is_empty()
-        || hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[kind], &counts[k].to_le_bytes(), &top.as_bytes()])
-            != roots[k]
+        || hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[kind], &count.to_le_bytes(), &top.as_bytes()]) != root
     {
         return Err("position token differs from work ticket".into());
     }
@@ -209,6 +223,7 @@ enum TileIndex {
     Readout { chunk: u32, chunks: u32 },
 }
 struct OpenTile<'a> {
+    tiles: u32,
     bytes: &'a [u8],
     counts: [u64; 4],
     roots: [Hash64; 4],
@@ -280,7 +295,7 @@ fn open_position_tile<'a>(
     let operand = PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: bytes.to_vec() };
     let proof = PalwArtifactMultiproofV1 { leaf_count: tiles, opened: vec![(index, operand)], siblings };
     verify_tile(spec, pos, index, position_root, &proof).map_err(|e| e.to_string())?;
-    Ok(OpenTile { bytes, counts, roots })
+    Ok(OpenTile { bytes, counts, roots, tiles })
 }
 
 /// Header, two paths of at most 32 siblings each and at most 2048 bytes of tile data.

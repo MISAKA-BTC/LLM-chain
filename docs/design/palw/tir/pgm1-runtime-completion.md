@@ -140,6 +140,25 @@ target/debug/palw-check-ticket-tile check-end end.bin "$digest" "$attempt" "$tic
 
 実 SmolLM2・Mixtral の最終判断で、Trace 側だけ、Readout 側だけを別々に変更して再封印したところ、局所検査がそれぞれ lane 127、lane 64 に不一致を特定した。停止理由の反転も両系列で拒否した。[資料サイズ・検査時間・再封印した各 Ticket](../../../evidence/palw/pgm1-common-runtime/ticket-readout-court.json)
 
+### 生成トークンを上回る候補の局所検査
+
+Panel は独立再実行で見つけた候補 token を指定できる。通常 Node の `check-decision` は、同じ Ticket の Answer Root から生成 token を、Trace Root から生成 token と候補の二つの logit を開く。固定済み TIR program の post block、語彙幅、データ型、位置ごとのタイル配置から両 lane を特定する。候補の整数 logit が高い場合、または同値で候補の token ID が小さい場合は、greedy 選択への反証が成立する。
+
+```sh
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py producer.json program.bin --logit-program "$model"
+target/debug/palw-check-ticket-tile logit-index program.bin "$digest" "$position" "$selected"
+target/debug/palw-check-ticket-tile logit-index program.bin "$digest" "$position" "$candidate"
+# Panel の --open-trace-tile にそれぞれの index を渡して得た再実行報告を使う
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py selected.json selected.bin
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py candidate.json candidate.bin
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py selected.json answer.path --decision-token
+target/debug/palw-check-ticket-tile check-decision program.bin selected.bin candidate.bin answer.path "$digest" "$attempt" "$ticket" "$position" "$selected" "$candidate"
+```
+
+終了コード 0 は指定候補との比較を通過、1 は資料・引数の不備、2 は認証済みの選択矛盾を表す。通常 Node に必要な資料の上限は、各モデルで共用できる program 資料 1 MiB、判断ごとのタイル 2 個（各 6,519 バイト以下）と回答経路 2,048 バイト。全語彙の最大値確認には全候補との比較、または Panel の全量再実行が必要になる。logit を算出した投影演算の正しさは個別の算術検査で扱う。
+
+SmolLM2・Mixtral の各実モデルで、最初の生成 token と別タイルの候補を比較した。両モデルで最初の選択は比較を通過し、同じ logits を保持したまま回答を候補に差し替え、四 Root から Ticket を作り直した事例には終了コード 2 を返した。判断ごとの開示は両系列とも合計 3,806 バイトだった。[四事例の開示バイト列・Ticket・測定値](../../../evidence/palw/pgm1-common-runtime/greedy-decision-court.json)
+
 ### 入力埋め込みの局所算術検査
 
 `check-pre` は、pre block の第 1 carry を生成する TIR ノードを固定済みプログラムから選び、指定位置の最大 64 lane を参照評価器で再計算する。SmolLM2 と Mixtral の対象プログラムでは、入力 token で embedding とスケール値を引き、整数乗算、丸め付き除算、i32 範囲への clamp を行う。入力中の位置では Input Root、生成中の位置では直前の生成 token を Answer Root へ照合する。モデル重みを保有する側は、評価器が実際に参照したパラメータ片と inventory の経路を提出する。検査側は同じ decoder digest に固定された program・inventory と、Ticket に固定された Trace タイルを使う。
