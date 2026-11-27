@@ -4,13 +4,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
 import zipfile
 
 from check_decoder_work import require
-from export_ticket_tile import export, export_readout, export_prefix, select_opening, tile_suffix
+from export_ticket_tile import export, export_logit_program, export_readout, export_record_tiles, export_prefix, select_opening, tile_suffix
 
 
 def next_tile(index, size, left, right):
@@ -101,14 +102,92 @@ def save_readout_dispute(claim, result, rows, checker, spec, attempt, ticket, ou
     checked = subprocess.run([checker, "check-readout", tile_path, row_path, spec, attempt, ticket, str(pos), str(lane)],
                              capture_output=True, text=True)
     require(checked.returncode == 2, "claim Readout contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
+    publish_bundle(output, {"tile.bin": tile, "row.bin": row}, "readout.json", dict(position=pos, first_lane=lane))
+    return checked.stderr.strip()
+
+
+def publish_bundle(output, files, tag, coordinates):
     with tempfile.NamedTemporaryFile(dir=output.parent) as temp:
         with zipfile.ZipFile(temp, "w") as bundle:
-            bundle.writestr("tile.bin", tile)
-            bundle.writestr("row.bin", row)
-            bundle.writestr("readout.json", json.dumps(dict(position=pos, first_lane=lane)))
+            for name, data in files.items():
+                bundle.writestr(name, data)
+            bundle.writestr(tag, json.dumps(coordinates))
         temp.flush()
         os.link(temp.name, output)
-    return checked.stderr.strip()
+
+
+def history_dispute(claim, panel, result, artifact, checker, pins, output, directory):
+    """Use the first changed numerical lane to plan or check a decoder-layer operation."""
+    record, pos, index = map(int, result["coordinate"].split(","))
+    left, right = (bytes.fromhex(result[key]) for key in ("claim_tile_hex", "panel_tile_hex"))
+    require(len(left) == len(right) and len(left) >= 20, "disputed tiles have different or invalid geometry")
+    header = 20 + 4 * left[14]
+    require(header <= len(left) and left[:header] == right[:header], "disputed tile headers differ")
+    count = left[header - 1]
+    require(0 < count <= 64 and (len(left) - header) % count == 0, "invalid numerical tile geometry")
+    width = (len(left) - header) // count
+    require(width in (1, 2, 4), "unsupported element width")
+    layer, node = struct.unpack_from("<HH", left, 9)
+    require(layer != 65535, "tile is outside the decoder layers")
+    first = struct.unpack_from("<I", left, header - 5)[0]
+    offset = next(i for i, (a, b) in enumerate(zip(left[header:], right[header:])) if a != b)
+    lane = first + offset // width
+    coordinates = dict(position=pos, layer=layer, node=node, lane=lane)
+    selector = list(map(str, (pos, layer, node, lane)))
+    program = directory / "program.bin"
+    program.write_bytes(export_logit_program(claim, artifact))
+    plan = subprocess.run([checker, "history-indices", program, pins[0], *selector], capture_output=True, text=True)
+    require(plan.returncode == 0, plan.stderr.strip() or "unsupported numerical target")
+    needed = [tuple(map(int, row.split())) for row in plan.stdout.splitlines()]
+    require(needed and needed[-1] == (pos, index) and len(needed) <= 513, "disputed tile differs from program target")
+    traces = [r["records"][record]["trace_positions"] for r in (claim, panel)]
+    by_role = []
+    for report, positions in zip((claim, panel), traces):
+        entries = report.get("trace_openings") or ([report["trace_opening"]] if "trace_opening" in report else [])
+        entries = [e for e in entries if e["record"] == record]
+        require(len(entries) <= 513, "too many numerical openings for a record")
+        for e in entries:
+            p, i = e["position"], e["index"]
+            require(type(p) is int and 0 <= p < len(positions) and type(i) is int and
+                    0 <= i < e["tiles"] == positions[p]["tiles"] <= 0xffffffff, "invalid numerical opening coordinate")
+        keyed = {(e["position"], e["index"]): e for e in entries}
+        require(len(keyed) == len(entries), "duplicate numerical opening")
+        by_role.append(keyed)
+    available = {key: entry for key, entry in by_role[1].items()
+                 if 0 <= key[0] < min(map(len, traces)) and traces[0][key[0]] == traces[1][key[0]]}
+    available.update(by_role[0])
+    if output is None:
+        missing = [f"{record},{p},{i}" for p, i in needed if (p, i) not in available]
+        return dict(status="preview", coordinates=coordinates, missing=missing, preview_openings=len(needed))
+    desc = claim["decoder_spec"]
+    frame, tiles, params = (directory / name for name in ("frame.bin", "tiles.bin", "params.bin"))
+    frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
+    tile_dir = directory / "sources"
+    tile_dir.mkdir()
+    # The zero-input preview can choose different experts. Gather real dependencies under the claim Ticket.
+    prefixes = {}
+    for (p, i), entry in available.items():
+        if p not in prefixes:
+            prefixes[p] = export_prefix(dict(claim, trace_opening=entry))
+        (tile_dir / f"{p}-{i}.bin").write_bytes(tile_suffix(bytearray(prefixes[p]), entry))
+    command = [checker, "prepare-history-used", artifact, str(desc["max_new_tokens"]), "none" if desc["eos"] is None else str(desc["eos"]),
+               frame, *pins, *selector, tile_dir, params]
+    prepared = subprocess.run(command, capture_output=True, text=True)
+    if prepared.returncode:
+        missing = re.search(r"(?<![0-9])([0-9]+)-([0-9]+)\.bin:", prepared.stderr)
+        if missing and tuple(map(int, missing.groups())) not in available:
+            return dict(status="claim-openings-required", coordinates=coordinates,
+                        missing=[f"{record},{missing[1]},{missing[2]}"])
+        raise ValueError(prepared.stderr.strip() or "cannot prepare layer material")
+    used = {tuple(map(int, row.split())) for row in prepared.stdout.splitlines()}
+    used.add((pos, index))
+    require(0 < len(used) <= 513 and used <= available.keys(), "invalid prepared dependency list")
+    collected = [available[key] for key in sorted(used)]
+    tiles.write_bytes(export_record_tiles(dict(claim, trace_openings=collected), record))
+    checked = subprocess.run([checker, "check-history", params, *pins, *selector, tiles], capture_output=True, text=True)
+    require(checked.returncode == 2, "claim arithmetic contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
+    publish_bundle(output, {"params.bin": params.read_bytes(), "tiles.bin": tiles.read_bytes()}, "history.json", coordinates)
+    return dict(status="contradiction", coordinates=coordinates, opening_count=len(collected), court_result=checked.stdout.strip())
 
 
 if __name__ == "__main__":
@@ -118,16 +197,22 @@ if __name__ == "__main__":
     for name in ("spec", "attempt", "claim_ticket", "panel_ticket"):
         parser.add_argument(name, help="independently pinned " + name)
     parser.add_argument("--record", type=int, default=0)
-    parser.add_argument("--claim-readout", type=Path, help="original claimed Readout stream")
-    parser.add_argument("--evidence", type=Path, help="save an authenticated Readout contradiction to a new ZIP")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--layer-model", type=Path, help="plan decoder-layer arithmetic or prepare its parameter openings")
+    mode.add_argument("--claim-readout", type=Path, help="original claimed Readout stream")
+    parser.add_argument("--evidence", type=Path, help="save an authenticated numerical contradiction to a new ZIP")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="palw-localize-") as tmp:
-            require(bool(args.claim_readout) == bool(args.evidence), "--claim-readout and --evidence must be supplied together")
+            require(args.layer_model or bool(args.claim_readout) == bool(args.evidence), "select --layer-model or supply --claim-readout with --evidence")
             claim = json.loads(args.claim.read_bytes())
-            result = localize(claim, json.loads(args.panel.read_bytes()), args.record,
+            panel = json.loads(args.panel.read_bytes())
+            result = localize(claim, panel, args.record,
                               args.spec, args.attempt, [args.claim_ticket, args.panel_ticket], args.checker, Path(tmp))
-            if args.evidence and result["status"] == "different-tile":
+            if args.layer_model and result["status"] == "different-tile":
+                result["arithmetic"] = history_dispute(claim, panel, result, args.layer_model, args.checker,
+                                                       [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
+            elif args.evidence and result["status"] == "different-tile":
                 result["court_result"] = save_readout_dispute(claim, result, args.claim_readout, args.checker, args.spec,
                                                              args.attempt, args.claim_ticket, args.evidence, Path(tmp))
         print(json.dumps(result, indent=2))

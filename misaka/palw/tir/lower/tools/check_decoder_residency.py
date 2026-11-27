@@ -306,7 +306,7 @@ def check_vector_fixture(work, artifact, products, generate, replay_args, run, s
     assert run(*cmd, should_pass=False).returncode == 1
 
 
-def check_history_fixture(work, artifact, products, generate, replay_args, run):
+def check_history_fixture(binaries, work, artifact, products, generate, replay_args, run):
     from export_ticket_tile import export, export_logit_program, export_record_tiles, select_opening
     checker = "palw-check-ticket-tile"
     desc, rec = products["decoder_spec"], products["records"][0]
@@ -343,6 +343,24 @@ def check_history_fixture(work, artifact, products, generate, replay_args, run):
         for broken in (data[:-1], data+b"x", data[:8]+struct.pack("<I", 514)+data[12:]):
             packed.write_bytes(broken)
             assert run(*cmd[:-1], packed, should_pass=False).returncode == 1
+        if status == 2:
+            from localize_decoder_trace import history_dispute
+            import sys
+            coordinate = f"0,{pos},{coords[-1][1]}"
+            def tile_hex(report):
+                return select_opening(report, coordinate)["trace_opening"]["tile_hex"]
+            located = dict(coordinate=coordinate, claim_tile_hex=tile_hex(report), panel_tile_hex=tile_hex(multi))
+            bundle = work / "history.zip"
+            directory = work / "package-history"
+            directory.mkdir()
+            native = binaries / checker
+            checked = history_dispute(report, multi, located, artifact, native, q[:3], bundle, directory)
+            assert checked["status"] == "contradiction" and checked["coordinates"]["lane"] == lane
+            verify = [sys.executable, "-B", Path(__file__).with_name("check_decoder_decision_dispute.py"), "verify",
+                      bundle, native, spec, q[1]]
+            assert subprocess.run([*verify, q[2]], capture_output=True).returncode == 2
+            wrong_ticket = multi["records"][0]["work"]["ticket"]
+            assert subprocess.run([*verify, wrong_ticket], capture_output=True).returncode == 1
         # A valid opening from another position in this ticket cannot supply an old KV row.
         wrong = next(file for file, coord in zip(paths, coords) if coord[0] != coords[0][0])
         paths[0].write_bytes(wrong.read_bytes())
@@ -807,7 +825,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     if ticket_tiles:
         from export_ticket_tile import export
         check_greedy_fixture(binaries, work, artifact, products, generate, framed_replay, run)
-        check_history_fixture(work, artifact, products, generate, framed_replay, run)
+        check_history_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_trace_localization(binaries, work, generate, framed_replay)
         if model.name == "mixtral":
             check_expert_fixture(work, artifact, products, generate, framed_replay, run)

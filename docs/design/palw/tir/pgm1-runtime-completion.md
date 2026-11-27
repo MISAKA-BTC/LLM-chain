@@ -209,6 +209,10 @@ target/debug/palw-check-ticket-tile check-end end.bin "$digest" "$attempt" "$tic
 
 特定したタイルが Readout なら、同じコマンドに `--claim-readout readout.i32le --evidence dispute.zip` を渡すと、元 claim の Trace と Readout の間に矛盾がある場合に限り反証を保存する。通常 Node は `check_decoder_decision_dispute.py verify dispute.zip CHECKER SPEC ATTEMPT CLAIM_TICKET` で再検査できる。二者の不一致だけではどちらに誤りがあるかは決まらない。SmolLM2 の 5,826 タイルと日本語 Mixtral の 3,823 タイルで連続した 2 タイルを改変・再封印した試験では、各 8 座標で先頭の相違を特定し、両モデルで元 claim の Readout との矛盾を検出した。[固定 Ticket・開示順・オフライン検査資料](../../../evidence/palw/pgm1-common-runtime/trace-localization.json)
 
+decoder 層の固定形状の演算を調べる場合は、同じ位置特定コマンドに `--layer-model MODEL` を渡す。開示したタイルの同一ヘッダと最初に異なる数値から layer・node・lane を決め、実行仕様に対応する入力座標を返す。`--evidence dispute.zip` を加えると、元 claim に結び付いた値で実際に読んだタイルとパラメータ片を集め、モデル非保有の検査器で算術の矛盾を確認してから保存する。事前の座標一覧はゼロ入力での見積もりで、値に依存する経路で追加資料が必要な場合は実行時の欠落座標を返す。過去位置の commitment が一致する場合は Panel 側の開示を元 claim の Ticket に結び直せる。通常 Node の検査には共通の `verify` を使う。
+
+SmolLM2 の Attention と日本語 Mixtral の expert 出力投影で記録値を各 1 だけ変えて再封印した試験では、それぞれ 22 タイルと 40 タイルから算術の不一致を再現した。Attention の 22 タイルのうち 18 は過去位置にあり、Panel 側の開示を使った。必要なタイルを一つ取り除いた試験、別 Ticket を指定したオフライン検査も実施した。[開示座標・再計算値・検査資料](../../../evidence/palw/pgm1-common-runtime/localized-layer-court.json)
+
 ```sh
 python3 -B misaka/palw/tir/lower/tools/check_decoder_decision_dispute.py prepare \
   claim.json panel.json model.palwtir target/debug/palw-check-ticket-tile \

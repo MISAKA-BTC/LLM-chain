@@ -150,19 +150,30 @@ fn run() -> Result<std::process::ExitCode, String> {
             }
             return Ok(std::process::ExitCode::SUCCESS);
         }
-        [mode, model, limit, eos, frame, spec, attempt, ticket, pos, layer, node, lane, dir, out] if mode == "prepare-history" => {
+        [mode, model, limit, eos, frame, spec, attempt, ticket, pos, layer, node, lane, dir, out] if mode == "prepare-history" || mode == "prepare-history-used" => {
             let mut q = history_request(spec, pos, layer, node, lane)?;
             q.attempt = hex(attempt)?;
             q.ticket = hex(ticket)?;
+            let mut load = tile_loader(dir)?;
+            let mut used = std::collections::BTreeSet::new();
             let data = history::prepare(
                 &TirArtifactV1::open(Path::new(model))?,
                 limit.parse().map_err(|_| "limit")?,
                 if eos == "none" { None } else { Some(eos.parse().map_err(|_| "eos")?) },
                 &read(frame, MAX_COURT_BYTES)?,
                 &q,
-                &mut tile_loader(dir)?,
+                &mut |p, i| {
+                    let data = load(p, i)?;
+                    used.insert((p, i));
+                    Ok(data)
+                },
             )?;
             write_material(out, &data)?;
+            if mode == "prepare-history-used" {
+                for (p, i) in used {
+                    println!("{p} {i}");
+                }
+            }
             return Ok(std::process::ExitCode::SUCCESS);
         }
         [mode, params, spec, attempt, ticket, pos, layer, node, lane, dir] if mode == "check-history" => {
@@ -335,6 +346,7 @@ fn run() -> Result<std::process::ExitCode, String> {
             "  history-targets PROGRAM DIGEST LAYER (target node and vector width)\n",
             "  history-indices PROGRAM DIGEST POSITION LAYER NODE LANE (preview, output last)\n",
             "  prepare-history MODEL LIMIT EOS|none FRAME DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES PARAMS\n",
+            "  prepare-history-used takes the same arguments and lists the input tiles actually read.\n",
             "  check-history PARAMS DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES\n",
             "  layer-vectors PROGRAM DIGEST LAYER lists INPUT_NODE OUTPUT_NODE OUTPUT_WIDTH candidates.\n",
             "  layer-indices, prepare-layer, check-layer take LAYER INPUT_NODE OUTPUT_NODE before the corresponding projection arguments. Targets use zero-based lanes.\n",
