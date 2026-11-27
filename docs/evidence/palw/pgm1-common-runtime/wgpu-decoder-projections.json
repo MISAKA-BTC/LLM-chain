@@ -1,0 +1,135 @@
+{
+  "scope": "M1 Max, external wgpu projection process on Metal. Every integer logit matched the resident CPU reference for two teacher-forced sequences in each trained model. Shared host pool 512 MiB on this unified-memory adapter and tile cap 512 KiB. Other kernels execute on the CPU.",
+  "worker_sha256": "3f5af0590e3d4ca14729be7b03863c1c0b912636421708a46fcac880e8d28857",
+  "helper_sha256": "bcd7e83f7b44bb85e9f308c76925cae2f7e5ff85b1ccafc8bcb952ee51566e04",
+  "models": [
+    {
+      "family": "moe",
+      "input_sha256": "a2fdc26ac7ac8b68a326178dec04cf1b51472eaf9d897f283fd7d2fdf6ec9f1b",
+      "model_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2",
+      "positions": 8,
+      "weights": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 90859512,
+        "pin_below_bytes": 1048576,
+        "pinned_bytes": 7914872,
+        "projection_cache_bytes": 16776960,
+        "projection_cache_limit_bytes": 16777216,
+        "projection_read_bytes": 123873280,
+        "projection_served_from_cache_bytes": 134215680,
+        "resident_routed_bytes": 156672000,
+        "routed_capacity_bytes": 230333320,
+        "routed_evictions": 0,
+        "routed_hits": 282,
+        "routed_misses": 102,
+        "routed_read_bytes": 156672000,
+        "whole_reads": 0
+      },
+      "file_kv": {
+        "peak_file_bytes": 40960,
+        "peak_host_payload_bytes": 7168,
+        "sequences": 2
+      },
+      "host_pool": {
+        "pool_capacity_bytes": 536870912,
+        "priority": "New",
+        "reserved_bands_bytes": [
+          0,
+          0,
+          0
+        ],
+        "worker_peak_reserved_bytes": 319822848,
+        "worker_remaining_reserved_bytes": 0
+      },
+      "worker": {
+        "acknowledged_dispatches": 1856,
+        "adapter": {
+          "backend": "Metal",
+          "device_type": "IntegratedGpu",
+          "driver": "",
+          "name": "Apple M1 Max"
+        },
+        "elapsed_us": 19755561,
+        "host_workspace_bytes": 51380224,
+        "reply_bytes": 8826368,
+        "request_bytes": 848798208,
+        "requests": 1856,
+        "shared_pool_capacity_bytes": null,
+        "tile_bytes": 524288
+      }
+    },
+    {
+      "family": "dense",
+      "input_sha256": "12d59b751113d8e876f8dd82b954c7c697bcd305caaf54a5964daac68b568955",
+      "model_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "integer_logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "positions": 8,
+      "weights": {
+        "budget_bytes": 134217728,
+        "floor_bytes": 74112822,
+        "pin_below_bytes": 1048576,
+        "pinned_bytes": 74111286,
+        "projection_cache_bytes": 16777152,
+        "projection_cache_limit_bytes": 16777216,
+        "projection_read_bytes": 715129344,
+        "projection_served_from_cache_bytes": 134217216,
+        "resident_routed_bytes": 0,
+        "routed_capacity_bytes": 42444554,
+        "routed_evictions": 0,
+        "routed_hits": 0,
+        "routed_misses": 0,
+        "routed_read_bytes": 0,
+        "whole_reads": 0
+      },
+      "file_kv": {
+        "peak_file_bytes": 92160,
+        "peak_host_payload_bytes": 10752,
+        "sequences": 2
+      },
+      "host_pool": {
+        "pool_capacity_bytes": 536870912,
+        "priority": "New",
+        "reserved_bands_bytes": [
+          0,
+          0,
+          0
+        ],
+        "worker_peak_reserved_bytes": 185608704,
+        "worker_remaining_reserved_bytes": 0
+      },
+      "worker": {
+        "acknowledged_dispatches": 2408,
+        "adapter": {
+          "backend": "Metal",
+          "device_type": "IntegratedGpu",
+          "driver": "",
+          "name": "Apple M1 Max"
+        },
+        "elapsed_us": 30653819,
+        "host_workspace_bytes": 51380224,
+        "reply_bytes": 9991808,
+        "request_bytes": 850932544,
+        "requests": 2408,
+        "shared_pool_capacity_bytes": null,
+        "tile_bytes": 524288
+      }
+    }
+  ],
+  "controlled_helper_failures": [
+    {
+      "stage": "startup_timeout",
+      "exit": 124,
+      "previous_preserved": true,
+      "helper_reaped": true,
+      "message": "palw-tir-generate: projection helper startup: Operand: decoder execution deadline exceeded"
+    },
+    {
+      "stage": "first_request",
+      "exit": 1,
+      "previous_preserved": true,
+      "helper_reaped": true,
+      "message": "palw-tir-generate: Missing: projection helper: Broken pipe (os error 32)"
+    }
+  ]
+}

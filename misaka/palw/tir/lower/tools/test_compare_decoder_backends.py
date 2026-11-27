@@ -56,3 +56,9 @@ class CompareBackends(unittest.TestCase):
                     metal["sampled_readout"]["row_evidence_sha256"] = "different"
                 with self.assertRaises(ValueError):
                     compare(trial("panel"), metal)
+
+    def test_external_worker_cannot_be_used_as_cpu_baseline(self):
+        cpu = trial("panel")
+        cpu["producer_projection_worker"] = {"acknowledged_dispatches": 10}
+        with self.assertRaisesRegex(ValueError, "external projection worker"):
+            compare(cpu, trial("producer"))

@@ -81,6 +81,12 @@ SmolLM2-135M は CPU、日本語 Mixtral は Metal でホスト KV 16 MiB・デ�
 
 GPU 受付・入力パイプの一時保存・KV scratch 予約・公開時の保持容量が不足すると、生成 CLI は標準エラーの `decoder refusal` 行に JSON を出す。`requested_bytes` は今回の追加要求、`resulting_lease_bytes` は予約後に必要な合計額、`available_bytes` は台帳をロックして観測した空き容量である。要求がその優先度の上限に入る場合は `retry_condition=capacity_available`、要求または容量の変更が必要なら `change_request_or_capacity` を返す。取消・期限切れの終了コードはそれぞれ 130・124。
 
+### 外部 wgpu ワーカーで共通 decoder の投影を実行する
+
+`palw-tir-generate` に `--projection-helper /path/to/palw-tir-gpu-helper --projection-tile-bytes 524288` を渡すと、対象となる i8 重み × i16 活性の整数投影を子プロセスへ渡す。対象外の演算は CPU が担当する。生成・teacher-forced・Panel 再実行が同じ入口を使い、レポートの `projection_worker` に実際の adapter、応答済み dispatch 数、往復バイト数を記録する。候補試験では、`--producer-projection-helper`・`--producer-projection-tile-bytes` または対応する `--panel-…` を指定する。指定した役割で実際に GPU 応答を確認し、helper の SHA-256 を保存する。
+
+統合メモリ機ではホスト台帳で helper の転送作業領域を予約できる。external helper の `--device-pool-directory` と `--device-pool-bytes` は独立した GPU メモリのあるアダプタに対する予約で、統合メモリの M1 Max で指定すると起動時に拒否される。M1 Max の Metal adapter でホスト台帳 512 MiB、weight tile 512 KiB とした場合、各モデル 2 入力・8 位置で CPU の全語彙の整数 logits と一致した。応答済み GPU dispatch は SmolLM2-135M が 2,408 回、日本語 Mixtral が 1,856 回。別の障害試験では起動期限切れと投影中の worker 終了で既存の logits 出力を保持し、どちらも子プロセスを回収した。[照合値・配置・転送・異常終了](../../../evidence/palw/pgm1-common-runtime/wgpu-decoder-projections.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。

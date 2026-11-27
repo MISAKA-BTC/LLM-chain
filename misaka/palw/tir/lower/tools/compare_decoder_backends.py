@@ -27,6 +27,8 @@ def compare(cpu_producer, metal_producer):
                 f"different Metal {setting}")
     roles = {}
     for role, cpu, gpu in (("producer", cpu_producer, metal_producer), ("panel", metal_producer, cpu_producer)):
+        require(all(trial.get(f"{role}_projection_worker") is None for trial in (cpu, gpu)),
+                f"unexpected external projection worker on {role}")
         metal = gpu[f"{role}_metal"]
         require(cpu[f"{role}_metal"] is None and metal and metal["answered_calls"] > 0, f"expected CPU and Metal {role}")
         cpu_weights, gpu_weights = cpu[f"{role}_weights"], gpu[f"{role}_weights"]

@@ -14,6 +14,9 @@ mod checkpoint;
 #[path = "palw-tir-generate/input_file.rs"]
 mod input_file;
 use input_file::InputFile;
+#[path = "palw-tir-generate/projection.rs"]
+mod projection;
+use projection::DecoderProjection;
 #[path = "palw-tir-generate/job_input.rs"]
 mod job_input;
 #[path = "palw-tir-generate/job_output.rs"]
@@ -79,8 +82,14 @@ struct Args {
     #[cfg(feature = "node-runtime")]
     #[arg(long, requires = "host_pool_directory", value_parser = host_priority)]
     host_pool_priority: Option<misaka_palw_tir_exec::shared_pool::HostPriority>,
+    /// Local PALW wgpu helper for eligible integer projection kernels.
+    #[arg(long, requires = "projection_tile_bytes", conflicts_with_all = ["metal_buffer_bytes", "describe_decoder"])]
+    projection_helper: Option<PathBuf>,
+    /// Maximum weight bytes per request to the projection worker.
+    #[arg(long, requires = "projection_helper")]
+    projection_tile_bytes: Option<std::num::NonZeroUsize>,
     /// Directory for cooperating GPU workers on the same device.
-    #[arg(long, requires_all = ["metal_buffer_bytes", "device_pool_bytes"], conflicts_with = "describe_decoder")]
+    #[arg(long, requires = "device_pool_bytes", conflicts_with = "describe_decoder")]
     device_pool_directory: Option<PathBuf>,
     /// Total device buffer capacity shared by all workers using this directory.
     #[arg(long, requires = "device_pool_directory")]
@@ -208,7 +217,7 @@ struct Args {
 
 impl Args {
     fn managed_execution(&self) -> bool {
-        self.publish_job.is_some() || self.kv_disk_bytes.is_some() || self.device_pool_directory.is_some()
+        self.publish_job.is_some() || self.kv_disk_bytes.is_some() || self.device_pool_directory.is_some() || self.projection_helper.is_some()
     }
 }
 
@@ -276,7 +285,11 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
         #[cfg(feature = "node-runtime")]
         metal::set_metal_shared_weight_staging(a.metal_shared_weights);
     }
-    let mut report = run_artifact(a, control)?;
+    let projection = DecoderProjection::open(a, control)?;
+    let mut report = run_artifact(a, control, projection.as_ref())?;
+    if let Some(provider) = projection {
+        report["projection_worker"] = provider.report(a);
+    }
     if let Some(bytes) = a.metal_buffer_bytes.filter(|_| !a.describe_decoder) {
         let (answered, fallbacks) = metal::metal_counts();
         let stats = metal::metal_buffer_stats();
@@ -303,7 +316,7 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
     Ok(report)
 }
 
-fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String> {
+fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&DecoderProjection>) -> Result<serde_json::Value, String> {
     if a.open_trace_tile.len() > 513 {
         return Err("a replay supports up to 513 tile requests".into());
     }
@@ -390,7 +403,7 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
                 None
             };
             let mut result =
-                run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), frame.as_ref(), t0, control, || {
+                run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), frame.as_ref(), t0, control, projection, || {
                     model.check_weights_unmodified()
                 })?;
             if let Some(spec) = spec {
@@ -437,7 +450,7 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
         xp.insert(&plan, *j, *layer, data).map_err(|e| e.to_string())?;
     }
     eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), tensors.len());
-    run_loaded(a, &plan, &xp, &c.header, None, None, t0, control, || Ok(()))
+    run_loaded(a, &plan, &xp, &c.header, None, None, t0, control, projection, || Ok(()))
 }
 
 struct BudgetWriter<W> {
@@ -711,6 +724,7 @@ fn run_loaded(
     frame: Option<&AttemptFrame>,
     t0: Instant,
     control: &ExecutionControl,
+    projection: Option<&DecoderProjection>,
     check_weights: impl Fn() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
     let vocab = plan.program.token_bound;
@@ -747,6 +761,9 @@ fn run_loaded(
             let _kv_leases;
             let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
             exec.set_fused(a.metal_buffer_bytes.is_some());
+            if let Some(kernel) = projection {
+                exec.set_projection_kernel(kernel);
+            }
             let mut exec = DecoderSession::new(exec);
             #[cfg(feature = "node-runtime")]
             if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes) && !ids.is_empty() {
@@ -915,6 +932,9 @@ fn run_loaded(
         let _kv_leases;
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
+        if let Some(kernel) = projection {
+            exec.set_projection_kernel(kernel);
+        }
         let mut exec = DecoderSession::new(exec);
         #[cfg(feature = "node-runtime")]
         if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes)
@@ -1286,6 +1306,9 @@ fn main() {
         if a.managed_execution() && a.prompts.is_none() && a.sequences.is_none() {
             return Err("managed execution requires prompts or teacher-forced sequences".into());
         }
+        if a.device_pool_directory.is_some() && a.metal_buffer_bytes.is_none() && a.projection_helper.is_none() {
+            return Err("device pool requires a Metal budget or a projection helper".into());
+        }
         let managed = a.managed_execution();
         if a.deadline_ms.is_some() && !managed {
             return Err("decoder deadline requires job publication, file-backed KV or a device pool".into());
@@ -1380,7 +1403,16 @@ fn main() {
         } else {
             None
         };
+        #[cfg(feature = "node-runtime")]
+        let projection_workspace = if let (Some(pool), Some(tile)) = (&host_pool, a.projection_tile_bytes) {
+            let bytes = misaka_palw_tir_exec::projection_process::workspace_bytes(tile).map_err(|e| e.to_string())?;
+            Some(pool.reserve("tir-projection-workspace", bytes)?)
+        } else {
+            None
+        };
         let mut report = run(&a, &control)?;
+        #[cfg(feature = "node-runtime")]
+        drop(projection_workspace);
         #[cfg(feature = "node-runtime")]
         if let Some(pool) = host_pool {
             let usage = pool.usage();
@@ -1392,7 +1424,7 @@ fn main() {
                 "reserved_bands_bytes": pool.shared_host_admission().unwrap_or_default().reserved_bytes
             });
         }
-        if let Some(capacity) = a.device_pool_bytes {
+        if let Some(capacity) = a.device_pool_bytes.filter(|_| a.metal_buffer_bytes.is_some()) {
             report["metal"]["shared_pool_capacity_bytes"] = serde_json::json!(capacity.get());
         }
         #[cfg(feature = "node-runtime")]

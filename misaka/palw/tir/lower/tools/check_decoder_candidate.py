@@ -90,6 +90,17 @@ def measure(args, work):
     if args.producer_metal_shared_weights:
         require(args.producer_metal_buffer_bytes is not None and args.producer_weight_bytes is not None,
                 "shared producer weights require Metal and weight budgets")
+    projection_flags, helper_hashes = {}, {}
+    for role, metal in (("producer", args.producer_metal_buffer_bytes), ("panel", args.metal_buffer_bytes)):
+        helper = getattr(args, role + "_projection_helper")
+        tile = getattr(args, role + "_projection_tile_bytes")
+        require((helper is None) == (tile is None), f"supply both {role} projection helper and tile size")
+        projection_flags[role] = []
+        if helper is not None:
+            require(metal is None and 0 < tile <= 8 << 20, f"invalid {role} projection provider configuration")
+            helper = helper.resolve(strict=True)
+            helper_hashes[role] = (helper, file_hash(helper))
+            projection_flags[role] = ["--projection-helper", helper, "--projection-tile-bytes", str(tile)]
     tokenizer_id, tokenizer_sha256 = tokenizer_hashes(args.tokenizer)
     jobs = work / "jobs.json"
     frame = work / "frame.json"
@@ -131,6 +142,7 @@ def measure(args, work):
     selected, decision, lane = args.readout_sample
     require(selected < len(fixed_jobs["records"]) and decision < args.limit and lane < description["width"],
             "Readout sample outside the job batch, generation limit or model width")
+    producer_options += projection_flags["producer"]
     producer_usage = measure_worker([*common, *producer_options, "--prompts", jobs, "--publish-job", producer])
     rows = producer / "readout.i32le"
     attempts, record_hashes = [], []
@@ -168,6 +180,7 @@ def measure(args, work):
         options.append("--metal-shared-weights")
     if args.panel_output_bytes is not None:
         options += ["--output-budget-bytes", str(args.panel_output_bytes)]
+    options += projection_flags["panel"]
     panel_usage = measure_worker([*common, *options, "--prompts", producer / "report.json", "--replay-inputs", jobs,
                                   "--replay-readout", rows, "--publish-job", panel])
     checker = args.court_checker.resolve(strict=True)
@@ -182,6 +195,10 @@ def measure(args, work):
     # The replay worker compares each row to the submission and publishes its verified report.
     verified_hash = hashlib.sha256()
     replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
+    for role, (path, expected_hash) in helper_hashes.items():
+        metadata = original if role == "producer" else replay
+        require(metadata["projection_worker"]["acknowledged_dispatches"] > 0, f"{role} helper did not execute a projection")
+        require(file_hash(path) == expected_hash, f"{role} projection helper changed during trial")
     for role, weights, limit in (("producer", producer_weights, args.producer_projection_cache_bytes),
                                  ("Panel", replay["weights"], args.panel_projection_cache_bytes)):
         if limit is not None:
@@ -241,6 +258,8 @@ def measure(args, work):
         "records_sha256": batch_records_hash.hexdigest(), "readout_sha256": readout_sha256, "core_readout": core_readout, "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
         "positions_per_second": {role: {"prefill": metadata["prefill_positions_per_s"], "decode": metadata["decode_positions_per_s"]}
                                  for role, metadata in (("producer", original), ("panel", replay))},
+        "projection_helper_sha256": {role: item[1] for role, item in helper_hashes.items()},
+        "producer_projection_worker": original.get("projection_worker"), "panel_projection_worker": replay.get("projection_worker"),
         "producer_metal": original.get("metal"), "producer_weights": producer_weights, "panel_weights": replay["weights"], "panel_metal": replay.get("metal"),
         "attempts": attempts,
     }
@@ -258,6 +277,8 @@ if __name__ == "__main__":
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC target in hex")
     parser.add_argument("--deadline-ms", type=int, help="apply this deadline separately to each publication worker")
     for role in ("producer", "panel"):
+        parser.add_argument(f"--{role}-projection-helper", type=Path, help=f"require a wgpu projection worker for the {role}")
+        parser.add_argument(f"--{role}-projection-tile-bytes", type=int)
         parser.add_argument(f"--{role}-projection-cache-bytes", type=int, help=f"retain projection rows inside the {role} weight budget")
         parser.add_argument(f"--{role}-output-bytes", type=int, help=f"limit total logical bytes published by the {role}")
     parser.add_argument("--retained-pool-directory", type=Path, help="shared ledger for both completed worker outputs")
