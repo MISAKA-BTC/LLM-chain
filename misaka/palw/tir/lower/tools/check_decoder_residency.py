@@ -338,6 +338,19 @@ def check_history_fixture(binaries, work, artifact, products, generate, replay_a
         assert run(*cmd, should_pass=status == 0).returncode == status
         packed = work / "history.set"
         data = export_record_tiles(report, 0)
+        singles = sorted(zip(coords, paths, strict=True))
+        expected = bytearray(b"PALWHSET" + struct.pack("<I", len(singles)))
+        for (t, i), path in singles:
+            material = path.read_bytes()
+            expected.extend(struct.pack("<IIH", t, i, len(material)) + material)
+        assert data == expected and export_record_tiles(report, 0, report) == expected
+        if status == 2:
+            try:
+                export_record_tiles(multi, 0, report)
+            except ValueError as error:
+                assert "claim position commitment differs" in str(error)
+            else:
+                raise AssertionError("packed a Panel opening from a different claim position")
         packed.write_bytes(data)
         assert run(*cmd[:-1], packed, should_pass=status == 0).returncode == status
         for broken in (data[:-1], data+b"x", data[:8]+struct.pack("<I", 514)+data[12:]):

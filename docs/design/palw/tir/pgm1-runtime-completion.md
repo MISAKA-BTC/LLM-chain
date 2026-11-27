@@ -313,6 +313,8 @@ target/debug/palw-check-ticket-tile check-history params.bin "$digest" "$attempt
 
 M1 Max の実重みで第 2 層・最初の生成位置の文脈ベクトルの lane 13 を検査した。SmolLM2 は位置 101 で 206 タイル、Mixtral は位置 80 で 246 タイルを各 1 回の Metal 再実行から開いた。元の整数値は 1440 と 4299。位置 0 の V の指定 lane を変更し、出力を維持して位置 Root・Trace Root・Ticket と全開示を再構成すると、再計算値は 1437 と 4284 になり、両方で矛盾を検出した。出力だけの変更も検出した。16 位置窓の小規模試験では窓を超えた位置の再計算と、別位置の真正な開示・欠落・壊れた一括資料の拒否を確認した。[実モデルの値・Tile 件数・費用・各 Ticket](../../../evidence/palw/pgm1-common-runtime/attention-history-court.json)
 
+履歴資料をまとめて取り出すときは、選択した全位置への Merkle 経路を Trace 1 回の走査で作る。争点の claim を別に指定した場合は対象位置ごとに Panel との commitment の一致を確認する。学習済み Dense の 102 位置・206 タイルで資料生成が 28.2 ms から 1.2 ms、日本語 MoE の 81 位置・246 タイルで 18.9 ms から 1.3 ms になった。レポート読込後の梱包のみの中央値。正常・出力改変・過去位置の値の改変で、両モデルとも従来資料と全バイトが一致し、独立した局所検査器が各改変を検出した。[計測値と局所判定](../../../evidence/palw/pgm1-common-runtime/batched-history-export.json)
+
 ### MoE の expert 選択と中間演算を検査する
 
 `layer-tensors program.bin "$digest" "$layer"` で固定形状を持つ committed tensor を列挙できる。争点の lane は行優先の平坦な index で指定する。上記の `history-indices`、`prepare-history`、`check-history` が各次元も照合する。日本語 Mixtral の第 2 層・位置 80 で、選択された二つの expert ID、route weight、gate、up、activation、product、down をそれぞれ独立再計算した。8 件とも値が一致し、各出力の 1 ビットを変更して Ticket を再封印した 8 件すべてで矛盾を検出した。gate の形状を同じ要素数の `[2,2400]` から `[3,1600]` に変えると資料エラーになった。

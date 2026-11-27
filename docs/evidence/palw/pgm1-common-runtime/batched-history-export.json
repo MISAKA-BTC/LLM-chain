@@ -1,0 +1,95 @@
+{
+  "scope": "Local Python export from already-loaded trained-model reports, median of five calls per implementation on an M1 Max with concurrent QF1 jobs. Times exclude inference, JSON input, and the separate native checker. Each set matched the archived set byte for byte.",
+  "cases": [
+    {
+      "family": "moe",
+      "case": "original",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "openings": 246,
+      "positions": 81,
+      "set_sha256": "2354b14ff0d00c26e7f0851229a4ea79537c3d166e55945a93abe5fe0f081df5",
+      "set_bytes": 425874,
+      "export_median_ms": {
+        "old": 18.856,
+        "export_ticket_tile": 1.254
+      },
+      "checker_exit": 0,
+      "checker_value": "lane 13 computed 4299 recorded 4299"
+    },
+    {
+      "family": "moe",
+      "case": "changed_output",
+      "ticket": "4641397bd5c70692077954127e5324e705a0eb5b00fcb849fec3a570f5c1c416",
+      "openings": 246,
+      "positions": 81,
+      "set_sha256": "bc2a2d858230ca5a7a4e186fcc8b530ac790c107322b9b3ae975c763b352acae",
+      "set_bytes": 425874,
+      "export_median_ms": {
+        "old": 18.567,
+        "export_ticket_tile": 1.285
+      },
+      "checker_exit": 2,
+      "checker_value": "lane 13 computed 4299 recorded 4298"
+    },
+    {
+      "family": "moe",
+      "case": "changed_historical_value",
+      "ticket": "6a377ee6892d5d850f20ba2d6f34f951963c9ad317c4a963246f58b010df0a3d",
+      "openings": 246,
+      "positions": 81,
+      "set_sha256": "221ab4f96a3c44c037487f62f0b65344f5dd39f444fffbe232ac23424289bd07",
+      "set_bytes": 425874,
+      "export_median_ms": {
+        "old": 18.526,
+        "export_ticket_tile": 1.255
+      },
+      "checker_exit": 2,
+      "checker_value": "lane 13 computed 4284 recorded 4299"
+    },
+    {
+      "family": "dense",
+      "case": "original",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "openings": 206,
+      "positions": 102,
+      "set_sha256": "69dadaac57deaaffc68a605203919870d3e520e735acdf892c5622f39e5353f7",
+      "set_bytes": 371802,
+      "export_median_ms": {
+        "old": 28.163,
+        "export_ticket_tile": 1.219
+      },
+      "checker_exit": 0,
+      "checker_value": "lane 13 computed 1440 recorded 1440"
+    },
+    {
+      "family": "dense",
+      "case": "changed_output",
+      "ticket": "a613384110b24e759570c409dbbb97d523636b057ba2870fc6e953fe6e48c098",
+      "openings": 206,
+      "positions": 102,
+      "set_sha256": "634f58930eff852c69fefd5dbdc0141f989b34f5a92f6c4444b95b965ef191b0",
+      "set_bytes": 371802,
+      "export_median_ms": {
+        "old": 27.923,
+        "export_ticket_tile": 1.305
+      },
+      "checker_exit": 2,
+      "checker_value": "lane 13 computed 1440 recorded 1441"
+    },
+    {
+      "family": "dense",
+      "case": "changed_historical_value",
+      "ticket": "990ef865b81cc4796ca00cf7f702d57b502899342fbbc971ee0dbf56038fdeaf",
+      "openings": 206,
+      "positions": 102,
+      "set_sha256": "41bec84d2198bbf0225b2323a2967d4e6a341c60de3f61e4272af4f1ec39e48e",
+      "set_bytes": 371802,
+      "export_median_ms": {
+        "old": 28.017,
+        "export_ticket_tile": 1.298
+      },
+      "checker_exit": 2,
+      "checker_value": "lane 13 computed 1437 recorded 1440"
+    }
+  ]
+}

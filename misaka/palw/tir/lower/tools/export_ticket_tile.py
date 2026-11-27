@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Export a bounded opening for a selected numerical tile from a local HEX64 replay."""
 import argparse
+from bisect import bisect_left
 import json
 import struct
 import os
@@ -10,30 +11,40 @@ from pathlib import Path
 from check_decoder_work import digest, require, trace_records, decoder_bytes
 
 
-def work_path(kind, count, target, records):
-    """Consume ordered leaf records once, keeping the selected record and one hash per level."""
-    require(0 <= target < count < 2**64, "invalid work opening coordinate")
+def work_paths(kind, count, targets, records):
+    """Hash each ordered leaf once and collect bottom-up paths for the requested indices."""
+    targets = sorted(set(targets))
+    require(targets and 0 <= targets[0] <= targets[-1] < count < 2**64, "invalid work opening coordinate")
     source = iter(records)
-    siblings, selected = [], None
+    selected = {}
+    siblings = {index: bytearray() for index in targets}
 
-    def walk(start, size):
-        nonlocal selected
+    def walk(start, size, lo, hi):
         if size == 1:
             raw = next(source, None)
             require(raw is not None, "missing work leaf")
-            if start == target:
-                selected = raw
+            if lo < hi:
+                selected[start] = raw
             return digest("MISAKA/PALW/TIR/hex64-work/leaf/v1", struct.pack("<BQ", kind, start) + raw)
         left_size = 1 << ((size-1).bit_length()-1)
-        left = walk(start, left_size)
-        right = walk(start+left_size, size-left_size)
-        if start <= target < start+size:
-            siblings.append(right if target < start+left_size else left)
+        mid = bisect_left(targets, start + left_size, lo, hi) if lo < hi else lo
+        left = walk(start, left_size, lo, mid)
+        right = walk(start + left_size, size - left_size, mid, hi)
+        if lo < hi:
+            for i in range(lo, mid):
+                siblings[targets[i]].extend(right)
+            for i in range(mid, hi):
+                siblings[targets[i]].extend(left)
         return digest("misaka-palw/artifact/node/v1", left + right)
 
-    top = walk(0, count)
+    top = walk(0, count, 0, len(targets))
     require(next(source, None) is None, "trailing work leaves")
-    return selected, b"".join(siblings), top
+    return selected, siblings, top
+
+
+def work_path(kind, count, target, records):
+    selected, siblings, top = work_paths(kind, count, [target], records)
+    return selected[target], bytes(siblings[target]), top
 
 
 def descriptor_fields(desc):
@@ -152,28 +163,29 @@ def export_position_token(replay, decision=False):
 
 
 def export(replay):
-    return tile_suffix(export_prefix(replay), replay["trace_opening"])
+    return tile_suffix(bytearray(export_prefix(replay)), replay["trace_opening"])
 
 
 def export_prefix(replay):
     opening = replay["trace_opening"]
-    record, pos, index = (opening[k] for k in ("record", "position", "index"))
-    require(0 <= record < len(replay["records"]), "unknown job")
-    rec = replay["records"][record]
+    return position_prefixes(replay, opening["record"], [opening])[opening["position"]]
+
+
+def position_prefixes(report, record, openings):
+    require(0 <= record < len(report["records"]), "unknown job")
+    rec = report["records"][record]
     positions = rec["trace_positions"]
-    require(0 <= pos < len(positions), "unknown position")
-    entry = positions[pos]
-    require(0 <= index < opening["tiles"] == entry["tiles"], "unknown tile")
-    work, spec = rec["work"], replay["decoder_spec"]
+    targets = set()
+    for opening in openings:
+        pos = opening["position"]
+        require(opening["record"] == record and 0 <= pos < len(positions), "unknown record or position")
+        require(0 <= opening["index"] < opening["tiles"] == positions[pos]["tiles"], "unknown tile")
+        targets.add(pos)
+    work, spec = rec["work"], report["decoder_spec"]
     roots, headers = work_headers(work)
-    out = bytearray(b"PALWTOP1" + headers)
-    out += struct.pack("<I", entry["tiles"]) + bytes.fromhex(entry["root"])
-    first = entry.get("readout_first_tile")
-    out += b"\0" if first is None else b"\1" + struct.pack("<Q", first)
     leaves = trace_records(positions, rec["input_ids"], rec["generated"], spec["max_new_tokens"],
                            spec["width"], work["stop"] == "EOS", roots[:3])
-    _, path, top = work_path(4, roots[3][0], pos, leaves)
-    out += path
+    _, paths, top = work_paths(4, roots[3][0], targets, leaves)
     spec_digest, attempt = bytes.fromhex(spec["digest"]), bytes.fromhex(rec["attempt"])
     require(len(spec_digest) == 64 and len(attempt) == 32, "invalid spec or attempt")
     tau = digest("MISAKA/PALW/TIR/hex64-work/root/v1", spec_digest + attempt +
@@ -182,7 +194,13 @@ def export_prefix(replay):
     ticket = digest("MISAKA/PALW/TIR/hex64-work/ticket/v1", spec_digest + attempt +
                     b"".join(struct.pack("<Q", n) + root for n, root in roots), 32)
     require(ticket.hex() == work["ticket"], "inconsistent ticket")
-    return out
+    prefixes = {}
+    for pos, path in paths.items():
+        entry = positions[pos]
+        first = entry.get("readout_first_tile")
+        flag = b"\0" if first is None else b"\1" + struct.pack("<Q", first)
+        prefixes[pos] = b"PALWTOP1" + headers + struct.pack("<I", entry["tiles"]) + bytes.fromhex(entry["root"]) + flag + path
+    return prefixes
 
 
 def tile_suffix(out, opening):
@@ -202,20 +220,17 @@ def export_record_tiles(replay, record, claim=None):
     entries = sorted((e for e in entries if e["record"] == record), key=lambda e: (e["position"], e["index"]))
     require(0 < len(entries) <= 513, "expected 1 to 513 openings for this record")
     result = bytearray(b"PALWHSET" + struct.pack("<I", len(entries)))
+    if claim is not None:
+        a, b = matching_claim_records(replay, claim, record)
+        for pos in {entry["position"] for entry in entries}:
+            check_claim_position(a, b, pos)
+    prefixes = position_prefixes(claim if claim is not None else replay, record, entries)
     previous = None
     for entry in entries:
         pos, index = entry["position"], entry["index"]
         coord = (pos, index)
         require(coord != previous, "duplicate tile coordinate")
-        source = dict(replay, trace_opening=entry)
-        if claim is not None:
-            source = opening_for_claim(source, claim)
-        require(0 <= record < len(source["records"]) and 0 <= pos < len(source["records"][record]["trace_positions"]),
-                "unknown record or position")
-        require(0 <= index < entry["tiles"] == source["records"][record]["trace_positions"][pos]["tiles"], "unknown tile")
-        if previous is None or pos != previous[0]:
-            prefix = export_prefix(source)
-        material = tile_suffix(bytearray(prefix), entry)
+        material = tile_suffix(bytearray(prefixes[pos]), entry)
         require(len(material) <= 6519, "oversized opening")
         result.extend(struct.pack("<IIH", pos, index, len(material)))
         result.extend(material)
@@ -223,16 +238,24 @@ def export_record_tiles(replay, record, claim=None):
     return result
 
 
-def opening_for_claim(panel, claim):
-    """Combine replayed numerical siblings with the disputed report's work paths at a common position."""
-    opening = panel["trace_opening"]
-    record, pos = opening["record"], opening["position"]
+def matching_claim_records(panel, claim, record):
     require(panel["decoder_spec"] == claim["decoder_spec"], "claim decoder differs from Panel")
     require(0 <= record < min(len(panel["records"]), len(claim["records"])), "unknown claim record")
     a, b = panel["records"][record], claim["records"][record]
     require(a["attempt"] == b["attempt"] and a["input_ids"] == b["input_ids"], "claim attempt or input differs from Panel")
+    return a, b
+
+
+def check_claim_position(a, b, pos):
     require(0 <= pos < min(len(a["trace_positions"]), len(b["trace_positions"])), "unknown claim position")
     require(a["trace_positions"][pos] == b["trace_positions"][pos], "claim position commitment differs from Panel")
+
+
+def opening_for_claim(panel, claim):
+    """Combine replayed numerical siblings with the disputed report's work paths at a common position."""
+    opening = panel["trace_opening"]
+    a, b = matching_claim_records(panel, claim, opening["record"])
+    check_claim_position(a, b, opening["position"])
     return dict(claim, trace_opening=opening)
 
 

@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 from check_decoder_work import require
-from export_ticket_tile import export, export_logit_program, export_readout, export_record_tiles, export_prefix, select_opening, tile_suffix
+from export_ticket_tile import export, export_logit_program, export_readout, export_record_tiles, export_prefix, position_prefixes, select_opening, tile_suffix
 
 
 def next_tile(index, size, left, right):
@@ -165,10 +165,8 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     tile_dir = directory / "sources"
     tile_dir.mkdir()
     # The zero-input preview can choose different experts. Gather real dependencies under the claim Ticket.
-    prefixes = {}
+    prefixes = position_prefixes(claim, record, available.values()) if available else {}
     for (p, i), entry in available.items():
-        if p not in prefixes:
-            prefixes[p] = export_prefix(dict(claim, trace_opening=entry))
         (tile_dir / f"{p}-{i}.bin").write_bytes(tile_suffix(bytearray(prefixes[p]), entry))
     command = [checker, "prepare-history-used", artifact, str(desc["max_new_tokens"]), "none" if desc["eos"] is None else str(desc["eos"]),
                frame, *pins, *selector, tile_dir, params]
