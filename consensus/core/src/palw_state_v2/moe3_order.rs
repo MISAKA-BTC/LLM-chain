@@ -3,7 +3,7 @@
 use super::*;
 use super::{moe3_award::{position, row}, qf1_terminal_court::{TABLE, key}};
 use crate::palw_model_market_v1::moe3::trade::{Creator, Trade};
-use crate::tx::{ScriptPublicKey, ScriptVec, VerifiableTransaction};
+use crate::tx::{ScriptPublicKey, VerifiableTransaction};
 
 use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, native_enum, native_struct};
 native_enum!(Side; Buy { gross, min_atoms, sink_index }, Sell { atoms, min_net });
@@ -42,13 +42,9 @@ impl Order {
 
     pub fn sink(&self, payer: Hash64) -> ScriptPublicKey {
         use sha3::{Digest, Sha3_512};
-        let hash = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/AMM-deposit/v1").chain_update(self.payload())
-            .chain_update(payer.as_bytes()).finalize();
-        let mut script = vec![0x6a, 8];
-        script.extend_from_slice(TAG);
-        script.push(64);
-        script.extend_from_slice(&hash);
-        ScriptPublicKey::new(0, ScriptVec::from_slice(&script))
+        let payload = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/PQ-AMM-deposit/v1")
+            .chain_update(self.payload()).chain_update(payer.as_bytes()).finalize().into();
+        crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
     }
 
     pub fn accepted(tx: &impl VerifiableTransaction, genesis: Hash64) -> Option<AcceptedOrder> {

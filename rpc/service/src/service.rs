@@ -1094,8 +1094,20 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         if session.async_is_consensus_in_transitional_ibd_state().await {
             return Err(RpcError::ConsensusInTransitionalIbdState);
         }
-        let script_public_key = kaspa_txscript::pay_to_address_script(&request.pay_address);
-        let extra_data = version().as_bytes().iter().chain(once(&(b'/'))).chain(&request.extra_data).cloned().collect::<Vec<_>>();
+        use kaspa_consensus_core::palw_state_v2::moe3_award;
+        let (script_public_key, miner_extra) = if self.config.params.private_fow1_public_final()
+            && self.palw_drill_pay_payloads.is_some() && request.extra_data.starts_with(moe3_award::SOURCE_REQUEST)
+        {
+            // The usual PQ keyring check above restricts the requested drill
+            // payout namespace. This explicit request dedicates the source's
+            // entire worker destination to one job under this salted genesis.
+            let script = moe3_award::source_template_script(self.config.params.genesis.hash, &request.extra_data)
+                .map_err(|why| RpcError::General(why.to_owned()))?;
+            (script, &[][..])
+        } else {
+            (kaspa_txscript::pay_to_address_script(&request.pay_address), request.extra_data.as_slice())
+        };
+        let extra_data = version().as_bytes().iter().chain(once(&(b'/'))).chain(miner_extra).cloned().collect::<Vec<_>>();
         let miner_data: MinerData = MinerData::new(script_public_key, extra_data);
         let block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
 

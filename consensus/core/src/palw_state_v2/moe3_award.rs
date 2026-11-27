@@ -8,21 +8,33 @@ use crate::palw_model_market_v1::{
 };
 use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
 use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
-use crate::tx::{ScriptPublicKey, ScriptVec};
+use crate::tx::ScriptPublicKey;
 
 pub const TAG: &[u8; 8] = b"MOE3PAY1";
 
-/// Mining a source block to this script commits its worker subsidy to one
-/// previously drawn job. Transactions cannot spend the funding output.
+/// A P2PKH destination derived directly from the salted genesis and the full
+/// job reference. Spending it would require an ML-DSA verification key whose
+/// address hash is this prescribed digest. No such key is generated.
 pub fn funding_script(genesis: Hash64, reference: Moe2AwardReference) -> ScriptPublicKey {
     use sha3::{Digest, Sha3_512};
-    let digest = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/source/v1")
-        .chain_update(genesis.as_bytes()).chain_update(reference.encode()).finalize();
-    let mut script = vec![0x6a, 8];
-    script.extend_from_slice(TAG);
-    script.push(64);
-    script.extend_from_slice(&digest);
-    ScriptPublicKey::new(0, ScriptVec::from_slice(&script))
+    let payload = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/PQ-source/v1")
+        .chain_update(genesis.as_bytes()).chain_update(reference.encode()).finalize().into();
+    crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
+}
+
+/// RPC-only template request. The block commits the derived P2PKH script;
+/// these request bytes do not consume the coinbase extra-data budget.
+pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
+
+pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -> Vec<u8> {
+    [SOURCE_REQUEST.as_slice(), genesis.as_byte_slice(), &reference.encode()].concat()
+}
+
+pub fn source_template_script(genesis: Hash64, request: &[u8]) -> Result<ScriptPublicKey, &'static str> {
+    let encoded = request.strip_prefix(SOURCE_REQUEST).and_then(|tail| tail.strip_prefix(genesis.as_byte_slice()))
+        .ok_or("MOE3 source request differs from the drill genesis")?;
+    let reference = Moe2AwardReference::decode(encoded).map_err(|e| e.reason())?;
+    Ok(funding_script(genesis, reference))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -43,7 +55,7 @@ pub struct AwardReceipt {
     pub deadline: u64,
     /// None while the one permitted market retry is pending.
     pub market_terminal: Option<Hash64>,
-    /// Amount permanently left in the original OP_RETURN funding output.
+    /// Amount permanently left in the source’s designated P2PKH sink.
     pub unallocated_cash: u64,
     pub gross_atoms: u128,
     pub lp_atoms: u128,
