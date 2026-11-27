@@ -518,6 +518,11 @@ def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, 
         denied = work / f"denied-{role}"
         assert "budget exceeded" in run(worker, *batch, "--batch-checkpoint-bytes", budget-1,
                                          "--publish-job", denied, should_pass=False).stderr
+        cold = work / f"undersized-cold-{role}"
+        early = run(worker, *common, *args, "--batch-checkpoints", cold, "--batch-checkpoint-bytes", 1,
+                    "--progress-every", 1, "--publish-job", denied, should_pass=False)
+        assert "batch checkpoint budget exceeded before record execution" in early.stderr
+        assert "decoder progress" not in early.stderr and not list(cold.glob("*.record")) and not denied.exists()
         if role == "producer":
             tight = work / "partial-budget"
             fail = run(worker, *common, *args, "--batch-checkpoints", tight, "--batch-checkpoint-bytes", budget-1,
@@ -541,6 +546,11 @@ def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, 
         assert success.stderr.count("restored batch record=") == 2
         report = json.loads((cached / "report.json").read_bytes())
         assert report["records"] == expected and report["file_kv"] == [{"restored_complete_record": True}]*2
+        assert report["batch_checkpoints"] == dict(budget_bytes=budget, existing_record_bytes=budget,
+                                                   written_record_bytes=0, retained_record_bytes=budget)
+        usage = json.loads((target / "report.json").read_bytes())["batch_checkpoints"]
+        assert usage["budget_bytes"] is None and usage["retained_record_bytes"] == budget
+        assert 0 < usage["written_record_bytes"] == budget - usage["existing_record_bytes"] < budget
         assert report["host_placement"]["worker_peak_reserved_bytes"] == common[0].stat().st_size
         original = files[0].read_bytes()
         files[0].write_bytes(original[:-1])
@@ -892,6 +902,11 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert json.loads((crash_dest / "report.json").read_bytes())["records"] == [first]
     original = work / "original"
     run(worker, *origin, "--publish-job", original, "--save-prefill", save, "--prefill-position", 3)
+    prefill_bytes = save.stat().st_size
+    short = work / "prefill-short"
+    refused = run(worker, *origin, "--save-prefill", short, "--prefill-position", 3, "--checkpoint-budget-bytes",
+                  prefill_bytes - 1, "--publish-job", dest, should_pass=False)
+    assert f"before writing: need {prefill_bytes} bytes" in refused.stderr and not short.exists() and not dest.exists()
     resumed = run(worker, *origin, "--publish-job", dest, "--resume-prefill", save)
     assert "resumed decoder prefill positions=3" in resumed.stderr
     assert json.loads((dest / "report.json").read_bytes())["records"] == [first]
@@ -912,6 +927,12 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         assert report["records"][0]["work"]["stop"] == stop
         assert json.loads((restored / "report.json").read_bytes())["records"] == report["records"]
         assert (restored / "readout.i32le").read_bytes() == (generated / "readout.i32le").read_bytes()
+        if stop == "EOS":
+            unused = work / "after-eos.snapshot"
+            early = work / "early-eos"
+            run(worker, *origin_args, "--save-decode", unused, "--decode-decision", 2, "--checkpoint-budget-bytes", 1,
+                "--publish-job", early)
+            assert not unused.exists() and json.loads((early / "report.json").read_bytes())["records"] == report["records"]
         panel_checkpoint = work / f"replay-{stop}.ckpt"
         panel_args = [artifact, *snapshot_opts, "--prompts", generated / "report.json", "--replay-inputs", single]
         replay_rows = generated / "readout.i32le"

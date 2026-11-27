@@ -3,6 +3,21 @@
 use super::*;
 
 impl KvSpill {
+    pub(crate) fn checkpoint_bytes(&self, exec: &TirExecutor<'_>) -> u128 {
+        exec.plan
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(k, inst)| {
+                if matches!(inst.kind, StateKind::Fixed { .. }) {
+                    exec.run.fixed[k].len() as u128 * inst.dtype.width() as u128
+                } else {
+                    exec.run.hist[k].rows as u128 * self.extents[k].row_bytes as u128
+                }
+            })
+            .sum()
+    }
+
     pub(crate) fn checkpoint(
         &mut self,
         exec: &mut TirExecutor<'_>,

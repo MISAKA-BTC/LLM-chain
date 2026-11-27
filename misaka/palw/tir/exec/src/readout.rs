@@ -108,6 +108,13 @@ impl<'a> DecoderSession<'a> {
         self.spill.as_ref().map(|(p, _)| p.usage)
     }
 
+    /// Bytes written by write_prefill_state for the currently live fixed state and history rows.
+    #[cfg(feature = "node")]
+    pub fn prefill_state_bytes(&self) -> TirResult<u128> {
+        let (pager, _) = self.spill.as_ref().ok_or_else(|| TirError::new(TirErrorKind::Operand, "checkpoint requires file KV"))?;
+        Ok(pager.checkpoint_bytes(&self.exec))
+    }
+
     /// Serialize the live windows and fixed state on this host, in plan order.
     /// Logits are transient. Resume by executing the next input token.
     #[cfg(feature = "node")]

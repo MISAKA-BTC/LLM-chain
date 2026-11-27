@@ -1,0 +1,70 @@
+{
+  "scope": "Local M1 Max. Trained models used 100 MiB streamed weights, 8 MiB Metal buffers, 16 MiB KV host and 64 MiB KV disk per worker. Snapshots are from the first generated decision and completed records from the full eight decisions. One SIGKILL storage-recovery trial. Cache-usage measurements use a separate 96-job Llama fixture. All byte counts are logical file sizes.",
+  "models": [
+    {
+      "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+      "width": 576,
+      "input_positions": 102,
+      "decisions": 8,
+      "snapshot_bytes": 2366368,
+      "state_bytes": 2350080,
+      "completed_record_bytes": 33452,
+      "minimum_completed_bytes": 16288,
+      "exact_files_matched": true,
+      "restored_records_matched": true,
+      "one_byte_short_snapshot_error": "before writing: need 2366368 bytes, 2366367 remaining",
+      "pre_execution_rejection_bytes": 16287
+    },
+    {
+      "model": "if001/tiny_mixtral_ja_instruction",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "readout_sha256": "b0b004c30f65d1fafbeccfada687d98dacc162a7daa99f0829785dbcb429f93e",
+      "width": 640,
+      "input_positions": 81,
+      "decisions": 8,
+      "snapshot_bytes": 843128,
+      "state_bytes": 829440,
+      "completed_record_bytes": 32644,
+      "minimum_completed_bytes": 13688,
+      "exact_files_matched": true,
+      "restored_records_matched": true,
+      "one_byte_short_snapshot_error": "before writing: need 843128 bytes, 843127 remaining",
+      "pre_execution_rejection_bytes": 13687
+    }
+  ],
+  "interrupted_write": {
+    "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "interruption": "SIGKILL during standalone checkpoint write",
+    "orphan_payload_bytes": 94592,
+    "complete_snapshot_bytes": 2366368,
+    "published_before_retry": false,
+    "orphan_removed_on_retry": true,
+    "unrelated_directory_preserved": true,
+    "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac"
+  },
+  "fixture_cache_usage": [
+    {
+      "cache": {
+        "budget_bytes": 910848,
+        "existing_record_bytes": 901360,
+        "retained_record_bytes": 910848,
+        "written_record_bytes": 9488
+      },
+      "restored": 95
+    },
+    {
+      "cache": {
+        "budget_bytes": 910848,
+        "existing_record_bytes": 910848,
+        "retained_record_bytes": 910848,
+        "written_record_bytes": 0
+      },
+      "restored": 96
+    }
+  ]
+}

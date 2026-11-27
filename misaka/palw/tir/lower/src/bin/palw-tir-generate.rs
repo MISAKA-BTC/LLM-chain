@@ -665,6 +665,8 @@ fn run_loaded(
         .map(|dir| checkpoint::Batch::open(dir, a.batch_checkpoint_bytes.unwrap_or(u64::MAX), control))
         .transpose()
         .map_err(|e| e.to_string())?;
+    #[cfg(feature = "node-runtime")]
+    let initial_cache_remaining = batch.as_ref().map_or(0, |cache| cache.remaining);
     let explicit_checkpoint =
         a.save_prefill.is_some() || a.save_decode.is_some() || a.resume_prefill.is_some() || a.resume_decode.is_some();
     if a.checkpoint_record.is_some_and(|n| !explicit_checkpoint || n >= recs.len())
@@ -707,6 +709,11 @@ fn run_loaded(
         let exists = cached.as_ref().map(|(path, _)| path.try_exists()).transpose().map_err(|e| e.to_string())?.unwrap_or(false);
         #[cfg(feature = "node-runtime")]
         let reuse = exists && !selected && !a.open_trace_tile.iter().any(|&[r, _, _]| r as usize == record);
+        #[cfg(feature = "node-runtime")]
+        if let Some(writer) = &readout {
+            let remaining = batch.as_ref().filter(|_| !exists).map(|cache| cache.remaining);
+            checkpoint::check_record_space(a, ids.len(), writer.source.width, remaining, selected)?;
+        }
         // Release the KV reservations after the executor drops the pager.
         #[cfg(feature = "node-runtime")]
         let _scratch_lease;
@@ -1049,6 +1056,16 @@ fn run_loaded(
         if let Some(capacity) = a.scratch_pool_bytes {
             report["scratch_pool_capacity_bytes"] = capacity.get().into();
         }
+    }
+    #[cfg(feature = "node-runtime")]
+    if let Some(cache) = &batch {
+        let budget = a.batch_checkpoint_bytes.unwrap_or(u64::MAX);
+        report["batch_checkpoints"] = serde_json::json!({
+            "budget_bytes": a.batch_checkpoint_bytes,
+            "existing_record_bytes": budget - initial_cache_remaining,
+            "written_record_bytes": initial_cache_remaining - cache.remaining,
+            "retained_record_bytes": budget - cache.remaining,
+        });
     }
     if opened.len() != a.open_trace_tile.len() {
         return Err("selected trace position outside replay".into());

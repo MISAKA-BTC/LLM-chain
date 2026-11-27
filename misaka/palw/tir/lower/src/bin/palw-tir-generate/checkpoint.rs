@@ -184,6 +184,48 @@ struct DecisionRows {
     expected: blake2b_simd::Hash,
 }
 
+// Binding (64), position count (4), final checksum (32). Every position has an
+// 8-byte tile count and a 128-byte hexadecimal root. Decisions also store a tile
+// index, token ID and one full i32 Readout row.
+fn record_bytes(positions: usize, decisions: usize, width: u32) -> u128 {
+    100 + positions as u128 * 136 + decisions as u128 * (12 + u128::from(width) * 4)
+}
+
+pub fn check_record_space(
+    a: &Args,
+    input: usize,
+    width: u32,
+    batch_remaining: Option<u64>,
+    selected: bool,
+) -> std::result::Result<(), String> {
+    let at_decision = |n: usize| input.checked_sub(1).and_then(|prefix| prefix.checked_add(n)).ok_or("checkpoint position overflow");
+    if let Some(remaining) = batch_remaining {
+        let n = if a.eos.is_some() { 1 } else { a.new_tokens };
+        let required = record_bytes(at_decision(n)?, n, width);
+        if required > u128::from(remaining) {
+            return Err(format!(
+                "batch checkpoint budget exceeded before record execution: need at least {required} bytes, {remaining} remaining"
+            ));
+        }
+    }
+    if selected && let Some(budget) = a.checkpoint_budget_bytes {
+        let minimum = if let Some(pos) = a.prefill_position {
+            record_bytes(pos.get() as usize, 0, width)
+        } else if let Some(n) = a.decode_decision.filter(|n| a.eos.is_none() || n.get() == 1) {
+            record_bytes(at_decision(n.get() as usize)?, n.get() as usize, width)
+        } else {
+            // EOS may end this run before the requested snapshot.
+            return Ok(());
+        };
+        if minimum > u128::from(budget) {
+            return Err(format!(
+                "position checkpoint budget exceeded before record execution: need at least {minimum} bytes, {budget} remaining"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn save(
     path: &Path,
     binding: &[u8],
@@ -195,17 +237,25 @@ fn save(
     budget: u64,
     completed: bool,
 ) -> Result<u64> {
+    control.check()?;
+    let width = rows.as_ref().map_or(0, |r| r.width);
+    let core_bytes = if completed { 0 } else { exec.prefill_state_bytes()? };
+    let required = record_bytes(entries.len(), decisions.len(), width) + core_bytes;
+    let budget_error = if completed { "batch checkpoint budget exceeded" } else { "position checkpoint budget exceeded" };
+    if required > u128::from(budget) {
+        return Err(format!("{budget_error} before writing: need {required} bytes, {budget} remaining").into());
+    }
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // Batch::open already reclaims abandoned record writes under its directory lease.
+    // A standalone snapshot instead needs a recoverable stage associated with its own destination.
+    let stage;
     let mut file = if completed {
         tempfile::Builder::new().prefix(".palw-batch-pending-").tempfile_in(parent)?
     } else {
-        tempfile::NamedTempFile::new_in(parent)?
+        stage = publication::stage(path)?;
+        tempfile::NamedTempFile::new_in(stage.path())?
     };
-    let mut output = Checked::new(BufWriter::new(BudgetWriter {
-        error: if completed { "batch checkpoint budget exceeded" } else { "position checkpoint budget exceeded" },
-        inner: file.as_file_mut(),
-        remaining: budget,
-    }));
+    let mut output = Checked::new(BufWriter::new(BudgetWriter { error: budget_error, inner: file.as_file_mut(), remaining: budget }));
     output.write_all(binding)?;
     output.write_all(&exec.pos().to_le_bytes())?;
     let mut decision = 0;
@@ -237,6 +287,9 @@ fn save(
     file.as_file().sync_all()?;
     control.check()?;
     let bytes = file.as_file().metadata()?.len();
+    if u128::from(bytes) != required {
+        return Err("checkpoint size differs from serialized layout".into());
+    }
     file.persist_noclobber(path)?;
     File::open(parent)?.sync_all()?;
     Ok(bytes)
