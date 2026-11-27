@@ -414,7 +414,13 @@ In the plan, `configured_retention` reports the host reservation for the
 selected KV policy and any capacity shortfalls. `storage_volumes` gives
 available space when a storage directory is supplied. The run enforces the
 budgets during placement and execution. A projection cache of zero selects
-streamed projections. KV spill defaults to off; enabling it takes both KV
+streamed projections. For the FP worker, set
+`MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES` to a positive weight budget and
+`MISAKA_PALW_TIR_PROJECTION_CACHE_BYTES=0` to stream every projection.
+A positive cache allowance enables reuse within the weight budget. The
+worker rejects a weight budget above its host cap before reading the model.
+[Zero-cache worker startup and full 8B trace](../../../evidence/palw/pgm1-qf1-runtime/worker-zero-cache.json)
+KV spill defaults to off; enabling it takes both KV
 budgets. A prefill batch larger than one requires KV spill. Job-specific
 options such as the archive directory, timeout and external ticket remain
 available on the command line. Unknown keys, duplicate fields and overlapping

@@ -65,6 +65,29 @@ pub fn select_budgeted_standalone_backend(
     select_standalone_backend(name)
 }
 
+/// Select weight placement before touching the artifact. A zero cache requests
+/// row streaming; the weight budget includes any projection cache.
+pub fn standalone_weight_policy(
+    budget: Option<u64>, cache: Option<u64>, batch: u32, host: Option<std::num::NonZeroU64>,
+) -> Result<TirResidencyPolicyV1, String> {
+    use TirResidencyPolicyV1::*;
+    if host.zip(budget).is_some_and(|(host, weight)| weight > host.get()) {
+        return Err("weight budget exceeds host budget".into());
+    }
+    if batch == 0 {
+        return Err("prefill batch size must be positive".into());
+    }
+    Ok(match (budget, cache) {
+        (Some(0), _) => return Err("weight budget must be positive".into()),
+        (None, Some(_)) => return Err("projection cache requires a weight budget".into()),
+        (None, None) => PageCache,
+        (Some(n), Some(0)) => StreamedBytes(n),
+        (Some(n), limit) if batch > 1 => LayerCachedBytes { budget_bytes: n, cache_bytes: limit.unwrap_or(n) },
+        (Some(n), Some(limit)) => HybridBytes { budget_bytes: n, cache_bytes: limit },
+        (Some(n), None) => StreamedBytes(n),
+    })
+}
+
 /// Install standalone process limits before the first model opens. When Metal
 /// shares a host budget, default to the 1 MiB tiled heap exercised on QF1.
 pub fn standalone_memory_limits(

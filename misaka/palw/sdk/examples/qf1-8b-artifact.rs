@@ -21,6 +21,7 @@ use std::{
     path::Path,
 };
 
+use misaka_palw_sdk::lineages::tir::standalone_weight_policy;
 use misaka_palw_sdk::qf1_local::{MANIFEST, TOKENIZER, bind, layout};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -61,19 +62,6 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
     drop(a);
     tmp.persist_noclobber(dest)?;
     Ok(())
-}
-
-fn weight_policy(budget: Option<u64>, cache: Option<u64>, batch: u32) -> Result<TirResidencyPolicyV1> {
-    use TirResidencyPolicyV1::*;
-    Ok(match (budget, cache) {
-        (Some(0), _) => return Err("weight budget must be positive".into()),
-        (None, Some(_)) => return Err("projection cache requires a weight budget".into()),
-        (None, None) => PageCache,
-        (Some(n), Some(0)) => StreamedBytes(n),
-        (Some(n), limit) if batch > 1 => LayerCachedBytes { budget_bytes: n, cache_bytes: limit.unwrap_or(n) },
-        (Some(n), Some(limit)) => HybridBytes { budget_bytes: n, cache_bytes: limit },
-        (Some(n), None) => StreamedBytes(n),
-    })
 }
 
 #[derive(Default)]
@@ -135,7 +123,7 @@ fn plan(
         return Err("unexpected fixed-scale QF1 header".into());
     }
     let batch = batch.min(prompt.saturating_sub(1)).max(1);
-    let policy = weight_policy(Some(budget), cache_limit, batch)?;
+    let policy = standalone_weight_policy(Some(budget), cache_limit, batch, config.map(|c| c.host))?;
     let placement = TirWeightStoreV1::projection_weight_quote(&file, policy, Default::default())?;
     let space = PalwTirStepSpaceV1::new(&class)?;
     ReadoutBinding::from_step_space(&space, expected.final_norm)?;
@@ -429,7 +417,7 @@ fn replay(
     let ids = prompt::open(input, limit)?;
     let prompt = u32::try_from(ids.len())?;
     let batch = options.prefill_batch.map_or(1, |b| b.get()).min(prompt.saturating_sub(1)).max(1);
-    let policy = weight_policy(weight_budget, options.projection_cache, batch)?;
+    let policy = standalone_weight_policy(weight_budget, options.projection_cache, batch, options.host_bytes)?;
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
     let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool)?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
