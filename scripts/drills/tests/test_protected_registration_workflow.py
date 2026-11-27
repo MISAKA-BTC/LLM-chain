@@ -66,6 +66,13 @@ class RegistrationTests(unittest.TestCase):
                 self.assertEqual(acknowledge_requested_slot(clock, before), None if fields else 2000)
             self.assertIsNone(acknowledge_requested_slot(clock, before))
 
+            target = clock.current + 2 * HEARTBEAT_INTERVAL_MS
+            reply.write_text(json.dumps(dict(sink=before['sink'], daa=42, opensMs=target)))
+            self.assertIsNone(acknowledge_requested_slot(clock, before))
+            self.assertEqual(acknowledge_requested_slot(clock, before, 2 * HEARTBEAT_INTERVAL_MS),
+                             target - HEARTBEAT_INTERVAL_MS)
+            self.assertEqual(acknowledge_requested_slot(clock, before), target)
+
     def test_reorg_declines_low_volume_before_reading_or_copying_the_snapshot(self):
         from types import SimpleNamespace
         from palw_devnet_reorg import run, S3_FREE_FLOOR

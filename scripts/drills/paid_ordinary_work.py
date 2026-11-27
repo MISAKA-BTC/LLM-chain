@@ -79,6 +79,11 @@ class OrdinaryWork:
     def turn(self, clock, clients, expected, view, step):
         if self.initial is None:
             self.initial = block_read(clients[0], view['sink'])['header']['blueScore']
+            if self.paid.checkpoint:
+                retained = [self.claims(c) for c in clients]
+                require(retained[1:] == retained[:-1], 'retained 8K claims differ across reopened peers')
+                if retained[0]:
+                    self.first_claim = min(retained[0], key=lambda key: (retained[0][key]['acceptedDaa'], key))
         if not self.producer_checked:
             status = clients[1].call('getPalwNodeStatus')
             self.record('producer', bond=status['producerBond'], classId=status['producerClass'],

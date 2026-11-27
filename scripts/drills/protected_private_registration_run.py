@@ -47,7 +47,7 @@ def requested_heartbeat_slot(clock, before, enabled=True):
             path.unlink(missing_ok=True)
 
 
-def acknowledge_requested_slot(clock, before):
+def acknowledge_requested_slot(clock, before, max_gap_ms=HEARTBEAT_INTERVAL_MS):
     """Acknowledge the miner's own slot boundary on the same private chain."""
     try:
         with (clock.directory / 'heartbeat-slot.json').open('rb') as stream:
@@ -60,10 +60,10 @@ def acknowledge_requested_slot(clock, before):
     if not isinstance(reply, dict) or reply.get('sink') != before['sink'] or reply.get('daa') != before['virtualDaaScore']:
         return None
     target = reply.get('opensMs')
-    if (type(target) is not int or not clock.current < target <= clock.current + HEARTBEAT_INTERVAL_MS
+    if (type(target) is not int or not clock.current < target <= clock.current + max_gap_ms
             or target > time.time_ns() // 1_000_000):
         return None
-    return clock.advance_to(target)
+    return clock.advance_to(min(target, clock.current + HEARTBEAT_INTERVAL_MS))
 
 
 def wait_until(deadline, read):

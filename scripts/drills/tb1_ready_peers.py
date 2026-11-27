@@ -13,7 +13,7 @@ import time
 from palw_devnet_reorg import agreed, connect, heartbeat
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, require
-from protected_historical_clock import ProtectedHistoricalClock
+from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
 from protected_inventory_acceptance import observe_transaction
 from protected_private_registration_run import retry_retained_sink, wait_until
 
@@ -263,7 +263,9 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                 raise RuntimeError(f'heartbeat nonce worker exited with status {gpu.returncode}; see {work / "nonce-worker.log"}')
             if paid:
                 paid.check_head(clients[0], view)
-            return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
+            gap = max(HEARTBEAT_INTERVAL_MS, ordinary.seconds * 1000) if ordinary else HEARTBEAT_INTERVAL_MS
+            return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id,
+                             max_slot_gap_ms=gap)
         def finish_paid(prepared_child=None):
             def advance(txid):
                 view = agreed(clients, expected)
