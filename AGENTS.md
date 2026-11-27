@@ -1,5 +1,9 @@
 # MISAKA — agent instructions
 
+## PGM1 ランタイム作業の担当範囲（2026-11-27、ユーザー指定）
+
+このワークスペース（`pgm1-runtime-pre`）では、PGM1 ランタイムの実装とその検証のみを行う。チェーン側の実装は別セッションが担当する。ランタイムとの接続にチェーン側の変更が必要な場合は、必要な入出力と期待動作を引き継ぐ。
+
 This file is read automatically by coding agents (Claude Code reads `CLAUDE.md`, Codex reads `AGENTS.md`). The design premise above all ADRs/RFCs is [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
 
 ## 暗号学的な計算証明を使わない — 2026-10-15 ユーザー決定(恒久)
