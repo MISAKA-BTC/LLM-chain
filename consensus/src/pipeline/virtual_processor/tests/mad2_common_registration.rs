@@ -330,4 +330,29 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
     assert_eq!(reopened.retirement_review(genesis_model), expired.retirement_review(genesis_model));
     assert_eq!(reopened.state_root(), expired.state_root());
+
+    let approved = expired.effective_common_admission(identity.class).unwrap();
+    let late = AdmissionProposal { proposal_id: Hash64::from_u64_word(26), generation: 4, deadline_exclusive: now + 4, ..proposal };
+    let anchor = publish(&mut rig, vec![late.evidence_payload().unwrap(), candidate]).await;
+    let ballot = OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &late, anchor).unwrap();
+    let signatures = keys[..3]
+        .iter()
+        .enumerate()
+        .map(|(slot, key)| ballot.sign_vote(rig.api().as_ref(), dir.path(), slot as u32, key, Vote::Yes, [64; 32]).unwrap())
+        .collect::<Vec<_>>();
+    let rows =
+        signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+    let quorum = ballot.assigned_quorum_payload(Vote::Yes, &rows).unwrap();
+    for _ in 0..16 {
+        if rig.chain.tip_state().1.last_point().unwrap().daa_score >= late.deadline_exclusive {
+            break;
+        }
+        publish(&mut rig, vec![]).await;
+    }
+    assert!(rig.chain.tip_state().1.last_point().unwrap().daa_score >= late.deadline_exclusive);
+    let attempted = publish(&mut rig, vec![quorum]).await;
+    let (_, after) = rig.chain.tip_state();
+    assert!(after.common_admission_decision(attempted).is_none());
+    assert_eq!(after.effective_common_admission(identity.class), Some(approved));
+    assert_eq!(after.moe3_market(identity.class), expired.moe3_market(identity.class));
 }
