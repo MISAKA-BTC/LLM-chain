@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Compare a pinned PALW artifact and its local FP32 source on identical greedy inputs."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unicodedata
+
+from check_decoder_work import check
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def normalized(answer):
+    return " ".join(unicodedata.normalize("NFKC", answer).casefold().split()).strip(" .!?。！？")
+
+
+def comparisons(controls, framed):
+    """Compare complete ID sequences including EOS, holding the question fixed."""
+    comparisons = []
+    for control in controls:
+        variants = [r for r in framed if r["case"] == control["case"]]
+        comparisons.append({
+            "case": control["case"],
+            "attempts": len(variants),
+            "unique_integer_sequences": len({tuple(r["integer"]["ids"]) for r in variants}),
+            "unique_fp32_sequences": len({tuple(r["fp32"]["ids"]) for r in variants}),
+            "integer_matches_no_digits": sum(r["integer"]["ids"] == control["integer"]["ids"] for r in variants),
+            "fp32_matches_no_digits": sum(r["fp32"]["ids"] == control["fp32"]["ids"] for r in variants),
+            "integer_matches_fp32": sum(r["same_tokens"] for r in variants),
+        })
+    return comparisons
+
+
+def measure(a):
+    import tokenizers
+    import torch
+    import transformers
+
+    suite = json.loads(a.suite.read_bytes())
+    m = next(model for model in suite["models"] if model["id"] == a.model)
+    for path, key in [(a.artifact, "artifact_sha256"), (a.tokenizer, "tokenizer_sha256"),
+                      (a.source / "model.safetensors", "weights_sha256"), (a.source / "config.json", "config_sha256")]:
+        if sha256(path) != m[key]:
+            raise ValueError(f"{path}: different {key}")
+    tokenizer = tokenizers.Tokenizer.from_file(str(a.tokenizer))
+    frame = m["frame"]
+    conditions = []
+    for case in m["cases"]:
+        ids = tokenizer.encode(case["question"], add_special_tokens=False).ids
+        for variant in range(suite["attempts_per_case"]):
+            attempt = hashlib.sha256(f"palw-quality-v1/{case['id']}/{variant}".encode()).hexdigest()
+            conditions.append((case, variant, {"attempt": attempt, "input_ids": ids}))
+    jobs = {"records": [row for _, _, row in conditions]}
+    baseline_inputs = [frame["prefix"] + frame["middle"] + job["input_ids"] + frame["suffix"]
+                       for case, variant, job in conditions if variant == 0]
+    common = [a.binary, a.artifact, "--new-tokens", str(suite["max_new_tokens"]), "--eos", str(suite["eos"])]
+    if a.metal_buffer_bytes:
+        common += ["--metal-buffer-bytes", str(a.metal_buffer_bytes)]
+    env = dict(os.environ, RAYON_NUM_THREADS=str(a.threads))
+    with tempfile.TemporaryDirectory(prefix="palw-quality-") as temporary:
+        work = Path(temporary)
+        (work / "frame").write_text(json.dumps(frame))
+        (work / "jobs").write_text(json.dumps(jobs))
+        (work / "controls").write_text(json.dumps({"records": [{"input_ids": ids} for ids in baseline_inputs]}))
+        subprocess.run([*common, "--prompts", work / "controls", "--out", work / "baseline"], env=env, check=True)
+        baseline = json.loads((work / "baseline").read_bytes())["records"]
+        start = time.monotonic()
+        subprocess.run([*common, "--attempt-frame", work / "frame", "--trace-positions", "--expect-decoder", m["spec"],
+                        "--publish-job", work / "result", "--prompts", work / "jobs",
+                        "--kv-host-bytes", str(16 << 20), "--kv-disk-bytes", str(64 << 20)], env=env, check=True)
+        seconds = time.monotonic() - start
+        product = json.loads((work / "result/report.json").read_bytes())
+        with (work / "result/readout.i32le").open("rb") as rows:
+            check(product, jobs, rows, m["spec"])
+    torch.set_num_threads(a.threads)
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        a.source, dtype=torch.float32, attn_implementation="eager", trust_remote_code=False, local_files_only=True).eval()
+
+    # Mixtral's training configuration can request an auxiliary routing loss.
+    # Greedy inference consumes only the vocabulary logits.
+    if hasattr(model.config, "output_router_logits"):
+        model.config.output_router_logits = False
+
+    def score(case, output):
+        answer = tokenizer.decode(output, skip_special_tokens=True)
+        return {"ids": output, "text": answer, "accepted": normalized(answer) in set(map(normalized, case["accepted"]))}
+
+    def compare(case, record):
+        inputs = torch.tensor([record["input_ids"]])
+        with torch.inference_mode():
+            output = model.generate(input_ids=inputs, attention_mask=torch.ones_like(inputs),
+                                    max_new_tokens=suite["max_new_tokens"], do_sample=False, num_beams=1,
+                                    eos_token_id=suite["eos"], pad_token_id=suite["eos"],
+                                    use_cache=True)[0, inputs.shape[1]:].tolist()
+        return {"case": case["id"], "input_ids": record["input_ids"], "integer": score(case, record["generated"]),
+                "fp32": score(case, output), "same_tokens": output == record["generated"]}
+
+    controls = []
+    for case, ids, record in zip(m["cases"], baseline_inputs, baseline, strict=True):
+        if record["input_ids"] != ids:
+            raise ValueError("unframed control input mismatch")
+        controls.append(compare(case, record))
+    results = []
+    for (case, variant, job), record in zip(conditions, product["records"], strict=True):
+        result = compare(case, record)
+        result.update(variant=variant, attempt=job["attempt"], ticket=record["work"]["ticket"], stop=record["work"]["stop"])
+        results.append(result)
+    counts = {kind: {key: sum(row[key]["accepted"] for row in group) for key in ("integer", "fp32")}
+              for kind, group in [("no_digits", controls), ("with_digits", results)]}
+    return {"model": a.model, "suite_sha256": sha256(a.suite), "decoder_spec": m["spec"],
+            "torch": str(torch.__version__), "transformers": transformers.__version__, "tokenizers": tokenizers.__version__,
+            "threads": a.threads, "metal_buffer_bytes": a.metal_buffer_bytes, "framed_batch_seconds": round(seconds, 3),
+            "gpu_answered_calls": product.get("metal", {}).get("answered_calls", 0), "accepted_counts": counts,
+            "controls_without_64_digits": controls, "framed": results, "case_comparisons": comparisons(controls, results)}
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for field in ("suite", "artifact", "tokenizer", "source", "binary", "out"):
+        p.add_argument("--" + field, required=True, type=Path)
+    p.add_argument("--model", required=True)
+    p.add_argument("--metal-buffer-bytes", type=int, default=0)
+    p.add_argument("--threads", type=int, default=3)
+    args = p.parse_args()
+    args.out.write_text(json.dumps(measure(args), indent=2, ensure_ascii=False) + "\n")

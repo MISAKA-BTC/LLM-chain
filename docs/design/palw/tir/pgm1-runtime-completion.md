@@ -32,9 +32,34 @@ python3 misaka/palw/tir/lower/tools/check_decoder_residency.py target/debug --me
 
 Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で系列ごとに同一ファイルとなり、常駐・ストリームで生成トークンと全 8 位置の整数 logits が一致した。Mixtral は小さい重みもページングする設定（`--pin-below-bytes 0`）で、専門家の行を 118,346 バイト読み、キャッシュから 2,137 回追い出した。このサイズでは Metal を選択しても GPU コマンド数は 0。[両系列の測定](../../../evidence/palw/pgm1-common-runtime/llama-mixtral-fixtures.json)
 
-学習済み SmolLM2-135M-Instruct の固定 HF revision を変換し、180,336,256 バイトの artifact を得た。CPU は重み予算 74,112,822 バイトで常駐時と同じ 2 応答を生成した。別の 8 位置の照合では CPU、Metal、重みストリーム＋Metal の全整数 logits が一致。Metal は各 1,681 コマンドを実行した。回答例は 12 トークン上限で首都問題は正答、加算問題は最終数値を出す前に上限に達した。採掘 challenge 入力での品質・実用速度の評価は第 7 段階で行う。[実モデルの入力・出力・実測](../../../evidence/palw/pgm1-common-runtime/smollm2-135m-instruct.json)
+学習済み SmolLM2-135M-Instruct の固定 HF revision を変換し、180,336,256 バイトの artifact を得た。CPU は重み予算 74,112,822 バイトで常駐時と同じ 2 応答を生成した。別の 8 位置の照合では CPU、Metal、重みストリーム＋Metal の全整数 logits が一致。Metal は各 1,681 コマンドを実行した。回答例は 12 トークン上限で首都問題は正答、加算問題は最終数値を出す前に上限に達した。採掘 challenge 入力については下の対照試験を実施した。[実モデルの入力・出力・実測](../../../evidence/palw/pgm1-common-runtime/smollm2-135m-instruct.json)
 
-学習済みの日本語 Mixtral（8 層、6 専門家から 2 つを選択）でも、CPU・Metal と重み常駐・SSD 読み出しを組み合わせた 4 構成で、2 問の生成列と 8 位置 × 35,000 語の整数 logits が一致した。Metal は各生成実行でバッチ内の行列ベクトル積を 2,208 回処理した。重み予算 96,164,864 バイトの構成では、生成中に選択した専門家などの行を計 1,682,988,540 バイト読み出した。M1 Max での decode は常駐 CPU 2.20、常駐 Metal 4.10、SSD 併用 CPU 0.88、SSD 併用 Metal 0.99 位置/秒（ほかの処理と同時実行）。校正の遅延読み込み閾値とスレッド数を変えた再変換で artifact 全体が一致した。同じ 2 問を元の FP32 checkpoint で greedy 生成すると、首都・加算ともに整数版と同じ誤答を返した。採掘 challenge での品質評価は未実施。[入力・回答・実測値](../../../evidence/palw/pgm1-common-runtime/tiny-mixtral-ja-instruction.json)
+学習済みの日本語 Mixtral（8 層、6 専門家から 2 つを選択）でも、CPU・Metal と重み常駐・SSD 読み出しを組み合わせた 4 構成で、2 問の生成列と 8 位置 × 35,000 語の整数 logits が一致した。Metal は各生成実行でバッチ内の行列ベクトル積を 2,208 回処理した。重み予算 96,164,864 バイトの構成では、生成中に選択した専門家などの行を計 1,682,988,540 バイト読み出した。M1 Max での decode は常駐 CPU 2.20、常駐 Metal 4.10、SSD 併用 CPU 0.88、SSD 併用 Metal 0.99 位置/秒（ほかの処理と同時実行）。校正の遅延読み込み閾値とスレッド数を変えた再変換で artifact 全体が一致した。同じ 2 問を元の FP32 checkpoint で greedy 生成すると、首都・加算ともに整数版と同じ誤答を返した。採掘 challenge を加えた対照試験の結果は次節に記す。[入力・回答・実測値](../../../evidence/palw/pgm1-common-runtime/tiny-mixtral-ja-instruction.json)
+
+### 採掘 challenge 下の回答品質
+
+各モデルの言語に合わせて、首都・加算・反対語の 3 問を用意した。同じ問題で試行値を 2 通りに変え、HEX64 入力 6 件を実行した。対照 3 件は同じフレームから試行値の 64 桁だけを抜いた。生成上限は 8 トークン。整数版は固定 artifact を Metal で実行し、元の HF 重みの FP32 版には同一の token ID 列を渡した。整数版では実際の Trace・Readout を取得し、四 Root と Ticket を独立した codec で照合した。質問と受理表現は実行前に固定している。[質問・受理表現・重みと tokenizer の identity](../../../evidence/palw/pgm1-common-runtime/quality-suite.json)
+
+| モデル・入力 | 整数版の受理表現一致 | FP32 の受理表現一致 | 整数版と FP32 の生成 ID 列一致 |
+| --- | ---: | ---: | ---: |
+| SmolLM2・64 桁あり | 4/6 | 4/6 | 4/6 |
+| SmolLM2・64 桁なし | 2/3 | 2/3 | 2/3 |
+| tiny Mixtral 日本語・64 桁あり | 0/6 | 0/6 | 5/6 |
+| tiny Mixtral 日本語・64 桁なし | 0/3 | 0/3 | 2/3 |
+
+SmolLM2 の整数版は加算に両試行とも `Two plus three is 5.` と正答した。この表記は事前の受理表現に含まれず、自動集計では両方とも失点する。回答を読むと 6 件すべてが正答だった。FP32 版は加算の結論に達する前に生成上限に到達した。整数版・FP32 版とも各問の出力は 2 試行で同一だった。日本語 Mixtral は全 3 問で試行値を変えると生成列が変わり、首都・数値・反対語を答えられなかった。1 件は `f1` で始まる challenge に `f1、f1、f1` と出力した。いずれも 3 問・短い生成上限での観測で、一般的な品質、計算省略への耐性、採用可否はこの測定から確定しない。[SmolLM2 の全回答と ID](../../../evidence/palw/pgm1-common-runtime/quality-dense.json)・[Mixtral の全回答と ID](../../../evidence/palw/pgm1-common-runtime/quality-moe.json)
+
+QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
+
+再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
+
+```sh
+python3 -B misaka/palw/tir/lower/tools/measure_decoder_quality.py \
+  --model dense --suite docs/evidence/palw/pgm1-common-runtime/quality-suite.json \
+  --binary target/debug/palw-tir-generate --artifact "$artifact" \
+  --source "$hf_source_dir" --tokenizer "$tokenizer_json" \
+  --metal-buffer-bytes 8388608 --out "$result_json"
+```
 
 ### Dense・MoE の生成判断と Readout
 
