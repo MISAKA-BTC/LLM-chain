@@ -74,6 +74,8 @@ mod ffi {
             positions: u32,
             stride: usize,
             accumulate: i32,
+            job: usize,
+            key: u64,
         ) -> i32;
         pub fn tir_metal_scores(
             q: *const i16,
@@ -84,6 +86,8 @@ mod ffi {
             group: u32,
             positions: u32,
             stride: usize,
+            job: usize,
+            key: u64,
         ) -> i32;
         pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32, owner: usize, mapped_bytes: usize, job: usize, base: *const u8, extent: usize) -> i32;
         pub fn tir_metal_finish_registration(job: usize, mapping: *const u8);
@@ -146,6 +150,10 @@ pub struct MetalBufferStats {
     pub gemv_activation_copy_bytes: u64,
     pub gemv_aliased_weight_bytes: u64,
     pub retained_gemv_heap_bytes: u64,
+    pub history_copy_bytes: u64,
+    pub history_reused_bytes: u64,
+    pub retained_history_bytes: u64,
+    pub max_command_readback_bytes: u64,
     pub weight_registration_hits: u64,
     pub retained_weight_registration_bytes: u64,
 }
@@ -176,8 +184,8 @@ pub fn metal_device_memory() -> Option<MetalDeviceMemory> {
 pub fn metal_buffer_stats() -> MetalBufferStats {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
-        let mut words = [0; 18];
-        // SAFETY: the bridge writes eighteen counters while holding the dispatch lock.
+        let mut words = [0; 22];
+        // SAFETY: the bridge writes twenty-two counters while holding the dispatch lock.
         unsafe { ffi::tir_metal_memory_stats(words.as_mut_ptr()) };
         let [
             budget_bytes,
@@ -198,6 +206,7 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_aliased_weight_bytes,
             weight_registration_hits,
             retained_weight_registration_bytes,
+            history_copy_bytes, history_reused_bytes, retained_history_bytes, max_command_readback_bytes,
         ] = words;
         MetalBufferStats {
             budget_bytes,
@@ -218,6 +227,7 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_aliased_weight_bytes,
             weight_registration_hits,
             retained_weight_registration_bytes,
+            history_copy_bytes, history_reused_bytes, retained_history_bytes, max_command_readback_bytes,
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -577,7 +587,7 @@ pub(crate) mod command_fault {
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod activation;
 #[cfg(all(feature = "metal", target_os = "macos"))]
-pub(crate) use activation::with_streamed_activation;
+pub(crate) use activation::{HistoryScope, with_streamed_activation};
 #[cfg(all(feature = "node", feature = "metal", target_os = "macos"))]
 pub(crate) use activation::{RegistrationJob, forget_mapping, with_mapped_weights};
 
@@ -668,7 +678,7 @@ fn scores_available() -> TirResult<bool> {
     let keys: [i16; 3 * 2 * 7] = std::array::from_fn(|i| if i / 7 % 2 == 0 { i16::MAX } else { i16::MIN + i as i16 });
     let mut out = [77i64; 4 * 5];
     // SAFETY: four queries, two keys per position, three positions and five slots per output row.
-    let rc = unsafe { ffi::tir_metal_scores(q.as_ptr(), keys.as_ptr(), out.as_mut_ptr(), 7, 2, 2, 3, 5) };
+    let rc = unsafe { ffi::tir_metal_scores(q.as_ptr(), keys.as_ptr(), out.as_mut_ptr(), 7, 2, 2, 3, 5, 0, 0) };
     let passed = match rc {
         0 => out.chunks_exact(5).enumerate().all(|(head, row)| {
             row[3..] == [77, 77]
@@ -725,6 +735,7 @@ pub(crate) fn gqa_scores(
         return Ok(false);
     }
     dispatch_gqa_tiles(g.n, tile, input_bytes, &SCORE_COMMANDS, check, |pos, n| {
+        let (job, key) = activation::history_key(pos, false);
         // SAFETY: each bounded tile contains n complete key rows. The destination
         // spans heads rows with original stride g.n, starting at column pos.
         unsafe {
@@ -737,6 +748,7 @@ pub(crate) fn gqa_scores(
                 g.m as u32,
                 n as u32,
                 g.n,
+                job, key,
             )
         }
     })
@@ -767,6 +779,7 @@ fn values_available() -> TirResult<bool> {
                 n,
                 5,
                 i32::from(first != 0),
+                0, 0,
             )
         };
         match rc {
@@ -824,6 +837,7 @@ pub(crate) fn gqa_values(
         return Ok(false);
     }
     dispatch_gqa_tiles(g.k, tile, input_bytes, &VALUE_COMMANDS, check, |first, n| {
+        let (job, key) = activation::history_key(first, true);
         // SAFETY: p is heads rows at stride g.k; v has n complete KV rows
         // following first; out holds all heads and components for this MatMul.
         unsafe {
@@ -837,6 +851,7 @@ pub(crate) fn gqa_values(
                 n as u32,
                 g.k,
                 i32::from(first != 0),
+                job, key,
             )
         }
     })

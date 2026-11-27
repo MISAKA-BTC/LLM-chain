@@ -780,6 +780,8 @@ fn replay(
                 "file_backed": s.file_backed, "shares_retained_records": s.shares_retained_records,
                 "allocated_file_bytes_at_reservation": s.allocated_file_bytes
             })));
+            row["process_retained_history_bytes"] = json!(heap.as_ref().map(|s|s.retained_history_bytes));
+            row["process_history_reused_bytes"] = json!(heap.as_ref().map(|s|s.history_reused_bytes));
             row["process_weight_registration_hits"] = json!(heap.as_ref().map(|s|s.weight_registration_hits));
             row["process_retained_weight_registration_bytes"] = json!(heap.as_ref().map(|s|s.retained_weight_registration_bytes));
             row["process_gemv_aliased_weight_bytes"] = json!(heap.as_ref().map(|s|s.gemv_aliased_weight_bytes));
@@ -875,6 +877,8 @@ fn replay(
         "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
         "metal_command_metrics": (metal_launches > 0).then(||json!({
             "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
+            "history_copy_bytes":metal.history_copy_bytes, "history_reused_bytes":metal.history_reused_bytes,
+            "retained_history_bytes":metal.retained_history_bytes, "max_command_readback_bytes":metal.max_command_readback_bytes,
             "weight_registration_hits":metal.weight_registration_hits,
             "retained_weight_registration_bytes":metal.retained_weight_registration_bytes,
             "gemv_aliased_weight_bytes":metal.gemv_aliased_weight_bytes,

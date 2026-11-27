@@ -1061,6 +1061,8 @@ impl<'a> TirExecutor<'a> {
         let TirExecutor { run, work, occ_plans, fused, fused_fault, .. } = self;
         let fused_fault = *fused_fault;
         for (occ, &(block, layer)) in plan.occurrences.iter().enumerate().take(to).skip(from) {
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            let _history_scope = crate::fused::metal::HistoryScope::enter(occ);
             let bp = &occ_plans[occ];
             let h = bp.window.map(|w| (pos as usize + 1).min(w as usize)).unwrap_or(1);
             let n = bp.nodes.len();

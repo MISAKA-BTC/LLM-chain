@@ -407,6 +407,18 @@ the model payload in a streamed tile changes as new weights arrive.
 The option is off by default; transfer savings and elapsed time depend on
 the heap size and workload.
 
+With a Metal heap budget, QF1 GQA can keep packed i16 K and V tiles in
+device buffers across positions. The job, occurrence, K/V kind and start
+position identify a tile. Each use compares the retained prefix with the
+canonical host window before copying appended bytes. A differing prefix
+triggers a rewrite, including after a failed position or a sliding-window
+shift. The host window remains available for CPU replay and canonical
+observations. Weight registrations, KV heaps and command scratch share the
+same cap. Admission can evict cached tiles and use a transient command buffer.
+The progress stream reports live KV heap bytes. Final metrics include KV bytes
+copied, verified prefix bytes reused and the largest explicit result copy from
+one completed Metal command. [QF1 8B resident attention replay](../../../evidence/palw/pgm1-qf1-runtime/resident-metal-kv.json)
+
 CPU MatMul checks the execution control between batches of at most
 4,194,304 multiply-accumulates on the fast 64-bit path and 65,536 on the
 wide or checked path. A single longer dot product is split across checks;

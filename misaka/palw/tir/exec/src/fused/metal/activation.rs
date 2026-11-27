@@ -1,9 +1,29 @@
 //! Keep a fenced device slot live across weight reads of one immutable activation.
 use std::cell::Cell;
 thread_local! {
+    static OCCURRENCE: Cell<Option<u32>> = const { Cell::new(None) };
     static JOB: Cell<usize> = const { Cell::new(0) };
     static MAPPED: Cell<Option<(usize, usize, usize)>> = const { Cell::new(None) };
     static CURRENT: Cell<Option<(usize, *const i16, usize)>> = const { Cell::new(None) };
+}
+
+pub(crate) struct HistoryScope(Option<u32>);
+impl HistoryScope {
+    pub(crate) fn enter(occ: usize) -> Self {
+        Self(OCCURRENCE.replace(u32::try_from(occ).ok().filter(|&v| v < 1 << 31)))
+    }
+}
+impl Drop for HistoryScope {
+    fn drop(&mut self) { OCCURRENCE.set(self.0); }
+}
+
+/// Scratch reuse is private to a job, occurrence, K/V kind and time tile.
+/// The bridge also compares bytes before trusting any retained prefix.
+pub(super) fn history_key(first: usize, values: bool) -> (usize, u64) {
+    match (OCCURRENCE.get(), u32::try_from(first)) {
+        (Some(occ), Ok(first)) => (JOB.get(), u64::from(occ) << 33 | u64::from(first) << 1 | u64::from(values)),
+        _ => (0, 0),
+    }
 }
 
 pub(super) fn registration_job() -> usize { JOB.get() }
@@ -140,4 +160,59 @@ fn streamed_activation_releases_after_error_and_restores_nested_scope() {
     assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
     x.fill(5);
     with_streamed_activation(&x, || project(&x));
+}
+
+#[cfg(all(test, feature = "node"))]
+#[test]
+fn resident_history_rechecks_replaced_rows_and_releases_its_lease() {
+    use super::*;
+    const CHILD: &str = "MISAKA_TEST_METAL_RESIDENT_HISTORY";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fused::metal::activation::resident_history_rechecks_replaced_rows_and_releases_its_lease"])
+            .env(CHILD, "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    if !metal_available() { return; }
+    set_metal_backend(true).unwrap();
+    set_metal_buffer_budget(1 << 20).unwrap();
+    let mut marker = 0;
+    let job = RegistrationJob::enter(&mut marker);
+    let _scope = HistoryScope::enter(2);
+    let (owner, key) = history_key(0, false);
+    let q = [3i16, -2, 1, 4];
+    let mut keys = [7i16; 20];
+    let dispatch = |keys: &[i16]| {
+        let n = keys.len() / 4;
+        let mut sums = vec![0; n];
+        // SAFETY: one four-lane query, n packed four-lane keys and n result slots.
+        let rc = unsafe { ffi::tir_metal_scores(q.as_ptr(), keys.as_ptr(), sums.as_mut_ptr(), 4, 1, 1, n as u32, n, owner, key) };
+        assert_eq!(rc, 0);
+        for (sum, row) in sums.iter().zip(keys.chunks_exact(4)) {
+            assert_eq!(*sum, q.iter().zip(row).map(|(a, b)| i64::from(*a) * i64::from(*b)).sum::<i64>());
+        }
+    };
+    let before = metal_buffer_stats();
+    dispatch(&keys[..12]);
+    dispatch(&keys[..16]);
+    dispatch(&keys[..12]); // retry from a shorter committed prefix
+    keys[2] = -10;
+    dispatch(&keys); // replacement at the same host address
+    let after = metal_buffer_stats();
+    assert_eq!(after.history_reused_bytes - before.history_reused_bytes, 48);
+    assert_eq!(after.history_copy_bytes - before.history_copy_bytes, 24 + 8 + 40);
+    assert!(after.retained_history_bytes > 0);
+    assert!(after.peak_allocated_bytes <= after.peak_reserved_bytes && after.peak_reserved_bytes <= 1 << 20);
+    assert!(after.max_command_readback_bytes >= 5 * size_of::<i64>() as u64);
+    drop(job);
+    assert_eq!(metal_buffer_stats().retained_history_bytes, 0);
+    let _job = RegistrationJob::enter(&mut marker);
+    let device = AttemptDevice::enter(false);
+    dispatch(&keys);
+    assert_eq!(metal_buffer_stats().history_reused_bytes, after.history_reused_bytes);
+    assert_eq!(metal_buffer_stats().history_copy_bytes, after.history_copy_bytes + 40);
+    projection_failed(MetalFailure::Command);
+    assert_eq!(device.resume_cpu(), Some(MetalFailure::Command));
+    assert_eq!(metal_buffer_stats().retained_history_bytes, 0);
 }

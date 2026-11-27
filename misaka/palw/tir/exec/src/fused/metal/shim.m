@@ -92,16 +92,34 @@ int tir_metal_environment(char name[256], char os_build[128], uint64_t *registry
 // until its final tile, or until another kernel needs the shared slot.
 static NSUInteger g_budget, g_peak_reserved, g_peak_allocated;
 static uint64_t g_refusals, g_host_copies_in, g_host_copies_out;
+static uint64_t g_max_readback;
+static void record_readback(NSUInteger bytes) {
+    g_host_copies_out += bytes;
+    g_max_readback = MAX(g_max_readback, bytes);
+}
 static uint64_t g_heap_allocations, g_gemv_reuses, g_gemv_weight_copies, g_gemv_activation_copies, g_gemv_aliased_bytes;
 // Device-visible mappings share the process cap with command scratch. The
 // host lender revokes its address before munmap; all commands are fenced.
+@interface TirHistoryPage : NSObject
+@property(nonatomic, strong) id<MTLHeap> heap;
+@property(nonatomic, strong) id<MTLBuffer> buffer;
+@property(nonatomic) NSUInteger valid;
+@end
+@implementation TirHistoryPage
+@end
+
+static NSMutableDictionary<NSNumber *, TirHistoryPage *> *g_history;
+static NSUInteger g_history_reserved;
+static uint64_t g_history_copies, g_history_reused;
 static NSMutableDictionary<NSValue *, id<MTLBuffer>> *g_registrations;
-static NSUInteger g_registered_bytes, g_registered_allocated;
+static NSUInteger g_resident_reserved, g_resident_allocated;
 static uintptr_t g_registration_job;
 static uint64_t g_registration_hits;
 static void forget_registrations(void) {
+    g_history = nil;
+    g_history_reserved = 0;
     g_registrations = nil;
-    g_registered_bytes = g_registered_allocated = 0;
+    g_resident_reserved = g_resident_allocated = 0;
     g_registration_job = 0;
 }
 void tir_metal_finish_registration(uintptr_t job, const void *mapping) {
@@ -112,8 +130,8 @@ void tir_metal_finish_registration(uintptr_t job, const void *mapping) {
             @autoreleasepool {
                 NSValue *key = [NSValue valueWithPointer:mapping];
                 id<MTLBuffer> w = g_registrations[key];
-                g_registered_bytes -= w.length;
-                g_registered_allocated -= w.allocatedSize;
+                g_resident_reserved -= w.length;
+                g_resident_allocated -= w.allocatedSize;
                 [g_registrations removeObjectForKey:key];
             }
         }
@@ -204,7 +222,11 @@ void tir_metal_memory_stats(uint64_t *out) {
         out[14] = g_gemv_activation_copies;
         out[15] = g_gemv_aliased_bytes;
         out[16] = g_registration_hits;
-        out[17] = g_registered_bytes;
+        out[17] = g_resident_reserved - g_history_reserved;
+        out[18] = g_history_copies;
+        out[19] = g_history_reused;
+        out[20] = g_history_reserved;
+        out[21] = g_max_readback;
         uint64_t target = g_gpu_samples - g_gpu_samples / 20;
         for (unsigned i = 0; i < 64 && target; ++i) {
             if (g_gpu_histogram[i] >= target) { out[8] = UINT64_C(1) << i; break; }
@@ -233,14 +255,14 @@ static int admit(const NSUInteger *lengths, NSUInteger count, id<MTLHeap> *heap)
     if (g_gemv_owner) release_gemv_buffers();
     NSUInteger size = heap_size(lengths, count);
     if (!size || size > g_budget) { ++g_refusals; return 2; }
-    if (g_registered_bytes > g_budget - size) forget_registrations();
+    if (g_resident_reserved > g_budget - size) forget_registrations();
     MTLHeapDescriptor *descriptor = [MTLHeapDescriptor new];
     descriptor.storageMode = MTLStorageModeShared;
     descriptor.size = size;
     *heap = [g_device newHeapWithDescriptor:descriptor];
     if (!*heap) return -2;
     ++g_heap_allocations;
-    g_peak_reserved = MAX(g_peak_reserved, size + g_registered_bytes);
+    g_peak_reserved = MAX(g_peak_reserved, size + g_resident_reserved);
     return 0;
 }
 
@@ -249,7 +271,7 @@ static id<MTLBuffer> buffer(id<MTLHeap> heap, const void *src, NSUInteger length
     if (heap) {
         result = [heap newBufferWithLength:length options:MTLResourceStorageModeShared];
         if (result && src) memcpy(result.contents, src, length);
-        g_peak_allocated = MAX(g_peak_allocated, heap.currentAllocatedSize + g_registered_allocated);
+        g_peak_allocated = MAX(g_peak_allocated, heap.currentAllocatedSize + g_resident_allocated);
     } else {
         result = src ? [g_device newBufferWithBytes:src length:length options:MTLResourceStorageModeShared]
                      : [g_device newBufferWithLength:length options:MTLResourceStorageModeShared];
@@ -337,7 +359,7 @@ int tir_metal_unit_rows(int kind, const int32_t* x, uint32_t rows, uint32_t n, i
             completed(cb);
             if (*(int32_t*)bf.contents != 0) return 1;
             memcpy(out, bo.contents, count * 4);
-            g_host_copies_out += count * 4;
+            record_readback(count * 4);
             return 0;
         }
     }
@@ -385,7 +407,7 @@ int tir_metal_gdn(const int32_t* s_now, const int32_t* k, const int32_t* v, cons
             completed(cb);
             memcpy(s_next, bn.contents, s_len * 4);
             memcpy(out, bo.contents, hv);
-            g_host_copies_out += s_len * 4 + hv;
+            record_readback(s_len * 4 + hv);
             return 0;
         }
     }
@@ -412,13 +434,13 @@ static id<MTLBuffer> mapped_weight_buffer(const int8_t *weights, const NSUIntege
         bytes = extent;
         extra = held ? 0 : extent;
     }
-    if (g_registered_bytes > g_budget - scratch - extra) {
+    if (g_resident_reserved > g_budget - scratch - extra) {
         // Release our local reference too before admitting the replacement.
         held = nil;
         forget_registrations();
         extra = bytes;
     }
-    if (g_gemv_heap.size > g_budget - g_registered_bytes - extra) release_gemv_buffers();
+    if (g_gemv_heap.size > g_budget - g_resident_reserved - extra) release_gemv_buffers();
     if (held) {
         ++g_registration_hits;
         return held;
@@ -426,14 +448,14 @@ static id<MTLBuffer> mapped_weight_buffer(const int8_t *weights, const NSUIntege
     id<MTLBuffer> w = [g_device newBufferWithBytesNoCopy:(void *)weights length:bytes
                                                options:MTLResourceStorageModeShared deallocator:nil];
     if (!w || w.contents != weights || w.allocatedSize > bytes) return nil;
-    g_peak_reserved = MAX(g_peak_reserved, g_gemv_heap.size + g_registered_bytes + bytes);
-    g_peak_allocated = MAX(g_peak_allocated, g_gemv_heap.currentAllocatedSize + g_registered_allocated + w.allocatedSize);
+    g_peak_reserved = MAX(g_peak_reserved, g_gemv_heap.size + g_resident_reserved + bytes);
+    g_peak_allocated = MAX(g_peak_allocated, g_gemv_heap.currentAllocatedSize + g_resident_allocated + w.allocatedSize);
     if (retain) {
         if (!g_registrations) g_registrations = [NSMutableDictionary new];
         g_registrations[key] = w;
         g_registration_job = job;
-        g_registered_bytes += bytes;
-        g_registered_allocated += w.allocatedSize;
+        g_resident_reserved += bytes;
+        g_resident_allocated += w.allocatedSize;
     }
     *transient = !retain;
     return w;
@@ -484,8 +506,8 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
             }
             if (alias) {
                 g_gemv_aliased_bytes += lengths[0];
-                g_peak_reserved = MAX(g_peak_reserved, v.heap.size + g_registered_bytes + (transient ? w.length : 0));
-                g_peak_allocated = MAX(g_peak_allocated, v.heap.currentAllocatedSize + g_registered_allocated + (transient ? w.allocatedSize : 0));
+                g_peak_reserved = MAX(g_peak_reserved, v.heap.size + g_resident_reserved + (transient ? w.length : 0));
+                g_peak_allocated = MAX(g_peak_allocated, v.heap.currentAllocatedSize + g_resident_allocated + (transient ? w.allocatedSize : 0));
             }
             id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -502,16 +524,85 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
             if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
             completed(cmd);
             memcpy(out, y.contents, lengths[2]);
-            g_host_copies_out += lengths[2];
+            record_readback(lengths[2]);
             return 0;
         }
     }
 }
 
+// Charge the entire heap, including unused tail capacity for subsequent appends.
+static int new_history_page(NSNumber *slot, uintptr_t job, NSUInteger bytes, NSUInteger capacity, TirHistoryPage **result) {
+    id<MTLHeap> storage = nil;
+    int rc = admit(&bytes, 1, &storage);
+    if (rc) return rc;
+    id<MTLBuffer> b = [storage newBufferWithLength:capacity options:MTLResourceStorageModeShared];
+    if (!b) return -2;
+    TirHistoryPage *page = [TirHistoryPage new];
+    page.heap = storage;
+    page.buffer = b;
+    if (!g_history) g_history = [NSMutableDictionary new];
+    g_history[slot] = page;
+    g_registration_job = job;
+    g_history_reserved += storage.size;
+    g_resident_reserved += storage.size;
+    g_resident_allocated += storage.currentAllocatedSize;
+    g_peak_allocated = MAX(g_peak_allocated, g_resident_allocated);
+    *result = page;
+    return 0;
+}
+
+// A history page contains packed i16 values. The canonical host window remains
+// authoritative across rollbacks, sliding windows and reuse of a scratch address.
+static int history_buffers(const int16_t *src, const NSUInteger lengths[3], uintptr_t job, uint64_t key,
+                           id<MTLHeap> *scratch, id<MTLBuffer> *history) {
+    if (job && g_budget) {
+        if (g_registration_job && g_registration_job != job) forget_registrations();
+        NSNumber *slot = @(key);
+        TirHistoryPage *page = g_history[slot];
+        NSUInteger work = heap_size(lengths + 1, 2);
+        if (page && page.buffer.length < lengths[0]) {
+            g_resident_reserved -= page.heap.size;
+            g_resident_allocated -= page.heap.currentAllocatedSize;
+            g_history_reserved -= page.heap.size;
+            [g_history removeObjectForKey:slot];
+            page = nil;
+        }
+        // Keep room for both command buffers. Small histories grow by OS pages.
+        if (work && work < g_budget && g_resident_reserved <= g_budget - work) {
+            if (!page) {
+                NSUInteger capacity = heap_size(lengths, 1);
+                if (capacity && capacity <= g_budget - work - g_resident_reserved) {
+                    int rc = new_history_page(slot, job, lengths[0], capacity, &page);
+                    if (rc) return rc;
+                }
+            }
+            if (page) {
+                int rc = admit(lengths + 1, 2, scratch);
+                if (rc) return rc;
+                NSUInteger prefix = MIN(page.valid, lengths[0]);
+                if (prefix && memcmp(page.buffer.contents, src, prefix)) prefix = 0;
+                NSUInteger changed = lengths[0] - prefix;
+                if (changed) memcpy((uint8_t *)page.buffer.contents + prefix, (const uint8_t *)src + prefix, changed);
+                page.valid = lengths[0];
+                g_history_reused += prefix;
+                g_history_copies += changed;
+                g_host_copies_in += changed;
+                *history = page.buffer;
+                return 0;
+            }
+        }
+    }
+    int rc = admit(lengths, 3, scratch);
+    if (rc) return rc;
+    *history = buffer(*scratch, src, lengths[0]);
+    if (*history) g_history_copies += lengths[0];
+    return *history ? 0 : -2;
+}
+
 // One packed K position tile, copied once across all queries. The host score
 // rows have their original full-history stride, including for the final tile.
 int tir_metal_scores(const int16_t *q, const int16_t *keys, int64_t *scores,
-                     uint32_t width, uint32_t kv, uint32_t group, uint32_t positions, size_t stride) {
+                     uint32_t width, uint32_t kv, uint32_t group, uint32_t positions, size_t stride, uintptr_t job, uint64_t key) {
     @synchronized([NSObject class]) {
         if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_scores || g_scores.maxTotalThreadsPerThreadgroup < 32) return 1;
         @autoreleasepool {
@@ -519,9 +610,9 @@ int tir_metal_scores(const int16_t *q, const int16_t *keys, int64_t *scores,
             NSUInteger lengths[] = {(NSUInteger)positions * kv * width * sizeof(*keys), heads * width * sizeof(*q),
                                     heads * positions * sizeof(*scores)};
             id<MTLHeap> heap = nil;
-            int rc = admit(lengths, 3, &heap);
+            id<MTLBuffer> history = nil;
+            int rc = history_buffers(keys, lengths, job, key, &heap, &history);
             if (rc) return rc;
-            id<MTLBuffer> history = buffer(heap, keys, lengths[0]);
             id<MTLBuffer> queries = buffer(heap, q, lengths[1]);
             id<MTLBuffer> out = buffer(heap, NULL, lengths[2]);
             if (!queries || !history || !out) return -2;
@@ -543,7 +634,7 @@ int tir_metal_scores(const int16_t *q, const int16_t *keys, int64_t *scores,
             const int64_t *result = out.contents;
             for (NSUInteger head = 0; head < heads; ++head)
                 memcpy(scores + head * stride, result + head * positions, positions * sizeof(*scores));
-            g_host_copies_out += lengths[2];
+            record_readback(lengths[2]);
             return 0;
         }
     }
@@ -552,7 +643,7 @@ int tir_metal_scores(const int16_t *q, const int16_t *keys, int64_t *scores,
 // P arrives as a view into [query_head, full_history]. Pack each head's tile
 // directly into the admitted shared buffer; V is already contiguous in time.
 int tir_metal_values(const int32_t *p, const int16_t *v, int64_t *out,
-                     uint32_t width, uint32_t kv, uint32_t group, uint32_t positions, size_t stride, int accumulate) {
+                     uint32_t width, uint32_t kv, uint32_t group, uint32_t positions, size_t stride, int accumulate, uintptr_t job, uint64_t key) {
     @synchronized([NSObject class]) {
         if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_values || g_values.maxTotalThreadsPerThreadgroup < 256) return 1;
         @autoreleasepool {
@@ -560,9 +651,9 @@ int tir_metal_values(const int32_t *p, const int16_t *v, int64_t *out,
             NSUInteger lengths[] = {(NSUInteger)positions * kv * width * sizeof(*v), outputs * sizeof(*out),
                                     heads * positions * sizeof(*p)};
             id<MTLHeap> heap = nil;
-            int rc = admit(lengths, 3, &heap);
+            id<MTLBuffer> history = nil;
+            int rc = history_buffers(v, lengths, job, key, &heap, &history);
             if (rc) return rc;
-            id<MTLBuffer> history = buffer(heap, v, lengths[0]);
             id<MTLBuffer> result = buffer(heap, NULL, lengths[1]);
             id<MTLBuffer> probabilities = buffer(heap, NULL, lengths[2]);
             if (!history || !result || !probabilities) return -2;
@@ -592,7 +683,7 @@ int tir_metal_values(const int32_t *p, const int16_t *v, int64_t *out,
             } else {
                 memcpy(out, partial, lengths[1]);
             }
-            g_host_copies_out += lengths[1];
+            record_readback(lengths[1]);
             return 0;
         }
     }
@@ -623,7 +714,7 @@ int tir_metal_int_exp(const int32_t *input, int32_t *out, uint32_t count) {
             if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
             completed(cmd);
             memcpy(out, dst.contents, bytes);
-            g_host_copies_out += bytes;
+            record_readback(bytes);
             return 0;
         }
     }

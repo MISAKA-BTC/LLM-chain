@@ -14,4 +14,6 @@
 
 **第 1 段階の結果**　M1 Max の QF1 8B で、1 MiB と 8 MiB のデバイス予算の両方でキャッシュ経由の共有、正規の値、予算を確認した。中断時の CPU 再実行も合格。GPU 常駐配置は第 2 段階で別途検証する。[転送量と出力の比較](../../../evidence/palw/pgm1-qf1-runtime/projection-io-plan.json)
 
-**第 2 段階の進捗**　M1 Max で QF1 8B の全投影重み 7,568,097,280 バイトを登録し、連続した 2 回の生成判断で保持を確認した。投影重みの実行中ファイル読込はゼロ。KV はこの試験ではファイル配置であり、GPU 常駐 KV と有界 readback は継続対象。[全投影重みの実測](../../../evidence/palw/pgm1-qf1-runtime/resident-projection-weights.json)
+**第 2 段階の進捗**　M1 Max で QF1 8B の全投影重み 7,568,097,280 バイトを登録し、連続した 2 回の生成判断で保持を確認した。投影重みの実行中ファイル読込はゼロ。この試験の KV はファイル配置。[全投影重みの実測](../../../evidence/palw/pgm1-qf1-runtime/resident-projection-weights.json)
+
+33 トークン入力と 2 回の生成判断で、全投影重みと packed i16 KV を Metal に保持する経路を検証した。各判断で KV の予約は 5,898,240 バイト、明示的な結果読み戻しの最大は 1 コマンド 32 KiB。8 MiB のデバイス予算と KV スピルでも同じ四 Root と Ticket を確認した。[KV 常駐・スピルの比較](../../../evidence/palw/pgm1-qf1-runtime/resident-metal-kv.json)
