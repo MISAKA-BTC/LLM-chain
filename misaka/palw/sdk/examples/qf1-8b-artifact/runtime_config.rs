@@ -14,6 +14,8 @@ struct FileConfig {
     projection_helper: Option<PathBuf>,
     projection_tile_bytes: Option<NonZeroUsize>,
     backend: Backend,
+    #[serde(default)]
+    metal_shared_weights: bool,
     host_budget_mib: NonZeroU64,
     weight_budget_mib: NonZeroU64,
     device_budget_mib: Option<NonZeroU64>,
@@ -40,6 +42,7 @@ pub(super) struct RuntimeConfig {
     pub backend: &'static str,
     pub projection: Option<(PathBuf, NonZeroUsize)>,
     pub gpu_required: bool,
+    pub metal_shared_weights: bool,
     pub host: NonZeroU64,
     pub weight: u64,
     pub device: Option<u64>,
@@ -97,6 +100,9 @@ impl RuntimeConfig {
         if projection.is_none() && cfg.device_budget_mib.is_some_and(|n| n.get() > host) {
             return Err("shared Metal heap exceeds host budget".into());
         }
+        if cfg.metal_shared_weights && !matches!(backend, "metal" | "metal-gqa") {
+            return Err("metal_shared_weights requires an explicit native Metal backend".into());
+        }
         let batch = cfg.prefill_chunk_positions.unwrap_or(NonZeroU32::MIN);
         let kv = match (cfg.kv_ssd_spill, cfg.kv_host_budget_mib, cfg.kv_disk_budget_mib) {
             (true, Some(h), Some(d)) => Some((bytes(h.get())?, bytes(d.get())?)),
@@ -117,6 +123,7 @@ impl RuntimeConfig {
             backend,
             projection,
             gpu_required,
+            metal_shared_weights: cfg.metal_shared_weights,
             host: NonZeroU64::new(bytes(host)?).unwrap(),
             weight: bytes(cfg.weight_budget_mib.get())?,
             device,
@@ -128,7 +135,7 @@ impl RuntimeConfig {
     }
 
     pub fn configure_run<'a>(&'a self, options: &mut RunOptions<'a>) -> Result<()> {
-        if options.gpu_required
+        if options.metal_shared_weights || options.gpu_required
             || options.projection_helper.is_some()
             || options.kv.is_some()
             || options.host_bytes.is_some()
@@ -138,6 +145,7 @@ impl RuntimeConfig {
         {
             return Err("resource options overlap --runtime-config".into());
         }
+        options.metal_shared_weights = self.metal_shared_weights;
         options.gpu_required = self.gpu_required;
         options.projection_helper = self.projection.as_ref().map(|(p, cap)| (p.as_path(), *cap));
         options.projection_pool_limit = self.projection_pool_limit;
@@ -163,6 +171,7 @@ mod tests {
         for extra in [
             "schema = 1",
             "unknown_key = 1",
+            "metal_shared_weights = true",
             "kv_host_budget_mib = 4",
             "kv_ssd_spill = true",
             "prefill_chunk_positions = 2",
@@ -172,6 +181,11 @@ mod tests {
         }
         assert!(RuntimeConfig::parse(&format!("{CPU}device_budget_mib = 1")).is_ok());
         assert!(RuntimeConfig::parse(&format!("{}device_budget_mib = 1", CPU.replace("'auto'", "'cpu'"))).is_err());
+        let shared = format!("{}device_budget_mib = 8\nmetal_shared_weights = true", CPU.replace("'auto'", "'metal-gqa'"));
+        let mut options = RunOptions::default();
+        let config = RuntimeConfig::parse(&shared).unwrap();
+        config.configure_run(&mut options).unwrap();
+        assert!(options.metal_shared_weights);
         for host in ["0", "-1", "32", "9223372036854775807"] {
             assert!(RuntimeConfig::parse(&CPU.replace("4096", host)).is_err(), "{host}");
         }

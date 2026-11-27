@@ -1,0 +1,153 @@
+//! Exclusive staging storage. Only entire dedicated VM pages may be lent to Metal.
+use std::ops::{Deref, DerefMut};
+
+#[derive(Default)]
+pub(crate) struct ProjectionTile {
+    bytes: Vec<u8>,
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pages: Option<Pages>,
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+struct Pages {
+    mapping: std::ptr::NonNull<[u8]>,
+    page_size: usize,
+}
+
+// SAFETY: Pages owns its mapping and exposes mutation only through &mut self.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+unsafe impl Send for Pages {}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+impl Drop for Pages {
+    fn drop(&mut self) {
+        // SAFETY: this is the complete original mapping. Device borrowers are synchronous.
+        unsafe { libc::munmap(self.mapping.as_ptr().cast(), self.mapping.len()) };
+    }
+}
+
+impl ProjectionTile {
+    pub(super) fn new(len: usize) -> Result<Self, String> {
+        let mut tile = Self::default();
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        if len > 0 && crate::fused::metal::metal_shared_weight_staging() {
+            // SAFETY: query the OS page size; only map whole pages within the existing quote.
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            if page > 0 && len.is_multiple_of(page as usize) {
+                // SAFETY: fresh, private anonymous zero-filled storage with no file backing.
+                let p = unsafe {
+                    libc::mmap(
+                        std::ptr::null_mut(),
+                        len,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_PRIVATE | libc::MAP_ANON,
+                        -1,
+                        0,
+                    )
+                };
+                if p != libc::MAP_FAILED {
+                    let ptr = std::ptr::NonNull::new(p.cast::<u8>()).expect("non-null anonymous mapping");
+                    tile.pages = Some(Pages { mapping: std::ptr::NonNull::slice_from_raw_parts(ptr, len), page_size: page as usize });
+                    return Ok(tile);
+                }
+            }
+        }
+        tile.bytes.try_reserve_exact(len).map_err(|_| "cannot allocate projection tile")?;
+        tile.bytes.resize(len, 0);
+        Ok(tile)
+    }
+
+    pub(crate) fn visit<T>(&self, len: usize, visitor: impl FnOnce(&[u8]) -> T) -> T {
+        let chunk = &self[..len];
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        if let Some(p) = &self.pages {
+            // SAFETY: chunk borrows the private mapping under the tile lock through completion.
+            return unsafe { crate::fused::metal::with_mapped_weights(chunk, p.page_size, || visitor(chunk)) };
+        }
+        visitor(chunk)
+    }
+}
+
+impl Deref for ProjectionTile {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        if let Some(p) = &self.pages {
+            // SAFETY: the mapping is live for the borrow.
+            return unsafe { p.mapping.as_ref() };
+        }
+        &self.bytes
+    }
+}
+
+impl DerefMut for ProjectionTile {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        if let Some(p) = &mut self.pages {
+            // SAFETY: the exclusive borrow prevents any concurrent visitor.
+            return unsafe { p.mapping.as_mut() };
+        }
+        &mut self.bytes
+    }
+}
+
+#[cfg(all(test, feature = "metal", target_os = "macos"))]
+#[test]
+fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
+    use crate::fused::metal::{gemv, metal_available, metal_buffer_stats, set_metal_backend, set_metal_buffer_budget};
+    const CHILD: &str = "MISAKA_TEST_METAL_SHARED_WEIGHT_PAGES";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "node::projection_store::tile::shared_projection_pages_follow_the_borrow_and_heap_cap"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    if !metal_available() {
+        return;
+    }
+    set_metal_backend(true).unwrap();
+    crate::fused::metal::set_metal_shared_weight_staging(true);
+    let budget = 128 << 10;
+    set_metal_buffer_budget(budget).unwrap();
+    let mut tile = ProjectionTile::new(512 << 10).unwrap();
+    const K: usize = 4096;
+    const ROWS: usize = 65;
+    let x = vec![3; K];
+    for (offset, value) in [(0, 2u8), (1, 5), (0, 11)] {
+        tile.fill(value);
+        let before = metal_buffer_stats();
+        tile.visit(offset + K * ROWS, |buf| {
+            let buf = &buf[offset..];
+            // SAFETY: i8 and u8 have identical layout, with all bit patterns valid.
+            let weights = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), buf.len()) };
+            let mut out = vec![0; ROWS];
+            assert!(gemv(weights, &x, &mut out, &|| Ok(())).unwrap());
+            assert!(out.iter().all(|&y| y == 3 * i64::from(value) * K as i64));
+        });
+        let after = metal_buffer_stats();
+        assert_eq!(after.gemv_aliased_weight_bytes > before.gemv_aliased_weight_bytes, offset == 0);
+        assert!(after.peak_allocated_bytes <= after.peak_reserved_bytes && after.peak_reserved_bytes <= budget);
+        assert_eq!(after.retained_gemv_heap_bytes, 0);
+    }
+    // Reconfigure between two fenced commands that share the same host mapping.
+    tile.visit(K * ROWS, |buf| {
+        // SAFETY: i8 and u8 have identical layout.
+        let weights = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), buf.len()) };
+        let reduced = std::cell::Cell::new(false);
+        assert!(
+            !gemv(weights, &x, &mut vec![0; ROWS], &|| {
+                if !reduced.get() && metal_buffer_stats().retained_gemv_heap_bytes != 0 {
+                    set_metal_buffer_budget(1).unwrap();
+                    reduced.set(true);
+                }
+                Ok(())
+            })
+            .unwrap()
+        );
+        assert!(reduced.get());
+        assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
+    });
+}

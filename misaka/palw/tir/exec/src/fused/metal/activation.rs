@@ -1,7 +1,27 @@
 //! Keep a fenced device slot live across weight reads of one immutable activation.
 use std::cell::Cell;
 thread_local! {
+    static MAPPED: Cell<Option<(usize, usize, usize)>> = const { Cell::new(None) };
     static CURRENT: Cell<Option<(usize, *const i16, usize)>> = const { Cell::new(None) };
+}
+
+/// # Safety
+/// The slice must lie within one live, dedicated VM mapping. The caller must
+/// prevent writes or unmapping until the synchronous visitor returns.
+#[cfg(feature = "node")]
+pub(crate) unsafe fn with_mapped_weights<T>(weights: &[u8], page: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(usize, usize, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) { MAPPED.set(self.0); }
+    }
+    let start = weights.as_ptr() as usize;
+    let _restore = Restore(MAPPED.replace(Some((start, start + weights.len(), page))));
+    run()
+}
+
+pub(super) fn mapped_page(weights: &[i8]) -> Option<usize> {
+    let ptr = weights.as_ptr() as usize;
+    MAPPED.get().and_then(|(first, end, page)| (first <= ptr && ptr + weights.len() <= end).then_some(page))
 }
 
 pub(super) struct Slot<'a>(&'a mut u8);

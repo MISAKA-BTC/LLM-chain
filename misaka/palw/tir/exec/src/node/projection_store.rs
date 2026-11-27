@@ -7,10 +7,13 @@ use std::{
     sync::Mutex,
 };
 
+mod tile;
+use tile::ProjectionTile;
+
 #[derive(Default)]
 pub(super) struct ProjectionStore {
     pub params: BTreeSet<u16>,
-    pub tile: Mutex<Vec<u8>>,
+    pub tile: Mutex<ProjectionTile>,
     pub prefixes: BTreeMap<(u16, Option<u16>), Vec<u8>>,
     pub layer_cache: Option<Mutex<LayerCache>>,
 }
@@ -155,10 +158,8 @@ impl ProjectionStore {
     }
 
     pub fn allocate(placement: ProjectionPlacement, tile_bytes: u64) -> Result<Self, String> {
-        let mut tile = Vec::new();
         let len = usize::try_from(tile_bytes).map_err(|_| "projection tile exceeds address space")?;
-        tile.try_reserve_exact(len).map_err(|_| "cannot allocate projection tile")?;
-        tile.resize(len, 0);
+        let tile = ProjectionTile::new(len)?;
         let mut prefixes = BTreeMap::new();
         if let Some(bytes) = placement.layer_bytes {
             let len = usize::try_from(bytes).map_err(|_| "layer cache exceeds address space")?;

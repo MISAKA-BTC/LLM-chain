@@ -296,6 +296,7 @@ fn plan(
         "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
     });
     report["kv_spill_logical_io_at_limit"] = json!(pager_traffic(limit)?);
+    report["metal_shared_weights_requested"] = json!(config.is_some_and(|c| c.metal_shared_weights));
     report["scratch_volume_available_bytes"] = json!(scratch_available);
     report["root_only_producer"] = root_only;
     report["numerical_replay"] = json!({
@@ -308,6 +309,7 @@ fn plan(
 
 #[derive(Default)]
 struct RunOptions<'a> {
+    metal_shared_weights: bool,
     gpu_required: bool,
     kv: Option<(u64, u64)>,
     retention: Option<(&'a Path, u64)>,
@@ -387,6 +389,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, ms, rest @ ..] if flag == "--progress-ms" && options.progress_ms.is_none() => {
                     options.progress_ms = Some(ms.parse()?);
+                    rest
+                }
+                [flag, rest @ ..] if flag == "--metal-shared-weights" && !options.metal_shared_weights => {
+                    options.metal_shared_weights = true;
                     rest
                 }
                 [flag, rest @ ..] if flag == "--require-gpu" && !options.gpu_required => {
@@ -607,6 +613,11 @@ fn replay(
     if options.gpu_required && !projection_selected && !misaka_palw_tir_exec::fused::metal::metal_enabled() {
         return Err("QF1 requires a GPU for this run".into());
     }
+    if options.metal_shared_weights && (!misaka_palw_tir_exec::fused::metal::metal_enabled() || weight_budget.is_none()
+        || (options.metal_bytes.is_none() && options.host_bytes.is_none())) {
+        return Err("shared weight staging requires native Metal and bounded weights and heap".into());
+    }
+    misaka_palw_tir_exec::fused::metal::set_metal_shared_weight_staging(options.metal_shared_weights);
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
     let ids = prompt::open(input, limit, job_deadline)?;
     let prompt = u32::try_from(ids.len())?;
@@ -763,6 +774,7 @@ fn replay(
                 "cpu_retry_position": state.cpu_retry.map(|r| r.position),
                 "cpu_retry_reason": state.cpu_retry.map(|r| format!("{:?}", r.reason)), "reason": error,
             });
+            row["process_gemv_aliased_weight_bytes"] = json!(heap.as_ref().map(|s|s.gemv_aliased_weight_bytes));
             if let Some(p) = projection {
                 row["wgpu_projection_transfers"] = projection_transfers(p);
                 row["wgpu_worker_device"] = worker_device_info(p);
@@ -855,6 +867,7 @@ fn replay(
         "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
         "metal_command_metrics": (metal_launches > 0).then(||json!({
             "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
+            "gemv_aliased_weight_bytes":metal.gemv_aliased_weight_bytes,
             "gemv_weight_copy_bytes":metal.gemv_weight_copy_bytes, "gemv_activation_copy_bytes":metal.gemv_activation_copy_bytes,
             "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"mean_gpu_command_ns":metal.gpu_time_ns.checked_div(metal.timed_commands),"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
         })),
@@ -892,6 +905,7 @@ fn replay(
             "retention": options.retention.and_then(|(dir, _)| filesystem_device(dir))
         }
     });
+    report["metal_shared_weights_requested"] = json!(options.metal_shared_weights);
     report["prompt_token_ids_root"] = json!(answer.prompt_token_ids_root.to_string());
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
@@ -1149,8 +1163,8 @@ fn main() -> Result<()> {
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex>] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>]] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex>] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>]] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",

@@ -988,9 +988,9 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
         };
         for first in (cached_rows..rows as usize).step_by(batch) {
             let count = batch.min(rows as usize - first);
-            let chunk = &mut tile[..count * k as usize];
-            read(first as u64 * k, chunk)?;
-            visit(chunk)?;
+            let len = count * k as usize;
+            read(first as u64 * k, &mut tile[..len])?;
+            tile.visit(len, &mut *visit)?;
         }
         self.check_unmodified().map_err(missing)?;
         Ok(true)

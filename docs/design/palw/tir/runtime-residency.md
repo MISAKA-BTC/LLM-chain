@@ -375,6 +375,17 @@ Weight bytes served from the host cache still count when copied to Metal.
 Progress also reports shared-to-host readback. These process counters include
 the startup kernel checks. [Streamed projection measurements](../../../evidence/palw/pgm1-qf1-runtime/metal-streamed-activation.json)
 
+On unified-memory Metal, `--metal-shared-weights` opts into shared staging
+for streamed projection tiles. With a runtime configuration, use
+`metal_shared_weights = true` and select `metal`, `metal-gqa` or
+`gpu-required`. The host weight budget covers the staging mapping.
+The device cap covers the pages visible to the current command and its
+activation/output heap. The runtime lends complete pages until the command
+finishes. Host cache slices and unaligned tails use the copying path.
+`gemv_aliased_weight_bytes` counts bytes bound this way across dispatches.
+The option is off by default; transfer savings and elapsed time depend on
+the heap size and workload.
+
 CPU MatMul checks the execution control between batches of at most
 4,194,304 multiply-accumulates on the fast 64-bit path and 65,536 on the
 wide or checked path. A single longer dot product is split across checks;

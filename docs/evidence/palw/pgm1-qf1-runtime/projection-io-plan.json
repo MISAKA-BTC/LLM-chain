@@ -96,5 +96,54 @@
     "projection_file_read_bytes": 34765537280,
     "projection_host_cache_hit_bytes": 1207959552,
     "scope": "Same QF1 input and external Ticket as short_final_chunk. Host cache explicitly capped at 32 MiB. Both logical weight sources matched the header quote for this configuration; their sum matched measured Metal GEMV weight copies after the startup check."
+  },
+  "shared_staging_replay": {
+    "scope": "Same M1 Max verifier, input, output, weight/cache budgets and external Ticket as metal_weight_transfers. Compared all four roots, Stop and Readout. Each heap/mode pair ran once with concurrent host workloads. Elapsed times include numerical execution and trace sealing, and exclude artifact opening.",
+    "cases": [
+      {
+        "heap_budget_bytes": 1048576,
+        "shared_staging": false,
+        "execution_ms": 20087,
+        "heap_peak_reserved_bytes": 1048576,
+        "heap_peak_allocated_bytes": 1048576,
+        "gemv_weight_copy_bytes": 35973498882,
+        "gemv_aliased_weight_bytes": 0,
+        "gemv_activation_copy_bytes": 13289474,
+        "fallbacks": 0
+      },
+      {
+        "heap_budget_bytes": 1048576,
+        "shared_staging": true,
+        "execution_ms": 22093,
+        "heap_peak_reserved_bytes": 1048576,
+        "heap_peak_allocated_bytes": 1048576,
+        "gemv_weight_copy_bytes": 6664292354,
+        "gemv_aliased_weight_bytes": 29309206528,
+        "gemv_activation_copy_bytes": 116525058,
+        "fallbacks": 0
+      },
+      {
+        "heap_budget_bytes": 8388608,
+        "shared_staging": false,
+        "execution_ms": 13278,
+        "heap_peak_reserved_bytes": 4194304,
+        "heap_peak_allocated_bytes": 4194304,
+        "gemv_weight_copy_bytes": 35973498882,
+        "gemv_aliased_weight_bytes": 0,
+        "gemv_activation_copy_bytes": 13289474,
+        "fallbacks": 0
+      },
+      {
+        "heap_budget_bytes": 8388608,
+        "shared_staging": true,
+        "execution_ms": 15573,
+        "heap_peak_reserved_bytes": 8372224,
+        "heap_peak_allocated_bytes": 8372224,
+        "gemv_weight_copy_bytes": 6239619074,
+        "gemv_aliased_weight_bytes": 29733879808,
+        "gemv_activation_copy_bytes": 115034114,
+        "fallbacks": 0
+      }
+    ]
   }
 }
