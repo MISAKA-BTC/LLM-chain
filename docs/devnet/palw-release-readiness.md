@@ -37,9 +37,20 @@ python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py
 scripts/palw-devnet storage --home "$HOME/.local/share/misaka-tfo3-award/network-s3"
 ```
 
-P0の残件はVM、モデル、Cargo、一時領域、各homeを横断する容量予約と復元点の依存確認。P2で保持理由ごとのpin・解放と実媒体回収を検証し、P3で受賞・決済・公開反証をpruned構成で照合する。DAA 8602世代と未決済の権利、元期限、署名情報を保全する。
+`eddcbe0c4` で同じOSユーザー・volumeのdevnetのinit/up/snapshot/restoreを排他化した。VM保存・モデル変換・ビルドも下記入口で要求増分と最低空きを照合し、foregroundジョブ終了まで予約を保持できる。入口を通らない外部プロセスと、実行中に見積もりを超える書込みにはOS quotaは掛からない。S3共有モデル参照の実体はmodel 180,336,320 bytes、tokenizer 2,104,556 bytes。このworktreeのCargo targetは測定時の `du -sk target` で16,042,592 KiB。
+
+```sh
+python3 scripts/drills/palw_devnet_volume.py --destination . --min-free-bytes 0 --peak-growth-bytes 1 -- /usr/bin/true
+python3 scripts/drills/measure_devnet_snapshot_rotation.py --volume-directory .
+```
+
+`48e1e71f2`・`eb18577c6` では、既存homeのvalidator署名・precommit、round producerの最終署名round、TB1曝露journalが復元先と異なる場合、切替前に停止する。外部holderや元home喪失後の履歴は独立に保全が必要。devnet管理34件、2.738秒、終了コード0。`1eaff6283` の短時間fixtureは各8 MiBの独立データ3世代を作り、退役直前のファイル割当33,599,488 bytes、直後25,198,592 bytes、volume実空き11,093,467,136→11,101,868,032 bytes（+8,400,896）。保持2世代の署名履歴一致、終了コード0。S3の実世代を削除した結果ではない。
+
+P0の残件は既存VM生成経路の予約への接続、保存理由・復元点の依存確認、外部復元世代を含む総量予算の検証。P2で保持理由ごとのpin・解放と実媒体回収を検証し、P3で受賞・決済・公開反証をpruned構成で照合する。DAA 8602世代と未決済の権利、元期限、署名情報を保全する。
 
 ### Step 1（Round 22）進行中
+
+- `4a04b2015` は廃止審査対象のlotごとに、減額予定を順に適用した後の原資予約額とbond元本残高を算出する。同一bondに属するPanelとMinerの用途分離、対象モデル外の資金、既存登録lotを短時間fixtureで確認した。coreの `bmr1` 10件が0.51秒、終了コード0。実際のCourt回収と支払・burnは未接続。
 
 - `3859d0c34` は `consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs` を更新。隔離genesisの通常ブロックテンプレートと選択状態のfoldで、測定参照あり・なしの両方について、同一モデルの初回登録、MOE3市場の原子作成、登録者担保lotを照合した。2票のcarrierと3票のNOでは登録・市場が成立せず、期限切れ・kernel不一致の提案は開かれなかった。genesisモデルの停止・解除、登録差分の逆適用、DBのcheckpointからのコールド再起動、再承認時の市場の一意性も確認した。
 - `85316cfe3` は測定参照ありのfixtureで選択枝を A→B→A に切り替えた。別枝で登録取引と同じ手数料入力を使用し、受信側がモデル・市場・登録者lotを巻き戻したことを確認した。元の枝が再選択されたときは承認・市場・lotが復元され、枝を生成したノードとstate rootが一致した。
