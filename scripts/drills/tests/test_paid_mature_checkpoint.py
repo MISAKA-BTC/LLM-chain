@@ -38,11 +38,23 @@ class MatureCheckpointTests(unittest.TestCase):
         terms = dict(decode_limit=1, max_leaves=1, deadline_exclusive=20, quote_deadline=10, limits={}, price_limits={},
                      fee_cap=100, job=str(job_path), tokenizer=str(tokenizer), artifact=str(self.artifact))
         payload = dict(bootstrap={}, matureState={'tip': 'terminal', 'genesis': 'fixture'}, nodeMeta={}, clockMs=0)
-        seal(SimpleNamespace(work=self.source, job=terms), payload)
+        seal(SimpleNamespace(work=self.source, data_root=self.source, job=terms), payload)
         self.resume = SimpleNamespace(work=root / 'new-report', job=terms)
 
     def test_reuses_the_same_artifact_and_custody(self):
         self.assertEqual(open_checkpoint(self.resume, self.source)['initialTip'], 'terminal')
+
+    def test_seal_after_resume_keeps_original_custody_and_latest_clock(self):
+        report = self.source.parent / 'resumed'
+        report.mkdir()
+        for name in ('paid-bootstrap.json', 'paid-final', 'clock'):
+            (self.source / name).rename(report / name)
+        payload = dict(bootstrap={}, matureState={'tip': 'terminal', 'genesis': 'fixture'}, nodeMeta={}, clockMs=0)
+        seal(SimpleNamespace(work=report, data_root=self.source, job=self.resume.job), payload)
+        self.assertEqual(open_checkpoint(self.resume, report)['dataRoot'], str(self.source))
+        (self.source / 'db-2/private/palw-panel/journal').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'signing journals'):
+            open_checkpoint(self.resume, report)
 
     def test_modified_artifact_at_the_same_path_is_rejected(self):
         self.artifact.write_bytes(b'other')
