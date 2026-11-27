@@ -162,7 +162,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         "{}",
         json!({"sourceBlock":source,"awardBlock":award,"sourceCoinbase":source_tx.id(),"fundingTx":award_tx.id(),
         "fundingIndex":index,"outputSompi":output.value,"allocatedSompi":cash,"sourceSubsidy":worker.subsidy,
-        "script":faster_hex::hex_string(script.script()),"close":reference.close,"slot":reference.slot})
+        "script":faster_hex::hex_string(script.script()),"scriptPublicKey":script,"close":reference.close,"slot":reference.slot})
     );
     Ok(())
 }

@@ -30,7 +30,7 @@ def read_state(args, peers, block, command, fields):
     return capture, result
 
 
-def funding_output(args, peers, award):
+def funding_output(args, peers, award, tip):
     source, block = hash64(award['source']), hash64(award['awardBlock'])
     bodies = []
     for block_hash in (source, block):
@@ -42,10 +42,29 @@ def funding_output(args, peers, award):
         args.reader.resolve(), '--read-moe3-funding', args.config.resolve(), source, block, args.claim, args.attempt,
         args.reservation, str(award['coinbaseSompi'])
     ], input=json.dumps(bodies, separators=(',', ':')).encode(), timeout=60)
-    for peer in peers[1:]:
+    funding = json.loads(raw)
+    outpoint = f"{funding['fundingTx']}:{funding['fundingIndex']}"
+    child = None
+    entry = None
+    for peer in peers:
         require(block_read(peer, block)['verboseData']['selectedParentHash'] == source,
                 'peer disagrees on award funding parent')
-    return json.loads(raw)
+        suffix = chain_read(peer, block, 4096, tip=tip)
+        require(suffix['addedChainBlockHashes'], 'funding output has no selected acceptance yet')
+        accepting = suffix['addedChainBlockHashes'][0]
+        require(child is None or child == accepting, 'peers disagree on funding acceptance')
+        child = accepting
+        accepted = [r for r in suffix['acceptedTransactionIds'] if r['acceptingBlockHash'] == child]
+        require(len(accepted) == 1 and accepted[0]['acceptedTransactionIds'].count(funding['fundingTx']) == 1,
+                'funding coinbase was not accepted exactly once')
+        view = rfc12_state_value(peer, [outpoint])
+        required = dict(amount=funding['outputSompi'], scriptPublicKey=funding['scriptPublicKey'], isCoinbase=True,
+                        blockDaaScore=block_read(peer, child)['header']['daaScore'])
+        require(view['virtualSelectedParent'] == tip and view['pointStates'][outpoint] == required,
+                'funding UTXO differs from the accepted award coinbase')
+        require(entry is None or entry == required, 'peers disagree on the accepted funding output')
+        entry = required
+    return dict(**funding, acceptingBlock=child, outpoint=outpoint, utxoAtTip=entry)
 
 
 def service_outputs(args, peers, award, funding, tip):
@@ -192,7 +211,7 @@ def observe(args):
         require(terminal == award['awardBlock'] or before_cut['parent'] == award['awardBlock'],
                 'market fill is outside the original award or its single retry block')
         check_trade(before, after, award)
-        funding = funding_output(args, peers, award)
+        funding = funding_output(args, peers, award, tip)
         services = service_outputs(args, peers, award, funding, tip)
         settlement = settled_payments(peers, tip, services)
         require(sinks() == selected, 'selected tip moved during capture')
