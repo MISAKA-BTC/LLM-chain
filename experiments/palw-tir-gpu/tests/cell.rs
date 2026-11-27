@@ -78,6 +78,8 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
         if n_occ < 3 {
             continue;
         }
+        assert!(device.cell_stepper(&plan, &tp, 0..0).is_err());
+        assert!(device.cell_stepper(&plan, &tp, 0..n_occ + 1).is_err());
         for s in [2usize, 3] {
             for occ in cuts(n_occ, s) {
                 // The carry-in of a cell [a, b) with a > 0: the carry-out of occurrence a - 1 at each position, from the CPU
@@ -90,6 +92,10 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
                     refused += 1;
                     continue;
                 };
+                if occ != (0..n_occ) {
+                    assert!(gpu.step_cell(tokens[0], 0..n_occ, &[], &mut Collect::default()).is_err());
+                }
+                let touched = plan.cell_state_instances(&occ).unwrap();
                 cells += 1;
                 for (a, tok) in tokens.iter().enumerate() {
                     let carry_in = match prefix.as_mut() {
@@ -106,7 +112,7 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
                             if occ.end == n_occ {
                                 assert_eq!(cpu.logits_lanes(), gpu.logits_lanes(), "{name} {occ:?} position {a}: the logits row");
                             }
-                            for inst in &plan.instances {
+                            for (k, inst) in plan.instances.iter().enumerate() {
                                 // The cell's own instances: those some occurrence of the cell reads (Fixed) — lanes after the write.
                                 if let StateKind::Fixed { .. } = inst.kind {
                                     let n: usize = inst.shape.iter().product::<usize>().max(1);
@@ -115,8 +121,9 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
                                         cpu.fixed_lanes(inst.state, inst.layer, 0, n, &mut lc),
                                         gpu.fixed_lanes(inst.state, inst.layer, 0, n, &mut lg),
                                     );
-                                    // An instance no occurrence of the cell touched is initial on both (or absent): compare when both answer.
-                                    if ec.is_ok() && eg.is_ok() {
+                                    assert_eq!(ec.is_ok(), touched.contains(&k));
+                                    assert_eq!(eg.is_ok(), touched.contains(&k));
+                                    if touched.contains(&k) {
                                         assert_eq!(lc, lg, "{name} {occ:?} position {a}: Fixed {:?}", (inst.state, inst.layer));
                                     }
                                 }

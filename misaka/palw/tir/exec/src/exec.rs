@@ -830,7 +830,7 @@ impl<'a> TirExecutor<'a> {
     /// successful step).
     pub fn fixed_value(&self, j: u16, layer: Option<u16>) -> Option<Slice<'_>> {
         let k = self.plan.instance(j, layer)? as usize;
-        matches!(self.plan.instances[k].kind, StateKind::Fixed { .. }).then(|| self.run.fixed[k].slice())
+        (matches!(self.plan.instances[k].kind, StateKind::Fixed { .. }) && !self.run.fixed[k].is_empty()).then(|| self.run.fixed[k].slice())
     }
 
     /// Borrow the successful current state without exporting or converting its

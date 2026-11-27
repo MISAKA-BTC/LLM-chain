@@ -18,7 +18,8 @@
 //! **Failures** are reported as the CPU executor reports them: the first failing node in slot order,
 //! and within it the first failing element (the status words of [`crate::kernels`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use misaka_palw_tir::program::StateKind;
@@ -96,7 +97,8 @@ pub struct GpuExecutor<'a> {
     plan: &'a TirPlan,
     occ_plans: Vec<BlockPlan>,
     dparams: BTreeMap<(u16, Option<u16>), Val>,
-    consts: Vec<Val>,
+    consts: Vec<Option<Val>>,
+    cell_scope: Option<Range<usize>>,
     pos: u32,
     fixed: Vec<Option<DevTensor>>,
     fixed_next: Vec<Option<DevTensor>>,
@@ -139,37 +141,39 @@ impl<'a> GpuExecutor<'a> {
     /// nothing else — a shard seat holds its own layers' weights. An instance an occurrence outside `occ` reads is never read
     /// by [`Self::step_cell`] over `occ`.
     pub fn new_cell(dev: &'a GpuDevice, plan: &'a TirPlan, params: &'a TirParams<'a>, occ: std::ops::Range<usize>) -> TirResult<Self> {
-        let mut only: std::collections::BTreeSet<(u16, Option<u16>)> = Default::default();
-        for (o, &(block, layer)) in plan.occurrences.iter().enumerate() {
-            if !occ.contains(&o) {
-                continue;
-            }
-            for n in &plan.program.blocks[block as usize].nodes {
-                for r in &n.inputs {
-                    if let Ref::Param(j) = r {
-                        let l = if plan.program.params[*j as usize].per_layer { layer } else { None };
-                        if !params.has(*j, l) {
-                            return Err(missing(format!("param {} (layer {l:?}): the cell's occurrence {o} reads it", plan.program.params[*j as usize].name)));
-                        }
-                        only.insert((*j, l));
-                    }
-                }
-            }
-        }
-        Self::build(dev, plan, params, Some(&only))
+        Self::build(dev, plan, params, Some(occ))
     }
 
     fn build(
         dev: &'a GpuDevice,
         plan: &'a TirPlan,
         params: &'a TirParams<'a>,
-        only: Option<&std::collections::BTreeSet<(u16, Option<u16>)>>,
+        cell_scope: Option<Range<usize>>,
     ) -> TirResult<Self> {
+        let touched = cell_scope.as_ref().map(|scope| plan.cell_state_instances(scope)).transpose()?;
+        let mut cell_params = BTreeSet::new();
+        let mut cell_consts = BTreeSet::new();
+        if let Some(scope) = &cell_scope {
+            for &(block, layer) in &plan.occurrences[scope.clone()] {
+                for node in &plan.program.blocks[block as usize].nodes {
+                    for input in &node.inputs {
+                        match *input {
+                            Ref::Param(j) => {
+                                let l = if plan.program.params[j as usize].per_layer { layer } else { None };
+                                cell_params.insert((j, l));
+                            }
+                            Ref::Const(j) => { cell_consts.insert(j as usize); }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
         let occ_plans = plan.refine(&|j, l| params.range(j, l));
         let max = dev.limits.max_storage_buffer_binding_size as usize;
         let mut dparams = BTreeMap::new();
         for &(j, layer) in &plan.param_instances {
-            if only.is_some_and(|set| !set.contains(&(j, layer))) {
+            if cell_scope.is_some() && !cell_params.contains(&(j, layer)) {
                 continue;
             }
             let s = params.get(j, layer).ok_or_else(|| missing(format!("param {j} at {layer:?}")))?;
@@ -187,18 +191,25 @@ impl<'a> GpuExecutor<'a> {
             .consts
             .iter()
             .zip(&plan.program.consts)
-            .map(|(b, c)| {
+            .enumerate()
+            .map(|(i, (b, c))| {
+                if cell_scope.is_some() && !cell_consts.contains(&i) { return None; }
                 let shape: Vec<usize> = c.shape.iter().map(|d| *d as usize).collect();
-                match Form::computed(b.dtype()) {
+                Some(match Form::computed(b.dtype()) {
                     Some(f) => Val::Dev(dev.upload(b.slice(), f, &shape)),
                     None => Val::Host(Arc::new(b.clone()), Layout::contiguous(&shape)),
-                }
+                })
             })
             .collect();
         let n = plan.instances.len();
         let mut fixed = Vec::with_capacity(n);
         let mut hist = Vec::with_capacity(n);
-        for inst in &plan.instances {
+        for (k, inst) in plan.instances.iter().enumerate() {
+            if touched.as_ref().is_some_and(|set| !set.contains(&k)) {
+                fixed.push(None);
+                hist.push(None);
+                continue;
+            }
             let form = Form::computed(inst.dtype).expect("states are i8, i16 or i32");
             match inst.kind {
                 StateKind::Fixed { .. } => {
@@ -234,6 +245,7 @@ impl<'a> GpuExecutor<'a> {
             dev,
             plan,
             occ_plans,
+            cell_scope,
             dparams,
             consts,
             pos: 0,
@@ -267,6 +279,9 @@ impl<'a> GpuExecutor<'a> {
     /// Run a prefill body without the stateless post block, or a full decision
     /// position including logits. A successful body leaves no logits to consume.
     pub fn step_opt(&mut self, token: u32, sink: &mut dyn StepSink, run_post: bool) -> TirResult<()> {
+        if self.cell_scope.is_some() {
+            return Err(TirError::new(TirErrorKind::Operand, "a cell executor must use step_cell within its scope"));
+        }
         let end = self.plan.occurrences.len() - usize::from(!run_post);
         self.step_range(token, 0..end, Vec::new(), sink)?;
         if !run_post {
@@ -288,7 +303,7 @@ impl<'a> GpuExecutor<'a> {
         sink: &mut dyn StepSink,
     ) -> TirResult<Vec<Vec<i128>>> {
         let n = self.plan.occurrences.len();
-        if occ.start >= occ.end || occ.end > n {
+        if occ.start >= occ.end || occ.end > n || self.cell_scope.as_ref().is_some_and(|scope| occ.start < scope.start || occ.end > scope.end) {
             return Err(TirError::new(TirErrorKind::Operand, format!("a cell of occurrences {occ:?} of {n}")));
         }
         let mut initial: Vec<Val> = Vec::new();
@@ -549,7 +564,7 @@ impl<'a> GpuExecutor<'a> {
                 let l = if p.params[j as usize].per_layer { layer } else { None };
                 self.dparams.get(&(j, l)).cloned().ok_or_else(|| missing(format!("param {j} at {l:?}")))?
             }
-            Ref::Const(j) => self.consts[j as usize].clone(),
+            Ref::Const(j) => self.consts[j as usize].clone().ok_or_else(|| missing(format!("const {j}")))?,
             Ref::State(j) => {
                 let inst = self.plan.instance(j, layer).ok_or_else(|| missing(format!("state {j} at {layer:?}")))?;
                 Val::Dev(self.fixed[inst as usize].clone().ok_or_else(|| missing(format!("state {j}")))?)
