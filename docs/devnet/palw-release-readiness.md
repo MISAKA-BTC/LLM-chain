@@ -237,6 +237,10 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 実装の再監査後にローカル検証を再開。Python短時間試験の初回437件は5件失敗。3件は今回のmacOSで一時パスの別名を解決する前のmockが割当に値を返さなかったため、 `c1b81e890` でfixtureのパスを正規化して再実行した。ほか2件は一括ビルドのボリュームロックが先に取得されていたため、ビルド中の再試行から除いた。新しいcheckpointの3件を含む他438件は9.044秒、終了0。
 
+再監査後の現行版で3本を一括リンク。上記のlocked/offlineコマンドをRust 1.93.0、debug情報・incremental無効、2 worker、実空き下限12 GiB・増加枠12 GiBで実行し、14分03秒、終了0。開始実空き32,852,803,584 B、最低28,073,500,672 B、最大減少4,779,302,912 B。private node `--help` と `tb1-ready-fixture --describe-paid-plan fow1-paid-qf1-v1 --quorum` は終了0。SHA-256はprivate node `2392b4ad69863b53b7bafd97c098ba602a4565a57431a83ee2647fb246eb4bd0`、TB1 fixture `ca5b224e1c92a097c333941312ada7aa78b7633fbd181099977d1eb12e329781`、停止DB reader `af073c50cdf910a528ad1d11e1fc8ca1c739b2a8259423d13c3b4238063ba5b7`。
+
+ビルド後、`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を単独再実行し、440件成功、10.321秒、終了0。最初の全件再試行では短い履歴時計のfixture 2件が2秒枠でtimeoutし、再実行で成功した。3ピアの実起動・自然成熟・新規受賞および媒体の継続負荷を確認する段階は別途残る。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
