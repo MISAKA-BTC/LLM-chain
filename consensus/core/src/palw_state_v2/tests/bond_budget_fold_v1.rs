@@ -2139,6 +2139,20 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     assert!(escrow(&mined, lead_id, lot.index, lot.remaining).is_ok());
     assert!(escrow(&mined, h64(82), lot.index, 1).is_err());
     assert!(escrow(&mined, lead_id, lot.index + 1, 1).is_err());
+    // Release the live claim's two obligations while its priced budget remains open.
+    let mut closed = TransitionBuilder::new(&mined, &p, false, false, false, false, &extras);
+    bmr1::producer::principal(&mut closed, lead_id, lead, false).unwrap();
+    let reserved = closed.state.bmr1_source(lead.bond).unwrap().reserved;
+    let collateral = closed.state.bond(&lead.bond).unwrap().collateral;
+    let judgement = palw_court_conviction_offence_id_v1(&lead.bond.0, &lead_id);
+    assert!(reserved > lot.remaining && lot.remaining > 0);
+    assert_eq!(bmr1::producer::collect_post_final(&mut closed, lead_id, lead.bond, judgement, bond_key(2),
+        u128::from(reserved), 102).unwrap(), Some(reserved));
+    let receipt = closed.state.bmr1_court_collection(judgement).unwrap();
+    assert_eq!(u128::from(receipt.finder_allocation), u128::from(reserved) * 49 / 100);
+    assert_eq!(receipt.initial_burn + receipt.finder_allocation, reserved);
+    assert_eq!(closed.state.bond(&lead.bond).unwrap().collateral, collateral - reserved);
+    assert_eq!(closed.state.bmr1_producer_tail(lead.bond, 102).unwrap(), 0);
     let mut split = lead.clone();
     split.escrowed_reward /= 2;
     let mut staged = TransitionBuilder::new(&mined, &p, false, false, false, false, &extras);

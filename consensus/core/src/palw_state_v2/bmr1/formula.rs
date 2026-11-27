@@ -221,6 +221,33 @@ pub(in crate::palw_state_v2) fn bind_budget(
     write(builder, bond, id, row)
 }
 
+/// After the live escrow releases, its original budget can still own a
+/// priced principal. A review may also retain a detached, uncollectible tail.
+pub(super) fn court_budget_lot(
+    state: &PalwChainStateV2, bond: PalwBondKeyV2, id: Hash64,
+) -> Result<Option<(Lot, u64)>, PalwStateV2Error> {
+    let Some(row) = read(state, bond, id)? else { return Ok(None) };
+    if row.live != 0 || row.budget == 0 || state.bmr1_retirement(row.model).is_some() { return Ok(None); }
+    let lot = state.bmr1_lot(bond, row.index).ok_or(INVALID)?;
+    if lot.model != row.model || !lot.held || lot.remaining < row.budget { return Err(INVALID); }
+    Ok(Some((lot, row.budget)))
+}
+
+pub(super) fn settle_court_budget_lot(
+    builder: &mut TransitionBuilder<'_>, id: Hash64, mut lot: Lot, debit: u64,
+) -> Result<Lot, PalwStateV2Error> {
+    let mut row = read(&builder.state, lot.funding, id)?.ok_or(INVALID)?;
+    if row.index != lot.index || row.live != 0 || lot.model != row.model { return Err(INVALID); }
+    row.budget = row.budget.checked_sub(debit).ok_or(INVALID)?;
+    if lot.remaining == 0 {
+        builder.write_kernel_row(TABLE, owner(lot.funding, lot.index), None)?;
+        row.index = 0;
+        lot.held = false;
+    }
+    write(builder, lot.funding, id, row)?;
+    Ok(lot)
+}
+
 pub(super) fn end_budget(builder: &mut TransitionBuilder<'_>, bond: PalwBondKeyV2, id: Hash64) -> Result<(), PalwStateV2Error> {
     let Some(mut row) = read(&builder.state, bond, id)? else { return Ok(()) };
     if row.budget == 0 {

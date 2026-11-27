@@ -251,50 +251,84 @@ impl PalwChainStateV2 {
 pub(in crate::palw_state_v2) fn collect_post_final(
     builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, offence: Hash64, challenger: PalwBondKeyV2, tier: u128, now: u64,
 ) -> Result<Option<u64>, PalwStateV2Error> {
-    let Some(lot) = lot(&builder.state, id, bond)? else {
+    let fixed = lot(&builder.state, id, bond)?;
+    let priced = formula::court_budget_lot(&builder.state, bond, id)?;
+    let Some(first) = fixed.or(priced.map(|(lot, _)| lot)) else {
         return Ok(indexed_contract(&builder.state, id).then_some(0));
     };
     let invalid = || PalwStateV2Error::DeltaMismatch("inconsistent BMR1 post-Final Court principal");
     let k = pending_key(bond, id);
     let route = builder.state.kernel_route.as_ref().ok_or_else(invalid)?;
-    let Some((model, amount)) = route.aux_row::<(Hash64, u64)>(TABLE, &k) else { return Ok(Some(0)) };
     let until: Option<u64> = route.aux_row(TABLE, &key(b'i', &id.as_bytes()));
-    if until.is_some_and(|expiry| now >= expiry) || builder.state.bmr1_retirement(model).is_some() {
+    let model = first.model;
+    if until.is_some_and(|expiry| now >= expiry) || builder.state.bmr1_retirement(model).is_some()
+        || builder.state.consumed_offence(&offence).is_some() || builder.state.bmr1_court_collection(offence).is_some() {
         return Ok(Some(0));
-    }
-    if model != lot.model || amount != lot.remaining || !lot.held {
-        return Err(invalid());
     }
     let ceiling = u64::try_from(tier).unwrap_or(u64::MAX);
-    let source = builder.state.bmr1_source(bond).ok_or_else(invalid)?;
-    let backing = builder.state.bond(&bond).ok_or_else(invalid)?;
-    let debit = source.collectible(lot, backing.collateral).map_err(|_| invalid())?.min(ceiling);
-    if debit == 0 || builder.state.consumed_offence(&offence).is_some() || builder.state.bmr1_court_collection(offence).is_some() {
-        return Ok(Some(0));
+    let mut source = builder.state.bmr1_source(bond).ok_or_else(invalid)?;
+    let collateral = builder.state.bond(&bond).ok_or_else(invalid)?.collateral;
+    let mut lots = Vec::with_capacity(2);
+    if let Some((pending_model, amount)) = route.aux_row::<(Hash64, u64)>(TABLE, &k) {
+        let lot = fixed.ok_or_else(invalid)?;
+        if pending_model != model || amount != lot.remaining || !lot.held { return Err(invalid()); }
+        lots.push((Duty::Producer, lot, amount));
     }
-    let duty = CourtLot { duty: Duty::Producer, bond, index: lot.index, maximum: debit };
+    if let Some((lot, budget)) = priced {
+        lots.push((Duty::Escrow, lot, budget));
+    }
+    let mut balance = ceiling;
+    let mut debits = Vec::with_capacity(lots.len());
+    let mut duties = Vec::with_capacity(lots.len());
+    for (duty, lot, maximum) in lots {
+        let debit = source.collectible(lot, collateral).map_err(|_| invalid())?.min(maximum).min(balance);
+        if debit > 0 {
+            duties.push(CourtLot { duty, bond, index: lot.index, maximum: debit });
+            debits.push((duty, lot, debit));
+            balance -= debit;
+        }
+    }
+    let Some(&(_, opening, _)) = debits.first() else { return Ok(Some(0)) };
     // Bind the named Court reporter used by the reward fold to this source authorization.
     use sha3::{Digest, Sha3_512};
     let distribution = Hash64::from_bytes(Sha3_512::new()
         .chain_update(b"MISAKA/private/BMR1/court-named-finder/v1")
         .chain_update(borsh::to_vec(&challenger).expect("fixed Court challenger"))
         .finalize().into());
-    let (plan, terms) = builder.state.bmr1_court_recovery_plan(offence, distribution, id, model, lot.owner, lot.purpose, ceiling, &[duty])
+    let (plan, mut settled) = builder.state.bmr1_court_recovery_plan(offence, distribution, id, model, first.owner, first.purpose, ceiling, &duties)
         .map_err(|_| invalid())?;
-    let (settled, next_source, next_lot, split) = terms.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
-    if let Some(review) = review_hold::scheduled_case(&builder.state, model) {
-        review_hold::collect_held(builder, review, lot, debit)?;
+    let mut finder_allocation = 0;
+    let mut initial_burn = 0;
+    let mut evidence = Vec::with_capacity(debits.len());
+    for (duty, lot, debit) in debits {
+        let (offence, next_source, mut next_lot, split) = settled.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
+        if let Some(review) = review_hold::scheduled_case(&builder.state, model) {
+            review_hold::collect_held(builder, review, lot, debit)?;
+        }
+        if matches!(duty, Duty::Escrow) {
+            next_lot = formula::settle_court_budget_lot(builder, id, next_lot, debit)?;
+        } else {
+            builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&(model, next_lot.remaining)))?;
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, lot.index), Some(&next_lot))?;
+        evidence.push((lot.index, lot.sequence, debit));
+        source = next_source;
+        settled = offence;
+        finder_allocation += split.finder_reserve;
+        initial_burn += split.burn;
     }
-    if builder.slash_bond(bond, debit.into())? != debit { return Err(invalid()); }
-    builder.write_kernel_row_encoded_v1(TABLE, &source_key(bond), Some(&next_source))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, lot.index), Some(&next_lot))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&(model, next_lot.remaining)))?;
+    if builder.slash_bond(bond, settled.collected.into())? != settled.collected { return Err(invalid()); }
+    builder.write_kernel_row_encoded_v1(TABLE, &source_key(bond), Some(&source))?;
+    if let [fixed, escrow] = evidence.as_slice() {
+        let key = [b"BMR1/court-collection-lots/".as_slice(), offence.as_byte_slice()].concat();
+        builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(*fixed, *escrow)))?;
+    }
     let collection = crate::palw_bmr1::CourtCollection {
-        claim: id, funding: bond, lot_index: lot.index, lot_sequence: lot.sequence,
-        offence: settled, finder_allocation: split.finder_reserve, initial_burn: split.burn,
+        claim: id, funding: bond, lot_index: opening.index, lot_sequence: opening.sequence,
+        offence: settled, finder_allocation, initial_burn,
     };
     builder.write_kernel_row_encoded_v1(TABLE, &collection_key(offence), Some(&collection))?;
-    Ok(Some(debit))
+    Ok(Some(settled.collected))
 }
 
 pub(in crate::palw_state_v2) fn budget_closed(

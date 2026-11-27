@@ -238,6 +238,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(b"BMR1/producer-contract/").is_some_and(|id| id.len() == 64) {
         return bool::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(b"BMR1/court-collection-lots/").is_some_and(|id| id.len() == 64) {
+        return <((u64,u64,u64),(u64,u64,u64))>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(b"BMR1/court-collection/").is_some_and(|id| id.len() == 64) {
         return crate::palw_bmr1::CourtCollection::scan_native_wire_v1(frame);
     }
