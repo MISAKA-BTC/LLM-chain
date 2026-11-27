@@ -72,7 +72,7 @@ async fn include_control(
     (entries, fee, accepted.block_hash, entry.clone())
 }
 
-fn resume_burn_peer(node: &Rig, db: TestConsensus) -> Rig {
+pub(super) fn resume_burn_peer(node: &Rig, db: TestConsensus) -> Rig {
     let parts = (node.config.clone(), node.bundle.clone(), vec![], vec![]);
     let chain = super::super::super::t12_round_lane_e2e::t12_reopened_chain(
         db, &node.config, &node.bundle, node.chain.ctx.simulated_time, node.chain.nonce_for_reopen(),

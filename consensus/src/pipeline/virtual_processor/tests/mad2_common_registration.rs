@@ -3,11 +3,16 @@ use kaspa_consensus_core::{
     palw_lifecycle_objects_v2::{PALW_LIFECYCLE_TX_VERSION_V2, PalwLifecycleTxPayloadV2},
     palw_model_market_v1::moe3::MarketAmounts,
     palw_tb1::mad2_admission::{AdmissionProposal, registration},
+    tx::Transaction,
 };
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionEnrollment, AdmissionRoster, AdmissionSignature, OpenProposal, Vote};
 
 async fn publish(rig: &mut Rig, payloads: Vec<Vec<u8>>) -> Hash64 {
     let txs = stable_panel::evidence_transactions(rig, payloads);
+    publish_transactions(rig, txs).await
+}
+
+async fn publish_transactions(rig: &mut Rig, txs: Vec<Transaction>) -> Hash64 {
     let mut miner = new_miner_data();
     miner.extra_data.clear();
     let block = stable_panel::heartbeat_with_transactions(rig, miner, txs);
@@ -131,11 +136,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         assert!(OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &wrong, attempted).is_err());
     }
     for (generation, decision) in [(1, Vote::No), (2, Vote::Yes), (3, Vote::Yes)] {
-        let proposal = AdmissionProposal {
-            generation,
-            proposal_id: Hash64::from_u64_word(22 + generation),
-            ..proposal
-        };
+        let proposal = AdmissionProposal { generation, proposal_id: Hash64::from_u64_word(22 + generation), ..proposal };
         let anchor = publish(&mut rig, vec![proposal.evidence_payload().unwrap(), candidate.clone()]).await;
         let ballot = OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &proposal, anchor).unwrap();
         let signatures = keys[..3]
@@ -167,7 +168,18 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
             assert_eq!(state.bmr1_retirement_lot_scope(identity.class, 1).unwrap().count, 1);
             continue;
         }
-        publish(&mut rig, vec![request.clone()]).await;
+        let txs = stable_panel::evidence_transactions(&rig, [request.clone()]);
+        let competitor = (generation == 2 && measurement_ref.is_some()).then(|| {
+            let path = dir.path().join("before-registration");
+            rig.api().checkpoint_database(&path);
+            let branch = stable_panel::reopen_checkpoint(&rig.config, &path);
+            let peer = mad2_registered_qf1::resume_burn_peer(&rig, branch);
+            let outpoint = txs[0].inputs[0].previous_outpoint;
+            let entry = peer.api().get_virtual_utxo_entry(outpoint).unwrap();
+            let spend = stable_panel::evidence_change_spend(&peer, (outpoint, entry), b"competing fixture spend".to_vec());
+            (peer, spend)
+        });
+        publish_transactions(&mut rig, txs).await;
         let (_, prior) = rig.chain.tip_state();
         let effect = publish(&mut rig, vec![]).await;
         let (_, after) = rig.chain.tip_state();
@@ -197,6 +209,35 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
             let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
             assert_eq!(reopened.state_root(), after.state_root());
             assert_eq!(reopened.bmr1_registrant_lot(identity.class), Some(lot));
+            if let Some((mut fork, spend)) = competitor {
+                let mut receiver = mad2_registered_qf1::resume_burn_peer(&rig, cold);
+                let competing = [
+                    publish_transactions(&mut fork, vec![spend]).await,
+                    publish(&mut fork, vec![]).await,
+                    publish(&mut fork, vec![]).await,
+                ];
+                for hash in competing {
+                    stable_panel::arrive(&mut receiver, fork.api().get_block(hash).unwrap(), "switch off the registration branch")
+                        .await;
+                }
+                let (head, reverted) = receiver.chain.tip_state();
+                assert_eq!(head, fork.chain.sink());
+                assert_eq!(reverted.state_root(), fork.chain.tip_state().1.state_root());
+                assert!(reverted.class(&identity.class).is_none());
+                assert!(reverted.moe3_market(identity.class).is_none());
+                assert!(reverted.bmr1_registrant_lot(identity.class).is_none());
+                for _ in 0..2 {
+                    let hash = publish(&mut rig, vec![]).await;
+                    stable_panel::arrive(&mut receiver, rig.api().get_block(hash).unwrap(), "restore the registration branch").await;
+                }
+                let (head, reapplied) = receiver.chain.tip_state();
+                assert_eq!(head, rig.chain.sink());
+                assert_eq!(reapplied.state_root(), rig.chain.tip_state().1.state_root());
+                assert_eq!(reapplied.moe3_market(identity.class), after.moe3_market(identity.class));
+                assert_eq!(reapplied.bmr1_registrant_lot(identity.class), Some(lot));
+                assert_eq!(reapplied.effective_common_admission(identity.class).unwrap().proposal, proposal);
+                eprintln!("MAD2 selected branch restored at {head}, state root {}", reapplied.state_root());
+            }
         }
     }
 
