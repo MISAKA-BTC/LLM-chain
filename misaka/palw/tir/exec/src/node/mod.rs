@@ -35,6 +35,7 @@ pub mod positive_typed_adapter;
 pub mod positive_typed_capture;
 mod public_source;
 pub mod protected_original_material;
+pub mod decoder_court;
 pub mod decoder_spec;
 pub mod decoder_trace;
 pub mod decoder_work;

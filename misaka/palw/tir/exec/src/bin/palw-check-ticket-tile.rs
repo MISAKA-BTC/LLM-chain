@@ -1,6 +1,13 @@
 //! Open a single position and numerical tile against the local work ticket supplied by the caller.
 use misaka_palw_tir_exec::node::decoder_work::{MAX_TICKET_TILE_BYTES, open_ticket_tile};
-use std::io::Read;
+use misaka_palw_tir_exec::node::{
+    TirArtifactV1,
+    decoder_court::{MAX_COURT_BYTES, PreCarryOutcome, PreCarryRequest, check_pre_carry, prepare_pre_carry},
+};
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
 
 fn hex<const N: usize>(s: &str) -> Result<[u8; N], String> {
     if s.len() != 2 * N || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -13,15 +20,71 @@ fn hex<const N: usize>(s: &str) -> Result<[u8; N], String> {
     Ok(out)
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
-        return Err("usage: palw-check-ticket-tile OPENING DECODER_DIGEST ATTEMPT TICKET POSITION INDEX".into());
-    };
+fn read(path: &str, max: usize) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_TICKET_TILE_BYTES as u64 + 1).read_to_end(&mut data))
-        .map_err(|e| e.to_string())?;
+    std::fs::File::open(path).and_then(|f| f.take(max as u64 + 1).read_to_end(&mut data)).map_err(|e| e.to_string())?;
+    if data.len() > max {
+        return Err("opening exceeds byte budget".into());
+    }
+    Ok(data)
+}
+fn request(pos: &str, token: &str, lane: &str) -> Result<PreCarryRequest, String> {
+    Ok(PreCarryRequest {
+        position: pos.parse().map_err(|_| "position")?,
+        token: token.parse().map_err(|_| "token")?,
+        first_lane: lane.parse().map_err(|_| "lane")?,
+    })
+}
+
+fn run() -> Result<std::process::ExitCode, String> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [mode, model, limit, eos, frame, pos, token, lane, out] if mode == "prepare-pre" => {
+            let frame = read(frame, MAX_COURT_BYTES)?;
+            let q = request(pos, token, lane)?;
+            let model = TirArtifactV1::open(Path::new(model))?;
+            let data = prepare_pre_carry(
+                &model,
+                limit.parse().map_err(|_| "limit")?,
+                if eos == "none" { None } else { Some(eos.parse().map_err(|_| "eos")?) },
+                &frame,
+                &q,
+            )?;
+            let path = Path::new(out);
+            let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let mut f = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+            f.write_all(&data).map_err(|e| e.to_string())?;
+            f.persist_noclobber(path).map_err(|e| e.to_string())?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, path, params, token_path, spec, attempt, ticket, pos, token, lane] if mode == "check-pre" => {
+            let matched = check_pre_carry(
+                &hex(spec)?,
+                &hex(attempt)?,
+                &hex(ticket)?,
+                &request(pos, token, lane)?,
+                &read(path, MAX_TICKET_TILE_BYTES)?,
+                &read(token_path, 32 * 64)?,
+                &read(params, MAX_COURT_BYTES)?,
+            )?;
+            if let PreCarryOutcome::Mismatch { lane, computed, recorded } = matched {
+                eprintln!("authenticated numerical mismatch in pre-carry at lane {lane}: computed {computed}, recorded {recorded}");
+                return Ok(std::process::ExitCode::from(2));
+            }
+            println!("pre-carry matches");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+    let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
+        return Err(concat!(
+            "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
+            "  prepare-pre MODEL LIMIT EOS|none FRAME_BYTES POSITION TOKEN FIRST_LANE OUTPUT\n",
+            "  check-pre OPENING SOURCES TOKEN_PATH DIGEST ATTEMPT TICKET POSITION TOKEN FIRST_LANE"
+        )
+        .into());
+    };
+    let data = read(path, MAX_TICKET_TILE_BYTES)?;
     let tile = open_ticket_tile(
         &hex(spec)?,
         &hex(attempt)?,
@@ -34,12 +97,12 @@ fn run() -> Result<(), String> {
         print!("{byte:02x}");
     }
     println!();
-    Ok(())
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("{e}");
-        std::process::exit(1);
-    }
+fn main() -> std::process::ExitCode {
+    run().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::ExitCode::FAILURE
+    })
 }

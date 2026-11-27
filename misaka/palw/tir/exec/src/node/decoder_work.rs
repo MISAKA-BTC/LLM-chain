@@ -120,6 +120,77 @@ impl DecoderWork {
     }
 }
 
+fn take<'b>(input: &mut &'b [u8], n: usize) -> Result<&'b [u8], String> {
+    let (v, rest) = input.split_at_checked(n).ok_or("truncated ticket opening")?;
+    *input = rest;
+    Ok(v)
+}
+fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], String> {
+    Ok(take(input, N)?.try_into().expect("exact length"))
+}
+
+fn headers(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], witness: &mut &[u8]) -> Result<([u64; 4], [Hash64; 4]), String> {
+    let mut counts = [0u64; 4];
+    let mut roots = [Hash64::from_bytes([0; 64]); 4];
+    let mut h = blake2b_simd::Params::new().hash_length(32).key(b"MISAKA/PALW/TIR/hex64-work/ticket/v1").to_state();
+    h.update(spec).update(attempt);
+    for (n, root) in counts.iter_mut().zip(&mut roots) {
+        let bytes = array(witness)?;
+        *n = u64::from_le_bytes(bytes);
+        *root = Hash64::from_bytes(array(witness)?);
+        h.update(&bytes).update(&root.as_bytes());
+    }
+    if h.finalize().as_bytes() != ticket || counts.contains(&0) || counts[0].checked_add(counts[1]) != Some(counts[3]) {
+        return Err("work headers differ from fixed ticket or decoder geometry".into());
+    }
+    Ok((counts, roots))
+}
+
+fn path_top(mut at: u64, mut width: u64, mut node: Hash64, witness: &mut &[u8]) -> Result<Hash64, String> {
+    use kaspa_consensus_core::palw_artifact::artifact_node_v1;
+    while width > 1 {
+        if (at ^ 1) < width {
+            let sibling = Hash64::from_bytes(array(witness)?);
+            node = if at.is_multiple_of(2) { artifact_node_v1(&node, &sibling) } else { artifact_node_v1(&sibling, &node) };
+        }
+        at /= 2;
+        width = width.div_ceil(2);
+    }
+    Ok(node)
+}
+
+/// Authenticate the token consumed at this position against the same work headers as the numerical tile.
+/// Prefill consumes x[pos]. Subsequent positions consume y[pos - len(x)].
+pub fn check_position_token(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    pos: u32,
+    token: u32,
+    mut tile: &[u8],
+    mut siblings: &[u8],
+) -> Result<(), String> {
+    if siblings.len() > 32 * 64 || take(&mut tile, 8)? != b"PALWTOP1" {
+        return Err("invalid token opening".into());
+    }
+    let (counts, roots) = headers(spec, attempt, ticket, &mut tile)?;
+    let pos = u64::from(pos);
+    if pos >= counts[3] - 1 || counts[3] > u64::from(u32::MAX) + 1 {
+        return Err("token position outside trace".into());
+    }
+    let (kind, at) = if pos < counts[0] { (1u8, pos) } else { (2u8, pos - counts[0]) };
+    let k = usize::from(kind - 1);
+    let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[kind], &at.to_le_bytes(), &token.to_le_bytes()]);
+    let top = path_top(at, counts[k], leaf, &mut siblings)?;
+    if !siblings.is_empty()
+        || hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[kind], &counts[k].to_le_bytes(), &top.as_bytes()])
+            != roots[k]
+    {
+        return Err("position token differs from work ticket".into());
+    }
+    Ok(())
+}
+
 /// Check one numerical tile against a caller-pinned local work ticket. The witness contains
 /// only the four tree headers, a position path and a tile path. No weights or full report.
 pub fn open_ticket_tile<'a>(
@@ -131,33 +202,12 @@ pub fn open_ticket_tile<'a>(
     mut witness: &'a [u8],
 ) -> Result<&'a [u8], String> {
     use super::decoder_trace::{TILE_DOMAIN, verify_tile};
-    use kaspa_consensus_core::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1, artifact_node_v1};
-
-    fn take<'b>(input: &mut &'b [u8], n: usize) -> Result<&'b [u8], String> {
-        let (v, rest) = input.split_at_checked(n).ok_or("truncated ticket opening")?;
-        *input = rest;
-        Ok(v)
-    }
-    fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], String> {
-        Ok(take(input, N)?.try_into().expect("exact length"))
-    }
+    use kaspa_consensus_core::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1};
 
     if witness.len() > MAX_TICKET_TILE_BYTES || take(&mut witness, 8)? != b"PALWTOP1" {
         return Err("invalid ticket opening header".into());
     }
-    let mut counts = [0u64; 4];
-    let mut roots = [Hash64::from_bytes([0; 64]); 4];
-    let mut h = blake2b_simd::Params::new().hash_length(32).key(b"MISAKA/PALW/TIR/hex64-work/ticket/v1").to_state();
-    h.update(spec).update(attempt);
-    for (n, root) in counts.iter_mut().zip(&mut roots) {
-        let bytes = array(&mut witness)?;
-        *n = u64::from_le_bytes(bytes);
-        *root = Hash64::from_bytes(array(&mut witness)?);
-        h.update(&bytes).update(&root.as_bytes());
-    }
-    if h.finalize().as_bytes() != ticket || counts.contains(&0) || counts[0].checked_add(counts[1]) != Some(counts[3]) {
-        return Err("work headers differ from fixed ticket or decoder geometry".into());
-    }
+    let (counts, roots) = headers(spec, attempt, ticket, &mut witness)?;
     let count = counts[3];
     if u64::from(pos) >= count - 1 || count > u64::from(u32::MAX) + 1 {
         return Err("selected position outside trace".into());
@@ -173,8 +223,8 @@ pub fn open_ticket_tile<'a>(
     if index >= tiles || (decision && u64::from_le_bytes(first.try_into().expect("8 bytes")) >= u64::from(tiles)) {
         return Err("tile outside position".into());
     }
-    let mut at = u64::from(pos);
-    let mut node = hash(
+    let at = u64::from(pos);
+    let node = hash(
         b"MISAKA/PALW/TIR/hex64-work/leaf/v1",
         &[
             &[4],
@@ -187,15 +237,7 @@ pub fn open_ticket_tile<'a>(
             first,
         ],
     );
-    let mut width = count;
-    while width > 1 {
-        if (at ^ 1) < width {
-            let sibling = Hash64::from_bytes(array(&mut witness)?);
-            node = if at.is_multiple_of(2) { artifact_node_v1(&node, &sibling) } else { artifact_node_v1(&sibling, &node) };
-        }
-        at /= 2;
-        width = width.div_ceil(2);
-    }
+    let node = path_top(at, count, node, &mut witness)?;
     if hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[4], &count.to_le_bytes(), &node.as_bytes()]) != roots[3] {
         return Err("position differs from ticket Trace root".into());
     }

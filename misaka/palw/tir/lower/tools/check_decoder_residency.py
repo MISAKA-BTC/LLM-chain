@@ -18,6 +18,41 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def reseal_changed_tile(replay):
+    """Negative fixture: change a numerical lane and seal the new bytes in consistent work roots."""
+    from check_decoder_work import digest, tree, trace_records
+    altered = deepcopy(replay)
+    spec, opening = altered["decoder_spec"], altered["trace_opening"]
+    rec = altered["records"][opening["record"]]
+    work, pos = rec["work"], opening["position"]
+    key, attempt = bytes.fromhex(spec["digest"]), bytes.fromhex(rec["attempt"])
+    raw = bytearray.fromhex(opening["tile_hex"])
+    raw[-1] ^= 1
+    opening["tile_hex"] = raw.hex()
+    domain = b"MISAKA/PALW/TIR/local-decoder-trace/tile/v1"
+    node = digest("misaka-palw/artifact/leaf/v1", struct.pack("<I", len(domain)) + domain +
+                  struct.pack("<III", 0xffffffff, 0, len(raw)) + raw)
+    at, width = opening["index"], opening["tiles"]
+    siblings = iter(bytes.fromhex(h) for h in opening["siblings"])
+    while width > 1:
+        if (at ^ 1) < width:
+            sibling = next(siblings)
+            node = digest("misaka-palw/artifact/node/v1", sibling + node if at % 2 else node + sibling)
+        at //= 2
+        width = (width + 1) // 2
+    assert next(siblings, None) is None
+    rec["trace_positions"][pos]["root"] = digest("MISAKA/PALW/TIR/local-decoder-trace/position/v1",
+                                                  key + struct.pack("<IQ", pos, opening["tiles"]) + node).hex()
+    roots = list(zip(work["counts"][:3], map(bytes.fromhex, work["roots"][:3]), strict=True))
+    records = trace_records(rec["trace_positions"], rec["input_ids"], rec["generated"], spec["max_new_tokens"],
+                            spec["width"], work["stop"] == "EOS", roots)
+    roots.append(tree(4, records, key, attempt))
+    work["roots"][3] = roots[3][1].hex()
+    work["ticket"] = digest("MISAKA/PALW/TIR/hex64-work/ticket/v1",
+                            key + attempt + b"".join(struct.pack("<Q", n) + r for n, r in roots), 32).hex()
+    return altered
+
+
 def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     def run(command, *args, threads=2, should_pass=True):
         result = subprocess.run(
@@ -176,6 +211,31 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             for invalid in [witness[:-1], witness + bytes(64), bytes(8192)]:
                 path.write_bytes(invalid)
                 run(checker, *args, should_pass=False)
+        from export_ticket_tile import export_position_token
+        position = 0
+        token = second["input_ids"][position]
+        opened = generate(*framed_replay, "--open-trace-tile", "1,0,0")
+        source_path, token_path = work / "source.bin", work / "token.bin"
+        frame_bytes = work / "frame.bin"
+        frame_bytes.write_bytes(bytes.fromhex(framed_spec["canonical_hex"]))
+        run(checker, "prepare-pre", artifact, 1, "none", frame_bytes, position, token, 0, source_path)
+        token_path.write_bytes(export_position_token(opened))
+        cmd = ["check-pre", path, source_path, token_path, framed_spec["digest"], attempts[1]]
+        path.write_bytes(export(opened))
+        assert run(checker, *cmd, second["work"]["ticket"], position, token, 0).stdout.strip() == "pre-carry matches"
+        run(checker, *cmd, second["work"]["ticket"], position, token+1, 0, should_pass=False)
+        altered = reseal_changed_tile(opened)
+        path.write_bytes(export(altered))
+        changed_ticket = altered["records"][1]["work"]["ticket"]
+        assert run(checker, path, framed_spec["digest"], attempts[1], changed_ticket, position, 0).stdout.strip() == altered["trace_opening"]["tile_hex"]
+        mismatch = run(checker, *cmd, changed_ticket, position, token, 0, should_pass=False)
+        assert mismatch.returncode == 2 and "authenticated numerical mismatch" in mismatch.stderr
+        raw_source = source_path.read_bytes()
+        source_path.write_bytes(raw_source[:-1] + bytes([raw_source[-1] ^ 1]))
+        bad_source = run(checker, *cmd, changed_ticket, position, token, 0, should_pass=False)
+        assert bad_source.returncode == 1
+        source_path.write_bytes(raw_source[:-1])
+        assert "truncated" in run(checker, *cmd, changed_ticket, position, token, 0, should_pass=False).stderr
     jobs.write_text(json.dumps({"records":list(reversed(fixed_jobs["records"]))}))
     assert "attempt or job differs" in generate(*framed_replay, should_pass=False)
     jobs.write_text(json.dumps(fixed_jobs))

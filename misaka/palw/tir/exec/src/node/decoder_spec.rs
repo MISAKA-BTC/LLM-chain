@@ -3,11 +3,11 @@
 //! and the encoding and ordering of the Readout. Public FOW1 registration has a separate scope.
 use super::TirArtifactV1;
 use crate::readout::DecoderReadout;
-use borsh::BorshSerialize;
+use borsh::{BorshDeserialize, BorshSerialize};
 
 pub const DOMAIN: &[u8] = b"MISAKA/PALW/TIR/local-decoder-final-carry/v1";
 
-#[derive(Debug, BorshSerialize)]
+#[derive(Debug, BorshSerialize, BorshDeserialize)]
 pub struct DecoderSpec {
     pub program_digest: [u8; 64],
     pub inventory_root: [u8; 64],

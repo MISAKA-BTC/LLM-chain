@@ -93,6 +93,22 @@ target/debug/palw-check-ticket-tile tile.bin "$digest" "$attempt" "$ticket" "$po
 
 検査器は四組の件数・Root から Ticket を照合し、指定位置のレコードから TRACE Root までの経路と、数値タイルから位置別 Root までの経路を順に検査する。これで元の試行が記録した値を取り出せる。算術裁定にはさらに、登録済み演算と、その入力タイルと出力タイルを同じ試行に結び付けた再計算が必要になる。[実モデル二系列の開示資料](../../../evidence/palw/pgm1-common-runtime/ticket-position-tiles.json)
 
+### 入力埋め込みの局所算術検査
+
+`check-pre` は、pre block の第 1 carry を生成する TIR ノードを固定済みプログラムから選び、指定位置の最大 64 lane を参照評価器で再計算する。SmolLM2 と Mixtral の対象プログラムでは、入力 token で embedding とスケール値を引き、整数乗算、丸め付き除算、i32 範囲への clamp を行う。入力中の位置では Input Root、生成中の位置では直前の生成 token を Answer Root へ照合する。モデル重みを保有する側は、評価器が実際に参照したパラメータ片と inventory の経路を提出する。検査側は同じ decoder digest に固定された program・inventory と、Ticket に固定された Trace タイルを使う。
+
+```sh
+# 資料保有側。panel.json は指定位置の pre-carry タイルを開いた再実行報告
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json pre-tile.bin
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json token-path.bin --execution-token
+python3 -c 'import json,sys; sys.stdout.buffer.write(bytes.fromhex(json.load(open("panel.json"))["decoder_spec"]["canonical_hex"]))' > frame.bin
+target/debug/palw-check-ticket-tile prepare-pre "$model" 8 2 frame.bin "$position" "$token" "$lane" pre-sources.bin
+# 検査側。上の三つの開示資料と、元試行から固定した引数を渡す
+target/debug/palw-check-ticket-tile check-pre pre-tile.bin pre-sources.bin token-path.bin "$digest" "$attempt" "$ticket" "$position" "$token" "$lane"
+```
+
+CLI の終了コードは一致が 0、資料不足・別試行・別 token 等の入力エラーが 1、認証済みの算術不一致が 2。有効な開示をすべて確認した場合にだけ、最初の不一致 lane と計算値・記録値を返す。この局所検査の予算は、仕様・プログラム・パラメータ開示を合わせて 1 MiB、最大 16 パラメータ片、計算 4,096 要素・8,192 reduction terms。タイル資料と token 経路は別に、それぞれ最大 6,519 バイトと 2,048 バイト。状態・履歴・他の committed node を要求する演算にはそれらに対応する検査経路が必要になる。[実モデルの再計算と再封印した異常例](../../../evidence/palw/pgm1-common-runtime/pre-carry-court.json)
+
 ### チェーン担当への接続条件
 
 この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)
