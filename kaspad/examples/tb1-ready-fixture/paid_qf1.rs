@@ -558,14 +558,17 @@ pub(super) fn before_original(params: &Params, state: &PalwChainStateV2, committ
     let request: Request = serde_json::from_slice(&read(terms.as_ref(),64 << 10)?)?;
     let ExecRegistrationProfile::PrivatePaidQf1 { descriptor, .. } = row.profile else { return Err("wrong profile".into()) };
     let owner = ml_dsa_65::generate_key_pair(seed(&request.owner_seed)?);
-    if row.owner.as_slice() != owner.verification_key.as_slice() || request.slot != slot || request.deadline_exclusive != row.deadline_exclusive_daa {
+    if row.owner.as_slice() != owner.verification_key.as_slice() || request.slot != slot || request.deadline_exclusive != row.deadline_exclusive_daa
+        || row.nonce != request.nonce || row.max_leaves != request.max_leaves || row.decode_tokens != request.decode_limit
+        || receipt.selected_parent != request.parent || row.beneficiary != request.beneficiary || row.accounting != request.accounting
+        || !matches!(row.profile, ExecRegistrationProfile::PrivatePaidQf1 { accepted, .. } if accepted == request.accepted) {
         return Err("retained request differs from signed slot".into());
     }
     let tokenizer = read(&request.tokenizer,32 << 20)?;
     let job = read(&request.job,32 << 10)?;
     let prompt = Qf1Prompt::from_registered_tokenizer(&tokenizer,row.tokenizer,descriptor,std::str::from_utf8(&job)?,32 << 20,32 << 10)?;
     // This only checks the saved prompt against its signed commitment; no attempt or execution is produced.
-    prompt.paid_frame(&row,&[0;32])?;
+    prompt.check_paid_job(&row)?;
     let funded = Moe2ExecSlot { registration: row.key, slot, close: close.hash(), close_daa:close.header.daa_score,
         quote:row.quote.ok_or("missing signed quote")? };
     Moe2AwardReference::for_slot(Hash64::default(), [0;32], &funded).check_parent_reservation(state, point.daa_score)?;

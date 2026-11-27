@@ -104,10 +104,8 @@ impl Qf1Prompt {
             .ok_or_else(|| invalid("QF1 frame length overflow"))
     }
 
-    /// Rebuild the numerical input from the owner-signed job and the native EXEC seed.
-    pub fn paid_frame(
-        &self, registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>, attempt: &[u8; 32],
-    ) -> io::Result<Vec<u32>> {
+    /// Check the immutable job before its native EXEC seed is available.
+    pub fn check_paid_job(&self, registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>) -> io::Result<()> {
         use kaspa_consensus_core::{palw_prompt_ids_v1::prompt_token_ids_root_v1, palw_tb1::exec_registration::ExecRegistrationProfile};
         let ExecRegistrationProfile::PrivatePaidQf1 { descriptor, source, .. } = registration.profile else {
             return Err(invalid("not a signed private paid trial"));
@@ -118,6 +116,14 @@ impl Qf1Prompt {
             return Err(invalid("job, tokenizer or descriptor differs from the signed original"));
         }
         qf1::check_capacity(self.length()?, registration.decode_tokens).map_err(invalid)?;
+        Ok(())
+    }
+
+    /// Rebuild the numerical input from the owner-signed job and the native EXEC seed.
+    pub fn paid_frame(
+        &self, registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>, attempt: &[u8; 32],
+    ) -> io::Result<Vec<u32>> {
+        self.check_paid_job(registration)?;
         Ok(self.frame(attempt))
     }
 
