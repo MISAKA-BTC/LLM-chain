@@ -45,6 +45,31 @@ pub fn select_standalone_backend(name: &str) -> Result<bool, String> {
     Ok(metal)
 }
 
+/// Resolve a local physical backend before quotation. Auto selects the bounded
+/// GQA Metal path only with an explicit heap allowance on a unified adapter.
+pub fn select_budgeted_standalone_backend(
+    name: &str, host: Option<std::num::NonZeroU64>, heap: Option<u64>,
+) -> Result<bool, String> {
+    if heap == Some(0) {
+        return Err("device heap budget must be positive".into());
+    }
+    if host.zip(heap).is_some_and(|(host, heap)| heap > host.get()) {
+        return Err("shared Metal heap exceeds the process host budget".into());
+    }
+    let name = match name {
+        "cpu" if heap.is_some() => return Err("CPU backend cannot use a device budget".into()),
+        "auto" => {
+            if heap.is_some() && misaka_palw_tir_exec::fused::metal::metal_environment().is_some_and(|device| device.unified_memory) {
+                "metal-gqa"
+            } else {
+                "cpu"
+            }
+        }
+        explicit => explicit,
+    };
+    select_standalone_backend(name)
+}
+
 /// Install standalone process limits before the first model opens. When Metal
 /// shares a host budget, default to the 1 MiB tiled heap exercised on QF1.
 pub fn standalone_memory_limits(

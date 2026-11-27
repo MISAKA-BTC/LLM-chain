@@ -770,8 +770,8 @@ fn main() -> Result<()> {
         [cmd, file, length, limit, flag, path, rest @ ..] if cmd == "plan" && flag == "--runtime-config" => {
             let c = RuntimeConfig::open(Path::new(path))?;
             let options = PlanOptions::parse(rest)?;
-            misaka_palw_sdk::lineages::tir::select_standalone_backend(c.backend)?;
-            if let Some(bytes) = c.device {
+            let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(c.backend, Some(c.host), c.device)?;
+            if let Some(bytes) = c.device.filter(|_| metal) {
                 misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
             }
             plan(Path::new(file), length.parse()?, limit.parse()?, c.weight, options, Some(&c))
@@ -780,7 +780,8 @@ fn main() -> Result<()> {
             let c = RuntimeConfig::open(Path::new(path))?;
             let mut options = RunOptions::parse(args)?;
             c.configure_run(&mut options)?;
-            misaka_palw_sdk::lineages::tir::select_standalone_backend(c.backend)?;
+            let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(c.backend, Some(c.host), c.device)?;
+            options.metal_bytes = c.device.filter(|_| metal);
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, Some(c.weight), cmd == "trace", options)
         }
         [cmd, file, prompt, limit, budget, backend @ ..] if cmd == "plan" => {

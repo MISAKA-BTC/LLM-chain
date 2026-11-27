@@ -397,7 +397,13 @@ the elapsed intervals. Progress logging is optional.
 The QF1 artifact tool accepts one TOML resource policy for planning and
 execution. All `_mib` values use 1,048,576 bytes per MiB. The sample runs a
 short job on unified-memory Metal and charges its device heap to the host
-budget. Use `cpu` or `auto` and omit `device_budget_mib` for CPU execution.
+budget. With `backend = "auto"`, a positive `device_budget_mib` selects
+Metal GQA when the local Metal provider finds a unified-memory device.
+Auto selects CPU when the device budget is omitted or the provider is
+unavailable. The planner and executor resolve the same physical backend.
+The TIR FP worker accepts `MISAKA_PALW_TIR_BACKEND=auto` and applies the
+same rule to `MISAKA_PALW_TIR_METAL_BUFFER_BYTES` before loading its model.
+[CPU and Metal comparison on the same 8B input](../../../evidence/palw/pgm1-qf1-runtime/automatic-backend.json)
 [Sample pgm1-runtime.toml](examples/pgm1-runtime.toml)
 
 ```sh

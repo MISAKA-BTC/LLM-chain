@@ -1,0 +1,24 @@
+{
+  "reference": "one-position.json",
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "runs": [
+    {
+      "policy": "schema = 1\nbackend = \"auto\"\nhost_budget_mib = 2048\ndevice_budget_mib = 1\nweight_budget_mib = 64\nprojection_cache_mib = 32\nprefill_chunk_positions = 4\nkv_ssd_spill = true\nkv_host_budget_mib = 1\nkv_disk_budget_mib = 2\n",
+      "planned_backend": "metal-gqa",
+      "planned_heap_bytes": 1048576,
+      "committed_gpu_kernels": 1841,
+      "output_ids": [
+        101902
+      ]
+    },
+    {
+      "policy": "schema = 1\nbackend = \"auto\"\nhost_budget_mib = 2048\nweight_budget_mib = 64\nprojection_cache_mib = 32\nprefill_chunk_positions = 4\nkv_ssd_spill = true\nkv_host_budget_mib = 1\nkv_disk_budget_mib = 2\n",
+      "planned_backend": "cpu",
+      "planned_heap_bytes": 0,
+      "committed_gpu_kernels": 0,
+      "output_ids": [
+        101902
+      ]
+    }
+  ]
+}

@@ -60,7 +60,8 @@ impl RuntimeConfig {
         }
         let gpu_required = matches!(cfg.backend, Backend::GpuRequired);
         let backend = match cfg.backend {
-            Backend::Auto | Backend::Cpu => "cpu",
+            Backend::Auto => "auto",
+            Backend::Cpu => "cpu",
             Backend::Metal => "metal",
             Backend::MetalGqa | Backend::GpuRequired => "metal-gqa",
         };
@@ -123,11 +124,10 @@ mod tests {
     #[test]
     fn budgets_are_exact_and_malformed_resource_policies_are_refused() {
         let c = RuntimeConfig::parse(CPU).unwrap();
-        assert_eq!((c.backend, c.host.get(), c.weight, c.kv), ("cpu", 4u64 << 30, 64 << 20, None));
+        assert_eq!((c.backend, c.host.get(), c.weight, c.kv), ("auto", 4u64 << 30, 64 << 20, None));
         for extra in [
             "schema = 1",
             "unknown_key = 1",
-            "device_budget_mib = 1",
             "kv_host_budget_mib = 4",
             "kv_ssd_spill = true",
             "prefill_chunk_positions = 2",
@@ -135,6 +135,8 @@ mod tests {
         ] {
             assert!(RuntimeConfig::parse(&format!("{CPU}{extra}")).is_err(), "{extra}");
         }
+        assert!(RuntimeConfig::parse(&format!("{CPU}device_budget_mib = 1")).is_ok());
+        assert!(RuntimeConfig::parse(&format!("{}device_budget_mib = 1", CPU.replace("'auto'", "'cpu'"))).is_err());
         for host in ["0", "-1", "32", "9223372036854775807"] {
             assert!(RuntimeConfig::parse(&CPU.replace("4096", host)).is_err(), "{host}");
         }
