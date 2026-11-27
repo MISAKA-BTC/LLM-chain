@@ -5,7 +5,7 @@ mod archive;
 mod spool;
 use super::{LocalAnswer, LocalInstance};
 use crate::{NodeValue, StepSink, TirExecutor};
-pub use archive::{RetainedOriginal, RetainedTrace, retained_trace_file_bytes, retained_value_bytes};
+pub use archive::{RetainedOriginal, RetainedTrace, recover_retained_generations, retained_trace_file_bytes, retained_value_bytes};
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{

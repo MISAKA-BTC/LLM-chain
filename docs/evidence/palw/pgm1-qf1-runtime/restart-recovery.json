@@ -1,0 +1,12 @@
+{
+  "scope": "Private QF1 8B process kill during retained Original construction",
+  "signal": "SIGKILL",
+  "writer_exit_code": -9,
+  "live_reclaimed_generations": 0,
+  "abandoned_logical_file_bytes": 14603428,
+  "abandoned_generation_removed_on_normal_start": true,
+  "second_recovery_reclaimed_generations": 0,
+  "sealed_ticket": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+  "preserved_trace_opening_index": 37205,
+  "preserved_opening_identical": true
+}

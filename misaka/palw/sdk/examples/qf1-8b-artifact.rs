@@ -473,6 +473,11 @@ fn main() -> Result<()> {
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None),
         [cmd, parent, section, input, limit] if cmd == "replay-tiles" => tiles(parent, section, Some((input, limit.parse()?))),
+        [cmd, parent] if cmd == "recover-originals" => {
+            let reclaimed = misaka_palw_tir_exec::node::qf1::recover_retained_generations(Path::new(parent))?;
+            println!("{}", json!({"reclaimed_generations": reclaimed}));
+            Ok(())
+        }
         [cmd, dir, attempt, count, root, index] if cmd == "open-trace" => {
             open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,None)
         }
@@ -497,6 +502,7 @@ fn main() -> Result<()> {
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",

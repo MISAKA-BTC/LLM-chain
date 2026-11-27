@@ -10,6 +10,12 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod recovery;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use recovery::generation_handle;
+pub use recovery::recover_retained_generations;
+use recovery::{GENERATION_PREFIX, PENDING_MANIFEST};
+
 const TRACE_ONLY: &[u8; 8] = b"QF1TRC01";
 const MAGIC: &[u8; 8] = b"QF1TRC02";
 const IO: usize = 8192;
@@ -99,6 +105,8 @@ impl Output {
 
 pub(super) struct Writer {
     dir: TempDir,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    _writer_lock: File,
     manifest: tempfile::NamedTempFile,
     records: Output,
     values: Output,
@@ -111,16 +119,24 @@ impl Writer {
     pub(super) fn open(plan: Plan, prompt: &[u32], control: &RunControl) -> io::Result<Self> {
         control.check().map_err(io::Error::other)?;
         let mut builder = tempfile::Builder::new();
-        builder.prefix("qf1-");
+        builder.prefix(GENERATION_PREFIX);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
         let dir = builder.tempdir_in(&plan.parent)?;
-        let manifest = tempfile::NamedTempFile::new_in(dir.path())?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let writer_lock = {
+            let guard = generation_handle(dir.path())?;
+            rustix::fs::flock(&guard, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            guard
+        };
+        let manifest = tempfile::Builder::new().prefix(PENDING_MANIFEST).rand_bytes(0).tempfile_in(dir.path())?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         rustix::fs::fallocate(manifest.as_file(), rustix::fs::FallocateFlags::empty(), 0, MANIFEST_BYTES)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        writer_lock.sync_all()?;
         let records = Output::new(&dir.path().join("records"), plan.records)?;
         let mut values = Output::new(&dir.path().join("values"), plan.values)?;
         for token in prompt {
@@ -133,7 +149,17 @@ impl Writer {
             control.check().map_err(io::Error::other)?;
             levels.push(Output::new(&dir.path().join(format!("level-{h}")), (plan.padded >> h) * 64)?);
         }
-        Ok(Self { dir, manifest, records, values, offsets, levels, failed: false })
+        Ok(Self {
+            dir,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            _writer_lock: writer_lock,
+            manifest,
+            records,
+            values,
+            offsets,
+            levels,
+            failed: false,
+        })
     }
     fn node(&mut self, h: u32, i: u64, digest: &[u8; 64]) {
         if !self.failed {

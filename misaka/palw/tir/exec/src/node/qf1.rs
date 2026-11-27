@@ -21,7 +21,7 @@ use std::time::Instant;
 use trace::Trace;
 pub use trace::{
     LocalTrace, RetainedOriginal, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes,
-    retained_trace_file_bytes, retained_value_bytes,
+    recover_retained_generations, retained_trace_file_bytes, retained_value_bytes,
 };
 
 /// Cooperative local execution control. Clones cancel the same bound runs.
@@ -168,6 +168,7 @@ impl<'a> LocalInstance<'a> {
         if budget_bytes == 0 {
             return Err("retained TRACE budget must be positive".into());
         }
+        recover_retained_generations(parent).map_err(|e| format!("QF1 retained generation recovery: {e}"))?;
         self.archive = Some((parent.to_owned(), budget_bytes));
         Ok(self)
     }
