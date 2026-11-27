@@ -3384,6 +3384,48 @@ fn court_fraud_with_reporter_share(h: H) {
     assert_eq!((payout.amount, payout.payload), (award, payee));
     let outputs = crate::processes::coinbase::palw_pending_payout_outputs_v2(&walk.state).unwrap();
     assert_eq!(outputs.iter().filter(|out| out.script_public_key == script && out.value == award).count(), 1);
+    {
+        use crate::model::stores::ghostdag::GhostdagData;
+        use crate::processes::transaction_validator::tx_validation_in_utxo_context::TxValidationFlags;
+        use kaspa_consensus_core::{
+            BlockHashSet, coinbase::MinerData, errors::tx::TxRuleError,
+            tx::{Transaction, TransactionInput, TransactionOutput, ValidatedTransaction}, utxo::utxo_diff::UtxoDiff,
+        };
+
+        let coinbase_daa = point.daa_score + 1;
+        let ghostdag = GhostdagData::new_with_selected_parent(point.block, 0);
+        let mut non_daa = BlockHashSet::default();
+        non_daa.insert(point.block);
+        let coinbase = h.vp().coinbase_manager.expected_coinbase_transaction(
+            coinbase_daa, 0, MinerData::new(script.clone(), Vec::<u8>::new()), &ghostdag,
+            &Default::default(), &non_daa, outputs.iter(), None, (0, 0), 0,
+            &Default::default(), true, &Default::default(), &Default::default(), &Default::default(),
+        ).expect("construct the normal coinbase with the pending payout").tx;
+        let (index, output) = coinbase.outputs.iter().enumerate()
+            .find(|(_, output)| output.script_public_key == script && output.value == award)
+            .expect("reporter's output in the coinbase");
+        let outpoint = TransactionOutpoint::new(coinbase.id(), index.try_into().unwrap());
+        let mut utxos = UtxoDiff::default();
+        utxos.add_transaction(&ValidatedTransaction::new_coinbase(&coinbase), coinbase_daa).unwrap();
+        let entry = utxos.add.get(&outpoint).expect("coinbase creates the reporter UTXO").clone();
+        assert!(entry.is_coinbase && entry.amount == output.value);
+        let mature = coinbase_daa + h.config.params.coinbase_maturity();
+        let mut spend = Transaction::new(
+            crate::constants::TX_VERSION, vec![TransactionInput::new(outpoint, vec![], 0, 1)],
+            vec![TransactionOutput::new(award - 1, script.clone())], 0,
+            kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE, 0, vec![],
+        );
+        super::t12_round_lane_e2e::sign_spend(&mut spend, entry.clone(), BYSTANDER, h.config.params.storage_mass_parameter);
+        let validate = |view: &UtxoDiff, daa| h.vp().validate_transaction_in_utxo_context(
+            &spend, &view.add, daa, TxValidationFlags::Full, None,
+        );
+        assert!(matches!(validate(&utxos, mature - 1), Err(TxRuleError::ImmatureCoinbaseSpend(_, point, ..)) if point == outpoint));
+        let validated = validate(&utxos, mature).expect("registered reporter spends at base maturity");
+        assert_eq!(validated.calculated_fee, 1);
+        utxos.add_transaction(&validated, mature).unwrap();
+        assert!(matches!(validate(&utxos, mature), Err(TxRuleError::MissingTxOutpoints)));
+        eprintln!("Court reporter outpoint {outpoint}, award {award}, coinbase DAA {coinbase_daa}, spend DAA {mature}");
+    }
     h.restarts(point.block, &walk.state);
     let (queued, delta) = h.carry(&mut walk, vec![]);
     assert!(walk.state.pending_payout(&row_key).is_none() && walk.state.reward_pending(&key).is_none());
