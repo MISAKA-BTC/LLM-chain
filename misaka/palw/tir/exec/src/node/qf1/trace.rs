@@ -74,6 +74,11 @@ fn tokens_root(s: [u8; 32], kind: TreeKind, tokens: &[u32]) -> Result<TreeRoot, 
     Ok(tree.finish()?.0)
 }
 
+/// Canonical commitment to the framed EXEC tokens for an external worker.
+pub fn input_root(attempt: [u8; 32], tokens: &[u32]) -> Result<TreeRoot, &'static str> {
+    tokens_root(attempt, TreeKind::Input, tokens)
+}
+
 struct Geometry {
     tiles: u64,
     count: u64,
@@ -342,7 +347,7 @@ impl Trace {
             cap,
             [request.open, Some(stop_index), Some(layout.count - 2), Some(layout.count - 1)],
         )?;
-        let input = tokens_root(s, TreeKind::Input, prompt)?;
+        let input = input_root(s, prompt)?;
         let mut trace = Self {
             control: instance.control.clone(),
             s,

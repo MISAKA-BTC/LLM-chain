@@ -35,3 +35,5 @@ Court の Stop と End の資料は同じ世代と claim から個別に取り�
 上記のコマンドに `--fixed-target "$target_be"` を渡すと、封印された Ticket が指定した閾値を厳密に下回るかを `trace.ticket_meets_target` に返す。入力は登録時に固定した 33 バイトの big-endian 値を表す 66 桁の hex。ローカル CLI での比較結果は実行者が指定した値に対するもの。native 側では owner の署名済み EXEC 登録から target を取得し、同じ比較関数を使う。
 
 通常の private Panel 再実行では、公開済み Original の署名と receipt を照合してから、回答長・TRACE 件数・Ticket を数値ランタイムへ渡す。件数は preflight、Ticket は封印直後に照合する。その後で全件数・四 Root・Ticket と owner 署名を照合し、native の受付期限と選択中の履歴を再確認して承認署名用のメッセージを返す。
+
+別プロセスを使う場合の Panel 入口は `LocalReplayDraw::replay_published_worker_message`。呼び出し元は native view、導出済み EXEC、選出検証者の公開鍵、`Qf1WorkerPaths`（自分が管理する実行ファイル・モデル・設定）、単調時計の期限を渡す。親が EXEC からフレーム済みトークン・Input Root・登録 identity・固定 target を取得し、選出された Original の回答長・TRACE 件数・Ticket を付けて子を起動する。子は入力をモデル読込前に、descriptor・inventory・class・tokenizer を推論開始前に照合する。正常完了した子からは四件数・四 Root・Ticket だけを受け取る。親は公開済み Original とその署名、選択中の履歴、期限を再確認する。時間超過・異常終了・応答サイズ超過・不一致は署名用メッセージを生成する前にエラーとなる。子が正しく再実行することは、検証者が自ら選んだ実行ファイルへの信頼を前提とする。

@@ -78,6 +78,80 @@
         "fixed_target_be": "008143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d14",
         "ticket_meets_target": true
       }
-    ]
+    ],
+    "bound_worker": {
+      "compared": [
+        "descriptor",
+        "inventory",
+        "class",
+        "tokenizer",
+        "input_root"
+      ],
+      "refusals": {
+        "input": "Error: \"worker input differs from derived EXEC tokens\"",
+        "descriptor": "Error: \"worker artifact differs from registered EXEC model identity\""
+      },
+      "matching_ticket_hex": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+      "trace_count": 19862,
+      "committed_gpu_kernels": 1841,
+      "registered_fields": {
+        "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+        "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+        "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+        "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5"
+      },
+      "compact_response_bytes": 683,
+      "compact_response": {
+        "counts": [
+          1,
+          1,
+          1,
+          19862
+        ],
+        "roots": [
+          "3423f0d9561c7a30e0ebba7e383d4090cd8bbbb180a499cba82af06b3fcea04f61a89676e0c59e76c6d882fa41e01691c90c2a89064bb2e94e26e5ab94f77db3",
+          "fb0190c65ef1df36af4679165e97b12a0795f7e9eb4c1934478bbff07b4f90d72c8123a886bf0dd078c6ccf4a4641c31dca3ba404999d11033d186d9c492577a",
+          "dcf3b471b99ec7aca41c18332d5c72c273d1fa054dd7751f2613db256830db4027ed96aba1a28675cb24c37d893650ac7b0df2b04d618c1195ec951c3e8e5169",
+          "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12"
+        ],
+        "ticket": [
+          129,
+          67,
+          131,
+          111,
+          199,
+          114,
+          52,
+          222,
+          138,
+          103,
+          48,
+          227,
+          100,
+          56,
+          92,
+          4,
+          68,
+          243,
+          206,
+          220,
+          18,
+          243,
+          92,
+          82,
+          142,
+          10,
+          231,
+          113,
+          69,
+          123,
+          45,
+          19
+        ]
+      },
+      "scope": "Standalone real 8B worker with reference EXEC fields. Native selected-history checks are exercised separately.",
+      "supervision_test": "supervised_worker_replays_reference_original",
+      "supervised_response_matches_all_counts_roots_and_ticket": true
+    }
   }
 }

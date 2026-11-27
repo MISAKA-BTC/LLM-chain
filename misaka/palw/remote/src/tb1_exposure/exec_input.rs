@@ -757,6 +757,34 @@ impl DerivedExecInput<'_> {
         instance.computational_work_key(&self.tokens, self.terms.decode_tokens)
     }
 
+    /// Prepare an isolated QF1 worker from this live EXEC. The caller supplies
+    /// the executable, local storage and resource policy. The token file must
+    /// contain `self.tokens()`; the worker checks its commitment before model I/O.
+    /// A process result alone does not authorize submission.
+    pub fn qf1_worker_command(
+        &self,
+        native: &dyn ConsensusApi,
+        paths: &Qf1WorkerPaths<'_>,
+        input_json: &std::path::Path,
+    ) -> io::Result<std::process::Command> {
+        self.check_live(native)?;
+        let terms = self.terms;
+        let frame = terms.qf1.ok_or_else(|| invalid("signed EXEC input has no QF1 frame"))?.admitted()?;
+        let input = misaka_palw_tir_exec::node::qf1::input_root(self.attempt, &self.tokens).map_err(invalid)?;
+        let mut command = std::process::Command::new(paths.executable);
+        command.arg("trace").arg(paths.model).arg(input_json)
+            .arg(terms.decode_tokens.to_string()).arg(terms.max_leaves.to_string())
+            .arg("--runtime-config").arg(paths.runtime_config)
+            .arg("--trace-context").arg(faster_hex::hex_string(&self.registration_key))
+            .arg(faster_hex::hex_string(&self.attempt)).arg(self.context_digest.to_string())
+            .arg("--fixed-target").arg(faster_hex::hex_string(&terms.target))
+            .arg("--exec-binding").arg(frame.instance_descriptor.to_string())
+            .arg(terms.model_root.to_string()).arg(terms.class_id.to_string()).arg(terms.tokenizer.to_string())
+            .arg(faster_hex::hex_string(&input.digest));
+        self.check_live(native)?;
+        Ok(command)
+    }
+
     /// Produce from the signed registration and live EXEC without a declared T.
     pub fn produce_qf1_original(
         &self,
@@ -815,6 +843,10 @@ impl DerivedExecInput<'_> {
 
 #[cfg(feature = "private-tb1-tir")]
 mod original;
+#[cfg(feature = "private-tb1-tir")]
+mod worker;
+#[cfg(feature = "private-tb1-tir")]
+pub use worker::Qf1WorkerPaths;
 #[cfg(feature = "private-tb1-tir")]
 pub use original::{
     BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, Qf1AwardPreparationError,

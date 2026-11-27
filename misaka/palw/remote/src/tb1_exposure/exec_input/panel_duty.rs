@@ -297,6 +297,54 @@ impl LocalReplayDraw {
         Ok(replay_message(&self.duty, actor))
     }
 
+    /// Prepare a full replay in the verifier's own worker process. The draw
+    /// and published Original supply the expectations before the child starts.
+    pub fn published_worker_command(
+        &self,
+        native: &dyn ConsensusApi,
+        input: &DerivedExecInput<'_>,
+        key: &MLDSA65VerificationKey,
+        paths: &Qf1WorkerPaths<'_>,
+        input_json: &std::path::Path,
+    ) -> io::Result<std::process::Command> {
+        self.message(key)?;
+        self.live(native)?;
+        let (body, owner) = read_published_qf1_original(native, self.receipt)?;
+        if input.read_qf1_original(native, self.receipt, &body, &owner)? != self.original {
+            return Err(invalid("different PANEL Original"));
+        }
+        let mut command = input.qf1_worker_command(native, paths, input_json)?;
+        command.arg("--verify-original").arg(body.counts[1].to_string()).arg(faster_hex::hex_string(&body.ticket))
+            .arg("--verify-trace-count").arg(body.counts[3].to_string());
+        self.live(native)?;
+        Ok(command)
+    }
+
+    /// Re-execute the assigned Original in the verifier's configured process.
+    /// Only the parent checks native authority and releases the signing message.
+    pub fn replay_published_worker_message(
+        &self,
+        native: &dyn ConsensusApi,
+        input: &DerivedExecInput<'_>,
+        key: &MLDSA65VerificationKey,
+        paths: &Qf1WorkerPaths<'_>,
+        deadline: std::time::Instant,
+    ) -> io::Result<[u8; 64]> {
+        let mut tokens = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(tokens.as_file_mut(), input.tokens())?;
+        let mut command = self.published_worker_command(native, input, key, paths, tokens.path())?;
+        let replay = worker::replay_body(&mut command, deadline)?;
+        let (body, owner) = read_published_qf1_original(native, self.receipt)?;
+        if replay != body || input.read_qf1_original(native, self.receipt, &body, &owner)? != self.original {
+            return Err(invalid("worker replay differs from published PANEL Original"));
+        }
+        self.live(native)?;
+        if std::time::Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.message(key)
+    }
+
     /// Read the assigned Original from its source block, then independently
     /// rerun the complete execution before producing the replay message.
     pub fn replay_published_message(

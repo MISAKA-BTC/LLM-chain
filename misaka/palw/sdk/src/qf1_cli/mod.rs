@@ -326,6 +326,8 @@ struct RunOptions<'a> {
     expected: Option<(u32, [u8; 32])>,
     expected_trace_count: Option<std::num::NonZeroU64>,
     retained_input_root: Option<Hash64>,
+    worker_original_body: bool,
+    exec_binding: Option<(misaka_palw_tir_exec::node::qf1::Identity, Hash64)>,
     fixed_target: Option<kaspa_consensus_core::palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1>,
     trace_context: Option<(Hash64, kaspa_hashes::Hash, Hash64)>,
 }
@@ -411,6 +413,18 @@ impl<'a> RunOptions<'a> {
                     options.trace_context = Some((job.parse()?, seed.parse()?, context.parse()?));
                     rest
                 }
+                [flag, rest @ ..] if flag == "--worker-original-body" && !options.worker_original_body => {
+                    options.worker_original_body = true;
+                    rest
+                }
+                [flag, descriptor, inventory, class, tokenizer, input, rest @ ..] if flag == "--exec-binding" && options.exec_binding.is_none() => {
+                    let identity = misaka_palw_tir_exec::node::qf1::Identity {
+                        descriptor: descriptor.parse()?, inventory: inventory.parse()?,
+                        class: class.parse()?, tokenizer: tokenizer.parse()?,
+                    };
+                    options.exec_binding = Some((identity, input.parse()?));
+                    rest
+                }
                 [flag, raw, rest @ ..] if flag == "--fixed-target" && options.fixed_target.is_none() => {
                     options.fixed_target = Some(target::parse(raw)?);
                     rest
@@ -429,6 +443,12 @@ impl<'a> RunOptions<'a> {
                 }
                 _ => return Err("invalid or duplicate QF1 run option".into()),
             }
+        }
+        if options.worker_original_body && (options.exec_binding.is_none() || options.expected_trace_count.is_none()) {
+            return Err("--worker-original-body requires the bound EXEC and complete Original replay".into());
+        }
+        if options.exec_binding.is_some() && options.fixed_target.is_none() {
+            return Err("--exec-binding requires the fixed EXEC target".into());
         }
         if options.fixed_target.is_some() && options.trace_context.is_none() {
             return Err("--fixed-target requires an explicit --trace-context".into());
@@ -654,6 +674,13 @@ fn replay(
     } else {
         prompt::open(input, limit, job_deadline)?
     };
+    if let Some((_, expected)) = options.exec_binding {
+        let (_, attempt, _) = options.trace_context.ok_or("missing EXEC attempt")?;
+        let input = misaka_palw_tir_exec::node::qf1::input_root(attempt.as_bytes(), &ids)?;
+        if input.digest != expected.as_bytes() {
+            return Err("worker input differs from derived EXEC tokens".into());
+        }
+    }
     let prompt = u32::try_from(ids.len())?;
     let batch = options.prefill_batch.map_or(1, |b| b.get()).min(prompt.saturating_sub(1)).max(1);
     let policy = standalone_weight_policy(weight_budget, options.projection_cache, batch, options.host_bytes)?;
@@ -735,6 +762,9 @@ fn replay(
     }
     let class = a.class()?;
     let id = local.identity();
+    if options.exec_binding.is_some_and(|(registered, _)| registered != id) {
+        return Err("worker artifact differs from registered EXEC model identity".into());
+    }
     let (job, attempt, context) = options.trace_context.unwrap_or_else(|| {
         let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice());
         let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
@@ -840,6 +870,19 @@ fn replay(
         let opening = run.opening.ok_or("missing requested local trace opening")?;
         if !run.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings) {
             return Err("local trace opening failed verification".into());
+        }
+        if options.worker_original_body {
+            if let Some(control) = &open_control { control.check()?; }
+            let body = json!({
+                "counts":run.roots.map(|root| root.count()),
+                "roots":run.roots.map(|root| Hash64::from_bytes(root.digest)),
+                "ticket":run.ticket,
+            });
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, &body)?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+            return Ok(());
         }
         let spool = run.spool.as_ref();
         let mut trace_result = json!({
@@ -1216,7 +1259,7 @@ pub(crate) fn run() -> Result<()> {
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights]] | ",
-            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex>]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] | ",
+            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex> [--exec-binding <descriptor> <inventory> <class> <tokenizer> <input-root>]]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] [--worker-original-body] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",

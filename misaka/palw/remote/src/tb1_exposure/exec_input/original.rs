@@ -388,12 +388,7 @@ impl DerivedExecInput<'_> {
         let claimed = |kind, idx: usize| {
             TreeRoot::from_claimed_digest(self.attempt, kind, body.counts[idx], body.roots[idx].as_bytes()).map_err(invalid)
         };
-        let mut x_tree =
-            kaspa_consensus_core::palw_qf1::TreeBuilder::new(self.attempt, TreeKind::Input, x, x, None).map_err(invalid)?;
-        for id in &self.tokens {
-            x_tree.push(&id.to_le_bytes()).map_err(invalid)?;
-        }
-        let rx = x_tree.finish().map_err(invalid)?.0;
+        let rx = misaka_palw_tir_exec::node::qf1::input_root(self.attempt, &self.tokens).map_err(invalid)?;
         if rx.digest != body.roots[0].as_bytes() {
             return Err(invalid("local Original differs from derived EXEC input"));
         }
