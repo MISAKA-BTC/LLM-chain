@@ -406,6 +406,8 @@ M1 Max の実重みで第 2 層・最初の生成位置の文脈ベクトルの 
 
 `check-pre` は、pre block の第 1 carry を生成する TIR ノードを固定済みプログラムから選び、指定位置の最大 64 lane を参照評価器で再計算する。SmolLM2 と Mixtral の対象プログラムでは、入力 token で embedding とスケール値を引き、整数乗算、丸め付き除算、i32 範囲への clamp を行う。入力中の位置では Input Root、生成中の位置では直前の生成 token を Answer Root へ照合する。モデル重みを保有する側は、評価器が実際に参照したパラメータ片と inventory の経路を提出する。検査側は同じ decoder digest に固定された program・inventory と、Ticket に固定された Trace タイルを使う。
 
+Panel は `localize_decoder_trace.py CLAIM PANEL CHECKER SPEC ATTEMPT CLAIM_TICKET PANEL_TICKET --pre-model MODEL --evidence dispute.zip` で、最初に異なるタイルが pre block の第 1 carry の場合に、入力または直前回答の token 経路・数値タイル・参照したパラメータ片をまとめる。元の claim に対する算術不一致を確認してから保存する。通常 Node は `check_decoder_decision_dispute.py verify dispute.zip CHECKER SPEC ATTEMPT CLAIM_TICKET` で照合する。SmolLM2 と日本語 Mixtral の prefill・decode で改変した lane を 4 件とも検出し、別 Ticket は拒否した。正しいタイルからは反証を発行しなかった。[両系列の座標・Ticket・裁定値](../../../evidence/palw/pgm1-common-runtime/pre-carry-bundles.json)・[モデル非保有で確認できる Dense decode の資料](../../../evidence/palw/pgm1-common-runtime/dense-pre-carry.zip)
+
 ```sh
 # 資料保有側。panel.json は指定位置の pre-carry タイルを開いた再実行報告
 python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json pre-tile.bin

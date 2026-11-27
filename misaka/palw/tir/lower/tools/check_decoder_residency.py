@@ -231,9 +231,9 @@ def reseal_projection_openings(last, raw):
     return altered
 
 
-def check_trace_localization(binaries, work, generate, replay_args):
+def check_trace_localization(binaries, work, artifact, generate, replay_args):
     from export_ticket_tile import select_opening
-    from localize_decoder_trace import localize
+    from localize_decoder_trace import localize, pre_carry_dispute
     indices = (0, 4, 6, 7, 11)
     args = [part for index in indices for part in ("--open-trace-tile", f"0,1,{index}")]
     panel = generate(*replay_args, *args)
@@ -252,6 +252,24 @@ def check_trace_localization(binaries, work, generate, replay_args):
     result = locate(claim, panel)
     assert result["coordinate"] == "0,1,7" and result["inspected"] == [0, 4, 6, 7]
     assert result["claim_tile_hex"] != result["panel_tile_hex"] and result["status"] == "different-tile"
+    selected = select_opening(panel, "0,1,0")
+    raw = bytearray.fromhex(selected["trace_opening"]["tile_hex"])
+    raw[-1] ^= 1
+    pre_claim = reseal_projection_openings(selected, raw)
+    pre_ticket = pre_claim["records"][0]["work"]["ticket"]
+    pre_result = locate(pre_claim, panel, [pre_ticket, tickets[1]])
+    assert pre_result["coordinate"] == "0,1,0"
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        directory = Path(tmp)
+        bundle = directory / "pre-carry.zip"
+        pins = [spec, rec["attempt"], pre_ticket]
+        result = pre_carry_dispute(pre_claim, pre_result["coordinate"], artifact, binaries / "palw-check-ticket-tile",
+                                   pins, bundle, directory)
+        assert result["status"] == "contradiction"
+        verify = [sys.executable, "-B", Path(__file__).with_name("check_decoder_decision_dispute.py"), "verify",
+                  bundle, binaries / "palw-check-ticket-tile"]
+        assert subprocess.run([*verify, *pins], capture_output=True).returncode == 2
+        assert subprocess.run([*verify, *pins[:2], tickets[1]], capture_output=True).returncode == 1
     partial = dict(claim, trace_openings=claim["trace_openings"][:2])
     need = locate(partial, panel)
     assert need["coordinate"] == "0,1,6" and need["needed_from"] == ["claim"]
@@ -1188,7 +1206,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         assert (sample["record"], sample["decision"], sample["wrong_ticket_exit"], sample["other_job_exit"]) == (1, 0, 1, 1)
         check_greedy_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_history_fixture(binaries, work, artifact, products, generate, framed_replay, run)
-        check_trace_localization(binaries, work, generate, framed_replay)
+        check_trace_localization(binaries, work, artifact, generate, framed_replay)
         if model.name == "mixtral":
             check_expert_fixture(work, artifact, products, generate, framed_replay, run)
         for stage in ["projection", "activation", "layer"]:

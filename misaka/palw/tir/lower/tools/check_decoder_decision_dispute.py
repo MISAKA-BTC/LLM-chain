@@ -30,6 +30,7 @@ def verify_bundle(args, work):
     formats = {
         "decision.json": (MATERIAL, ("position", "selected", "challenger")),
         "readout.json": ({"tile.bin": 6519, "row.bin": 1 << 20}, ("position", "first_lane")),
+        "pre-carry.json": ({"tile.bin": 6519, "params.bin": 1 << 20, "token.path": 32 * 64}, ("position", "token", "first_lane")),
         "history.json": ({"params.bin": 1 << 20, "tiles.bin": 12 + 513 * (10 + 6519)}, ("position", "layer", "node", "lane")),
     }
     size = args.bundle.stat().st_size
@@ -54,6 +55,8 @@ def verify_bundle(args, work):
     pins = [args.spec, args.attempt, args.ticket]
     if tag == "readout.json":
         command = ["check-readout", "tile.bin", "row.bin", *pins, *map(str, values)]
+    elif tag == "pre-carry.json":
+        command = ["check-pre", "tile.bin", "params.bin", "token.path", *pins, *map(str, values)]
     elif tag == "history.json":
         command = ["check-history", "params.bin", *pins, *map(str, values), "tiles.bin"]
     else:

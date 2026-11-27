@@ -1,0 +1,76 @@
+[
+  {
+    "family": "dense",
+    "phase": "prefill",
+    "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "c517b2e20693d5a885a15a074b02a8b88c2f933c2756ff830f4b9944c9cb5a5b",
+    "original_ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "bytes": 87468,
+    "model_free_exit": 2,
+    "wrong_ticket_exit": 1,
+    "status": "contradiction",
+    "coordinates": {
+      "position": 1,
+      "token": 9690,
+      "first_lane": 64
+    },
+    "court_result": "authenticated numerical mismatch in pre-carry at lane 127: computed 1150, recorded 16778366"
+  },
+  {
+    "file": "dense-pre-carry.zip",
+    "sha256": "6c5b030952dd0bfbce2d3f4c23dd1900885e44f5e6f5943bbd7ec69201b9c114",
+    "family": "dense",
+    "phase": "decode",
+    "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "c9747ccef47efd2a972079d58395dd80c9869af907e820fc79a3f9bb0d8a3efd",
+    "original_ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "bytes": 87157,
+    "model_free_exit": 2,
+    "wrong_ticket_exit": 1,
+    "status": "contradiction",
+    "coordinates": {
+      "position": 102,
+      "token": 504,
+      "first_lane": 64
+    },
+    "court_result": "authenticated numerical mismatch in pre-carry at lane 127: computed -34, recorded -16777250"
+  },
+  {
+    "family": "moe",
+    "phase": "prefill",
+    "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "c28b0109f55c7acf92b6fd5df65c8b4d53efee2d6881ff0f44b20c2d6f83f9b7",
+    "original_ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "bytes": 88420,
+    "model_free_exit": 2,
+    "wrong_ticket_exit": 1,
+    "status": "contradiction",
+    "coordinates": {
+      "position": 1,
+      "token": 24198,
+      "first_lane": 64
+    },
+    "court_result": "authenticated numerical mismatch in pre-carry at lane 127: computed -276439, recorded -17053655"
+  },
+  {
+    "family": "moe",
+    "phase": "decode",
+    "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "160475f1930fd2ee3939fabaffd6b921aa7fc520d9c1e02c46e64d51f50db0ad",
+    "original_ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "bytes": 88108,
+    "model_free_exit": 2,
+    "wrong_ticket_exit": 1,
+    "status": "contradiction",
+    "coordinates": {
+      "position": 81,
+      "token": 1174,
+      "first_lane": 64
+    },
+    "court_result": "authenticated numerical mismatch in pre-carry at lane 127: computed -341388, recorded -17118604"
+  }
+]

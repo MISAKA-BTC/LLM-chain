@@ -12,7 +12,7 @@ import zipfile
 
 from decoder_report import selected_report
 from check_decoder_work import require
-from export_ticket_tile import export, export_logit_program, export_readout, export_record_tiles, export_prefix, position_prefixes, select_opening, tile_suffix
+from export_ticket_tile import export, export_logit_program, export_position_token, export_readout, export_record_tiles, export_prefix, position_prefixes, select_opening, tile_suffix
 
 
 def next_tile(index, size, left, right):
@@ -117,6 +117,37 @@ def publish_bundle(output, files, tag, coordinates):
         os.link(temp.name, output)
 
 
+def pre_carry_dispute(claim, coordinate, artifact, checker, pins, output, directory):
+    selected = select_opening(claim, coordinate)
+    opening = selected["trace_opening"]
+    record = selected["records"][opening["record"]]
+    position = opening["position"]
+    inputs = record["input_ids"]
+    require(0 <= position < len(inputs) + len(record["generated"]) - 1, "unknown execution position")
+    token = inputs[position] if position < len(inputs) else record["generated"][position - len(inputs)]
+    tile = bytes.fromhex(opening["tile_hex"])
+    require(len(tile) >= 24 and tile[14] == 1, "pre-carry requires a vector opening")
+    first_lane = struct.unpack_from("<I", tile, 19)[0]
+    coordinates = dict(position=position, token=token, first_lane=first_lane)
+    selector = list(map(str, (position, token, first_lane)))
+    desc = selected["decoder_spec"]
+    require([desc["digest"], record["attempt"], record["work"]["ticket"]] == pins,
+            "pre-carry opening differs from pinned claim")
+    frame, params = directory / "frame.bin", directory / "params.bin"
+    frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
+    command = [checker, "prepare-pre", artifact, str(desc["max_new_tokens"]), "none" if desc["eos"] is None else str(desc["eos"]),
+               frame, *selector, params]
+    subprocess.run(command, check=True)
+    files = {"tile.bin": export(selected), "params.bin": params.read_bytes(), "token.path": export_position_token(selected)}
+    for name in ("tile.bin", "token.path"):
+        (directory / name).write_bytes(files[name])
+    checked = subprocess.run([checker, "check-pre", *(directory / name for name in files), *pins, *selector],
+                             capture_output=True, text=True)
+    require(checked.returncode == 2, "claim pre-carry contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
+    publish_bundle(output, files, "pre-carry.json", coordinates)
+    return dict(status="contradiction", coordinates=coordinates, court_result=checked.stderr.strip())
+
+
 def history_dispute(claim, panel, result, artifact, checker, pins, output, directory):
     """Use the first changed numerical lane to plan or check a decoder-layer operation."""
     record, pos, index = map(int, result["coordinate"].split(","))
@@ -197,24 +228,29 @@ if __name__ == "__main__":
         parser.add_argument(name, help="independently pinned " + name)
     parser.add_argument("--record", type=int, default=0)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pre-model", type=Path, help="prepare bounded pre-block carry evidence for the localized tile")
     mode.add_argument("--layer-model", type=Path, help="plan decoder-layer arithmetic or prepare its parameter openings")
     mode.add_argument("--claim-readout", type=Path, help="original claimed Readout stream")
     parser.add_argument("--evidence", type=Path, help="save an authenticated numerical contradiction to a new ZIP")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="palw-localize-") as tmp:
-            require(args.layer_model or bool(args.claim_readout) == bool(args.evidence), "select --layer-model or supply --claim-readout with --evidence")
+            require(args.layer_model or bool(args.claim_readout or args.pre_model) == bool(args.evidence),
+                    "select --layer-model or provide --evidence with --pre-model or --claim-readout")
             answer_lengths = [] if args.claim_readout else None
             claim = selected_report(args.claim, args.record, answer_lengths=answer_lengths)
             panel = selected_report(args.panel, args.record)
             result = localize(claim, panel, args.record,
                               args.spec, args.attempt, [args.claim_ticket, args.panel_ticket], args.checker, Path(tmp))
-            if args.layer_model and result["status"] == "different-tile":
+            if args.pre_model and result["status"] == "different-tile":
+                result["arithmetic"] = pre_carry_dispute(claim, result["coordinate"], args.pre_model, args.checker,
+                                                         [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
+            elif args.layer_model and result["status"] == "different-tile":
                 result["arithmetic"] = history_dispute(claim, panel, result, args.layer_model, args.checker,
                                                        [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
             elif args.evidence and result["status"] == "different-tile":
                 result["court_result"] = save_readout_dispute(claim, result, args.claim_readout, args.checker, args.spec,
                                                              args.attempt, args.claim_ticket, args.evidence, Path(tmp), answer_lengths)
         print(json.dumps(result, indent=2))
-    except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error) as error:
+    except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
