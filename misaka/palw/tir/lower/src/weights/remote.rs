@@ -14,7 +14,7 @@
 
 use super::{Entry, Tensor, TensorMeta, TensorSource, parse_header, widen_floats};
 use crate::error::{LowerError, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -86,24 +86,13 @@ impl RemoteCheckpoint {
         let base = if base.ends_with('/') { base.to_string() } else { format!("{base}/") };
         let index_url = format!("{base}model.safetensors.index.json");
         let mut me = RemoteCheckpoint { fetcher, shards: Vec::new(), index: BTreeMap::new(), fetched: AtomicU64::new(0) };
-        let urls: Vec<String> = match me.fetcher.len(&index_url)? {
-            Some(n) => {
-                let bytes = me.get(&index_url, 0..n)?;
-                let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| LowerError::weights(format!("index: {e}")))?;
-                let wm =
-                    v.get("weight_map").and_then(|w| w.as_object()).ok_or_else(|| LowerError::weights("index has no weight_map"))?;
-                let shards: BTreeSet<&str> = wm.values().filter_map(|x| x.as_str()).collect();
-                let urls: Vec<String> = shards.iter().map(|s| format!("{base}{s}")).collect();
-                for (name, shard) in wm {
-                    if !shards.contains(shard.as_str().unwrap_or("")) {
-                        return Err(LowerError::weights(format!("index names `{name}` in a shard that is not a string")));
-                    }
-                }
-                urls
-            }
-            None => vec![format!("{base}model.safetensors")],
+        let inventory = match me.fetcher.len(&index_url)? {
+            Some(n) => Some(super::shard_inventory(&me.get(&index_url, 0..n)?)?),
+            None => None,
         };
-        for url in urls {
+        let names = inventory.as_ref().map_or_else(|| vec!["model.safetensors".to_owned()], |map| map.keys().cloned().collect());
+        for name in names {
+            let url = format!("{base}{name}");
             let len = me.fetcher.len(&url)?.ok_or_else(|| LowerError::Io(format!("{url}: not found")))?;
             if len < 8 {
                 return Err(LowerError::weights(format!("{url}: shorter than the 8-byte header length")));
@@ -116,6 +105,9 @@ impl RemoteCheckpoint {
             let mut buf = head;
             buf.extend(me.get(&url, 8..8 + n)?);
             let (entries, data_offset) = parse_header(&buf, len)?;
+            if let Some(map) = &inventory {
+                super::check_shard_inventory(&name, &map[&name], &entries)?;
+            }
             let si = me.shards.len();
             for name in entries.keys() {
                 if me.index.insert(name.clone(), si).is_some() {
@@ -305,6 +297,40 @@ mod tests {
 
     fn f32b(v: &[f32]) -> Vec<u8> {
         v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn every_loader_checks_index_placement_and_unlisted_header_entries() {
+        use crate::weights::{
+            Checkpoint,
+            lazy::{LazyShardCheckpoint, LazyShardSpecV1},
+        };
+        let (_, files) = repo(&[
+            ("a.safetensors", vec![("a", "F32", vec![1], f32b(&[1.])), ("extra", "F32", vec![1], f32b(&[2.]))]),
+            ("b.safetensors", vec![("b", "F32", vec![1], f32b(&[3.]))]),
+        ]);
+        let base = "https://example.invalid/m/";
+        let dir = tempfile::tempdir().unwrap();
+        let mut files: BTreeMap<_, _> = files.into_iter().collect();
+        let mut sizes = BTreeMap::new();
+        for (url, bytes) in &files {
+            let name = url.strip_prefix(base).unwrap();
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+            sizes.insert(name.to_owned(), bytes.len() as u64);
+        }
+        for (mapping, diagnostic) in [
+            (serde_json::json!({"a":"a.safetensors", "b":"b.safetensors"}), "absent from its index entry"),
+            (serde_json::json!({"a":"b.safetensors", "b":"a.safetensors", "extra":"a.safetensors"}), "does not contain it"),
+        ] {
+            let raw = serde_json::to_vec(&serde_json::json!({"weight_map": mapping})).unwrap();
+            std::fs::write(dir.path().join("model.safetensors.index.json"), &raw).unwrap();
+            files.insert(format!("{base}model.safetensors.index.json"), raw);
+            let remote = RemoteCheckpoint::open(Box::new(MemoryFetcher::new(files.clone())), base);
+            let lazy = LazyShardCheckpoint::open(dir.path(), &sizes, LazyShardSpecV1 { fetch: vec!["unused".into()], keep: 1 });
+            for error in [Checkpoint::open(dir.path()).err(), remote.err(), lazy.err()] {
+                assert!(error.unwrap().to_string().contains(diagnostic));
+            }
+        }
     }
 
     #[test]
