@@ -776,3 +776,18 @@ A rotating layer slab serves repeated visits within each prefix chunk.
 These figures exclude retries, gathered rows, artifact authentication and
 KV traffic. Physical storage I/O also depends on the OS page cache.
 [Header estimates compared to measured projection reads](../../../evidence/palw/pgm1-qf1-runtime/projection-io-plan.json)
+
+For jobs with paged KV, `kv_spill_logical_io_at_limit` reports the expected
+file read/write bytes, page calls and rows checked from an empty history to
+the generation limit. `verification.kv_spill_logical_io` uses the supplied
+answer length. Resident KV reports null. Each prefix batch loads its initial
+window once per history. Decode reloads that window for every decision.
+The page counters follow the pager's row-aligned page size and write flushes.
+Checkpoint import, retry traffic and filesystem caching can change observed I/O.
+
+At 7,169 input positions and 1,024 decisions on the fixed 8B artifact,
+batching 32 prefix positions reduces predicted KV reads from 4,947,198,345,216
+to 1,277,417,226,240 bytes. Both schedules write 1,207,959,552 bytes.
+For the completed 1,024-decision run with one input position, all five
+counters matched, including 77,233,913,856 bytes read.
+[Pager traffic estimates and measurements](../../../evidence/palw/pgm1-qf1-runtime/kv-traffic-plan.json)

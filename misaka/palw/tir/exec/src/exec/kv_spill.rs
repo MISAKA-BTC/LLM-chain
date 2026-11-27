@@ -83,6 +83,58 @@ pub fn kv_spill_capacity(plan: &TirPlan, positions: u32) -> TirResult<KvSpillCap
     Ok(Placement::new(plan, positions)?.capacity)
 }
 
+/// Logical pager traffic for a complete QF1 run starting with empty histories.
+/// Each prefix chunk loads its initial windows once. Each prediction loads its
+/// own windows. Filesystem read-ahead, checkpoint import and retries are excluded.
+#[derive(Default, Debug)]
+pub struct KvSpillTraffic {
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+    pub verified_rows: u64,
+    pub read_pages: u64,
+    pub written_pages: u64,
+}
+
+pub fn kv_spill_traffic(plan: &TirPlan, prompt: u32, decisions: u32, batch: usize) -> TirResult<KvSpillTraffic> {
+    if prompt == 0 || decisions == 0 || batch == 0 {
+        return Err(error("empty QF1 pager schedule"));
+    }
+    let prefix = prompt - 1;
+    let positions = prefix.checked_add(decisions).ok_or_else(|| error("position count overflow"))?;
+    let placement = Placement::new(plan, positions)?;
+    if placement.by_occurrence.last().is_some_and(|post| !post.is_empty()) {
+        return Err(error("QF1 readout occurrence must not own history"));
+    }
+    let mut total = KvSpillTraffic::default();
+    for &k in placement.by_occurrence.iter().flatten() {
+        let StateKind::Hist { window } = plan.instances[k].kind else { continue };
+        let extent = &placement.extents[k];
+        let page_rows = (extent.page_bytes() / extent.row_bytes) as u64;
+        let write_rows = page_rows.min(u64::from(window));
+        let mut reads = 0u64;
+        let mut read_pages = 0u64;
+        let mut write_pages = 0u64;
+        // QF1 keeps all KV histories in the layer occurrences shared by both stages.
+        let chunks = (0..prefix).step_by(batch).map(|start| (start, ((prefix - start) as usize).min(batch) as u64));
+        for (start, count) in chunks.chain((prefix..positions).map(|start| (start, 1))) {
+            let rows = u64::from(start.min(window - 1));
+            reads += rows;
+            read_pages += rows.div_ceil(page_rows);
+            write_pages += count.div_ceil(write_rows);
+        }
+        let add = |sum: &mut u64, count: u64, size: u64| -> TirResult<()> {
+            *sum = count.checked_mul(size).and_then(|n| sum.checked_add(n)).ok_or_else(|| error("traffic exceeds byte counter"))?;
+            Ok(())
+        };
+        add(&mut total.read_bytes, reads, extent.row_bytes as u64)?;
+        add(&mut total.written_bytes, positions.into(), extent.row_bytes as u64)?;
+        add(&mut total.verified_rows, reads, 1)?;
+        add(&mut total.read_pages, read_pages, 1)?;
+        add(&mut total.written_pages, write_pages, 1)?;
+    }
+    Ok(total)
+}
+
 impl Placement {
     fn new(plan: &TirPlan, positions: u32) -> TirResult<Self> {
         if positions == 0 || positions > plan.program.history_bound {

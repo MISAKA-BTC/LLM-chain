@@ -1,0 +1,102 @@
+{
+  "scope": "Logical KV pager traffic for an empty history, without retries or checkpoint import. Counts completed file-level batches, not physical device I/O.",
+  "batched-kv-writes": {
+    "prompt": 9,
+    "limit": 1,
+    "batch": 4,
+    "decisions": 1,
+    "estimated": {
+      "read_bytes": 1769472,
+      "read_pages": 144,
+      "verified_rows": 864,
+      "written_bytes": 1327104,
+      "written_pages": 216
+    },
+    "observed": {
+      "read_bytes": 1769472,
+      "read_pages": 144,
+      "verified_rows": 864,
+      "written_bytes": 1327104,
+      "written_pages": 216
+    }
+  },
+  "ragged-io": {
+    "prompt": 4,
+    "limit": 2,
+    "batch": 2,
+    "decisions": 2,
+    "estimated": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    },
+    "observed": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    }
+  },
+  "maximum_decode": {
+    "prompt": 1,
+    "limit": 1024,
+    "batch": 1,
+    "decisions": 1024,
+    "estimated": {
+      "read_bytes": 77233913856,
+      "read_pages": 331200,
+      "verified_rows": 37711872,
+      "written_bytes": 150994944,
+      "written_pages": 73728
+    },
+    "observed": {
+      "read_bytes": 77233913856,
+      "read_pages": 331200,
+      "verified_rows": 37711872,
+      "written_bytes": 150994944,
+      "written_pages": 73728
+    }
+  },
+  "externally_sized_verifier": {
+    "prompt": 4,
+    "limit": 4,
+    "batch": 2,
+    "decisions": 2,
+    "estimated": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    },
+    "observed": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    },
+    "comparison": "The limit-4 estimate for two decisions uses the measured ragged-io limit-2 run with the same positions and batching."
+  },
+  "full_shape_batch_1": {
+    "read_bytes": 4947198345216,
+    "read_pages": 19164672,
+    "verified_rows": 2415624192,
+    "written_bytes": 1207959552,
+    "written_pages": 589824
+  },
+  "full_shape_batch_32": {
+    "read_bytes": 1277417226240,
+    "read_pages": 4915584,
+    "verified_rows": 623738880,
+    "written_bytes": 1207959552,
+    "written_pages": 89856
+  },
+  "resident_kv": {
+    "scratch_file_bytes": 0,
+    "kv_spill_logical_io": null
+  }
+}

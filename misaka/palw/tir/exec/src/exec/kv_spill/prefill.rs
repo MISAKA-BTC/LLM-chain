@@ -163,6 +163,18 @@ mod tests {
         for (i, &token) in tokens.iter().enumerate() {
             oracle.step(&mut serial, token, &mut NoSink, i == 7).unwrap();
         }
+        for batch in [1, 2, 6, 7, 32] {
+            let quote = super::super::kv_spill_traffic(&plan, 8, 1, batch).unwrap();
+            let mut exec = TirExecutor::new(&plan, &params).unwrap();
+            let mut pager = KvSpill::open(&mut exec, 8, cap.host_payload_bytes, cap.disk_bytes, &|| Ok(())).unwrap();
+            for chunk in tokens[..7].chunks(batch) {
+                pager.prefill_batch(&mut exec, chunk, &|| Ok(())).unwrap();
+            }
+            pager.step(&mut exec, tokens[7], &mut NoSink, true).unwrap();
+            assert_eq!((quote.read_bytes, quote.written_bytes), (pager.usage.read_bytes, pager.usage.written_bytes));
+            assert_eq!(quote.verified_rows, pager.usage.verified_rows);
+            assert_eq!((quote.read_pages, quote.written_pages), (pager.usage.read_pages, pager.usage.written_pages));
+        }
         let expected = serial.logits().1.to_i128s();
         // Reject an observation in the second occurrence, after the first
         // occurrence already wrote all tentative positions to the page file.

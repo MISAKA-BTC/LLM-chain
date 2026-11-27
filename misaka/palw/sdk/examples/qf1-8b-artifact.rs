@@ -195,11 +195,20 @@ fn plan(
     let scratch_shortfall = |bytes: u64| options.archive.and_then(|_| {
         if bytes == 0 { Some(0) } else { scratch_available.map(|available| bytes.saturating_sub(available)) }
     });
+    let pager_traffic = |decisions| {
+        (scratch_kv > 0).then(|| {
+            misaka_palw_tir_exec::node::qf1::kv_spill_traffic(&exec, prompt, decisions, batch as usize).map(|io| json!({
+                "read_bytes":io.read_bytes, "written_bytes":io.written_bytes, "verified_rows":io.verified_rows,
+                "read_pages":io.read_pages, "written_pages":io.written_pages
+            }))
+        }).transpose()
+    };
     let verifier = if let Some(answer_len) = options.verification_length {
         let quote = verifier_execution_quote_with_retry(&space, prompt, limit, answer_len, working_with_staging, can_retry)?;
         let quote = quote.checked_add(workspace).ok_or("verifier projection workspace overflow")?;
         let required = budget.checked_add(quote).ok_or("verifier host reservation overflow")?;
         Some(json!({
+            "kv_spill_logical_io":pager_traffic(answer_len)?,
             "projection_logical_io":projection_read_estimate(&placement, policy, prompt, answer_len, batch),
             "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
             "scratch_file_bytes":scratch_kv, "scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv), "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host.get())),
@@ -276,6 +285,7 @@ fn plan(
         "logical_history_bytes":kv,"spool_file_bytes":retained.spool_file_bytes,"body_spool_bytes":retained.body_bytes,"max_trace_leaves":retained.trace_leaves,"retained_trace_file_bytes":retained.retained_trace_bytes,"retained_original_file_bytes":retained.retained_original_bytes,
         "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
     });
+    report["kv_spill_logical_io_at_limit"] = json!(pager_traffic(limit)?);
     report["root_only_producer"] = root_only;
     report["numerical_replay"] = json!({
         "process_host_bytes":replay_total,"host_shortfall_bytes":config.map(|c|replay_total.saturating_sub(c.host.get())),

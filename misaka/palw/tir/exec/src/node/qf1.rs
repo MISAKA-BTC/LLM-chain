@@ -2,7 +2,7 @@
 //! A committed producer location identifies a value; accepting its intended Qwen
 //! semantics requires the separate lowering/instance assessment.
 pub mod cost_review;
-pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillUsage, kv_spill_capacity};
+pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillTraffic, KvSpillUsage, kv_spill_capacity, kv_spill_traffic};
 mod progress;
 pub(crate) mod storage;
 pub use storage::{RetainedFileUsage, VolumeCapacity, storage_capacity};
