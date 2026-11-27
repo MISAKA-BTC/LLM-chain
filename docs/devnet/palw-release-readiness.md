@@ -58,6 +58,19 @@ python3 scripts/drills/palw_devnet_vm_checkpoint.py \
   --max-bytes 128849018880 --min-free-bytes 12884901888
 ```
 
+**S3を起動せずに検証を再開した記録。** 現行homeの `current` は `run-1795573682971084000`。その `exit.json` は `receipt-settled`・終了コード0で、実決済はDAA 8703に保存済み。volume実空き10,075,418,624 bytes、外部作業volumeなし。旧世代のうち単一リンクかつ1 MiB以上のSST/blobをmanifestのSHA-256で突合し、同一内容の余分なコピーで専有量が正のものは2件・計537,276,416 bytes。この部分だけでは12 GiBの実走下限へ届かない。保存世代への削除・復元・再書込みは0件。
+
+`327ffe3b9` により通常のupと制限付きupは、決済済みrunの再実行を後続run作成前に拒否する。未決済の短時間再開では `--settlement-budget SECONDS MIN_FREE_BYTES --max-volume-growth-bytes BYTES` でボリュームの空きに対する許容減少量を指定できる。開始時に下限と増分枠の両方を確保し、実行中は0.5秒周期で停止判定する。同じvolumeの他プロセスの消費も計上する。サンプル間と停止処理中の書込みによる超過はあり得る。devnet管理試験37件、2.483秒、終了コード0。
+
+既存ビルドを使った再現コマンド。S3の3世代×3ピアを読取り専用で照合した試験は12.17秒、独立した小規模Pruned TCP同期試験は2.39秒、ともに1件成功・終了コード0。長期増加率と公開profileの媒体ピークは未検証。
+
+```sh
+bin=target/debug/deps/kaspa_consensus-44da767ddc291312
+MISAKA_S3_SNAPSHOTS="$HOME/.local/share/misaka-tfo3-award/.network-s3.snapshots" \
+  RUST_MIN_STACK=67108864 "$bin" s3_cold_pruning_frames_preserve_awarded_and_covering_claims --ignored --nocapture --test-threads=1
+RUST_MIN_STACK=67108864 "$bin" registered_market_pruned_node_catches_up_over_tcp --test-threads=1 --nocapture
+```
+
 P0の残件は既存VM生成経路の予約への接続、保存理由・復元点の依存確認、外部復元世代を含む総量予算の検証。P2で保持理由ごとのpin・解放と実媒体回収を検証し、P3で受賞・決済・公開反証をpruned構成で照合する。DAA 8602世代と未決済の権利、元期限、署名情報を保全する。
 
 ### Step 1（Round 22）進行中
