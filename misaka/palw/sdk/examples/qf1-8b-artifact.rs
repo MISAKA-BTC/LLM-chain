@@ -129,17 +129,18 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
 }
 
 #[derive(Default)]
-struct TraceOptions<'a> {
+struct RunOptions<'a> {
     kv: Option<(u64, u64)>,
     retention: Option<(&'a Path, u64)>,
     body_bytes: Option<usize>,
     timeout_ms: Option<u64>,
     progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
+    host_bytes: Option<std::num::NonZeroU64>,
     expected: Option<(u32, [u8; 32])>,
 }
 
-impl<'a> TraceOptions<'a> {
+impl<'a> RunOptions<'a> {
     fn parse(mut args: &'a [String]) -> Result<Self> {
         let mut options = Self::default();
         if let [host, disk, rest @ ..] = args
@@ -158,6 +159,10 @@ impl<'a> TraceOptions<'a> {
                     options.body_bytes = Some(bytes.parse()?);
                     rest
                 }
+                [flag, bytes, rest @ ..] if flag == "--host-budget-bytes" && options.host_bytes.is_none() => {
+                    options.host_bytes = Some(bytes.parse()?);
+                    rest
+                }
                 [flag, bytes, rest @ ..] if flag == "--metal-buffer-bytes" && options.metal_bytes.is_none() => {
                     options.metal_bytes = Some(bytes.parse()?);
                     rest
@@ -174,7 +179,7 @@ impl<'a> TraceOptions<'a> {
                     options.expected = Some((length.parse()?, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes()));
                     rest
                 }
-                _ => return Err("invalid or duplicate trace option".into()),
+                _ => return Err("invalid or duplicate QF1 run option".into()),
             }
         }
         if options.expected.is_some() && (options.retention.is_some() || options.body_bytes.is_some()) {
@@ -220,20 +225,21 @@ fn replay(
     cap: u64,
     weight_budget: Option<u64>,
     trace: bool,
-    options: TraceOptions<'_>,
+    options: RunOptions<'_>,
 ) -> Result<()> {
     use misaka_palw_tir_exec::node::TirResidencyPolicyV1;
+    if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some()) {
+        return Err("Original material and comparison options require trace execution".into());
+    }
+    let purpose = if trace { "fow1-conformance" } else { "local-inference" };
     let policy = match weight_budget {
         Some(0) => return Err("weight budget must be positive".into()),
         Some(n) => TirResidencyPolicyV1::StreamedBytes(n),
         None => TirResidencyPolicyV1::PageCache,
     };
-    if let Some(bytes) = options.metal_bytes {
-        if !misaka_palw_tir_exec::fused::metal::metal_enabled() {
-            return Err("metal-buffer-bytes requires the metal backend".into());
-        }
-        misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
-    }
+    let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
+    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits(options.host_bytes, metal_enabled, options.metal_bytes)?;
+    let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
     let mut local = bind(&a)?;
@@ -262,8 +268,9 @@ fn replay(
         let interval = std::time::Duration::from_millis(ms.get());
         let last = std::sync::Mutex::new(None);
         let artifact = &a;
-        let configured_metal = metal::metal_enabled();
-        let heap_budget = options.metal_bytes;
+        let configured_metal = metal_enabled;
+        let host_pool = host.clone();
+        let host_capacity = options.host_bytes;
         local = local.with_progress_observer(move |state, error| {
             let mut last = last.lock().unwrap();
             let now = std::time::Instant::now();
@@ -273,8 +280,9 @@ fn replay(
             }
             *last = Some((key, now));
             let heap = configured_metal.then(metal::metal_buffer_stats);
+            let host_usage = host_pool.as_ref().map(|pool|pool.usage());
             let row = json!({
-                "schema_version": 1, "purpose": "fow1-conformance", "logical_profile": "QF1",
+                "schema_version": 1, "purpose": purpose, "logical_profile": "QF1",
                 "contract_identity": id.descriptor.to_string(), "job": state.job.to_string(),
                 "attempt": kaspa_hashes::Hash::from_bytes(state.attempt).to_string(),
                 "elapsed_ms": now.duration_since(exec_start).as_millis(),
@@ -282,6 +290,8 @@ fn replay(
                 "backend": if configured_metal && state.cpu_retry.is_none() { "metal-projections" } else { "cpu" },
                 "memory_mode": if weight_budget.is_some() { "streamed" } else { "mapped" },
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
+                "process_host_budget_bytes": host_capacity, "process_host_reserved_bytes": host_usage.map(|u|u.reserved_bytes),
+                "process_host_peak_reserved_bytes": host_usage.map(|u|u.peak_reserved_bytes),
                 "process_metal_heap_budget_bytes": heap_budget,
                 "process_metal_heap_peak_reserved_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_reserved_bytes),
                 "process_metal_heap_peak_allocated_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_allocated_bytes),
@@ -347,8 +357,9 @@ fn replay(
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
+            "purpose":purpose, "process_host_budget_bytes":options.host_bytes, "process_host_peak_reserved_bytes":host.as_ref().map(|p|p.usage().peak_reserved_bytes),
             "open_ms":open_millis,"execution_ms":exec_millis,"weight_store":weights,
-            "metal_buffer_heap":options.metal_bytes.map(|_|json!({"budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,"peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused})),
+            "metal_buffer_heap":heap_budget.map(|_|json!({"budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,"peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused})),
             "metal_command_metrics": (metal_launches > 0).then(||json!({
                 "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
                 "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns
@@ -525,22 +536,22 @@ fn main() -> Result<()> {
         }
         [cmd, file, prompt, limit, budget] if cmd == "plan" => plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?),
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
-            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, TraceOptions::default())
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, RunOptions::default())
         }
-        [cmd, file, ids, limit, cap, bytes, backend, kv_args @ ..] if cmd == "trace" => {
+        [cmd, file, ids, limit, cap, bytes, backend, kv_args @ ..] if cmd == "trace" || cmd == "replay" => {
             match backend.as_str() {
                 "metal" => misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?,
                 "cpu" => (),
                 _ => return Err("backend must be cpu or metal".into()),
             }
             let budget = if bytes == "mapped" { None } else { Some(bytes.parse()?) };
-            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, true, TraceOptions::parse(kv_args)?)
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, cmd == "trace", RunOptions::parse(kv_args)?)
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",

@@ -466,6 +466,39 @@ mod prediction_fixture;
 mod control_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn standalone_budget_follows_shared_weight_store_and_mapping() {
+        const CHILD: &str = "MISAKA_TEST_TIR_PLACEMENT_BUDGET";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "node::qf1::control_tests::standalone_budget_follows_shared_weight_store_and_mapping"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let budget = std::num::NonZeroU64::new(8 << 20).unwrap();
+        let pool = memory::ProcessMemoryBudget::install(budget).unwrap();
+        assert!(memory::ProcessMemoryBudget::install(budget).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.palwtir");
+        prediction_fixture::write(&path, false, true, [8; 64]);
+        let policy = crate::node::TirResidencyPolicyV1::StreamedBytes(budget.get());
+        let artifact = TirArtifactV1::open_with_residency(&path, policy).unwrap();
+        let shared = artifact.weight_store().unwrap().clone();
+        drop(artifact);
+        assert_eq!(pool.usage().reserved_bytes, budget.get());
+        assert!(TirArtifactV1::open(&path).err().unwrap().contains("tir-weight-placement"));
+        drop(shared);
+        assert_eq!(pool.usage().reserved_bytes, 0);
+        let mapped = TirArtifactV1::open(&path).unwrap();
+        assert_eq!(pool.usage().reserved_bytes, path.metadata().unwrap().len());
+        drop(mapped);
+        assert_eq!(pool.usage().reserved_bytes, 0);
+    }
+
     #[test]
     fn interrupted_generation_has_no_sealed_original() {
         let dir = tempfile::tempdir().unwrap();

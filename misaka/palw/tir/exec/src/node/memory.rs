@@ -2,6 +2,9 @@
 //! supplies its existing shared host ledger; standalone SDK tools may supply a probe.
 //! Requested-storage envelopes are operational policy, not measured RSS/fee proofs.
 
+mod process_budget;
+pub use process_budget::{ProcessMemoryBudget, ProcessMemoryUsage};
+
 use std::sync::{Arc, OnceLock};
 
 use kaspa_consensus_core::{
@@ -17,15 +20,24 @@ use crate::TirPlan;
 
 pub type TirMemoryLeaseV1 = Box<dyn Send + Sync>;
 pub type TirMemoryReserverV1 = Arc<dyn Fn(&'static str, Hash64, Hash64, u64) -> Result<TirMemoryLeaseV1, String> + Send + Sync>;
-static RESERVER: OnceLock<TirMemoryReserverV1> = OnceLock::new();
+struct HostReserver {
+    executor: TirMemoryReserverV1,
+    // The daemon accounts for artifact placement in its own loader.
+    standalone: Option<Arc<ProcessMemoryBudget>>,
+}
+static RESERVER: OnceLock<HostReserver> = OnceLock::new();
+
+pub(super) fn standalone_weight_lease(bytes: u64) -> Result<Option<TirMemoryLeaseV1>, String> {
+    RESERVER.get().and_then(|r| r.standalone.as_ref()).map(|pool| pool.reserve("tir-weight-placement", bytes)).transpose()
+}
 
 /// Installed once by the daemon. The callback must reserve before returning and its
 /// owned guard must release on Drop. No consensus flag, object or price is changed.
 pub fn set_tir_memory_reserver_v1(reserver: TirMemoryReserverV1) -> bool {
-    RESERVER.set(reserver).is_ok()
+    RESERVER.set(HostReserver { executor: reserver, standalone: None }).is_ok()
 }
 pub(crate) fn memory_reserver_v1() -> Option<TirMemoryReserverV1> {
-    RESERVER.get().cloned()
+    RESERVER.get().map(|r| r.executor.clone())
 }
 pub(crate) fn reserver_id_v1(reserver: &Option<TirMemoryReserverV1>) -> usize {
     reserver.as_ref().map_or(0, |r| Arc::as_ptr(r) as *const () as usize)

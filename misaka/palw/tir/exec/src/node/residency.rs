@@ -524,6 +524,7 @@ pub struct TirWeightStoreV1 {
     gathered_rows: AtomicU64,
     gathered_bytes: AtomicU64,
     whole_reads: AtomicU64,
+    _placement: Option<super::memory::TirMemoryLeaseV1>,
 }
 
 /// The stores this process holds, by artifact root — so every candidate of a parent shares one.
@@ -566,11 +567,10 @@ impl TirWeightStoreV1 {
         let tiers = TirTiersV1::of(program, rules);
         let mut a = tiers.arithmetic();
         let Some(budget) = policy.budget_for(a.weight_bytes) else { return Ok(TirStoreOpenV1::PageCache) };
-        let mut projections = if matches!(policy, TirResidencyPolicyV1::StreamedBytes(_)) {
-            let selected = super::projection_store::ProjectionStore::placement(program, &tiers, &mut a, budget)?;
-            super::projection_store::ProjectionStore::allocate(selected, a.projection_tile_bytes)?
+        let selected = if matches!(policy, TirResidencyPolicyV1::StreamedBytes(_)) {
+            Some(super::projection_store::ProjectionStore::placement(program, &tiers, &mut a, budget)?)
         } else {
-            Default::default()
+            None
         };
         if budget < a.floor_bytes {
             if !policy.is_stated() {
@@ -589,6 +589,11 @@ impl TirWeightStoreV1 {
                 a.floor_bytes, a.pinned_bytes, a.routed_token_bytes, a.in_flight_bytes, a.floor_bytes
             ));
         }
+        let placement = super::memory::standalone_weight_lease(budget)?;
+        let mut projections = match selected {
+            Some(selected) => super::projection_store::ProjectionStore::allocate(selected, a.projection_tile_bytes)?,
+            None => Default::default(),
+        };
         // The inventory's own refusals first (an instance past 4 GiB, a leaf count past u32): the pass
         // below hashes byte offsets as the consensus leaf does, and must never root what it refuses.
         let leaf_count = palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
@@ -669,6 +674,7 @@ impl TirWeightStoreV1 {
             gathered_rows: AtomicU64::new(0),
             gathered_bytes: AtomicU64::new(0),
             whole_reads: AtomicU64::new(0),
+            _placement: placement,
         });
         TIR_WEIGHT_STORES_V1.lock().unwrap_or_else(|p| p.into_inner()).insert(root, Arc::downgrade(&store));
         Ok(TirStoreOpenV1::Resident(store))

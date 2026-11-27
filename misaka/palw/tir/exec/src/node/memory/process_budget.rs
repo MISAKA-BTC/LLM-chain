@@ -1,0 +1,89 @@
+//! Fixed host reservation pool for standalone TIR processes. The daemon installs
+//! its host-wide ledger through the same executor hook.
+use super::{HostReserver, RESERVER, TirMemoryLeaseV1};
+use std::{
+    num::NonZeroU64,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessMemoryUsage {
+    pub reserved_bytes: u64,
+    pub peak_reserved_bytes: u64,
+}
+
+pub struct ProcessMemoryBudget {
+    capacity: NonZeroU64,
+    usage: Mutex<ProcessMemoryUsage>,
+}
+
+struct Reservation {
+    pool: Arc<ProcessMemoryBudget>,
+    bytes: u64,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut usage = self.pool.usage.lock().unwrap();
+        usage.reserved_bytes -= self.bytes;
+    }
+}
+
+impl ProcessMemoryBudget {
+    /// Install once, before opening models or starting execution threads.
+    /// A mapped file reserves its descriptor length, a resident weight store
+    /// its placement budget, and each executor its own working-storage quote.
+    /// The snapshot measures outstanding reservations, not resident pages.
+    /// Refuse to replace an existing host ledger.
+    pub fn install(capacity: NonZeroU64) -> Result<Arc<Self>, String> {
+        let pool = Arc::new(Self { capacity, usage: Mutex::default() });
+        let callback = pool.clone();
+        let reserver = HostReserver {
+            executor: Arc::new(move |role, _, _, bytes| callback.reserve(role, bytes)),
+            standalone: Some(pool.clone()),
+        };
+        if RESERVER.set(reserver).is_err() {
+            return Err("a TIR host memory reserver is already installed".into());
+        }
+        Ok(pool)
+    }
+
+    /// Hold a placement or scratch reservation for the owner's full lifetime.
+    pub(super) fn reserve(self: &Arc<Self>, role: &'static str, bytes: u64) -> Result<TirMemoryLeaseV1, String> {
+        let mut usage = self.usage.lock().unwrap();
+        let free = self.capacity.get() - usage.reserved_bytes;
+        if bytes > free {
+            return Err(format!("TIR host budget refused {role}: requested {bytes} bytes, {free} available of {}", self.capacity));
+        }
+        usage.reserved_bytes += bytes;
+        usage.peak_reserved_bytes = usage.peak_reserved_bytes.max(usage.reserved_bytes);
+        Ok(Box::new(Reservation { pool: self.clone(), bytes }))
+    }
+
+    pub fn usage(&self) -> ProcessMemoryUsage {
+        *self.usage.lock().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reservations_share_capacity_and_return_on_drop() {
+        let pool = Arc::new(ProcessMemoryBudget { capacity: NonZeroU64::new(u64::MAX).unwrap(), usage: Mutex::default() });
+        let held = pool.reserve("model", u64::MAX - 8).unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    assert!(pool.reserve("job", 9).is_err());
+                    let _exact = pool.reserve("job", 8).unwrap();
+                    assert!(pool.reserve("other", 1).is_err());
+                })
+                .join()
+                .unwrap();
+        });
+        assert_eq!(pool.usage().reserved_bytes, u64::MAX - 8);
+        drop(held);
+        assert_eq!(pool.usage(), ProcessMemoryUsage { reserved_bytes: 0, peak_reserved_bytes: u64::MAX });
+    }
+}

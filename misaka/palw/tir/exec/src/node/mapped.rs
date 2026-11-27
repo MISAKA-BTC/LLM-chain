@@ -43,6 +43,7 @@ pub struct MappedFile {
     /// The descriptor the mapping was made from (kept so the SAME inode is re-checked) and its stamp at open.
     file: File,
     stamp: FileStampV1,
+    _placement: Option<super::memory::TirMemoryLeaseV1>,
 }
 
 // SAFETY: the mapping is read-only and never mutated; the pointer is valid for `len` bytes until
@@ -54,9 +55,10 @@ impl MappedFile {
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let file = File::open(path)?;
         let stamp = FileStampV1::of(&file)?;
-        let len = stamp.len as usize;
+        let len = isize::try_from(stamp.len).map_err(|_| std::io::Error::other("mapping exceeds slice address range"))? as usize;
+        let placement = super::memory::standalone_weight_lease(stamp.len).map_err(std::io::Error::other)?;
         if len == 0 {
-            return Ok(MappedFile { ptr: std::ptr::NonNull::<u8>::dangling().as_ptr(), len: 0, file, stamp });
+            return Ok(MappedFile { ptr: std::ptr::NonNull::<u8>::dangling().as_ptr(), len: 0, file, stamp, _placement: placement });
         }
         #[cfg(unix)]
         {
@@ -68,7 +70,7 @@ impl MappedFile {
             if ptr == libc::MAP_FAILED {
                 return Err(std::io::Error::last_os_error());
             }
-            Ok(MappedFile { ptr: ptr as *const u8, len, file, stamp })
+            Ok(MappedFile { ptr: ptr as *const u8, len, file, stamp, _placement: placement })
         }
         #[cfg(not(unix))]
         {

@@ -37,13 +37,6 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
     let start = std::time::Instant::now();
-    if let Some(value) = std::env::var_os("MISAKA_PALW_TIR_METAL_BUFFER_BYTES") {
-        if std::env::var("MISAKA_PALW_TIR_BACKEND").as_deref() != Ok("metal") {
-            return Err("MISAKA_PALW_TIR_METAL_BUFFER_BYTES requires the metal backend".into());
-        }
-        let bytes = value.to_str().and_then(|v| v.parse().ok()).ok_or("invalid MISAKA_PALW_TIR_METAL_BUFFER_BYTES")?;
-        misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
-    }
     if let Some(backend) = std::env::var_os("MISAKA_PALW_TIR_BACKEND") {
         match backend.to_str() {
             Some("cpu") => (),
@@ -157,6 +150,15 @@ fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclaratio
 }
 
 fn run() -> Result<(), String> {
+    let host = std::env::var_os("MISAKA_PALW_TIR_HOST_BUDGET_BYTES")
+        .map(|v| v.to_str().and_then(|s| s.parse().ok()).ok_or("MISAKA_PALW_TIR_HOST_BUDGET_BYTES must be a positive byte count"))
+        .transpose()?;
+    let heap = std::env::var_os("MISAKA_PALW_TIR_METAL_BUFFER_BYTES")
+        .map(|v| v.to_str().and_then(|s| s.parse().ok()).ok_or("invalid MISAKA_PALW_TIR_METAL_BUFFER_BYTES"))
+        .transpose()?;
+    let metal = std::env::var("MISAKA_PALW_TIR_BACKEND").as_deref() == Ok("metal");
+    misaka_palw_sdk::lineages::tir::standalone_memory_limits(host, metal, heap)?;
+
     let args: Vec<_> = std::env::args().skip(1).collect();
     let flag = |name| args.windows(2).find(|pair| pair[0] == name).map(|pair| pair[1].as_str());
     let trace = || flag("--trace-out").map(Path::new).ok_or("--trace-out is required".to_owned());

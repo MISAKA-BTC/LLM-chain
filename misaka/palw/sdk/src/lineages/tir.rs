@@ -32,6 +32,28 @@ use crate::lineage::{PalwClassEntryV1, PalwLoadedArtifactV1, PalwModelLineageV1,
 use misaka_palw_tir_exec::node::{TirResidencyDeclinedV1, TirResidencyPolicyV1, TirResidencyStatsV1};
 
 pub use misaka_palw_tir_exec::fused::metal::set_metal_buffer_budget;
+
+/// Install standalone process limits before the first model opens. When Metal
+/// shares a host budget, default to the 1 MiB tiled heap exercised on QF1.
+pub fn standalone_memory_limits(
+    host: Option<std::num::NonZeroU64>,
+    metal: bool,
+    heap: Option<u64>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    if !metal && heap.is_some() {
+        return Err("Metal buffer budget requires the metal backend".into());
+    }
+    if metal {
+        if let Some(bytes) = heap.or_else(|| host.map(|cap| cap.get().min(1 << 20))) {
+            if host.is_some_and(|cap| bytes > cap.get()) {
+                return Err("shared Metal heap exceeds the process host budget".into());
+            }
+            set_metal_buffer_budget(bytes)?;
+        }
+    }
+    host.map(misaka_palw_tir_exec::node::memory::ProcessMemoryBudget::install).transpose()
+}
+
 pub use misaka_palw_tir_exec::node::tir_full_tree_storage_need_v1;
 /// RFC-0006: a shard-only holder's fetch (D-S6).
 pub use misaka_palw_tir_exec::node::{
