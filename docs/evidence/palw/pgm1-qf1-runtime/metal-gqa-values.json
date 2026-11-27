@@ -1,0 +1,157 @@
+{
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "output_ids": [
+    116037
+  ],
+  "processed_positions": 9,
+  "readout_z": "59d0d83cad49687da44aaeaef582a696ba80d2840031435ceeeff960e423ed11cf2084f05c57608d3961f07f55818a4e4d93f640be92aef9f17d3f19388febc5",
+  "cpu_retry": null,
+  "execution_ms": 47993,
+  "metal_score_dispatches": 72,
+  "metal_value_dispatches": 72,
+  "scope": "Independent private QF1 8B replay of the cpu ticket recorded in metal-gqa-scores.json",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "163143",
+    "67108864",
+    "metal-gqa",
+    "57600",
+    "1327104",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--verify-original",
+    "1",
+    "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969"
+  ],
+  "exit_code": 0,
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "roots": [
+    "31db7c07ca81cbada09b90d3e3ecd5c41d6fe727a53edc6901fa365bc3af95318528d2cf49797203f672d6ec0767b66db996e8d2e85ac4e60cc38b914037bfe9",
+    "0c7a33d63924793297c6adae8ac3d36c98f4c4c1127d20d92acabde84cfdd878a203b862de326256575053f658566d8529e816b5d8a152b2c4742948e817cfc7",
+    "eb4566a8a8f7bb9f15bcb55960a4cf8e55f507387e25371b14225aea59145b1c997bce39784beb83c83c07604c7a4dacf8a2d3c17b4c51db3e5e4fa6fe8c3e94",
+    "89b915882c69a0f6864ac567b105e00fffee5bf5fb116fd9cbe5e1d431563948e2ef91c34356053546da9bc560f33933173140f9c96fafa6ce138e94a85d555c"
+  ],
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "cpu_reference": "metal-gqa-scores.json#cpu",
+  "value_tiles_8k": {
+    "test": "tiled_grouped_values_match_all_8192_positions",
+    "scope": "standalone P x V MatMul, mixed signed i32 and i16 inputs, view offsets and nonuniform values",
+    "kv_heads": 8,
+    "query_heads": 32,
+    "width": 128,
+    "history": 8192,
+    "outputs_checked": 4096,
+    "heap_cap_bytes": 262144,
+    "peak_reserved_bytes": 262144,
+    "commands": 79,
+    "input_copy_bytes": 17825792,
+    "output_copy_bytes": 2588672,
+    "compared_to_cpu": true,
+    "cancel_after_one_command_position": 0,
+    "same_executor_shrink_to_cpu_recomputed_full_contraction": true
+  },
+  "value_kernel_timings": {
+    "test": "time_qf1_value_matmul",
+    "device": "Apple M1 Max",
+    "opt_level": 3,
+    "heap_cap_bytes": 4194304,
+    "method": "Three independent runs, nine measured warm samples per backend per shape within each run. Alternating order, CPU reference equality checked per call, scratch and output reused. Wall duration includes Metal transfers and synchronization.",
+    "runs": [
+      [
+        {
+          "history": 8,
+          "rayon_threads": 10,
+          "cpu_median_ns": 5250,
+          "metal_median_ns": 268916
+        },
+        {
+          "history": 128,
+          "rayon_threads": 10,
+          "cpu_median_ns": 106375,
+          "metal_median_ns": 290250
+        },
+        {
+          "history": 1024,
+          "rayon_threads": 10,
+          "cpu_median_ns": 291042,
+          "metal_median_ns": 544667
+        },
+        {
+          "history": 8192,
+          "rayon_threads": 10,
+          "cpu_median_ns": 5454500,
+          "metal_median_ns": 4245834
+        }
+      ],
+      [
+        {
+          "history": 8,
+          "rayon_threads": 10,
+          "cpu_median_ns": 5250,
+          "metal_median_ns": 270166
+        },
+        {
+          "history": 128,
+          "rayon_threads": 10,
+          "cpu_median_ns": 96250,
+          "metal_median_ns": 328875
+        },
+        {
+          "history": 1024,
+          "rayon_threads": 10,
+          "cpu_median_ns": 259750,
+          "metal_median_ns": 651166
+        },
+        {
+          "history": 8192,
+          "rayon_threads": 10,
+          "cpu_median_ns": 5082375,
+          "metal_median_ns": 4450833
+        }
+      ],
+      [
+        {
+          "history": 8,
+          "rayon_threads": 10,
+          "cpu_median_ns": 5291,
+          "metal_median_ns": 277750
+        },
+        {
+          "history": 128,
+          "rayon_threads": 10,
+          "cpu_median_ns": 110875,
+          "metal_median_ns": 315333
+        },
+        {
+          "history": 1024,
+          "rayon_threads": 10,
+          "cpu_median_ns": 252083,
+          "metal_median_ns": 611458
+        },
+        {
+          "history": 8192,
+          "rayon_threads": 10,
+          "cpu_median_ns": 4890917,
+          "metal_median_ns": 4167583
+        }
+      ]
+    ]
+  },
+  "value_kernel_8k_median_of_run_medians_ns": {
+    "cpu_median_ns": 5082375,
+    "metal_median_ns": 4245834
+  }
+}

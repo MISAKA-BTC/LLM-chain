@@ -348,11 +348,13 @@ fn executor_storage_need(
     #[cfg(all(feature = "metal", target_os = "macos"))]
     let work = if crate::fused::metal::metal_enabled() {
         // Parameter ranges can refine a MatMul to Fast64 when the executor binds.
-        let scores_enabled = crate::fused::metal::metal_scores_enabled();
+        let gqa_enabled = crate::fused::metal::metal_scores_enabled();
         let metal_matmul = plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
             use misaka_palw_tir::{DType, Prim};
             let [lhs, rhs] = n.in_types.as_slice() else { return false };
-            n.prim == Prim::MatMul && rhs.dtype == DType::I16 && (lhs.dtype == DType::I8 || (scores_enabled && lhs.dtype == DType::I16))
+            n.prim == Prim::MatMul
+                && rhs.dtype == DType::I16
+                && (lhs.dtype == DType::I8 || (gqa_enabled && matches!(lhs.dtype, DType::I16 | DType::I32)))
         });
         let cap = crate::fused::metal::metal_buffer_stats().budget_bytes;
         let matmul_bytes = (crate::fused::metal::MATMUL_TILE_BYTES + 3 * (16 << 10)) as u64;

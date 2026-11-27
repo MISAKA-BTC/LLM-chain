@@ -305,3 +305,25 @@ kernel void gqa_scores(device const short *q [[buffer(0)]], device const short *
     }
     if (!lane) scores[head * positions + pos] = partial[0];
 }
+
+// A tile of the contraction axis of P·V. Adjacent threads read adjacent
+// components of the same V row. All queries in a KV group share its storage.
+kernel void gqa_values(device const int *p [[buffer(0)]], device const short *v [[buffer(1)]],
+                       device long *out [[buffer(2)]], constant uint4 &shape [[buffer(3)]],
+                       uint2 block [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+    uint width = shape.x, kv = shape.y, group = shape.z, positions = shape.w;
+    uint component = block.x * 32 + lane % 32, head = block.y, time_lane = lane / 32;
+    long sum = 0;
+    if (component < width) {
+        uint value_base = (head / group) * width + component;
+        for (uint t = time_lane; t < positions; t += 8)
+            sum += long(p[head * positions + t]) * long(v[t * kv * width + value_base]);
+    }
+    threadgroup long partial[256];
+    partial[lane] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (time_lane == 0 && component < width) {
+        for (uint i = 1; i < 8; ++i) sum += partial[i * 32 + lane];
+        out[head * width + component] = sum;
+    }
+}
