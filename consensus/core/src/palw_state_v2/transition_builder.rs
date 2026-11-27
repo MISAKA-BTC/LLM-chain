@@ -9517,7 +9517,14 @@ impl<'a> TransitionBuilder<'a> {
         // `claim_reserved` is at most a u64 exposure times a u64 slash value, so this fits u128; the
         // `/ window` keeps it ≤ `claim_reserved`, the same ceiling the verdict slash used.
         let charge = claim_reserved.saturating_mul(elapsed as u128) / (window as u128);
-        self.slash_bond(loser, charge)?;
+        // A time charge has no authorization to debit a separately held duty lot.
+        let debit = if self.extras.private_common_admission {
+            let free = self.state.collateral_outside_bmr1_lots(loser)?.ok_or(PalwStateV2Error::MissingBond(loser))?;
+            charge.min(u128::from(free))
+        } else {
+            charge
+        };
+        self.slash_bond(loser, debit)?;
         Ok(charge)
     }
 

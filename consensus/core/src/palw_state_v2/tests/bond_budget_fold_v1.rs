@@ -2251,6 +2251,13 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     bmr1::review_hold::open(&mut charged, case, 130).unwrap();
     charged.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
         &qf1_terminal_court::key(b'Y', &model.as_bytes()), Some(&case)).unwrap();
+    let timed_extras = PalwTransitionExtrasV1 { private_common_admission: true, audit_2026_09_11_deep_active: true, ..Default::default() };
+    let mut timed = TransitionBuilder::new(&first, &p, false, false, false, false, &timed_extras);
+    let collateral = timed.state.bond(&bond).unwrap().collateral;
+    let free = timed.state.collateral_outside_bmr1_lots(bond).unwrap().unwrap();
+    assert!(free < collateral);
+    assert_eq!(timed.charge_court_time_v1(bond, u128::from(collateral), 0, p.window_court.max(1)).unwrap(), u128::from(collateral));
+    assert_eq!(timed.state.bond(&bond).unwrap().collateral, collateral - free);
     let original_bond = charged.state.bond(&bond).unwrap().clone();
     let offence = palw_court_conviction_offence_id_v1(&bond.0, &id);
     assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, bond, 1, 131).unwrap(), Some(1));
