@@ -267,12 +267,20 @@ def select_opening(report, coordinate):
     if coordinate is None:
         require(single is not None or "trace_openings" not in report, "select a tile using --coordinate RECORD,POSITION,INDEX")
         return report
+    opening = find_opening(report, coordinate)
+    require(opening is not None, "coordinate must identify one reported opening")
+    return dict(report, trace_opening=opening)
+
+
+def find_opening(report, coordinate):
+    """Return a unique disclosed tile, or None when the coordinate has not been disclosed."""
     requested = tuple(map(int, coordinate.split(",")))
     require(len(requested) == 3 and all(0 <= n < 2**32 for n in requested), "invalid trace coordinate")
+    single = report.get("trace_opening")
     entries = [single] if single is not None else report.get("trace_openings", [])
     matches = [entry for entry in entries if tuple(entry[k] for k in ("record", "position", "index")) == requested]
-    require(len(matches) == 1, "coordinate must identify one reported opening")
-    return dict(report, trace_opening=matches[0])
+    require(len(matches) <= 1, "coordinate must identify one reported opening")
+    return matches[0] if matches else None
 
 
 def load_opening_report(path, record, readout):

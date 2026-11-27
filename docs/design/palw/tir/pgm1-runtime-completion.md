@@ -337,6 +337,8 @@ Panel は一度の再実行で、同じ位置への指定を含め、ジョブ�
 
 数値 Trace の全位置が一致しても、提出 Readout が独立再実行と違う場合がある。`localize_decoder_trace.py` に `--claim-readout` と `--panel-readout` で各 i32le ファイルを渡すと、指定ジョブの行を順に比較し、各ファイルをそれぞれの Ticket の Readout Root に照合する。最初に異なった判断・lane と必要なタイル座標を返す。同じ位置 Root の数値タイルはどちらから取得してもよく、`--evidence` を指定すると提出 Ticket に対するモデル非保有 Court 検査を通した反証資料を保存する。実 Dense・MoE で提出側の最後の判断・lane 64 を変更して再封印し、Panel の数値開示だけから両方の不一致を特定した。[各 Ticket・座標・局所裁定結果](../../../evidence/palw/pgm1-common-runtime/localized-readout-streams.json)
 
+greedy 選択の争点では、選択語と対抗語の logits を提出 claim の開示から取得できる。同じ位置の数値 Root・タイル構成が Panel と一致する場合は、一方の語のタイルを claim、他方を Panel から補って元の Ticket で検査できる。位置の記録が異なる場合は claim 側の開示を使い、欠けた座標は `prepare --coordinates` の `missing` で確認する。学習済み Dense と MoE で両経路を検査し、別 Ticket への転用と、異なる位置 Root の Panel 開示による穴埋めを拒否した。[対象語・座標・再計算結果](../../../evidence/palw/pgm1-common-runtime/decision-opening-sources.json)
+
 2 タイルを取得する全量再実行は SmolLM2 が 32.70 秒、Mixtral が 10.45 秒だった。同じ環境で個別に取得した際の合計はそれぞれ 65.27 秒、19.70 秒。両系列で開示のバイト列が一致し、回答を差し替えた提出物の Ticket に対しても局所検査器が反証を受理した。[測定条件と照合した Ticket](../../../evidence/palw/pgm1-common-runtime/paired-tile-replay.json)
 
 バッチの局所裁定では、`localize_decoder_trace.py` と `check_decoder_decision_dispute.py prepare` が、元 claim と Panel の公開レポートをそれぞれ順に読み、指定 record の Trace を保持する。Readout の開示には他ジョブの回答長も読み、提出ファイル全体の長さと、対象の先頭オフセットを検査する。単一タイルの `export_ticket_tile.py` では `--coordinate RECORD,POSITION,INDEX` を指定すると 1 回の走査で済む。座標を省略して先頭以外の record が指定されていた場合は、末尾の開示情報を読んでから対象を再読する。旧レイアウトでもトップレベルのキー順に従って records を逐次読み出す。

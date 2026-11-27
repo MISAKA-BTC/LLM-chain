@@ -164,6 +164,19 @@ def check_greedy_fixture(binaries, work, artifact, products, generate, replay_ar
     assert subprocess.run([*args, "--evidence", bundle], capture_output=True).returncode == 1 and bundle.read_bytes() == unchanged
     wrong_ticket = [*args[:-1], "00" * 32, "--evidence", work / "wrong.zip"]
     assert subprocess.run(wrong_ticket, capture_output=True).returncode == 1 and not (work / "wrong.zip").exists()
+    # The selected and competing logits share this tile. Change a sibling subtree in the claim.
+    direct = change_selection(opening, other)
+    direct["trace_opening"]["siblings"][0] = "ff" * 64
+    direct = reseal_changed_tile(direct, bytes.fromhex(direct["trace_opening"]["tile_hex"]))
+    disputed_path.write_text(json.dumps(direct))
+    direct_args = [*args[:-1], direct["records"][0]["work"]["ticket"]]
+    assert json.loads(subprocess.check_output([*direct_args]))["court_exit"] == 2
+    del direct["trace_opening"]
+    disputed_path.write_text(json.dumps(direct))
+    missing = json.loads(subprocess.check_output([*direct_args, "--coordinates"]))
+    assert missing["missing"] == [coords[1]] and missing["opening_sources"] == ["claim"]
+    assert subprocess.run(direct_args, capture_output=True).returncode == 1
+    disputed_path.write_text(json.dumps(disputed))
     for field in ("attempt", "input_ids", "trace_positions"):
         invalid = deepcopy(disputed)
         item = invalid["records"][0]

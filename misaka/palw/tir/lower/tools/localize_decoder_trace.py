@@ -12,7 +12,7 @@ import zipfile
 
 from decoder_report import selected_report
 from check_decoder_work import check_descriptor, require
-from export_ticket_tile import export, export_logit_program, export_position_token, export_readout, export_record_tiles, export_prefix, position_prefixes, select_opening, tile_suffix
+from export_ticket_tile import export, export_logit_program, export_position_token, export_readout, export_record_tiles, export_prefix, find_opening, position_prefixes, select_opening, tile_suffix
 
 
 def next_tile(index, size, left, right):
@@ -124,11 +124,10 @@ def locate_readout(claim, panel, record, files, lengths, spec):
     coord = f"{record},{pos},{index}"
     result = dict(record=record, status="different-readout", coordinate=coord, decision=decision, lane=lane)
     for report in reports:
-        entries = ([report["trace_opening"]] if "trace_opening" in report else report.get("trace_openings", []))
-        if any(all(e[k] == v for k, v in anchor.items()) for e in entries):
+        opening = find_opening(report, coord)
+        if opening is not None:
             # Both position records match. Authenticate the numerical source under the claim Ticket before publication.
-            selected = select_opening(report, coord)
-            return result, dict(claim, trace_opening=selected["trace_opening"])
+            return result, dict(claim, trace_opening=opening)
     result.update(status="opening-required", needed_from_either=["claim", "panel"])
     return result, None
 

@@ -11,7 +11,7 @@ import zipfile
 
 from decoder_report import selected_report
 from check_decoder_work import require
-from export_ticket_tile import export, export_end, export_interior_token, export_logit_program, export_position_token, opening_for_claim, select_opening
+from export_ticket_tile import export, export_end, export_interior_token, export_logit_program, export_position_token, find_opening, opening_for_claim
 
 
 MATERIAL = {"program.bin": 1 << 20, "selected.bin": 6519, "challenger.bin": 6519, "answer.path": 32 * 64}
@@ -110,8 +110,8 @@ def inspect(args, work):
     decision, selected, challenger = pair
     position = len(original["input_ids"]) - 1 + decision
     left, right = original["trace_positions"], local["trace_positions"]
-    require(position < min(len(left), len(right)) and left[position] == right[position],
-            "different numerical commitment at the decision: locate the disputed tile with localize_decoder_trace.py")
+    require(position < min(len(left), len(right)), "missing decision position")
+    shared = left[position] == right[position]
     program = work / "program.bin"
     program.write_bytes(export_logit_program(claim, args.artifact))
     checker = args.checker.resolve(strict=True)
@@ -121,10 +121,23 @@ def inspect(args, work):
         coords.append(f"{args.record},{position},{index}")
     details = dict(record=args.record, decision=decision, position=position, selected=selected, challenger=challenger,
                    coordinates=list(dict.fromkeys(coords)))
+    available = {}
+    for coordinate in details["coordinates"]:
+        opening = find_opening(claim, coordinate)
+        if opening is not None:
+            available[coordinate] = dict(claim, trace_opening=opening)
+        elif shared:
+            opening = find_opening(panel, coordinate)
+            if opening is not None:
+                available[coordinate] = opening_for_claim(dict(panel, trace_opening=opening), claim)
+    missing = [coord for coord in details["coordinates"] if coord not in available]
+    if missing:
+        details.update(missing=missing, opening_sources=["claim", "panel"] if shared else ["claim"])
     if args.coordinates:
         return details
+    require(not missing, f"missing decision opening(s) {', '.join(missing)} from " + ("claim or Panel" if shared else "claim"))
     for coordinate, filename in zip(coords, ("selected.bin", "challenger.bin")):
-        opened = opening_for_claim(select_opening(panel, coordinate), claim)
+        opened = available[coordinate]
         (work / filename).write_bytes(export(opened))
     (work / "answer.path").write_bytes(export_position_token(opened, decision=True))
     command = court_command(args, position, selected, challenger)
