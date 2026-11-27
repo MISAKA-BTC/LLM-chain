@@ -75,5 +75,39 @@
         "verified_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
       }
     ]
+  },
+  "row_capacity_quote_reuse": {
+    "scope": "M1 Max host-side timing for 200000 row-capacity queries, 512 requested rows, 1 MiB heap, cycling row widths 4096/12288/128/8192 bytes every 64 queries. Common input is twice the row width, with eight output bytes per row. Six alternating before/after runs under concurrent workloads. Measures quoting only.",
+    "query_time_ns": {
+      "before": [
+        86646459,
+        85199667,
+        93141334,
+        95047166,
+        84247750,
+        97747917
+      ],
+      "after": [
+        7481250,
+        13765125,
+        6973417,
+        6988833,
+        6613917,
+        6695458
+      ]
+    },
+    "matched_shape_budget_combinations": 4620,
+    "compared_heap_budgets_bytes": [
+      8388608,
+      1048576,
+      65536,
+      1
+    ],
+    "returned_rows_sha256_le_u32": "49489987b7db8ce2d331d7dccf81ad6ccc043243ef1d83c29a5c926068c14a03",
+    "one_decision_check": {
+      "committed_gpu_kernels": 1841,
+      "fallbacks": 0,
+      "verified_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+    }
   }
 }

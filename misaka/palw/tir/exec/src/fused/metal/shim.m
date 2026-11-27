@@ -239,15 +239,33 @@ static BOOL fits_rows(NSUInteger rows, NSUInteger row_bytes, NSUInteger common_b
 
 uint32_t tir_metal_fit_rows(uint32_t max_rows, size_t row_bytes, size_t common_bytes, size_t result_bytes) {
     @synchronized([NSObject class]) {
-        if (!g_budget || fits_rows(max_rows, row_bytes, common_bytes, result_bytes)) return max_rows;
-        NSUInteger lo = 0, hi = max_rows;
-        while (lo < hi) {
-            NSUInteger mid = lo + (hi - lo + 1) / 2;
-            if (fits_rows(mid, row_bytes, common_bytes, result_bytes)) lo = mid;
-            else hi = mid - 1;
+        if (!g_budget) return max_rows;
+        // Repeated tiles use the same dimensions. This quote owns no buffers;
+        // admit() still checks the live budget before creating any heap.
+        static struct {
+            NSUInteger budget, row_bytes, common_bytes, result_bytes;
+            uint32_t max_rows, rows;
+        } last;
+        if (last.budget == g_budget && last.max_rows == max_rows && last.row_bytes == row_bytes &&
+            last.common_bytes == common_bytes && last.result_bytes == result_bytes) return last.rows;
+        uint32_t rows = max_rows;
+        if (!fits_rows(rows, row_bytes, common_bytes, result_bytes)) {
+            NSUInteger lo = 0, hi = max_rows;
+            while (lo < hi) {
+                NSUInteger mid = lo + (hi - lo + 1) / 2;
+                if (fits_rows(mid, row_bytes, common_bytes, result_bytes)) lo = mid;
+                else hi = mid - 1;
+            }
+            if (!lo) { ++g_refusals; return 0; }
+            rows = (uint32_t)lo;
         }
-        if (!lo) ++g_refusals;
-        return (uint32_t)lo;
+        last.budget = g_budget;
+        last.max_rows = max_rows;
+        last.row_bytes = row_bytes;
+        last.common_bytes = common_bytes;
+        last.result_bytes = result_bytes;
+        last.rows = rows;
+        return rows;
     }
 }
 
