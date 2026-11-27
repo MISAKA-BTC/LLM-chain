@@ -276,12 +276,41 @@ fn transfer_error(error: io::Error) -> TirError {
 }
 
 #[cfg(unix)]
+struct TileObservation {
+    width: usize,
+    rows: usize,
+    round_trip: Duration,
+}
+
+/// Estimate how many complete rows fit in half the remaining time. The round
+/// trip includes transfer and queueing. No estimate is an upper bound on a driver.
+#[cfg(unix)]
+fn deadline_rows(maximum: usize, width: usize, remaining: Duration, previous: Option<&TileObservation>) -> usize {
+    let Some(tile) = previous.filter(|tile| tile.width == width) else { return 1 };
+    let rows = remaining.as_nanos().saturating_mul(tile.rows as u128) / (2 * tile.round_trip.as_nanos().max(1));
+    rows.clamp(1, maximum as u128) as usize
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn deadline_tiles_keep_whole_rows_and_measure_each_new_width() {
+    let measured = TileObservation { width: 128, rows: 16, round_trip: Duration::from_millis(8) };
+    let rows = |ms, width| deadline_rows(64, width, Duration::from_millis(ms), Some(&measured));
+    assert_eq!(rows(6, 128), 6);
+    assert_eq!(rows(0, 128), 1);
+    assert_eq!(rows(200, 128), 64);
+    assert_eq!(rows(200, 129), 1);
+    assert_eq!(deadline_rows(64, 128, Duration::MAX, None), 1);
+}
+
+#[cfg(unix)]
 struct Connection {
     child: Child,
     socket: UnixStream,
     timing: bool,
     prior_activation: Option<Vec<u8>>,
     reply: Vec<u8>,
+    previous_tile: Option<TileObservation>,
 }
 
 #[cfg(unix)]
@@ -326,7 +355,7 @@ impl Connection {
             .stdout(Stdio::from(OwnedFd::from(remote)))
             .stderr(Stdio::null())
             .spawn()?;
-        let mut connection = Self { child, socket, timing: false, prior_activation: None, reply: Vec::new() };
+        let mut connection = Self { child, socket, timing: false, prior_activation: None, reply: Vec::new(), previous_tile: None };
         let mut channel = ControlledSocket { socket: &mut connection.socket, bytes: &mut WireBytes::default(), check };
         let mut ready = [0; 8];
         channel.read_exact(&mut ready)?;
@@ -415,6 +444,8 @@ pub struct ProjectionTransfers {
     pub acknowledged_dispatches: u64,
     /// Tile exchanges that started but returned no complete reply.
     pub interrupted_requests: u64,
+    /// Exchanges smaller than the available work and configured tile because of a deadline.
+    pub deadline_limited_requests: u64,
     pub interrupted_request_bytes: u64,
     pub interrupted_reply_bytes: u64,
     pub last_tile_error_kind: Option<io::ErrorKind>,
@@ -569,6 +600,11 @@ impl GpuProjectionKernel for ProjectionProcess {
         Some(Box::new(WorkerJob(self)))
     }
 
+    fn project_before(&self, weights: &[i8], x: &[i16], out: &mut [i64],
+        deadline: Option<std::time::Instant>, check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+        self.project_tiles(weights, x, out, deadline, check)
+    }
+
     fn host_workspace_bytes(&self) -> Result<u64, String> {
         // In-process provider (64W) plus encoded request/response and decoded
         // worker operands on both sides. Driver and compiler allocation is separate.
@@ -601,6 +637,13 @@ impl GpuProjectionKernel for ProjectionProcess {
 
 impl ProjectionKernel for ProjectionProcess {
     fn project(&self, weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+        self.project_tiles(weights, x, out, None, check)
+    }
+}
+
+impl ProjectionProcess {
+    fn project_tiles(&self, weights: &[i8], x: &[i16], out: &mut [i64],
+        deadline: Option<std::time::Instant>, check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
         #[cfg(not(unix))]
         return Ok(0);
         #[cfg(unix)]
@@ -613,17 +656,35 @@ impl ProjectionKernel for ProjectionProcess {
                 return Ok(0);
             }
             let x_bytes = activation_bytes(x);
-            let mut slot = self.connection_slot(check)?;
+            let controlled = || {
+                check()?;
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    return Err(TirError::new(TirErrorKind::Operand, "QF1 execution deadline exceeded"));
+                }
+                Ok(())
+            };
+            let mut slot = self.connection_slot(&controlled)?;
             let connection = slot.as_mut().ok_or_else(|| TirError::new(TirErrorKind::Missing, "projection helper unavailable"))?;
             let mut total = 0;
-            for (w, dst) in weights.chunks(rows * x.len()).zip(out.chunks_mut(rows)) {
-                check()?;
+            let mut first = 0;
+            while first < out.len() {
+                controlled()?;
                 let start = Instant::now();
+                let maximum = rows.min(out.len() - first);
+                let count = deadline.map_or(maximum, |end| {
+                    deadline_rows(maximum, x.len(), end.saturating_duration_since(start), connection.previous_tile.as_ref())
+                });
+                let end = first + count;
+                let dst = &mut out[first..end];
+                let w = &weights[first * x.len()..end * x.len()];
                 let mut bytes = WireBytes::default();
-                match connection.tile(w, &x_bytes, dst, &mut bytes, check) {
+                match connection.tile(w, &x_bytes, dst, &mut bytes, &controlled) {
                     Ok((calls, sample_ns, omitted)) => {
-                        let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let round_trip = start.elapsed();
+                        connection.previous_tile = Some(TileObservation { width: x.len(), rows: count, round_trip });
+                        let elapsed = u64::try_from(round_trip.as_micros()).unwrap_or(u64::MAX);
                         let mut stats = self.transfers.lock().unwrap();
+                        stats.deadline_limited_requests += u64::from(count < maximum);
                         stats.requests += 1;
                         stats.acknowledged_dispatches = stats.acknowledged_dispatches.saturating_add(calls);
                         stats.request_bytes += bytes.sent;
@@ -638,6 +699,7 @@ impl ProjectionKernel for ProjectionProcess {
                             return Ok(0);
                         }
                         total += calls;
+                        first = end;
                     }
                     Err(e) => {
                         {
@@ -652,6 +714,7 @@ impl ProjectionKernel for ProjectionProcess {
                     }
                 }
             }
+            controlled()?;
             Ok(total)
         }
     }

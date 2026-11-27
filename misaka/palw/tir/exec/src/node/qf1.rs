@@ -86,19 +86,22 @@ pub struct LocalInstance<'a> {
     retained_pool: Option<(std::path::PathBuf, std::num::NonZeroU64)>,
     prefill_batch: usize,
     gpu_required: bool,
-    projection: Option<AttemptProjection<'a>>,
+    projection: Option<&'a dyn GpuProjectionKernel>,
     control: RunControl,
     observer: Option<progress::ProgressObserver<'a>>,
     work_model: OnceLock<Result<WorkModel, String>>,
 }
 
-struct AttemptProjection<'a>(&'a dyn GpuProjectionKernel);
+struct AttemptProjection<'a> {
+    kernel: &'a dyn GpuProjectionKernel,
+    deadline: Option<Instant>,
+}
 
 impl ProjectionKernel for AttemptProjection<'_> {
     fn project(&self, weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
         use crate::fused::metal;
         if !metal::projection_active() { return Ok(0); }
-        match self.0.project(weights, x, out, check) {
+        match self.kernel.project_before(weights, x, out, self.deadline, check) {
             Ok(n) => { metal::projection_completed(n); Ok(n) }
             Err(e) => {
                 check()?;
@@ -222,7 +225,7 @@ impl<'a> LocalInstance<'a> {
 
     /// Select an independently budgeted GPU projection implementation for this run.
     pub fn with_gpu_projection(mut self, kernel: &'a dyn GpuProjectionKernel) -> Self {
-        self.projection = Some(AttemptProjection(kernel));
+        self.projection = Some(kernel);
         self
     }
 
@@ -444,7 +447,7 @@ impl<'a> LocalInstance<'a> {
             )?,
             None => replay_execution_quote(plan, need, limit, batch)?,
         };
-        let extra = self.projection.as_ref().map(|p| p.0.host_workspace_bytes()).transpose()?.unwrap_or(0);
+        let extra = self.projection.map(|p| p.host_workspace_bytes()).transpose()?.unwrap_or(0);
         let quote = quote.checked_add(extra).ok_or("QF1 GPU projection workspace overflow")?;
         progress.state.host_quote_bytes = quote;
         let lease = memory::reserve_v1(&memory::memory_reserver_v1(), "tir-qf1-local", self.identity.class, &ctx, quote)?;
@@ -472,6 +475,7 @@ impl<'a> LocalInstance<'a> {
             }
         }
         self.control.check()?;
+        let attempt_projection = self.projection.map(|kernel| AttemptProjection { kernel, deadline: self.control.deadline });
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.
         // An observer that needs internal nodes still selects the unfused route.
@@ -488,9 +492,9 @@ impl<'a> LocalInstance<'a> {
         let mut registration_marker = 0;
         #[cfg(all(feature = "metal", target_os = "macos"))]
         let weight_registration = crate::fused::metal::RegistrationJob::enter(&mut registration_marker);
-        let projection_job = self.projection.as_ref().and_then(|p| p.0.job_guard());
-        let metal_kernel_checks = if let Some(provider) = &self.projection {
-            match provider.0.check_ready_controlled(&|| self.control.check_execution()) {
+        let projection_job = self.projection.and_then(|p| p.job_guard());
+        let metal_kernel_checks = if let Some(provider) = &attempt_projection {
+            match provider.kernel.check_ready_controlled(&|| self.control.check_execution()) {
                 Ok(()) => exec.set_projection_kernel(provider),
                 Err(e) if self.gpu_required || e.kind != TirErrorKind::Missing => return Err(e.msg),
                 Err(_) => {

@@ -667,7 +667,7 @@ fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::Pro
         "interrupted_request_bytes":t.interrupted_request_bytes, "interrupted_reply_bytes":t.interrupted_reply_bytes,
         "last_tile_io_error_kind":t.last_tile_error_kind.map(|kind|format!("{kind:?}")),
         "completed_requests":t.requests, "activation_bytes_omitted":t.activation_bytes_omitted, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
-        "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us,
+        "deadline_limited_requests":t.deadline_limited_requests, "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us,
         "gpu_pass_time": {
             "sample_every_requests":misaka_palw_tir_exec::projection_process::SAMPLE_INTERVAL,
             "samples":t.kernel_timing.samples,

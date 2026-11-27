@@ -774,6 +774,17 @@ cooperating workers. Adapter observations also constrain admission when
 other programs occupy the device. Without a directory, admission uses the
 startup observation alone.
 
+A QF1 job with a monotonic deadline passes it to each projection dispatch.
+The wgpu process transport probes one full dot-product row when the
+activation width changes or no prior measurement is available. For subsequent
+tiles it estimates the rows that fit in half the remaining time using the
+previous exchange's elapsed round trip and row count. The count stays within
+the configured weight tile and the remaining output rows. Untimed jobs use
+the configured tile size. `deadline_limited_requests` counts completed
+exchanges whose row count was reduced. Scheduling estimates include transfer
+and queue time, which can vary between commands. The runtime still polls the
+deadline while waiting for replies and before returning completed work.
+
 While a tile is being sent or its reply is pending, the parent checks the
 job's cancellation or deadline between socket operations and on 50 ms
 socket timeouts. Cancellation discards the connection, reaps the helper

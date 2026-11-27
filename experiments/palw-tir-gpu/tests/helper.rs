@@ -330,6 +330,29 @@ fn a_capped_worker_must_report_a_bounded_discrete_pool() {
 
 #[cfg(unix)]
 #[test]
+fn timed_dispatches_probe_one_row_and_preserve_the_projection() {
+    use misaka_palw_tir_exec::{kernels::matmul::GpuProjectionKernel, projection_process::ProjectionProcess};
+    use std::time::{Duration, Instant};
+    if common::device().is_none() { return; }
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_palw-tir-gpu-helper"));
+    let process = ProjectionProcess::new(&helper, 64.try_into().unwrap()).unwrap();
+    process.check_ready().unwrap();
+    let x = [-2, 3, -4, 5];
+    let weights = [-128, 0, 0, 127, 4, -3, 2, -1, 1, 2, 3, 4];
+    let mut dst = [0; 3];
+    let deadline = Instant::now() + Duration::from_secs(300);
+    assert_eq!(process.project_before(&weights, &x, &mut dst, Some(deadline), &|| Ok(())).unwrap(), 2);
+    assert_eq!(dst, [891, -30, 12]);
+    assert_eq!(process.transfers().deadline_limited_requests, 1);
+    let expired = Instant::now();
+    let mut intact = [42; 3];
+    assert!(process.project_before(&weights, &x, &mut intact, Some(expired), &|| Ok(())).is_err());
+    assert_eq!(intact, [42; 3]);
+    assert_eq!(process.transfers().requests, 2);
+}
+
+#[cfg(unix)]
+#[test]
 fn cancellation_reaps_a_worker_stalled_mid_reply() {
     use misaka_palw_tir::{TirError, TirErrorKind};
     use misaka_palw_tir_exec::{kernels::matmul::{GpuProjectionKernel, ProjectionKernel}, projection_process::ProjectionProcess};

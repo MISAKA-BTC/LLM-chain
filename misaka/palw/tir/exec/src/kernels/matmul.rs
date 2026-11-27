@@ -126,6 +126,13 @@ pub trait GpuProjectionKernel: ProjectionKernel {
     /// Providers that own no per-job resources need no guard.
     fn job_guard(&self) -> Option<Box<dyn Send + '_>> { None }
 
+    /// Providers may choose smaller physical dispatches as the job deadline approaches.
+    /// The control callback remains authoritative for cancellation and deadline checks.
+    fn project_before(&self, weights: &[i8], activation: &[i16], out: &mut [i64],
+        _deadline: Option<std::time::Instant>, check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+        self.project(weights, activation, out, check)
+    }
+
     /// Optional device nanoseconds for a single completed dispatch in this request.
     fn project_sample(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<(u64, Option<u64>)> {
         self.project(weights, activation, out, check).map(|calls| (calls, None))
