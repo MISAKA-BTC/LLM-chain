@@ -107,6 +107,18 @@ impl GpuDevice {
                 return Err(format!("wgpu {op:?} startup check failed on {}", self.describe()));
             }
         }
+        // The higher-index maximum is encountered by an earlier lane. The
+        // cross-lane reduction must still return the lowest vocabulary index.
+        let mut logits = [i32::MIN; 130];
+        logits[63] = i32::MAX;
+        logits[128] = i32::MAX;
+        let scores = self.upload(Slice::I32(&logits), Form::S32, &[logits.len()]);
+        let mut command = Recorder::new(self, 1);
+        let winner = command.argmax_contiguous(&scores, 0, &[1], false)
+            .map_err(|error| format!("wgpu argmax startup check unavailable: {error:?}"))?;
+        if command.finish()[0] != 0 || self.download(&winner).to_i128s() != [63] {
+            return Err(format!("wgpu argmax startup check failed on {}", self.describe()));
+        }
         Ok(())
     }
 

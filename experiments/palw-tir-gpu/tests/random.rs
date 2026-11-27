@@ -383,6 +383,21 @@ fn random_topk_rows_with_ties_equal_the_cpu_executor() {
 }
 
 #[test]
+fn argmax_handles_qf1_vocabulary_and_equal_maxima_across_lanes() {
+    let Some(dev) = device() else { return };
+    let n = 151936;
+    let mut data = vec![i32::MIN as i128; n];
+    data[n - 65] = i32::MAX as i128;
+    data[n - 2] = i32::MAX as i128;
+    let logits = Tensor { dtype: DType::I32, shape: vec![n], data };
+    let case = case(Prim::TopK { axis: 0, k: 1 }, vec![logits], DType::Idx, &[1]);
+    let report = run_case_forms(&dev, &case, 0).unwrap();
+    report.assert_agree("QF1 vocabulary argmax");
+    assert_eq!(report.kernels, ["argmax"]);
+    assert_eq!(report.gpu, Ok(common::one_node::Outcome::Value(vec![(n - 65) as i128])));
+}
+
+#[test]
 fn random_structure_and_iota_cases_equal_the_cpu_executor() {
     run_family("structure", 7, 800, structure_case);
 }

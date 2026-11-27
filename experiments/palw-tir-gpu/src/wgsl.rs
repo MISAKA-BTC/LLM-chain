@@ -1116,6 +1116,52 @@ pub fn gemm_source(k: &GemmKey) -> String {
     s
 }
 
+/// TopK(k=1): reduce each row by (value descending, index ascending).
+pub fn argmax_source(form: Form, wide: bool) -> String {
+    let mut source = header(Form::U32, &[form]);
+    let (load, greater, equal) = if wide {
+        ("ld128_0", "w_lt(b, a)", "w_eq(a, b)")
+    } else {
+        ("ld0", "a > b", "a == b")
+    };
+    source.push_str(&format!(r#"
+var<workgroup> winners: array<u32, 64>;
+
+fn better(base: u32, stride: u32, candidate: u32, best: u32) -> bool {{
+    let a = {load}(base + candidate * stride);
+    let b = {load}(base + best * stride);
+    return {greater} || ({equal} && candidate < best);
+}}
+
+@compute @workgroup_size(64)
+fn main(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3<u32>,
+        @builtin(num_workgroups) count: vec3<u32>) {{
+    let row = group.x + group.y * count.x;
+    if (row >= P[0]) {{ return; }}
+    let n = P[2];
+    let stride = P[3];
+    let base = P[5] + (row / stride) * n * stride + row % stride;
+    var best = min(lane, n - 1u);
+    var index = best;
+    while (n - index > 64u) {{
+        index += 64u;
+        if (better(base, stride, index, best)) {{ best = index; }}
+    }}
+    winners[lane] = best;
+    for (var step = 32u; step > 0u; step >>= 1u) {{
+        workgroupBarrier();
+        if (lane < step) {{
+            let other = winners[lane + step];
+            if (better(base, stride, other, best)) {{ best = other; }}
+            winners[lane] = best;
+        }}
+    }}
+    if (lane == 0u) {{ O[row] = best; }}
+}}
+"#));
+    source
+}
+
 /// `TopK`, pass 1: per element of a contiguous `[outer, n, inner]` operand, `1` if it is among the
 /// row's `k` largest by (value descending, index ascending) — the definition, counted.
 pub fn topk_rank_source(x: Form, wide: bool) -> String {

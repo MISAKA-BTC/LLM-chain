@@ -516,9 +516,13 @@ command in nanoseconds, alongside cumulative time and the p95 bucket.
 ### wgpu cell worker startup
 
 The separate wgpu cell worker exercises its signed 64-bit division and
-integer exponential kernels before replying to its first handshake. It
+integer exponential kernels and greedy token selection before replying to its first handshake. It
 checks device status and compares downloaded values with the TIR arithmetic
-on signed rails, half ties, wide divisors and exponential bucket edges.
+on signed rails, half ties, wide divisors, exponential bucket edges and
+equal maximum logits held by different GPU lanes. For `TopK(k=1)`, one
+workgroup scans each row, then reduces 64 candidate indices in shared
+memory. It selects the smallest index among equal maxima. A single
+151,936-logit QF1 row requires one dispatch and one output index.
 The normal worker protocol then serves the cell steps. Reproduce the
 cross-process comparison with
 `cargo test --locked --manifest-path experiments/palw-tir-gpu/Cargo.toml --test helper -- --nocapture`.

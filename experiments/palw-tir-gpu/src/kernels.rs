@@ -8,7 +8,7 @@
 //! | `Add` `Sub` `Mul` `Div` `Compare` `Select` `Cast` `Clamp` `Log2Floor` the transcendentals | `work = I64` (every operand and exact result fits `i64`) | one element per invocation in wrapping `i64` — exact, because the true result fits; the dtype check exactly where the plan keeps it (`check_out`) |
 //! | `MatMul` | `Acc::Fast64` / `Acc::Pn64` | terms in `i32` chunks when the operand intervals allow it, combined in `i64`; `Pn64` keeps positives and negatives apart and checks them |
 //! | `ReduceSum` | `Acc::Fast64` / `Acc::Pn64` | as `MatMul` |
-//! | `ReduceMax`, `TopK` | `work = I64` | the maximum; the rank of every element by (value desc, index asc) |
+//! | `ReduceMax`, `TopK` | `work = I64` | row maximum, single-winner index reduction, or full ranks for multiple winners |
 //! | `Gather`, `Iota`, `Concat`, the views | always (`Iota`: its exact interval inside `i64`) | index arithmetic; the index check where the plan keeps it |
 //!
 //! Everything else — an `i128` working type, an `i128` stored value, a `Fast128`/`Pn128` sum — is
@@ -806,6 +806,24 @@ impl<'d> Recorder<'d> {
 
     // ---------------------------------------------------------------- TopK
 
+    pub(crate) fn argmax_contiguous(
+        &mut self, x: &DevTensor, axis: usize, out_shape: &[usize], wide: bool,
+    ) -> Result<DevTensor, Unsupported> {
+        debug_assert!(x.layout.is_contiguous());
+        let shape = x.shape();
+        u32_of(numel(shape))?;
+        let rows = u32_of(numel(out_shape))?;
+        let mut p = Params::default();
+        p.set(0, rows);
+        p.set(2, u32_of(shape[axis])?);
+        p.set(3, u32_of(shape[axis + 1..].iter().product())?);
+        p.set(5, u32_of(x.layout.offset)?);
+        let output = self.output(DType::Idx, DType::Idx, out_shape)?;
+        self.log.push("argmax".to_string());
+        self.dispatch(&wgsl::argmax_source(x.form, wide), &p, &output.buf, &[&x.buf], self.groups(rows, 1));
+        Ok(output)
+    }
+
     pub fn topk(
         &mut self,
         node: &NodePlan,
@@ -823,9 +841,11 @@ impl<'d> Recorder<'d> {
         } else {
             self.materialize(x, Form::computed(x.dtype).ok_or(Unsupported::I128Store)?, slot)?
         };
+        if k == 1 {
+            return self.argmax_contiguous(&x, axis, out_shape, wide);
+        }
         let sh = x.shape().to_vec();
         let (outer, n, inner): (usize, usize, usize) = (sh[..axis].iter().product(), sh[axis], sh[axis + 1..].iter().product());
-        let flags = self.dev.alloc(Form::U32, numel(&sh));
         let mut p = Params::default();
         p.set(0, u32_of(numel(&sh))?);
         p.set(1, slot);
@@ -833,6 +853,7 @@ impl<'d> Recorder<'d> {
         p.set(3, u32_of(inner)?);
         p.set(4, k);
         p.set(5, u32_of(x.layout.offset)?);
+        let flags = self.dev.alloc(Form::U32, numel(&sh));
         let groups = self.groups(u32_of(numel(&sh))?, 256);
         self.log.push("topk".to_string());
         self.dispatch(&wgsl::topk_rank_source(x.form, wide), &p, &flags, &[&*x.buf], groups);
@@ -868,4 +889,26 @@ pub fn cmp_tag(c: misaka_palw_tir::Cmp) -> u8 {
 /// Row-major strides, for callers building contiguous layouts.
 pub fn contiguous_strides(shape: &[usize]) -> [usize; MAX_RANK] {
     row_major(shape)
+}
+
+#[cfg(test)]
+mod argmax_tests {
+    use super::*;
+    use misaka_palw_tir_exec::elem::Slice;
+
+    #[test]
+    fn wide_argmax_preserves_high_words_and_interleaved_rows() {
+        let Ok(dev) = GpuDevice::new() else { return };
+        let shape = [131, 2];
+        let mut input = vec![i128::MIN; 262];
+        input[2 * 127] = 1 << 85;
+        input[2 * 63] = 1 << 85;
+        input[2 * 2 + 1] = -(1 << 84);
+        input[2 * 130 + 1] = -(1 << 84) + 1;
+        let scores = dev.upload(Slice::I128(&input), Form::I128, &shape);
+        let mut command = Recorder::new(&dev, 1);
+        let winner = command.argmax_contiguous(&scores, 0, &[1, 2], true).unwrap();
+        assert_eq!(command.finish()[0], 0);
+        assert_eq!(dev.download(&winner).to_i128s(), [63, 130]);
+    }
 }

@@ -67,12 +67,12 @@ mod tests {
                 return;
             }
         };
-        // Record, submit and read back through a device forced to recompile both
+        // Record, submit and read back through a device forced to recompile the
         // numerical kernels on each pass. Commands keep their own wgpu references.
         *dev.pipelines.get_mut().unwrap() = PipelineCache::new(1, 4 << 20);
         dev.check_integer_kernels().unwrap();
         dev.check_integer_kernels().unwrap();
-        assert_eq!(dev.pipeline_count(), 4);
+        assert_eq!(dev.pipeline_count(), 6);
         let src = "@compute @workgroup_size(1) fn main() {}";
         let a = format!("{src} //a");
         let b = format!("{src} //b");
