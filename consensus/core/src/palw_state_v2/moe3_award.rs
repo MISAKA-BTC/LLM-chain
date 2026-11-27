@@ -28,7 +28,7 @@ pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
 
 pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -> Vec<u8> {
     // gRPC represents extra_data as a UTF-8 string, whereas wRPC uses bytes.
-    let wire = [genesis.as_byte_slice(), &reference.encode()].concat();
+    let wire = [genesis.as_byte_slice().as_slice(), reference.encode().as_slice()].concat();
     [SOURCE_REQUEST.as_slice(), faster_hex::hex_string(&wire).as_bytes()].concat()
 }
 
