@@ -258,8 +258,9 @@ class DevnetTests(unittest.TestCase):
                 stopped(home, verify=False, replacing=True)
 
     def test_vm_checkpoint_accounts_for_legacy_images_before_publication(self):
+        from unittest.mock import patch
         from palw_devnet_vm_checkpoint import checkpoint
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_volume.Path.home', return_value=Path(tmp)):
             root = Path(tmp)
             store = root / 'generations'
             store.mkdir()

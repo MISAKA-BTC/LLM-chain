@@ -43,8 +43,8 @@ class PaidBootstrap:
         self.max_total_blue = self.job.get('max_total_blocks', self.job['max_blocks'])
         require(type(self.max_total_blue) is int and self.max_total_blue > 0, 'positive total block budget required')
         if self.checkpoint:
-            require(type(self.max_total_blue) is int and self.max_total_blue > 0, 'positive resume block budget required')
-            self.max_total_blue += self.checkpoint['state'].get('blueScore',0)
+            if self.checkpoint['state'].get('stage') != 'before-original':
+                self.max_total_blue += self.checkpoint['state'].get('blueScore', 0)
             require(self.plan == self.checkpoint['bootstrap']['schedule'], 'reopened job uses another genesis or schedule')
             return
         require(type(self.max_total_blue) is int and self.max_total_blue >= self.minimum_blue,
@@ -53,6 +53,12 @@ class PaidBootstrap:
                 "A short replay requires an existing mature checkpoint for the same job and genesis.")
         require(self.job['deadline_exclusive'] > release_daa and self.job['quote_deadline'] >= self.job['deadline_exclusive'],
                 f'job and quote deadlines must cover PANEL release DAA {release_daa}')
+
+    def set_pre_original_budget(self, start_blue):
+        # A retry may request a shorter leg, but every leg shares the fresh ledger's absolute ceiling.
+        ceiling = self.checkpoint['bootstrap']['maxTotalBlue']
+        require(type(ceiling) is int and 0 <= start_blue < ceiling, 'original paid block budget exhausted or invalid')
+        self.max_total_blue = min(ceiling, start_blue + self.max_total_blue)
 
     def check_head(self, client, view):
         self.check()

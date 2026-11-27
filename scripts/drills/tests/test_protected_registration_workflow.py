@@ -76,8 +76,10 @@ class RegistrationTests(unittest.TestCase):
     def test_reorg_declines_low_volume_before_reading_or_copying_the_snapshot(self):
         from types import SimpleNamespace
         from palw_devnet_reorg import run, S3_FREE_FLOOR
-        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_volume.shutil.disk_usage', return_value=SimpleNamespace(free=S3_FREE_FLOOR - 1)):
-            root = Path(tmp)
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_volume.Path.home', return_value=Path(tmp)), patch(
+                'palw_devnet_volume.shutil.disk_usage', return_value=SimpleNamespace(free=S3_FREE_FLOOR - 1)):
+            root = Path(tmp) / 'snapshot-area'
+            root.mkdir()
             with self.assertRaisesRegex(ValueError, 'reserve ' + str(S3_FREE_FLOOR)):
                 run(root / 'home', '0' * 32, root / 'result', 48370, True, None)
             self.assertEqual(list(root.iterdir()), [])

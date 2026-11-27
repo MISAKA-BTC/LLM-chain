@@ -230,7 +230,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                         page = c.call('getVirtualChainFromBlock',dict(startHash=anchor,includeAcceptedTransactionIds=False))
                         require(not page.get('removedChainBlockHashes') and page['addedChainBlockHashes'][-1] == before['sink'],
                                 'last agreed stop anchor left the selected chain')
-                paid.max_total_blue += block_read(clients[0],before['sink'])['header']['blueScore']
+                start_blue = block_read(clients[0], before['sink'])['header']['blueScore']
+                paid.set_pre_original_budget(start_blue)
                 paid.checkpoint['state']['tip'] = before['sink']
                 paid.checkpoint['initialTip'] = before['sink']
             else:

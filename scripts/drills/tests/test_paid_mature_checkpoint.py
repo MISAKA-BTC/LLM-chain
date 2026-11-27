@@ -41,6 +41,17 @@ class MatureCheckpointTests(unittest.TestCase):
         seal(SimpleNamespace(work=self.source, data_root=self.source, job=terms), payload)
         self.resume = SimpleNamespace(work=root / 'new-report', job=terms)
 
+    def test_pre_original_retry_remains_within_original_total_blue(self):
+        from paid_qf1_bootstrap import PaidBootstrap
+        paid = SimpleNamespace(checkpoint={'bootstrap': {'maxTotalBlue': 610000}}, max_total_blue=610000)
+        PaidBootstrap.set_pre_original_budget(paid, 305)
+        self.assertEqual(paid.max_total_blue, 610000)
+        paid.max_total_blue = 10
+        PaidBootstrap.set_pre_original_budget(paid, 305)
+        self.assertEqual(paid.max_total_blue, 315)
+        with self.assertRaisesRegex(ValueError, 'budget exhausted'):
+            PaidBootstrap.set_pre_original_budget(paid, 610000)
+
     def test_reuses_the_same_artifact_and_custody(self):
         self.assertEqual(open_checkpoint(self.resume, self.source)['initialTip'], 'terminal')
 
