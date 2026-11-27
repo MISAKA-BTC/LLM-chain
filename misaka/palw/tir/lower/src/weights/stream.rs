@@ -24,15 +24,49 @@ use std::ops::Range;
 /// `(rows, cols)` of `src`'s value, every axis but the last flattened into rows — or `None` when
 /// the value cannot be produced by row ranges (see the module docs).
 pub fn src_row_space(src: &Src, r: &Resolver, layer: Option<usize>, vars: &BTreeMap<char, usize>) -> Result<Option<(usize, usize)>> {
+    Ok(prepare_rows(src, r, layer, vars)?.map(|s| s.space()))
+}
+
+/// Header geometry for one immutable expression, checkpoint and layer.
+pub(crate) struct RowGeometry {
+    pub(crate) shape: Vec<usize>,
+    total: usize,
+    cols: usize,
+}
+
+pub(crate) fn prepare_rows(
+    src: &Src,
+    r: &Resolver,
+    layer: Option<usize>,
+    vars: &BTreeMap<char, usize>,
+) -> Result<Option<RowGeometry>> {
     let shape = src_shape(src, r, layer, vars)?;
-    if shape.len() < 2 {
+    if shape.len() < 2 || !streamable(src, r, layer, vars)? {
         return Ok(None);
     }
-    if !streamable(src, r, layer, vars)? {
-        return Ok(None);
+    let (&cols, lead) = shape.split_last().expect("rank ≥ 2");
+    let total = lead.iter().try_fold(1usize, |n, &v| n.checked_mul(v)).ok_or_else(|| LowerError::weights("row count overflow"))?;
+    Ok(Some(RowGeometry { shape, total, cols }))
+}
+
+impl RowGeometry {
+    pub(crate) fn space(&self) -> (usize, usize) {
+        (self.total, self.cols)
     }
-    let (cols, lead) = shape.split_last().expect("rank ≥ 2");
-    Ok(Some((lead.iter().product(), *cols)))
+
+    pub(crate) fn read(
+        &self,
+        src: &Src,
+        r: &Resolver,
+        layer: Option<usize>,
+        vars: &BTreeMap<char, usize>,
+        rows: Range<usize>,
+    ) -> Result<Tensor> {
+        if rows.start > rows.end || rows.end > self.total {
+            return Err(LowerError::weights(format!("rows {rows:?} of a value of {} rows (shape {:?})", self.total, self.shape)));
+        }
+        rows_of(src, r, layer, vars, rows, self.cols)
+    }
 }
 
 /// Whether the expression's structure can be evaluated by row ranges (its value has rank ≥ 2 and
@@ -73,16 +107,9 @@ pub fn eval_src_rows(
     vars: &BTreeMap<char, usize>,
     rows: Range<usize>,
 ) -> Result<Tensor> {
-    let shape = src_shape(src, r, layer, vars)?;
-    if !streamable(src, r, layer, vars)? || shape.len() < 2 {
-        return Err(LowerError::eval(format!("{src:?} cannot be evaluated by row ranges")));
-    }
-    let cols = *shape.last().expect("rank ≥ 2");
-    let total: usize = shape[..shape.len() - 1].iter().product();
-    if rows.start > rows.end || rows.end > total {
-        return Err(LowerError::weights(format!("rows {rows:?} of a value of {total} rows (shape {shape:?})")));
-    }
-    rows_of(src, r, layer, vars, rows, cols)
+    let geometry =
+        prepare_rows(src, r, layer, vars)?.ok_or_else(|| LowerError::eval(format!("{src:?} cannot be evaluated by row ranges")))?;
+    geometry.read(src, r, layer, vars, rows)
 }
 
 fn rows_of(

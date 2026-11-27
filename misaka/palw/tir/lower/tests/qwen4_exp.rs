@@ -247,7 +247,7 @@ fn a_config_with_no_adapter_choice_is_read_without_the_model_type() {
 struct Case {
     name: String,
     prep: fidelity::Prepared,
-    params: Arc<ParamStore>,
+    params: Arc<ParamStore<'static>>,
     tokens: Vec<usize>,
     /// transformers' logits: the whole sequence at once, and token by token through its cache.
     hf_full: Vec<Vec<f64>>,

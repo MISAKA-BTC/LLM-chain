@@ -1,0 +1,45 @@
+{
+  "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
+  "runs": {
+    "dense": {
+      "decoder_digest": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "report_sha256": "d7ffc0803374ac17574e3a63f992ae631afb6ac3f436c30664e3a30142547f31",
+      "results": [
+        {
+          "record": 0,
+          "stop": "EOS",
+          "answer_length": 8,
+          "opening_bytes": 1520,
+          "material_and_check_seconds": 0.038
+        },
+        {
+          "record": 1,
+          "stop": "LIMIT",
+          "answer_length": 8,
+          "opening_bytes": 1520,
+          "material_and_check_seconds": 0.007
+        }
+      ]
+    },
+    "moe": {
+      "decoder_digest": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "report_sha256": "40777c1aebe1ff0d34483d6b8a33c7bc42ef139840dcdb786bdde51d85e68d4e",
+      "results": [
+        {
+          "record": 0,
+          "stop": "LIMIT",
+          "answer_length": 8,
+          "opening_bytes": 1308,
+          "material_and_check_seconds": 0.013
+        },
+        {
+          "record": 1,
+          "stop": "LIMIT",
+          "answer_length": 8,
+          "opening_bytes": 1308,
+          "material_and_check_seconds": 0.008
+        }
+      ]
+    }
+  }
+}

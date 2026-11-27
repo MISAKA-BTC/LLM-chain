@@ -109,7 +109,7 @@ fn every_fixture_converts_to_the_same_file_streamed_or_whole() {
         eprintln!("  skipped {s}");
     }
     eprintln!("rows1: {by_blocks} instances by {blocks} blocks; {whole_events} params loaded whole after deferral: {whole_names:?}");
-    assert!(ok >= 50, "only {ok} fixtures converted");
+    assert_eq!(ok, fx.len(), "fixture conversion failed: {skipped:?}");
     assert!(by_blocks > 100, "the row-block path produced {by_blocks} instances");
 }
 

@@ -10,12 +10,27 @@ import tempfile
 import time
 
 from check_decoder_work import check, require
-from export_ticket_tile import export, export_readout
+from export_ticket_tile import export, export_end, export_readout
 
 
 def file_hash(path):
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def check_terminals(checker, replay, spec, work):
+    path = work / "end.bin"
+    measurements = []
+    for index, record in enumerate(replay["records"]):
+        start = time.monotonic()
+        path.write_bytes(export_end(replay, index))
+        result = subprocess.check_output([checker, "check-end", path, spec, record["attempt"], record["work"]["ticket"]], text=True)
+        generated = record["generated"]
+        require(result.split() == [record["work"]["stop"], str(len(generated)), str(generated[-1])],
+                f"record {index}: Court terminal differs from replay")
+        measurements.append({"record": index, "stop": record["work"]["stop"], "answer_length": len(generated),
+                             "opening_bytes": path.stat().st_size, "material_and_check_seconds": round(time.monotonic() - start, 3)})
+    return measurements
 
 
 def measure(args, work):
@@ -81,12 +96,14 @@ def measure(args, work):
     refusal = subprocess.run([*court_args, wrong, str(position), "0"], capture_output=True)
     require(refusal.returncode == 1, "Court accepted a different ticket or failed unexpectedly")
     court_seconds = time.monotonic() - start
+    terminals = check_terminals(checker, replay, args.spec, work)
     require(file_hash(checker) == checker_hash, "Court executable changed during comparison")
     require(file_hash(model) == model_hash and file_hash(runtime) == binary_hash, "candidate inputs changed during comparison")
     return {
         "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
         "artifact_sha256": model_hash, "runtime_sha256": binary_hash, "tokenizer_sha256": hashlib.sha256(tokenizer).hexdigest(),
         "jobs_sha256": file_hash(jobs), "frame_sha256": file_hash(frame), "decoder_spec": description,
+        "terminal_checks": terminals,
         "sampled_readout": {"record": 0, "position": position, "first_lane": 0, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
                             "wrong_ticket_exit": refusal.returncode, "checker_sha256": checker_hash,

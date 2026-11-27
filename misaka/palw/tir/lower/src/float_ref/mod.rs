@@ -65,14 +65,14 @@ impl Deref for PView<'_> {
 
 /// Bound params: globals, and per-layer params by `(param, layer)`.
 #[derive(Default, Clone)]
-pub struct ParamStore {
+pub struct ParamStore<'src> {
     global: BTreeMap<u32, Tensor>,
     layered: BTreeMap<(u32, usize), Tensor>,
     /// A pre-quantised param's stored integers (its float tensor above is their dequantisation);
     /// one per expert for a stack of experts.
     quant: BTreeMap<(u32, Option<usize>), Arc<Vec<QWeight>>>,
     /// Params read from their source when an op asks (L1), by `(param, occurrence layer)`; a lazy instance has no tensor above.
-    lazy: BTreeMap<(u32, Option<usize>), Arc<dyn LazyParam>>,
+    lazy: BTreeMap<(u32, Option<usize>), Arc<dyn LazyParam + 'src>>,
     /// The tensors the lazy params keep between asks, within a budget (shared by every clone and every session of the store).
     lazy_cache: Arc<Mutex<LazyCache>>,
 }
@@ -102,7 +102,7 @@ pub(crate) fn bind_one(src: &Src, r: &Resolver, layer: Option<usize>) -> Result<
 /// Whether the lazy cache's whole-tensor re-read has been reported (once a process).
 static LAZY_REREAD_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-impl ParamStore {
+impl<'src> ParamStore<'src> {
     /// Bytes of the params resident in this store: every bound tensor (`f32`), plus what the lazy cache holds (RFC-0020 §2).
     pub fn resident_bytes(&self) -> u64 {
         let t = |x: &Tensor| x.data.len() as u64 * 4;
@@ -110,7 +110,7 @@ impl ParamStore {
         self.global.values().map(t).sum::<u64>() + self.layered.values().map(t).sum::<u64>() + lazy
     }
     /// Bind a param instance LAZILY: the source is read when an op asks (the whole tensor, or the rows it needs).
-    pub fn insert_lazy(&mut self, p: u32, layer: Option<usize>, lazy: Arc<dyn LazyParam>) {
+    pub fn insert_lazy(&mut self, p: u32, layer: Option<usize>, lazy: Arc<dyn LazyParam + 'src>) {
         self.lazy.insert((p, layer), lazy);
     }
 
@@ -119,7 +119,7 @@ impl ParamStore {
         self.lazy_cache.lock().unwrap_or_else(|e| e.into_inner()).budget_bytes = bytes;
     }
 
-    fn lazy_entry(&self, p: u32, layer: Option<usize>) -> Option<&Arc<dyn LazyParam>> {
+    fn lazy_entry(&self, p: u32, layer: Option<usize>) -> Option<&Arc<dyn LazyParam + 'src>> {
         match layer {
             Some(l) => self.lazy.get(&(p, Some(l))).or_else(|| self.lazy.get(&(p, None))),
             None => self.lazy.get(&(p, None)),
@@ -222,7 +222,7 @@ impl ParamStore {
 
     /// Bind every param from checkpoint tensors; returns the store and the checkpoint tensors
     /// the program never read.
-    pub fn from_source(prog: &HlProgram, binding: &Binding, source: &dyn TensorSource) -> Result<(ParamStore, Vec<String>)> {
+    pub fn from_source(prog: &HlProgram, binding: &Binding, source: &dyn TensorSource) -> Result<(ParamStore<'static>, Vec<String>)> {
         if binding.srcs.len() != prog.params.len() {
             return Err(LowerError::eval("binding does not match the program's params"));
         }
@@ -248,7 +248,7 @@ impl ParamStore {
     }
 
     /// Seeded synthetic weights from each param's `Init` hint (tests only).
-    pub fn synthetic(prog: &HlProgram, seed: u64) -> ParamStore {
+    pub fn synthetic(prog: &HlProgram, seed: u64) -> ParamStore<'static> {
         let mut st = ParamStore::default();
         for (pi, d) in prog.params.iter().enumerate() {
             let pi = pi as u32;
@@ -370,7 +370,7 @@ impl SiteStat {
 /// One sequence being run position by position.
 pub struct Session<'a> {
     prog: &'a HlProgram,
-    params: &'a ParamStore,
+    params: &'a ParamStore<'a>,
     fixed: BTreeMap<(u32, usize), Vec<f32>>,
     hist: BTreeMap<(u32, usize), Vec<Vec<f32>>>,
     pos: usize,
@@ -448,7 +448,7 @@ pub fn block_runs_by_position(prog: &HlProgram, bi: usize) -> bool {
 }
 
 impl<'a> Session<'a> {
-    pub fn new(prog: &'a HlProgram, params: &'a ParamStore) -> Self {
+    pub fn new(prog: &'a HlProgram, params: &'a ParamStore<'a>) -> Self {
         Session {
             prog,
             params,

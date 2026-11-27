@@ -141,7 +141,7 @@ impl IntParams {
 /// What a fill sees: this occurrence's float params and statistics, and the program-wide scales.
 pub struct FillCtx<'a> {
     pub hl: &'a HlProgram,
-    pub params: &'a ParamStore,
+    pub params: &'a ParamStore<'a>,
     pub layer: Option<usize>,
     /// The statistics prefix of the occurrence (`pre.`, `L3.`, `post.`).
     pub prefix: &'a str,
@@ -186,7 +186,7 @@ impl<'a> FillCtx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn for_scales(
         hl: &'a HlProgram,
-        params: &'a ParamStore,
+        params: &'a ParamStore<'a>,
         layer: Option<usize>,
         prefix: &'a str,
         stats: &'a BTreeMap<String, SiteStat>,
@@ -261,7 +261,7 @@ impl<'a> FillCtx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn streaming(
         hl: &'a HlProgram,
-        params: &'a ParamStore,
+        params: &'a ParamStore<'a>,
         layer: Option<usize>,
         prefix: &'a str,
         stats: &'a BTreeMap<String, SiteStat>,

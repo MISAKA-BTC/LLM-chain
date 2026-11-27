@@ -7,9 +7,8 @@
 //! within the budget — a fraction of the checkpoint, and less than the embedding table alone as
 //! `f32` — and nothing may have been loaded whole after being deferred.
 //!
-//! Calibration (the float reference over a few positions, one layer's weights resident at a time)
-//! runs before the budgeted window and is reported, not budgeted: making the float reference itself
-//! row-streamed is separate work (RFC-0002 Part II §II.9 L1, known limits).
+//! Separate allocator windows check the same budget for calibration and for materialisation plus
+//! assembly. Calibration reads large tensors by row ranges with no persistent tensor cache.
 //!
 //! One test only, because the allocator counts the whole process. Sizes: `TIR_BUDGET_LAYERS`
 //! (default 24 layers, ≈ 270 MB), `TIR_BUDGET_MIB` (default 32); a 2 GB-disk run is
@@ -207,16 +206,18 @@ fn a_checkpoint_many_times_the_budget_converts_inside_it() {
     assert!(ck_bytes > 6 * budget as u64, "the checkpoint must be several times the budget");
     assert!(table_f32 > budget, "the budget must be below one table held whole");
 
-    // Lower, and calibrate (one layer resident at a time; reported, not budgeted).
+    // Calibrate with the same row-streamed checkpoint and no whole-tensor cache.
     let cfg = std::fs::read_to_string(ckdir.join("config.json")).expect("config");
     let prep = fidelity::prepare(&cfg, &LowerOpts::default()).expect("prepare");
     let ck = Checkpoint::open(&ckdir).expect("open");
     assert!(ck.serves_row_ranges() && ck.names().len() == layers * 9 + 3);
-    let loader = Streamed::new(&prep.hl, &prep.binding, &ck);
+    let loader = Streamed::new(&prep.hl, &prep.binding, &ck).with_lazy(1 << 20, 0);
     let calib = fidelity::random_sequences(prep.hl.vocab, 1, 3, 7);
     let cal = Window::start();
     let stats = fidelity::calibrate(&prep.hl, &loader, &calib, &|_, _| {}).expect("calibrate");
-    eprintln!("calibration peak: {:.1} MiB", cal.peak() as f64 / (1 << 20) as f64);
+    let calibration_peak = cal.peak();
+    eprintln!("calibration peak: {:.1} MiB", calibration_peak as f64 / (1 << 20) as f64);
+    assert!(calibration_peak <= budget, "calibration held {calibration_peak} bytes against a budget of {budget}");
 
     // The conversion: occurrence by occurrence, row block by row block, chunk by chunk.
     let opts = StreamOpts { defer_min_elems: 1 << 20, block_elems: 1 << 20 };

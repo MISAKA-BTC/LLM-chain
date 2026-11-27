@@ -42,6 +42,10 @@ Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で�
 
 360M の校正統計 612 箇所と 416.2 MiB の変換済みファイルは、変更前・埋め込み行読み・埋め込み行読み＋密行列分割の 3 実行でそれぞれバイト一致した。後二者はともに 2 スレッド・校正キャッシュ 128 MiB で、変換プロセスの最大 RSS は 747,732,992 B と 184,778,752 B。M1 Max で他のジョブも動作中の実測である。
 
+MoE の行単位変換では、各層・各パラメータの全 expert の形状を初回に検査し、同じチェックポイントからの後続読み出しに再利用する。512 expert の回帰試験で、先頭・中央・末尾の行読みで全ヘッダーを再走査せず、範囲外を拒否することを確認した。99 個の HF fixture で、1 行ずつ・複数行ずつ・全量の各変換が従来のファイルと全バイト一致した。1 行設定では 230,096 ブロック。変換試験全体の所要時間は変更前 550.28 秒、形状再利用時 104.57 秒（debug ビルド、同一 M1 Max 上で他の試験も実行中）。遅延読み出しの重みストアはチェックポイントの借用期間に束縛し、その期間を越えた参照の持ち出しをコンパイル時に拒否する。
+
+別の 24 層・268 MB の BF16 checkpoint を用いた割当計測では、校正と変換にそれぞれ 32 MiB の予算を設定した。校正の追加 heap は常駐読みの 97.5 MiB から行読みの 11.7 MiB になり、変換・組立は最大 16.7 MiB だった。両段階の予算を `streaming_budget` テストで検査する。数値はプロセスの RSS とは別に計測した追加 heap である。
+
 135M と同じ 102 トークンの HEX64 入力に対して、360M の CPU 生成と Metal Panel の全面再実行が四 Root・Ticket を含めて一致した。重み予算 240 MiB の Panel は重み全体読み込み 0 回、Metal 対象演算 36,192 回。回答は `The capital of France is Paris.` と EOS で、元の HF 重みによる CPU FP32 と全 8 token ID が一致した。通常 Node の検査器は最初の Readout 開示を照合し、異なる Ticket を拒否した。採用・発効・受賞はこの試験の対象外。[取得元と固定 revision](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/a10cc1512eabd3dde888204e902eca88bddb4951)・[変換ハッシュ・実行費用・局所検査](../../../evidence/palw/pgm1-common-runtime/smollm2-360m-instruct.json)
 
 ### 採掘 challenge 下の回答品質
@@ -345,6 +349,8 @@ python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
   --panel-weight-bytes 104857600 --metal-buffer-bytes 8388608 \
   --kv-host-bytes 16777216 --kv-disk-bytes 67108864
 ```
+
+候補試験は、バッチの各回答について、最終 token と停止の開示を Panel の出力から生成し、モデル非保有の検査器で Ticket・停止理由・実長・最終 token を照合する。再起動試験の実記録 4 件では Dense の EOS・LIMIT は各 1,520 B、日本語 Mixtral の LIMIT は各 1,308 B の資料で検査できた。[各回答の開示サイズと検査時間](../../../evidence/palw/pgm1-common-runtime/batch-terminal-court.json)
 
 SmolLM2 と日本語 Mixtral の実重みで試験を行い、従来の参照記録と四 Root・Ticket・Readout が一致した。モデル非保有の検査器は両方で正しい開示を受理し、1 ビット違う Ticket を拒否した。tokenizer を差し替えると推論前に、worker の期限を 0 にすると結果の公開前に停止した。試験の対象は固定入力での技術動作であり、BFT の採用判断と公開発効は引き続きチェーン側で扱う。[各モデルの identity・費用・検査結果](../../../evidence/palw/pgm1-common-runtime/candidate-technical-trials.json)
 
