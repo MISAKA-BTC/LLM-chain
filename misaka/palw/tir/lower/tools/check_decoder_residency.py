@@ -471,10 +471,31 @@ def check_indexed_input(binaries, work, common, jobs, expected):
         else:
             assert child.returncode == 0 and json.loads((dest / "report.json").read_bytes())["records"] == expected
     dest = work / "pipe-jobs"
-    piped = subprocess.run([*worker, "--prompts", "/dev/stdin", "--publish-job", dest],
+    piped = subprocess.run([*worker, "--prompts", "/dev/stdin", "--input-spool-bytes", str(len(payload)), "--publish-job", dest],
                            input=payload, capture_output=True, env=env, timeout=30)
     assert piped.returncode == 0, piped.stderr
-    assert json.loads((dest / "report.json").read_bytes())["records"] == expected
+    submitted = (dest / "report.json").read_bytes()
+    report = json.loads(submitted)
+    assert report["records"] == expected and report["input_spooled_bytes"] == len(payload)
+    fixed = jobs.read_bytes()
+    for delta in (-1, 0):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(write_fd, "wb") as writer:
+            assert len(fixed) < os.fpathconf(writer.fileno(), "PC_PIPE_BUF")
+            writer.write(fixed)
+        panel = work / f"pipe-panel-{delta}"
+        with os.fdopen(read_fd, "rb") as reader:
+            replay = subprocess.run([*worker, "--prompts", "/dev/stdin", "--replay-inputs", f"/dev/fd/{reader.fileno()}",
+                                     "--replay-readout", dest / "readout.i32le", "--publish-job", panel, "--progress-every", "1",
+                                     "--input-spool-bytes", str(len(submitted) + len(fixed) + delta)], input=submitted,
+                                    pass_fds=(reader.fileno(),), capture_output=True, env=env, timeout=30)
+        if delta < 0:
+            assert replay.returncode == 1 and b"input spool byte budget exceeded" in replay.stderr
+            assert b"decoder progress" not in replay.stderr and not panel.exists()
+        else:
+            assert replay.returncode == 0, replay.stderr
+            replayed = json.loads((panel / "report.json").read_bytes())
+            assert replayed["records"] == expected and replayed["input_spooled_bytes"] == len(submitted) + len(fixed)
 
     # A FIFO with no writer blocks in open(), before the first JSON byte is available.
     fifo = work / "idle-job-pipe"

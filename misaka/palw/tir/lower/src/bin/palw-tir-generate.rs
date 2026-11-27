@@ -174,6 +174,9 @@ struct Args {
     /// Zero-based record to which explicit position/decision checkpoint flags apply.
     #[arg(long, requires = "batch_checkpoints")]
     checkpoint_record: Option<usize>,
+    /// Maximum combined temporary bytes for nonseekable prompts and independent replay jobs.
+    #[arg(long)]
+    input_spool_bytes: Option<u64>,
     /// Maximum combined logical bytes of the managed report and generated Readout.
     #[arg(long, requires = "publish_job")]
     output_budget_bytes: Option<u64>,
@@ -649,7 +652,9 @@ fn run_loaded(
         );
     }
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
-    let submitted = record_index::open(prompts, control)?;
+    let spool_budget = a.input_spool_bytes.unwrap_or(u64::MAX);
+    let mut spool_remaining = spool_budget;
+    let submitted = record_index::open(prompts, control, &mut spool_remaining)?;
     let mut recs = submitted.records;
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
     #[cfg(feature = "node-runtime")]
@@ -663,7 +668,7 @@ fn run_loaded(
         }
         readout = Some(ReadoutFile::replay(path, plan, control)?);
     }
-    job_input::check(a, &mut recs, frame, readout.as_ref(), vocab, plan.program.history_bound, control)?;
+    job_input::check(a, &mut recs, frame, readout.as_ref(), vocab, plan.program.history_bound, control, &mut spool_remaining)?;
     let mut staged_records = if a.publish_job.is_some() {
         Some(
             job_output::Records::open(a.out.as_deref().ok_or("missing staged report path")?, a.output_budget_bytes)
@@ -704,7 +709,7 @@ fn run_loaded(
     for record in 0..record_count {
         #[cfg(feature = "node-runtime")]
         report_record_resources(a, record, record_count, t0, staged_records.as_ref(), readout.as_ref());
-        let parsed: serde_json::Value = recs.consume(record, control)?;
+        let parsed: serde_json::Value = recs.parse(record, control)?;
         let r = &parsed;
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
         let framed = frame
@@ -1076,6 +1081,9 @@ fn run_loaded(
         "prefill_positions_per_s": pf,
         "decode_positions_per_s": dc,
     });
+    if a.input_spool_bytes.is_some() || spool_remaining != spool_budget {
+        report["input_spooled_bytes"] = (spool_budget - spool_remaining).into();
+    }
     if let Some(records) = staged_records {
         records.close().map_err(|e| e.to_string())?;
     } else {

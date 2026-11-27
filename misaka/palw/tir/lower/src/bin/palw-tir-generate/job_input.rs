@@ -23,11 +23,12 @@ pub(super) fn check(
     vocab: u32,
     history_bound: u32,
     control: &ExecutionControl,
+    spool_remaining: &mut u64,
 ) -> Result<(), String> {
     if frame.is_some() && records.len() == 0 {
         return Err("framed work requires at least one job".into());
     }
-    let mut fixed = args.replay_inputs.as_ref().map(|path| open(path, control)).transpose()?;
+    let mut fixed = args.replay_inputs.as_ref().map(|path| open(path, control, spool_remaining)).transpose()?;
     if fixed.as_ref().is_some_and(|jobs| jobs.records.len() != records.len()) {
         return Err("replay input record count mismatch".into());
     }
@@ -45,7 +46,7 @@ pub(super) fn check(
             return Err("the same attempt appears more than once in this batch".into());
         }
         if let Some(jobs) = &mut fixed {
-            let expected: Inputs = jobs.records.consume(index, control)?;
+            let expected: Inputs = jobs.records.parse(index, control)?;
             #[cfg(feature = "node-runtime")]
             if rec.work.get("fixed_target_decimal") != target.as_ref() {
                 return Err(format!("fixed target differs from producer at record {index}"));

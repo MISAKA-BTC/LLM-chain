@@ -2,24 +2,21 @@
 //! digest of each originally observed object so in-place edits cannot change later jobs.
 use super::{ExecutionControl, InputFile};
 use serde::{
-    Deserialize, Deserializer,
+    Deserializer,
     de::{self, DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, value::RawValue};
 use std::{
     cell::Cell,
-    collections::VecDeque,
     fmt,
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
-#[derive(Deserialize)]
 pub(super) struct JobBatch<R> {
     pub records: R,
     pub decoder_spec: Option<Value>,
-    #[serde(default)]
     pub readout: Value,
 }
 
@@ -34,50 +31,48 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 }
 
 pub(super) struct Records {
-    backing: Backing,
-}
-
-enum Backing {
-    Indexed(File, Vec<Span>),
-    Stream(VecDeque<Box<RawValue>>),
+    file: File,
+    spans: Vec<Span>,
 }
 
 impl Records {
     pub fn len(&self) -> usize {
-        match &self.backing {
-            Backing::Indexed(_, spans) => spans.len(),
-            Backing::Stream(rows) => rows.len(),
-        }
-    }
-
-    /// Once admission has finished, release each sequential record from nonseekable inputs.
-    pub fn consume<T: DeserializeOwned>(&mut self, index: usize, control: &ExecutionControl) -> Result<T, String> {
-        if let Backing::Stream(rows) = &mut self.backing {
-            control.check()?;
-            let raw = rows.pop_front().ok_or("missing streamed job record")?;
-            return serde_json::from_str(raw.get()).map_err(|e| e.to_string());
-        }
-        self.parse(index, control)
+        self.spans.len()
     }
 
     pub fn parse<T: DeserializeOwned>(&mut self, index: usize, control: &ExecutionControl) -> Result<T, String> {
         control.check()?;
-        match &mut self.backing {
-            Backing::Stream(rows) => serde_json::from_str(rows[index].get()).map_err(|e| e.to_string()),
-            Backing::Indexed(file, spans) => {
-                let span = &spans[index];
-                file.seek(SeekFrom::Start(span.start)).map_err(|e| e.to_string())?;
-                let mut bytes = vec![0; span.len];
-                for chunk in bytes.chunks_mut(64 << 10) {
-                    control.check()?;
-                    file.read_exact(chunk).map_err(|e| format!("reading indexed record {index}: {e}"))?;
-                }
-                if digest(&bytes) != span.digest {
-                    return Err(format!("input record {index} changed since the batch was opened"));
-                }
-                serde_json::from_slice(&bytes).map_err(|e| e.to_string())
-            }
+        let span = &self.spans[index];
+        self.file.seek(SeekFrom::Start(span.start)).map_err(|e| e.to_string())?;
+        let mut bytes = vec![0; span.len];
+        for chunk in bytes.chunks_mut(64 << 10) {
+            control.check()?;
+            self.file.read_exact(chunk).map_err(|e| format!("reading indexed record {index}: {e}"))?;
         }
+        if digest(&bytes) != span.digest {
+            return Err(format!("input record {index} changed since the batch was opened"));
+        }
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    }
+}
+
+// Tee nonseekable input into an anonymous file before buffering the JSON reader.
+// Both kinds of input then use the same checked offsets and per-record digest.
+struct IndexSource<'a> {
+    input: InputFile,
+    spool: Option<File>,
+    remaining: &'a mut u64,
+}
+
+impl Read for IndexSource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.input.read(buf)?;
+        if let Some(spool) = &mut self.spool {
+            let left = self.remaining.checked_sub(n as u64).ok_or_else(|| io::Error::other("input spool byte budget exceeded"))?;
+            spool.write_all(&buf[..n])?;
+            *self.remaining = left;
+        }
+        Ok(n)
     }
 }
 
@@ -151,24 +146,16 @@ impl<'de> Visitor<'de> for Envelope<'_> {
     }
 }
 
-pub(super) fn open(path: &Path, control: &ExecutionControl) -> Result<JobBatch<Records>, String> {
+pub(super) fn open(path: &Path, control: &ExecutionControl, remaining: &mut u64) -> Result<JobBatch<Records>, String> {
     let context = |err: &dyn fmt::Display| format!("{}: {err}", path.display());
-    let file = InputFile::open(path, control).map_err(|e| context(&e))?;
-    let regular = file.regular().is_some();
-    let mut reader = BufReader::new(file);
-    let (backing, decoder_spec, readout) = if regular {
-        let end = Cell::new(0);
-        let mut de = serde_json::Deserializer::from_reader(Counted { inner: &mut reader, end: &end });
-        let batch = de.deserialize_map(Envelope(&end)).map_err(|e| context(&e))?;
-        de.end().map_err(|e| context(&e))?;
-        (
-            Backing::Indexed(reader.into_inner().into_regular().expect("regular input"), batch.records),
-            batch.decoder_spec,
-            batch.readout,
-        )
-    } else {
-        let batch: JobBatch<VecDeque<Box<RawValue>>> = serde_json::from_reader(reader).map_err(|e| context(&e))?;
-        (Backing::Stream(batch.records), batch.decoder_spec, batch.readout)
-    };
-    Ok(JobBatch { records: Records { backing }, decoder_spec, readout })
+    let input = InputFile::open(path, control).map_err(|e| context(&e))?;
+    let spool = if input.regular().is_none() { Some(tempfile::tempfile().map_err(|e| context(&e))?) } else { None };
+    let mut reader = BufReader::new(IndexSource { input, spool, remaining });
+    let end = Cell::new(0);
+    let mut de = serde_json::Deserializer::from_reader(Counted { inner: &mut reader, end: &end });
+    let batch = de.deserialize_map(Envelope(&end)).map_err(|e| context(&e))?;
+    de.end().map_err(|e| context(&e))?;
+    let source = reader.into_inner();
+    let file = source.spool.or_else(|| source.input.into_regular()).expect("seekable batch backing");
+    Ok(JobBatch { records: Records { file, spans: batch.records }, decoder_spec: batch.decoder_spec, readout: batch.readout })
 }
