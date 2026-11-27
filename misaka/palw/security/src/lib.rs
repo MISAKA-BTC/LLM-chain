@@ -52,6 +52,7 @@ mod linux;
 /// | `MISAKA_PALW_GOLDEN` | `misaka-palw-worker`'s boot golden gate |
 /// | `MISAKA_PALW_ARTIFACT` | the A16 / Qwen3.6 free-prompt workers' pinned artifact |
 /// | `MISAKA_PALW_TOKENIZER` | the free-prompt worker's tokenizer |
+/// | `MISAKA_PALW_TIR_BACKEND` | local integer backend selection (cpu or metal) |
 /// | `MISAKA_PALW_TIR_CLASS_ID` | the selected TIR class's public ID |
 /// | `MISAKA_PALW_TIR_SEMANTICS` | the public tokenizer declaration file for that class |
 /// | `MISAKA_PALW_MODEL_ID` | the Qwen3.6 free-prompt worker's registered model id |
@@ -87,6 +88,7 @@ pub const PALW_WORKER_ENV_ALLOWLIST: &[&str] = &[
     "MISAKA_PALW_GOLDEN",
     "MISAKA_PALW_ARTIFACT",
     "MISAKA_PALW_TOKENIZER",
+    "MISAKA_PALW_TIR_BACKEND",
     "MISAKA_PALW_TIR_CLASS_ID",
     "MISAKA_PALW_TIR_SEMANTICS",
     "MISAKA_PALW_MODEL_ID",
@@ -908,6 +910,7 @@ mod tests {
         let parent: BTreeMap<&str, &str> = [
             ("MISAKA_PALW_GGUF", "/srv/models/qwen.gguf"),
             ("MISAKA_PALW_GOLDEN", "/srv/golden.borsh"),
+            ("MISAKA_PALW_TIR_BACKEND", "metal"),
             // Everything below is what the finding is about.
             ("SSH_AUTH_SOCK", "/private/tmp/ssh-agent.sock"),
             ("AWS_SECRET_ACCESS_KEY", "not-a-real-key"),
@@ -927,6 +930,7 @@ mod tests {
             ("LC_NUMERIC", "C"),
             ("MISAKA_PALW_GGUF", "/srv/models/qwen.gguf"),
             ("MISAKA_PALW_GOLDEN", "/srv/golden.borsh"),
+            ("MISAKA_PALW_TIR_BACKEND", "metal"),
             ("TZ", "UTC"),
         ]
         .into_iter()

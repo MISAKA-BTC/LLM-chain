@@ -9,6 +9,7 @@ static id<MTLDevice> g_device;
 static id<MTLCommandQueue> g_queue;
 static id<MTLComputePipelineState> g_pipe;
 static id<MTLComputePipelineState> g_pipe_gdn;
+static id<MTLComputePipelineState> g_gemv;
 static NSLock* g_lock;
 static int g_state; // 0 = untried, 1 = ready, -1 = unavailable
 
@@ -31,6 +32,8 @@ static int ensure(void) {
         g_pipe = [g_device newComputePipelineStateWithFunction:fn error:&err];
         id<MTLFunction> gf = [lib newFunctionWithName:@"gdn_rows"];
         g_pipe_gdn = gf ? [g_device newComputePipelineStateWithFunction:gf error:&err] : nil;
+        id<MTLFunction> gemv = [lib newFunctionWithName:@"gemv_i8_i16"];
+        g_gemv = gemv ? [g_device newComputePipelineStateWithFunction:gemv error:&err] : nil;
         g_state = (g_pipe && g_pipe_gdn) ? 1 : -1;
     }
     return g_state;
@@ -111,6 +114,35 @@ int tir_metal_gdn(const int32_t* s_now, const int32_t* k, const int32_t* v, cons
             if (cb.status != MTLCommandBufferStatusCompleted) return -3;
             memcpy(s_next, bn.contents, s_len * 4);
             memcpy(out, bo.contents, (size_t)h * dv * 4);
+            return 0;
+        }
+    }
+}
+
+// Temporary weight storage is capped by the caller's row tile. The command
+// has finished before any shared allocation is read or released.
+int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32_t rows, uint32_t k) {
+    @synchronized([NSObject class]) {
+        if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_gemv || g_gemv.maxTotalThreadsPerThreadgroup < 64) return 1;
+        @autoreleasepool {
+            id<MTLBuffer> w = [g_device newBufferWithBytes:weights length:(size_t)rows * k options:MTLResourceStorageModeShared];
+            id<MTLBuffer> v = [g_device newBufferWithBytes:x length:(size_t)k * sizeof(*x) options:MTLResourceStorageModeShared];
+            id<MTLBuffer> y = [g_device newBufferWithLength:(size_t)rows * sizeof(*out) options:MTLResourceStorageModeShared];
+            if (!w || !v || !y) return -1;
+            id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!enc) return -1;
+            [enc setComputePipelineState:g_gemv];
+            [enc setBuffer:w offset:0 atIndex:0];
+            [enc setBuffer:v offset:0 atIndex:1];
+            [enc setBuffer:y offset:0 atIndex:2];
+            [enc setBytes:&k length:sizeof(k) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) return -1;
+            memcpy(out, y.contents, (size_t)rows * sizeof(*out));
             return 0;
         }
     }

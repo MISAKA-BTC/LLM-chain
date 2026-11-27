@@ -27,6 +27,7 @@ pub const DEFAULT_MIN_ELEMS: usize = 1 << 15;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod ffi {
     unsafe extern "C" {
+        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32) -> i32;
         pub fn tir_metal_available() -> i32;
         pub fn tir_metal_gdn(
             s_now: *const i32,
@@ -189,4 +190,65 @@ pub(crate) fn rms_wide_rows(x: &[i128], n: usize, eps: i128) -> Option<Vec<i128>
         return None;
     }
     unit_rows(2, x, n, eps)
+}
+
+/// Exercise native wide arithmetic and a short final lane group once for this device.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn projection_available() -> bool {
+    static PASSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PASSED.get_or_init(|| {
+        const K: usize = 1025;
+        let x = [i16::MIN; K];
+        let mut w = [i8::MIN; 2 * K];
+        w[K..].fill(i8::MAX);
+        w[K - 1] = 1;
+        let mut sums = [0i64; 2];
+        // SAFETY: two complete rows, K activation values and two output lanes.
+        let rc = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), sums.as_mut_ptr(), 2, K as u32) };
+        rc == 0 && sums == [((K as i64 - 1) * -128 + 1) * -32768, K as i64 * 127 * -32768]
+    })
+}
+
+/// Payload quota for all three shared buffers of a projection dispatch.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) const GEMV_TILE_BYTES: usize = 4 << 20;
+
+/// Dispatch only contiguous weight rows. The caller owns the Fast64 range
+/// facts and performs the normal narrowing and observation after this returns.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64]) -> misaka_palw_tir::TirResult<bool> {
+    let k = x.len();
+    if !metal_enabled()
+        || k == 0
+        || k > GEMV_TILE_BYTES / 3
+        || weights.len() < MIN_ELEMS.load(Ordering::Relaxed)
+        || out.len().checked_mul(k) != Some(weights.len())
+        || out.is_empty()
+        || !projection_available()
+    {
+        return Ok(false);
+    }
+    // x is copied once per tile; each row adds k weight bytes and one i64 result.
+    let rows = (GEMV_TILE_BYTES - k * size_of::<i16>()) / (k + size_of::<i64>());
+    if rows == 0 {
+        return Ok(false);
+    }
+    for (w, result) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
+        // SAFETY: each complete row has exactly k i8 values, x has k i16
+        // values, and the synchronous command writes one i64 per row.
+        let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32) };
+        match status {
+            0 => {
+                ANSWERED.fetch_add(1, Ordering::Relaxed);
+            }
+            1 => return Ok(false),
+            _ => {
+                return Err(misaka_palw_tir::TirError::new(
+                    misaka_palw_tir::TirErrorKind::Missing,
+                    "Metal projection allocation or dispatch failed",
+                ));
+            }
+        }
+    }
+    Ok(true)
 }

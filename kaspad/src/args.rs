@@ -641,7 +641,7 @@ pub struct Args {
     /// the regions its plan matched fused. Node software in no consensus object, byte-identical to the
     /// generic kernels; OFF by default, and kept off until the D-F drills pass with it on.
     pub palw_tir_fused_kernels: bool,
-    /// **Run the fused unit-row kernels on the GPU** (RFC-0002 §7 F-6; implies `--palw-tir-fused-kernels`): bit-identical to the CPU
+    /// **Run supported integer kernels on the Metal GPU** (RFC-0002 §7 F-6; implies `--palw-tir-fused-kernels`): bit-identical to the CPU
     /// kernels, node software only. Needs a build with `--features palw-tir-metal` on macOS and a Metal device, else refused at startup.
     pub palw_tir_metal: bool,
     /// **Do not run the executor self-test before a seat's first possession proof** (RFC-0002 Part II §II.7.5 Proposal B, node
@@ -2920,7 +2920,7 @@ pub fn cli() -> Command {
                 .long("palw-tir-metal")
                 .action(clap::ArgAction::SetTrue)
                 .help(
-                    "PALW (RFC-0002 §7 F-6): run the fused unit-row kernels (l2_unit_q15, rms_unit_q24) on the Metal GPU — bit-identical to \
+                    "PALW (RFC-0002 §7 F-6): run fused row kernels and supported Fast64 i8/i16 projections on the Metal GPU — bit-identical to \
                      the CPU kernels, node software in no consensus object; implies --palw-tir-fused-kernels. Needs a macOS build with \
                      --features palw-tir-metal and a Metal device, else the node refuses to start.",
                 ),

@@ -200,6 +200,20 @@ macro_rules! mm_dispatch {
 }
 
 fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64]) -> TirResult<()> {
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    if crate::fused::metal::metal_enabled()
+        && g.n == 1
+        && g.a_k == 1
+        && g.b_k == 1
+        && g.a_m == g.k
+        && let [(ao, bo)] = g.batch.as_slice()
+        && let (Slice::I8(weights), Slice::I16(x)) = (a, b)
+        && let Some(weights) = weights.get(*ao..).and_then(|rest| rest.get(..g.m.checked_mul(g.k)?))
+        && let Some(x) = x.get(*bo..).and_then(|rest| rest.get(..g.k))
+        && crate::fused::metal::gemv(weights, x, res)?
+    {
+        return Ok(());
+    }
     mm_dispatch!(a, b, |x, y| fast64_typed(x, y, g, res));
     Ok(())
 }

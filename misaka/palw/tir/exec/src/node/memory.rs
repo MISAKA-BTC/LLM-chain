@@ -238,7 +238,20 @@ fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32) -> Result<
     // envelope while avoiding an encoded-program allocation before admission.
     let program_bytes = borsh::object_length(&plan.program).map_err(|error| format!("TIR executor metadata length: {error}"))?;
     let metadata = mul(mul(program_bytes as u128, 64)?, plan.occurrences.len().max(1) as u128)?;
-    bytes(add(add(mul(values, 32)?, metadata)?, 16 << 20)?)
+    let work = add(add(mul(values, 32)?, metadata)?, 16 << 20)?;
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    let work = if crate::fused::metal::metal_enabled() && plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
+        matches!(n.prim, misaka_palw_tir::Prim::MatMul)
+            && n.acc == crate::plan::Acc::Fast64
+            && matches!(n.in_types.as_slice(), [w, x] if w.dtype == misaka_palw_tir::DType::I8 && x.dtype == misaka_palw_tir::DType::I16)
+    }) {
+        // A single synchronous tile is live at a time. Allow a 16 KiB page of
+        // rounding per shared Metal buffer on top of the payload quote.
+        add(work, (crate::fused::metal::GEMV_TILE_BYTES + 3 * (16 << 10)) as u128)?
+    } else {
+        work
+    };
+    bytes(work)
 }
 
 /// Retained data and its host reservation share ONE Arc owner. Memo eviction releases

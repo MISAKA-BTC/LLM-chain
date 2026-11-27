@@ -20,9 +20,14 @@ fn increment(t: u32) -> i16 {
 }
 
 pub(super) fn artifact(path: &Path) -> (TirArtifactV1, u16) {
+    prediction_artifact(path, false)
+}
+
+fn prediction_artifact(path: &Path, project_logits: bool) -> (TirArtifactV1, u16) {
     let mut p = ProgramBuilder::new(VOCAB, HISTORY_BOUND_V1_SMALL);
     let table = p.param("token_increment", DType::I16, &[VOCAB], false);
     let signs = p.param("logit_sign", DType::I8, &[VOCAB], false);
+    let projection = project_logits.then(|| p.param("selection_rows", DType::I8, &[8, WIDTH as u32], false));
     let lanes = p.konst(DType::I8, &[WIDTH as u32], &(0..WIDTH).map(|i| (i % 7) as i128 - 3).collect::<Vec<_>>());
     let acc = p.fixed_state("prefix_sum", DType::I16, &[], -32767, 32767, false);
     let one = p.scalar(DType::I16, 1);
@@ -43,7 +48,17 @@ pub(super) fn artifact(path: &Path) -> (TirArtifactV1, u16) {
     let s = post.add(Ref::CarryIn(0), five, DType::I32);
     let n = post.clamp(s, -32767, 32767, DType::I16);
     let Ref::Node(norm) = post.commit(n) else { unreachable!() };
-    let sign = post.reduce_max(n, 0);
+    // Eight one-hot rows select the first eight lanes, which include the
+    // maximum of this fixture's period-seven lane offsets.
+    let sign = if let Some(weights) = projection {
+        let x = post.reshape_fixed(n, &[WIDTH as u32, 1]);
+        let rows = post.matmul(weights, x, DType::I64);
+        let rows = post.clamp(rows, -32767, 32767, DType::I16);
+        let rows = post.reshape_fixed(rows, &[8]);
+        post.reduce_max(rows, 0)
+    } else {
+        post.reduce_max(n, 0)
+    };
     let scores = post.mul(sign, signs, DType::I32);
     let Ref::Node(head) = post.commit(scores) else { unreachable!() };
     post.topk(scores, 0, 1);
@@ -75,6 +90,7 @@ pub(super) fn artifact(path: &Path) -> (TirArtifactV1, u16) {
                         _ => 0,
                     })
                     .collect(),
+                2 if project_logits => (0..8 * WIDTH).map(|i| u8::from(i / WIDTH == i % WIDTH)).collect(),
                 _ => unreachable!(),
             })
         },
@@ -206,6 +222,34 @@ fn qf1_producer_spool_matches_replay_after_eos_and_limit() {
         {
             assert!(replay.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings));
         }
+    }
+}
+
+#[test]
+#[ignore = "requires the Metal feature and a unified-memory Metal adapter"]
+fn qf1_metal_projection_reproduces_original() {
+    use misaka_palw_tir_exec::fused::metal::{metal_counts, set_metal_backend};
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let (artifact, norm) = prediction_artifact(&dir.path().join("metal.palwtir"), true);
+    let instance = bind(&artifact, norm);
+    let job = Hash64::from_u64_word(19);
+    for (prompt, limit) in [(&[9][..], 3), (&[9, 2][..], 1)] {
+        let run = || instance.produce_trace(prompt, limit, 400000, job, [13; 32], job, Some(1)).unwrap();
+        set_metal_backend(false).unwrap();
+        let cpu = run();
+        check(prompt, limit, &cpu.answer);
+        set_metal_backend(true).unwrap();
+        let before = metal_counts().0;
+        let gpu = run();
+        set_metal_backend(false).unwrap();
+        assert!(metal_counts().0 - before >= gpu.answer.tokens.len());
+        assert_eq!(gpu.answer.tokens, cpu.answer.tokens);
+        assert_eq!(gpu.answer.z, cpu.answer.z);
+        assert_eq!(gpu.answer.stop, cpu.answer.stop);
+        assert_eq!(gpu.roots, cpu.roots);
+        assert_eq!(gpu.ticket, cpu.ticket);
+        let opening = gpu.opening.unwrap();
+        assert!(cpu.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings));
     }
 }
 

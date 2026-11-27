@@ -1939,7 +1939,7 @@ Do you confirm? (y/n)";
             panic!("--palw-tir-metal: {e}");
         }
         info!(
-            "PALW: IR fused unit-row kernels on the Metal GPU ON (--palw-tir-metal): bit-identical to the CPU kernels, node software only"
+            "PALW: IR Metal row kernels and supported integer projections enabled (--palw-tir-metal): bit-identical to the CPU kernels, node software only"
         );
     }
     // RFC-0002 Part II Proposal B: the seat's executor self-test before its first possession proof (on unless `--palw-no-seat-conformance`).

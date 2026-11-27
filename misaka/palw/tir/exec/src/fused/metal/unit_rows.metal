@@ -228,3 +228,21 @@ kernel void gdn_rows(device const int* s_now [[buffer(0)]], device const int* kk
     long o = narrow_pow2(acc_o, om, os, oz, -2147483648L, 2147483647L);
     out[gid] = (int)o;
 }
+
+// One 64-thread group owns one contiguous output row of a Fast64 projection.
+kernel void gemv_i8_i16(device const char *w [[buffer(0)]], device const short *x [[buffer(1)]],
+                        device long *out [[buffer(2)]], constant uint &k [[buffer(3)]],
+                        uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+    threadgroup long sums[64];
+    long sum = 0;
+    for (uint col = lane; col < k; col += 64) {
+        sum += long(w[group.x * k + col]) * long(x[col]);
+    }
+    sums[lane] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint stride = 32; stride; stride >>= 1) {
+        if (lane < stride) sums[lane] += sums[lane + stride];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lane == 0) out[group.x] = sums[0];
+}

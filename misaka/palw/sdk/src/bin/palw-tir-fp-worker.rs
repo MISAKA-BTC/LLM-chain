@@ -37,6 +37,13 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
     let start = std::time::Instant::now();
+    if let Some(backend) = std::env::var_os("MISAKA_PALW_TIR_BACKEND") {
+        match backend.to_str() {
+            Some("cpu") => (),
+            Some("metal") => misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?,
+            _ => return Err("MISAKA_PALW_TIR_BACKEND must be cpu or metal".into()),
+        }
+    }
     let network = std::env::var("MISAKA_PALW_NETWORK_ID").map_err(|why| why.to_string())?;
     let court = fp_worker::fp_worker_court_params_v1(&network)?;
     let form = fp_worker::fp_worker_prompt_ids_form_v1(&network)?;
