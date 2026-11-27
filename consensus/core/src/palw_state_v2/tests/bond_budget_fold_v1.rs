@@ -2188,6 +2188,20 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let opening = accepted.bmr1_receipt_scope(model, 1).unwrap();
     assert_eq!((opening.claims, opening.remaining_quanta, opening.unissued_budget_sompi), (1, 2, u128::from(cap)));
     assert_eq!(accepted.bmr1_receipt_scope(h64(87), 0).unwrap().claims, 0);
+    // A carried receipt without a formula budget still consumes terminal
+    // enumeration work for its claim and each previously spent index.
+    let mut boundary = TransitionBuilder::new(&init.state, &p, false, false, false, false, &extras);
+    let capacity = bmr1::review_hold::PRIVATE_UNWIND_UNITS;
+    let mut carried = accepted.claim(&id).unwrap().clone();
+    for used in [capacity - 1, capacity] {
+        carried.source = PalwClaimSourceV2::FreePrompt { quanta: capacity + 1, spent: (0..used).collect() };
+        boundary.write_claim(id, Some(carried.clone())).unwrap();
+        bmr1::enroll_receipt(&mut boundary, &carried, id).unwrap();
+        assert_eq!(boundary.state.opening_lot_scope(model, 103).is_some(), used < capacity);
+    }
+    let root = boundary.state.state_root();
+    assert!(bmr1::review_hold::open(&mut boundary, case, 103).is_err());
+    assert_eq!(boundary.state.state_root(), root);
     let original = accepted.bond_budget().unwrap().claim_row(&id).unwrap().liability_sompi;
     assert!(original > accepted.claim(&id).unwrap().reserved);
     assert_eq!(u128::from(accepted.bmr1_source(bond).unwrap().reserved), original);
@@ -2218,7 +2232,7 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     assert_ne!(sibling_scope.digest, partial.digest);
     for (branch, expected_spent) in [(&first, 0), (&sibling, 1)] {
         let mut cancellations = Vec::new();
-        let scope = branch.visit_bmr1_receipts(model, 2, |row| cancellations.push(row)).unwrap();
+        let scope = branch.collect_bmr1_receipt_scope(model, 2, Some(&mut cancellations)).unwrap();
         assert_eq!(cancellations, vec![crate::palw_bmr1::ReceiptCancellation {
             claim: id, funding: bond, quanta: 2, spent: vec![expected_spent],
             accepted_block: point.block, accepted_daa: point.daa_score,

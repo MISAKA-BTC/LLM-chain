@@ -38,9 +38,7 @@ impl PalwChainStateV2 {
             return Err(PalwStateV2Error::DeltaMismatch("BMR1 outstanding collateral exceeds opening scope"));
         }
         let mut receipt_cancellations = Vec::new();
-        let receipts = self.visit_bmr1_receipts(terms.model, bmr1::review_hold::PRIVATE_UNWIND_UNITS, |right| {
-            receipt_cancellations.push(right);
-        })?;
+        let receipts = self.collect_bmr1_receipt_scope(terms.model, bmr1::review_hold::PRIVATE_UNWIND_UNITS, Some(&mut receipt_cancellations))?;
         let point = self.last_point().ok_or(PalwStateV2Error::DeltaMismatch("BMR1 review has no selected point"))?;
         Ok(Some(crate::palw_bmr1::ReviewCollateral { parent: point.block, parent_daa: point.daa_score, state_root: self.state_root(), opening, pool, current_lots, lot_debits, receipts, receipt_cancellations }))
     }

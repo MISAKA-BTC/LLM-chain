@@ -68,7 +68,11 @@ impl PalwChainStateV2 {
             .take_while(|((t, k), _)| *t == TABLE && k.first() == Some(&b'G'))
             .try_fold(0u32, |used, (_, raw)| used.checked_add(borsh::from_slice::<u32>(raw).ok()?))?;
         let room = PRIVATE_UNWIND_UNITS.checked_sub(used)?.checked_sub(1)?;
-        self.bmr1_retirement_lot_scope(model, room).ok()
+        let lots = self.bmr1_retirement_lot_scope(model, room).ok()?;
+        // Opening freezes spending. Check that this parent's receipt set can
+        // already be enumerated by the terminal ballot before taking the hold.
+        self.bmr1_receipt_scope(model, PRIVATE_UNWIND_UNITS).ok()?;
+        Some(lots)
     }
 }
 

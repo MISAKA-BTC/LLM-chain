@@ -20,13 +20,12 @@ fn receipt_key(model: Hash64, claim: Hash64) -> Vec<u8> {
 impl PalwChainStateV2 {
     /// Hash the original claim, spent indices and the native budget that can
     /// still fund a receipt. Limit both claim reads and hashed indices.
-    #[cfg(test)]
     pub(super) fn bmr1_receipt_scope(&self, model: Hash64, limit: u32) -> Result<crate::palw_bmr1::ReceiptScope, PalwStateV2Error> {
-        self.visit_bmr1_receipts(model, limit, |_| {})
+        self.collect_bmr1_receipt_scope(model, limit, None)
     }
 
-    pub(super) fn visit_bmr1_receipts(
-        &self, model: Hash64, limit: u32, mut visit: impl FnMut(crate::palw_bmr1::ReceiptCancellation),
+    pub(super) fn collect_bmr1_receipt_scope(
+        &self, model: Hash64, limit: u32, mut cancellations: Option<&mut Vec<crate::palw_bmr1::ReceiptCancellation>>,
     ) -> Result<crate::palw_bmr1::ReceiptScope, PalwStateV2Error> {
         use crate::palw_bmr1::ReceiptScope;
         use crate::palw_bond_budget_v1::{PALW_BUDGET_BLOCK_UNIT_V1, PalwBudgetOriginV1};
@@ -84,17 +83,19 @@ impl PalwChainStateV2 {
             } else {
                 hash.update([0]);
             }
-            visit(crate::palw_bmr1::ReceiptCancellation {
-                claim: id,
-                accepted_block: claim.accepted_block,
-                accepted_daa: claim.accepted_daa,
-                execution_root: claim.execution_root,
-                trace_retention_daa: claim.trace_retention_daa,
-                funding,
-                quanta: *quanta,
-                spent: spent.iter().copied().collect(),
-                unissued_budget_sompi: unissued,
-            });
+            if let Some(rows) = &mut cancellations {
+                rows.push(crate::palw_bmr1::ReceiptCancellation {
+                    claim: id,
+                    accepted_block: claim.accepted_block,
+                    accepted_daa: claim.accepted_daa,
+                    execution_root: claim.execution_root,
+                    trace_retention_daa: claim.trace_retention_daa,
+                    funding,
+                    quanta: *quanta,
+                    spent: spent.iter().copied().collect(),
+                    unissued_budget_sompi: unissued,
+                });
+            }
             scope.unissued_budget_sompi += u128::from(unissued);
             scope.claims += 1;
             scope.remaining_quanta += u64::from(quanta - used);
