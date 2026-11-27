@@ -62,6 +62,14 @@ def boundary_usage(rows):
         "resident_bytes": span([(row["process_memory"] or {}).get("resident_bytes") for row in rows]),
         "metal_allocated_bytes": span([row["metal_allocated_bytes"] for row in rows]),
     }
+    for counter in ("storage_read_bytes", "storage_write_bytes"):
+        values = [(row["process_memory"] or {}).get(counter) for row in rows]
+        measured = [v for v in values if v is not None]
+        require(all(type(v) is int and v >= 0 for v in measured)
+                and all(a <= b for a, b in zip(measured, measured[1:])), f"invalid process {counter}")
+        result[counter] = span(values)
+        result[counter]["interval_bytes"] = (values[-1] - values[0]
+                                             if values[0] is not None and values[-1] is not None else None)
     if any("first_token" in row for row in rows):
         require(all("first_token" in row for row in rows) and rows[0]["first_token"] is None,
                 "incomplete first-token observations")

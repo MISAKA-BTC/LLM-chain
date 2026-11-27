@@ -32,6 +32,8 @@ pub fn sample_pid(pid: u32) -> Option<Value> {
     };
     Some(json!({
         "resident_bytes":usage.ri_resident_size,
+        "storage_read_bytes":usage.ri_diskio_bytesread,
+        "storage_write_bytes":usage.ri_diskio_byteswritten,
         "physical_footprint_bytes":usage.ri_phys_footprint,
         "system_memory_pressure_level":memory_pressure_level(),
         "lifetime_peak_physical_footprint_bytes":usage.ri_lifetime_max_phys_footprint
@@ -50,7 +52,17 @@ pub fn sample_pid(pid: u32) -> Option<Value> {
         let sample = cgroup_memory_at(&membership, &mounts, std::path::Path::new(&format!("/proc/{pid}/root")))?;
         (std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()? == membership).then_some(sample)
     });
-    Some(json!({"resident_bytes":bytes("VmRSS:")?, "lifetime_peak_resident_bytes":bytes("VmHWM:")?, "cgroup_v2":cgroup}))
+    let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok();
+    Some(json!({
+        "resident_bytes":bytes("VmRSS:")?, "lifetime_peak_resident_bytes":bytes("VmHWM:")?, "cgroup_v2":cgroup,
+        "storage_read_bytes":io.as_deref().and_then(|data| proc_io_bytes(data, "read_bytes")),
+        "storage_write_bytes":io.as_deref().and_then(|data| proc_io_bytes(data, "write_bytes")),
+    }))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn proc_io_bytes(data: &str, name: &str) -> Option<u64> {
+    data.lines().filter_map(|line| line.split_once(':')).find(|(key, _)| *key == name)?.1.trim().parse().ok()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -137,10 +149,19 @@ mod tests {
         assert!(cgroup_memory_at("0::/service/worker", &mounts, std::path::Path::new("/")).unwrap()["visible_limit_bytes"].is_null());
     }
 
+    #[test]
+    fn proc_io_distinguishes_storage_from_syscall_bytes() {
+        let io = "rchar: 8040\nwchar: 1023\nread_bytes: 0\nwrite_bytes: 4096\ncancelled_write_bytes: 27";
+        assert_eq!(proc_io_bytes(io, "read_bytes"), Some(0));
+        assert_eq!(proc_io_bytes(io, "write_bytes"), Some(4096));
+        assert_eq!(proc_io_bytes("rchar: 8040", "read_bytes"), None);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn live_darwin_pressure_and_footprint() {
         let value = sample().unwrap();
+        assert!(value["storage_read_bytes"].is_u64() && value["storage_write_bytes"].is_u64());
         assert!(value["system_memory_pressure_level"].is_i64());
         assert!(value["physical_footprint_bytes"].as_u64().unwrap() > 0);
     }

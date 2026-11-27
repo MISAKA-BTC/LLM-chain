@@ -63,6 +63,8 @@ SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予
 
 8 位置の全語彙 logits 試験で、SmolLM2 は総重み予算 128 MiB のうち 16,777,152 B を保持し、推論中の投影読み出しを 134,217,216 B 削減した。Mixtral は 128 MiB では投影キャッシュへの割当がゼロ、256 MiB では 16,776,960 B を保持して 134,215,680 B 削減した。いずれも CPU の全整数 logits と一致した。数値は executor が要求した読み出しで、物理 SSD の I/O は別の測定値である。[配置予算・読み出しと出力の照合結果](../../../evidence/palw/pgm1-common-runtime/hybrid-decoder-projection-cache.json)
 
+`--record-resources` は worker ごとに OS が計上したストレージの累積読み書きも採取する。macOS は Darwin の process rusage、Linux は /proc の read_bytes・write_bytes を用いる。soak レポートの `storage_read_bytes.interval_bytes` と `storage_write_bytes.interval_bytes` は初回と最終のレコード境界の差で、境界を取得できなければ null になる。モデルを開く前後や公開完了後まで含むプロセス全期間の I/O、システム全体の SSD 書き込み量はこの差からは分からない。
+
 同じキャッシュ設定を使った実採掘入力の Panel 再実行でも、CPU 原本の全位置、Readout、生成列、四 Root・Ticket が一致した。モデルを持たない検査器で End を照合し、キャッシュが有効なまま両系列の局所検査まで通った。[元の試行、キャッシュ使用量、開示と照合](../../../evidence/palw/pgm1-common-runtime/hybrid-framed-panel.json)
 
 ### 同じ Llama 系列への別サイズの追加
