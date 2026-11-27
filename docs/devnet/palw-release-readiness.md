@@ -18,10 +18,13 @@ BMR1のBFT恒久廃止では対象モデルに拘束された該当資産を規�
 
 ## 11月27日 公開準備実行計画の進捗
 
+11月27日 17:58 JST 改訂の `testnet-launch-execution-plan.md` を適用する。指定の設計スナップショット `LLM-chain-pre` と作業ブランチの `docs/PRINCIPLES.md`、`docs/AGENTS.md`、現行RFC・ADR各20本、`docs/governance/` の内容は一致した。
+
 ### Step 1（Round 22）進行中
 
 - `3859d0c34` は `consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs` を更新。隔離genesisの通常ブロックテンプレートと選択状態のfoldで、測定参照あり・なしの両方について、同一モデルの初回登録、MOE3市場の原子作成、登録者担保lotを照合した。2票のcarrierと3票のNOでは登録・市場が成立せず、期限切れ・kernel不一致の提案は開かれなかった。genesisモデルの停止・解除、登録差分の逆適用、DBのcheckpointからのコールド再起動、再承認時の市場の一意性も確認した。
-- 再現コマンドは下記。終了コード0、2件成功、試験7.31秒、ビルド込み98.08秒。検証終了時のボリューム空きは約10.16 GiB。単一プロセスの隔離fixtureのため、3ピアの状態root照合はStep 5で行う。選択枝の切替を伴うBFT登録のreorg検証は残る。
+- `85316cfe3` は測定参照ありのfixtureで選択枝を A→B→A に切り替えた。別枝で登録取引と同じ手数料入力を使用し、受信側がモデル・市場・登録者lotを巻き戻したことを確認した。元の枝が再選択されたときは承認・市場・lotが復元され、枝を生成したノードとstate rootが一致した。
+- 再現コマンドは下記。終了コード0、2件成功、試験7.54秒、ビルド込み91.23秒。復元後のtipは `834bf3baccdab8b6fde4de7182c63ce9f050b23bfd3a9e6c1ecd216c660b41a129e1892fa26c8e8a224790659296c3e00ff97ba0894839757fd34a62ba71c05a`、state rootは `69e587b18db2f7a29a1d079d57ea2c6a2a6e8dd6b7024ded8f6bdaf13ae83dd168881e1986ab22e53ed3b831155b4e13ae3562ddbc801f80efdf43b26f9132da`。検証終了時のボリューム空きは約9.40 GiB。実モデルでの3ピアの照合はStep 5で行う。
 
 ```sh
 RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
@@ -29,10 +32,11 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
   --config profile.test.incremental=false \
   --config profile.test.package.kaspa-consensus-core.opt-level=0 \
   --config profile.test.package.kaspa-consensus.opt-level=0 \
-  -p kaspa-consensus --features evm --lib common_model_registration -- --test-threads=1
+  -p kaspa-consensus --features evm --lib common_model_registration -- --test-threads=1 --nocapture
 ```
 
 - 既存のBMR1試験バイナリを `target/debug/deps/kaspa_consensus_core-367f1b22de91cccf bmr1 --test-threads=1` で実行。終了コード0、10件成功、試験0.75秒。責任lotの照合、分割回収の算術、廃止審査・保持を確認した。通常の裁定による実元本減額・発見者支払・残差burnと、BFT恒久廃止による実資産の一回消費は残っている。
+- `RUST_MIN_STACK=67108864 target/debug/deps/kaspa_consensus-44da767ddc291312 private_tb1_certifies_pruned_panel_from_native_ready --test-threads=1` は終了コード0、1件成功、44.98秒。成熟条件を試験側で供給するfixtureでPruned PANELのcertificate経路を確認した。
 - 保存した4ピアTB1の短縮profileでは、旧記録の最大DAAは43、元の検証bond年齢条件は5040 DAA。保存アーカイブ `attempt-c713a284082afdac.tar.gz` のclaim観測も最大DAA 11だった。自然成熟後のEXEC／PANEL share配送とcertificate受理の証跡は未取得。空き容量は実走開始下限の12 GiBを下回る。
 
 ## 11月27日改定　独立Gate C廃止後の実装計画
