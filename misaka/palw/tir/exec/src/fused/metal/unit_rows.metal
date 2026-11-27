@@ -327,3 +327,19 @@ kernel void gqa_values(device const int *p [[buffer(0)]], device const short *v 
         out[head * width + component] = sum;
     }
 }
+
+// Q24 IntExp (TIR §6.5). The two truncations of the polynomial are observable.
+kernel void int_exp_q24(device const int *input [[buffer(0)]], device int *out [[buffer(1)]],
+                        uint i [[thread_position_in_grid]]) {
+    const int ln2 = 11629080;
+    int x = min(input[i], 0);
+    if (x <= -31 * ln2) {
+        out[i] = 0;
+        return;
+    }
+    int z = -x / ln2;
+    long t = long(x + z * ln2) + 22699573L;
+    long square = (t * t) >> 24;
+    int poly = int(((6014632L * square) >> 24) + 5771362L);
+    out[i] = z == 0 ? poly : (poly >> z) + ((poly >> (z - 1)) & 1);
+}

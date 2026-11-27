@@ -365,7 +365,16 @@ pub(crate) fn eval_compute(
             Ok(None)
         }
         Prim::Cast | Prim::Clamp { .. } | Prim::Log2Floor | Prim::IntExp | Prim::IntRsqrt | Prim::IntLn => {
-            elementwise::unary(node, &o(0)?, out, scratch, &plan.program.states)?;
+            let input = o(0)?;
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            if node.prim == Prim::IntExp && node.store == DType::I32 && node.out.dtype == DType::I32
+                && crate::fused::metal::metal_enabled() && crate::fused::metal::metal_scores_enabled()
+                && let Some(lanes) = input.contiguous::<i32>()
+                && crate::fused::metal::int_exp(lanes, out, check)?
+            {
+                return Ok(None);
+            }
+            elementwise::unary(node, &input, out, scratch, &plan.program.states)?;
             Ok(None)
         }
         Prim::Add | Prim::Sub | Prim::Mul | Prim::Div { .. } | Prim::Compare { .. } => {

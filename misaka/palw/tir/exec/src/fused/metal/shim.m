@@ -11,7 +11,7 @@ static id<MTLDevice> g_device;
 static id<MTLCommandQueue> g_queue;
 static id<MTLComputePipelineState> g_pipe;
 static id<MTLComputePipelineState> g_pipe_gdn;
-static id<MTLComputePipelineState> g_gemv, g_scores, g_values;
+static id<MTLComputePipelineState> g_gemv, g_scores, g_values, g_exp;
 static NSLock* g_lock;
 static int g_state; // 0 = untried, 1 = ready, -1 = unavailable
 
@@ -42,6 +42,8 @@ static int ensure(void) {
         g_scores = scores ? [g_device newComputePipelineStateWithFunction:scores error:&err] : nil;
         id<MTLFunction> values = [lib newFunctionWithName:@"gqa_values"];
         g_values = values ? [g_device newComputePipelineStateWithFunction:values error:&err] : nil;
+        id<MTLFunction> exp = [lib newFunctionWithName:@"int_exp_q24"];
+        g_exp = exp ? [g_device newComputePipelineStateWithFunction:exp error:&err] : nil;
         g_state = (g_pipe && g_pipe_gdn) ? 1 : -1;
     }
     return g_state;
@@ -143,7 +145,12 @@ static id<MTLBuffer> buffer(id<MTLHeap> heap, const void *src, NSUInteger length
 
 static BOOL fits_rows(NSUInteger rows, NSUInteger row_bytes, NSUInteger common_bytes, NSUInteger result_bytes) {
     NSUInteger lengths[] = {rows * row_bytes, common_bytes, rows * result_bytes};
-    NSUInteger size = heap_size(lengths, 3);
+    NSUInteger count = 3;
+    if (!common_bytes) {
+        lengths[1] = lengths[2];
+        count = 2;
+    }
+    NSUInteger size = heap_size(lengths, count);
     return size && size <= g_budget;
 }
 
@@ -371,6 +378,37 @@ int tir_metal_values(const int32_t *p, const int16_t *v, int64_t *out,
                 memcpy(out, partial, lengths[1]);
             }
             g_host_copies_out += lengths[1];
+            return 0;
+        }
+    }
+}
+
+int tir_metal_int_exp(const int32_t *input, int32_t *out, uint32_t count) {
+    @synchronized([NSObject class]) {
+        if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_exp) return 1;
+        @autoreleasepool {
+            NSUInteger bytes = (NSUInteger)count * sizeof(*input);
+            NSUInteger lengths[] = {bytes, bytes};
+            id<MTLHeap> heap = nil;
+            int rc = admit(lengths, 2, &heap);
+            if (rc) return rc;
+            id<MTLBuffer> src = buffer(heap, input, bytes);
+            id<MTLBuffer> dst = buffer(heap, NULL, bytes);
+            if (!src || !dst) return -2;
+            id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!enc) return -3;
+            [enc setComputePipelineState:g_exp];
+            [enc setBuffer:src offset:0 atIndex:0];
+            [enc setBuffer:dst offset:0 atIndex:1];
+            [enc dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(g_exp.threadExecutionWidth, 1, 1)];
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
+            completed(cmd);
+            memcpy(out, dst.contents, bytes);
+            g_host_copies_out += bytes;
             return 0;
         }
     }

@@ -19,6 +19,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// Calls the GPU answered, and calls it handed back (a row beyond its word): for the gate and the operator's log.
 static ANSWERED: AtomicUsize = AtomicUsize::new(0);
 static SCORES_ON: AtomicBool = AtomicBool::new(false);
+static EXP_COMMANDS: AtomicUsize = AtomicUsize::new(0);
 static VALUE_COMMANDS: AtomicUsize = AtomicUsize::new(0);
 static SCORE_COMMANDS: AtomicUsize = AtomicUsize::new(0);
 static HANDED_BACK: AtomicUsize = AtomicUsize::new(0);
@@ -31,6 +32,7 @@ pub const DEFAULT_MIN_ELEMS: usize = 1 << 15;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod ffi {
     unsafe extern "C" {
+        pub fn tir_metal_int_exp(input: *const i32, out: *mut i32, count: u32) -> i32;
         pub fn tir_metal_values(
             p: *const i32,
             v: *const i16,
@@ -166,13 +168,18 @@ pub fn metal_counts() -> (usize, usize) {
     (ANSWERED.load(Ordering::Relaxed), HANDED_BACK.load(Ordering::Relaxed))
 }
 
-/// Opt into grouped attention score and value MatMul kernels during backend configuration.
+/// Opt into grouped attention score, value, and integer exponential kernels.
 pub fn set_metal_scores_enabled(enabled: bool) {
     SCORES_ON.store(enabled, Ordering::Relaxed);
 }
 
 pub fn metal_scores_enabled() -> bool {
     SCORES_ON.load(Ordering::Relaxed)
+}
+
+/// Completed integer exponential commands, excluding the device self-test.
+pub fn metal_exp_dispatches() -> usize {
+    EXP_COMMANDS.load(Ordering::Relaxed)
 }
 
 /// Completed grouped P·V tile commands, excluding the device self-test.
@@ -689,4 +696,49 @@ fn dispatch_gqa_tiles(
         }
     }
     Ok(true)
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn exp_available() -> TirResult<bool> {
+    static PASSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&passed) = PASSED.get() {
+        return Ok(passed);
+    }
+    let inputs = [i32::MIN, -360501480, -360501479, -23258160, -11629081, -11629080, -11629079, -1, 0, i32::MAX];
+    let mut result = [0; 10];
+    // SAFETY: both buffers hold the advertised number of i32 lanes.
+    let rc = unsafe { ffi::tir_metal_int_exp(inputs.as_ptr(), result.as_mut_ptr(), inputs.len() as u32) };
+    let passed = match rc {
+        0 => inputs.iter().zip(result).all(|(&x, y)| crate::scalar::int_exp_i64(i64::from(x)) == i64::from(y)),
+        1 => false,
+        2 => return Ok(false),
+        _ => return Err(device_error(rc)),
+    };
+    Ok(*PASSED.get_or_init(|| passed))
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) fn int_exp(x: &[i32], out: &mut crate::Buf, check: &dyn Fn() -> TirResult<()>) -> TirResult<bool> {
+    if x.is_empty() || x.len() < MIN_ELEMS.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    if !exp_available()? {
+        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        return Ok(false);
+    }
+    let lane = size_of::<i32>();
+    let max_tile = x.len().min(MATMUL_TILE_BYTES / (2 * lane));
+    // SAFETY: this queries device alignment for the two equally sized buffers.
+    let tile = unsafe { ffi::tir_metal_fit_rows(max_tile as u32, lane, 0, lane) } as usize;
+    if tile == 0 {
+        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        return Ok(false);
+    }
+    let result = crate::kernels::out_vec::<i32>(out);
+    result.resize(x.len(), 0);
+    dispatch_gqa_tiles(x.len(), tile, &EXP_COMMANDS, check, |first, n| {
+        // SAFETY: the synchronous command reads and writes n disjoint lanes
+        // in the two buffers; tiles are bounded by the shared-buffer quota.
+        unsafe { ffi::tir_metal_int_exp(x[first..].as_ptr(), result[first..].as_mut_ptr(), n as u32) }
+    })
 }

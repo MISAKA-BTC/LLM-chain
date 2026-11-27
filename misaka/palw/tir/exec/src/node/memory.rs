@@ -349,8 +349,9 @@ fn executor_storage_need(
     let work = if crate::fused::metal::metal_enabled() {
         // Parameter ranges can refine a MatMul to Fast64 when the executor binds.
         let gqa_enabled = crate::fused::metal::metal_scores_enabled();
-        let metal_matmul = plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
+        let tiled_kernel = plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
             use misaka_palw_tir::{DType, Prim};
+            if gqa_enabled && n.prim == Prim::IntExp { return true; }
             let [lhs, rhs] = n.in_types.as_slice() else { return false };
             n.prim == Prim::MatMul
                 && rhs.dtype == DType::I16
@@ -360,9 +361,9 @@ fn executor_storage_need(
         let matmul_bytes = (crate::fused::metal::MATMUL_TILE_BYTES + 3 * (16 << 10)) as u64;
         // All commands share one synchronous dispatch slot. Include the unified
         // heap once in the host lease; fused row and GDN buffers can fill it.
-        let shared = if cap > 0 && (metal_matmul || plan.fused_regions().iter().any(|b| !b.is_empty())) {
+        let shared = if cap > 0 && (tiled_kernel || plan.fused_regions().iter().any(|b| !b.is_empty())) {
             cap
-        } else if metal_matmul {
+        } else if tiled_kernel {
             matmul_bytes
         } else {
             0
