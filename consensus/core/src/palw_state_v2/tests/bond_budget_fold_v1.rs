@@ -2216,6 +2216,15 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let sibling_scope = sibling.bmr1_receipt_scope(model, 2).unwrap();
     assert_eq!(sibling_scope.unissued_budget_sompi, partial.unissued_budget_sompi);
     assert_ne!(sibling_scope.digest, partial.digest);
+    for (branch, expected_spent) in [(&first, 0), (&sibling, 1)] {
+        let mut cancellations = Vec::new();
+        let scope = branch.visit_bmr1_receipts(model, 2, |row| cancellations.push(row)).unwrap();
+        assert_eq!(cancellations, vec![crate::palw_bmr1::ReceiptCancellation {
+            claim: id, funding: bond, quanta: 2, spent: vec![expected_spent],
+            unissued_budget_sompi: scope.unissued_budget_sompi.try_into().unwrap(),
+        }]);
+        assert_eq!(scope.remaining_quanta, 1);
+    }
     assert!(first.bond_budget().unwrap().claim_row(&id).unwrap().open);
     // Only the second, unspent quantum is subject to a subsequent review.
     let mut reviewing = TransitionBuilder::new(&first, &p, false, false, false, false, &extras);

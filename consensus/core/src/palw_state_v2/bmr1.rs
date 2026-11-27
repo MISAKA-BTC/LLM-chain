@@ -20,7 +20,14 @@ fn receipt_key(model: Hash64, claim: Hash64) -> Vec<u8> {
 impl PalwChainStateV2 {
     /// Hash the original claim, spent indices and the native budget that can
     /// still fund a receipt. Limit both claim reads and hashed indices.
+    #[cfg(test)]
     pub(super) fn bmr1_receipt_scope(&self, model: Hash64, limit: u32) -> Result<crate::palw_bmr1::ReceiptScope, PalwStateV2Error> {
+        self.visit_bmr1_receipts(model, limit, |_| {})
+    }
+
+    pub(super) fn visit_bmr1_receipts(
+        &self, model: Hash64, limit: u32, mut visit: impl FnMut(crate::palw_bmr1::ReceiptCancellation),
+    ) -> Result<crate::palw_bmr1::ReceiptScope, PalwStateV2Error> {
         use crate::palw_bmr1::ReceiptScope;
         use crate::palw_bond_budget_v1::{PALW_BUDGET_BLOCK_UNIT_V1, PalwBudgetOriginV1};
         use sha3::{Digest, Sha3_512};
@@ -55,8 +62,9 @@ impl PalwChainStateV2 {
                 hash.update(index.to_le_bytes());
             }
             let budget = self.bond_budget().and_then(|book| book.claim_row(&id));
+            let mut unissued = 0;
             if let Some(row) = budget {
-                if row.bond != funding || row.accepted_daa != claim.accepted_daa
+                if row.bond != funding || row.accepted_daa != claim.accepted_daa || row.model.is_some_and(|(class, _)| class != model)
                     || !matches!(row.origin, PalwBudgetOriginV1::FreePrompt | PalwBudgetOriginV1::Legacy)
                 {
                     return Err(invalid("BMR1 receipt budget source changed"));
@@ -70,13 +78,16 @@ impl PalwChainStateV2 {
                 hash.update([1]);
                 hash.update(borsh::to_vec(row).expect("fixed receipt budget"));
                 if row.open && row.origin == PalwBudgetOriginV1::FreePrompt {
-                    let remaining = row.reserved.reward_sompi.checked_sub(row.consumed.reward_sompi)
+                    unissued = row.reserved.reward_sompi.checked_sub(row.consumed.reward_sompi)
                         .ok_or(invalid("BMR1 receipt reward exceeds original budget"))?;
-                    scope.unissued_budget_sompi += u128::from(remaining);
                 }
             } else {
                 hash.update([0]);
             }
+            visit(crate::palw_bmr1::ReceiptCancellation {
+                claim: id, funding, quanta: *quanta, spent: spent.iter().copied().collect(), unissued_budget_sompi: unissued,
+            });
+            scope.unissued_budget_sompi += u128::from(unissued);
             scope.claims += 1;
             scope.remaining_quanta += u64::from(quanta - used);
         }

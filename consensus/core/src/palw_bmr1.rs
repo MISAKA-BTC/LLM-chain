@@ -73,6 +73,17 @@ pub struct ReceiptScope {
     pub unissued_budget_sompi: u128,
 }
 
+/// Outstanding receipt rights at the execution cut. Only indices below
+/// `quanta` absent from `spent` remain cancelable. The amount is unissued.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptCancellation {
+    pub claim: Hash64,
+    pub funding: PalwBondKeyV2,
+    pub quanta: u32,
+    pub spent: Vec<u32>,
+    pub unissued_budget_sompi: u64,
+}
+
 /// One projected whole-lot debit, in execution order within a funding source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RetirementDebit {
@@ -91,6 +102,7 @@ pub struct ReviewCollateral {
     pub current_lots: RetirementLotScope,
     pub lot_debits: Vec<RetirementDebit>,
     pub receipts: ReceiptScope,
+    pub receipt_cancellations: Vec<ReceiptCancellation>,
 }
 
 pub(crate) type RetirementLotKey = (Hash64, PalwBondKeyV2, u64);
