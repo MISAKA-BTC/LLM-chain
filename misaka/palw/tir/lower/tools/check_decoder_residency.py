@@ -1162,6 +1162,32 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         raise AssertionError("accepted altered framed work")
 
     raw = rows.read_bytes()
+    # Values equal under Python coercion must still have the representation used by the Rust replay.
+    for field in ("position", "tiles", "root", "readout_first_tile"):
+        altered = deepcopy(products)
+        entry = altered["records"][0]["trace_positions"][0]
+        if field == "position":
+            entry[field] = False
+        elif field == "tiles":
+            entry[field] = float(entry[field])
+        elif field == "root":
+            entry[field] = entry[field].upper()
+        else:
+            entry[field] = None
+        rejected(altered, fixed_jobs, raw)
+        producer.write_text(json.dumps(altered))
+        assert "Trace mismatch" in generate(*framed_replay, should_pass=False)
+    altered = deepcopy(products)
+    rec = altered["records"][0]
+    rec["work"]["counts"][1] = True  # The actual answer length in this fixture is one.
+    rejected(altered, fixed_jobs, raw)
+    producer.write_text(json.dumps(altered))
+    assert "Answer count mismatch" in generate(*framed_replay, should_pass=False)
+    for field in ("input_ids", "job_input_ids"):
+        altered = deepcopy(products)
+        ids = altered["records"][0][field]
+        ids[0] = float(ids[0])
+        rejected(altered, fixed_jobs, raw)
     for index in range(4):
         altered = deepcopy(products)
         altered["records"][0]["work"]["roots"][index] = "00" * 64

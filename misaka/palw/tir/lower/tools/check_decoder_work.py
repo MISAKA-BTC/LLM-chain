@@ -18,6 +18,29 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
+def same_json(actual, expected):
+    # JSON booleans, integers and floating-point numbers have distinct meanings to the worker.
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(same_json(a, b) for a, b in zip(actual, expected))
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(same_json(actual[k], v) for k, v in expected.items())
+    return actual == expected
+
+
+def uint(value, bits):
+    require(type(value) is int and 0 <= value < 1 << bits, f"expected a u{bits} integer")
+    return value
+
+
+def hash64(text):
+    require(isinstance(text, str) and len(text) == 128, "expected a 64-byte lowercase hex digest")
+    value = bytes.fromhex(text)
+    require(len(value) == 64 and value.hex() == text, "noncanonical digest")
+    return value
+
+
 def tree(kind, leaves, spec, attempt):
     peaks = []
     count = 0
@@ -44,26 +67,29 @@ def tree(kind, leaves, spec, attempt):
 def trace_records(positions, ids, y, limit, width, stopped, roots):
     for i, entry in enumerate(positions):
         first = entry.get("readout_first_tile")
-        require(entry["position"] == i and entry["tiles"] > 0 and (first is not None) == (i >= len(ids)-1), "decision position")
-        if first is not None:
-            require(0 <= first <= entry["tiles"] - (width+63)//64, "Readout tile range")
-        root = bytes.fromhex(entry["root"])
-        require(len(root) == 64, "position root size")
+        decision = i >= len(ids) - 1
+        fields = {"position", "root", "tiles", "readout_first_tile"} if decision else {"position", "root", "tiles"}
+        require(entry.keys() == fields and uint(entry["position"], 32) == i and uint(entry["tiles"], 64) > 0,
+                "invalid Trace position or fields")
+        if decision:
+            require(uint(first, 64) <= entry["tiles"] - (width+63)//64, "Readout tile range")
+        root = hash64(entry["root"])
         yield struct.pack("<BIQ",1,i,entry["tiles"]) + root + (b"\0" if first is None else b"\1"+struct.pack("<Q",first))
     yield struct.pack("<BBIIII",2,stopped,len(positions),len(y),limit,y[-1]) + b"".join(r for _,r in roots)
 
 
 def u32s(values):
-    return b"".join(struct.pack("<I", x) for x in values)
+    return b"".join(struct.pack("<I", uint(x, 32)) for x in values)
 
 
 def decoder_bytes(desc):
     eos = desc["eos"]
     eos_bytes = b"\0" if eos is None else b"\1" + u32s([eos])
-    return (bytes.fromhex(desc["program_blake2b512"]) + bytes.fromhex(desc["inventory_root"]) +
-            u32s([desc["inventory_leaves"]]) + bytes.fromhex(desc["tokenizer_id"]) +
+    return (hash64(desc["program_blake2b512"]) + hash64(desc["inventory_root"]) +
+            u32s([desc["inventory_leaves"]]) + hash64(desc["tokenizer_id"]) +
             u32s([desc["max_new_tokens"]]) + eos_bytes +
-            struct.pack("<BHHII", desc["block"], desc["layer"], desc["node"], desc["slot"], desc["width"]))
+            struct.pack("<BHHII", uint(desc["block"], 8), uint(desc["layer"], 16), uint(desc["node"], 16),
+                        uint(desc["slot"], 32), uint(desc["width"], 32)))
 
 
 def check(report, jobs, stream, expected_spec, fixed_target=None):
@@ -94,7 +120,7 @@ def check(report, jobs, stream, expected_spec, fixed_target=None):
         require(text not in seen, "duplicate attempt")
         seen.add(text)
         ids = frame["prefix"] + [frame["hex_digits"][int(c, 16)] for c in text] + frame["middle"] + job["input_ids"] + frame["suffix"]
-        require(rec["job_input_ids"] == job["input_ids"] and ids == rec["input_ids"] and job["input_ids"], "framed input mismatch")
+        require(same_json(rec["job_input_ids"], job["input_ids"]) and same_json(rec["input_ids"], ids) and job["input_ids"], "framed input mismatch")
         y, limit, width = rec["generated"], desc["max_new_tokens"], desc["width"]
         require(0 < len(y) <= limit and eos not in y[:-1] and (y[-1] == eos or len(y) == limit), "stop mismatch")
         def rows():
@@ -117,7 +143,7 @@ def check(report, jobs, stream, expected_spec, fixed_target=None):
             winner = int.from_bytes(ticket, "big") < threshold
             require(rec["work"].get("ticket_meets_target") is winner, "incorrect ticket comparison")
             expected_work.update(fixed_target_decimal=str(threshold), ticket_meets_target=winner)
-        require(rec["work"] == expected_work, "work roots, ticket or fixed target mismatch")
+        require(same_json(rec["work"], expected_work), "work roots, ticket or fixed target mismatch")
     require(not stream.read(1), "trailing Readout")
 
 
@@ -132,7 +158,7 @@ def check_report(path, description, jobs, rows, spec, fixed_target=None, observe
 
     with rows.open("rb") as stream:
         check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target)
-    require(reader.metadata["decoder_spec"] == description, "reported decoder descriptor mismatch")
+    require(same_json(reader.metadata["decoder_spec"], description), "reported decoder descriptor mismatch")
     return reader.metadata
 
 
