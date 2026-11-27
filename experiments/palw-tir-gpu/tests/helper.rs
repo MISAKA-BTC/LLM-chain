@@ -118,6 +118,17 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     assert_eq!(transfers.requests, 2);
     assert_eq!(transfers.request_bytes, 2 * (8 + 8) + 12);
     assert_eq!(transfers.reply_bytes, 2 * 8 + 3 * 8);
+    let pid = process.observe_worker(Some).unwrap();
+    assert!(std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status().unwrap().success());
+    let start = std::time::Instant::now();
+    while process.observe_worker(Some).is_some() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    process.check_ready().unwrap();
+    assert_ne!(process.observe_worker(Some), Some(pid));
+    assert_eq!(process.project(&weights[..4], &x, &mut untouched, &|| Ok(())).unwrap(), 1);
+    assert_eq!(untouched, [891]);
 }
 
 mod projection_frames {

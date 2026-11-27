@@ -250,6 +250,23 @@ impl ProjectionProcess {
         }
     }
 
+    /// Sample the current child without waiting for an in-flight projection. Holding
+    /// its connection keeps its process identity from being reaped and reused.
+    pub fn observe_worker<T>(&self, sample: impl FnOnce(u32) -> Option<T>) -> Option<T> {
+        #[cfg(unix)]
+        {
+            let mut slot = self.connection.try_lock().ok()?;
+            let child = &mut slot.as_mut()?.child;
+            if child.try_wait().ok()?.is_some() {
+                *slot = None;
+                return None;
+            }
+            sample(child.id())
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
     pub fn transfers(&self) -> ProjectionTransfers {
         *self.transfers.lock().unwrap()
     }
@@ -279,9 +296,13 @@ impl GpuProjectionKernel for ProjectionProcess {
         #[cfg(unix)]
         {
             let mut slot = self.connection_slot(check)?;
-            if slot.is_none() {
-                *slot = Some(Connection::start(&self.path, self.cap.get(), check).map_err(transfer_error)?);
+            if let Some(connection) = slot.as_mut() {
+                if connection.child.try_wait().map_err(transfer_error)?.is_none() {
+                    return Ok(());
+                }
+                *slot = None;
             }
+            *slot = Some(Connection::start(&self.path, self.cap.get(), check).map_err(transfer_error)?);
             Ok(())
         }
         #[cfg(not(unix))]

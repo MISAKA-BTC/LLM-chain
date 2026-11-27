@@ -399,6 +399,14 @@ fn metal_environment() -> Option<serde_json::Value> {
     }))
 }
 
+fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::ProjectionProcess) -> serde_json::Value {
+    let t = provider.transfers();
+    json!({
+        "completed_requests":t.requests, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
+        "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us
+    })
+}
+
 fn kv_io(usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage) -> serde_json::Value {
     json!({
         "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
@@ -474,6 +482,7 @@ fn replay(
         let last = std::sync::Mutex::new(None);
         let artifact = &a;
         let configured_metal = metal_enabled;
+        let projection = provider.as_ref();
         let host_pool = host.clone();
         let host_capacity = options.host_bytes;
         local = local.with_progress_observer(move |state, error| {
@@ -487,7 +496,7 @@ fn replay(
             let heap = configured_metal.then(metal::metal_buffer_stats);
             let host_usage = host_pool.as_ref().map(|pool|pool.usage());
             let weights = artifact.residency_stats();
-            let row = json!({
+            let mut row = json!({
                 "schema_version": 1, "purpose": purpose, "logical_profile": "QF1",
                 "contract_identity": id.descriptor.to_string(), "job": state.job.to_string(),
                 "attempt": kaspa_hashes::Hash::from_bytes(state.attempt).to_string(),
@@ -514,6 +523,10 @@ fn replay(
                 "cpu_retry_position": state.cpu_retry.map(|r| r.position),
                 "cpu_retry_reason": state.cpu_retry.map(|r| format!("{:?}", r.reason)), "reason": error,
             });
+            if let Some(p) = projection {
+                row["wgpu_projection_transfers"] = projection_transfers(p);
+                row["wgpu_worker_memory"] = json!(p.observe_worker(process_memory::sample_pid));
+            }
             let _ = writeln!(io::stderr().lock(), "{row}");
         });
     }
@@ -610,11 +623,8 @@ fn replay(
     });
     if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
     if let Some(p) = &provider {
-        let t = p.transfers();
-        report["wgpu_projection_transfers"] = json!({
-            "completed_requests":t.requests, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
-            "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us
-        });
+        report["wgpu_projection_transfers"] = projection_transfers(p);
+        report["wgpu_worker_memory"] = json!(p.observe_worker(process_memory::sample_pid));
     }
     report["prompt_token_ids_root"] = json!(answer.prompt_token_ids_root.to_string());
     println!("{}", serde_json::to_string_pretty(&report)?);

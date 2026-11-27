@@ -618,3 +618,11 @@ The same job control covers waiting for a shared projection connection,
 the initial handshake and the startup diagnostic frame. Cancelling a
 partial handshake reaps the child process. The terminal QF1 observation
 retains the deadline or cancellation reason and releases the execution lease.
+
+For projection workers, progress and final reports include socket-frame
+transfer totals and a separate OS memory sample for the live helper.
+Darwin reports its footprint, lifetime peak and RSS. Linux reports its
+RSS, high-water mark and visible cgroup v2 charge. A cgroup can include
+several processes. The observer samples the child while its connection
+holds the process identity, skips a busy connection, and returns null
+when the process is unavailable.

@@ -21,11 +21,11 @@ fn memory_pressure_level() -> Option<i32> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn sample() -> Option<Value> {
+pub fn sample_pid(pid: u32) -> Option<Value> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
     // SAFETY: the V4 destination matches the requested Darwin rusage flavor.
     let usage = unsafe {
-        if libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast()) != 0 {
+        if libc::proc_pid_rusage(i32::try_from(pid).ok()?, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast()) != 0 {
             return None;
         }
         usage.assume_init()
@@ -39,29 +39,33 @@ pub fn sample() -> Option<Value> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn sample() -> Option<Value> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+pub fn sample_pid(pid: u32) -> Option<Value> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let bytes = |name: &str| -> Option<u64> {
         let value = status.lines().find_map(|line| line.strip_prefix(name))?.trim().strip_suffix(" kB")?;
         value.trim().parse::<u64>().ok()?.checked_mul(1024)
     };
-    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok().and_then(|membership| {
-        let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
-        let sample = cgroup_memory(&membership, &mounts)?;
-        (std::fs::read_to_string("/proc/self/cgroup").ok()? == membership).then_some(sample)
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok().and_then(|membership| {
+        let mounts = std::fs::read_to_string(format!("/proc/{pid}/mountinfo")).ok()?;
+        let sample = cgroup_memory_at(&membership, &mounts, std::path::Path::new(&format!("/proc/{pid}/root")))?;
+        (std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()? == membership).then_some(sample)
     });
     Some(json!({"resident_bytes":bytes("VmRSS:")?, "lifetime_peak_resident_bytes":bytes("VmHWM:")?, "cgroup_v2":cgroup}))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn sample() -> Option<Value> {
+pub fn sample_pid(_pid: u32) -> Option<Value> {
     None
+}
+
+pub fn sample() -> Option<Value> {
+    sample_pid(std::process::id())
 }
 
 /// Observe the visible v2 hierarchy. A parent can be closer to its limit
 /// than the leaf because its charge includes the process's siblings.
 #[cfg(any(target_os = "linux", test))]
-fn cgroup_memory(membership: &str, mounts: &str) -> Option<Value> {
+fn cgroup_memory_at(membership: &str, mounts: &str, process_root: &std::path::Path) -> Option<Value> {
     use std::path::{Component, Path};
     let group = Path::new(membership.lines().find_map(|line| line.strip_prefix("0::"))?);
     if !group.is_absolute() || group.components().any(|part| part == Component::ParentDir) {
@@ -79,7 +83,8 @@ fn cgroup_memory(membership: &str, mounts: &str) -> Option<Value> {
         if root.contains('\\') || mount.contains('\\') {
             return None;
         }
-        let mount = Path::new(mount);
+        let mount_path = process_root.join(Path::new(mount).strip_prefix("/").ok()?);
+        let mount = mount_path.as_path();
         let dir = mount.join(group.strip_prefix(root).ok()?);
         let read = |p: &Path| std::fs::read_to_string(p).ok();
         let current = |p: &Path| read(&p.join("memory.current"))?.trim().parse::<u64>().ok();
@@ -122,14 +127,14 @@ mod tests {
             std::fs::write(dir.join("memory.current"), charge).unwrap();
         }
         let mounts = format!("1 2 0:1 /service {} rw - cgroup2 cgroup rw", mount.display());
-        let sample = cgroup_memory("0::/service/worker\n", &mounts).unwrap();
+        let sample = cgroup_memory_at("0::/service/worker\n", &mounts, std::path::Path::new("/")).unwrap();
         assert_eq!(sample["current_bytes"], 500);
         assert_eq!(sample["visible_limit_bytes"], 2048);
         assert_eq!(sample["visible_headroom_bytes"], 96);
-        assert!(cgroup_memory("0::/service/../worker", &mounts).is_none());
+        assert!(cgroup_memory_at("0::/service/../worker", &mounts, std::path::Path::new("/")).is_none());
         std::fs::write(mount.join("memory.max"), "max").unwrap();
         std::fs::write(leaf.join("memory.max"), "max").unwrap();
-        assert!(cgroup_memory("0::/service/worker", &mounts).unwrap()["visible_limit_bytes"].is_null());
+        assert!(cgroup_memory_at("0::/service/worker", &mounts, std::path::Path::new("/")).unwrap()["visible_limit_bytes"].is_null());
     }
 
     #[cfg(target_os = "macos")]
