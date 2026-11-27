@@ -788,6 +788,11 @@ valid history window. Shared operands are downloaded once for that fallback
 node. The padded output uses the node's planned storage dtype. These buffers
 still consume host memory in proportion to the logical operands and output.
 
+Fixed state larger than one GPU binding lives in a typed host buffer. A step
+writes the next state and publishes it only after all observations succeed.
+Cell openings read the requested host lanes and sign-extend them to the same
+little-endian i32 representation used by the device.
+
 Tensor downloads return rows in logical order. Each staging submission is
 limited to the smaller of 256 KiB and the adapter's allocation limit, rounded
 down to a multiple of 16 bytes. Dense views that fit use one aligned copy.

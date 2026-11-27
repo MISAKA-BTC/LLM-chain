@@ -116,8 +116,8 @@ pub struct GpuExecutor<'a> {
     consts: Vec<Option<Val<'a>>>,
     cell_scope: Option<Range<usize>>,
     pos: u32,
-    fixed: Vec<Option<DevTensor>>,
-    fixed_next: Vec<Option<DevTensor>>,
+    fixed: Vec<Option<Val<'a>>>,
+    fixed_next: Vec<Option<Val<'a>>>,
     written: Vec<bool>,
     hist: Vec<Option<HistDev>>,
     logits: Buf,
@@ -232,14 +232,14 @@ impl<'a> GpuExecutor<'a> {
             let form = Form::computed(inst.dtype).expect("states are i8, i16 or i32");
             match inst.kind {
                 StateKind::Fixed { .. } => {
-                    // wgpu zero-initialises every buffer: the initial state.
-                    let t = DevTensor {
-                        buf: dev.alloc(form, numel(&inst.shape)),
-                        form,
-                        dtype: inst.dtype,
-                        layout: Layout::contiguous(&inst.shape),
+                    let len = numel(&inst.shape);
+                    let layout = Layout::contiguous(&inst.shape);
+                    let value = if form.bytes(len) <= max {
+                        Val::Dev(DevTensor { buf: dev.alloc(form, len), form, dtype: inst.dtype, layout })
+                    } else {
+                        Val::Host(HostData::Owned(Arc::new(Buf::zeros(inst.dtype, len))), layout)
                     };
-                    fixed.push(Some(t));
+                    fixed.push(Some(value));
                     hist.push(None);
                 }
                 StateKind::Hist { window } => {
@@ -371,7 +371,10 @@ impl<'a> GpuExecutor<'a> {
     /// The `Fixed` instance of `(state, layer)` after the last successful step, on the host.
     pub fn fixed_value(&self, state: u16, layer: Option<u16>) -> Option<Buf> {
         let k = self.plan.instance(state, layer)? as usize;
-        self.fixed[k].as_ref().map(|t| self.dev.download(t))
+        self.fixed[k].as_ref().map(|v| match v {
+            Val::Dev(t) => self.dev.download(t),
+            Val::Host(b, layout) => host_gather(b.slice(), layout),
+        })
     }
 
     /// Fixed and history buffers store narrow state as signed 32-bit lanes,
@@ -379,8 +382,15 @@ impl<'a> GpuExecutor<'a> {
     pub(crate) fn fixed_lane_bytes(&self, state: u16, layer: Option<u16>, first: usize, n: usize) -> Option<Vec<u8>> {
         let k = self.plan.instance(state, layer)? as usize;
         let fixed = self.fixed[k].as_ref()?;
-        if first.checked_add(n)? > fixed.numel() { return None; }
-        Some(self.dev.read_rows(&fixed.buf, first as u64 * 4, n as u64 * 4, n as u64 * 4, 1))
+        let end = first.checked_add(n)?;
+        if end > fixed.layout().numel() { return None; }
+        Some(match fixed {
+            Val::Dev(t) => self.dev.read_rows(&t.buf, first as u64 * 4, n as u64 * 4, n as u64 * 4, 1),
+            Val::Host(data, layout) => {
+                let data = data.slice();
+                (first..end).flat_map(|i| (data.get(layout.offset + i) as i32).to_le_bytes()).collect()
+            }
+        })
     }
 
     pub(crate) fn hist_lane_bytes(
@@ -606,7 +616,7 @@ impl<'a> GpuExecutor<'a> {
             Ref::Const(j) => self.consts[j as usize].clone().ok_or_else(|| missing(format!("const {j}")))?,
             Ref::State(j) => {
                 let inst = self.plan.instance(j, layer).ok_or_else(|| missing(format!("state {j} at {layer:?}")))?;
-                Val::Dev(self.fixed[inst as usize].clone().ok_or_else(|| missing(format!("state {j}")))?)
+                self.fixed[inst as usize].clone().ok_or_else(|| missing(format!("state {j}")))?
             }
             Ref::Input(k) => Val::Dev(inputs.view(Layout::contiguous_at(&[], k as usize))),
         })
@@ -723,11 +733,15 @@ impl<'a> GpuExecutor<'a> {
         let shape = self.plan.instances[inst].shape.clone();
         let dtype = self.plan.instances[inst].dtype;
         let form = Form::computed(dtype).ok_or(Unsupported::I128Store)?;
+        if form.bytes(numel(&shape)) > self.dev.storage_binding_limit() {
+            return Err(Unsupported::AdapterLimit);
+        }
         let dst = match &self.fixed_next[inst] {
-            Some(t) => t.clone(),
+            Some(Val::Dev(t)) => t.clone(),
+            Some(Val::Host(..)) => return Err(Unsupported::HostOperand),
             None => {
                 let t = DevTensor { buf: self.dev.alloc(form, numel(&shape)), form, dtype, layout: Layout::contiguous(&shape) };
-                self.fixed_next[inst] = Some(t.clone());
+                self.fixed_next[inst] = Some(Val::Dev(t.clone()));
                 t
             }
         };
@@ -825,18 +839,16 @@ impl<'a> GpuExecutor<'a> {
             Prim::Reshape => misaka_palw_tir_exec::kernels::materialize(&opds[0], &mut out),
             other => return Err(TirError::new(TirErrorKind::Shape, format!("{} has no CPU fallback here", other.name()))),
         }
-        if let Prim::StateWrite { state } = node.prim {
-            let inst = self.plan.instance(state, layer).ok_or_else(|| missing("state instance".into()))? as usize;
-            let form = Form::computed(out.dtype()).expect("states are narrow");
-            let t = dev.upload(out.slice(), form, out_shape);
-            self.fixed_next[inst] = Some(t.clone());
-            self.written[inst] = true;
-            return Ok(Val::Dev(t));
-        }
-        Ok(match Form::computed(out.dtype()) {
+        let value = match Form::computed(out.dtype()) {
             Some(f) if f.bytes(out.len()) <= dev.storage_binding_limit() => Val::Dev(dev.upload(out.slice(), f, out_shape)),
             _ => Val::Host(HostData::Owned(Arc::new(out)), Layout::contiguous(out_shape)),
-        })
+        };
+        if let Prim::StateWrite { state } = node.prim {
+            let inst = self.plan.instance(state, layer).ok_or_else(|| missing("state instance".into()))? as usize;
+            self.fixed_next[inst] = Some(value.clone());
+            self.written[inst] = true;
+        }
+        Ok(value)
     }
 }
 
@@ -869,4 +881,48 @@ mod tests {
         assert_eq!(layout.offset, 37 * 64);
         assert_eq!(layout.shape(), &[64]);
     }
+
+    #[test]
+    fn host_fixed_state_preserves_clamping_rollback_and_lane_openings() {
+        use misaka_palw_tir::{TensorType, builder::ProgramBuilder};
+        use misaka_palw_tir_exec::{NoSink, TirExecutor};
+
+        let Ok(mut dev) = GpuDevice::new() else { return };
+        dev.limits.max_buffer_size = 4096;
+        let mut p = ProgramBuilder::new(4, 1 << 18);
+        let state = p.fixed_state("accumulator", DType::I16, &[2048], -3, 3, false);
+        let delta = p.konst(DType::I16, &[2048], &vec![-2; 2048]);
+        let mut pre = p.block("update", vec![]);
+        let sum = pre.add(Ref::State(state), delta, DType::I32);
+        let next = pre.state_write(state, sum);
+        let pre = pre.finish(&[next]);
+        let mut post = p.block("head", vec![TensorType::fixed(DType::I16, &[2048])]);
+        let y = post.cast(Ref::CarryIn(0), DType::I32);
+        let Ref::Node(logits) = post.commit(y) else { unreachable!() };
+        let post = post.finish(&[]);
+        let plan = TirPlan::compile(&p.finish(pre, vec![], post, logits)).unwrap();
+        let params = TirParams::new(&plan);
+        let mut cpu = TirExecutor::new(&plan, &params).unwrap();
+        let mut gpu = GpuExecutor::new(&dev, &plan, &params).unwrap();
+        assert!(matches!(&gpu.fixed[0], Some(Val::Host(..))));
+        struct RejectObservation;
+        impl StepSink for RejectObservation {
+            fn node(&mut self, _: &NodeValue<'_>) {}
+            fn try_node(&mut self, _: &NodeValue<'_>) -> TirResult<()> {
+                Err(missing("cancelled".into()))
+            }
+        }
+        for expected in [-2i32, -3] {
+            let before = gpu.fixed_value(state, None).unwrap();
+            assert!(gpu.step(0, &mut RejectObservation).is_err());
+            assert_eq!(gpu.fixed_value(state, None).unwrap(), before);
+            gpu.step(0, &mut NoSink).unwrap();
+            cpu.step(0, &mut NoSink).unwrap();
+            assert_eq!(gpu.logits().1.to_i128s(), cpu.logits().1.to_i128s());
+            assert_eq!(gpu.fixed_value(state, None).unwrap().to_i128s(), cpu.fixed_value(state, None).unwrap().to_i128s());
+            assert_eq!(gpu.fixed_lane_bytes(state, None, 2046, 2).unwrap(), expected.to_le_bytes().repeat(2));
+            assert!(gpu.fixed_lane_bytes(state, None, 2047, 2).is_none());
+        }
+    }
+
 }
