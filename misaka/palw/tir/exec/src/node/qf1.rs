@@ -515,6 +515,7 @@ impl<'a> LocalInstance<'a> {
             tokens.push(token);
             let committed = Instant::now();
             let first = *first_commit.get_or_insert(committed);
+            progress.state.output_tokens_committed = tokens.len() as u32;
             progress.state.position_committed = exec.pos();
             progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
             progress.record(RunPhase::Decision);
@@ -858,6 +859,7 @@ mod control_tests {
         assert_eq!(p.phase, RunPhase::Publish);
         assert!(p.root_sealed && !p.material_durable);
         assert_eq!(p.position_committed, 3);
+        assert_eq!(p.output_tokens_committed, 2);
         assert_eq!(reason.as_deref(), Some("QF1 execution cancelled"));
         assert!(!events.iter().any(|(p, _)| p.phase == RunPhase::ResultReady));
         assert_eq!(result.err().as_deref(), Some("QF1 execution cancelled"));

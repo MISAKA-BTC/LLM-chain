@@ -39,6 +39,8 @@ pub struct RunProgress {
     pub phase: RunPhase,
     /// Count, including any imported verified prefix. A retried position counts once.
     pub position_committed: u32,
+    /// Output tokens committed by this invocation, including a terminal EOS.
+    pub output_tokens_committed: u32,
     pub host_quote_bytes: u64,
     pub host_reserved_bytes: u64,
     pub trace_spool_bytes: u64,
@@ -88,6 +90,7 @@ impl<'a> LocalInstance<'a> {
                 attempt,
                 phase: RunPhase::Preflight,
                 position_committed: 0,
+                output_tokens_committed: 0,
                 host_quote_bytes: 0,
                 host_reserved_bytes: 0,
                 trace_spool_bytes: 0,

@@ -63,9 +63,11 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
         let retries: Vec<_> = events.iter().filter(|p| p.phase == RunPhase::RetryCpu).collect();
         assert_eq!(retries.len(), 1);
         assert_eq!(retries[0].position_committed, 2);
+        assert_eq!(retries[0].output_tokens_committed, 1);
         assert_eq!(retries[0].cpu_retry, run.answer.cpu_retry);
         let ready = events.last().unwrap();
         assert_eq!(ready.phase, RunPhase::ResultReady);
+        assert_eq!(ready.output_tokens_committed as usize, run.answer.tokens.len());
         assert_eq!(ready.cpu_retry, run.answer.cpu_retry);
         let before_retry = events.iter().find(|p| p.phase == RunPhase::Decision && p.position_committed == 2).unwrap();
         assert!(retries[0].kv_spill.unwrap().written_bytes > before_retry.kv_spill.unwrap().written_bytes);

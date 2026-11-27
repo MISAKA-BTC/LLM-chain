@@ -473,6 +473,7 @@ fn replay(
                 "attempt": kaspa_hashes::Hash::from_bytes(state.attempt).to_string(),
                 "elapsed_ms": now.duration_since(exec_start).as_millis(),
                 "phase": state.phase.as_str(), "position_committed": state.position_committed, "kv_io": state.kv_spill.map(kv_io),
+                "output_tokens_committed": state.output_tokens_committed, "decode_limit": limit,
                 "backend": if !configured_metal || state.cpu_retry.is_some() { "cpu" } else if metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" },
                 "memory_mode": if matches!(policy, TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. }) { "hybrid" } else if weight_budget.is_some() { "streamed" } else { "mapped" },
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
@@ -586,7 +587,7 @@ fn replay(
             "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
             "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
             "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
-            "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
+            "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
             "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
         }))?
     );
