@@ -6,7 +6,7 @@ use kaspa_consensus_core::{
         Moe2WorkerPlan,
         settlement::{Moe2ExecSlot, Moe2PreDrawQuote},
     },
-    palw_qf1::{self, private_paid},
+    palw_qf1::{self as qf1, private_paid},
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
         exec_close_carrier::ExecCloseCarrier,
