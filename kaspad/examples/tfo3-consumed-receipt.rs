@@ -238,6 +238,7 @@ enum ColdRead {
     AwardTransition(Hash64),
     Retention(Hash64),
     StorageWindow(usize),
+    RecoverAncestor(PathBuf),
     FrontierPath,
     ProducedAttempt(Hash64),
     LeadRoom(Hash64, Hash64, u64),
@@ -266,7 +267,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing PALW rules".into()) };
     let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
     let mut options = rocksdb::Options::default();
-    if history {
+    if history || matches!(mode, ColdRead::RecoverAncestor(_)) {
         let mut table = rocksdb::BlockBasedOptions::default();
         table.set_block_cache(&rocksdb::Cache::new_lru_cache(256 << 20));
         options.set_block_based_table_factory(&table);
@@ -298,6 +299,48 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    if let ColdRead::RecoverAncestor(reference) = mode {
+        use kaspa_consensus::model::stores::ghostdag::{DbGhostdagStore, GhostdagStoreReader};
+
+        let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
+        let mut options = rocksdb::Options::default();
+        options.set_max_open_files(32);
+        let reference_db = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, reference, false)?;
+        let original = DbPalwStateV2Store::new(Arc::new(DB::new(reference_db, guard)), Empty)
+            .tip_record()?.ok_or("reference database has no PALW tip")?;
+        let ghosts = DbGhostdagStore::new(db, 0, Empty, Empty);
+        let target = headers.get_header(original.block)?;
+        let mut state = applied;
+        let mut cursor = point;
+        let mut reverted = 0u64;
+        while cursor.block != original.block {
+            if cursor.blue_score <= target.blue_score {
+                return Err("reference tip is outside the successor selected chain".into());
+            }
+            let parent = ghosts.get_selected_parent(cursor.block)?;
+            let (stored_root, delta) = store.delta_of(cursor.block)?;
+            if delta.point != cursor || stored_root != state.state_root() {
+                return Err("historical journal does not match the reconstructed state".into());
+            }
+            state = revert_delta_v2(&state, &delta, &bundle.state)?;
+            let prior = state.last_point().ok_or("reached genesis before reference tip")?;
+            if prior.block != parent || prior.blue_score >= cursor.blue_score {
+                return Err("rollback left the selected-parent chain".into());
+            }
+            cursor = *prior;
+            reverted += 1;
+            if reverted % 64 == 0 {
+                eprintln!("reverted {reverted} selected-chain blocks to DAA {}", cursor.daa_score);
+            }
+        }
+        if reverted == 0 || state.state_root() != original.state_root || store.state_root_of(cursor.block)? != original.state_root
+            || borsh::to_vec(&PalwStateCarriageV2::from_state(&state))? != original.carriage_borsh {
+            return Err("historical reconstruction differs from reference tip or has no suffix".into());
+        }
+        println!("{}", json!({"successorDaa":point.daa_score,"referenceBlock":cursor.block,"referenceDaa":cursor.daa_score,
+            "stateRoot":original.state_root,"identicalCarriageBytes":original.carriage_borsh.len(),"revertedBlocks":reverted}));
+        return Ok(());
+    }
     if let ColdRead::LeadRoom(class, artifact, daa) = mode {
         let owned = params.palw_artifact_root_ownership_at(daa);
         let model = applied.artifact_line_of_root(&class, &artifact, owned).unwrap_or(class);
@@ -637,6 +680,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             &[db.clone(), policy.clone(), salt.clone()],
             ColdRead::ProducedAttempt(block.to_str().ok_or("invalid block")?.parse()?),
         );
+    }
+    if args.first().is_some_and(|arg| arg == "--cold-recover-ancestor") {
+        let [_, db, policy, salt, reference] = args.as_slice() else { return Err("expected SUCCESSOR_DB POLICY SALT REFERENCE_DB".into()) };
+        return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::RecoverAncestor(reference.into()));
     }
     if args.first().is_some_and(|arg| arg == "--cold-frontier-path") {
         let [_, db, policy, salt] = args.as_slice() else { return Err("expected DB POLICY SALT".into()) };
