@@ -547,6 +547,7 @@ pub struct TirWeightStoreV1 {
     gathered_rows: AtomicU64,
     gathered_bytes: AtomicU64,
     whole_reads: AtomicU64,
+    composite_pool: Option<Arc<super::memory::ProcessMemoryBudget>>,
     _placement: Option<super::memory::TirMemoryLeaseV1>,
 }
 
@@ -711,6 +712,9 @@ impl TirWeightStoreV1 {
             gathered_rows: AtomicU64::new(0),
             gathered_bytes: AtomicU64::new(0),
             whole_reads: AtomicU64::new(0),
+            composite_pool: policy.projection_cache_limit().map(|_| {
+                super::memory::ProcessMemoryBudget::local(a.routed_capacity(budget).saturating_sub(a.routed_bytes))
+            }),
             _placement: placement,
         });
         TIR_WEIGHT_STORES_V1.lock().unwrap_or_else(|p| p.into_inner()).insert(root, Arc::downgrade(&store));
@@ -754,12 +758,9 @@ impl TirWeightStoreV1 {
         self.policy
     }
 
-    /// Headroom for additional weight instances owned by one composite.
-    pub(super) fn composite_headroom(&self) -> Option<u64> {
-        self.policy.projection_cache_limit()?;
-        let budget = self.budget;
-        let a = &self.arithmetic;
-        Some(budget - a.pinned_bytes - a.projection_tile_bytes - a.projection_cache_bytes - a.in_flight_bytes - self.capacity.min(a.routed_bytes))
+    /// All live candidates draw private pins from the unused part of this store's placement.
+    pub(super) fn reserve_composite(&self, bytes: u64) -> Result<Option<super::memory::TirMemoryLeaseV1>, String> {
+        self.composite_pool.as_ref().map(|pool| pool.reserve("tir-composite-weights", bytes)).transpose()
     }
 
     pub(super) fn streams_projection(&self, j: u16) -> bool {

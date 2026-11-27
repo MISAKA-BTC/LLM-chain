@@ -67,6 +67,8 @@ pub struct TirArtifactV1 {
     /// Params `0..p` a composite candidate reads whole that its parent's residency serves by rows:
     /// pinned for this candidate alone (never for a single artifact).
     private: BTreeMap<(u16, Option<u16>), TirHeldBytesV1>,
+    // Field order releases the reservation after both the adapter and private pins.
+    _composite_lease: Option<super::memory::TirMemoryLeaseV1>,
     /// Why a default residency budget was not taken, when it was not (ADR-0112 Decision 2).
     declined: Option<TirResidencyDeclinedV1>,
     weights: TirWeightsV1,
@@ -197,6 +199,7 @@ impl TirArtifactV1 {
                     root: OnceLock::new(),
                     composite: None,
                     private: BTreeMap::new(),
+                    _composite_lease: None,
                     declined: None,
                     weights: TirWeightsV1::Resident(store),
                 });
@@ -214,6 +217,7 @@ impl TirArtifactV1 {
             root: OnceLock::new(),
             composite: None,
             private: BTreeMap::new(),
+            _composite_lease: None,
             declined,
             weights: TirWeightsV1::Mapped(map),
         })
@@ -338,6 +342,7 @@ impl TirArtifactV1 {
             root: OnceLock::new(),
             composite,
             private: BTreeMap::new(),
+            _composite_lease: None,
             declined: None,
             weights: TirWeightsV1::Mapped(map),
         })
@@ -372,28 +377,24 @@ impl TirArtifactV1 {
         let what = format!("{} over {}", section.display(), parent.display());
         // The adapter, read whole and pinned: the candidate's own params, read every forward.
         let file = TirWeightFileV1::open(section).map_err(|e| format!("{}: {e}", section.display()))?;
-        let mut remaining = store.composite_headroom();
-        let mut charge = |bytes: u64| -> Result<(), String> {
-            if let Some(left) = &mut remaining {
-                *left = left.checked_sub(bytes).ok_or_else(|| format!("{what}: composite weights exceed the streamed budget"))?;
-            }
+        let mut bytes = 0u64;
+        // TirHeldBytesV1 allocates a whole number of u64 words for each instance.
+        let mut count = |len: u64| -> Result<(), String> {
+            bytes = len.checked_next_multiple_of(8).and_then(|n| bytes.checked_add(n))
+                .ok_or_else(|| format!("{what}: composite weight size overflow"))?;
             Ok(())
         };
-        let mut adapters = BTreeMap::new();
+        let mut adapter_extents = Vec::new();
         for &(j, layer) in plan.param_instances.iter().filter(|(j, _)| u32::from(*j) >= r.p) {
             let (off, len) = opened.locate(j, layer).ok_or_else(|| format!("{what}: no tensor for param {j} at {layer:?}"))?;
-            charge(len)?;
-            let mut held = TirHeldBytesV1::zeroed(len as usize);
-            file.read_at_par(off, held.as_mut_bytes())?;
-            adapters.insert((j, layer), held);
+            count(len)?;
+            adapter_extents.push(((j, layer), off, len));
         }
-        let adapter = TirAdapterV1::Held(adapters);
-        let split = Self::check_adapter(&opened, &adapter, r, &what, section)?;
         // The candidate's tiers over its own program: a parent param it does not read the way the
         // store serves it is pinned here, for this candidate.
         let mine = TirTiersV1::of(&opened.program, rules);
         let projections = super::projection_store::ProjectionStore::eligible(&opened.program);
-        let mut private = BTreeMap::new();
+        let mut private_instances = Vec::new();
         for &(j, layer) in plan.param_instances.iter().filter(|(j, _)| u32::from(*j) < r.p) {
             if !store.serves(j, layer) {
                 continue;
@@ -407,9 +408,22 @@ impl TirArtifactV1 {
             let t = &mine.params[j as usize];
             let same = t.tier.is_rows() && store.tiers().params.get(j as usize).is_some_and(|s| (s.rows, s.unit) == (t.rows, t.unit));
             if !same {
-                charge(t.instance_bytes)?;
-                private.insert((j, layer), store.read_instance(j, layer)?);
+                count(t.instance_bytes)?;
+                private_instances.push((j, layer));
             }
+        }
+        let lease = store.reserve_composite(bytes).map_err(|e| format!("{what}: {e}"))?;
+        let mut adapters = BTreeMap::new();
+        for (key, off, len) in adapter_extents {
+            let mut held = TirHeldBytesV1::zeroed(usize::try_from(len).map_err(|_| "adapter exceeds address space")?);
+            file.read_at_par(off, held.as_mut_bytes())?;
+            adapters.insert(key, held);
+        }
+        let adapter = TirAdapterV1::Held(adapters);
+        let split = Self::check_adapter(&opened, &adapter, r, &what, section)?;
+        let mut private = BTreeMap::new();
+        for (j, layer) in private_instances {
+            private.insert((j, layer), store.read_instance(j, layer)?);
         }
         let TirAdapterV1::Held(adapters) = &adapter else { unreachable!("held above") };
         let params = bind_resident(&plan, &what, &store, &|j, layer| {
@@ -424,6 +438,7 @@ impl TirArtifactV1 {
             root: OnceLock::new(),
             composite,
             private,
+            _composite_lease: lease,
             declined: None,
             weights: TirWeightsV1::Resident(store),
         })

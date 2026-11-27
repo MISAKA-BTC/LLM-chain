@@ -308,6 +308,33 @@ fn a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candi
     );
     assert_eq!(seen("candidate", cand.clone(), 1), want, "at the parent's floor");
     assert_eq!(cand.weight_store().unwrap().stats().whole_reads, 0);
+
+    // Leave room for exactly one private embedding and adapter in the shared store.
+    let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(&ppath).unwrap();
+    let quote = misaka_palw_tir_exec::node::TirWeightStoreV1::streamed_weight_quote(&container, u64::MAX, ALL_ROWS).unwrap();
+    let base = quote.pinned_bytes + quote.projection_tile_bytes + quote.in_flight_bytes + quote.routed_bytes;
+    let private_bytes = cand.own_pinned_bytes();
+    let open_parent = |budget| TirArtifactV1::open_with_rules(&ppath, TirResidencyPolicyV1::StreamedBytes(budget), ALL_ROWS).unwrap();
+    let short = open_parent(base + private_bytes - 1);
+    assert!(TirArtifactV1::open_composite_over(&short, &spath, &r).err().unwrap().contains("tir-composite-weights"));
+    let exact = open_parent(base + private_bytes);
+    let mut invalid = r;
+    invalid.adapter_root = Hash64::default();
+    assert!(TirArtifactV1::open_composite_over(&exact, &spath, &invalid).err().unwrap().contains("adapter section roots"));
+    let start = std::sync::Barrier::new(4);
+    let open = || {
+        start.wait();
+        TirArtifactV1::open_composite_over(&exact, &spath, &r)
+    };
+    let results = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(open)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|why| why.contains("tir-composite-weights")));
+    drop(results);
+    let retry = TirArtifactV1::open_composite_over(&exact, &spath, &r).unwrap();
+    assert_eq!(seen("candidate", Arc::new(retry), 1), want);
 }
 
 #[test]

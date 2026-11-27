@@ -13,7 +13,7 @@ pub struct ProcessMemoryUsage {
 }
 
 pub struct ProcessMemoryBudget {
-    capacity: NonZeroU64,
+    capacity: u64,
     usage: Mutex<ProcessMemoryUsage>,
 }
 
@@ -30,13 +30,17 @@ impl Drop for Reservation {
 }
 
 impl ProcessMemoryBudget {
+    pub(in crate::node) fn local(capacity: u64) -> Arc<Self> {
+        Arc::new(Self { capacity, usage: Mutex::default() })
+    }
+
     /// Install once, before opening models or starting execution threads.
     /// A mapped file reserves its descriptor length, a resident weight store
     /// its placement budget, and each executor its own working-storage quote.
     /// The snapshot measures outstanding reservations, not resident pages.
     /// Refuse to replace an existing host ledger.
     pub fn install(capacity: NonZeroU64) -> Result<Arc<Self>, String> {
-        let pool = Arc::new(Self { capacity, usage: Mutex::default() });
+        let pool = Self::local(capacity.get());
         let callback = pool.clone();
         let reserver = HostReserver {
             executor: Arc::new(move |role, _, _, bytes| callback.reserve(role, bytes)),
@@ -49,9 +53,9 @@ impl ProcessMemoryBudget {
     }
 
     /// Hold a placement or scratch reservation for the owner's full lifetime.
-    pub(super) fn reserve(self: &Arc<Self>, role: &'static str, bytes: u64) -> Result<TirMemoryLeaseV1, String> {
+    pub(in crate::node) fn reserve(self: &Arc<Self>, role: &'static str, bytes: u64) -> Result<TirMemoryLeaseV1, String> {
         let mut usage = self.usage.lock().unwrap();
-        let free = self.capacity.get() - usage.reserved_bytes;
+        let free = self.capacity - usage.reserved_bytes;
         if bytes > free {
             return Err(format!("TIR host budget refused {role}: requested {bytes} bytes, {free} available of {}", self.capacity));
         }
@@ -70,7 +74,7 @@ mod tests {
     use super::*;
     #[test]
     fn reservations_share_capacity_and_return_on_drop() {
-        let pool = Arc::new(ProcessMemoryBudget { capacity: NonZeroU64::new(u64::MAX).unwrap(), usage: Mutex::default() });
+        let pool = ProcessMemoryBudget::local(u64::MAX);
         let held = pool.reserve("model", u64::MAX - 8).unwrap();
         std::thread::scope(|scope| {
             scope
