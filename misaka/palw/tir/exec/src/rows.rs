@@ -78,7 +78,7 @@ pub(crate) fn project(
     let mut first = 0;
     let mut result = Buf::default();
     check()?;
-    let streamed = source.visit_projection(j, layer, &mut |bytes| {
+    let mut visit = |bytes: &[u8]| {
         if k == 0 || !bytes.len().is_multiple_of(k) || out_shape.len() != 2 || out_shape[1] != 1 {
             return Err(TirError::new(TirErrorKind::Shape, "invalid projection tile geometry"));
         }
@@ -99,7 +99,20 @@ pub(crate) fn project(
         output.extend_from_slice(values);
         first += values.len();
         check()
-    })?;
+    };
+    let mut run = || source.visit_projection(j, layer, &mut visit);
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    let streamed = if crate::fused::metal::metal_enabled()
+        && let crate::elem::Slice::I16(values) = rhs.data
+        && rhs.layout.is_contiguous()
+        && let Some(x) = values.get(rhs.layout.offset..).and_then(|tail| tail.get(..k))
+    {
+        crate::fused::metal::with_streamed_activation(x, run)?
+    } else {
+        run()?
+    };
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    let streamed = run()?;
     if streamed {
         if first != out_shape[0] {
             return Err(TirError::new(TirErrorKind::Shape, "missing projection rows"));

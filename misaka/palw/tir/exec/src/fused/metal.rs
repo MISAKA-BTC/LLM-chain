@@ -445,6 +445,11 @@ pub(crate) mod command_fault {
     }
 }
 
+#[cfg(all(feature = "metal", target_os = "macos"))]
+mod activation;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) use activation::with_streamed_activation;
+
 /// Dispatch only contiguous weight rows. The caller owns the Fast64 range
 /// facts and performs the normal narrowing and observation after this returns.
 #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -471,24 +476,10 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         HANDED_BACK.fetch_add(1, Ordering::Relaxed);
         return Ok(false);
     }
-    // A live mutable stack byte uniquely identifies this invocation, even for
-    // reentrant checks or concurrent calls. Only the numeric identity crosses
-    // the bridge. Drop invalidates it before the byte can be reused.
-    struct TileSlot<'a>(&'a mut u8);
-    impl TileSlot<'_> {
-        fn owner(&self) -> usize {
-            std::ptr::from_ref(&*self.0) as usize
-        }
-    }
-    impl Drop for TileSlot<'_> {
-        fn drop(&mut self) {
-            // SAFETY: synchronized release; the bridge never dereferences owner.
-            unsafe { ffi::tir_metal_finish_gemv(self.owner()) };
-        }
-    }
+    let shared = activation::owner(x);
     let mut marker = 0;
-    let slot = (rows < out.len()).then(|| TileSlot(&mut marker));
-    let owner = slot.as_ref().map_or(0, TileSlot::owner);
+    let slot = (shared.is_none() && rows < out.len()).then(|| activation::Slot::new(&mut marker));
+    let owner = shared.or_else(|| slot.as_ref().map(activation::Slot::owner)).unwrap_or(0);
     for (w, result) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
         check()?;
         // SAFETY: each complete row has exactly k i8 values, x has k i16

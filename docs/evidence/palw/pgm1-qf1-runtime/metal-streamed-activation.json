@@ -1,0 +1,167 @@
+{
+  "reference": "metal-gqa-scores.json#cpu",
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "scope": "Independent QF1 8B Original replay with shared activation across streamed weight tiles. All runs reproduced the pinned CPU output, readout, four roots and ticket.",
+  "auto": {
+    "execution_ms": 31121,
+    "metal_buffer_heap": {
+      "allocations": 2417,
+      "budget_bytes": 1048576,
+      "gemv_buffer_reuses": 73318,
+      "peak_allocated_bytes": 1048576,
+      "peak_reserved_bytes": 1048576,
+      "refused": 0,
+      "retained_gemv_heap_bytes": 0
+    },
+    "metal_command_metrics": {
+      "gpu_time_ns": 2488061243,
+      "host_to_shared_copy_bytes": 63161312020,
+      "p95_gpu_time_upper_ns": 65536,
+      "shared_to_host_copy_bytes": 104591920,
+      "timed_commands": 75735
+    },
+    "metal_dispatches": 75731,
+    "process_storage_io": {
+      "execution": {
+        "read_bytes": 0,
+        "write_bytes": 1196032
+      },
+      "open": {
+        "read_bytes": 0,
+        "write_bytes": 0
+      }
+    },
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "163143",
+      "67108864",
+      "metal-gqa",
+      "57600",
+      "1327104",
+      "--prefill-batch",
+      "4",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--host-budget-bytes",
+      "2147483648",
+      "--verify-original",
+      "1",
+      "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969"
+    ]
+  },
+  "serial": {
+    "execution_ms": 34797,
+    "metal_buffer_heap": {
+      "allocations": 2417,
+      "budget_bytes": 1048576,
+      "gemv_buffer_reuses": 73317,
+      "peak_allocated_bytes": 1048576,
+      "peak_reserved_bytes": 1048576,
+      "refused": 0,
+      "retained_gemv_heap_bytes": 0
+    },
+    "metal_command_metrics": {
+      "gpu_time_ns": 3829019935,
+      "host_to_shared_copy_bytes": 63161312020,
+      "p95_gpu_time_upper_ns": 131072,
+      "shared_to_host_copy_bytes": 104591920,
+      "timed_commands": 75734
+    },
+    "metal_dispatches": 75730,
+    "process_storage_io": {
+      "execution": {
+        "read_bytes": 1572864,
+        "write_bytes": 1196032
+      },
+      "open": {
+        "read_bytes": 0,
+        "write_bytes": 0
+      }
+    },
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "163143",
+      "67108864",
+      "metal-gqa",
+      "57600",
+      "1327104",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--verify-original",
+      "1",
+      "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+      "--projection-cache-bytes",
+      "33554432"
+    ]
+  },
+  "baseline_commit": "53942a4c8",
+  "baseline_order": [
+    "disabled",
+    "auto"
+  ],
+  "baseline": {
+    "disabled": {
+      "projection_read_bytes": 63134236672,
+      "execution_ms": 33511,
+      "metal_metrics": {
+        "gpu_time_ns": 2811534111,
+        "host_to_shared_copy_bytes": 63332393748,
+        "p95_gpu_time_upper_ns": 131072,
+        "shared_to_host_copy_bytes": 104591920,
+        "timed_commands": 75734
+      },
+      "dispatches": 75730,
+      "storage_io": {
+        "execution": {
+          "read_bytes": 0,
+          "write_bytes": 1294336
+        },
+        "open": {
+          "read_bytes": 3358720,
+          "write_bytes": 0
+        }
+      }
+    },
+    "auto": {
+      "projection_read_bytes": 52862451712,
+      "execution_ms": 33686,
+      "metal_metrics": {
+        "gpu_time_ns": 3209710663,
+        "host_to_shared_copy_bytes": 63335056148,
+        "p95_gpu_time_upper_ns": 131072,
+        "shared_to_host_copy_bytes": 104591920,
+        "timed_commands": 75735
+      },
+      "dispatches": 75731,
+      "storage_io": {
+        "execution": {
+          "read_bytes": 294912,
+          "write_bytes": 1327104
+        },
+        "open": {
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      }
+    }
+  },
+  "serial_baseline": "metal-projection-buffer-reuse.json"
+}

@@ -297,7 +297,7 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
                 w = g_weights;
                 v = g_activation;
                 y = g_result;
-                // The caller holds an immutable borrow of x for this whole GEMV.
+                // The owner holds an immutable borrow of x across these weight tiles.
                 // Every previous command in this slot has crossed its fence.
                 memcpy(w.contents, weights, lengths[0]);
                 g_host_copies_in += lengths[0];

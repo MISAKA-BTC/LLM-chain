@@ -305,6 +305,13 @@ run byte for byte. A separate process reproduced the ticket using the batched
 verifier. The 8K entries in the same report are capacity estimates.
 [Batch conformance results](../../../evidence/palw/pgm1-qf1-runtime/batched-original.json)
 
+For a streamed dense projection on Metal, the executor keeps the activation
+buffer across successive weight reads. Each device command completes before
+the next reuses the weight and result buffers. The shared heap can be evicted
+by another projection or a tighter device budget. A resumed projection reloads
+its activation after eviction. Returning from the row visitor releases the
+heap, including on cancellation. [Streamed projection measurements](../../../evidence/palw/pgm1-qf1-runtime/metal-streamed-activation.json)
+
 ## 12. Trace finalization timings
 
 The `trace` command reports three monotonic wall-clock measurements in its
