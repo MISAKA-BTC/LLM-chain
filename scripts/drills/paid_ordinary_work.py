@@ -31,6 +31,7 @@ class OrdinaryWork:
         self.first_claim = None
         self.last_sample = None
         self.last_claim_phase = None
+        self.producer_checked = False
 
     def record(self, kind, **fields):
         with self.report.open('a') as out:
@@ -58,8 +59,7 @@ class OrdinaryWork:
         enough = bootstrap or (model is not None and (units is None or int(units) >= allocation['blockUnitsPerBlock']))
         fresh = sorted(f"{r['bondTxid']}:{r['bondIndex']}" for r in registry['readiness']
                        if r['classId'] == CLASS and r['fresh'] and not r['notReadyReason'])
-        admitted = (cl['held'] and not facts['notReadyReason'] and facts['bondProducerFloorShortfall'] == 0
-                    and int(facts['bondExposureCeiling']) >= int(facts['bondCommitted']) + int(facts['bondClaimExposure'])
+        admitted = (cl['held'] and fresh and not facts['notReadyReason']
                     and facts['epochBudgetBlocks'] > facts['epochProducedBlocks'] and enough)
         return dict(tip=tip, daa=facts['daaScore'], classId=CLASS, artifactRoot=ROOT, artifactSha256=SHA256,
                     heldClass=cl['held'], lifecycle=row['state'], readySeats=row['readySeatsNow'],
@@ -68,7 +68,7 @@ class OrdinaryWork:
                     bond=self.seat['bond'], collateral=facts['bondCollateral'], committed=facts['bondCommitted'],
                     floorShortfall=facts['bondProducerFloorShortfall'], capital=assignment, allocation=model,
                     bootstrapAllocation=bootstrap, opportunity=enough, blockUnitsPerBlock=allocation['blockUnitsPerBlock'],
-                    admitted=admitted)
+                    admitted=bool(admitted))
 
     def claims(self, client):
         rows = client.call('getPalwClaims', dict(bond=self.seat['bond'], role='executor', includeTerminal=True, limit=64))
@@ -79,6 +79,14 @@ class OrdinaryWork:
     def turn(self, clock, clients, expected, view, step):
         if self.initial is None:
             self.initial = block_read(clients[0], view['sink'])['header']['blueScore']
+        if not self.producer_checked:
+            status = clients[1].call('getPalwNodeStatus')
+            self.record('producer', bond=status['producerBond'], classId=status['producerClass'],
+                        state=status['producerState'], reason=status['producerReason'], panel=status['panelRunning'])
+            require(status['producerClass'] == CLASS and status['producerBond'] == self.seat['bond']
+                    and status['producerState'] not in ('off', 'disabled', 'stopped') and status['panelRunning'],
+                    'ordinary producer or panel failed to start; see ordinary-8k.jsonl')
+            self.producer_checked = True
         states = [self.observe(c, view['sink']) for c in clients]
         require(states[1:] == states[:-1], 'ordinary 8K readiness differs across the three peers')
         state = states[0]
@@ -88,15 +96,20 @@ class OrdinaryWork:
             self.record('productionReadiness', **state)
             self.last_sample = sample
             if self.first_claim:
-                docs = [json.loads(c.call('getPalwClaimDetail', {'claimHex': self.first_claim})['viewJson'])
-                        for c in clients]
-                require(all(d['tipBlock'] == view['sink'] and d['claim'] == docs[0]['claim'] for d in docs),
-                        'ordinary claim lifecycle differs at the selected parent')
-                row = docs[0]['claim']
-                phase = (row['phase'], row['securityCertification'], row['voidReason'])
+                replies = [c.call('getPalwClaimDetail', {'claimHex': self.first_claim}) for c in clients]
+                require(all(r['available'] and r['found'] == replies[0]['found'] for r in replies),
+                        'ordinary claim availability differs across peers')
+                if replies[0]['found']:
+                    docs = [json.loads(r['viewJson']) for r in replies]
+                    require(all(d['tipBlock'] == view['sink'] and d['claim'] == docs[0]['claim'] for d in docs),
+                            'ordinary claim lifecycle differs at the selected parent')
+                    row = docs[0]['claim']
+                    phase = (row['phase'], row['securityCertification'], row['voidReason'])
+                else:
+                    phase = ('absent', None, None)
                 if phase != self.last_claim_phase:
-                    self.record('claimStatus', claim=self.first_claim, tip=view['sink'], daa=docs[0]['tipDaa'],
-                                phase=phase[0], certification=phase[1], voidReason=phase[2])
+                    self.record('claimStatus', claim=self.first_claim, tip=view['sink'], phase=phase[0],
+                                certification=phase[1], voidReason=phase[2], candidateDaa=state['daa'])
                     self.last_claim_phase = phase
         if not self.first_claim:
             height = block_read(clients[0], view['sink'])['header']['blueScore']
