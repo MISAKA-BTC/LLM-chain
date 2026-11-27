@@ -233,6 +233,10 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 - Step 4 `8f717cc80`、`81e8ffdf0`、`886ecc8cb`。実台帳の資料保持判断と分類別物理使用量をIBD・再起動・reorgで照合する。通常GCを同じ有償台帳で測るには `measure_pruned_market_fixture.py` の `--fixture all --handoff HANDOFF.json --paid-materials HELD.material EXPIRED.material --require-all-assets --require-physical-reclaim` を指定する。同一genesis・台帳の保護中と期限切れのFPC1入力をscratchに複製し、期限・job pin・root・元のmtimeを検証する。元台帳の実回収済みCourt資産と両資料の現物が必要。
 - Step 5 `369a6bb02`、`52987c80e`、`6561ca9d7`。同じ実受賞の逆適用・再適用の証跡を最終集約に含める。物理回収は同じ有償台帳の停止cutから取得したGC結果を使い、市場fixtureの回収測定も比較用に保存する。実際の継続負荷での回収と公開判定は未達。
 
+成熟点の実装レビューで `66e5e40a6`・`06eb86864` を追加し、同一jobのPending/Finalのconsumer、モデル全体のSHA-256、元履歴時計とbootstrap receipt、Prunedのimport安定性を照合した。 `3cb798b63` のcheckpoint単体3件が終了0。 `11d7ea357`・`8ac0c71b5` で保持中資料のコールド再起動と両方向枝切替後のGC再走・digest一致も最終証跡に要求した。
+
+実装の再監査後にローカル検証を再開。Python短時間試験の初回437件は5件失敗。3件は今回のmacOSで一時パスの別名を解決する前のmockが割当に値を返さなかったため、 `c1b81e890` でfixtureのパスを正規化して再実行した。ほか2件は一括ビルドのボリュームロックが先に取得されていたため、ビルド中の再試行から除いた。新しいcheckpointの3件を含む他438件は9.044秒、終了0。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
