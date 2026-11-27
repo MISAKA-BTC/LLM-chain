@@ -69,3 +69,5 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
 8,192 入力・生成上限 1 の実 QF1 8B は、M1 Max で 1 トークンを生成し LIMIT で停止した。実行時間は 7 時間 1 分 45 秒、うち Merkle 封印は 85.45 秒。実行時のホスト予約ピークは 3,523,695,396 バイトで、KV ファイルの実割当は 1,207,959,552 バイト。参照 codec で入力・回答・Readout の三つの Root と Ticket が一致し、TRACE 142,084,566 件は実長からの計画と一致した。TRACE Root 自体の別プロセス再実行との一致は引き続き確認する。[8,192 入力の実測](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json)
 
 低 RAM 構成（host 2 GiB、重み 64 MiB、Metal heap 1 MiB）では、生成側・Panel、CPU・Metal、初回・再使用の全 8 実行が同じ参照値に一致した。2 入力・3 生成の短い測定で、生成側の初回は CPU 67.53 秒、Metal 18.61 秒、重み再使用時は CPU 57.75 秒、Metal 19.29 秒。Panel の重み再使用時は CPU 76.84 秒、Metal 17.21 秒。別試験が同じ実機で動作しており、GPU 自動選択を有効にするための単独性能試験は別扱いとする。[実行別の計測値](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json)
+
+全投影重みを置ける構成（host 22 GiB、重み 10 GiB、Metal heap 8 GiB、KV はファイル）でも全 8 実行が同じ参照値に一致した。重み再使用時、生成側の保存完了まで CPU 114.09 秒・Metal 8.02 秒、Panel 全面再実行は CPU 69.63 秒・Metal 8.43 秒。実行中に Metal が予約した heap のピークは 7,568,130,048 バイト。ほかのジョブの同時実行と、2 入力・3 生成という短い workload を含む測定条件である。[常駐構成の実行別記録](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)
