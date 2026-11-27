@@ -261,6 +261,9 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
             "weight_copy_bytes": stats.gemv_weight_copy_bytes, "batched_projections": metal::metal_batched_projections(),
             "host_to_shared_copy_bytes": stats.host_to_shared_copy_bytes, "shared_to_host_copy_bytes": stats.shared_to_host_copy_bytes,
             "gemv_activation_copy_bytes": stats.gemv_activation_copy_bytes, "gemv_aliased_weight_bytes": stats.gemv_aliased_weight_bytes,
+            "weight_registration_hits": stats.weight_registration_hits,
+            "retained_weight_registration_bytes": stats.retained_weight_registration_bytes,
+            "retained_history_bytes": stats.retained_history_bytes,
             "history_copy_bytes": stats.history_copy_bytes, "history_reused_bytes": stats.history_reused_bytes,
             "fallback_input_bytes": metal::metal_fallback_input_bytes(),
             "score_dispatches": metal::metal_score_dispatches(), "value_dispatches": metal::metal_value_dispatches(),
@@ -659,6 +662,11 @@ fn run_loaded(
         let mut remaining_bytes = a.output_budget_bytes.unwrap_or(u64::MAX);
         let (mut n, t1) = (0usize, Instant::now());
         for index in 0..seqs.len() {
+            #[cfg(all(feature = "node-runtime", feature = "metal", target_os = "macos"))]
+            let mut registration_marker = 0;
+            #[cfg(all(feature = "node-runtime", feature = "metal", target_os = "macos"))]
+            let _registration =
+                a.metal_shared_weights.then(|| misaka_palw_tir_exec::fused::metal::RegistrationJob::enter(&mut registration_marker));
             let sequence = seqs.parse(index, control)?;
             let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
             exec.set_fused(a.metal_buffer_bytes.is_some());
@@ -757,6 +765,11 @@ fn run_loaded(
         report_record_resources(a, record, record_count, t0, first_token.take(), staged_records.as_ref(), readout.as_ref());
         #[cfg(feature = "node-runtime")]
         let record_start = Instant::now();
+        #[cfg(all(feature = "node-runtime", feature = "metal", target_os = "macos"))]
+        let mut registration_marker = 0;
+        #[cfg(all(feature = "node-runtime", feature = "metal", target_os = "macos"))]
+        let _registration =
+            a.metal_shared_weights.then(|| misaka_palw_tir_exec::fused::metal::RegistrationJob::enter(&mut registration_marker));
         let parsed: serde_json::Value = recs.parse(record, control)?;
         let r = &parsed;
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;

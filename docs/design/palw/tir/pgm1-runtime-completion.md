@@ -57,6 +57,8 @@ Metal の予算付き decoder は `--metal-shared-weights` で、専用のホス
 
 M1 Max・Metal heap 8 MiB で 2 入力・計 8 位置の全語彙 logits を照合した。SmolLM2-135M（重み 96 MiB）では、共有を有効にすると重みコピーが 849,348,610 B から 2,050 B になり、849,346,560 B を直接参照した。日本語 tiny Mixtral（重み 96,164,864 B）では 847,669,250 B から 589,826,050 B になり、257,843,200 B を直接参照した。両系列とも常駐・予算付きコピー・予算付き共有の全構成で CPU の全整数 logits と一致した。ここで測った削減量は転送バイト数で、採掘速度や SLA の判定には別に所要時間を使う。[配置ごとの転送量・GPU 処理件数と logits の識別子](../../../evidence/palw/pgm1-common-runtime/metal-transfer-counters.json)
 
+`--metal-shared-weights` を指定すると、同じ入力列の中で Metal が専用ホストページの登録を再利用する。登録は GPU の既存予算に計上し、入力列の処理を抜けると解放する。M1 Max・8 MiB の Metal 予算で、各 2 入力・8 位置の全語彙 logits が CPU と一致した。ページ登録の再利用は SmolLM2-135M で 1,678 回、日本語 Mixtral で 342 回。終了時の登録と GPU 履歴の保持量は両方とも 0 B だった。[GPU の予約・コピー・再利用と logits の照合](../../../evidence/palw/pgm1-common-runtime/metal-record-registrations.json)
+
 共有ページを使う Metal Panel で、固定済みの CPU 原本から両系列 1 件ずつの HEX64 採掘入力を独立再実行した。どちらも全位置の Trace、生成列、Readout、四 Root・Ticket が一致し、別プロセスがモデル重みなしで End を検査した。[モデル別の Ticket・開示サイズ・転送量](../../../evidence/palw/pgm1-common-runtime/metal-shared-framed-panel.json)
 
 SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予算内に保持できる。モデルを開いて各重みを認証する走査中に、保持可能な完全な行をコピーする。固定の常駐重み、選択 expert の領域、読み込み中の領域、ステージングを先に確保するため、指定したキャッシュ上限に対して実際の割当がゼロになる場合もある。候補試験は CPU 生成側と Panel にそれぞれ `--producer-projection-cache-bytes`・`--panel-projection-cache-bytes` を指定できる。
@@ -74,6 +76,8 @@ SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。
 
 360M の校正統計 612 箇所と 416.2 MiB の変換済みファイルは、変更前・埋め込み行読み・埋め込み行読み＋密行列分割の 3 実行でそれぞれバイト一致した。後二者はともに 2 スレッド・校正キャッシュ 128 MiB で、変換プロセスの最大 RSS は 747,732,992 B と 184,778,752 B。M1 Max で他のジョブも動作中の実測である。
+
+FP32 の品質比較では、固定した重み・設定と、指定があれば索引および生成設定だけを参照モデルに渡す。共有 HF キャッシュにある別の adapter 設定が読み込まれることを防ぐ。SmolLM2-135M と日本語 Mixtral で採掘入力各 6 件・対照各 3 件をこの方法で再生成し、保存済みの FP32 トークン列と全件一致した。
 
 HF の shard index を使う場合は、通常のディレクトリ、遅延ロード用ヘッダー、range 読み出しの各入口で `weight_map` と実ヘッダーを照合する。名前だけ合っていて割当先の shard が違う場合と、列挙されていないテンソルが含まれる場合は、重みデータを読む前に原因を返す。SmolLM2-360M の固定重みをテンソル名順で交互に 2 ファイルへ分割し、同じ 4 入力で再校正・再変換した。612 箇所の校正統計と 436,395,264 B の `PALWTIR1` は、元の単一ファイルからの出力と全バイト一致した。[分割条件・shard・校正・変換結果のハッシュ](../../../evidence/palw/pgm1-common-runtime/smollm2-360m-shards.json)
 

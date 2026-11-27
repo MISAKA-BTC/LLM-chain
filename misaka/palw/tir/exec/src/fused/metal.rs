@@ -601,7 +601,9 @@ mod activation;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub(crate) use activation::{HistoryScope, with_streamed_activation};
 #[cfg(all(feature = "node", feature = "metal", target_os = "macos"))]
-pub(crate) use activation::{RegistrationJob, forget_mapping, with_mapped_weights};
+pub use activation::RegistrationJob;
+#[cfg(all(feature = "node", feature = "metal", target_os = "macos"))]
+pub(crate) use activation::{forget_mapping, with_mapped_weights};
 
 /// Dispatch only contiguous weight rows. The caller owns the Fast64 range
 /// facts and performs the normal narrowing and observation after this returns.

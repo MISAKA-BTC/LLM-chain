@@ -29,14 +29,16 @@ pub(super) fn history_key(first: usize, values: bool) -> (usize, u64) {
 pub(super) fn registration_job() -> usize { JOB.get() }
 
 #[cfg(feature = "node")]
-pub(crate) struct RegistrationJob<'a> {
+/// Thread-bound lifetime for reusing budgeted Metal registrations within one inference job.
+pub struct RegistrationJob<'a> {
     marker: &'a mut u8,
     previous: usize,
     thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 #[cfg(feature = "node")]
 impl<'a> RegistrationJob<'a> {
-    pub(crate) fn enter(marker: &'a mut u8) -> Self {
+    /// Drop the guard before admitting another independent record on this thread.
+    pub fn enter(marker: &'a mut u8) -> Self {
         let previous = JOB.replace(std::ptr::from_ref(&*marker) as usize);
         Self { marker, previous, thread_bound: std::marker::PhantomData }
     }
