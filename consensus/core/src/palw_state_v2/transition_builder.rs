@@ -3276,7 +3276,13 @@ impl<'a> TransitionBuilder<'a> {
         liable: &[(PalwBondKeyV2, crate::palw_aggregate_liability_v1::PalwConvictedOffenceV1)],
         subject_audit: Option<crate::palw_audit_door_v1::PalwAuditStatusV1>,
     ) -> Result<u64, PalwStateV2Error> {
-        let collected = self.conviction_collected_v1(conv, counted);
+        let collection = self.extras.private_common_admission.then(|| self.state.bmr1_court_collection(key)).flatten();
+        let collected = match collection {
+            Some(row) if row.claim == claim_id && row.funding == accused
+                && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction => row.offence.collected,
+            Some(_) => return Err(PalwStateV2Error::DeltaMismatch("Court collection differs from the conviction")),
+            None => self.conviction_collected_v1(conv, counted),
+        };
         // **ADR-0164 F-K (K2, K1′): what this conviction asked and what it collected**, whether its bond had been forfeited whole already
         // (a forfeited bond has nothing left to collect, so its tier is not a shortfall) and whether the claim it binds held audit
         // receipts (a false audit). Read BEFORE the aggregate funnel moves the freeze.
@@ -4246,7 +4252,13 @@ impl<'a> TransitionBuilder<'a> {
         }
         // The share is fixed by the conviction's close (`now_daa`, which is the record's `accepted_daa`):
         // 10% below `Params::palw_reporter_share_v2`, 49% at or past it (lane INTF).
-        let amount = palw_reporter_reward_amount_at_bps_v1(collected, extracted, self.params.reporter_reward_bps_at(now_daa));
+        let collection = self.extras.private_common_admission.then(|| self.state.bmr1_court_collection(offence_key)).flatten();
+        let amount = match collection {
+            Some(row) if row.offence.collected == collected && extracted == 0
+                && matches!(basis, PalwConvictionBasisV1::CourtVerdict { .. }) => row.finder_allocation,
+            Some(_) => return refuse("Court finder allocation differs from the collected source"),
+            None => palw_reporter_reward_amount_at_bps_v1(collected, extracted, self.params.reporter_reward_bps_at(now_daa)),
+        };
         if amount == 0 {
             return Ok(None);
         }
