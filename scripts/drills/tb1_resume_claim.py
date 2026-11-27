@@ -279,12 +279,16 @@ def _run(node, generator, close, source, work, producer_peer, with_holders, repl
                     if with_holders:
                         readings = [c.call('getPalwSettlement', dict(daaScore=cut['daa'])) for c in clients]
                         snapshots = [reading['nativeSettlement'] for reading in readings]
-                        if any(snapshot['generation'] != view['sink'] for snapshot in snapshots):
+                        readiness = [reading['nativeReadiness'] for reading in readings]
+                        if any(row['generation'] != view['sink'] for row in snapshots + readiness):
                             observed.pop()
                             continue
                         require(all(snapshot == snapshots[0] for snapshot in snapshots)
-                                and snapshots[0]['rulesetId'] == meta['consensusParamsId'], 'holder settlement disagreement')
-                        observed[-1].update(pruningPoint=h['pruningPoint'], closeSettlement=snapshots[0])
+                                and all(row == readiness[0] for row in readiness)
+                                and snapshots[0]['rulesetId'] == meta['consensusParamsId']
+                                and readiness[0]['finalized']['finalized'] == snapshots[0]['finalized']
+                                and readiness[0]['stop'] == snapshots[0]['stop'], 'holder settlement disagreement')
+                        observed[-1].update(pruningPoint=h['pruningPoint'], closeSettlement=snapshots[0], closeReadiness=readiness[0])
                     if not with_holders and claim['phase'] in ('voided', 'final'):
                         break
             time.sleep(.4)

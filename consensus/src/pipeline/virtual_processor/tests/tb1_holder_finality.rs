@@ -2522,6 +2522,9 @@ async fn exercise_prepared_exec_certificate(
         let (_, state) = node.chain.tip_state();
         let cert = state.tb1_panel_certificate(panel_close.hash()).expect("ordinary block acceptance recorded PANEL certificate");
         assert_eq!((cert.certificate(), cert.seed), (panel_cert.hash(), *panel_seed.as_bytes()));
+        let exec_cert = state.tb1_exec_certificate(close.hash()).unwrap().certificate();
+        assert_eq!(state.tb1_certificate_pair(close.hash()), Some((exec_cert, panel_close.hash(), panel_cert.hash())));
+        assert!(state.tb1_certificate_pair(panel_close.hash()).is_none());
         panel_certificate = Some((panel_cert.hash(), *panel_seed.as_bytes()));
 
         let draw = state.qf1_panel_draw(original).expect("ordinary PANEL certificate acceptance recorded the draw");
@@ -2543,6 +2546,7 @@ async fn exercise_prepared_exec_certificate(
         assert_eq!(reverted.state_root(), before_certificate.state_root());
         assert!(reverted.qf1_panel_draw(original).is_none());
         assert!(reverted.tb1_panel_certificate(panel_close.hash()).is_none());
+        assert!(reverted.tb1_certificate_pair(close.hash()).is_none());
         if retained {
             assert!(node.api().get_block(panel_close.hash()).is_err());
             use kaspa_consensus_core::{palw_native_resource_v1::preflight_kernel_served_row_v1, palw_state_v2::PalwStateCarriageV2};
