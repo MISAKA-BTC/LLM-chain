@@ -31268,6 +31268,37 @@ mod rcore_s7_reporter {
         }
     }
 
+    #[test]
+    fn bmr1_distinct_outpoints_of_one_operator_cannot_receive_its_court_reward() {
+        let p = armed_49();
+        let mut objects = register_class_and_bond();
+        let mut second = bond_obj(2, 1_000);
+        let PalwConsensusObjectV2::BondRegistered { operator_pubkey, .. } = &mut second else { unreachable!() };
+        *operator_pubkey = op_key(21);
+        objects.extend([second, bond_obj(3, 1_000)]);
+        let state = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &objects, None).0;
+        let (key, evidence) = (h64(123), h64(124));
+        let state = ok(&state, &p, 101, &[commit(c(key, evidence, 2), 2), commit(c(key, evidence, 3), 3)]);
+        let (convicted, _, _) = convict(&state, &p, 110, key, PalwOffenceKindV1::PanelFalseValidV2, 100, 0, revealed(evidence));
+        let extras = PalwTransitionExtrasV1 { private_common_admission: true, ..Default::default() };
+        let point = ctx(111, 111, 111);
+        let fold = |reporter| apply_palw_transition_v2_with_extras(
+            &convicted, &p, &point, &[reveal(key, reporter)], None, false, false, false, false, &extras,
+        );
+        refused_reveal(fold(2), "cannot report itself");
+        let (accepted, delta) = fold(3).unwrap();
+        assert_eq!(accepted.reward_pending(&key).unwrap().best.unwrap().reporter, bond_key(3));
+        assert_eq!(revert_delta_v2(&accepted, &delta, &p).unwrap().state_root(), convicted.state_root());
+        assert_eq!(apply_delta_v2(&convicted, &delta, &p).unwrap().state_root(), accepted.state_root());
+
+        let mut named = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
+        let mut offence = convicted.consumed_offences[&key].clone();
+        offence.kind = PalwOffenceKindV1::CourtConviction;
+        named.write_consumed_offence(key, Some(offence)).unwrap();
+        assert_eq!(named.open_reporter_reward(110, key, 0, verdict(2)).unwrap(), Some(49));
+        assert!(named.state.reward_pending(&key).unwrap().best.is_none());
+    }
+
     /// **T39, commit–reveal end to end**: the earliest commitment revealed in the window wins
     /// whatever the reveal order; a copier that committed after the conviction loses; the
     /// accused cannot report itself; a wrong salt and a key-only (N12) commitment open to

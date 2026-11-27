@@ -3,6 +3,17 @@
 use super::*;
 
 impl<'a> TransitionBuilder<'a> {
+    pub(super) fn reporter_is_independent(&self, accused: PalwBondKeyV2, reporter: PalwBondKeyV2) -> bool {
+        if accused == reporter {
+            return false;
+        }
+        if !self.extras.private_common_admission {
+            return true;
+        }
+        self.state.bond(&accused).zip(self.state.bond(&reporter))
+            .is_some_and(|(accused, reporter)| accused.operator_id != reporter.operator_id)
+    }
+
     /// The fold's read-only inputs as one view ([`PalwFoldReadV1`]): the rules an outside caller
     /// must evaluate exactly as this fold does live there, and the methods here delegate.
     pub(super) fn read(&self) -> PalwFoldReadV1<'_> {
@@ -4229,7 +4240,7 @@ impl<'a> TransitionBuilder<'a> {
         }
         let reveal_until =
             now_daa.checked_add(self.params.window_receipt()).ok_or(PalwStateV2Error::Overflow("reporter reveal window"))?;
-        let best = named.filter(|reporter| *reporter != accused).and_then(|reporter| {
+        let best = named.filter(|reporter| self.reporter_is_independent(accused, *reporter)).and_then(|reporter| {
             self.state.bonds.get(&reporter).map(|bond| PalwRewardWinnerV1 {
                 committed_daa: 0,
                 commitment: Hash64::default(),

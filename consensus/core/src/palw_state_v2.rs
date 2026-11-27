@@ -19819,7 +19819,7 @@ fn apply_reporter_revealed(
     if committed.committed_daa >= consumed.accepted_daa {
         return refuse("the commitment was made at or after the conviction");
     }
-    if PalwBondKeyV2(consumed.accused) == reporter {
+    if !builder.reporter_is_independent(PalwBondKeyV2(consumed.accused), reporter) {
         return refuse("the accused cannot report itself");
     }
     if pending.best.is_some_and(|best| (best.committed_daa, best.commitment) <= (committed.committed_daa, commitment)) {
