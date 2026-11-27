@@ -236,6 +236,8 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 その後、通常producerが出した最初の2つの仕事ブロックを3ピアのRPCで確認した。blue 179 / DAA 89とblue 187 / DAA 93で双方とも `powAlgoId=6`。各ブロックからの `getVirtualChainFromBlock` は全ピアで削除0件かつ同一の選択後続を返した。run直下の `first-selected-work.json` にブロックhash、producerログのclaim ID、後続hashと各ピアの観測を保存。EXEC closeのsafe frontierはこの時点で引き続きDAA 0、停止理由は `frontierNotCovered`。
 
+DAA 107で、最初の仕事claim 2件のIDと受付ブロックを `getPalwClaimDetail` で照合し、同じtipの3ピアで全応答が一致した。同じtipで各ノードの容量ガードの直近スキャン値は24,555,520 / 18,132,992 / 18,128,896 B、ホスト実空き37,370,204,160 B。全3ピアの処理カウンタは214ブロック・245取引。元の観測値はrun直下の `work-claim-storage-observations.jsonl` に保存した。DAA 119の再照合でも2件ともprovisional、認証pending、割当済みの席は0。bind backstopは各DAA 689・693。この時点の観測では認証までの成否は未確定。
+
 Step 1・2 のv9起点を再確認。現行の `target/debug/examples/tb1-ready-fixture` に順に `--describe-paid-plan fow1-paid-qf1-v1 --quorum`、`NEW_CONFIG fow1-paid-qf1-v1 --quorum`、`--describe NEW_CONFIG fow1-paid-qf1-v1` を渡した。予定・実生成・再読込でgenesisと全予定項目が一致し、生成した8座席のbond・署名鍵・手数料入力は項目ごとに8種類だった。3コマンドと比較は終了0、設定と出力の使用量は412 KiB。EXEC窓は [65, 73, 200048]、PANEL窓は [240048, 300048, 600048]（順にclose blue、release開始DAA、終了DAA）。新規設定だけを生成したため、成熟cutは含まない。
 
 Step 4 の追加実測。下記「常駐holder 2プロセスの自動要求・応答とTCP収録」の初回配送設定で、現行の `target/debug/deps/kaspa_consensus-44da767ddc291312 private_registered_tb1_pending_freeze --ignored --test-threads=1 --nocapture` を実行した。登録tokenizerに `~/.local/share/misaka-t12-handoff/2026-11-22/inputs/misaka-revised-docs.93V32hbU/tokenizer.json`、`RUST_MIN_STACK=67108864` を指定。要求と応答の収録時のUTXOは52・53行で、Pruned新規同期後の応答側rootは `52906b3072aacc1db305d779b819c8f8071291726ed2f6c925ec76e5bd9f4d002d2e2da1cf095501e89c769eb8aaa3f47fbdbd273b0e29ea66449b5b1cea16e9`。再起動と往復reorgの照合、EndのCourt裁定まで14.44秒、終了0。ログはホスト上の `/tmp/misaka-qf1-holder.XT1cdzvG`。有償v9の自然成熟と同一受賞の最終試験は引き続き未実測。
