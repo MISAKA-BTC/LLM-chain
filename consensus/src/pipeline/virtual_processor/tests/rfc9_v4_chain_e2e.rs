@@ -155,21 +155,32 @@ impl Wallets {
         fee: u64,
         config: &Config,
     ) -> Transaction {
-        let (outpoint, entry) = self.0[card].clone();
-        let change = entry.amount - fee;
-        let mut tx = Transaction::new(
-            crate::constants::TX_VERSION,
-            vec![TransactionInput::new(outpoint, vec![], 0, 1)],
-            vec![TransactionOutput::new(change, card_payout_spk(card))],
-            0,
-            subnetwork,
-            0,
-            payload,
-        );
-        sign_spend(&mut tx, entry, card, config.params.storage_mass_parameter);
-        self.0[card] = (TransactionOutpoint::new(tx.id(), 0), UtxoEntry::new(change, card_payout_spk(card), 0, false));
+        let tx = signed_carrier(card, self.0[card].clone(), subnetwork, payload, fee, config);
+        self.0[card] = (TransactionOutpoint::new(tx.id(), 0), UtxoEntry::new(tx.outputs[0].value, card_payout_spk(card), 0, false));
         tx
     }
+}
+
+pub(super) fn signed_carrier(
+    card: usize,
+    (outpoint, entry): (TransactionOutpoint, UtxoEntry),
+    subnetwork: kaspa_consensus_core::subnets::SubnetworkId,
+    payload: Vec<u8>,
+    fee: u64,
+    config: &Config,
+) -> Transaction {
+    let change = entry.amount - fee;
+    let mut tx = Transaction::new(
+        crate::constants::TX_VERSION,
+        vec![TransactionInput::new(outpoint, vec![], 0, 1)],
+        vec![TransactionOutput::new(change, card_payout_spk(card))],
+        0,
+        subnetwork,
+        0,
+        payload,
+    );
+    sign_spend(&mut tx, entry, card, config.params.storage_mass_parameter);
+    tx
 }
 
 fn lifecycle_payload(object: Obj) -> Vec<u8> {
@@ -350,6 +361,116 @@ struct LeftBehind {
     executor_bond: TransactionOutpoint,
 }
 
+pub(super) fn floor_backend(chain: &T12Chain) -> Base0Backend {
+    let floor = chain.bundle.base_class_id;
+    let bundle = &chain.bundle;
+    let config = &chain.config;
+    Base0Backend::new(
+        misaka_palw_base0::classes::resolve_class_v1(
+            &bundle.court,
+            floor,
+            chain.tip_state().1.class(&floor).expect("the floor is registered").artifact_root,
+            &[],
+        )
+        .expect("the floor resolves from its registered root"),
+    )
+    .with_step_ladder_cap(bundle.court.max_step_leaf_count())
+    .with_prompt_ids_form(config.params.palw_prompt_ids_form_v1())
+}
+
+pub(super) fn floor_lane_objects(backend: &Base0Backend, floor: Hash64, payers: &[usize]) -> Vec<(usize, Obj, u64)> {
+    let evidence = misaka_palw_base0::e2e_drill::rc_free_prompt_evidence_v1(misaka_palw_base0::e2e_drill::PalwRcFamilyV1::Base0)
+        .expect("the floor drills its free-prompt lane");
+    let family = Obj::FamilyCertified {
+        evidence: Box::new(kaspa_consensus_core::palw_state_v2::PalwCertificationEvidenceV1::FreePrompt(evidence)),
+    };
+    let lane = Obj::ClassLaneCertified {
+        class_id: floor,
+        lane: kaspa_consensus_core::palw_state_v2::PalwCertifiedLaneV1::FreePrompt,
+        profile: Box::new(backend.profile().clone()),
+    };
+    // The family's drill evidence is above one block's mass: it rides as `ObjectChunk`s (ADR-0075 Decision 14), one carrier per
+    // block, each paying the group's slot rent and the certification's grading rent on top of its carriage; the completing chunk
+    // applies the `FamilyCertified`. Then the class's lane binding, on one carrier.
+    let rent = kaspa_consensus_core::palw_state_v2::palw_object_rent_ceiling_v1(&family);
+    let chunks = kaspa_consensus_core::palw_state_v2::palw_object_chunks_v1(&family)
+        .expect("the evidence chunks")
+        .expect("the evidence is above one carrier");
+    eprintln!("[rfc9-v4] 2a. the floor's FP family rides {} chunks (rent {rent})", chunks.len());
+
+    let mut objects: Vec<(usize, Obj, u64)> = chunks
+        .into_iter()
+        .enumerate()
+        .map(|(i, chunk)| {
+            let fee = CARRIER_FEE + rent + kaspa_consensus_core::palw_state_v2::palw_object_rent_ceiling_v1(&chunk);
+            (payers[i % payers.len()], chunk, fee)
+        })
+        .collect();
+    objects.push((CERTIFIER, lane, CARRIER_FEE));
+    objects
+}
+
+pub(super) fn signed_floor_capture(
+    chain: &T12Chain,
+    backend: &Base0Backend,
+) -> (kaspa_consensus_core::palw_freeprompt_v3::PalwFpCommitmentTxPayloadV3, Vec<u8>) {
+    let domain = network_domain(&chain.config);
+    let floor = chain.bundle.base_class_id;
+    use kaspa_consensus_core::palw_fp_execution_v3::palw_fp_commitment_from_context_v3;
+    use kaspa_consensus_core::palw_freeprompt_v3::{
+        PALW_FP_PRIVACY_PUBLIC_DA, PALW_FP_PROMPT_MODE_USER, PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT, PALW_FP_V3_VERSION,
+        PalwFpCommitmentTxPayloadV3, PalwFreePromptJobV3, fp_claim_id_v3, palw_fp_capture_encode_v1,
+    };
+    let executor_bond = chain.bonds[EXECUTOR].0;
+    let facts = chain.ctx.consensus.palw_producer_facts_v2(floor, Some(executor_bond)).expect("a V2 network answers");
+    let operator_id = facts.bond.as_ref().expect("a genesis card is a bond").operator_id;
+    let sink = chain.sink();
+    let daa = chain.daa_of(sink);
+    let ids: Vec<u32> = vec![3, 5, 8, 13];
+    let prompt: Vec<usize> = ids.iter().map(|t| *t as usize).collect();
+    let n_ctx = backend.profile().n_ctx;
+    let job = PalwFreePromptJobV3 {
+        version: PALW_FP_V3_VERSION,
+        network_domain: domain,
+        class_id: floor,
+        executor_bond,
+        executor_pubkey: card_pubkey(EXECUTOR),
+        operator_id,
+        anchor_block: sink,
+        anchor_daa: daa,
+        job_nonce: [0x49; 32],
+        tokenizer_id: Hash64::default(),
+        prompt_token_ids_hash: kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_commitment_v1(
+            backend.prompt_ids_form(),
+            &ids,
+        )
+        .expect("a short prompt commits"),
+        prompt_tokens: ids.len() as u32,
+        decode_token_limit: n_ctx - ids.len() as u32,
+        max_context_tokens: n_ctx,
+        privacy_mode: PALW_FP_PRIVACY_PUBLIC_DA,
+        prompt_mode: PALW_FP_PROMPT_MODE_USER,
+        sampling_seed: kaspa_consensus_core::palw_decode_select_v2::PALW_DECODE_SEED_GREEDY,
+        temperature_q: kaspa_consensus_core::palw_decode_select_v2::PALW_DECODE_TEMPERATURE_GREEDY,
+        decode: None,
+        tail: None,
+    };
+    let run = backend.execute_free_prompt(&job, &prompt).expect("the floor runs a caller's prompt");
+    let context = backend.capture_shape(&run.outcome.material).expect("the capture has a shape").job_context;
+    let commitment = palw_fp_commitment_from_context_v3(&job, &context, &run, daa + facts.min_trace_retention_daa)
+        .expect("the run becomes a commitment");
+    let claim_id = fp_claim_id_v3(&commitment);
+
+    let material = palw_fp_capture_encode_v1(&job, &ids, &run.outcome.material);
+    let payload = PalwFpCommitmentTxPayloadV3 {
+        version: PALW_FP_V3_VERSION,
+        commitment: commitment.clone(),
+        prompt_token_ids: ids.clone(),
+        signature: sign(EXECUTOR, claim_id.as_byte_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT),
+    };
+    (payload, material)
+}
+
 #[tokio::test]
 async fn rfc9_v4_chain_e2e_the_offline_miner_is_paid_by_another_builders_block() {
     kaspa_core::log::try_init_logger("warn");
@@ -427,46 +548,10 @@ async fn rfc9_v4_chain_e2e_the_offline_miner_is_paid_by_another_builders_block()
     }
 
     // ---- 2a. the floor's free-prompt lane is published on chain (t46g: genesis certifies it in params, not in state) -------------------
-    let backend = Base0Backend::new(
-        misaka_palw_base0::classes::resolve_class_v1(
-            &bundle.court,
-            floor,
-            chain.tip_state().1.class(&floor).expect("the floor is registered").artifact_root,
-            &[],
-        )
-        .expect("the floor resolves from its registered root"),
-    )
-    .with_step_ladder_cap(bundle.court.max_step_leaf_count())
-    .with_prompt_ids_form(config.params.palw_prompt_ids_form_v1());
+    let backend = floor_backend(&chain);
     {
-        let evidence = misaka_palw_base0::e2e_drill::rc_free_prompt_evidence_v1(misaka_palw_base0::e2e_drill::PalwRcFamilyV1::Base0)
-            .expect("the floor drills its free-prompt lane");
-        let family = Obj::FamilyCertified {
-            evidence: Box::new(kaspa_consensus_core::palw_state_v2::PalwCertificationEvidenceV1::FreePrompt(evidence)),
-        };
-        let lane = Obj::ClassLaneCertified {
-            class_id: floor,
-            lane: kaspa_consensus_core::palw_state_v2::PalwCertifiedLaneV1::FreePrompt,
-            profile: Box::new(backend.profile().clone()),
-        };
-        // The family's drill evidence is above one block's mass: it rides as `ObjectChunk`s (ADR-0075 Decision 14), one carrier per
-        // block, each paying the group's slot rent and the certification's grading rent on top of its carriage; the completing chunk
-        // applies the `FamilyCertified`. Then the class's lane binding, on one carrier.
-        let rent = kaspa_consensus_core::palw_state_v2::palw_object_rent_ceiling_v1(&family);
-        let chunks = kaspa_consensus_core::palw_state_v2::palw_object_chunks_v1(&family)
-            .expect("the evidence chunks")
-            .expect("the evidence is above one carrier");
-        eprintln!("[rfc9-v4] 2a. the floor's FP family rides {} chunks (rent {rent})", chunks.len());
         let payers = [CERTIFIER, 0, 2, 4, 6, 7];
-        let mut objects: Vec<(usize, Obj, u64)> = chunks
-            .into_iter()
-            .enumerate()
-            .map(|(i, chunk)| {
-                let fee = CARRIER_FEE + rent + kaspa_consensus_core::palw_state_v2::palw_object_rent_ceiling_v1(&chunk);
-                (payers[i % payers.len()], chunk, fee)
-            })
-            .collect();
-        objects.push((CERTIFIER, lane, CARRIER_FEE));
+        let objects = floor_lane_objects(&backend, floor, &payers);
         for (i, (payer, object, fee)) in objects.into_iter().enumerate() {
             if i > 0 && i % payers.len() == 0 {
                 chain.heartbeat(ttpb, Vec::new()).await;
@@ -488,53 +573,12 @@ async fn rfc9_v4_chain_e2e_the_offline_miner_is_paid_by_another_builders_block()
     // ---- 2b. the executor: run, publish, claim, authorize — then offline --------------------------------------------------------------
     let left_behind = {
         use kaspa_consensus_core::palw_evidence_v1::EvidenceManifestV1;
-        use kaspa_consensus_core::palw_fp_execution_v3::palw_fp_commitment_from_context_v3;
-        use kaspa_consensus_core::palw_freeprompt_v3::{
-            PALW_FP_PRIVACY_PUBLIC_DA, PALW_FP_PROMPT_MODE_USER, PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT, PALW_FP_V3_VERSION,
-            PalwFpCommitmentTxPayloadV3, PalwFreePromptJobV3, fp_claim_id_v3, palw_fp_capture_encode_v1,
-        };
-        let executor_bond = bonds[EXECUTOR].0;
-        let facts = chain.ctx.consensus.palw_producer_facts_v2(floor, Some(executor_bond)).expect("a V2 network answers");
-        let operator_id = facts.bond.as_ref().expect("a genesis card is a bond").operator_id;
-        let sink = chain.sink();
-        let daa = chain.daa_of(sink);
-        let ids: Vec<u32> = vec![3, 5, 8, 13];
-        let prompt: Vec<usize> = ids.iter().map(|t| *t as usize).collect();
-        let n_ctx = backend.profile().n_ctx;
-        let job = PalwFreePromptJobV3 {
-            version: PALW_FP_V3_VERSION,
-            network_domain: domain,
-            class_id: floor,
-            executor_bond,
-            executor_pubkey: card_pubkey(EXECUTOR),
-            operator_id,
-            anchor_block: sink,
-            anchor_daa: daa,
-            job_nonce: [0x49; 32],
-            tokenizer_id: Hash64::default(),
-            prompt_token_ids_hash: kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_commitment_v1(
-                backend.prompt_ids_form(),
-                &ids,
-            )
-            .expect("a short prompt commits"),
-            prompt_tokens: ids.len() as u32,
-            decode_token_limit: n_ctx - ids.len() as u32,
-            max_context_tokens: n_ctx,
-            privacy_mode: PALW_FP_PRIVACY_PUBLIC_DA,
-            prompt_mode: PALW_FP_PROMPT_MODE_USER,
-            sampling_seed: kaspa_consensus_core::palw_decode_select_v2::PALW_DECODE_SEED_GREEDY,
-            temperature_q: kaspa_consensus_core::palw_decode_select_v2::PALW_DECODE_TEMPERATURE_GREEDY,
-            decode: None,
-            tail: None,
-        };
-        let run = backend.execute_free_prompt(&job, &prompt).expect("the floor runs a caller's prompt");
-        let context = backend.capture_shape(&run.outcome.material).expect("the capture has a shape").job_context;
-        let commitment = palw_fp_commitment_from_context_v3(&job, &context, &run, daa + facts.min_trace_retention_daa)
-            .expect("the run becomes a commitment");
-        let claim_id = fp_claim_id_v3(&commitment);
-
-        // The material, to the independent providers, read back verified — BEFORE the claim goes on chain.
-        let material = palw_fp_capture_encode_v1(&job, &ids, &run.outcome.material);
+        let (payload, material) = signed_floor_capture(&chain, &backend);
+        let commitment = &payload.commitment;
+        let job = &commitment.job;
+        let claim_id = kaspa_consensus_core::palw_freeprompt_v3::fp_claim_id_v3(commitment);
+        let executor_bond = job.executor_bond;
+        let daa = job.anchor_daa;
         let chunks = misaka_palw_remote::evidence::fs::chunk_material(&material, 64 << 10);
         let manifest = EvidenceManifestV1::build(
             domain,
@@ -553,12 +597,6 @@ async fn rfc9_v4_chain_e2e_the_offline_miner_is_paid_by_another_builders_block()
         assert_eq!(report.verified_copies(), 2);
 
         // The claim, on a 0x4a carrier funded from the executor's own float.
-        let payload = PalwFpCommitmentTxPayloadV3 {
-            version: PALW_FP_V3_VERSION,
-            commitment: commitment.clone(),
-            prompt_token_ids: ids.clone(),
-            signature: sign(EXECUTOR, claim_id.as_byte_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT),
-        };
         let tx = wallets.carrier(
             EXECUTOR,
             kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_FP_COMMITMENT,

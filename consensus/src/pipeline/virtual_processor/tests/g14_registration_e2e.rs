@@ -2189,6 +2189,13 @@ pub(super) fn common_registration_candidate(
     root: Hash64,
     activation_daa: u64,
 ) -> Obj {
+    common_registration_candidate_for_card(parts, state, class, root, activation_daa, 2)
+}
+
+pub(super) fn common_registration_candidate_for_card(
+    parts: &(Config, PalwConsensusParamsV2, Premine, Premine), state: &PalwChainStateV2,
+    class: PalwTirClassV1, root: Hash64, activation_daa: u64, card: usize,
+) -> Obj {
     let env = Env::over(parts.clone());
-    signed(&env, state, &Spec { class, root, card: 2, share: 0, activation_daa })
+    signed(&env, state, &Spec { class, root, card, share: 0, activation_daa })
 }

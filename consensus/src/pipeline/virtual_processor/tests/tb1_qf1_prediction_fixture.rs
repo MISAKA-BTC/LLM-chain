@@ -20,6 +20,10 @@ fn increment(t: u32) -> i16 {
 }
 
 pub(super) fn artifact(path: &Path) -> (TirArtifactV1, u16) {
+    artifact_with_token(path, 11)
+}
+
+pub(super) fn artifact_with_token(path: &Path, positive_token: u32) -> (TirArtifactV1, u16) {
     let mut p = ProgramBuilder::new(VOCAB, HISTORY_BOUND_V1_SMALL);
     let table = p.param("token_increment", DType::I16, &[VOCAB], false);
     let signs = p.param("logit_sign", DType::I8, &[VOCAB], false);
@@ -70,7 +74,7 @@ pub(super) fn artifact(path: &Path) -> (TirArtifactV1, u16) {
                 0 => (0..VOCAB).flat_map(|id| increment(id).to_le_bytes()).collect(),
                 1 => (0..VOCAB)
                     .map(|id| match id {
-                        7 | 11 => 1,
+                        id if id == 7 || id == positive_token => 1,
                         151643 | 151645 => 255,
                         _ => 0,
                     })

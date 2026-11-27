@@ -21,6 +21,109 @@ async fn publish_transactions(rig: &mut Rig, txs: Vec<Transaction>) -> Hash64 {
     block.hash()
 }
 
+fn launch_float(rig: &Rig, card: usize, minimum: u64) -> (TransactionOutpoint, UtxoEntry) {
+    use kaspa_consensus_core::palw_state_v2::PalwBondKeyV2;
+    let state = rig.chain.tip_state().1;
+    rig.api().get_virtual_utxos(None, 1_000_000, false).into_iter().filter(|(point, entry)| {
+        !entry.is_coinbase && entry.script_public_key == card_payout_spk(card) && entry.amount > minimum
+            && state.bond(&PalwBondKeyV2(*point)).is_none()
+    }).max_by_key(|(_, entry)| entry.amount).expect("available unbonded carrier float")
+}
+
+async fn buy_launch_position(rig: &mut Rig, model: Hash64) -> u128 {
+    use kaspa_consensus_core::{
+        palw_model_market_v1::moe3::trade::Creator,
+        palw_state_v2::moe3_order::{Order, Side},
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::{TransactionInput, TransactionOutput},
+    };
+    let card = 6;
+    let gross = 10_000_000;
+    let fee = 2_000_000;
+    let (_, state) = rig.chain.tip_state();
+    let bond = rig.chain.bonds[card];
+    let payer = state.bond(&bond).unwrap().payout_payload;
+    let expected = state.moe3_market(model).unwrap().buy_atoms(gross, Creator::Genesis).unwrap();
+    let old = state.moe3_position_atoms(model, bond);
+    let order = Order {
+        genesis: rig.config.params.genesis.hash, model, bond: Some(bond),
+        deadline: state.last_point().unwrap().daa_score + 8,
+        side: Side::Buy { gross, min_atoms: expected.atoms, sink_index: 1 },
+    };
+    let (point, entry) = launch_float(rig, card, gross + fee);
+    let mut tx = Transaction::new(
+        crate::constants::TX_VERSION, vec![TransactionInput::new(point, vec![], 0, 1)],
+        vec![TransactionOutput::new(entry.amount - gross - fee, card_payout_spk(card)), TransactionOutput::new(gross, order.sink(payer))],
+        0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, order.payload(),
+    );
+    sign_spend(&mut tx, entry, card, rig.config.params.storage_mass_parameter);
+    publish_transactions(rig, vec![tx]).await;
+    publish(rig, vec![]).await;
+    let (_, state) = rig.chain.tip_state();
+    assert_eq!(state.moe3_market(model), Some(expected.after));
+    assert_eq!(state.moe3_position_atoms(model, bond), old + expected.atoms);
+    old + expected.atoms
+}
+
+/// Fund the same signed BASE0 carrier as the RFC-0009 redemption fixture from
+/// the selected ledger. Use this rig's native template clock, including its EVM head.
+async fn open_launch_receipt(rig: &mut Rig, directory: &std::path::Path) -> Hash64 {
+    use crate::pipeline::virtual_processor::tests::rfc9_v4_chain_e2e::{floor_backend, floor_lane_objects, signed_carrier, signed_floor_capture};
+    use kaspa_consensus_core::subnets::{SUBNETWORK_ID_PALW_FP_COMMITMENT, SUBNETWORK_ID_PALW_LIFECYCLE};
+    use kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2;
+    let floor = rig.bundle.base_class_id;
+    let backend = floor_backend(&rig.chain);
+    let fund = |rig: &Rig, card: usize, subnet, bytes, fee| {
+        signed_carrier(card, launch_float(rig, card, fee), subnet, bytes, fee, &rig.config)
+    };
+    let (tip, state) = rig.chain.tip_state();
+    let derived = rig.config.params.palw_fp_derived_work_active_at(rig.chain.daa_of(tip));
+    let frozen = rig.bundle.state.fp_certified_classes().is_some_and(|classes| classes.contains(&floor));
+    let certified = state.fp_lane_certification(&floor).is_some();
+    if (!frozen && !certified) || (derived && state.fp_work_profile_of(&floor).is_none()) {
+        for (card, object, fee) in floor_lane_objects(&backend, floor, &[1, 0, 2, 4, 6, 7]) {
+            if certified && !matches!(&object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassLaneCertified { .. }) {
+                continue;
+            }
+            let bytes = borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap();
+            let carrier = fund(rig, card, SUBNETWORK_ID_PALW_LIFECYCLE, bytes, fee);
+            let id = carrier.id();
+            let block = publish_transactions(rig, vec![carrier]).await;
+            assert!(rig.api().get_block(block).unwrap().transactions.iter().any(|tx| tx.id() == id));
+            publish(rig, vec![]).await;
+        }
+    }
+    let state = rig.chain.tip_state().1;
+    assert!(frozen || state.fp_lane_certification(&floor).is_some());
+    assert!(!derived || state.fp_work_profile_of(&floor).is_some());
+    let (payload, material) = signed_floor_capture(&rig.chain, &backend);
+    let id = kaspa_consensus_core::palw_freeprompt_v3::fp_claim_id_v3(&payload.commitment);
+    std::fs::write(directory.join(format!("{id}.material")), material).unwrap();
+    let carrier = fund(rig, 3, SUBNETWORK_ID_PALW_FP_COMMITMENT, borsh::to_vec(&payload).unwrap(), 50_000_000);
+    let block = publish_transactions(rig, vec![carrier]).await;
+    publish(rig, vec![]).await;
+    let state = rig.chain.tip_state().1;
+    let claim = state.claim(&id).unwrap_or_else(|| panic!("FP carrier in {block} did not open claim {id}"));
+    assert!(matches!(&claim.source, PalwClaimSourceV2::FreePrompt { quanta, spent } if *quanta > 0 && spent.is_empty()));
+    let delay = rig.bundle.panel.anchor_delay();
+    let slot = claim.bind_base_daa() + delay;
+    for _ in 0..4 * delay + 400 {
+        let (tip, state) = rig.chain.tip_state();
+        if state.panel(&id).is_some() || rig.chain.daa_of(tip) >= slot {
+            break;
+        }
+        publish(rig, vec![]).await;
+    }
+    if rig.chain.tip_state().1.panel(&id).is_none() {
+        assert!(rig.chain.daa_of(rig.chain.sink()) >= slot);
+        let step = rig.config.params.target_time_per_block();
+        let anchor = rig.chain.real_attempt(7, step).await;
+        assert!(rig.chain.tip_state().1.claim(&anchor.claim).is_some());
+    }
+    assert!(rig.chain.tip_state().1.panel(&id).is_some(), "FP claim requires actual Panel duties");
+    id
+}
+
 #[tokio::test]
 async fn common_model_registration_creates_one_market_without_measurement() {
     check_common_model_registration(None).await;
@@ -45,9 +148,14 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     )
     .unwrap();
     let (plan, terms) = mad2_registered_qf1::enrollment_for_policy(0, safety);
+    let wire = std::env::var_os("MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD").is_some();
     let mut parts = parts_custom(Some(FENCE), false, |params| {
         let base = params.genesis.clone();
         arm_private_registration(params, true);
+        if wire {
+            use kaspa_consensus_core::config::params::{ForkActivation, PALW_T12_G14_GATE_C_ATTESTOR_LIABILITY_ENTRY};
+            (PALW_T12_G14_GATE_C_ATTESTOR_LIABILITY_ENTRY.set)(params, Some(ForkActivation::new(1)));
+        }
         params.genesis =
             kaspa_consensus_core::palw_g14_gates_v1::palw_private_common_admission_genesis(&base, &plan, panel.id()).unwrap();
     });
@@ -55,7 +163,6 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         unreachable!()
     };
     parts.1 = bundle.clone();
-    let wire = std::env::var_os("MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD").is_some();
     if wire {
         assert!(std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").is_some(), "use the scratch volume sampler");
         parts.0.is_archival = true;
@@ -440,13 +547,49 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     assert_eq!(after.effective_common_admission(identity.class), Some(approved));
     assert_eq!(after.moe3_market(identity.class), expired.moe3_market(identity.class));
 
+    // Keep the retired model's historical record and a distinct model's active
+    // registrant collateral on the same ledger. Its sampled weights, class,
+    // proposal and funding bond are independent.
+    let launch_assets = if wire {
+        let (artifact, norm) = prediction::artifact_with_token(&dir.path().join("surviving.palwtir"), 12);
+        let id = prediction::bind(&artifact, norm).identity();
+        assert_ne!(id.class, identity.class);
+        let (_, current) = rig.chain.tip_state();
+        let now = current.last_point().unwrap().daa_score;
+        let object = crate::pipeline::virtual_processor::tests::g14_registration_e2e::common_registration_candidate_for_card(
+            &parts, &current, artifact.class().unwrap(), id.inventory, now + 200, 3);
+        let other = AdmissionProposal {
+            proposal_id: Hash64::from_u64_word(827), generation: 1, model: id.class,
+            artifact_root: id.inventory, descriptor: id.descriptor, registration_ref: registration::registration_ref(&object).unwrap(),
+            readout: prediction::readout_metadata(norm, b"unit scale"), deadline_exclusive: now + 100, ..proposal
+        };
+        let anchor = publish(&mut rig, vec![other.evidence_payload().unwrap(), registration::candidate_payload(&object).unwrap()]).await;
+        let ballot = OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &other, anchor).unwrap();
+        let signatures = keys[..3].iter().enumerate().map(|(i, key)|
+            ballot.sign_vote(rig.api().as_ref(), dir.path(), i as u32, key, Vote::Yes, [69; 32]).unwrap()
+        ).collect::<Vec<_>>();
+        let rows = signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+        let block = publish(&mut rig, vec![ballot.assigned_quorum_payload(Vote::Yes, &rows).unwrap()]).await;
+        assert_eq!(ballot.read_quorum(rig.api().as_ref(), block, block, Vote::Yes, &rows).unwrap(), Vote::Yes);
+        let request = borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap();
+        publish(&mut rig, vec![request]).await;
+        publish(&mut rig, vec![]).await;
+        let (_, current) = rig.chain.tip_state();
+        assert!(current.bmr1_registrant_lot(id.class).unwrap().remaining > 0);
+        let position = buy_launch_position(&mut rig, genesis_model).await;
+        let receipt = open_launch_receipt(&mut rig, dir.path()).await;
+        Some((id.class, receipt, position))
+    } else {
+        None
+    };
+    let (review_parent, after) = rig.chain.tip_state();
     // Execute a fresh terminal vote through a real template and native acceptance.
     let terms = review::Terms {
         action: review::Action::Open,
         case_id: Hash64::from_u64_word(804),
         model: identity.class,
         artifact: identity.inventory,
-        parent: attempted,
+        parent: review_parent,
         predecessor: Some(after.retirement_review(identity.class).unwrap().block),
         sequence: 3,
         deadline: after.last_point().unwrap().daa_score + 40,
@@ -510,10 +653,17 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 assert_eq!(state.moe3_market(genesis_model), before.moe3_market(genesis_model));
                 assert_eq!(state.moe3_market(identity.class),
                     if terminal_selected { None } else { before.moe3_market(identity.class) });
+                let (survivor, receipt, position) = launch_assets.unwrap();
+                assert_eq!(state.moe3_position_atoms(genesis_model, rig.chain.bonds[6]), position);
+                assert!(state.moe3_market(survivor).is_some() && state.bmr1_registrant_lot(survivor).unwrap().remaining > 0);
+                assert!(state.panel(&receipt).is_some());
+                let pending = state.claim(&receipt).unwrap();
+                assert!(matches!(&pending.source, kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2::FreePrompt { quanta, spent } if spent.len() < *quanta as usize));
                 let opening = state.bmr1_opening_assets(terms.case_id).unwrap();
                 assert_eq!(before.bmr1_opening_assets(terms.case_id), Some(opening));
                 let backing = state.bond(&lot.funding).unwrap();
                 serde_json::json!({
+                    "positionAtoms": position.to_string(), "liveRegisteredModel": survivor, "outstandingReceipt": receipt,
                     "retirementSelected": terminal_selected, "caseId": terms.case_id, "model": identity.class,
                     "openingBlock": opening.review.block, "deadline": terms.deadline, "retirementBlock": terminal,
                     "registrantLotIndex": lot.index, "funding": lot.funding.0, "collateral": backing.collateral,
