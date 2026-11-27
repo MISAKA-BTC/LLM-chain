@@ -9,7 +9,7 @@ import socket
 import subprocess
 import sys
 
-from palw_devnet_volume import volume_writer
+from palw_devnet_volume import S3_FREE_FLOOR, live_free_floor, volume_writer
 from protected_private_registration_run import RegistrationWorkflow, registration_peer, studio_peer_plan, write_new
 from rfc12_acceptance_observe import sha256_file
 
@@ -189,13 +189,13 @@ def main():
     parser.add_argument('--settlement-budget', nargs=2, type=int, metavar=('SECONDS', 'MIN_FREE_BYTES'),
                         help='resume one validated award payout, stopping at either limit')
     parser.add_argument('--max-volume-growth-bytes', type=int,
-                        help='stop bounded settlement when observed host free space drops by this many bytes')
+                        help='stop the live run when observed host free space drops by this many bytes')
     parser.add_argument('--resume-node', type=Path, help='resume on a rebuilt private node, recording its path and SHA-256')
     parser.add_argument('--resume-gateway', type=Path, help='use a rebuilt local gateway for a new Studio request on a registered snapshot')
     parser.add_argument('--after-ticket-loss', action='store_true', help='run a new Studio job on the existing ledger after a confirmed terminal loss')
     args = parser.parse_args()
-    if args.max_volume_growth_bytes is not None and (not args.settlement_budget or args.max_volume_growth_bytes <= 0):
-        parser.error('--max-volume-growth-bytes requires bounded settlement and a positive limit')
+    if args.max_volume_growth_bytes is not None and (args.command != 'up' or args.max_volume_growth_bytes <= 0):
+        parser.error('--max-volume-growth-bytes requires up and a positive limit')
     if args.after_ticket_loss and (args.command != 'up' or not (args.home / 'current').is_file()):
         parser.error('--after-ticket-loss requires up on an existing private home')
     if args.resume_gateway is not None and args.command != 'up':
@@ -220,6 +220,10 @@ def main():
         if args.min_free_bytes < 0:
             parser.error('min-free-bytes must be nonnegative')
         home = args.home.resolve()
+        if args.command in ('up', 'init') and args.short_award:
+            args.min_free_bytes = max(args.min_free_bytes, S3_FREE_FLOOR)
+        if args.command == 'up' and (home / 'run.json').is_file():
+            args.min_free_bytes = live_free_floor(read(home / 'run.json'), args.min_free_bytes)
         if (args.command in ('test','restore')) != bool(args.scenario):
             parser.error('test requires a scenario and restore requires a snapshot ID')
         if args.command == 'storage':
@@ -265,7 +269,7 @@ def main():
                         if not bytes.fromhex(cfg['registration']['salt']).startswith(expected):
                             raise ValueError('the existing home belongs to a different genesis profile')
                     return serve(home, cfg, args.resume_node, args.resume_gateway, after_ticket_loss=args.after_ticket_loss,
-                                 settlement_budget=args.settlement_budget, max_volume_growth=args.max_volume_growth_bytes)
+                                 settlement_budget=args.settlement_budget, max_volume_growth=args.max_volume_growth_bytes, minimum_free=args.min_free_bytes)
             out = control(home, args.scenario or args.command, args.prompt)
             return wait_command(home, out, args.scenario or args.command)
         if args.online or args.command == 'diagnose':

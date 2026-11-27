@@ -41,6 +41,30 @@ class DevnetTests(unittest.TestCase):
                 self.assertIsNone(settlement_stop_reason(home, float('inf'), 90, 98))
                 self.assertIn('growth budget', settlement_stop_reason(home, float('inf'), 90, 99))
 
+    def test_normal_s3_run_enforces_floor_and_growth_while_peers_are_active(self):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from palw_devnet_run import serve
+        from palw_devnet_volume import S3_FREE_FLOOR
+
+        cfg = {'node': 'unused', 'registration': {'salt': b'MISAKA/TFO3/S3/test'.hex()}}
+        def pending(cfg, out, registered, **kwargs):
+            out.mkdir()
+            time.sleep(4)
+            self.fail('volume watcher did not stop the run')
+
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_run.verify_inputs'), patch('palw_devnet_run.resume_options', return_value={}):
+            home = Path(tmp)
+            with patch('palw_devnet_run.shutil.disk_usage', return_value=SimpleNamespace(free=S3_FREE_FLOOR - 1)), patch('palw_devnet_run.run') as runner:
+                with self.assertRaisesRegex(ValueError, str(S3_FREE_FLOOR)):
+                    serve(home, cfg, minimum_free=1)
+                runner.assert_not_called()
+            samples = [SimpleNamespace(free=S3_FREE_FLOOR + delta) for delta in (100, 100, 90)]
+            with patch('palw_devnet_run.shutil.disk_usage', side_effect=samples), patch('palw_devnet_run.run', pending):
+                self.assertEqual(serve(home, cfg, max_volume_growth=10), 130)
+            self.assertIn('growth budget reached', json.loads(next(home.glob('run-*/exit.json')).read_text())['reason'])
+
     def test_settled_run_is_terminal_before_creating_a_successor(self):
         from unittest.mock import patch
         from palw_devnet_run import serve

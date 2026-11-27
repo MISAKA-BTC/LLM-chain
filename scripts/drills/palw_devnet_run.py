@@ -13,6 +13,7 @@ from protected_private_registration_run import (
     receipt_checkpoint, resume_admitted_studio, resume_receipt_settlement,
     run, warmup_checkpoint, write_new,
 )
+from palw_devnet_volume import live_free_floor
 from palw_devnet_live import observe
 from palw_devnet_assignment import ensure_assignment
 from palw_devnet_studio import can_resume_committed, resume_committed, run_queue
@@ -139,23 +140,26 @@ def settlement_stop_reason(home, deadline, minimum_free, growth_floor=None):
     try:
         free = shutil.disk_usage(home).free
     except OSError as error:
-        return f'cannot measure settlement volume: {error}'
+        return f'cannot measure devnet volume: {error}'
     if growth_floor is not None and free <= growth_floor:
-        return f'settlement volume growth budget reached: {free} bytes free, stop threshold {growth_floor}'
+        return f'devnet volume growth budget reached: {free} bytes free, stop threshold {growth_floor}'
     if free < minimum_free:
-        return f'settlement volume has {free} bytes free, requires {minimum_free}'
+        return f'devnet volume has {free} bytes free, requires {minimum_free}'
     return None
 
 
-def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss=False, settlement_budget=None, max_volume_growth=None):
+def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss=False, settlement_budget=None, max_volume_growth=None, minimum_free=0):
     growth_floor = None
-    if max_volume_growth is not None and (not settlement_budget or max_volume_growth <= 0):
-        raise ValueError('a positive volume growth budget requires bounded settlement')
+    deadline = float('inf')
+    if max_volume_growth is not None and max_volume_growth <= 0:
+        raise ValueError('volume growth budget must be positive')
     if settlement_budget:
-        seconds, minimum_free = settlement_budget
-        if min(seconds, minimum_free) <= 0 or after_ticket_loss:
+        seconds, settlement_free = settlement_budget
+        minimum_free = max(minimum_free, settlement_free)
+        if min(seconds, settlement_free) <= 0 or after_ticket_loss:
             raise ValueError('settlement budget requires positive limits and an existing award')
         deadline = time.monotonic() + seconds
+    minimum_free = live_free_floor(cfg, minimum_free)
     with (home / 'owner.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)
@@ -198,7 +202,7 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
         def stop_requested():
             nonlocal stop_reason
             while not stopped.wait(.5):
-                if settlement_budget:
+                if minimum_free or max_volume_growth:
                     stop_reason = settlement_stop_reason(home, deadline, minimum_free, growth_floor)
                 if stop_reason or (out / 'down.request').exists():
                     os.kill(os.getpid(), signal.SIGINT)
@@ -244,8 +248,8 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             initial_free = shutil.disk_usage(home).free
             growth_floor = initial_free - max_volume_growth
             if growth_floor < minimum_free:
-                raise ValueError(f'settlement volume has {initial_free} bytes free, needs {max_volume_growth} above reserve {minimum_free}')
-        if settlement_budget:
+                raise ValueError(f'devnet volume has {initial_free} bytes free, needs {max_volume_growth} above reserve {minimum_free}')
+        if minimum_free or max_volume_growth:
             reason = settlement_stop_reason(home, deadline, minimum_free)
             if reason:
                 raise ValueError(reason)

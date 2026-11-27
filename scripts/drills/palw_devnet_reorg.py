@@ -11,7 +11,7 @@ import time
 
 from misaka_wrpc_json import WsRpc
 from palw_devnet import peers
-from palw_devnet_volume import volume_writer
+from palw_devnet_volume import S3_FREE_FLOOR, volume_writer
 from palw_devnet_run import latest
 from palw_devnet_spent import check_consumed
 from palw_devnet_snapshot import copy_stopped_tree, inventory
@@ -106,9 +106,6 @@ def accounting(clients, expected, sink, claim, receipt, payouts, quantum, *, pen
     require(all(chain_identity(c, expected)[1] == stamp for c, stamp in zip(clients, stamps)),
             'branch generation moved during accounting')
     return dict(sink=sink, roots=roots, spentIndices=spends, settlement=settlement)
-
-
-S3_FREE_FLOOR = 12 << 30
 
 
 def run(home, snapshot, output, base, registered, validator, *, pending=False, award_audit=None):

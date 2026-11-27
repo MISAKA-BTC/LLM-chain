@@ -8,6 +8,14 @@ import shutil
 import sys
 
 
+S3_FREE_FLOOR = 12 << 30
+
+
+def live_free_floor(config, requested):
+    salt = bytes.fromhex(config.get('registration', {}).get('salt', ''))
+    return max(S3_FREE_FLOOR, requested) if salt.startswith(b'MISAKA/TFO3/S3/') else requested
+
+
 @contextmanager
 def volume_writer(destination, minimum_free, peak_growth=0):
     if min(minimum_free, peak_growth) < 0:
