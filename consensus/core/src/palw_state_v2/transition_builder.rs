@@ -667,10 +667,13 @@ impl<'a> TransitionBuilder<'a> {
     /// **ADR-0056 Decision 3: take the registry's price, or give it back.** One function for both
     /// directions so the two can never disagree about the amount — the reservation is the
     /// parameter's value at the moment it is taken, and release subtracts exactly that.
-    pub(super) fn move_registration_exposure(&mut self, bond: PalwBondKeyV2, take: bool) -> Result<(), PalwStateV2Error> {
+    pub(super) fn move_registration_exposure(&mut self, model: Hash64, bond: PalwBondKeyV2, daa: u64, take: bool) -> Result<(), PalwStateV2Error> {
         let amount = self.params.registration_exposure_sompi() as u128;
         if amount == 0 {
             return Ok(()); // Decision 3 is off on this network.
+        }
+        if self.extras.private_common_admission {
+            super::bmr1::registration_exposure(self, model, bond, daa, take)?;
         }
         let current = self.state.registration_exposure.get(&bond).copied().unwrap_or(0);
         let next = if take {

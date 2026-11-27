@@ -1,0 +1,198 @@
+//! BMR1 purpose-specific collateral. The caller obtains the source and its
+//! unencumbered balance from accepted funding, and journals the source, lot
+//! and debit together. Amounts are MISAKA sompi.
+pub mod market;
+
+use crate::Hash64;
+use crate::palw_state_v2::PalwBondKeyV2;
+use borsh::{BorshDeserialize, BorshSerialize};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub enum Purpose {
+    Registrant,
+    Mining,
+    Panel,
+    GateC,
+}
+
+impl Purpose {
+    pub fn subject_to_retirement(self) -> bool {
+        matches!(self, Self::Registrant | Self::Mining)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct Source {
+    pub funding: PalwBondKeyV2,
+    pub owner: Hash64,
+    pub reserved: u64,
+    pub sequence: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct Lot {
+    pub funding: PalwBondKeyV2,
+    pub owner: Hash64,
+    pub index: u64,
+    pub model: Hash64,
+    pub purpose: Purpose,
+    pub remaining: u64,
+    pub liability_until: Option<u64>,
+    pub held: bool,
+    pub sequence: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    InsufficientCollateral,
+    WrongSource,
+    StaleSequence,
+    Held,
+    Overflow,
+}
+
+impl Source {
+    /// `backing` is the current net collateral after subtracting obligations
+    /// outside this source's purpose ledger. The index is never recycled.
+    pub fn reserve(
+        self,
+        backing: u64,
+        model: Hash64,
+        purpose: Purpose,
+        amount: u64,
+        liability_until: Option<u64>,
+    ) -> Result<(Self, Lot), Refusal> {
+        let reserved = self.reserved.checked_add(amount).ok_or(Refusal::Overflow)?;
+        if amount == 0 || reserved > backing {
+            return Err(Refusal::InsufficientCollateral);
+        }
+        let sequence = self.sequence.checked_add(1).ok_or(Refusal::Overflow)?;
+        let lot = Lot {
+            funding: self.funding,
+            owner: self.owner,
+            index: sequence,
+            model,
+            purpose,
+            remaining: amount,
+            liability_until,
+            held: false,
+            sequence: 0,
+        };
+        Ok((Self { reserved, sequence, ..self }, lot))
+    }
+
+    fn debit(self, lot: Lot, expected: u64, amount: u64) -> Result<(Self, Lot), Refusal> {
+        if self.funding != lot.funding || self.owner != lot.owner || lot.index == 0 || lot.index > self.sequence {
+            return Err(Refusal::WrongSource);
+        }
+        if lot.sequence != expected {
+            return Err(Refusal::StaleSequence);
+        }
+        if amount == 0 || amount > lot.remaining || amount > self.reserved {
+            return Err(Refusal::InsufficientCollateral);
+        }
+        let sequence = lot.sequence.checked_add(1).ok_or(Refusal::Overflow)?;
+        Ok((Self { reserved: self.reserved - amount, ..self }, Lot { remaining: lot.remaining - amount, sequence, ..lot }))
+    }
+
+    /// Consume only still outstanding responsibility for the named model.
+    /// An eligible retirement consumes the whole remainder in one operation.
+    pub fn retire(self, lot: Lot, model: Hash64, expected: u64) -> Result<(Self, Lot), Refusal> {
+        if lot.model != model || !lot.purpose.subject_to_retirement() {
+            return Err(Refusal::WrongSource);
+        }
+        self.debit(lot, expected, lot.remaining)
+    }
+
+    pub fn release(self, lot: Lot, daa: u64, review: bool, expected: u64) -> Result<(Self, Lot), Refusal> {
+        if lot.liability_until.is_some_and(|until| daa <= until) || lot.held || (review && lot.purpose.subject_to_retirement()) {
+            return Err(Refusal::Held);
+        }
+        self.debit(lot, expected, lot.remaining)
+    }
+}
+
+/// Immutable judgement terms and actual cumulative recovery. A collection
+/// credits the reserved finder share only on the delta that was really debited.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct Offence {
+    pub model: Hash64,
+    pub defendant: Hash64,
+    pub purpose: Purpose,
+    pub ceiling: u64,
+    pub collected: u64,
+    pub plan: Hash64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Collection {
+    pub finder_reserve: u64,
+    pub burn: u64,
+}
+
+impl Offence {
+    pub fn collect(self, source: Source, lot: Lot, expected: u64, amount: u64) -> Result<(Self, Source, Lot, Collection), Refusal> {
+        if lot.model != self.model || lot.owner != self.defendant || lot.purpose != self.purpose {
+            return Err(Refusal::WrongSource);
+        }
+        let collected = self.collected.checked_add(amount).ok_or(Refusal::Overflow)?;
+        if collected > self.ceiling {
+            return Err(Refusal::InsufficientCollateral);
+        }
+        let (source, lot) = source.debit(lot, expected, amount)?;
+        let finder = |s: u64| ((u128::from(s) * 49) / 100) as u64;
+        let finder_reserve = finder(collected) - finder(self.collected);
+        Ok((Self { collected, ..self }, source, lot, Collection { finder_reserve, burn: amount - finder_reserve }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tx::TransactionOutpoint;
+
+    fn id(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
+    fn funded() -> Source {
+        Source { funding: PalwBondKeyV2(TransactionOutpoint::new(id(1), 0)), owner: id(2), reserved: 0, sequence: 0 }
+    }
+
+    #[test]
+    fn one_source_two_roles_and_partial_recovery() {
+        let model = id(3);
+        let (source, mining) = funded().reserve(10_000, model, Purpose::Mining, 6_000, Some(100)).unwrap();
+        let (source, panel) = source.reserve(10_000, model, Purpose::Panel, 4_000, Some(100)).unwrap();
+        assert_eq!(source.reserve(10_000, id(4), Purpose::Mining, 1, Some(100)), Err(Refusal::InsufficientCollateral));
+        assert_eq!(source.release(mining, 100, false, 0), Err(Refusal::Held));
+        assert_eq!(source.release(mining, 101, true, 0), Err(Refusal::Held));
+        assert_eq!(source.retire(panel, model, 0), Err(Refusal::WrongSource));
+        assert_eq!(source.retire(mining, id(4), 0), Err(Refusal::WrongSource));
+        let offence = Offence { model, defendant: mining.owner, purpose: Purpose::Mining, ceiling: 100, collected: 0, plan: id(5) };
+        let (offence, source, mining, first) = offence.collect(source, mining, 0, 1).unwrap();
+        assert_eq!(first, Collection { finder_reserve: 0, burn: 1 });
+        assert_eq!(offence.collect(source, mining, 0, 99), Err(Refusal::StaleSequence));
+        let (offence, source, mining, next) = offence.collect(source, mining, 1, 99).unwrap();
+        assert_eq!(next, Collection { finder_reserve: 49, burn: 50 });
+        assert_eq!(offence.collected, 100);
+        assert_eq!(mining.remaining, 5900);
+        let (source, spent) = source.retire(mining, model, 2).unwrap();
+        assert!(source.retire(spent, model, 3).is_err());
+        assert_eq!(source.reserved, 4000);
+        let (source, released) = source.release(panel, 101, true, 0).unwrap();
+        assert_eq!((source.reserved, released.remaining), (0, 0));
+    }
+
+    #[test]
+    fn verification_can_only_be_collected_for_its_own_offence() {
+        let (source, lot) = funded().reserve(u64::MAX, id(9), Purpose::GateC, u64::MAX, Some(900)).unwrap();
+        let offence =
+            Offence { defendant: lot.owner, model: lot.model, purpose: Purpose::GateC, ceiling: u64::MAX, collected: 0, plan: id(10) };
+        assert!(source.retire(lot, lot.model, 0).is_err());
+        assert!(Offence { purpose: Purpose::Mining, ..offence }.collect(source, lot, 0, 1).is_err());
+        let (offence, source, lot, outcome) = offence.collect(source, lot, 0, u64::MAX).unwrap();
+        assert_eq!(outcome.finder_reserve, ((u128::from(u64::MAX) * 49) / 100) as u64);
+        assert_eq!(outcome.burn + outcome.finder_reserve, u64::MAX);
+        assert_eq!((offence.collected, source.reserved, lot.remaining), (u64::MAX, 0, 0));
+    }
+}

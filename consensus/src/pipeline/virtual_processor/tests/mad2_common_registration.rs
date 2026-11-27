@@ -147,17 +147,29 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         let approved = decision == Vote::Yes;
         assert_eq!(after.class(&identity.class).is_some(), approved);
         assert_eq!(after.moe3_market(identity.class), approved.then(MarketAmounts::at_registration));
+        let lot = after.bmr1_registrant_lot(identity.class);
+        assert_eq!(lot.is_some(), approved);
         if approved {
+            let lot = lot.unwrap();
+            let bond = after.class(&identity.class).unwrap().registrant_bond.unwrap();
+            assert_eq!(lot.funding, bond);
+            assert_eq!(lot.owner, after.bond(&bond).unwrap().operator_id);
+            assert_eq!(lot.purpose, kaspa_consensus_core::palw_bmr1::Purpose::Registrant);
+            assert_eq!(lot.remaining, rig.bundle.state.registration_exposure_sompi());
+            assert!(lot.held);
+            assert_eq!(after.bmr1_source(bond).unwrap().reserved, lot.remaining);
             assert_eq!(after.effective_common_admission(identity.class).unwrap().proposal, proposal);
             let (_, delta) = rig.vp().palw_state_v2_store.read().delta_of(effect).unwrap();
             let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&after, &delta, &rig.bundle.state).unwrap();
             assert_eq!(restored.state_root(), prior.state_root());
             assert!(restored.moe3_market(identity.class).is_none());
+            assert!(restored.bmr1_registrant_lot(identity.class).is_none());
             let path = dir.path().join("accepted");
             rig.api().checkpoint_database(&path);
             let cold = stable_panel::reopen_checkpoint(&rig.config, &path);
             let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
             assert_eq!(reopened.state_root(), after.state_root());
+            assert_eq!(reopened.bmr1_registrant_lot(identity.class), Some(lot));
         }
     }
 }

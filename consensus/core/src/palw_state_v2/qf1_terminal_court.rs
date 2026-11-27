@@ -54,6 +54,16 @@ impl NativeWireScanV1 for ModelClass {
     }
 }
 wire_struct!(Proposal; Hash64, Hash64, Hash64, ModelClass, ModelClass, Hash64, u64, u64, u64);
+wire_struct!(crate::palw_bmr1::Source; PalwBondKeyV2, Hash64, u64, u64);
+impl NativeWireScanV1 for crate::palw_bmr1::Purpose {
+    fn scan_native_wire_v1<R: std::io::Read>(frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        match frame.byte()? {
+            0..=3 => Ok(NativeWireShapeV1::default()),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unknown BMR1 lot purpose")),
+        }
+    }
+}
+wire_struct!(crate::palw_bmr1::Lot; PalwBondKeyV2, Hash64, u64, Hash64, crate::palw_bmr1::Purpose, u64, Option<u64>, bool, u64);
 wire_struct!(MarketAmounts; u128, u128, u128, u128, u128, u128, u128);
 wire_struct!(ReadoutMetadata; Hash64, u16, [Hash64; ROLES]);
 wire_struct!(AdmissionProposal; Hash64, Hash64, Hash64, Hash64, ReadoutMetadata, Hash64, Hash64, Option<Hash64>, Hash64, u64, u64, u64);
@@ -82,6 +92,8 @@ pub struct Fow1SuccessfulFinalV1 {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
+    if key.len() == 77 && key[0] == b'L' { return crate::palw_bmr1::Lot::scan_native_wire_v1(frame); }
     if key == MAD2_AUTHORITY_KEY {
         return AdmissionAuthorityReceipt::scan_native_wire_v1(frame);
     }
@@ -104,6 +116,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
         b'u' => <(Hash64, Hash64, u64, bool, Hash64)>::scan_native_wire_v1(frame),
+        b'J' => <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame),
         b'j' => AdmissionProposal::scan_native_wire_v1(frame),
         b'k' => AdmissionDecision::scan_native_wire_v1(frame),
         b's' => <(Hash64, u64, u64)>::scan_native_wire_v1(frame),
