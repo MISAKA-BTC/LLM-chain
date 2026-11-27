@@ -22,7 +22,7 @@
 
 第1回・8K claimの初回Panel期限結果。DAA 151受付の `ccb7a348…a2728`（通常の非base 8K仕事）について、DAA 352に割り当てた5席のうち、3台の各1席が独立に105,396,200 leavesを再実行し、元のrootと一致した。各ノードが署名済みValid V3を提出した時刻はJST 06:40:36（peer 1、mask 0x2）、06:54:52（peer 2、0x1）、06:54:55（peer 0、0x8）。peer 0のプールで他席の票も観測した。期限952までに必要なcoverageを載せた台帳上のlicenceは成立せず、DAA 953に `panel_bound → provisional`。DAA 979でも3ピアともprovisional、Gate C pending。再実行結果を有償FOW1 Finalや決済の達成に算入しない。再現資料は同runの `reopen.TjyugHHg/work/clock/peer-{0,1,2}.log`（上記claim IDで検索）、`work/ordinary-8k.jsonl`、`8k-panel-observations.jsonl`。
 
-再抽選の期限を同一tipで3ピア照合した。DAA 953は再抽選開始、`phaseDeadlineDaa=973` は次の割当を行える最初のanchor、`bindBackstopDaa=1553` は未割当のままの場合の期限。照合時の原記録は同runの `reopen.TjyugHHg/redraw-clock.json`。07:00:53 JSTのpeer 0記録では直近170選択ブロックに仕事ブロックがなく、最新の仕事はDAA 907。通常8Kの制御スクリプトは今後、phase変更時に再抽選開始・anchor・最終期限を個別に記録し、3ピア間で期限が一致することも検査する。全ドリル447件、13.236秒、終了0。稼働中の台帳は再起動していない。
+再抽選の期限を同一tipで3ピア照合した。DAA 953は再抽選開始、`phaseDeadlineDaa=973` は次の割当を行える最初のanchor、`bindBackstopDaa=1553` は未割当のままの場合の期限。照合時の原記録は同runの `reopen.TjyugHHg/redraw-clock.json`。07:00:53 JSTのpeer 0記録では直近170選択ブロックに仕事ブロックがなく、最新の仕事はDAA 907。通常8Kの制御スクリプトは今後、phase変更時に再抽選開始・anchor・最終期限を個別に記録し、3ピア間で期限が一致することも検査する。全ドリル447件、13.236秒、終了0。稼働中の台帳は再起動していない。 続いてDAA 994で2回目のPanel割当を確認。3ピアとも5席中4席が初回と共通、1席が交代し、新たな受領期限はDAA 1,594、認証はpending。両回の席一覧は同じ `8k-panel-observations.jsonl` に保存。
 
 ## 2026-11-26 改訂後の公開候補設計
 
