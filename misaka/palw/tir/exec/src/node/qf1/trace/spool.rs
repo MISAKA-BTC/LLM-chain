@@ -48,6 +48,12 @@ pub(super) struct BodySpool {
     used: usize,
 }
 
+pub(super) struct Mark {
+    used: usize,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    digest: Option<Box<blake2b_simd::State>>,
+}
+
 impl BodySpool {
     pub(super) fn open(plan: SpoolPlan) -> Result<Self, String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -72,6 +78,30 @@ impl BodySpool {
             written_bytes: self.used as u64,
             file_backed: !matches!(self.storage, Storage::Memory(_)),
         }
+    }
+
+    pub(super) fn mark(&self) -> Mark {
+        Mark {
+            used: self.used,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            digest: match &self.storage {
+                Storage::File(_, hash) => Some(hash.clone()),
+                Storage::Memory(_) => None,
+            },
+        }
+    }
+
+    pub(super) fn rewind_to(&mut self, mark: Mark) -> Result<(), String> {
+        match &mut self.storage {
+            Storage::Memory(bytes) => bytes.truncate(mark.used),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Storage::File(writer, digest) => {
+                writer.seek(std::io::SeekFrom::Start(mark.used as u64)).map_err(|e| format!("QF1 restore body spool: {e}"))?;
+                *digest = mark.digest.ok_or("missing QF1 body checksum checkpoint")?;
+            }
+        }
+        self.used = mark.used;
+        Ok(())
     }
 
     pub(super) fn push(&mut self, record: &[u8]) -> Result<(), &'static str> {
@@ -170,6 +200,31 @@ mod tests {
         writer.get_mut().rewind().unwrap();
         writer.get_mut().write_all(&[2]).unwrap();
         assert_eq!(spool.replay(1, |_| Ok(())).unwrap_err(), "QF1 body spool checksum mismatch");
+    }
+
+    #[test]
+    fn rewind_failed_position_preserves_prior_records_and_checksum() {
+        for limit in [512, 2 * IO_BYTES] {
+            let mut spool = BodySpool::open(SpoolPlan::new(limit as u64, limit).unwrap()).unwrap();
+            let prefix = [0, 0, 0, 0, 0];
+            let accepted = [1, 1, 0, 0, 0, 42];
+            spool.push(&prefix).unwrap();
+            let mark = spool.mark();
+            for _ in 0..(limit - prefix.len()) / accepted.len() {
+                spool.push(&[1, 1, 0, 0, 0, 255]).unwrap();
+            }
+            spool.rewind_to(mark).unwrap();
+            spool.push(&accepted).unwrap();
+            assert_eq!(spool.usage().written_bytes, (prefix.len() + accepted.len()) as u64);
+            let mut records = Vec::new();
+            spool
+                .replay(2, |r| {
+                    records.push(r.to_vec());
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(records, [prefix.to_vec(), accepted.to_vec()]);
+        }
     }
 
     #[test]

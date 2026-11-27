@@ -143,7 +143,54 @@ pub fn metal_counts() -> (usize, usize) {
 }
 
 pub fn metal_enabled() -> bool {
-    ON.load(Ordering::Relaxed)
+    ON.load(Ordering::Relaxed) && ATTEMPT.get() != AttemptMode::Cpu
+}
+
+/// Local operational failure reported by the Metal bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetalFailure {
+    Unavailable,
+    Allocation,
+    Command,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttemptMode {
+    Outside,
+    Armed,
+    Interrupted(MetalFailure),
+    Cpu,
+}
+
+thread_local! {
+    static ATTEMPT: std::cell::Cell<AttemptMode> = const { std::cell::Cell::new(AttemptMode::Outside) };
+}
+
+/// A synchronous QF1 attempt can replay an interrupted position on this thread.
+pub(crate) struct AttemptDevice {
+    previous: AttemptMode,
+    thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl AttemptDevice {
+    pub(crate) fn enter() -> Self {
+        let mode = if metal_enabled() { AttemptMode::Armed } else { AttemptMode::Cpu };
+        Self { previous: ATTEMPT.replace(mode), thread_bound: std::marker::PhantomData }
+    }
+    pub(crate) fn can_retry(&self) -> bool {
+        ATTEMPT.get() == AttemptMode::Armed
+    }
+    pub(crate) fn resume_cpu(&self) -> Option<MetalFailure> {
+        let AttemptMode::Interrupted(reason) = ATTEMPT.get() else {
+            return None;
+        };
+        ATTEMPT.set(AttemptMode::Cpu);
+        Some(reason)
+    }
+}
+impl Drop for AttemptDevice {
+    fn drop(&mut self) {
+        ATTEMPT.set(self.previous);
+    }
 }
 
 /// The smallest call (in elements) the GPU takes; the rest run on the CPU.
@@ -152,8 +199,16 @@ pub fn set_metal_min_elems(n: usize) {
 }
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
-fn device_error() -> misaka_palw_tir::TirError {
-    misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Missing, "Metal buffer allocation or command failed")
+fn device_error(status: i32) -> misaka_palw_tir::TirError {
+    let reason = match status {
+        -2 => MetalFailure::Allocation,
+        -3 => MetalFailure::Command,
+        _ => MetalFailure::Unavailable,
+    };
+    if ATTEMPT.get() == AttemptMode::Armed {
+        ATTEMPT.set(AttemptMode::Interrupted(reason));
+    }
+    misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Missing, format!("Metal backend failure: {reason:?}"))
 }
 
 /// `kind` 0 = `l2_unit_q15`, 1 = `rms_unit_q24`. `x` is `rows * n` elements (each an `i16`/`i32` code). `None`: not taken (flag off,
@@ -183,7 +238,7 @@ pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<Ti
                 HANDED_BACK.fetch_add(1, Ordering::Relaxed);
                 None
             }
-            _ => Some(Err(device_error())),
+            _ => Some(Err(device_error(rc))),
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -254,7 +309,7 @@ pub(crate) fn gdn_step(
             return None;
         }
         if rc != 0 {
-            return Some(Err(device_error()));
+            return Some(Err(device_error(rc)));
         }
         ANSWERED.fetch_add(1, Ordering::Relaxed);
         Some(Ok((s_next, out.into_iter().map(i128::from).collect())))
@@ -294,7 +349,7 @@ fn projection_available() -> TirResult<bool> {
             0 => (),
             1 => return Ok(*PASSED.get_or_init(|| false)),
             2 => return Ok(false),
-            _ => return Err(device_error()),
+            _ => return Err(device_error(rc)),
         }
         sums == [((K as i64 - 1) * -128 + 1) * -32768, K as i64 * 127 * -32768]
     };
@@ -304,6 +359,27 @@ fn projection_available() -> TirResult<bool> {
 /// Payload quota for all three shared buffers of a projection dispatch.
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub(crate) const GEMV_TILE_BYTES: usize = 4 << 20;
+
+// Fail one submitted command in this test thread after the configured number of
+// successful projection tiles. Production builds have no fault injection path.
+#[cfg(all(test, feature = "metal", target_os = "macos"))]
+pub(crate) mod command_fault {
+    use std::cell::Cell;
+    thread_local! {pub(crate) static AFTER: Cell<Option<usize>> = const {Cell::new(None)};}
+    pub(super) fn fired() -> bool {
+        match AFTER.get() {
+            Some(0) => {
+                AFTER.set(None);
+                true
+            }
+            Some(n) => {
+                AFTER.set(Some(n - 1));
+                false
+            }
+            None => false,
+        }
+    }
+}
 
 /// Dispatch only contiguous weight rows. The caller owns the Fast64 range
 /// facts and performs the normal narrowing and observation after this returns.
@@ -335,6 +411,10 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64]) -> misaka_palw_ti
         // SAFETY: each complete row has exactly k i8 values, x has k i16
         // values, and the synchronous command writes one i64 per row.
         let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32) };
+        #[cfg(test)]
+        if status == 0 && command_fault::fired() {
+            return Err(device_error(-3));
+        }
         match status {
             0 => {
                 ANSWERED.fetch_add(1, Ordering::Relaxed);
@@ -343,7 +423,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64]) -> misaka_palw_ti
                 HANDED_BACK.fetch_add(1, Ordering::Relaxed);
                 return Ok(false);
             }
-            _ => return Err(device_error()),
+            _ => return Err(device_error(status)),
         }
     }
     Ok(true)

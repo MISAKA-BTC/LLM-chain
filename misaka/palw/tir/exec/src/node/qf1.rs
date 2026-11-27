@@ -5,7 +5,7 @@ pub mod cost_review;
 pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillUsage, kv_spill_capacity};
 mod trace;
 use super::{TirArtifactV1, memory, positive_court::greedy_index};
-use crate::{NoSink, NodeValue, Slice, StepSink, TirExecutor};
+use crate::{NodeValue, Slice, StepSink, TirExecutor};
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{self, ROLES, Readout, ReadoutBinding, Stop, VOCAB, WIDTH, WorkInput, WorkModel},
@@ -40,10 +40,18 @@ pub struct Identity {
     pub tokenizer: Hash64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuRetry {
+    pub position: u32,
+    pub reason: crate::fused::metal::MetalFailure,
+}
+
 pub struct LocalAnswer {
     pub tokens: Vec<u32>,
     pub stop: Stop,
     pub processed_positions: u32,
+    /// Local diagnostic. Zero-based position resumed on CPU after a Metal command failure.
+    pub cpu_retry: Option<CpuRetry>,
     pub z: [u8; 64],
 }
 
@@ -201,6 +209,7 @@ impl<'a> LocalInstance<'a> {
         mut trace: Option<&mut Trace>,
         verified_prefix: Option<&misaka_palw_tir::RunState>,
     ) -> Result<LocalAnswer, String> {
+        let device = crate::fused::metal::AttemptDevice::enter();
         self.artifact.check_weights_unmodified()?;
         let len = u32::try_from(prompt.len()).map_err(|_| "QF1 input length")?;
         palw_qf1::check_capacity(len, limit)?;
@@ -270,9 +279,12 @@ impl<'a> LocalInstance<'a> {
             .map(|(host, disk)| crate::exec::kv_spill::KvSpill::open(&mut exec, len + limit - 1, host, disk))
             .transpose()
             .map_err(|e| e.to_string())?;
+        let mut cpu_retry = None;
         let mut token = last;
         for &id in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")? {
-            trace::step(&mut exec, pager.as_mut(), id, &mut NoSink, false, trace.as_deref_mut())?;
+            if let Some(reason) = trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device)? {
+                cpu_retry = Some(CpuRetry { position: exec.pos() - 1, reason });
+            }
         }
         let mut sink = Prediction {
             argmax: self.readout.argmax(),
@@ -284,9 +296,9 @@ impl<'a> LocalInstance<'a> {
         let mut readout = if trace.is_some() { Readout::default() } else { Readout::digest_only() };
         let mut tokens = Vec::with_capacity(limit as usize);
         loop {
-            sink.next = 0;
-            sink.selected = None;
-            trace::step(&mut exec, pager.as_mut(), token, &mut sink, true, trace.as_deref_mut())?;
+            if let Some(reason) = trace::step(&mut exec, pager.as_mut(), token, Some(&mut sink), trace.as_deref_mut(), &device)? {
+                cpu_retry = Some(CpuRetry { position: exec.pos() - 1, reason });
+            }
             if sink.next != ROLES {
                 return Err("QF1 incomplete producer sequence".into());
             }
@@ -316,7 +328,7 @@ impl<'a> LocalInstance<'a> {
         }
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
-        let answer = LocalAnswer { tokens, stop, processed_positions: exec.pos(), z };
+        let answer = LocalAnswer { tokens, stop, processed_positions: exec.pos(), cpu_retry, z };
         if let Some(trace) = trace {
             trace.kv_spill = pager.map(|p| p.usage);
             trace.resolve_length(self, answer.tokens.len() as u32, max_leaves)?;
@@ -354,3 +366,7 @@ impl StepSink for Prediction<'_> {
         self.next += 1;
     }
 }
+
+#[cfg(all(test, feature = "metal", target_os = "macos"))]
+#[path = "qf1/retry_tests.rs"]
+mod retry_tests;

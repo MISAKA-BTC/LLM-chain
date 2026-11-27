@@ -258,10 +258,10 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
             id<MTLBuffer> w = buffer(heap, weights, lengths[0]);
             id<MTLBuffer> v = buffer(heap, x, lengths[1]);
             id<MTLBuffer> y = buffer(heap, NULL, lengths[2]);
-            if (!w || !v || !y) return -1;
+            if (!w || !v || !y) return -2;
             id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            if (!enc) return -1;
+            if (!enc) return -3;
             [enc setComputePipelineState:g_gemv];
             [enc setBuffer:w offset:0 atIndex:0];
             [enc setBuffer:v offset:0 atIndex:1];
@@ -271,7 +271,7 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
             [enc endEncoding];
             [cmd commit];
             [cmd waitUntilCompleted];
-            if (cmd.status != MTLCommandBufferStatusCompleted) return -1;
+            if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
             completed(cmd);
             memcpy(out, y.contents, lengths[2]);
             g_host_copies_out += lengths[2];

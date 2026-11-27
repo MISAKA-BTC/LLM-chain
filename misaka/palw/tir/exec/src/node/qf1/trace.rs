@@ -224,7 +224,17 @@ impl Trace {
     }
 
     pub(super) fn buffer_reservation(&self) -> u64 {
-        self.spool_plan.map_or(0, |plan| plan.host_bytes()) + self.archive_plan.as_ref().map_or(0, |plan| plan.host_bytes())
+        // During a retryable position keep at most five cloned Merkle paths
+        // (frontier plus four openings), or one producer checksum checkpoint.
+        let mark_bytes = if crate::fused::metal::metal_enabled() {
+            let levels = u64::from(self.layout.count.next_power_of_two().ilog2()) + 1;
+            4096 + 5 * 64 * levels
+        } else {
+            0
+        };
+        mark_bytes
+            + self.spool_plan.map_or(0, |plan| plan.host_bytes())
+            + self.archive_plan.as_ref().map_or(0, |plan| plan.host_bytes())
     }
 
     pub(super) fn open_spool(&mut self, prompt: &[u32]) -> Result<(), String> {
@@ -421,6 +431,40 @@ impl Trace {
     }
 }
 
+// Numerical positions produce only TirValue records. Stop/decision/Readout
+// and durable TRACE indexes advance outside this transaction.
+struct PositionMark {
+    tree: Option<TreeBuilder<4>>,
+    spool: Option<spool::Mark>,
+    next: u64,
+    tiles: u64,
+    opening: Option<(u64, Vec<u8>)>,
+}
+impl Trace {
+    fn position_mark(&self) -> PositionMark {
+        PositionMark {
+            tree: self.buffered.is_none().then(|| self.tree.clone()),
+            spool: self.buffered.as_ref().map(BodySpool::mark),
+            next: self.next,
+            tiles: self.tiles,
+            opening: self.opening.clone(),
+        }
+    }
+
+    fn rewind_position(&mut self, mark: PositionMark) -> Result<(), String> {
+        if let Some(tree) = mark.tree {
+            self.tree = tree;
+        }
+        if let Some(spool) = mark.spool {
+            self.buffered.as_mut().ok_or("missing QF1 producer spool")?.rewind_to(spool)?;
+        }
+        self.next = mark.next;
+        self.tiles = mark.tiles;
+        self.opening = mark.opening;
+        Ok(())
+    }
+}
+
 struct Observed<'a> {
     pos: u32,
     trace: &'a mut Trace,
@@ -441,15 +485,46 @@ pub(super) fn step(
     exec: &mut TirExecutor<'_>,
     mut pager: Option<&mut crate::exec::kv_spill::KvSpill>,
     id: u32,
-    sink: &mut dyn StepSink,
-    post: bool,
-    trace: Option<&mut Trace>,
-) -> Result<(), String> {
+    mut prediction: Option<&mut super::Prediction<'_>>,
+    mut trace: Option<&mut Trace>,
+    device: &crate::fused::metal::AttemptDevice,
+) -> Result<Option<crate::fused::metal::MetalFailure>, String> {
     let pos = exec.pos();
-    let mut run = |sink: &mut dyn StepSink| match pager {
-        Some(ref mut pager) => pager.step(exec, id, sink, post),
-        None => exec.step_opt(id, sink, post),
+    let mark = if device.can_retry() { trace.as_deref().map(Trace::position_mark) } else { None };
+    let mut run = |trace: Option<&mut Trace>| {
+        let post = prediction.is_some();
+        let mut no_sink = crate::NoSink;
+        let sink: &mut dyn StepSink = match prediction.as_deref_mut() {
+            Some(p) => {
+                p.next = 0;
+                p.selected = None;
+                p
+            }
+            None => &mut no_sink,
+        };
+        let mut observed;
+        let sink = if let Some(trace) = trace {
+            observed = Observed { pos, trace, inner: sink };
+            &mut observed
+        } else {
+            sink
+        };
+        match pager.as_deref_mut() {
+            Some(pager) => pager.step(exec, id, sink, post),
+            None => exec.step_opt(id, sink, post),
+        }
     };
-    let result = if let Some(trace) = trace { run(&mut Observed { pos, trace, inner: sink }) } else { run(sink) };
-    result.map_err(|e| e.to_string())
+    match run(trace.as_deref_mut()) {
+        Ok(()) => Ok(None),
+        Err(e) => {
+            let Some(reason) = device.resume_cpu() else {
+                return Err(e.to_string());
+            };
+            if let (Some(t), Some(mark)) = (trace.as_deref_mut(), mark) {
+                t.rewind_position(mark)?;
+            }
+            run(trace).map_err(|e| e.to_string())?;
+            Ok(Some(reason))
+        }
+    }
 }

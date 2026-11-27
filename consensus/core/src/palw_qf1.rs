@@ -372,6 +372,7 @@ impl TreeRoot {
 
 /// Stream one tree with a fixed number of requested openings. Each path uses
 /// logarithmic space and shares the leaf and parent hashes with all other paths.
+#[derive(Clone)]
 pub struct TreeBuilder<const N: usize = 1> {
     root: TreeRoot,
     padded: u64,

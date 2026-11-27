@@ -310,7 +310,7 @@ fn replay(
             "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
             "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
             "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
-            "input_positions":ids.len(),"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
+            "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
             "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
         }))?
     );
