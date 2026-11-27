@@ -65,6 +65,14 @@ QF1 の対照では、各問の第 1 試行と同じ試行値・テンプレー�
 python3 -B misaka/palw/tir/lower/tools/compare_qf1_residual_quality.py "$model" "$tokenizer" --device mps
 ```
 
+同じ固定重みへ 64 成分ごとの残差スケールを付加した composite 候補（class `2f16e918…`）を、同じ 9 入力で整数実行した。事前指定の受理表現に一致したのは 64 桁あり **4/6**、対照 **2/3**。首都と加算は 6 回とも FP32 比較実装と停止まで全 token ID が一致した。反対語は 3 回とも `The opposite of **hot** is **` で 8 token 上限に達した。全 9 件で Metal の対象演算が実行され、CPU への引き戻しは 0 回だった。この測定は回答品質の比較であり、この composite class は既存の Court サイズ検査で上限を超えている。[9 件の回答・logits のハッシュと GPU カウンタ](../../../evidence/palw/pgm1-common-runtime/quality-qf1-residual-tiles.json)・[class 別の Court 評価](../../../evidence/palw/mas1-qf1-native-2026-11-21/qf1-native-tile-artifacts.json)
+
+```sh
+zstd -dc docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-residual-tiles.section.zst > "$section"
+python3 -B misaka/palw/tir/lower/tools/check_qf1_tile_quality.py "$reports" "$tokenizer" \
+  --runtime target/debug/palw-qf1-runtime --model "$model" --section "$section"
+```
+
 64 成分ごとの残差スケールを持つ QF1 候補の単一ファイル（8,835,229,568 bytes、class `b1da96d1…`）を通常の `plan`・`replay`・`trace` で扱える。worker は固定した変換 recipe・program・layout・tokenizer・重みの全 inventory を照合する。既存の固定スケール QF1 とこの候補は別の descriptor を持つ。1 入力・1 判断で CPU が保存した Original を Metal が独立再実行し、19,862 件の Trace を含む四 Root と Ticket が一致した。Readout と KV の局所 checker は `--portable-tiles` でこの候補の descriptor を選ぶ。保存した資料だけで Readout chunk と先頭層の K・V の開示を照合し、ゼロに置き換えた K と、別 descriptor の Init を拒否した。ファイル配置はランタイムの選択で、公開のモデル採用・発効はチェーン担当の範囲となる。[CPU・Metal の四 Root とモデル非保有での局所検査](../../../evidence/palw/pgm1-common-runtime/qf1-portable-tile-court.json)・[固定された portable artifact](../../../evidence/palw/mas1-qf1-native-2026-11-21/qf1-native-tile-artifacts.json)
 
 同じ portable 候補に首都を尋ねた 64 桁ありの第 1 試行は、112 入力から `The capital of France is Paris.` と EOS を生成した。独立プロセスで 2,084,052 件の Trace と四 Root・Ticket を照合した。重み 256 MiB、Metal heap 8 MiB、SSD KV で、モデルを開いた後の生成は 266.355 秒、Panel 再実行は 256.070 秒、GPU から CPU への再試行は両方とも 0 回だった。[入力・回答 ID・四 Root・実行時間](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replay.json)

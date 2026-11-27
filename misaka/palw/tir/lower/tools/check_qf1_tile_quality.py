@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Audit native residual-tile replay reports against the QF1 quality suite."""
+import argparse
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+from tokenizers import Tokenizer
+from measure_decoder_quality import normalized
+
+EVIDENCE = Path(__file__).resolve().parents[5] / "docs/evidence/palw"
+QUALITY = EVIDENCE / "pgm1-common-runtime"
+
+
+def check(directory, tokenizer, runtime=None, model=None, section=None):
+    raw = tokenizer.read_bytes()
+    tokenizer_id = hashlib.blake2b(struct.pack("<Q", len(raw)) + raw, key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0").hexdigest()
+    tok = Tokenizer.from_str(raw.decode())
+    reference = json.loads((EVIDENCE / "mas1-qf1-native-2026-11-21/qf1-native-tile-artifacts.json").read_bytes())["composite"]
+    comparison = json.loads((QUALITY / "quality-qf1-fp32-residual.json").read_bytes())
+    fp32_ids = {(r["digits"], r["case"], r["variant"]): r["fp32"]["ids"] for r in comparison["cases"]}
+    suite_bytes = (QUALITY / "quality-suite.json").read_bytes()
+    suite = json.loads(suite_bytes)
+    cases = next(model["cases"] for model in suite["models"] if model["id"] == "dense")
+    accepted = {case["id"]: set(map(normalized, case["accepted"])) for case in cases}
+    if runtime:
+        directory.mkdir(parents=True, exist_ok=True)
+    output = []
+    for name, digits in (("quality-qf1", 64), ("quality-qf1-control", 0)):
+        filename = name + ".json"
+        baseline_bytes = (QUALITY / filename).read_bytes()
+        if hashlib.sha256(baseline_bytes).hexdigest() != comparison["input_reports"][filename]:
+            raise ValueError(f"{name}: input report differs from the FP32 comparison")
+        baseline = json.loads(baseline_bytes)
+        if baseline["tokenizer"] != tokenizer_id or baseline["class_id"] != reference["parent"]:
+            raise ValueError("wrong baseline identity")
+        attempts = suite["attempts_per_case"] if digits else 1
+        expected = [(case["id"], i) for case in cases for i in range(attempts)]
+        if (baseline["suite_sha256"] != hashlib.sha256(suite_bytes).hexdigest() or
+                baseline["generation_limit"] != suite["max_new_tokens"] or baseline["challenge_digits"] != digits or
+                [(row["case"], row["variant"]) for row in baseline["cases"]] != expected):
+            raise ValueError(f"{name}: unexpected quality cases or generation limit")
+        for row in baseline["cases"]:
+            path = directory / f"{digits}-{row['case']}-{row['variant']}.report"
+            if runtime and not path.exists():
+                with tempfile.TemporaryDirectory(dir=directory) as stage:
+                    ids = Path(stage) / "input.json"
+                    ids.write_text(json.dumps(row["input_ids"]))
+                    command = [runtime, "replay-tiles", model, section, ids, str(baseline["generation_limit"]),
+                               "metal-gqa", str(512 << 20)]
+                    staged = Path(stage) / "report"
+                    with staged.open("xb") as stream:
+                        subprocess.run(command, env=dict(os.environ, RAYON_NUM_THREADS="3"), stdout=stream, check=True)
+                    json.loads(staged.read_bytes())
+                    try:
+                        os.link(staged, path)
+                    except FileExistsError:
+                        pass  # Another worker published this case. Audit its report below.
+            try:
+                report_bytes = path.read_bytes()
+                report = json.loads(report_bytes)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"{path}: missing or incomplete native replay report") from exc
+            if (report["class"] != reference["class"] or
+                    any(report[k] != reference[k] for k in ("descriptor", "inventory", "parent", "adapter_root", "program_sha256", "section_bytes"))):
+                raise ValueError(f"{path}: wrong residual-tile identity")
+            tokens = report["output_ids"]
+            hashes = report["logits_sha256"]
+            eos = (151643, 151645)
+            if (report["input_ids"] != row["input_ids"] or not 0 < len(tokens) <= baseline["generation_limit"] or
+                    any(type(t) is not int or not 0 <= t < 151936 for t in tokens) or
+                    len(hashes) != len(tokens) or any(len(bytes.fromhex(h)) != 32 for h in hashes) or
+                    any(t in eos for t in tokens[:-1]) or report["stop"] != ("Eos" if tokens[-1] in eos else "Limit") or
+                    (report["stop"] == "Limit" and len(tokens) != baseline["generation_limit"]) or report["metal_answered_calls"] <= 0):
+                raise ValueError(f"{path}: wrong input, output length, backend or termination")
+            answer = tok.decode(tokens)
+            output.append(dict(case=row["case"], variant=row["variant"], digits=digits, attempt=row["attempt"],
+                               report_sha256=hashlib.sha256(report_bytes).hexdigest(), input_tokens=len(row["input_ids"]),
+                               output_ids=tokens, text=answer, accepted=normalized(answer) in accepted[row["case"]],
+                               stop=report["stop"], matches_fp32_ids=tokens == fp32_ids[digits, row["case"], row["variant"]],
+                               logits_sha256=hashes, metal_answered_calls=report["metal_answered_calls"],
+                               metal_handed_back_calls=report["metal_handed_back_calls"]))
+    return dict(class_id=reference["class"], descriptor=reference["descriptor"], inventory=reference["inventory"],
+                parent=reference["parent"], input_reports=comparison["input_reports"],
+                accepted_hex64=sum(row["accepted"] for row in output if row["digits"] == 64),
+                accepted_control=sum(row["accepted"] for row in output if row["digits"] == 0),
+                tokenizer=tokenizer_id, suite_sha256=hashlib.sha256(suite_bytes).hexdigest(), scope="Native integer residual-tile inference on the fixed QF1 quality inputs.", cases=output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reports", type=Path)
+    parser.add_argument("tokenizer", type=Path)
+    parser.add_argument("--runtime", type=Path)
+    parser.add_argument("--model", type=Path)
+    parser.add_argument("--section", type=Path)
+    args = parser.parse_args()
+    if len({bool(args.runtime), bool(args.model), bool(args.section)}) != 1:
+        parser.error("run with --runtime, --model and --section together")
+    print(json.dumps(check(args.reports, args.tokenizer, args.runtime, args.model, args.section), ensure_ascii=False, indent=2))
