@@ -37,5 +37,43 @@
   "trace_count": 37206,
   "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
   "matched_cpu_four_roots": true,
-  "gpu_time_sample_mean_ns": 57574
+  "gpu_time_sample_mean_ns": 57574,
+  "fallback_input_accounting": {
+    "scope": "Independent one-decision 8B replay on M1 Max, same external Ticket and CPU reference. Host-side typed input slice sizes for calls explicitly handed back to CPU. Both runs reproduced all output IDs, Stop, Readout and four roots. Concurrent long runs used the same host.",
+    "input_ids": [
+      151644
+    ],
+    "weight_budget_bytes": 67108864,
+    "backend": "metal-gqa",
+    "cases": [
+      {
+        "heap_budget_bytes": 1,
+        "metal_fallback_input_bytes": 7590846464,
+        "metal_fallbacks": 1841,
+        "cpu_retry": null,
+        "committed_gpu_kernels": 0,
+        "metal_command_metrics": null,
+        "execution_ms": 7090,
+        "verified_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+      },
+      {
+        "heap_budget_bytes": 1048576,
+        "metal_fallback_input_bytes": 0,
+        "metal_fallbacks": 0,
+        "cpu_retry": null,
+        "committed_gpu_kernels": 1841,
+        "metal_command_metrics": {
+          "gpu_time_ns": 444117277,
+          "host_to_shared_copy_bytes": 7570767272,
+          "max_gpu_command_ns": 99001,
+          "mean_gpu_command_ns": 48987,
+          "p95_gpu_time_upper_ns": 131072,
+          "shared_to_host_copy_bytes": 12425840,
+          "timed_commands": 9066
+        },
+        "execution_ms": 4209,
+        "verified_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+      }
+    ]
+  }
 }

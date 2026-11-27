@@ -2,7 +2,7 @@
 use misaka_palw_tir::{DType, Ref, TensorType, builder::ProgramBuilder, program::HISTORY_BOUND_V1_SMALL};
 use misaka_palw_tir_exec::{
     Buf, NoSink, NodeValue, ParamData, StepSink, TirExecutor, TirParams, TirPlan,
-    fused::metal::{metal_available, metal_buffer_stats, metal_counts, set_metal_backend, set_metal_buffer_budget},
+    fused::metal::{metal_available, metal_buffer_stats, metal_counts, metal_fallback_input_bytes, set_metal_backend, set_metal_buffer_budget},
 };
 
 fn projection(rows: u32, k: u32, lane: i16) -> (TirPlan, TirParams<'static>) {
@@ -148,6 +148,8 @@ fn tiled_fast64_projection_matches_cpu() {
     assert!(measured.peak_allocated_bytes > 0 && measured.peak_allocated_bytes <= measured.peak_reserved_bytes);
     assert!(measured.peak_reserved_bytes <= budget);
     let shrank = std::cell::Cell::new(false);
+    let call_input_bytes = u64::from(k) * (1025 + 2);
+    let fallback_before = metal_fallback_input_bytes();
     let mut shrinking = TirExecutor::new(&plan, &params).unwrap();
     let before = metal_counts().0;
     shrinking
@@ -163,12 +165,14 @@ fn tiled_fast64_projection_matches_cpu() {
         )
         .unwrap();
     assert!(shrank.get());
+    assert_eq!(metal_fallback_input_bytes() - fallback_before, call_input_bytes);
     assert_eq!(metal_counts().0 - before, 1);
     assert_eq!(shrinking.logits().1.to_i128s(), cpu);
     assert!(set_metal_buffer_budget(budget).is_err());
     let before = metal_counts().0;
     assert_eq!(run(), cpu);
     assert_eq!(metal_counts().0, before);
+    assert_eq!(metal_fallback_input_bytes() - fallback_before, 2 * call_input_bytes);
     assert!(metal_buffer_stats().refused > measured.refused);
     set_metal_backend(false).unwrap();
 }

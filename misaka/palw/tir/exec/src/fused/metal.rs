@@ -13,7 +13,7 @@
 //! exactly. Compiled only with the `metal` feature on macOS; otherwise every function answers "not available".
 
 use misaka_palw_tir::TirResult;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// Host thermal observation when the Darwin framework bridge is built.
 pub fn host_thermal_state() -> Option<&'static str> {
@@ -41,6 +41,7 @@ static EXP_COMMANDS: AtomicUsize = AtomicUsize::new(0);
 static VALUE_COMMANDS: AtomicUsize = AtomicUsize::new(0);
 static SCORE_COMMANDS: AtomicUsize = AtomicUsize::new(0);
 static HANDED_BACK: AtomicUsize = AtomicUsize::new(0);
+static HANDED_BACK_INPUT_BYTES: AtomicU64 = AtomicU64::new(0);
 static MIN_ELEMS: AtomicUsize = AtomicUsize::new(DEFAULT_MIN_ELEMS);
 
 /// A call smaller than this runs on the CPU: a GPU dispatch costs more than the whole row work below it (measured, the doc of
@@ -226,6 +227,17 @@ pub fn metal_counts() -> (usize, usize) {
     (ANSWERED.load(Ordering::Relaxed), HANDED_BACK.load(Ordering::Relaxed))
 }
 
+/// Host tensor input bytes of complete calls explicitly handed back to the CPU.
+pub fn metal_fallback_input_bytes() -> u64 {
+    HANDED_BACK_INPUT_BYTES.load(Ordering::Relaxed)
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn record_handoff(input_bytes: usize) {
+    HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+    HANDED_BACK_INPUT_BYTES.fetch_add(input_bytes as u64, Ordering::Relaxed);
+}
+
 /// Opt into grouped attention score, value, and integer exponential kernels.
 pub fn set_metal_scores_enabled(enabled: bool) {
     SCORES_ON.store(enabled, Ordering::Relaxed);
@@ -358,7 +370,7 @@ pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<Ti
         match self_test::unit_available(kind) {
             Ok(true) => (),
             Ok(false) => {
-                HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+                record_handoff(size_of_val(x));
                 return None;
             }
             Err(e) => return Some(Err(e)),
@@ -377,7 +389,7 @@ pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<Ti
                 Some(Ok(out.into_iter().map(i128::from).collect()))
             }
             1 | 2 => {
-                HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+                record_handoff(size_of_val(x));
                 None
             }
             _ => Some(Err(device_error(rc))),
@@ -447,7 +459,7 @@ pub(crate) fn gdn_step(
             )
         };
         if rc == 2 {
-            HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+            record_handoff(size_of_val(s_now) + size_of_val(k) + size_of_val(v) + size_of_val(q) + size_of_val(heads));
             return None;
         }
         if rc != 0 {
@@ -551,7 +563,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         return Ok(false);
     }
     if !projection_available()? {
-        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        record_handoff(size_of_val(weights) + size_of_val(x));
         return Ok(false);
     }
     // Size the initial tile including x; each row adds k weight bytes and one i64 result.
@@ -559,7 +571,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
     // SAFETY: both dimensions are bounded by MATMUL_TILE_BYTES above.
     let rows = unsafe { ffi::tir_metal_fit_rows(rows.min(out.len()) as u32, k, k * size_of::<i16>(), size_of::<i64>()) } as usize;
     if rows == 0 {
-        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        record_handoff(size_of_val(weights) + size_of_val(x));
         return Ok(false);
     }
     let shared = activation::owner(x);
@@ -580,7 +592,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
                 ANSWERED.fetch_add(1, Ordering::Relaxed);
             }
             1 | 2 => {
-                HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+                record_handoff(size_of_val(weights) + size_of_val(x));
                 return Ok(false);
             }
             _ => return Err(device_error(status)),
@@ -649,14 +661,15 @@ pub(crate) fn gqa_scores(
     }
     let Some(q) = q.get(q0..).and_then(|tail| tail.get(..q_len)) else { return Ok(false) };
     let Some(keys) = keys.get(k0..).and_then(|tail| tail.get(..g.b_n.checked_mul(g.n)?)) else { return Ok(false) };
+    let input_bytes = size_of_val(q) + size_of_val(keys);
     let max_positions = g.n.min((MATMUL_TILE_BYTES - 2 * q_len) / (2 * g.b_n + 8 * heads));
     // SAFETY: these three buffer sizes sum to at most MATMUL_TILE_BYTES at max_positions.
     let tile = unsafe { ffi::tir_metal_fit_rows(max_positions as u32, 2 * g.b_n, 2 * q_len, 8 * heads) } as usize;
     if tile == 0 || !scores_available()? {
-        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        record_handoff(input_bytes);
         return Ok(false);
     }
-    dispatch_gqa_tiles(g.n, tile, &SCORE_COMMANDS, check, |pos, n| {
+    dispatch_gqa_tiles(g.n, tile, input_bytes, &SCORE_COMMANDS, check, |pos, n| {
         // SAFETY: each bounded tile contains n complete key rows. The destination
         // spans heads rows with original stride g.n, starting at column pos.
         unsafe {
@@ -747,14 +760,15 @@ pub(crate) fn gqa_values(
     let Some(p) = p.get(p0..).and_then(|tail| tail.get(..heads.checked_mul(g.k)?)) else { return Ok(false) };
     let Some(v) = v.get(v0..).and_then(|tail| tail.get(..g.b_k.checked_mul(g.k)?)) else { return Ok(false) };
     let output_bytes = 8 * out.len();
+    let input_bytes = size_of_val(p) + size_of_val(v);
     let max_positions = g.k.min((MATMUL_TILE_BYTES - output_bytes) / (2 * g.b_k + 4 * heads));
     // SAFETY: all three buffer lengths together fit MATMUL_TILE_BYTES.
     let tile = unsafe { ffi::tir_metal_fit_rows(max_positions as u32, 2 * g.b_k, output_bytes, 4 * heads) } as usize;
     if tile == 0 || !values_available()? {
-        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        record_handoff(input_bytes);
         return Ok(false);
     }
-    dispatch_gqa_tiles(g.k, tile, &VALUE_COMMANDS, check, |first, n| {
+    dispatch_gqa_tiles(g.k, tile, input_bytes, &VALUE_COMMANDS, check, |first, n| {
         // SAFETY: p is heads rows at stride g.k; v has n complete KV rows
         // following first; out holds all heads and components for this MatMul.
         unsafe {
@@ -779,6 +793,7 @@ pub(crate) fn gqa_values(
 fn dispatch_gqa_tiles(
     positions: usize,
     mut tile: usize,
+    input_bytes: usize,
     counter: &AtomicUsize,
     check: &dyn Fn() -> TirResult<()>,
     mut dispatch: impl FnMut(usize, usize) -> i32,
@@ -795,7 +810,7 @@ fn dispatch_gqa_tiles(
             }
             2 if n > 1 => tile = n / 2,
             1 | 2 => {
-                HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+                record_handoff(input_bytes);
                 return Ok(false);
             }
             status => return Err(device_error(status)),
@@ -830,7 +845,7 @@ pub(crate) fn int_exp(x: &[i32], out: &mut crate::Buf, check: &dyn Fn() -> TirRe
         return Ok(false);
     }
     if !exp_available()? {
-        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        record_handoff(size_of_val(x));
         return Ok(false);
     }
     let lane = size_of::<i32>();
@@ -838,12 +853,12 @@ pub(crate) fn int_exp(x: &[i32], out: &mut crate::Buf, check: &dyn Fn() -> TirRe
     // SAFETY: this queries device alignment for the two equally sized buffers.
     let tile = unsafe { ffi::tir_metal_fit_rows(max_tile as u32, lane, 0, lane) } as usize;
     if tile == 0 {
-        HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+        record_handoff(size_of_val(x));
         return Ok(false);
     }
     let result = crate::kernels::out_vec::<i32>(out);
     result.resize(x.len(), 0);
-    dispatch_gqa_tiles(x.len(), tile, &EXP_COMMANDS, check, |first, n| {
+    dispatch_gqa_tiles(x.len(), tile, size_of_val(x), &EXP_COMMANDS, check, |first, n| {
         // SAFETY: the synchronous command reads and writes n disjoint lanes
         // in the two buffers; tiles are bounded by the shared-buffer quota.
         unsafe { ffi::tir_metal_int_exp(x[first..].as_ptr(), result[first..].as_mut_ptr(), n as u32) }

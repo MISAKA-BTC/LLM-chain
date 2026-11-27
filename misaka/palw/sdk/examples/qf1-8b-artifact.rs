@@ -801,7 +801,7 @@ fn replay(
         "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
         "metal_command_metrics": (metal_launches > 0).then(||json!({
             "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
-            "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
+            "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"mean_gpu_command_ns":metal.gpu_time_ns.checked_div(metal.timed_commands),"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
         })),
         "metal_exp_dispatches":misaka_palw_tir_exec::fused::metal::metal_exp_dispatches(), "metal_value_dispatches":misaka_palw_tir_exec::fused::metal::metal_value_dispatches(), "metal_score_dispatches":misaka_palw_tir_exec::fused::metal::metal_score_dispatches(), "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
         "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
@@ -811,6 +811,7 @@ fn replay(
         "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
         "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
     });
+    report["metal_fallback_input_bytes"] = json!(misaka_palw_tir_exec::fused::metal::metal_fallback_input_bytes());
     if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
     if let Some(p) = &provider {
         report["wgpu_projection_pool_limit_bytes"] = json!(options.projection_pool_limit);

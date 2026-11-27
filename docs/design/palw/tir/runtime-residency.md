@@ -779,6 +779,16 @@ buffered-body index and report null. The counts exclude the terminal
 records added after the buffered body.
 [Four-token producer and independent CPU replay](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
 
+When the Metal bridge explicitly hands an operation back to the CPU,
+`metal_fallback_input_bytes` counts the full input slices in their host
+representation once per call. If Metal already computed a tile and then
+declined the rest, the CPU recomputes the full call. Copy counters measure
+actual transfers separately. Calls excluded by shape or the minimum-size
+threshold skip Metal dispatch. Device errors that rewind a position are
+reported separately in `cpu_retry`. The mean GPU command duration divides
+total measured GPU time by the number of timed commands.
+[One-decision GPU and CPU handoff measurements](../../../evidence/palw/pgm1-qf1-runtime/metal-buffer-budget.json)
+
 During model loading, `--progress-ms` emits a `model_open` event at the
 start of the inventory scan, at the requested interval when a chunk is
 visited, and when all payload bytes have been visited. An open error
