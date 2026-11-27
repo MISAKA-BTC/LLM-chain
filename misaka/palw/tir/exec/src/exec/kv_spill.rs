@@ -28,6 +28,8 @@ pub struct KvSpillUsage {
     pub read_bytes: u64,
     pub written_bytes: u64,
     pub verified_rows: u64,
+    /// Occurrence window allocations reused after their payload was flushed.
+    pub reused_host_windows: u64,
     /// Completed file-level read batches. One batch can require several underlying reads.
     pub read_pages: u64,
     pub prefill_batches: u64,
@@ -39,6 +41,7 @@ pub struct KvSpillUsage {
 pub(crate) struct KvSpill {
     pub(crate) usage: KvSpillUsage,
     file: File,
+    released_windows: Vec<Buf>,
     by_occurrence: Vec<Vec<usize>>,
     extents: Vec<Extent>,
 }
@@ -227,11 +230,14 @@ impl KvSpill {
         let disk = capacity.disk_bytes;
         let count = positions as usize;
         capacity.check_budget(host_budget, disk_budget)?;
+        let mut released_windows = Vec::new();
+        released_windows.try_reserve_exact(by_occurrence.iter().map(Vec::len).max().unwrap_or(0)).map_err(error)?;
         let file = tempfile::tempfile().map_err(error)?;
         crate::node::qf1::storage::reserve_file(&file, disk).map_err(error)?;
         let allocated_file_bytes = crate::node::qf1::storage::allocated_file_bytes(&file);
         let mut pager = Self {
             file,
+            released_windows,
             extents,
             by_occurrence,
             usage: KvSpillUsage {
@@ -240,6 +246,7 @@ impl KvSpill {
                 read_bytes: 0,
                 written_bytes: 0,
                 verified_rows: 0,
+                reused_host_windows: 0,
                 read_pages: 0,
                 prefill_batches: 0,
                 batched_positions: 0,
@@ -284,6 +291,7 @@ impl KvSpill {
             }
             sink.check_execution()
         })();
+        self.released_windows.clear();
         if result.is_err() {
             for (k, h) in exec.run.hist.iter_mut().enumerate() {
                 if self.extents[k].row_bytes != 0 {
@@ -295,6 +303,9 @@ impl KvSpill {
     }
     fn load_occurrence(&mut self, exec: &mut TirExecutor<'_>, occ: usize, positions: usize, sink: &dyn StepSink) -> TirResult<()> {
         let pos = exec.pos() as usize;
+        if self.released_windows.len() != self.by_occurrence[occ].len() {
+            self.released_windows.clear();
+        }
         for &k in &self.by_occurrence[occ] {
             sink.check_execution()?;
             let h = &mut exec.run.hist[k];
@@ -304,12 +315,22 @@ impl KvSpill {
             let len = ((h.rows + positions).min(h.window as usize))
                 .checked_mul(h.row)
                 .ok_or_else(|| error("window exceeds address space"))?;
-            h.data = Buf::empty(exec.plan.instances[k].dtype);
-            with_buf_mut!(&mut h.data, v => {
-                v.try_reserve_exact(len).map_err(error)?;
-                v.resize(len, Default::default());
-            });
-            let data = &mut bytes_mut(&mut h.data)[..h.rows * e.row_bytes];
+            let dtype = exec.plan.instances[k].dtype;
+            let live = h.rows * e.row_bytes;
+            if self.released_windows.last().is_some_and(|b| b.dtype() == dtype && b.len() == len) {
+                h.data = self.released_windows.pop().expect("matched window");
+                self.usage.reused_host_windows += 1;
+                bytes_mut(&mut h.data)[live..].fill(0);
+            } else {
+                // Release surplus storage before allocating under this occurrence's quote.
+                self.released_windows.clear();
+                h.data = Buf::empty(dtype);
+                with_buf_mut!(&mut h.data, v => {
+                    v.try_reserve_exact(len).map_err(error)?;
+                    v.resize(len, Default::default());
+                });
+            }
+            let data = &mut bytes_mut(&mut h.data)[..live];
             self.file.seek(SeekFrom::Start(e.offset + first as u64 * e.row_bytes as u64)).map_err(error)?;
             let mut index = first;
             for page in data.chunks_mut(e.page_bytes()) {
@@ -362,9 +383,10 @@ impl KvSpill {
         Ok(())
     }
 
-    fn release_occurrence(&self, exec: &mut TirExecutor<'_>, occ: usize) {
-        for &k in &self.by_occurrence[occ] {
-            exec.run.hist[k].data = Buf::empty(exec.plan.instances[k].dtype);
+    fn release_occurrence(&mut self, exec: &mut TirExecutor<'_>, occ: usize) {
+        for &k in self.by_occurrence[occ].iter().rev() {
+            let empty = Buf::empty(exec.plan.instances[k].dtype);
+            self.released_windows.push(std::mem::replace(&mut exec.run.hist[k].data, empty));
         }
     }
 }

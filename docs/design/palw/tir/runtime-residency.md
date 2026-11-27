@@ -325,6 +325,12 @@ the valid prefix before the first mismatching row. Page-level deadline
 checks run on the executor thread.
 [KV page checksum timings and 8B replay](../../../evidence/palw/pgm1-qf1-runtime/kv-page-checks.json)
 
+Successive layer occurrences can reuse host window allocations of the same
+dtype and length. The pager reloads and verifies the receiving layer's rows
+and clears unused lanes. It releases incompatible windows before allocating
+replacements and drops the buffers at the end of each step or prefill batch.
+`kv_io.reused_host_windows` counts transferred buffers.
+
 The progress stream includes `kv_io` from pager initialization through the
 terminal event. Byte and page counts include tentative operations performed
 before a retry. The committed position advances only after successful

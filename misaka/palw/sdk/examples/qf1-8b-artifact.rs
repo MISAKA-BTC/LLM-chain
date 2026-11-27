@@ -572,6 +572,7 @@ fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::Pro
 fn kv_io(usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage) -> serde_json::Value {
     json!({
         "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
+        "reused_host_windows": usage.reused_host_windows,
         "prefill_batches": usage.prefill_batches, "batched_positions": usage.batched_positions,
         "read_pages": usage.read_pages, "written_pages": usage.written_pages,
         "disk_reserved_bytes": usage.capacity.disk_bytes, "allocated_file_bytes_at_reservation": usage.allocated_file_bytes,

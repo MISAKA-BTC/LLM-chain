@@ -104,6 +104,7 @@ impl KvSpill {
             }
             check()
         })();
+        self.released_windows.clear();
         exec.work.carry.clear();
         exec.work.logits_shape.clear();
         exec.work.logits = Buf::default();
@@ -173,6 +174,9 @@ mod tests {
             pager.step(&mut exec, tokens[7], &mut NoSink, true).unwrap();
             assert_eq!((quote.read_bytes, quote.written_bytes), (pager.usage.read_bytes, pager.usage.written_bytes));
             assert_eq!(quote.verified_rows, pager.usage.verified_rows);
+            assert_eq!(pager.usage.reused_host_windows, 7usize.div_ceil(batch) as u64 + 1);
+            assert!(pager.released_windows.is_empty());
+            assert_eq!(exec.logits().1.to_i128s(), serial.logits().1.to_i128s());
             assert_eq!((quote.read_pages, quote.written_pages), (pager.usage.read_pages, pager.usage.written_pages));
         }
         let expected = serial.logits().1.to_i128s();
@@ -188,6 +192,7 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(observed.contains(&(Some(0), 6)));
+        assert!(pager.released_windows.is_empty());
         assert_eq!(exec.pos(), 1);
         for (i, &token) in tokens[1..].iter().enumerate() {
             pager.step(&mut exec, token, &mut NoSink, i == 6).unwrap();
