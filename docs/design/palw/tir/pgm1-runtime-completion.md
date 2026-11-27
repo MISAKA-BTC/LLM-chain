@@ -73,6 +73,10 @@ SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予
 
 同じキャッシュ設定を使った実採掘入力の Panel 再実行でも、CPU 原本の全位置、Readout、生成列、四 Root・Ticket が一致した。モデルを持たない検査器で End を照合し、キャッシュが有効なまま両系列の局所検査まで通った。[元の試行、キャッシュ使用量、開示と照合](../../../evidence/palw/pgm1-common-runtime/hybrid-framed-panel.json)
 
+通常推論でも `--kv-host-bytes` と `--kv-disk-bytes` で入力ごとに KV をファイルへ退避できる。`--prompts` の greedy 生成と `--sequences` の全語彙 logits 出力が、採掘ジョブと同じ KV ページャおよび共有予算を使う。SIGINT は終了値 130、`--deadline-ms` の期限切れは 124 を返す。teacher-forced レポートの `file_kv` には、KV を使った入力列数と、同時使用したホスト payload・論理ファイルの最大バイト数が入る。
+
+SmolLM2-135M は CPU、日本語 Mixtral は Metal でホスト KV 16 MiB・ディスク KV 64 MiB に制限した。各モデル 2 入力の生成列の先頭 2 トークンと、別の各 8 位置の全整数 logits が、既存の CPU 常駐実行と一致した。ディスク上限 1 B での拒否は既存出力を保持し、予算を戻すと両モデルとも成功した。[各モデルの識別子・KV 使用量・拒否理由](../../../evidence/palw/pgm1-common-runtime/inference-file-kv.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。

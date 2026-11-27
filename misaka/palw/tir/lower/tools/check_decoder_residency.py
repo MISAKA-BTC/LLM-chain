@@ -744,7 +744,15 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert canonical.hex() == spec["canonical_hex"]
     assert hashlib.blake2b(canonical, key=spec["domain"].encode()).hexdigest() == spec["digest"]
     pinned = ["--prompts", prompts, "--new-tokens", 3, "--eos", 2, "--expect-decoder", spec["digest"]]
-    assert generate(*pinned)["decoder_spec"] == spec
+    resident = generate(*pinned)
+    assert resident["decoder_spec"] == spec
+    file_kv = generate(*pinned, "--kv-host-bytes", 1 << 20, "--kv-disk-bytes", 4 << 20)
+    assert file_kv["records"] == resident["records"] and file_kv["decoder_spec"] == spec
+    assert len(file_kv["file_kv"]) == len(resident["records"])
+    assert all(kv["written_bytes"] and kv["verified_rows"] for kv in file_kv["file_kv"])
+    saved_report = digest(work / "result.json")
+    assert "KV" in generate(*pinned, "--kv-host-bytes", 1 << 20, "--kv-disk-bytes", 1, should_pass=False)
+    assert digest(work / "result.json") == saved_report
     assert generate(*pinned, "--weight-budget-bytes", floor, *tiers)["decoder_spec"] == spec
     assert "specification mismatch" in generate("--prompts", prompts, "--new-tokens", 3, "--expect-decoder", spec["digest"], should_pass=False)
     assert "specification mismatch" in generate("--prompts", prompts, "--new-tokens", 2, "--eos", 2, "--expect-decoder", spec["digest"], should_pass=False)
@@ -1346,6 +1354,10 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         result = generate("--sequences", sequences, "--logits-out", path, "--integer-logits", *flags)
         assert result["encoding"] == "i64le" and path.stat().st_size == 8 * 64 * 8
         logits.append(digest(path))
+    paged = generate("--sequences", sequences, "--logits-out", path, "--integer-logits",
+                     "--kv-host-bytes", 1 << 20, "--kv-disk-bytes", 4 << 20)
+    assert paged["file_kv"]["sequences"] == 2 and 0 < paged["file_kv"]["peak_file_bytes"] <= 4 << 20
+    assert digest(path) == logits[0]
     # A cache request at the weight floor may shrink to zero. Increasing the
     # same budget must allow reusable rows without changing any vocabulary lane.
     for budget in (floor, artifact.stat().st_size + (1 << 20)):

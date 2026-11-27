@@ -132,7 +132,7 @@ struct Args {
     #[arg(long, requires = "publish_job", value_parser = misaka_palw_tir_exec::node::work_target::parse)]
     fixed_target: Option<misaka_palw_tir_exec::node::work_target::Threshold>,
     /// Local monotonic deadline in milliseconds from worker startup, including model authentication.
-    #[arg(long, requires = "publish_job")]
+    #[arg(long)]
     deadline_ms: Option<u64>,
     /// Emit a progress line on stderr after each N completed positions of a managed record.
     #[arg(long, requires = "publish_job")]
@@ -141,8 +141,8 @@ struct Args {
     #[cfg(feature = "node-runtime")]
     #[arg(long, requires = "publish_job")]
     record_resources: bool,
-    /// Reserve an individual temporary KV file for each record within this disk budget.
-    #[arg(long,requires_all=["publish_job","kv_host_bytes"])]
+    /// Use a temporary KV file per prompt or teacher-forced sequence within this disk budget.
+    #[arg(long, requires = "kv_host_bytes", conflicts_with = "describe_decoder")]
     kv_disk_bytes: Option<u64>,
     /// Directory for workers sharing a scratch-file quota (also used by QF1).
     #[arg(long, requires_all = ["kv_disk_bytes", "scratch_pool_bytes"])]
@@ -154,23 +154,23 @@ struct Args {
     #[arg(long, requires = "kv_disk_bytes")]
     kv_host_bytes: Option<u64>,
     /// Save a private single-record checkpoint before the first decision, at the requested position count.
-    #[arg(long, requires_all=["kv_disk_bytes","prefill_position"])]
+    #[arg(long, requires_all=["publish_job","kv_disk_bytes","prefill_position"])]
     save_prefill: Option<PathBuf>,
     #[arg(long, requires = "save_prefill")]
     prefill_position: Option<std::num::NonZeroU32>,
     /// Save a private single-record checkpoint after N generated tokens (including the next input ID).
-    #[arg(long, requires_all=["kv_disk_bytes","decode_decision"], conflicts_with="save_prefill")]
+    #[arg(long, requires_all=["publish_job","kv_disk_bytes","decode_decision"], conflicts_with="save_prefill")]
     save_decode: Option<PathBuf>,
     #[arg(long, requires = "save_decode")]
     decode_decision: Option<std::num::NonZeroU32>,
     /// Resume a worker's saved generation decisions and its remaining steps.
-    #[arg(long, requires="kv_disk_bytes", conflicts_with_all=["save_prefill","resume_prefill"])]
+    #[arg(long, requires_all=["publish_job","kv_disk_bytes"], conflicts_with_all=["save_prefill","resume_prefill"])]
     resume_decode: Option<PathBuf>,
     /// Maximum logical bytes of an explicitly saved checkpoint.
     #[arg(long)]
     checkpoint_budget_bytes: Option<u64>,
     /// Resume this worker's independently saved prefill, with a fresh KV file and the same pinned job.
-    #[arg(long, requires = "kv_disk_bytes")]
+    #[arg(long, requires_all = ["publish_job","kv_disk_bytes"])]
     resume_prefill: Option<PathBuf>,
     /// Save and reuse checked records in a dedicated private batch directory.
     #[arg(long, requires = "publish_job")]
@@ -204,6 +204,12 @@ struct Args {
     /// Emit exact integer logits as little-endian i64 per lane, in position/vocabulary order.
     #[arg(long, requires = "sequences")]
     integer_logits: bool,
+}
+
+impl Args {
+    fn managed_execution(&self) -> bool {
+        self.publish_job.is_some() || self.kv_disk_bytes.is_some()
+    }
 }
 
 fn trace_coordinate(s: &str) -> Result<[u32; 3], String> {
@@ -294,7 +300,7 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
     if a.attempt_frame.is_some() && !a.describe_decoder && a.expect_decoder.is_none() {
         return Err("framed execution requires --expect-decoder or --describe-decoder".into());
     }
-    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() {
+    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() || a.kv_disk_bytes.is_some() {
         #[cfg(feature = "node-runtime")]
         {
             use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
@@ -307,7 +313,7 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
                 (Some(budget), None) => TirResidencyPolicyV1::StreamedBytes(budget.get()),
                 (None, _) => TirResidencyPolicyV1::PageCache,
             };
-            let model = if a.publish_job.is_some() {
+            let model = if a.managed_execution() {
                 TirArtifactV1::open_authenticated_with_rules(
                     &a.artifact,
                     policy,
@@ -630,6 +636,49 @@ fn report_record_resources(
     eprintln!("decoder resources {sample}");
 }
 
+#[cfg(feature = "node-runtime")]
+fn attach_file_kv<'a>(
+    exec: DecoderSession<'a>,
+    positions: u32,
+    host: u64,
+    disk: u64,
+    args: &Args,
+    control: &ExecutionControl,
+) -> Result<(DecoderSession<'a>, impl Send + Sync + use<>), String> {
+    let kv = (args.host_pool_bytes.is_some() || args.scratch_pool_bytes.is_some())
+        .then(|| misaka_palw_tir_exec::node::qf1::kv_spill_capacity(exec.plan(), positions))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let host_lease = if let Some(kv) = &kv
+        && args.host_pool_bytes.is_some()
+    {
+        Some(misaka_palw_tir_exec::node::memory::standalone_decoder_kv_lease(kv.host_payload_bytes)?)
+    } else {
+        None
+    };
+    let scratch_lease =
+        if let (Some(kv), Some(directory), Some(capacity)) = (kv, &args.scratch_pool_directory, args.scratch_pool_bytes) {
+            let signal = control.clone();
+            Some(
+                misaka_palw_tir_exec::shared_pool::reserve_scratch(
+                    directory,
+                    capacity,
+                    kv.disk_bytes,
+                    std::sync::Arc::new(move || signal.check()),
+                )
+                .map_err(|e| format!("KV scratch reservation: {e}"))?,
+            )
+        } else {
+            None
+        };
+    let exec = exec
+        .with_file_kv(positions, host, disk, &|| {
+            control.check().map_err(|e| misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Operand, e))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((exec, (host_lease, scratch_lease)))
+}
+
 fn run_loaded(
     a: &Args,
     plan: &TirPlan,
@@ -660,6 +709,8 @@ fn run_loaded(
         let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         let mut output = BufWriter::new(file.as_file_mut());
         let mut remaining_bytes = a.output_budget_bytes.unwrap_or(u64::MAX);
+        #[cfg(feature = "node-runtime")]
+        let (mut peak_kv_host, mut peak_kv_disk, mut paged_sequences) = (0u64, 0u64, 0usize);
         let (mut n, t1) = (0usize, Instant::now());
         for index in 0..seqs.len() {
             #[cfg(all(feature = "node-runtime", feature = "metal", target_os = "macos"))]
@@ -668,10 +719,23 @@ fn run_loaded(
             let _registration =
                 a.metal_shared_weights.then(|| misaka_palw_tir_exec::fused::metal::RegistrationJob::enter(&mut registration_marker));
             let sequence = seqs.parse(index, control)?;
+            let ids = token_ids(&sequence, vocab)?;
+            #[cfg(feature = "node-runtime")]
+            let _kv_leases;
             let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
             exec.set_fused(a.metal_buffer_bytes.is_some());
-            for t in token_ids(&sequence, vocab)? {
-                exec.step(t, &mut NoSink).map_err(|e| e.to_string())?;
+            let mut exec = DecoderSession::new(exec);
+            #[cfg(feature = "node-runtime")]
+            if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes) && !ids.is_empty() {
+                let positions = u32::try_from(ids.len()).map_err(|_| "KV position count overflow")?;
+                (exec, _kv_leases) = attach_file_kv(exec, positions, host, disk, a, control)?;
+            }
+            for t in ids {
+                if a.managed_execution() {
+                    exec.step(t, &mut control.observe(&mut NoSink))
+                } else {
+                    exec.step(t, &mut NoSink)
+                }.map_err(|e| e.to_string())?;
                 let (_, l) = exec.logits();
                 let lane_bytes = if a.integer_logits { 8 } else { 4 };
                 let row_bytes = (l.len() as u64).checked_mul(lane_bytes).ok_or("logits row byte count overflow")?;
@@ -688,10 +752,17 @@ fn run_loaded(
                 }
                 n += 1;
             }
+            #[cfg(feature = "node-runtime")]
+            if let Some(usage) = exec.kv_usage() {
+                peak_kv_host = peak_kv_host.max(usage.capacity.host_payload_bytes);
+                peak_kv_disk = peak_kv_disk.max(usage.capacity.disk_bytes);
+                paged_sequences += 1;
+            }
         }
         output.flush().map_err(|e| e.to_string())?;
         drop(output);
         check_weights()?;
+        control.check()?;
         file.persist(lp).map_err(|e| e.to_string())?;
         eprintln!(
             "[{:>6.1}s] {n} positions teacher-forced ({:.2}/s) -> {}",
@@ -699,9 +770,16 @@ fn run_loaded(
             n as f64 / t1.elapsed().as_secs_f64(),
             lp.display()
         );
-        return Ok(
-            serde_json::json!({ "positions": n, "logits_scale": scale, "encoding": if a.integer_logits { "i64le" } else { "f32le" } }),
-        );
+        let mut report = serde_json::json!({
+            "positions": n, "logits_scale": scale, "encoding": if a.integer_logits { "i64le" } else { "f32le" }
+        });
+        #[cfg(feature = "node-runtime")]
+        if a.kv_disk_bytes.is_some() {
+            report["file_kv"] = serde_json::json!({
+                "sequences": paged_sequences, "peak_host_payload_bytes": peak_kv_host, "peak_file_bytes": peak_kv_disk,
+            });
+        }
+        return Ok(report);
     }
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
     let spool_budget = a.input_spool_bytes.unwrap_or(u64::MAX);
@@ -811,9 +889,7 @@ fn run_loaded(
         }
         // Release the KV reservations after the executor drops the pager.
         #[cfg(feature = "node-runtime")]
-        let _scratch_lease;
-        #[cfg(feature = "node-runtime")]
-        let _kv_host_lease;
+        let _kv_leases;
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let mut exec = DecoderSession::new(exec);
@@ -826,30 +902,7 @@ fn run_loaded(
                 .checked_add(a.new_tokens.saturating_sub(1))
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or("KV position count overflow")?;
-            let kv = (a.host_pool_bytes.is_some() || a.scratch_pool_bytes.is_some())
-                .then(|| misaka_palw_tir_exec::node::qf1::kv_spill_capacity(plan, positions))
-                .transpose()
-                .map_err(|e| e.to_string())?;
-            if let Some(kv) = &kv
-                && a.host_pool_bytes.is_some()
-            {
-                _kv_host_lease = misaka_palw_tir_exec::node::memory::standalone_decoder_kv_lease(kv.host_payload_bytes)?;
-            }
-            if let (Some(kv), Some(directory), Some(capacity)) = (&kv, &a.scratch_pool_directory, a.scratch_pool_bytes) {
-                let signal = control.clone();
-                _scratch_lease = misaka_palw_tir_exec::shared_pool::reserve_scratch(
-                    directory,
-                    capacity,
-                    kv.disk_bytes,
-                    std::sync::Arc::new(move || signal.check()),
-                )
-                .map_err(|e| format!("KV scratch reservation: {e}"))?;
-            }
-            exec = exec
-                .with_file_kv(positions, host, disk, &|| {
-                    control.check().map_err(|e| misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Operand, e))
-                })
-                .map_err(|e| e.to_string())?;
+            (exec, _kv_leases) = attach_file_kv(exec, positions, host, disk, a, control)?;
         }
         let tp = Instant::now();
         let mut positions = Vec::<serde_json::Value>::new();
@@ -975,7 +1028,7 @@ fn run_loaded(
                         exec.step(token, sink).map_err(|e| e.to_string())
                     }
                 };
-                if a.publish_job.is_some() { execute(&mut control.observe(trace)) } else { execute(trace) }
+                if a.managed_execution() { execute(&mut control.observe(trace)) } else { execute(trace) }
             };
             #[cfg(feature = "node-runtime")]
             if let Some(key) = &trace_key {
@@ -1207,9 +1260,22 @@ fn main() {
         if a.output_budget_bytes.is_some() && a.publish_job.is_none() && a.sequences.is_none() {
             return Err("output byte budget requires --publish-job or --sequences with --logits-out".into());
         }
+        if a.kv_disk_bytes.is_some() && a.prompts.is_none() && a.sequences.is_none() {
+            return Err("file-backed KV requires prompts or teacher-forced sequences".into());
+        }
+        let managed = a.managed_execution();
+        if a.deadline_ms.is_some() && !managed {
+            return Err("decoder deadline requires --publish-job or file-backed KV".into());
+        }
         #[cfg(not(feature = "node-runtime"))]
-        if a.publish_job.is_some() {
-            return Err("job publication requires the node-runtime build feature".into());
+        if managed {
+            return Err("job publication and file-backed KV require the node-runtime build feature".into());
+        }
+        #[cfg(feature = "node-runtime")]
+        if managed {
+            let signal = control.clone();
+            ctrlc::set_handler(move || signal.cancel()).map_err(|e| e.to_string())?;
+            control.check()?;
         }
         #[cfg(feature = "node-runtime")]
         let stage = if let Some(dest) = &a.publish_job {
@@ -1228,9 +1294,6 @@ fn main() {
                     return Err("prefill checkpoint requires its own new path".into());
                 }
             }
-            let signal = control.clone();
-            ctrlc::set_handler(move || signal.cancel()).map_err(|e| e.to_string())?;
-            control.check()?;
             let dir = publication::stage(dest).map_err(|e| format!("job destination {}: {e}", dest.display()))?;
             #[cfg(unix)]
             if let Some(pool) = &a.retained_pool_directory {
@@ -1324,6 +1387,7 @@ fn main() {
             serde_json::to_writer_pretty(&mut writer, &report).map_err(|e| e.to_string())?;
             writer.flush().map_err(|e| e.to_string())?;
             drop(writer);
+            control.check()?;
             file.persist(dest).map_err(|e| e.to_string())?;
         } else if a.describe_decoder {
             println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
