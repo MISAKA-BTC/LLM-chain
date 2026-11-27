@@ -127,7 +127,10 @@ fn plan(
         palw_tir_class_v1::{PALW_TIR_CLASS_VERSION_V1, PalwTirClassV1},
         palw_tir_step_v1::PalwTirStepSpaceV1,
     };
-    use misaka_palw_tir_exec::node::{TirWeightStoreV1, qf1::retained_original_capacity, tir_executor_storage_need_v1};
+    use misaka_palw_tir_exec::node::qf1::{
+        DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_execution_quote_with_retry,
+    };
+    use misaka_palw_tir_exec::node::{TirWeightStoreV1, tir_executor_storage_need_v1};
     palw_qf1::check_capacity(prompt, limit)?;
     if config.is_some() && (options.cache_limit.is_some() || options.batch.is_some() || options.projection_tile.is_some()) {
         return Err("resource options overlap --runtime-config".into());
@@ -174,22 +177,32 @@ fn plan(
     let replay_bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(&exec, working, limit, batch as usize)?;
     let replay_total = replay_bytes.checked_add(budget).and_then(|n| n.checked_add(workspace)).ok_or("standalone replay host reservation overflow")?;
     let batch_trace = misaka_palw_tir_exec::node::qf1::trace_prefill_quote(&space, &exec, prompt, batch as usize)?;
-    let retained =
-        retained_original_capacity(&space, prompt, limit, working.checked_add(batch_trace).ok_or("trace batch quote overflow")?)?;
+    let working_with_staging = working.checked_add(batch_trace).ok_or("trace batch quote overflow")?;
+    let can_retry = projection_tile.is_some() || misaka_palw_tir_exec::fused::metal::metal_enabled();
+    let retained = retained_original_capacity_with_retry(&space, prompt, limit, working_with_staging, can_retry)?;
+    let root_host = retained.unretained_execution_host_bytes.checked_add(workspace)
+        .and_then(|bytes| bytes.checked_add(budget)).ok_or("producer host reservation overflow")?;
+    let root_scratch = scratch_kv.checked_add(retained.unretained_spool_file_bytes).ok_or("producer scratch extent overflow")?;
     let retained_execution = retained.execution_host_bytes.checked_add(workspace).ok_or("retained projection workspace overflow")?;
     let total_host = budget.checked_add(retained_execution).ok_or("standalone host reservation overflow")?;
     let kv_limits = config.and_then(|c| c.kv);
     let kv_host_shortfall = kv_limits.map(|(host, _)| kv_placement.host_payload_bytes.saturating_sub(host));
     let kv_disk_shortfall = kv_limits.map(|(_, disk)| kv_placement.disk_bytes.saturating_sub(disk));
-    let working_with_staging = working.checked_add(batch_trace).ok_or("trace batch quote overflow")?;
+    // All transient files use the same tempfile volume. An empty plan needs no capacity query.
+    let scratch_available = if options.archive.is_some() && root_scratch > 0 {
+        misaka_palw_tir_exec::node::qf1::storage_capacity(root_scratch, None)?.first().map(|volume| volume.available_bytes)
+    } else { None };
+    let scratch_shortfall = |bytes: u64| options.archive.and_then(|_| {
+        if bytes == 0 { Some(0) } else { scratch_available.map(|available| bytes.saturating_sub(available)) }
+    });
     let verifier = if let Some(answer_len) = options.verification_length {
-        let quote = misaka_palw_tir_exec::node::qf1::verifier_execution_quote(&space, prompt, limit, answer_len, working_with_staging)?;
+        let quote = verifier_execution_quote_with_retry(&space, prompt, limit, answer_len, working_with_staging, can_retry)?;
         let quote = quote.checked_add(workspace).ok_or("verifier projection workspace overflow")?;
         let required = budget.checked_add(quote).ok_or("verifier host reservation overflow")?;
         Some(json!({
             "projection_logical_io":projection_read_estimate(&placement, policy, prompt, answer_len, batch),
             "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
-            "scratch_file_bytes":scratch_kv, "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host.get())),
+            "scratch_file_bytes":scratch_kv, "scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv), "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host.get())),
             "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
         }))
     } else { None };
@@ -237,28 +250,38 @@ fn plan(
                 .checked_add(total)
         })
         .ok_or("QF1 history byte count")?;
-    println!(
-        "{}",
-        json!({
-            "scope":"qf1_original_capacity","gpu_required":config.is_some_and(|c|c.gpu_required),"configured_retention":configured,"verification":verifier,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
-            "projection_logical_io_at_limit":projection_read_estimate(&placement, policy, prompt, limit, batch),
-            "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
-            "spare_weight_bytes_before_composites":placement.spare_weight_bytes(budget),"projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
-            "streamed_weight_and_kv_executor_quote_bytes":streamed,
-            "trace_prefill_batch_host_bytes":batch_trace,"replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
-            "wgpu_worker_workspace_bytes":worker_workspace, "wgpu_projection_pool_limit_bytes":config.and_then(|c| c.projection_pool_limit),
-            "wgpu_projection_workspace_bytes":workspace,"backend": if projection_tile.is_some() {"wgpu-projections"} else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
-            "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
-            "streamed_retained_execution_host_bytes": retained_execution,
-            "streamed_retained_process_host_bytes":total_host, "retained_run_logical_file_bytes":disk, "storage_volumes":volume_rows,
-            "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
-            "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
-            "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
-            "unretained_spool_file_bytes":retained.unretained_spool_file_bytes,
-            "logical_history_bytes":kv,"spool_file_bytes":retained.spool_file_bytes,"body_spool_bytes":retained.body_bytes,"max_trace_leaves":retained.trace_leaves,"retained_trace_file_bytes":retained.retained_trace_bytes,"retained_original_file_bytes":retained.retained_original_bytes,
-            "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
-        })
-    );
+    let root_only = json!({
+        "process_host_bytes":root_host,"scratch_file_bytes":root_scratch,"scratch_volume_shortfall_bytes":scratch_shortfall(root_scratch),
+        "host_shortfall_bytes":config.map(|c|root_host.saturating_sub(c.host.get())),
+        "kv_host_shortfall_bytes":kv_host_shortfall,"kv_disk_shortfall_bytes":kv_disk_shortfall,
+        "required_body_spool_limit_bytes":if limit > 1 {retained.body_bytes} else {0},
+        "fits_default_body_spool_limit":limit == 1 || retained.body_bytes <= DEFAULT_BODY_SPOOL_BYTES as u64
+    });
+    let mut report = json!({
+        "scope":"qf1_original_capacity","gpu_required":config.is_some_and(|c|c.gpu_required),"configured_retention":configured,"verification":verifier,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
+        "projection_logical_io_at_limit":projection_read_estimate(&placement, policy, prompt, limit, batch),
+        "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
+        "spare_weight_bytes_before_composites":placement.spare_weight_bytes(budget),"projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
+        "streamed_weight_and_kv_executor_quote_bytes":streamed,
+        "trace_prefill_batch_host_bytes":batch_trace,"replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
+        "wgpu_worker_workspace_bytes":worker_workspace, "wgpu_projection_pool_limit_bytes":config.and_then(|c| c.projection_pool_limit),
+        "wgpu_projection_workspace_bytes":workspace,"backend": if projection_tile.is_some() {"wgpu-projections"} else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
+        "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
+        "streamed_retained_execution_host_bytes": retained_execution,
+        "streamed_retained_process_host_bytes":total_host, "retained_run_logical_file_bytes":disk, "storage_volumes":volume_rows,
+        "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
+        "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
+        "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
+        "unretained_spool_file_bytes":retained.unretained_spool_file_bytes,
+        "logical_history_bytes":kv,"spool_file_bytes":retained.spool_file_bytes,"body_spool_bytes":retained.body_bytes,"max_trace_leaves":retained.trace_leaves,"retained_trace_file_bytes":retained.retained_trace_bytes,"retained_original_file_bytes":retained.retained_original_bytes,
+        "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
+    });
+    report["root_only_producer"] = root_only;
+    report["numerical_replay"] = json!({
+        "process_host_bytes":replay_total,"host_shortfall_bytes":config.map(|c|replay_total.saturating_sub(c.host.get())),
+        "scratch_file_bytes":scratch_kv,"scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv)
+    });
+    println!("{}", report);
     Ok(())
 }
 

@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use trace::Trace;
 pub use trace::{
     LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, TraceTimings,
+    DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_execution_quote_with_retry,
     body_spool_bytes, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes, verifier_execution_quote,
 };
 
@@ -403,7 +404,7 @@ impl<'a> LocalInstance<'a> {
             Some(t) => execution_reservation(
                 need.checked_add(trace_prefill_quote(&self.space, plan, len, batch)?).ok_or("QF1 batch quote overflow")?,
                 limit,
-                Some(t.buffer_reservation()),
+                Some(t.buffer_reservation(device.can_retry())),
             )?,
             None => replay_execution_quote(plan, need, limit, batch)?,
         };
@@ -855,6 +856,13 @@ mod control_tests {
         let kv = kv_spill_capacity(artifact.plan(), 4).unwrap();
         let working = memory::qf1_spilled_executor_storage_need(&instance.space, artifact.plan(), &ctx).unwrap();
         let plan = retained_original_capacity(&instance.space, prompt.len() as u32, limit, working).unwrap();
+        let cpu = retained_original_capacity_with_retry(&instance.space, 2, limit, working, false).unwrap();
+        let gpu = retained_original_capacity_with_retry(&instance.space, 2, limit, working, true).unwrap();
+        let rollback = 4096 + 320 * (u64::from(plan.trace_leaves.next_power_of_two().ilog2()) + 1);
+        assert_eq!(gpu.execution_host_bytes - cpu.execution_host_bytes, rollback);
+        assert_eq!(gpu.unretained_execution_host_bytes - cpu.unretained_execution_host_bytes, rollback);
+        let verifier_at_limit = |retry| verifier_execution_quote_with_retry(&instance.space, 2, limit, limit, working, retry).unwrap();
+        assert_eq!(verifier_at_limit(true) - verifier_at_limit(false), rollback);
         let instance = instance
             .with_kv_spill(kv.host_payload_bytes, kv.disk_bytes)
             .unwrap()

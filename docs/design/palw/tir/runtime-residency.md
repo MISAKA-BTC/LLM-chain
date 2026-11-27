@@ -450,6 +450,20 @@ generation limit. The claimed length sets the TRACE tree geometry. A complete
 replay streams that tree without producing an archive or temporary body spool.
 [Verifier reservation boundary](../../../evidence/palw/pgm1-qf1-runtime/verifier-capacity.json)
 
+The `root_only_producer` plan reports the host reservation and temporary
+file bytes needed to compute all four roots without retaining the Original.
+A single prediction streams its body directly. Multiple predictions need a
+body spool sized at the registered limit. Check `fits_default_body_spool_limit`
+before using the default 1 GiB cap. With `--storage DIR`, root-only production,
+numerical replay and verification each report their scratch-volume shortfall.
+Retained production also counts the archive on its destination volume.
+These disk figures use logical file lengths and the free space observed at planning time.
+
+Both the native Metal path and the external projection worker reserve a TRACE
+rollback checkpoint before execution. The size depends on tree depth and
+covers the frontier and up to four openings.
+[8B worker reservation boundaries](../../../evidence/palw/pgm1-qf1-runtime/worker-trace-capacity.json)
+
 Progress events sample OS memory after interval filtering. The result also
 reports `process_memory.after_open` and `process_memory.after_execution`.
 macOS supplies resident size, current physical footprint and lifetime peak

@@ -1,0 +1,64 @@
+{
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "input_ids": [
+    151644
+  ],
+  "generation_limit": 1,
+  "weight_budget_bytes": 67108864,
+  "projection_tile_bytes": 1048576,
+  "backend": "wgpu-projections",
+  "device": "Apple M1 Max",
+  "kv_host_budget_bytes": 65536,
+  "kv_disk_budget_bytes": 1048576,
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "root_only_producer": {
+    "quoted_host_bytes": 1664838500,
+    "exact_budget_peak_reserved_bytes": 1664838500,
+    "one_byte_below": {
+      "budget_bytes": 1664838499,
+      "position_committed": 0,
+      "phase": "preflight",
+      "reason": "TIR host budget refused tir-qf1-local: requested 1597729636 bytes, 1597729635 available of 1664838499"
+    },
+    "committed_gpu_kernels": 7686,
+    "cpu_retry": null,
+    "matches_cpu_roots_readout_tokens_ticket": true
+  },
+  "verification": {
+    "quoted_host_bytes": 1664838500,
+    "exact_budget_peak_reserved_bytes": 1664838500,
+    "one_byte_below": {
+      "budget_bytes": 1664838499,
+      "position_committed": 0,
+      "phase": "preflight",
+      "reason": "TIR host budget refused tir-qf1-local: requested 1597729636 bytes, 1597729635 available of 1664838499"
+    },
+    "committed_gpu_kernels": 7686,
+    "cpu_retry": null,
+    "matches_cpu_roots_readout_tokens_ticket": true
+  },
+  "capacity_at_7169_input_1024_limit": {
+    "root_only_producer": {
+      "fits_default_body_spool_limit": false,
+      "host_shortfall_bytes": null,
+      "kv_disk_shortfall_bytes": null,
+      "kv_host_shortfall_bytes": null,
+      "process_host_bytes": 3339864023,
+      "required_body_spool_limit_bytes": 22142580971,
+      "scratch_file_bytes": 23350540523,
+      "scratch_volume_shortfall_bytes": 0
+    },
+    "numerical_replay": {
+      "host_shortfall_bytes": null,
+      "process_host_bytes": 3327659904,
+      "scratch_file_bytes": 1207959552,
+      "scratch_volume_shortfall_bytes": 0
+    },
+    "retained_run_logical_file_bytes": 43030210530,
+    "archive_volume_snapshot": {
+      "available_bytes": 40031760384,
+      "shortfall_bytes": 2998450146,
+      "required_file_bytes": 43030210530
+    }
+  }
+}

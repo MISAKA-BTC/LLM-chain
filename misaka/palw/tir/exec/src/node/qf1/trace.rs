@@ -128,6 +128,8 @@ pub fn body_spool_bytes(
     u64::try_from(bytes).map_err(|_| "QF1 body spool exceeds byte address space".into())
 }
 
+pub const DEFAULT_BODY_SPOOL_BYTES: usize = 1 << 30;
+
 /// Worst-case retained Original at the registered generation limit. File sizes
 /// are logical payloads; the host reservation includes the supplied executor
 /// working envelope and excludes the separately held model placement.
@@ -140,6 +142,7 @@ pub struct RetainedOriginalCapacity {
     pub retained_trace_bytes: u64,
     pub retained_original_bytes: u64,
     pub execution_host_bytes: u64,
+    pub unretained_execution_host_bytes: u64,
 }
 
 pub fn retained_original_capacity(
@@ -148,13 +151,25 @@ pub fn retained_original_capacity(
     limit: u32,
     executor_working_bytes: u64,
 ) -> Result<RetainedOriginalCapacity, String> {
+    retained_original_capacity_with_retry(space, prompt, limit, executor_working_bytes, crate::fused::metal::metal_enabled())
+}
+
+/// Quotes both producer modes for a backend with the specified position rollback capability.
+pub fn retained_original_capacity_with_retry(
+    space: &PalwTirStepSpaceV1,
+    prompt: u32,
+    limit: u32,
+    executor_working_bytes: u64,
+    can_retry: bool,
+) -> Result<RetainedOriginalCapacity, String> {
     let layout = Geometry::new(space, prompt, limit, u64::MAX)?;
     let body_bytes = body_spool_bytes(space, prompt, limit)?;
     let spool = (limit > 1).then(|| SpoolPlan::new(body_bytes, isize::MAX as usize)).transpose()?;
     let retained_trace_bytes = retained_trace_file_bytes(body_bytes, layout.chunks, layout.count)?;
     let retained_original_bytes =
         retained_trace_bytes.checked_add(retained_value_bytes(prompt, limit)?).ok_or("QF1 retained Original size overflow")?;
-    let buffers = buffer_bytes(layout.count, spool, archive::writer_buffer_bytes(layout.count.next_power_of_two()));
+    let buffers = buffer_bytes(layout.count, spool, 0, can_retry);
+    let retained_buffers = buffers + archive::writer_buffer_bytes(layout.count.next_power_of_two());
     Ok(RetainedOriginalCapacity {
         trace_leaves: layout.count,
         body_bytes,
@@ -162,7 +177,8 @@ pub fn retained_original_capacity(
         unretained_spool_file_bytes: spool.map_or(0, SpoolPlan::file_bytes),
         retained_trace_bytes,
         retained_original_bytes,
-        execution_host_bytes: super::execution_reservation(executor_working_bytes, limit, Some(buffers))?,
+        unretained_execution_host_bytes: super::execution_reservation(executor_working_bytes, limit, Some(buffers))?,
+        execution_host_bytes: super::execution_reservation(executor_working_bytes, limit, Some(retained_buffers))?,
     })
 }
 
@@ -172,17 +188,24 @@ pub fn retained_original_capacity(
 pub fn verifier_execution_quote(
     space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64,
 ) -> Result<u64, String> {
+    verifier_execution_quote_with_retry(space, prompt, limit, answer_len, working_with_staging, crate::fused::metal::metal_enabled())
+}
+
+/// Includes the TRACE checkpoint when the selected backend can replay an interrupted position.
+pub fn verifier_execution_quote_with_retry(
+    space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64, can_retry: bool,
+) -> Result<u64, String> {
     palw_qf1::check_capacity(prompt, limit)?;
     if answer_len > limit {
         return Err("QF1 trace answer exceeds original limit".into());
     }
     let leaves = Geometry::new(space, prompt, answer_len, u64::MAX)?.count;
-    super::execution_reservation(working_with_staging, limit, Some(buffer_bytes(leaves, None, 0)))
+    super::execution_reservation(working_with_staging, limit, Some(buffer_bytes(leaves, None, 0, can_retry)))
 }
 
-fn buffer_bytes(leaves: u64, spool: Option<SpoolPlan>, archive_buffers: u64) -> u64 {
-    // Five Merkle paths at most (frontier and four openings) for Metal retry.
-    let mark = if crate::fused::metal::metal_enabled() {
+fn buffer_bytes(leaves: u64, spool: Option<SpoolPlan>, archive_buffers: u64, can_retry: bool) -> u64 {
+    // Five Merkle paths at most (frontier and four openings) for device retry.
+    let mark = if can_retry {
         let levels = u64::from(leaves.next_power_of_two().ilog2()) + 1;
         4096 + 5 * 64 * levels
     } else {
@@ -252,7 +275,7 @@ impl Trace {
         let bytes = body_spool_bytes(&instance.space, trace.len, limit)?;
         if limit > 1 {
             let shared = instance.archive.is_some() && cfg!(any(target_os = "linux", target_os = "macos"));
-            let default_budget = if shared { isize::MAX as usize } else { 1 << 30 };
+            let default_budget = if shared { isize::MAX as usize } else { DEFAULT_BODY_SPOOL_BYTES };
             trace.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes.unwrap_or(default_budget))?);
         } else {
             if let Some(budget) = instance.trace_spool_bytes {
@@ -336,8 +359,8 @@ impl Trace {
         self.buffered.as_ref().map_or(0, |s| s.usage().written_bytes)
     }
 
-    pub(super) fn buffer_reservation(&self) -> u64 {
-        buffer_bytes(self.layout.count, self.spool_plan, self.archive_plan.as_ref().map_or(0, |p| p.host_bytes()))
+    pub(super) fn buffer_reservation(&self, can_retry: bool) -> u64 {
+        buffer_bytes(self.layout.count, self.spool_plan, self.archive_plan.as_ref().map_or(0, |p| p.host_bytes()), can_retry)
     }
 
     pub(super) fn file_reservations(&self) -> (u64, Option<(&std::path::Path, u64)>) {
