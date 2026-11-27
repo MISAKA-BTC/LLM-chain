@@ -26,6 +26,7 @@ fn fixture_params(
 ) -> Result<kaspa_consensus_core::config::params::Params, String> {
     match profile {
         "tb1-v1" => private_tb1_params(salt, config),
+        "fow1-paid-qf1-v1" => kaspad_lib::private_integration::private_paid_qf1_params(salt, config),
         "fow1-public-final-v1" => private_fow1_public_final_params(salt, config),
         "tb1-short-v1" => private_tb1_short_params(salt, config),
         "tb1-native-v1" => private_tb1_native_params(salt, config),
@@ -431,7 +432,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut candidates = [4, 5, 6].map(|i| (actor_id(&keys[i]), 1));
     candidates.sort();
     let profile = std::env::args().nth(2).unwrap_or_else(|| "tb1-v1".to_owned());
-    let public_final = profile == "fow1-public-final-v1";
+    let public_final = matches!(profile.as_str(), "fow1-public-final-v1" | "fow1-paid-qf1-v1");
     let seats = if public_final { 1 } else { 2 };
     let panel = Tb1PanelPolicy { candidates, seats, material_provider: keys[7].as_slice().try_into()?, max_originals: 1 };
     // MODEL_ADMISSION and MODEL_SAFETY have dedicated fixture keys, separate

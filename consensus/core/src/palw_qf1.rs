@@ -530,3 +530,22 @@ mod tests {
         assert!(stop_reason(2, &[0], 2).is_err());
     }
 }
+
+/// Fixed-scale Qwen3-8B measured by the private retention run. The isolated
+/// reward profile also requires the current common admission and native budget.
+pub mod private_paid {
+    pub const CLASS: &str =
+        "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260";
+    pub const INVENTORY: &str =
+        "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd";
+    pub const DESCRIPTOR: &str =
+        "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d";
+    pub const TOKENIZER: &str =
+        "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5";
+    /// Strict ticket < 2^255, fixed before EXEC on this short-duration genesis.
+    pub const TARGET: [u8; 33] = {
+        let mut target = [0; 33];
+        target[1] = 0x80;
+        target
+    };
+}

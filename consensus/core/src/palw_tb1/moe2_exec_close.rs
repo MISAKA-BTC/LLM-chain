@@ -227,7 +227,8 @@ pub fn verify_exec_close_with_rules(
 
     let mut slots = Vec::new();
     let mut mining_eligibility = Ok(());
-    let intent_count = rows.values().filter(|row| matches!(row.profile, ExecRegistrationProfile::Qf1BallotIntent { .. })).count();
+    let intent_count = rows.values().filter(|row| matches!(row.profile,
+        ExecRegistrationProfile::Qf1BallotIntent { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. })).count();
     let programs = if intent_count > 0 {
         if !config.private_mad2_exec_intent() {
             return Err(invalid("EXEC ballot intent outside private MAD2 rules"));
@@ -276,6 +277,35 @@ pub fn verify_exec_close_with_rules(
         // A close reserves the full authenticated batch. Every quoted slot must
         // independently authorize mining under its signed execution profile.
         let eligibility = match row.profile {
+            ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, .. } => {
+                use crate::palw_qf1::{private_paid, readout_court::ReadoutRegistration};
+                use crate::palw_tb1::mad2_admission::registration::active_kernel;
+                if !config.private_paid_qf1()
+                    || row.class_id.to_string() != private_paid::CLASS || row.model_root.to_string() != private_paid::INVENTORY
+                    || descriptor.to_string() != private_paid::DESCRIPTOR || row.tokenizer.to_string() != private_paid::TOKENIZER
+                    || row.target != private_paid::TARGET || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
+                    || quote.limits.max_reward == 0 || quote.deadline < row.deadline_exclusive_daa
+                {
+                    return Err(invalid("paid QF1 genesis, fixed instance, target or funding window differs"));
+                }
+                let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
+                let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
+                for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
+                    let decision = state.common_admission_decision(accepted).ok_or_else(|| invalid("missing signed common vote"))?;
+                    if !decision.yes || state.effective_common_admission(row.class_id) != Some(decision)
+                        || !state.common_model_mining_authorized(row.class_id, daa)
+                        || state.moe3_market(row.class_id).is_none()
+                        || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
+                        || active_kernel(config, daa) != Some(decision.proposal.kernel_contract)
+                    {
+                        return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
+                    }
+                    let record = state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing registered QF1 program"))?;
+                    let (_, _, tail) = model.open_program(record, program).map_err(invalid)?;
+                    if !tail.is_empty() { return Err(invalid("trailing paid QF1 checker disclosure")); }
+                }
+                Ok(())
+            }
             ExecRegistrationProfile::Qf1Local { .. } => Err("local QF1 inference cannot reserve a mining reward"),
             ExecRegistrationProfile::Qf1BallotIntent { .. } => Err("QF1 mining intent remains on REVIEW_HOLD"),
             ExecRegistrationProfile::TirByte3 => Err("TIR input has no admitted FOW1 mining profile"),

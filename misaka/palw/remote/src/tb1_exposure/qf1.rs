@@ -9,6 +9,8 @@ use std::io;
 #[derive(Clone, Copy)]
 pub enum Qf1Use<'a> {
     LocalInference(&'a Qf1Prompt),
+    /// A fresh owner-signed trial against the isolated paid genesis and a registered common YES.
+    PrivatePaid { prompt: &'a Qf1Prompt, accepted: Hash64 },
     NewMining(&'a Qf1Prompt),
     /// Request a private close to record intent against a specific native vote.
     PrivateBallotIntent { prompt: &'a Qf1Prompt, accepted: Hash64 },
@@ -18,7 +20,7 @@ impl<'a> Qf1Use<'a> {
     pub(super) fn admitted(self) -> io::Result<&'a Qf1Prompt> {
         use kaspa_consensus_core::palw_mas1::{Assessment, new_mining_allowed};
         match self {
-            Self::LocalInference(prompt) => Ok(prompt),
+            Self::LocalInference(prompt) | Self::PrivatePaid { prompt, .. } => Ok(prompt),
             Self::PrivateBallotIntent { .. } => Err(invalid("QF1 mining intent remains on REVIEW_HOLD")),
             Self::NewMining(prompt) => {
                 // No adopted activation record, theorem/evaluation results or

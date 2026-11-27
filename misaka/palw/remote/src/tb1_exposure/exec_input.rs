@@ -114,7 +114,13 @@ impl ExecInputTerms<'_> {
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
         if let Some(frame) = frame {
-            if let Some(super::qf1::Qf1Use::PrivateBallotIntent { accepted, .. }) = self.qf1 {
+            if let Some(super::qf1::Qf1Use::PrivatePaid { accepted, .. }) = self.qf1 {
+                if self.moe2_quote.is_none() {
+                    return Err(invalid("isolated paid QF1 requires signed funding"));
+                }
+                c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN);
+                c.extend_from_slice(accepted.as_byte_slice());
+            } else if let Some(super::qf1::Qf1Use::PrivateBallotIntent { accepted, .. }) = self.qf1 {
                 if self.moe2_quote.is_none() {
                     return Err(invalid("QF1 ballot intent requires a signed allocation"));
                 }

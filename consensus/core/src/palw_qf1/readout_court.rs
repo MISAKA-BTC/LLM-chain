@@ -57,7 +57,7 @@ impl ReadoutRegistration {
 
     /// Extract the signed identity. The selected branch supplies its registration and policy.
     pub fn from_exec(registration: &ExecRegistration<'_>) -> Result<Self, &'static str> {
-        let (ExecRegistrationProfile::Qf1Local { descriptor, .. } | ExecRegistrationProfile::Qf1BallotIntent { descriptor, .. }) = registration.profile else {
+        let (ExecRegistrationProfile::Qf1Local { descriptor, .. } | ExecRegistrationProfile::Qf1BallotIntent { descriptor, .. } | ExecRegistrationProfile::PrivatePaidQf1 { descriptor, .. }) = registration.profile else {
             return Err("missing QF1 Readout descriptor");
         };
         Ok(Self {

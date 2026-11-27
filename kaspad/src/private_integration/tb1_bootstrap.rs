@@ -17,11 +17,14 @@ pub(super) enum Tb1Profile {
     Native,
     Short,
     PublicFinal,
+    PaidQf1,
 }
 
 impl Tb1Profile {
     pub(super) fn of_params(params: &Params) -> Self {
-        if params.private_fow1_public_final() {
+        if params.private_paid_qf1() {
+            Self::PaidQf1
+        } else if params.private_fow1_public_final() {
             Self::PublicFinal
         } else if params.palw_dns_retirement.is_none() {
             Self::Legacy
@@ -45,7 +48,7 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         .coinbase_payload
         .strip_suffix(b"misaka-palw-t12-drill")
         .ok_or("TB1 requires an ordinary drill salt without another private genesis profile")?;
-    let short_schedule = matches!(profile, Tb1Profile::Short | Tb1Profile::PublicFinal);
+    let short_schedule = matches!(profile, Tb1Profile::Short | Tb1Profile::PublicFinal | Tb1Profile::PaidQf1);
     if profile != Tb1Profile::Legacy {
         // Commit the choice of native-settlement rules into the genesis as well
         // as the consensus fingerprint. The original enrollment cannot reopen here.
@@ -55,7 +58,9 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
                 .into_boxed_slice(),
         );
     }
-    params.genesis = if profile == Tb1Profile::PublicFinal {
+    params.genesis = if profile == Tb1Profile::PaidQf1 {
+        kaspa_consensus_core::palw_g14_gates_v1::palw_private_paid_qf1_genesis_for_ids(&params.genesis, plan, panel)
+    } else if profile == Tb1Profile::PublicFinal {
         kaspa_consensus_core::palw_g14_gates_v1::palw_private_fow1_public_final_genesis_for_ids(&params.genesis, plan, panel)
     } else {
         palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel)
@@ -127,10 +132,14 @@ pub fn private_fow1_public_final_params(salt: &PalwDrillSaltV1, directory: &Path
     bootstrap_params(salt, directory, Tb1Profile::PublicFinal)
 }
 
+pub fn private_paid_qf1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    bootstrap_params(salt, directory, Tb1Profile::PaidQf1)
+}
+
 fn bootstrap_params(salt: &PalwDrillSaltV1, directory: &Path, profile: Tb1Profile) -> Result<Params, String> {
     let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
     let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
-    if profile == Tb1Profile::PublicFinal && (plan.isolation == Hash64::default() || policy.seats != 1) {
+    if matches!(profile, Tb1Profile::PublicFinal | Tb1Profile::PaidQf1) && (plan.isolation == Hash64::default() || policy.seats != 1) {
         return Err("public Final requires an isolated TB1 plan and one selected replay seat".into());
     }
     let params = params_for_ids(salt, plan.id(), policy.id(), profile)?;

@@ -34,7 +34,7 @@ pub(crate) fn judge_registered_input(
     signed_context: &[u8],
     wire: &[u8],
 ) -> Result<TerminalOutcome, &'static str> {
-    let ExecRegistrationProfile::Qf1Local { descriptor, .. } = registration.profile else {
+    let (ExecRegistrationProfile::Qf1Local { descriptor, .. } | ExecRegistrationProfile::PrivatePaidQf1 { descriptor, .. }) = registration.profile else {
         return Err("QF1 input case requires the signed QF1 descriptor");
     };
     let model = parent.class(&registration.class_id).ok_or("missing QF1 input model registration")?;

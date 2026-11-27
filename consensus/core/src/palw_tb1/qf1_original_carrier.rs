@@ -286,7 +286,7 @@ fn verify_original<'a>(
     block: &'a Block,
     registration: &ExecRegistration<'_>,
 ) -> Result<Qf1OriginalCarrier<'a>, &'static str> {
-    if !matches!(registration.profile, ExecRegistrationProfile::Qf1Local { .. }) {
+    if !matches!(registration.profile, ExecRegistrationProfile::Qf1Local { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. }) {
         return Err("Original does not name a QF1 registration");
     }
     let original = Qf1OriginalCarrier::from_block(block).map_err(|_| "invalid native QF1 Original")?;
