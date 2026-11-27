@@ -34,6 +34,7 @@ class PaidBootstrap:
         self.checkpoint = None
         self.free = shutil.disk_usage(work.parent).free
         self.next_storage_sample = 0
+        self.peak_managed_sample = None
         self.deadline = monotonic() + self.job['timeout']
         require(self.free >= self.floor + self.growth, 'insufficient disk reserve for fresh three-peer trial')
 
@@ -90,7 +91,14 @@ class PaidBootstrap:
                       nodes=cut['nodes'], producerManagedAllocatedBytes=cut['nodes'][0]['managedAllocatedBytes'],
                       safeFrontierDaa=settlement['safeFrontierDaa'], stop=ready['stop'], pruningPoint=ready['finalized']['pruningPoint'],
                       blockingBlock=blocking.get('block'), waits=[wait['kind'] for wait in blocking.get('waits', [])])
-        # Keep only the latest sample, even for multi-day maturity runs.
+        # Retain the highest simultaneous allocation even if GC shrinks all three DBs
+        # between samples. Independent per-peer maxima cannot be added to get this value.
+        total = sum(node['managedAllocatedBytes'] for node in cut['nodes'])
+        if self.peak_managed_sample is None or total > self.peak_managed_sample['totalBytes']:
+            self.peak_managed_sample = dict(tip=tip, daa=header['daaScore'], totalBytes=total,
+                                            peerBytes=[node['managedAllocatedBytes'] for node in cut['nodes']])
+        report['peakSampledManagedAllocation'] = self.peak_managed_sample
+        # One bounded report per controller invocation, including its observed peak.
         with tempfile.NamedTemporaryFile(mode='w', dir=self.work, delete=False) as tmp:
             path = Path(tmp.name)
             try:

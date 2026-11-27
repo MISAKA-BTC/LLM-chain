@@ -39,3 +39,24 @@ class PaidPeerRpcTests(unittest.TestCase):
                 PaidBootstrap.check_head(paid, [Mock()], {'sink': 'fixture'})
         paid.sample_storage.assert_called_once()
         self.assertEqual(paid.check.call_count, 2)
+
+    def test_storage_report_preserves_simultaneous_peak_across_gc(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from paid_qf1_bootstrap import PaidBootstrap
+
+        with TemporaryDirectory() as work:
+            paid = SimpleNamespace(work=Path(work), peak_managed_sample=None)
+            for daa, sizes in enumerate(([2, 3, 4], [1, 6, 5], [8, 1, 1]), start=1):
+                tip = str(daa)
+                cut = dict(volumeFreeBytes=500, nodes=[dict(managedAllocatedBytes=n) for n in sizes])
+                ready = dict(generation=tip, stop='waiting', finalized=dict(pruningPoint='genesis'))
+                with patch('paid_live_launch.storage_cut', return_value=cut), patch(
+                    'paid_qf1_bootstrap.settlement_at_acceptance', return_value=dict(nativeReadiness=ready, safeFrontierDaa=0)
+                ):
+                    self.assertTrue(PaidBootstrap.sample_storage(paid, [Mock()] * 3, tip, dict(blueScore=daa, daaScore=daa)))
+            report = json.loads((paid.work / 'maturity-storage.json').read_text())
+            self.assertEqual(report['daa'], 3)
+            self.assertEqual(report['peakSampledManagedAllocation'],
+                             dict(tip='2', daa=2, totalBytes=12, peerBytes=[1, 6, 5]))
