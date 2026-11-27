@@ -83,7 +83,8 @@ wire_struct!(crate::palw_bmr1::Lot; PalwBondKeyV2, Hash64, u64, Hash64, crate::p
 wire_struct!(crate::palw_bmr1::RetirementLotScope; Hash64, u32, u128, u128);
 wire_struct!(crate::palw_bmr1::OpeningAssets; review::Record, AdmissionAuthorityReceipt, [u8; 64], crate::palw_bmr1::RetirementLotScope, MarketAmounts);
 wire_struct!(crate::palw_tb1::mad2_admission::service::Plan; Hash64, u64, Vec<Hash64>);
-wire_struct!(super::moe3_award::AwardReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, Hash64, bool, u64, u128, u128, u128);
+wire_struct!(super::moe3_award::PendingMarket; Hash64, Hash64, Hash64, Vec<u8>, crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote, MarketAmounts);
+wire_struct!(super::moe3_award::AwardReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, Hash64, bool, u64, Option<Hash64>, u64, u128, u128, u128);
 wire_struct!(MarketAmounts; u128, u128, u128, u128, u128, u128, u128);
 wire_struct!(ReadoutMetadata; Hash64, u16, [Hash64; ROLES]);
 wire_struct!(AdmissionProposal; Hash64, Hash64, Hash64, Hash64, ReadoutMetadata, Hash64, Hash64, Option<Hash64>, Hash64, u64, u64, u64);
@@ -161,6 +162,7 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key == super::moe3_award::RETRY { return super::moe3_award::PendingMarket::scan_native_wire_v1(frame); }
     if let Some(rest) = key.strip_prefix(b"MOE3") && matches!(rest.len(), 9 | 33 | 65 | 133) {
         return match (rest.first(), rest.len()) {
             (Some(b'f'), 9) => <(Hash64, crate::palw_tb1::mad2_admission::service::Plan)>::scan_native_wire_v1(frame),

@@ -41,6 +41,10 @@ pub struct AwardReceipt {
     pub bft_authority: Hash64,
     pub bft_paid: bool,
     pub deadline: u64,
+    /// None while the one permitted market retry is pending.
+    pub market_terminal: Option<Hash64>,
+    /// Amount permanently left in the original OP_RETURN funding output.
+    pub unallocated_cash: u64,
     pub gross_atoms: u128,
     pub lp_atoms: u128,
     pub miner_atoms: u128,
@@ -80,6 +84,74 @@ impl PalwChainStateV2 {
     pub fn moe3_attempt_consumed(&self, attempt: &[u8; 32]) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(b'a', attempt))))
     }
+}
+
+pub(super) const RETRY: &[u8] = b"MOE3/retry/v1";
+
+#[derive(Clone, Debug, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub(super) struct PendingMarket {
+    claim: Hash64,
+    source_root: Hash64,
+    reservation_digest: Hash64,
+    reservation_bytes: Vec<u8>,
+    offer: crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote,
+    anchor: MarketAmounts,
+}
+
+fn market_quote(
+    reservation: &crate::palw_model_market_v1::moe3::reservation::SourceReservation,
+    offer: &crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote,
+    anchor: &MarketAmounts, live: &MarketAmounts,
+) -> Result<Option<crate::palw_model_market_v1::moe3::MarketQuote>, PalwStateV2Error> {
+    use crate::palw_model_market_v1::moe3::{Refusal, reservation::ReservationError};
+    match reservation.quote_signed(offer, anchor, live) {
+        Ok(quote) => Ok(Some(quote)),
+        Err(ReservationError::Accounting(Refusal::OutsideQuote | Refusal::LiquidityDust)) => Ok(None),
+        Err(_) => Err(PalwStateV2Error::DeltaMismatch("invalid MOE3 reserve or quote")),
+    }
+}
+
+fn install_market(
+    builder: &mut TransitionBuilder<'_>, block: Hash64, receipt: &mut AwardReceipt, quote: crate::palw_model_market_v1::moe3::MarketQuote,
+) -> Result<(), PalwStateV2Error> {
+    let atoms = builder.state.moe3_position_atoms(receipt.model, receipt.miner).checked_add(quote.miner_atoms)
+        .ok_or(PalwStateV2Error::Overflow("MOE3 position atoms"))?;
+    receipt.market_terminal = Some(block);
+    receipt.gross_atoms = quote.gross_atoms;
+    receipt.lp_atoms = quote.lp_atoms;
+    receipt.miner_atoms = quote.miner_atoms;
+    builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &receipt.model.as_bytes()), Some(&quote.after))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &position(receipt.model, receipt.miner), Some(&atoms))
+}
+
+/// A source funds at most one market retry, on the very next selected block.
+/// Execute after governance and Court transitions so neither a stop nor an
+/// opening review can be overtaken by previously reserved market spending.
+pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let Some(pending) = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<PendingMarket>(TABLE, RETRY)) else { return Ok(()) };
+    let mut receipt = builder.state.moe3_award_receipt(pending.claim).ok_or(bad("MOE3 pending award absent"))?;
+    if receipt.market_terminal.is_some() || receipt.model != pending.offer.model { return Err(bad("MOE3 pending award mismatch")); }
+    let mut quote = None;
+    if point.daa_score <= receipt.deadline && builder.state.common_model_mining_authorized(receipt.model, point.daa_score)
+        && !builder.state.qf1_terminal_blocks_award(pending.claim)
+        && builder.state.qf1_court_outcome_at(pending.claim, point.daa_score) == Some(Qf1CourtOutcome::ReplayVerified)
+    {
+        let mut book = ReservationBook::default();
+        book.restore_source(receipt.source, pending.source_root, pending.reservation_digest, &pending.reservation_bytes)
+            .map_err(|_| bad("MOE3 pending source commitment differs"))?;
+        let reservation = book.get(receipt.source).ok_or(bad("MOE3 pending source absent"))?;
+        let market = builder.state.moe3_market(receipt.model).ok_or(bad("MOE3 pending market absent"))?;
+        quote = market_quote(reservation, &pending.offer, &pending.anchor, &market)?;
+    }
+    if let Some(trade) = quote {
+        install_market(builder, point.block, &mut receipt, trade)?;
+    } else {
+        receipt.market_terminal = Some(point.block);
+        receipt.unallocated_cash = receipt.purchase.checked_add(receipt.lp_cash).ok_or(bad("MOE3 unused market amount overflow"))?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &row(b'r', pending.claim.as_byte_slice()), Some(&receipt))?;
+    builder.write_kernel_row(TABLE, RETRY.to_vec(), None)
 }
 
 #[derive(Clone)]
@@ -177,7 +249,7 @@ pub(super) fn apply(
     book.reserve(parent, c.into(), &[(model, 1)], None).map_err(|_| bad("MOE3 source reservation refused"))?;
     let reservation = book.get(award.source).ok_or(bad("MOE3 source missing"))?;
     let market = builder.state.moe3_market(model).ok_or(bad("MOE3 market missing"))?;
-    let quote = reservation.quote_signed(&slot.quote, &award.anchor_market, &market).map_err(|_| bad("MOE3 signed market quote refused"))?;
+    let quote = market_quote(reservation, &slot.quote, &award.anchor_market, &market)?;
     let allocation = reservation.allocation();
     let budget = allocation.models[&model];
     let authority = builder.state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
@@ -186,12 +258,10 @@ pub(super) fn apply(
     if service.as_ref().is_some_and(|(owner, plan)| *owner != authority.block || plan.period != period || plan.payees.is_empty()) {
         return Err(bad("MOE3 service plan differs from source authority"));
     }
-    let receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
+    let mut receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
         miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
         panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: service.is_some(),
-        deadline: slot.quote.deadline, gross_atoms: quote.gross_atoms, lp_atoms: quote.lp_atoms, miner_atoms: quote.miner_atoms };
-    let atoms = builder.state.moe3_position_atoms(model, payment.miner).checked_add(receipt.miner_atoms)
-        .ok_or(bad("MOE3 holder atoms overflow"))?;
+        deadline: slot.quote.deadline, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0 };
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
         budget.consume_exec_slot_reward(&reference.reservation, c, journal)
     })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;
@@ -205,8 +275,14 @@ pub(super) fn apply(
             builder.add_panel_payout(payee, amount)?;
         }
     }
-    builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&quote.after))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &position(model, payment.miner), Some(&atoms))?;
+    if let Some(trade) = quote {
+        install_market(builder, point.block, &mut receipt, trade)?;
+    } else {
+        let (digest, bytes) = reservation.checkpoint();
+        let pending = PendingMarket { claim: reference.claim, source_root: reservation.source_point().1,
+            reservation_digest: digest, reservation_bytes: bytes, offer: slot.quote, anchor: award.anchor_market };
+        builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
     for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
     Ok(())

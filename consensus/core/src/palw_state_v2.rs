@@ -16828,6 +16828,7 @@ fn apply_palw_transition_v7_inner(
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
+    if extras.private_common_admission { moe3_award::retry_market(&mut builder, ctx)?; }
     if let Some(award) = moe3_award {
         if private_moe2_award.is_some() { return Err(PalwStateV2Error::DeltaMismatch("multiple award contracts")); }
         moe3_award::apply(&mut builder, parent, ctx, *award)?;
