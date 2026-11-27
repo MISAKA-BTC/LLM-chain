@@ -19,9 +19,9 @@ pub(crate) unsafe fn with_mapped_weights<T>(weights: &[u8], page: usize, run: im
     run()
 }
 
-pub(super) fn mapped_page(weights: &[i8]) -> Option<usize> {
+pub(super) fn mapped_pages(weights: &[i8]) -> Option<(usize, usize)> {
     let ptr = weights.as_ptr() as usize;
-    MAPPED.get().and_then(|(first, end, page)| (first <= ptr && ptr + weights.len() <= end).then_some(page))
+    MAPPED.get().and_then(|(first, end, page)| (first <= ptr && ptr + weights.len() <= end).then_some((page, end)))
 }
 
 pub(super) struct Slot<'a>(&'a mut u8);

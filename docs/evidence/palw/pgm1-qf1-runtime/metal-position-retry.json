@@ -32,7 +32,7 @@
   },
   "shared_staging_retry": {
     "metal_budget_bytes": 8388608,
-    "aliased_weight_bytes": 8268824576,
+    "aliased_weight_bytes": 8300527616,
     "cpu_retry_position": 1,
     "verified_cpu_roots": [
       "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",

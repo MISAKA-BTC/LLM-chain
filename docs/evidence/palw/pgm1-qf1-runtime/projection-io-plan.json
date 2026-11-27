@@ -144,6 +144,45 @@
         "gemv_activation_copy_bytes": 115034114,
         "fallbacks": 0
       }
-    ]
+    ],
+    "partial_final_page": {
+      "scope": "Same verifier inputs and device caps as the shared cases above. The full staging page covers the last logical weight row. Both replays matched the original Ticket and all four roots. Measurements include startup checks.",
+      "cases": [
+        {
+          "heap_budget_bytes": 1048576,
+          "before": {
+            "heap_allocations": 5592,
+            "heap_peak_reserved_bytes": 1048576,
+            "gemv_weight_copy_bytes": 6664292354,
+            "gemv_aliased_weight_bytes": 29309206528,
+            "gemv_activation_copy_bytes": 116525058
+          },
+          "after": {
+            "heap_allocations": 1452,
+            "heap_peak_reserved_bytes": 1048576,
+            "gemv_weight_copy_bytes": 6106908674,
+            "gemv_aliased_weight_bytes": 29866590208,
+            "gemv_activation_copy_bytes": 14780418
+          }
+        },
+        {
+          "heap_budget_bytes": 8388608,
+          "before": {
+            "heap_allocations": 5410,
+            "heap_peak_reserved_bytes": 8372224,
+            "gemv_weight_copy_bytes": 6239619074,
+            "gemv_aliased_weight_bytes": 29733879808,
+            "gemv_activation_copy_bytes": 115034114
+          },
+          "after": {
+            "heap_allocations": 1270,
+            "heap_peak_reserved_bytes": 8372224,
+            "gemv_weight_copy_bytes": 6106908674,
+            "gemv_aliased_weight_bytes": 29866590208,
+            "gemv_activation_copy_bytes": 13289474
+          }
+        }
+      ]
+    }
   }
 }

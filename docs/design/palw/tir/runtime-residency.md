@@ -381,8 +381,11 @@ for streamed projection tiles. With a runtime configuration, use
 `gpu-required`. The host weight budget covers the staging mapping.
 The device cap covers the pages visible to the current command and its
 activation/output heap. The runtime lends complete pages until the command
-finishes. Host cache slices and unaligned tails use the copying path.
-`gemv_aliased_weight_bytes` counts bytes bound this way across dispatches.
+finishes. A tail starting at a page boundary can borrow its final partial
+page when the full page fits both the staging mapping and the device cap.
+Host cache slices and slices starting between page boundaries use the copying
+path. `gemv_aliased_weight_bytes` counts logical weights read through shared
+pages across dispatches. The device reservation includes any page padding.
 The option is off by default; transfer savings and elapsed time depend on
 the heap size and workload.
 

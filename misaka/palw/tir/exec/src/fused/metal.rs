@@ -85,7 +85,7 @@ mod ffi {
             positions: u32,
             stride: usize,
         ) -> i32;
-        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32, owner: usize, mapped: i32) -> i32;
+        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32, owner: usize, mapped_bytes: usize) -> i32;
         pub fn tir_metal_finish_gemv(owner: usize);
         pub fn tir_metal_set_budget(bytes: u64) -> i32;
         pub fn tir_metal_memory_stats(out: *mut u64);
@@ -597,9 +597,9 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         record_handoff(size_of_val(weights) + size_of_val(x));
         return Ok(false);
     }
-    let mapped = activation::mapped_page(weights);
+    let mapped = activation::mapped_pages(weights);
     let mut rows = rows;
-    if let Some(page) = mapped
+    if let Some((page, _)) = mapped
         && rows < out.len() && page.is_power_of_two() && (weights.as_ptr() as usize).is_multiple_of(page)
     {
         // Align successive slices at both row and page boundaries. For a
@@ -613,9 +613,17 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
     let owner = shared.or_else(|| slot.as_ref().map(activation::Slot::owner)).unwrap_or(0);
     for (w, result) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
         check()?;
-        // SAFETY: each complete row has exactly k i8 values, x has k i16
-        // values, and the synchronous command writes one i64 per row.
-        let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32, owner, mapped.is_some() as i32) };
+        // A short final tile can share its last page if the exclusive mapping covers it.
+        let mapped_bytes = mapped
+            .and_then(|(page, end)| {
+                let start = w.as_ptr() as usize;
+                let span = w.len().checked_next_multiple_of(page)?;
+                (start.is_multiple_of(page) && span <= end - start).then_some(span)
+            })
+            .unwrap_or(0);
+        // SAFETY: the synchronous kernel reads exactly k weights per output row.
+        // Any additional bytes registered with the device belong to the same borrowed mapping.
+        let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32, owner, mapped_bytes) };
         #[cfg(test)]
         if status == 0 && command_fault::fired() {
             return Err(device_error(-3));

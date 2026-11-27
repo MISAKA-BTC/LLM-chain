@@ -61,8 +61,8 @@ impl ProjectionTile {
         let chunk = &self[..len];
         #[cfg(all(feature = "metal", target_os = "macos"))]
         if let Some(p) = &self.pages {
-            // SAFETY: chunk borrows the private mapping under the tile lock through completion.
-            return unsafe { crate::fused::metal::with_mapped_weights(chunk, p.page_size, || visitor(chunk)) };
+            // SAFETY: the entire tile stays immutable through completion, including padding after chunk.
+            return unsafe { crate::fused::metal::with_mapped_weights(self, p.page_size, || visitor(chunk)) };
         }
         visitor(chunk)
     }
@@ -143,6 +143,9 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
         });
         let after = metal_buffer_stats();
         assert_eq!(after.gemv_aliased_weight_bytes > before.gemv_aliased_weight_bytes, offset == 0);
+        if offset == 0 {
+            assert_eq!(after.gemv_aliased_weight_bytes - before.gemv_aliased_weight_bytes, (K * ROWS) as u64);
+        }
         assert!(after.peak_allocated_bytes <= after.peak_reserved_bytes && after.peak_reserved_bytes <= budget);
         assert_eq!(after.retained_gemv_heap_bytes, 0);
     }
