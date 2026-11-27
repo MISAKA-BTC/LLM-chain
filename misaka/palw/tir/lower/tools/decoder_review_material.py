@@ -125,6 +125,11 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
                             "soak differs from the same quality attempt")
         result["sustained_execution"] = {key: soak[key] for key in
             ("scope", "records", "positions", "decisions", "runtime_sha256", "jobs_sha256", "usage", "readout_check")}
+        if "separate_panel_storage_replay" in soak:
+            replay = soak["separate_panel_storage_replay"]
+            for key in ("jobs_sha256", "readout_sha256", "artifact_sha256", "producer_report_sha256"):
+                require(replay[key] == soak[key], f"storage replay {key} differs from soak")
+            result["sustained_execution"]["separate_panel_storage_replay"] = replay
     if readout_path:
         core = load("readout", readout_path)
         require(core["decoder_digest"] == model["spec"], "Readout decoder differs")

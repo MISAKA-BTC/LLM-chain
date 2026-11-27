@@ -101,7 +101,7 @@
     },
     "soak": {
       "file": "soak-32-dense.json",
-      "sha256": "aaaf7e6b2a0ffce3fde7584562b1113b3a175ba2d97629b45a4d432646ebd1ce"
+      "sha256": "8e4201b298c2552531e30a9f4f8591b62b89b931e6ab3b865df7a07b0ad971f4"
     },
     "readout": {
       "file": "core-readout-dense.json",
@@ -311,6 +311,32 @@
       "wrong_ticket_exit": 1,
       "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
       "material_and_check_seconds": 0.012
+    },
+    "separate_panel_storage_replay": {
+      "scope": "Separate subsequent independent 32-record Panel replay, preserving its published directory for disk measurement. All Ticket, roots, IDs and Readout matched the fixed CPU submission.",
+      "runtime_sha256": "32bc73ddf965429863b3afdeb60dd0301fcc489aaf5766ae9a4525016cae21c7",
+      "report_sha256": "4088c56acc48810299ac9723f924b0804b01909fe191ea4257af164cc72befdb",
+      "storage": {
+        "budget_bytes": null,
+        "logical_bytes": 640944,
+        "retained_charge_bytes": null,
+        "allocated_bytes": 663552,
+        "files": {
+          "report.json": {
+            "logical_bytes": 640944,
+            "allocated_bytes": 663552
+          }
+        }
+      },
+      "usage": {
+        "seconds": 5718.027,
+        "peak_rss_bytes": 148701184
+      },
+      "answered_gpu_calls": 836940,
+      "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+      "readout_sha256": "dbe6b604cc707d76c40c62273f799ab166adc1991d420386fca72933f87340e9",
+      "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "producer_report_sha256": "7c1986a9a74d1525d819ed102053c3724c874dda22bf2a0d17b7b77a15a7bad7"
     }
   },
   "readout_reuse_sample": {

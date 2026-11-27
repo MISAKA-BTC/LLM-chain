@@ -522,7 +522,7 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 `--record-resources` の `first_token` は、直前に完了した record の最初の生成 ID を確定した時刻を、record の解析開始と worker のモデルのオープン開始からそれぞれマイクロ秒で記録する。Panel では提出値との ID 照合後に計時する。復帰で取り戻した ID には `restored`、推論した ID には `generated` を記録し、soak 監査が別々に集計する。初期サンプルと出力 ID がない場合は null。各試行の時刻は診断データに含める。
 
-SmolLM2-135M の 32 件では、CPU 生成が 3,137.941 秒、独立した Metal Panel 再実行が 2,277.355 秒で完了した。3,498 位置・256 判断を処理し、全 32 件で四 Root・Ticket・Readout が一致した。モデル非保有の検査器で各 End と 1 件の Readout 開示を検査した。CPU と Panel の最大 RSS はそれぞれ 140,148,736 B、154,861,568 B、Panel の Metal 対象演算は 836,940 回。これらは他の処理と並行した実測値である。初回 Panel の公開ディレクトリは削除前の容量測定が間に合わず、その値は未計測とした。[全試行・局所検査・メモリ・処理時間](../../../evidence/palw/pgm1-common-runtime/soak-32-dense.json)
+SmolLM2-135M の 32 件では、CPU 生成が 3,137.941 秒、独立した Metal Panel 再実行が 2,277.355 秒で完了した。3,498 位置・256 判断を処理し、全 32 件で四 Root・Ticket・Readout が一致した。モデル非保有の検査器で各 End と 1 件の Readout 開示を検査した。CPU と Panel の最大 RSS はそれぞれ 140,148,736 B、154,861,568 B、Panel の Metal 対象演算は 836,940 回。これらは他の処理と並行した実測値である。初回 Panel の公開ディレクトリは削除前の容量測定が間に合わず、その値は未計測とした。同じ 32 試行を別の Metal Panel で再実行して全件を照合し、保持した公開出力のファイル長は 640,944 B、ディスク割当は 663,552 B と測定した。[全試行・局所検査・メモリ・処理時間](../../../evidence/palw/pgm1-common-runtime/soak-32-dense.json)
 
 候補試験の `core_readout` は、各試行の全判断・全 lane を規定順に並べた i32le の実バイト列を比較する。同じ長さ・SHA-256 の候補はバイト単位で照合する。SmolLM2-135M の 3 問・32 試行では、496 組のうち生成 token 列が一致したのは 156 組、Readout 全体が一致したのは 0 組だった。この標本から他の入力での衝突率や正しい Ticket の生成費用は決まらない。[試行別の判断数・バイト数・Readout digest](../../../evidence/palw/pgm1-common-runtime/core-readout-dense.json)
 
