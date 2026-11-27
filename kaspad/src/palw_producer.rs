@@ -2324,7 +2324,7 @@ impl PalwProducerService {
                 return Err("MOE3 source template moved from the requested parent".into());
             }
             let daa = template.block.header.daa_score;
-            session.spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
+            session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
                 .await.map_err(|e| e.to_string())?;
         }
         // Even isSynced=true can describe a stranded local branch. The

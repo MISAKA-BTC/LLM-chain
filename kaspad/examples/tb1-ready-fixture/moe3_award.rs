@@ -81,8 +81,12 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
         palw_state_v2::moe3_award::{funding_script, source_template_request},
     };
     let (params, fields) = network_args(args)?;
+    let (fields, parent) = match fields {
+        [args @ .., flag, parent] if flag == "--parent" => (args, Some(parent.parse::<Hash64>()?)),
+        _ => (fields, None),
+    };
     let [claim, attempt, close, slot, reservation] = fields else {
-        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION".into());
+        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION [--parent HASH]".into());
     };
     let mut attempt_id = [0; 32];
     if attempt.len() != 64 {
@@ -97,11 +101,13 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
         reservation: reservation.parse()?,
     };
     let genesis = params.genesis.hash;
-    println!(
-        "{}",
-        json!({"genesis":genesis,"extraData":String::from_utf8(source_template_request(genesis, reference))?,
-        "expectedMinerScript":faster_hex::hex_string(funding_script(genesis, reference).script())})
-    );
+    let extra = String::from_utf8(source_template_request(genesis, reference))?;
+    if let Some(parent) = parent {
+        println!("{}", json!({"parent":parent,"extraData":extra}));
+    } else {
+        println!("{}", json!({"genesis":genesis,"extraData":extra,
+            "expectedMinerScript":faster_hex::hex_string(funding_script(genesis, reference).script())}));
+    }
     Ok(())
 }
 
