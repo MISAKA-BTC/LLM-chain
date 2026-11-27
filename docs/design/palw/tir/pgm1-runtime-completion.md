@@ -104,6 +104,8 @@ GPU 受付・入力パイプの一時保存・KV scratch 予約・公開時の�
 
 学習済み日本語 Mixtral の HEX64 採掘入力（81 token）では、M1 Max の wgpu 生成側が 20,416 回の GPU dispatch を完了し、CPU Panel が独立再実行した。8 個の生成 ID、四 Root、Ticket は保存済みの同一試行と一致した。モデル非保有の検査器は End と Readout の開示を確認し、別 Ticket への転用を拒否した。同じ入力・予算で役割を入れ替えても全記録と開示資料が一致した。同時負荷下で、生成は CPU 169.380 秒・wgpu 282.486 秒、Panel は CPU 167.668 秒・wgpu 286.288 秒。外部 helper への送信は生成だけで 9,336,780,288 バイトあり、この構成は双方で CPU より遅かった。[試行と局所検査の記録](../../../evidence/palw/pgm1-common-runtime/wgpu-framed-moe.json)
 
+SmolLM2-135M も 102 入力・8 判断の同一試行で CPU と wgpu の役割を交換し、全記録・四 Root・Ticket・End と Readout の資料が一致した。M1 Max の生成は CPU 407.385 秒・wgpu 505.268 秒、Panel は CPU 436.248 秒・wgpu 488.817 秒。両 GPU 実行で各 32,809 dispatch を確認した。[同一役割の実測と開示座標](../../../evidence/palw/pgm1-common-runtime/wgpu-framed-dense.json)
+
 `--projection-min-weight-bytes` は、指定量より小さい i8 投影を CPU で計算する。比較対象のサイズは executor が渡した連続重み領域で、helper 転送用のタイル分割前に判定する。未指定時は従来の配置を使う。候補試験では役割ごとに `--producer-projection-min-weight-bytes`、`--panel-projection-min-weight-bytes` で指定できる。M1 Max の teacher-forced 8 位置では、SmolLM2-135M（下限 512 KiB）の送信バイトが 25.02%、日本語 Mixtral（下限 1 MiB）が 9.31% 減り、両方で全語彙の整数 logits が常駐 CPU と一致した。Dense で下限を 1 MiB にすると同じ結果を全量 CPU で得た。GPU dispatch はゼロで、この設定は GPU 実績の対象外となる。試行の境界では推論プロセスと helper を個別に観測する。2 件の fixture で helper の RSS は最大 29,032,448 バイト、区間ディスク読み込みは 16,384 バイトだった。[設定別の転送量・GPU 時間標本・整数出力とメモリ観測](../../../evidence/palw/pgm1-common-runtime/wgpu-projection-threshold.json)
 
 日本語 Mixtral の実採掘入力（81 入力・8 判断）でも、生成側の下限を 1 MiB にすると転送は 9,336,780,288 から 8,467,171,328 バイト、GPU dispatch は 20,416 から 16,896 回になった。独立 CPU Panel と全記録・Readout が一致し、End と Readout の局所検査資料は下限なしの試行と同一だった。同時負荷下の生成は 253.916 秒、Panel は 170.557 秒。[同一採掘入力の測定結果](../../../evidence/palw/pgm1-common-runtime/wgpu-projection-threshold.json)
