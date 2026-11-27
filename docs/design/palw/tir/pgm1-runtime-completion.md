@@ -32,6 +32,19 @@ Miner・Panel・計算検証担当 Validator は同じ不変のモデル仕様�
 
 QF1 の残差スケールをタイル別にした composite 候補は別 class として品質測定した。下記の候補試験・品質試験・三ピア実行に、対象モデル・数値形式・入力条件ごとの個別結果を収録する。
 
+### BFT 審査担当に渡すランタイム測定資料
+
+SmolLM2-135M と日本語 Mixtral の候補ごとに、元の HF revision・重み・tokenizer・PALW artifact、正規 descriptor、生成・停止・Readout 座標を固定した。資料は取得元の JSON とその SHA-256、CPU 生成・Metal Panel の観測、Court の局所検査、32 試行の時間・資源・Readout 比較を含む。短答 3 問を各 2 challenge で評価した整数版の正答は SmolLM2 が 4/6、日本語 Mixtral が 0/6 で、同じ入力を使った FP32 版の正答数もそれぞれ 4/6、0/6 だった。未知の試行の予測可能性、妥当な Ticket を得る最小費用、対象ネットワークでの BaseCompatible 判定は UNKNOWN とした。[SmolLM2 の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense.json)・[日本語 Mixtral の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-moe.json)
+
+共通 worker の候補試験を実行した後、次のコマンドでローカル測定を対象へ結び付ける。品質、連続運転、Readout 比較の各入力は任意で、省略した測定は UNKNOWN となる。descriptor の正規バイト列・フレーム・生成規則を再構成し、測定資料間の識別子、短答の採点、同じ試行の出力と Ticket、Readout ペア数を照合する。
+
+```sh
+p=docs/evidence/palw/pgm1-common-runtime
+python3 -B misaka/palw/tir/lower/tools/decoder_review_material.py \
+  "$p/quality-suite.json" dense "$p/candidate-technical-trials.json" \
+  --quality "$p/quality-dense.json" --soak "$p/soak-32-dense.json" --readout "$p/core-readout-dense.json"
+```
+
 ### 共通経路の実装と測定
 
 HF キャッシュと同じシンボリックリンク構成で SmolLM2-135M と tiny Mixtral を再取り込みし、両方で固定済み成果物全体の SHA-256 と実行仕様 ID の一致を確認した。tokenizer はファイルから逐次ハッシュする。明示したファイルが欠けた場合と優先リンクが切れた場合は、どちらも既存成果物を保持して変換を終了した。[リビジョン・識別子と試験結果](../../../evidence/palw/pgm1-common-runtime/tokenizer-import.json)
@@ -523,6 +536,8 @@ SmolLM2-135M の異なる採掘入力 2 件で、レコード開始から最初�
 両方の JSON が揃ったら、同じ tools ディレクトリの `python3 compare_decoder_backends.py cpu-producer.json metal-producer.json` で比較する。入力・全 attempt・各位置を含む全 record のダイジェスト、End と Readout の開示資料のダイジェスト、worker 予算を照合してから、同じ役割における CPU 所要秒数 ÷ Metal 所要秒数、および prefill・decode の速度比を出力する。decode の観測値がゼロなら速度比は未測定になる。
 
 wgpu で役割を入れ替えて同じ試行を測る場合は、`python3 compare_decoder_backends.py --backend wgpu cpu-producer.json wgpu-producer.json` を使う。GPU 側の実 dispatch の応答を確認し、helper の SHA-256、adapter、tile 上限、共有プール容量、ホスト作業領域が両試行で一致した場合に、生成側と Panel の速度比を個別に出力する。
+
+最適化ビルドの SmolLM2-135M では、M1 Max で 2 件の同一採掘入力を使って役割を交換し、全記録・Readout・Court 資料が一致した。同時負荷下で 2 件の生成完了まで CPU 243.564 秒・native Metal 153.885 秒（1.58 倍）、独立 Panel の完了まで CPU 123.018 秒・native Metal 150.652 秒（0.82 倍）。各 worker の重み枠 128 MiB、投影キャッシュ 16 MiB、Metal heap 8 MiB。単一の配置で役割によって所要時間の傾向が異なる。[実行ごとの資源・時間と同役割比較](../../../evidence/palw/pgm1-common-runtime/release-dense.json)
 
 候補試験でも他ジョブと RAM・一時ディスクを共有する場合は、既存の台帳ディレクトリと容量を `--host-pool-directory`・`--host-pool-bytes`、`--scratch-pool-directory`・`--scratch-pool-bytes` で渡す。生成と Panel の両プロセスで同じ設定を使い、各プロセスのホスト予約ピークと解放後の残量を試験結果の `host_placement` に記録する。
 

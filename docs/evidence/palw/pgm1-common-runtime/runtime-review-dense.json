@@ -1,0 +1,327 @@
+{
+  "scope": "Local runtime measurements supplied for BFT review. No vote or network activation is recorded here.",
+  "model": {
+    "id": "dense",
+    "source": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+    "tokenizer_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+    "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+    "weights_sha256": "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c",
+    "config_sha256": "8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a",
+    "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8"
+  },
+  "execution": {
+    "attempt_frame": {
+      "hex_digits": [
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86
+      ],
+      "middle": [
+        198,
+        34760,
+        260,
+        3775,
+        347,
+        11566,
+        30,
+        19842,
+        260,
+        2914,
+        30,
+        198,
+        2,
+        198,
+        1,
+        4093,
+        198
+      ],
+      "prefix": [
+        1,
+        9690,
+        198,
+        64,
+        3206,
+        71,
+        3775,
+        42,
+        216
+      ],
+      "suffix": [
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ]
+    },
+    "block": 1,
+    "canonical_hex": "fcf2af311c2d9caa88fa59168ee569ef173426b28beb2c9fe5d5f4790231a2c8f6ddbdc0d7462f2ce79d36b395a0b234376b9084250644606ddf5502907c6d740900000001000000da250000c600000040000000860c000047000000bf0e00002a000000d8000000100000002000000021000000220000002300000024000000250000002600000027000000280000002900000051000000520000005300000054000000550000005600000011000000c6000000c887000004010000bf0e00005b0100002e2d00001e000000824d000004010000620b00001e000000c600000002000000c600000001000000fd0f0000c60000000600000002000000c600000001000000080200003b250000c6000000",
+    "decoder_digest": "fcf2af311c2d9caa88fa59168ee569ef173426b28beb2c9fe5d5f4790231a2c8f6ddbdc0d7462f2ce79d36b395a0b234376b9084250644606ddf5502907c6d74",
+    "digest": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "domain": "MISAKA/PALW/TIR/hex64-decoder-frame/v1",
+    "eos": 2,
+    "inventory_leaves": 363591,
+    "inventory_root": "793e41a9f4b6d2a81ea0256f2a7a29ddf45a1e80605f973788bfdda4349aace5fd9c1618eb629a9a12784ce224e6585eb26e1e08fd7c9e169687a1995bb8eb57",
+    "layer": 29,
+    "max_new_tokens": 8,
+    "node": 265,
+    "program_blake2b512": "e175d8c60a746747a23e99c998a3d405f0d83cd0928b2755e574a58ad53c9e65dff81989a53d311ad40672e0c029f4f7b8c7df5777b289025e3c885fe3bad7a4",
+    "slot": 7987,
+    "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+    "width": 576
+  },
+  "sources": {
+    "suite": {
+      "file": "quality-suite.json",
+      "sha256": "a0cf1887dd13f193c7a2a905e37e4b31adab2547865d56d66afb0ef053b68d0a"
+    },
+    "trial": {
+      "file": "candidate-technical-trials.json",
+      "sha256": "9c93aedd40e2f56825fb195e49851d70e9e3facae395005b7dbaea12cdaa33e1"
+    },
+    "quality": {
+      "file": "quality-dense.json",
+      "sha256": "cd8b7461e1ed0d6f80a8c28cbe1c959695751e9fe8dd00f4f628ccf7066380ce"
+    },
+    "soak": {
+      "file": "soak-32-dense.json",
+      "sha256": "aaaf7e6b2a0ffce3fde7584562b1113b3a175ba2d97629b45a4d432646ebd1ce"
+    },
+    "readout": {
+      "file": "core-readout-dense.json",
+      "sha256": "7f0f5ad3c19d86702b6422041a4e0afb2a34ae0a83a08c53a62198bf4726abea"
+    }
+  },
+  "local_trial": {
+    "runtime_sha256": "c5949ba1f4a615415fa62e420700a157232be9849f1a3d0a7642b3f3afcbca8c",
+    "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
+    "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 102,
+        "output_ids": [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            72,
+            110
+          ],
+          "roots": [
+            "2e68af746f8bbb5d3c588ba3514abc911806f6f8cfb58d1b77f368a4b86abe5e669e432eaedab7975da33d51377a7b415ca007b79e2b65c01935177a4c73961a",
+            "5581579de8d81a1a5f17a5ba96bb45ae979e24b36e5c09d0010c5e562197aa4815dd3621e43dc6394a789996de106e2b64c133160de4c6ddcb05b4f5205b5d7a",
+            "96db939d33831ce47923ab90c8edf23c216307e003e8455de24ec948c85649b802310184830a6679fdcae78a3c5d7fbff095df11c00d3cdef9d4feb46aef82a6",
+            "55425bcbefb54f0d6a381f79d226a7b97e2cfc9e2dc0d5cc221bc48f8ed63a6ac71286616b012faa6f5bcc220183e53f2ad7b89748a63adb4bb9bc3d171bdf42"
+          ],
+          "stop": "EOS",
+          "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb"
+        }
+      }
+    ],
+    "producer_seconds": 56.373,
+    "panel_seconds": 39.023,
+    "producer_peak_rss_bytes": 228098048,
+    "panel_peak_rss_bytes": 134119424,
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "material_and_check_seconds": 0.007
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 5040,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "wrong_ticket_exit": 1,
+      "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
+      "material_and_check_seconds": 0.018
+    }
+  },
+  "quality": {
+    "with_digits": {
+      "responses": 6,
+      "accepted": {
+        "integer": 4,
+        "fp32": 4
+      }
+    },
+    "no_digits": {
+      "responses": 3,
+      "accepted": {
+        "integer": 2,
+        "fp32": 2
+      }
+    }
+  },
+  "sustained_execution": {
+    "scope": "32 distinct local HEX64 attempts. CPU producer and independent Metal Panel; completed-job OS samples, separate model-free End checks and one Readout check. No chain admission, credit or settlement measured.",
+    "records": 32,
+    "positions": 3498,
+    "decisions": 256,
+    "runtime_sha256": "b15984647e94e347d3f2f921ebae3c9449ecfe0aa89a3235a61572277097cd7d",
+    "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+    "usage": {
+      "producer": {
+        "record_intervals_ms": {
+          "sum": 3136226,
+          "median": 99454.5,
+          "max": 214350
+        },
+        "resident_bytes": {
+          "first": 92045312,
+          "last": 138559488,
+          "sampled_max": 139755520,
+          "available_samples": 33
+        },
+        "metal_allocated_bytes": {
+          "first": null,
+          "last": null,
+          "sampled_max": null,
+          "available_samples": 0
+        },
+        "physical_footprint_bytes": {
+          "first": 80691704,
+          "last": 86196752,
+          "sampled_max": 115819024
+        },
+        "lifetime_peak_physical_footprint_bytes": {
+          "first": 80691704,
+          "last": 118555152,
+          "sampled_max": 118555152
+        },
+        "seconds": 3137.941,
+        "peak_rss_bytes": 140148736,
+        "storage": {
+          "budget_bytes": null,
+          "logical_bytes": 1228300,
+          "allocated_bytes": 1257472,
+          "files": {
+            "readout.i32le": {
+              "logical_bytes": 589824,
+              "allocated_bytes": 593920
+            },
+            "report.json": {
+              "logical_bytes": 638476,
+              "allocated_bytes": 663552
+            }
+          }
+        },
+        "weights": {
+          "budget_bytes": 104857600,
+          "floor_bytes": 74112822,
+          "pin_below_bytes": 1048576,
+          "pinned_bytes": 74111286,
+          "projection_read_bytes": 371376783360,
+          "resident_routed_bytes": 0,
+          "routed_capacity_bytes": 29861578,
+          "routed_evictions": 0,
+          "routed_hits": 0,
+          "routed_misses": 0,
+          "routed_read_bytes": 0,
+          "whole_reads": 0
+        }
+      },
+      "panel": {
+        "record_intervals_ms": {
+          "sum": 2275586,
+          "median": 45756.0,
+          "max": 196632
+        },
+        "resident_bytes": {
+          "first": 100433920,
+          "last": 146866176,
+          "sampled_max": 150749184,
+          "available_samples": 33
+        },
+        "metal_allocated_bytes": {
+          "first": 393216,
+          "last": 393216,
+          "sampled_max": 393216,
+          "available_samples": 33
+        },
+        "physical_footprint_bytes": {
+          "first": 84705952,
+          "last": 98075368,
+          "sampled_max": 132383464
+        },
+        "lifetime_peak_physical_footprint_bytes": {
+          "first": 84722336,
+          "last": 135480040,
+          "sampled_max": 135480040
+        },
+        "seconds": 2277.355,
+        "peak_rss_bytes": 154861568,
+        "storage": null,
+        "weights": {
+          "budget_bytes": 104857600,
+          "floor_bytes": 74112822,
+          "pin_below_bytes": 1048576,
+          "pinned_bytes": 74111286,
+          "projection_read_bytes": 371376783360,
+          "resident_routed_bytes": 0,
+          "routed_capacity_bytes": 29861578,
+          "routed_evictions": 0,
+          "routed_hits": 0,
+          "routed_misses": 0,
+          "routed_read_bytes": 0,
+          "whole_reads": 0
+        }
+      }
+    },
+    "readout_check": {
+      "record": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 5040,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "wrong_ticket_exit": 1,
+      "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
+      "material_and_check_seconds": 0.012
+    }
+  },
+  "readout_reuse_sample": {
+    "scope": "Complete unsalted i32le Readouts of 32 distinct fixed HEX64 attempts across three prompts. Hash matches are compared byte for byte. Counts describe only this workload.",
+    "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+    "readout_sha256": "dbe6b604cc707d76c40c62273f799ab166adc1991d420386fca72933f87340e9",
+    "pairs": 496,
+    "equal_output_id_pairs": 156,
+    "equal_readout_pairs": 0
+  },
+  "predictability_on_unseen_attempts": "UNKNOWN",
+  "minimum_cost_of_a_valid_ticket": "UNKNOWN",
+  "network_base_compatibility": "UNKNOWN"
+}

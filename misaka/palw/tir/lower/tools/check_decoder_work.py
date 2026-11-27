@@ -92,6 +92,20 @@ def decoder_bytes(desc):
                         uint(desc["slot"], 32), uint(desc["width"], 32)))
 
 
+def check_descriptor(desc, expected_spec):
+    spec = bytes.fromhex(expected_spec)
+    require(len(spec) == 64 and desc["digest"] == expected_spec, "decoder digest")
+    frame = desc["attempt_frame"]
+    base = decoder_bytes(desc)
+    base_digest = digest("MISAKA/PALW/TIR/local-decoder-final-carry/v1", base)
+    canonical = base_digest + b"".join(u32s([len(frame[k]), *frame[k]]) for k in ("prefix", "hex_digits", "middle", "suffix"))
+    domain = "MISAKA/PALW/TIR/hex64-decoder-frame/v1"
+    require(desc["domain"] == domain and desc["decoder_digest"] == base_digest.hex() and
+            canonical.hex() == desc["canonical_hex"] and digest(domain, canonical) == spec, "frame descriptor mismatch")
+    require(len(frame["hex_digits"]) == len(set(frame["hex_digits"])) == 16, "ambiguous digit map")
+    return spec
+
+
 def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=None):
     threshold = None
     if fixed_target is not None:
@@ -100,17 +114,8 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
         threshold = int.from_bytes(raw, "big")
         require(threshold <= 1 << 256, "EXEC target exceeds 2^256")
     desc = report["decoder_spec"]
-    spec = bytes.fromhex(expected_spec)
-    require(len(spec) == 64 and desc["digest"] == expected_spec, "decoder digest")
-    frame = desc["attempt_frame"]
-    base = decoder_bytes(desc)
-    eos = desc["eos"]
-    base_digest = digest("MISAKA/PALW/TIR/local-decoder-final-carry/v1", base)
-    canonical = base_digest + b"".join(u32s([len(frame[k]), *frame[k]]) for k in ("prefix", "hex_digits", "middle", "suffix"))
-    domain = "MISAKA/PALW/TIR/hex64-decoder-frame/v1"
-    require(desc["domain"] == domain and desc["decoder_digest"] == base_digest.hex() and
-            canonical.hex() == desc["canonical_hex"] and digest(domain, canonical) == spec, "frame descriptor mismatch")
-    require(len(frame["hex_digits"]) == len(set(frame["hex_digits"])) == 16, "ambiguous digit map")
+    spec = check_descriptor(desc, expected_spec)
+    frame, eos = desc["attempt_frame"], desc["eos"]
     seen = set()
     require(jobs["records"], "empty job batch")
     for rec, job in zip(report["records"], jobs["records"], strict=True):
