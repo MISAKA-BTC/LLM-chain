@@ -1994,7 +1994,7 @@ fn bmr1_ordinary_mining_principal_tracks_real_claims_and_original_hold() {
     use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
     let p = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h64(1), 4, 1000, 100, 1000, 50).unwrap().with_fp_quanta(8, 64).unwrap();
     for budget_hold in [None, Some(25), Some(80)] {
-        let mut p = p.clone();
+        let mut p = p.clone().with_escrow_backed_exposure_from_daa(Some(100)).with_worker_carve_permille(1000).unwrap();
         if let Some(hold) = budget_hold {
             let mut budget = mirror(100, None);
             budget.policy.liability_hold_daa = hold;
@@ -2016,14 +2016,52 @@ fn bmr1_ordinary_mining_principal_tracks_real_claims_and_original_hold() {
             state
         };
         let bond = bond_key(1);
-        let mined = fold(&base, ctx(2, 101, 2), &[], Some(&attempt(20, 1)));
-        assert_eq!(mined.bmr1_source(bond).unwrap().reserved, 100);
+        let mined = fold(&base, PalwBlockContextV2 { subsidy: 50, ..ctx(2, 101, 2) }, &[], Some(&attempt(20, 1)));
+        assert_eq!(mined.bmr1_source(bond).unwrap().reserved, 150);
+        if budget_hold.is_none() {
+            use crate::palw_tb1::mad2_admission::review::{Action, Record, Terms};
+            let id = attempt_id_v2(&attempt(20, 1).attempt);
+            let claim = mined.claim(&id).unwrap();
+            let model = claim.class_id;
+            let case = Record {
+                terms: Terms {
+                    action: Action::Open,
+                    case_id: h64(70),
+                    model,
+                    artifact: h64(11),
+                    parent: h64(2),
+                    predecessor: None,
+                    sequence: 1,
+                    deadline: 128,
+                },
+                block: h64(3),
+            };
+            let mut b = TransitionBuilder::new(&mined, &p, false, false, false, false, &extras);
+            bmr1::review_hold::open(&mut b, case, 102).unwrap();
+            b.write_kernel_row(
+                qf1_terminal_court::TABLE,
+                qf1_terminal_court::key(b'Y', &model.as_bytes()),
+                Some(borsh::to_vec(&case).unwrap()),
+            )
+            .unwrap();
+            let mut licensed = claim.clone();
+            licensed.rcore.escrow_released = true;
+            b.move_commitment(id, claim, &licensed, 103).unwrap();
+            assert_eq!(b.state.reserved_exposure(&bond), 100);
+            assert_eq!(b.state.bmr1_review_balance(bond, 103).unwrap(), (150, 50));
+            b.move_commitment(id, &licensed, claim, 104).unwrap();
+            assert_eq!(b.state.reserved_exposure(&bond), 150);
+            assert_eq!(b.state.bmr1_review_balance(bond, 104).unwrap(), (150, 0));
+            bmr1::review_hold::expire(&mut b, 128).unwrap();
+            assert_eq!(b.state.bmr1_source(bond).unwrap().reserved, 150);
+        }
         let active = fold(&mined, ctx(3, 102, 3), &[fp_commit(0xFC, 40, 2)], None);
-        assert_eq!(active.bmr1_source(bond).unwrap().reserved, 300);
-        assert_eq!(active.bmr1_retirement_lot_scope(h64(1), 2).unwrap().mining_sompi, 300);
+        assert_eq!(active.bmr1_source(bond).unwrap().reserved, 350);
+        assert_eq!(active.bmr1_retirement_lot_scope(h64(1), 3).unwrap().mining_sompi, 350);
         let voided = fold(&active, ctx(4, 200, 4), &[], None);
-        assert_eq!(voided.bmr1_lot(bond, 1).unwrap().remaining, if budget_hold.is_some() { 100 } else { 0 });
-        assert_eq!(voided.bmr1_lot(bond, 2).unwrap().remaining, 200);
+        assert_eq!(voided.bmr1_lot(bond, 1).unwrap().remaining, 0);
+        assert_eq!(voided.bmr1_lot(bond, 2).unwrap().remaining, if budget_hold.is_some() { 100 } else { 0 });
+        assert_eq!(voided.bmr1_lot(bond, 3).unwrap().remaining, 200);
         assert_eq!(voided.reserved_exposure(&bond), 200);
         let held = fold(&voided, ctx(5, 250, 5), &[], None);
         assert_eq!(held.bmr1_source(bond).unwrap().reserved, if budget_hold == Some(80) { 300 } else { 200 });

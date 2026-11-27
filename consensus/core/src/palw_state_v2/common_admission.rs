@@ -154,6 +154,9 @@ pub(super) fn install_genesis_market(
     model: Hash64,
     artifact: Hash64,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.state.kernel_route.is_none() {
+        return Err(PalwStateV2Error::TirRegistrationRefused("missing genesis market ledger"));
+    }
     let row = builder.state.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis registration"))?;
     if row.artifact_root != artifact || row.registrant_bond.is_some() || builder.state.model_market(&model).is_some() {
         return Err(PalwStateV2Error::TirRegistrationRefused(

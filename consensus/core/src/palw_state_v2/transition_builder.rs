@@ -2684,7 +2684,7 @@ impl<'a> TransitionBuilder<'a> {
         revived.phase = PalwClaimPhaseV2::Provisional;
         revived.rebound_daa = Some(now_daa);
         revived.rcore = PalwClaimRcoreV1::default();
-        self.move_commitment(claim, &revived, now_daa)?;
+        self.move_commitment(claim_id, claim, &revived, now_daa)?;
         self.write_claim(claim_id, Some(revived))?;
         self.rearm_claim_deadline_dl1_v1(claim_id, now_daa)
     }
@@ -8403,7 +8403,7 @@ impl<'a> TransitionBuilder<'a> {
         }
         if staged.rcore != claim.rcore {
             let upgraded = palw_rcore_upgrades_v1(claim, &staged);
-            self.move_commitment(claim, &staged, now_daa)?;
+            self.move_commitment(claim_id, claim, &staged, now_daa)?;
             self.write_claim(claim_id, Some(staged))?;
             // Q-5 (M4): the gate is lifted, and the claim finalizes at `max(L + wc(L), U)`.
             if upgraded {
@@ -8622,7 +8622,7 @@ impl<'a> TransitionBuilder<'a> {
             // SR-3's funnel, as the V2 door: the producer's ledger moves by `commitment(claim) −
             // commitment(staged)` in the same write — the escrow term leaves it when the flag flips
             // (nothing else this door stages moves the commitment).
-            self.move_commitment(claim, &staged, now)?;
+            self.move_commitment(claim_id, claim, &staged, now)?;
             self.write_claim(claim_id, Some(staged))?;
             // 7. Q-5 (M4): the first crossing lifts DL-1's gate — the claim now finalizes at
             //    `max(L + window_challenge_at(L), U)` for this block U, re-derived, never remembered.
@@ -9694,7 +9694,7 @@ impl<'a> TransitionBuilder<'a> {
         let mut licensed = claim;
         licensed.phase = PalwClaimPhaseV2::ReceiptLicensed { licensed_daa: daa_score };
         if let Some(before) = &before {
-            self.move_commitment(before, &licensed, daa_score)?;
+            self.move_commitment(claim_id, before, &licensed, daa_score)?;
         }
         self.write_claim(claim_id, Some(licensed.clone()))?;
         self.disarm_deadline(claim_id);
@@ -9710,6 +9710,7 @@ impl<'a> TransitionBuilder<'a> {
     /// on every node rather than being absorbed. The bond never changes under a claim.
     pub(super) fn move_commitment(
         &mut self,
+        claim_id: Hash64,
         before: &PalwClaimStateV2,
         after: &PalwClaimStateV2,
         now_daa: u64,
@@ -9720,6 +9721,7 @@ impl<'a> TransitionBuilder<'a> {
         if held == holds {
             return Ok(());
         }
+        super::bmr1::producer::move_escrow(self, claim_id, Some(before), Some(after))?;
         let current = self.state.reserved_exposure.get(&after.bond).copied().unwrap_or(0);
         let next = current
             .checked_sub(held)

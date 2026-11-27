@@ -54,6 +54,68 @@ impl PalwChainStateV2 {
     }
 }
 
+/// Before formula pricing the variable escrow is held solely by the claim.
+/// Keep the last index across a licence release so a rebound can restore a
+/// still-frozen lot, and historical claims never acquire a retrospective tag.
+fn escrow_amount(builder: &TransitionBuilder<'_>, claim: &PalwClaimStateV2) -> u128 {
+    if claim.rcore.escrow_released {
+        0
+    } else {
+        builder.params.claim_escrow_term_v2(claim.accepted_daa, claim.escrowed_reward, &claim.class_id)
+    }
+}
+
+pub(in crate::palw_state_v2) fn move_escrow(
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    before: Option<&PalwClaimStateV2>,
+    after: Option<&PalwClaimStateV2>,
+) -> Result<(), PalwStateV2Error> {
+    let claim = before.or(after).expect("claim lifecycle edge");
+    if !builder.extras.private_common_admission || builder.params.bond_formula_v2_applies_at(claim.accepted_daa) {
+        return Ok(());
+    }
+    let marker = key(b'x', &id.as_bytes());
+    let index: Option<u64> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &marker));
+    if before.is_some() && index.is_none() {
+        return Ok(());
+    }
+    let old = before.map_or(0, |c| escrow_amount(builder, c));
+    let new = after.map_or(0, |c| escrow_amount(builder, c));
+    if old != new {
+        if old > 0 {
+            duty_exposure(builder, Duty::Escrow, id, claim.class_id, claim.bond, old, false)?;
+        }
+        if new > 0 {
+            let pointer = Duty::Escrow.key(id, claim.bond);
+            let frozen = index.and_then(|n| builder.state.bmr1_lot(claim.bond, n)).filter(|l| !l.held && l.remaining > 0);
+            if let Some(lot) = frozen {
+                let case = review_hold::scheduled_case(&builder.state, claim.class_id)
+                    .ok_or(PalwStateV2Error::DeltaMismatch("detached escrow outside review"))?;
+                if lot.model != claim.class_id || lot.purpose != Purpose::Mining || u128::from(lot.remaining) != new {
+                    return Err(PalwStateV2Error::DeltaMismatch("changed frozen escrow"));
+                }
+                let restored = review_hold::reattach(builder, case, lot)?;
+                builder.write_kernel_row(TABLE, lot_key(claim.bond, lot.index), Some(borsh::to_vec(&restored).expect("fixed lot")))?;
+                builder.write_kernel_row(TABLE, pointer, Some(borsh::to_vec(&(claim.bond, lot.index)).expect("fixed lot pointer")))?;
+            } else {
+                duty_exposure(builder, Duty::Escrow, id, claim.class_id, claim.bond, new, true)?;
+                let (_, n): (PalwBondKeyV2, u64) = builder
+                    .state
+                    .kernel_route
+                    .as_ref()
+                    .and_then(|r| r.aux_row(TABLE, &pointer))
+                    .ok_or(PalwStateV2Error::DeltaMismatch("missing escrow lot"))?;
+                builder.write_kernel_row(TABLE, marker.clone(), Some(borsh::to_vec(&n).expect("fixed lot index")))?;
+            }
+        }
+    }
+    if after.is_none() && index.is_some() {
+        builder.write_kernel_row(TABLE, marker, None)?;
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn principal(
     builder: &mut TransitionBuilder<'_>,
     id: Hash64,
@@ -62,6 +124,11 @@ pub(in crate::palw_state_v2) fn principal(
 ) -> Result<(), PalwStateV2Error> {
     if !builder.extras.private_common_admission {
         return Ok(());
+    }
+    if take {
+        move_escrow(builder, id, None, Some(claim))?;
+    } else {
+        move_escrow(builder, id, Some(claim), None)?;
     }
     let formula = builder.params.bond_formula_v2_applies_at(claim.accepted_daa);
     let mut principal = claim.reserved;

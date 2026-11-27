@@ -162,3 +162,16 @@ pub(super) fn detach(builder: &mut TransitionBuilder<'_>, r: Record, lot: Lot) -
     builder.write_kernel_row(TABLE, key, Some(borsh::to_vec(&(total, next)).expect("fixed review balance")))?;
     Ok(Lot { held: false, sequence: lot.sequence.checked_add(1).ok_or(INVALID)?, ..lot })
 }
+
+/// A claim rebound restores the same frozen atoms to ordinary exposure.
+pub(super) fn reattach(builder: &mut TransitionBuilder<'_>, r: Record, lot: Lot) -> Result<Lot, PalwStateV2Error> {
+    let key = balance_key(lot.funding, r);
+    let (total, detached): (u64, u64) =
+        builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key)).ok_or(INVALID)?;
+    if lot.held || lot.liability_until.is_some() || detached > total {
+        return Err(INVALID);
+    }
+    let balance = (total, detached.checked_sub(lot.remaining).ok_or(INVALID)?);
+    builder.write_kernel_row(TABLE, key, Some(borsh::to_vec(&balance).expect("fixed review balance")))?;
+    Ok(Lot { held: true, sequence: lot.sequence.checked_add(1).ok_or(INVALID)?, ..lot })
+}

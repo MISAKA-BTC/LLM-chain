@@ -30,12 +30,13 @@ pub(super) enum Duty {
     GateCAttestor,
     Producer,
     ReceiptRights,
+    Escrow,
 }
 
 impl Duty {
     fn purpose(self) -> Purpose {
         match self {
-            Self::Executor | Self::Producer | Self::ReceiptRights => Purpose::Mining,
+            Self::Executor | Self::Producer | Self::ReceiptRights | Self::Escrow => Purpose::Mining,
             Self::PanelSeat => Purpose::Panel,
             Self::GateCAttestor => Purpose::GateC,
         }
@@ -50,6 +51,7 @@ impl Duty {
             Self::GateCAttestor => 3,
             Self::Producer => 4,
             Self::ReceiptRights => 5,
+            Self::Escrow => 6,
         });
         key.extend_from_slice(claim.as_byte_slice());
         key.extend_from_slice(bond.0.transaction_id.as_byte_slice());

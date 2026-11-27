@@ -249,7 +249,29 @@ fn full_admission_class_pin_prevents_a_second_fused_retention_ticket() {
 #[test]
 fn rider_signs_exact_accepted_lead_obligation_and_gets_its_own_full_guarantee() {
     let p = policy(Some(104)).with_worker_carve_permille(1000).unwrap().with_capacity_s567_mirror(None, Some(0), None);
-    let s = setup(&p);
+    check_rider_obligations(p, false);
+}
+
+#[test]
+fn bmr1_signed_rider_split_conserves_model_mining_escrow() {
+    let p = policy(Some(104))
+        .with_worker_carve_permille(1000)
+        .unwrap()
+        .with_capacity_s567_mirror(None, Some(0), None)
+        .with_escrow_backed_exposure_from_daa(Some(0));
+    check_rider_obligations(p, true);
+}
+
+fn check_rider_obligations(p: PalwStateParamsV2, tagged: bool) {
+    let mut s = setup(&p);
+    let extras = PalwTransitionExtrasV1 { private_common_admission: tagged, ..lane() };
+    if tagged {
+        use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+        s.kernel_route.get_or_insert_with(|| PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h64(999),h64(998)), None, Default::default()));
+        let mut init = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
+        common_admission::install_genesis_market(&mut init, h64(1), h64(11)).unwrap();
+        s = init.state;
+    }
     for accepted_daa in [103, 104] {
         let mut lead = attempt(40, accepted_daa);
         lead.attempt.executor_pubkey = keys(41).verification_key.as_ref().to_vec();
@@ -260,7 +282,7 @@ fn rider_signs_exact_accepted_lead_obligation_and_gets_its_own_full_guarantee() 
         let lead_id = attempt_id_v2(&lead.attempt);
         let mut at = ctx(3, accepted_daa, 3);
         at.subsidy = 1_000;
-        let (accepted, _) = fold_round(&s, &p, &at, &[], Some((&lead, h64(0xA0))), &lane()).unwrap();
+        let (accepted, _) = fold_round(&s, &p, &at, &[], Some((&lead, h64(0xA0))), &extras).unwrap();
         let inherited = accepted.claim(&lead_id).unwrap().trace_retention_daa;
         let mut rider = lead.clone();
         rider.attempt.pwu = 5;
@@ -275,7 +297,6 @@ fn rider_signs_exact_accepted_lead_obligation_and_gets_its_own_full_guarantee() 
         .unwrap()
         .as_ref()
         .to_vec();
-        let extras = lane();
         let admission = crate::palw_admission_v2::PalwAdmissionParamsV2::new(1_000).unwrap();
         let mut builder = TransitionBuilder::new(&accepted, &p, false, false, false, false, &extras);
         let before = accepted.claim(&lead_id).unwrap().escrowed_reward;
@@ -284,6 +305,14 @@ fn rider_signs_exact_accepted_lead_obligation_and_gets_its_own_full_guarantee() 
         let span = crate::palw_court_capacity_v1::palw_attempt_trace_retention_daa_v1(&accepted, &p, &h64(1), 105);
         assert_eq!(child.trace_retention_daa, inherited.max(105 + span));
         assert_eq!(before, child.escrowed_reward + builder.state.claim(&lead_id).unwrap().escrowed_reward);
+        if tagged {
+            let bond = child.bond;
+            let lead = builder.state.claim(&lead_id).unwrap();
+            let held = lead.reserved + child.reserved + u128::from(before);
+            assert_eq!(u128::from(builder.state.bmr1_source(bond).unwrap().reserved), held);
+            assert_eq!(builder.state.bmr1_retirement_lot_scope(child.class_id, 4).unwrap().mining_sompi, held);
+            assert_eq!(builder.state.reserved_exposure(&bond) - accepted.reserved_exposure(&bond), child.reserved);
+        }
         if accepted_daa == 104 {
             let mut raw_cached = rider.clone();
             raw_cached.attempt.trace_retention_daa = lead.attempt.trace_retention_daa;

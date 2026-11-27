@@ -23528,6 +23528,7 @@ fn attach_riders_v1(
     // ceilings with the room the split freed.
     let mut kept = lead.clone();
     kept.escrowed_reward = remainder;
+    bmr1::producer::move_escrow(builder, *lead_id, Some(&lead), Some(&kept))?;
     builder.release_for_claim(&lead, ctx.daa_score)?;
     builder.reserve_for_claim(&kept)?;
     let kept_escrow = kept.escrowed_reward;
