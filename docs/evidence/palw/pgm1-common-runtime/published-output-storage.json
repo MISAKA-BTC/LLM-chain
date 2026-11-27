@@ -1,0 +1,198 @@
+[
+  {
+    "family": "dense",
+    "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "runtime_sha256": "eb0e6d18d26ed0367282486c0a5b2c8f57b3a6a020a5a1680809c31acbc987dc",
+    "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
+    "frame_sha256": "d1d0903620a882de757e39b2eed7321528f9af2a30c553a757446360c5416442",
+    "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+    "output_ids": [
+      504,
+      3575,
+      282,
+      4649,
+      314,
+      7042,
+      30,
+      2
+    ],
+    "published": {
+      "producer": {
+        "budget_bytes": 2097152,
+        "logical_bytes": 40644,
+        "allocated_bytes": 45056,
+        "files": {
+          "readout.i32le": {
+            "logical_bytes": 18432,
+            "allocated_bytes": 20480
+          },
+          "report.json": {
+            "logical_bytes": 22212,
+            "allocated_bytes": 24576
+          }
+        }
+      },
+      "panel": {
+        "budget_bytes": 2097152,
+        "logical_bytes": 24981,
+        "allocated_bytes": 28672,
+        "files": {
+          "report.json": {
+            "logical_bytes": 24981,
+            "allocated_bytes": 28672
+          }
+        }
+      }
+    },
+    "boundaries": {
+      "producer": [
+        {
+          "completed_records": 0,
+          "staged_report": {
+            "allocated_bytes": 0,
+            "buffered_bytes": 0,
+            "logical_bytes": 0
+          },
+          "staged_readout": {
+            "allocated_bytes": 0,
+            "buffered_bytes": 0,
+            "logical_bytes": 0
+          }
+        },
+        {
+          "completed_records": 1,
+          "staged_report": {
+            "allocated_bytes": 16384,
+            "buffered_bytes": 3380,
+            "logical_bytes": 19648
+          },
+          "staged_readout": {
+            "allocated_bytes": 20480,
+            "buffered_bytes": 0,
+            "logical_bytes": 18432
+          }
+        }
+      ],
+      "panel": [
+        {
+          "completed_records": 0,
+          "staged_report": {
+            "allocated_bytes": 0,
+            "buffered_bytes": 0,
+            "logical_bytes": 0
+          },
+          "staged_readout": null
+        },
+        {
+          "completed_records": 1,
+          "staged_report": {
+            "allocated_bytes": 16384,
+            "buffered_bytes": 3380,
+            "logical_bytes": 19648
+          },
+          "staged_readout": null
+        }
+      ]
+    }
+  },
+  {
+    "family": "moe",
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "runtime_sha256": "eb0e6d18d26ed0367282486c0a5b2c8f57b3a6a020a5a1680809c31acbc987dc",
+    "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "jobs_sha256": "603f03cd8dcca71066f1d8cf75f7f6775e37adf658623f13219bf7869711bc8d",
+    "frame_sha256": "5b0ff7aead3f34879a3f0593430e75ee567bcb7d8f38909ce93437ac85b2eb93",
+    "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "readout_sha256": "b0b004c30f65d1fafbeccfada687d98dacc162a7daa99f0829785dbcb429f93e",
+    "output_ids": [
+      1174,
+      1174,
+      6,
+      1174,
+      6,
+      1174,
+      6,
+      1174
+    ],
+    "published": {
+      "producer": {
+        "budget_bytes": 2097152,
+        "logical_bytes": 38896,
+        "allocated_bytes": 40960,
+        "files": {
+          "readout.i32le": {
+            "logical_bytes": 20480,
+            "allocated_bytes": 20480
+          },
+          "report.json": {
+            "logical_bytes": 18416,
+            "allocated_bytes": 20480
+          }
+        }
+      },
+      "panel": {
+        "budget_bytes": 2097152,
+        "logical_bytes": 21207,
+        "allocated_bytes": 24576,
+        "files": {
+          "report.json": {
+            "logical_bytes": 21207,
+            "allocated_bytes": 24576
+          }
+        }
+      }
+    },
+    "boundaries": {
+      "producer": [
+        {
+          "completed_records": 0,
+          "staged_report": {
+            "allocated_bytes": 0,
+            "buffered_bytes": 0,
+            "logical_bytes": 0
+          },
+          "staged_readout": {
+            "allocated_bytes": 0,
+            "buffered_bytes": 0,
+            "logical_bytes": 0
+          }
+        },
+        {
+          "completed_records": 1,
+          "staged_report": {
+            "allocated_bytes": 8192,
+            "buffered_bytes": 8047,
+            "logical_bytes": 16142
+          },
+          "staged_readout": {
+            "allocated_bytes": 20480,
+            "buffered_bytes": 0,
+            "logical_bytes": 20480
+          }
+        }
+      ],
+      "panel": [
+        {
+          "completed_records": 0,
+          "staged_report": {
+            "allocated_bytes": 0,
+            "buffered_bytes": 0,
+            "logical_bytes": 0
+          },
+          "staged_readout": null
+        },
+        {
+          "completed_records": 1,
+          "staged_report": {
+            "allocated_bytes": 8192,
+            "buffered_bytes": 8047,
+            "logical_bytes": 16142
+          },
+          "staged_readout": null
+        }
+      ]
+    }
+  }
+]

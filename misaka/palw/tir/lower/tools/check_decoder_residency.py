@@ -781,8 +781,16 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         assert json.loads((published / "report.json").read_bytes())["metal"]["shared_pool_capacity_bytes"] == metal_budget
     else:
         observed = run(worker, *produce, "--record-resources")
-    samples = [json.loads(line.removeprefix("decoder resources ")) for line in observed.stderr.splitlines()
-               if line.startswith("decoder resources ")]
+    from check_decoder_candidate import published_storage
+    from check_decoder_soak import check_storage
+
+    def storage_samples(result, role, directory):
+        samples = [json.loads(line.removeprefix("decoder resources ")) for line in result.stderr.splitlines()
+                   if line.startswith("decoder resources ")]
+        check_storage(role, samples, published_storage(directory, None))
+        return samples
+
+    samples = storage_samples(observed, "producer", published)
     count = len(fixed_jobs["records"])
     assert [s["completed_records"] for s in samples] == list(range(count + 1))
     assert all(s["role"] == "producer" and s["total_records"] == count and s["process_memory"]["resident_bytes"] > 0 for s in samples)
@@ -855,7 +863,9 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert "scratch pool requested" in small.stderr and not panel.exists()
     scratch = work / "scratch-exact"
     scratch.mkdir()
-    run(worker, *replay_job, "--scratch-pool-directory", scratch, "--scratch-pool-bytes", largest)
+    replayed = run(worker, *replay_job, "--scratch-pool-directory", scratch, "--scratch-pool-bytes", largest, "--record-resources")
+    panel_samples = storage_samples(replayed, "panel", panel)
+    assert [s["completed_records"] for s in panel_samples] == list(range(count + 1))
     assert json.loads((panel / "report.json").read_bytes())["scratch_pool_capacity_bytes"] == largest
     assert sorted(p.name for p in panel.iterdir()) == ["report.json"]
     assert json.loads((panel / "report.json").read_bytes())["records"] == products["records"]

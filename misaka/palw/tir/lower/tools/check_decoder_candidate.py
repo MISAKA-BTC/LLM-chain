@@ -21,6 +21,21 @@ def file_hash(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def published_storage(directory, budget):
+    files = {}
+    for path in sorted(directory.iterdir()):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"unexpected published file: {path.name}")
+        info = path.stat()
+        files[path.name] = {"logical_bytes": info.st_size,
+                            "allocated_bytes": info.st_blocks * 512 if hasattr(info, "st_blocks") else None}
+    logical = sum(item["logical_bytes"] for item in files.values())
+    require(budget is None or logical <= budget, "published files exceed the requested worker output budget")
+    allocated = [item["allocated_bytes"] for item in files.values()]
+    return {"budget_bytes": budget, "logical_bytes": logical,
+            "allocated_bytes": sum(allocated) if None not in allocated else None, "files": files}
+
+
 def tokenizer_hashes(path):
     identity = hashlib.blake2b(key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0")
     sha = hashlib.sha256()
@@ -81,6 +96,8 @@ def measure(args, work):
         common += ["--deadline-ms", str(args.deadline_ms)]
     producer = work / "producer"
     panel = work / "panel"
+    if args.producer_output_bytes is not None:
+        producer_options += ["--output-budget-bytes", str(args.producer_output_bytes)]
     producer_usage = measure_worker([*common, *producer_options, "--prompts", jobs, "--publish-job", producer])
     rows = producer / "readout.i32le"
     attempts, record_hashes = [], []
@@ -98,12 +115,14 @@ def measure(args, work):
     original = check_report(producer / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, capture_producer)
     producer_kv, producer_weights = original["file_kv"], original.get("weights")
     ticket, attempt = attempts[0]["work"]["ticket"], attempts[0]["attempt"]
-    if producer_options:
+    if args.producer_weight_bytes is not None:
         require(producer_weights and producer_weights["budget_bytes"] == args.producer_weight_bytes,
                 "producer did not use the requested weight placement")
     options = ["--weight-budget-bytes", str(args.panel_weight_bytes), "--open-trace-tile", f"0,{position},{tile}"]
     if args.metal_buffer_bytes is not None:
         options += ["--metal-buffer-bytes", str(args.metal_buffer_bytes)]
+    if args.panel_output_bytes is not None:
+        options += ["--output-budget-bytes", str(args.panel_output_bytes)]
     panel_usage = measure_worker([*common, *options, "--prompts", producer / "report.json", "--replay-inputs", jobs,
                                   "--replay-readout", rows, "--publish-job", panel])
     checker = args.court_checker.resolve(strict=True)
@@ -138,6 +157,8 @@ def measure(args, work):
         "artifact_sha256": model_hash, "runtime_sha256": binary_hash, "tokenizer_sha256": tokenizer_sha256,
         "jobs_sha256": file_hash(jobs), "frame_sha256": file_hash(frame), "decoder_spec": description,
         "terminal_checks": terminals,
+        "published_storage": {"producer": published_storage(producer, args.producer_output_bytes),
+                              "panel": published_storage(panel, args.panel_output_bytes)},
         "sampled_readout": {"record": 0, "position": position, "first_lane": 0, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
                             "wrong_ticket_exit": refusal.returncode, "checker_sha256": checker_hash,
@@ -161,9 +182,11 @@ if __name__ == "__main__":
     parser.add_argument("--eos", type=int)
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC target in hex")
     parser.add_argument("--deadline-ms", type=int, help="apply this deadline separately to each publication worker")
+    for role in ("producer", "panel"):
+        parser.add_argument(f"--{role}-output-bytes", type=int, help=f"limit total logical bytes published by the {role}")
     parser.add_argument("--producer-weight-bytes", type=int, help="limit weight placement for CPU description and production")
     parser.add_argument("--metal-buffer-bytes", type=int, help="require a Metal Panel with at least one GPU operation")
-    parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory at record boundaries to stderr")
+    parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory and staged output sizes at record boundaries to stderr")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="palw-candidate-") as temporary:
         try:

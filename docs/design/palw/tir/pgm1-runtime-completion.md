@@ -457,6 +457,8 @@ SmolLM2-135M と日本語 Mixtral で CPU と Metal Panel の重み予算を各 
 
 出力予算が指定されたジョブでは、推論前に必須の位置 Root 文字列と最短回答の Readout が収まるかを検査する。EOS がない場合は指定した全判断数、EOS がある場合は最初の判断で停止し得る長さを使う。Panel の保存先には Readout を再複製しない。実モデルの 2 件バッチで Dense の下限は生成側 30,720 B・Panel 26,112 B、MoE は 25,856 B・20,736 B。各下限より 1 B 少ない割当では推論位置 0 の実行前に拒否し、公開先は生成されなかった。封印時には JSON と生成 Readout の実バイト数にも予算を適用する。[入力長・割当・結果](../../../evidence/palw/pgm1-common-runtime/output-budget-floor.json)
 
+各 worker の保存予算は候補試験の `--producer-output-bytes` と `--panel-output-bytes` で指定できる。`--record-resources` は各ジョブの境界で、レポートと Readout の論理バイト数、未フラッシュのバイト数、OS がファイルに割り当てたバイト数を記録する。M1 Max で保存予算を各 2 MiB にした HEX64 の固定ジョブ 1 件では、SmolLM2-135M の保存量は生成側 40,644 B・Panel 24,981 B、日本語 tiny Mixtral は 38,896 B・21,207 B だった。割当量は順に 45,056 B・28,672 B、40,960 B・24,576 B。Panel は元の Readout を参照し、保存するのはレポート 1 個。両モデルで過去の固定ジョブの全出力 token と Ticket、Readout digest に一致した。この集計は確定したファイルを対象とし、KV とチェックポイントは別に計上する。[ファイル別の保存量・ジョブ境界の観測値](../../../evidence/palw/pgm1-common-runtime/published-output-storage.json)
+
 技術試験は Linux・macOS 上で worker ごとの実時間と OS が観測した最大 RSS を記録する。CPU 生成・Metal Panel の最大 RSS は SmolLM2-135M で 228,098,048 B・134,119,424 B、日本語 Mixtral で 376,995,840 B・226,574,336 B。Panel 内の重み予算と GPU バッファの予約量はそれぞれ別項目に収録する。統合メモリ上の RSS と GPU 予約を単純に足した値を物理使用量として扱わない。
 
 候補試験は、バッチの各回答について、最終 token と停止の開示を Panel の出力から生成し、モデル非保有の検査器で Ticket・停止理由・実長・最終 token を照合する。再起動試験の実記録 4 件では Dense の EOS・LIMIT は各 1,520 B、日本語 Mixtral の LIMIT は各 1,308 B の資料で検査できた。[各回答の開示サイズと検査時間](../../../evidence/palw/pgm1-common-runtime/batch-terminal-court.json)

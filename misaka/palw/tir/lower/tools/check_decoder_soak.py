@@ -41,6 +41,32 @@ def boundary_usage(rows):
     }
 
 
+def check_storage(role, rows, storage):
+    files = storage["files"]
+    names = {"staged_report": "report.json"}
+    if role == "producer":
+        names["staged_readout"] = "readout.i32le"
+    else:
+        require(all(row["staged_readout"] is None for row in rows), "Panel stored a second Readout")
+    require(set(files) == set(names.values()), f"unexpected {role} output inventory")
+    for field, name in names.items():
+        sizes = []
+        for row in rows:
+            sample = row[field]
+            require(sample is not None and 0 <= sample["buffered_bytes"] <= sample["logical_bytes"],
+                    f"invalid {role} {name} sample")
+            require(sample["allocated_bytes"] is None or sample["allocated_bytes"] >= 0,
+                    f"invalid {role} {name} allocation")
+            sizes.append(sample["logical_bytes"])
+        final = files[name]["logical_bytes"]
+        require(sizes[0] == 0 and all(a <= b for a, b in zip(sizes, sizes[1:])), f"{role} {name} size regressed")
+        require(sizes[-1] == final if field == "staged_readout" else sizes[-1] < final,
+                f"published {role} {name} differs from the staged sizes")
+    total = sum(info["logical_bytes"] for info in files.values())
+    require(total == storage["logical_bytes"] and (storage["budget_bytes"] is None or total <= storage["budget_bytes"]),
+            f"published {role} bytes exceed budget or differ from inventory")
+
+
 def audit(quality, jobs, trial, log):
     require(trial["decoder_spec"]["digest"] == quality["decoder_spec"], "different decoder")
     records = jobs["records"]
@@ -65,6 +91,8 @@ def audit(quality, jobs, trial, log):
                 samples[role].append(row)
     for role, rows in samples.items():
         require(len(rows) == len(records) + 1, f"incomplete {role} samples")
+        if "published_storage" in trial:
+            check_storage(role, rows, trial["published_storage"][role])
     return {"records": len(records), "matched_reference_tickets": len(quality["framed"]),
             "decisions": sum(len(result["output_ids"]) for result in attempts),
             "positions": sum(result["input_tokens"] + len(result["output_ids"]) - 1 for result in attempts),

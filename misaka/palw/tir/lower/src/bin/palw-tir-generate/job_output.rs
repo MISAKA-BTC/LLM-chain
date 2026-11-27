@@ -41,9 +41,28 @@ impl Records {
         Ok(())
     }
 
+    #[cfg(feature = "node-runtime")]
+    pub(super) fn storage_sample(&self) -> Option<Value> {
+        file_storage(self.writer.inner.get_ref(), self.writer.inner.buffer().len())
+    }
+
     pub(super) fn close(mut self) -> io::Result<()> {
         self.writer.inner.flush()
     }
+}
+
+#[cfg(feature = "node-runtime")]
+pub(super) fn file_storage(file: &File, buffered: usize) -> Option<Value> {
+    let metadata = file.metadata().ok()?;
+    #[cfg(unix)]
+    let allocated = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.blocks().checked_mul(512)
+    };
+    #[cfg(not(unix))]
+    let allocated: Option<u64> = None;
+    Some(serde_json::json!({"logical_bytes":metadata.len().checked_add(buffered as u64)?,
+                            "buffered_bytes":buffered,"allocated_bytes":allocated}))
 }
 
 pub(super) fn finish(path: &Path, readout: Option<&Path>, budget: Option<u64>, metadata: &Value) -> io::Result<()> {

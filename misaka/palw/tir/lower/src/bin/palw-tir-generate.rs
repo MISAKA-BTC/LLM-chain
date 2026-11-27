@@ -130,7 +130,7 @@ struct Args {
     /// Emit a progress line on stderr after each N completed positions of a managed record.
     #[arg(long, requires = "publish_job")]
     progress_every: Option<std::num::NonZeroU32>,
-    /// Write process and Metal memory samples to stderr before and between jobs and after the last job.
+    /// Sample process memory, Metal allocation and staged report/Readout sizes at every record boundary.
     #[cfg(feature = "node-runtime")]
     #[arg(long, requires = "publish_job")]
     record_resources: bool,
@@ -563,7 +563,9 @@ fn greedy(exec: &DecoderSession<'_>) -> u32 {
 }
 
 #[cfg(feature = "node-runtime")]
-fn report_record_resources(a: &Args, completed: usize, total: usize, start: Instant) {
+fn report_record_resources(
+    a: &Args, completed: usize, total: usize, start: Instant, records: Option<&job_output::Records>, readout: Option<&ReadoutFile<'_>>,
+) {
     if !a.record_resources {
         return;
     }
@@ -573,6 +575,11 @@ fn report_record_resources(a: &Args, completed: usize, total: usize, start: Inst
         "role": if a.replay_readout.is_some() { "panel" } else { "producer" },
         "process_memory": misaka_palw_tir_exec::node::process_memory::sample(),
         "metal_allocated_bytes": gpu.map(|m| m.allocated_bytes),
+        "staged_report": records.and_then(job_output::Records::storage_sample),
+        "staged_readout": readout.and_then(|rows| match &rows.io {
+            ReadoutIo::Write(writer, _) => job_output::file_storage(writer.inner.as_file(), 0),
+            ReadoutIo::Replay(..) => None,
+        }),
     });
     eprintln!("decoder resources {sample}");
 }
@@ -696,7 +703,7 @@ fn run_loaded(
     let record_count = recs.len();
     for record in 0..record_count {
         #[cfg(feature = "node-runtime")]
-        report_record_resources(a, record, record_count, t0);
+        report_record_resources(a, record, record_count, t0, staged_records.as_ref(), readout.as_ref());
         let parsed: serde_json::Value = recs.consume(record, control)?;
         let r = &parsed;
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
@@ -1057,7 +1064,7 @@ fn run_loaded(
         }
     }
     #[cfg(feature = "node-runtime")]
-    report_record_resources(a, record_count, record_count, t0);
+    report_record_resources(a, record_count, record_count, t0, staged_records.as_ref(), readout.as_ref());
     check_weights()?;
     let pf = prefill_n as f64 / prefill_s.max(1e-9);
     let dc = decode_n as f64 / decode_s.max(1e-9);
