@@ -18,6 +18,10 @@ from rfc12_acceptance_observe import sha256_file
 
 TEST = 'registered_market_pruned_node_catches_up_over_tcp'
 RETIREMENT_TEST = 'common_model_registration_creates_one_market_without_measurement'
+REQUIRED_ASSETS = {
+    'legacyMarket', 'moe3Market', 'positionBalance', 'permanentLp', 'registrantLot', 'miningLot',
+    'panelLot', 'gateCLot', 'modelRetirement', 'courtCollection', 'outstandingReceipt',
+}
 
 
 def sample(root, private_bytes):
@@ -186,9 +190,14 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
         if worker.returncode or '1 passed; 0 failed' not in output or (fixture == 'market' and len(comparisons) != 5):
             return dict(observed, error='fixture failed or expected comparisons missing', logTail=output[-4000:])
         prefix = 'launch economy ' if economic else 'market comparison '
-        checkpoints = [json.loads(line.removeprefix(prefix)) for line in output.splitlines() if line.startswith(prefix)]
+        try:
+            checkpoints = [json.loads(line.removeprefix(prefix)) for line in output.splitlines() if line.startswith(prefix)]
+        except ValueError as error:
+            return dict(observed, error=f'malformed fixture evidence: {error}', logTail=output[-4000:])
+        if not all(isinstance(point, dict) for point in checkpoints):
+            return dict(observed, error='fixture returned a non-object checkpoint', checkpoints=checkpoints)
         if economic:
-            if [point['stage'] for point in checkpoints] != ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply']:
+            if [point.get('stage') for point in checkpoints] != ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply']:
                 return dict(observed, error='missing accepted economic transition, cold reopen or fork checkpoints', checkpoints=checkpoints)
         else:
             stages = ('ibd', 'branch-a', 'branch-b', 'branch-a-reapplied', 'cold-reopen')
@@ -196,6 +205,8 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                 return dict(observed, error='missing or extra market checkpoint', checkpoints=checkpoints)
             for checkpoint, stage in zip(checkpoints, stages):
                 checkpoint['stage'] = stage
+        if not samples:
+            return dict(observed, error='fixture finished without any volume sample', checkpoints=checkpoints)
         peaks = {role: max(row[role] for row in samples) for role in ('archive', 'pruned', 'other')}
         if not peaks['archive'] or not peaks['pruned']:
             return dict(observed, error='missed node directories during sampling', checkpoints=checkpoints)
@@ -203,9 +214,18 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
             return dict(observed, error=f'missing media observation boundaries: {set(expected) - boundaries.keys()}', checkpoints=checkpoints)
         # The rollback can legitimately remove the tested record. All positive
         # classes must coexist on A, on cold reopen, and again after reapply.
-        same_ledger = economic and all(
-            bool(point['inventory']) and all(count > 0 for count in point['inventory'].values())
-            for point in checkpoints if point['stage'] in ('fresh-ibd', 'cold-reopen', 'reapply'))
+        missing_assets = {}
+        if economic:
+            for point in checkpoints:
+                stage = point['stage']
+                if stage == 'rollback':
+                    continue
+                inventory = point.get('inventory')
+                if not isinstance(inventory, dict):
+                    return dict(observed, error=f'{stage} has no economic inventory', checkpoints=checkpoints)
+                missing_assets[stage] = sorted(asset for asset in REQUIRED_ASSETS
+                                              if type(inventory.get(asset)) is not int or inventory[asset] <= 0)
+        same_ledger = economic and not any(missing_assets.values())
         phases = {}
         for phase in operations:
             before, after = (boundaries[f'{phase}-{edge}'] for edge in ('start', 'end'))
@@ -222,7 +242,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
             released = retained_allocation('start') - retained_allocation('end')
             phases['gc']['retainedMaterialAllocationReleasedBytes'] = released
             physical_reclaim = released > 0 and phases['gc']['volumeFreeChangeBytes'] > 0
-        return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger, boundaries=boundaries, phases=phases,
+        return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger, missingEconomicAssets=missing_assets, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth, handoff=observed.get('handoff'),
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
@@ -267,6 +287,11 @@ if __name__ == '__main__':
             runs[name] = dict(test=name, exitCode=None, error=str(error))
         if 'error' in runs[name]:
             break
+    if not any('error' in run for run in runs.values()):
+        if (args.require_all_assets or args.handoff) and not runs[economic_source].get('fullEconomicInventory'):
+            runs[economic_source]['error'] = 'incomplete economic inventory; see missingEconomicAssets'
+        if args.require_physical_reclaim and not runs['market'].get('physicalReclaimObserved'):
+            runs['market']['error'] = 'physical space recovery was not observed in the GC window; see boundary measurements'
     report = runs if args.fixture == 'all' else runs[args.fixture]
     encoded = json.dumps(report, indent=2)
     if args.output:
@@ -277,7 +302,3 @@ if __name__ == '__main__':
     for run in runs.values():
         if 'error' in run:
             raise SystemExit(run['error'])
-    if (args.require_all_assets or args.handoff) and not runs[economic_source]['fullEconomicInventory']:
-        raise SystemExit('incomplete economic inventory; see checkpoint counts')
-    if args.require_physical_reclaim and not runs['market']['physicalReclaimObserved']:
-        raise SystemExit('physical space recovery was not observed in the GC window; see boundary measurements')

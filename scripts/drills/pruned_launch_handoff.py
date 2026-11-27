@@ -3,7 +3,7 @@
 The handoff JSON contains version=1, profile="fow1-paid-qf1-v1", salt,
 tb1Directory (public bootstrap files), archiveDb (active consensus-N directory),
 genesis, consensusParamsId, tip, stateRoot, claim, awardBlock. Paths may be
-relative to the handoff. tip/stateRoot are the agreed Step 5 cut. awardBlock
+relative to the handoff. The full three-peer --paid-handoff report is also accepted. tip/stateRoot are the agreed Step 5 cut. awardBlock
 is the block bearing the MOE3 award transaction. The fixture verifies the
 identities against the copied DB before starting a network or mining a fork.
 """
@@ -19,6 +19,13 @@ def prepare_handoff(path, scratch, resources, minimum_free):
     if path.stat().st_size > 65536:
         raise ValueError('launch handoff exceeds 64 KiB')
     manifest = json.loads(path.read_text())
+    if isinstance(manifest, dict) and 'handoff' in manifest:
+        envelope = manifest
+        manifest = envelope['handoff']
+        if (not isinstance(manifest, dict) or envelope.get('matchingPeers') != 3
+                or type(envelope.get('utxoRows')) is not int or envelope['utxoRows'] <= 0
+                or envelope.get('selectedTip') != manifest.get('tip')):
+            raise ValueError('three-peer handoff report has missing or inconsistent tip/UTXO evidence')
     fields = {'version', 'profile', 'salt', 'tb1Directory', 'archiveDb', 'genesis',
               'consensusParamsId', 'tip', 'stateRoot', 'claim', 'awardBlock'}
     if not isinstance(manifest, dict) or set(manifest) != fields:
