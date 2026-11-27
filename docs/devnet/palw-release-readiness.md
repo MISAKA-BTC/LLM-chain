@@ -75,6 +75,16 @@ P0の残件は既存VM生成経路の予約への接続、保存理由・復元�
 
 ### Step 1（Round 22）進行中
 
+- TB1の4台再開観測では、claim受理ブロックから257回以上selected parentを遡ると打ち切られ、成熟後の観測結果を書き出せなかった。`cac29883d` は元ブロックのhashとblue score、各親への厳密なscore降下を使う。同一高さの別枝は拒否する。観測器の模擬RPC試験は5,032ブロックの遡及と別枝拒否の2件、0.007秒、終了コード0。
+- `63b114c1c`・`0efa904e8` で4台再開時の保持資料にも既存の空き容量検査付きコピーを適用した。APFSで保存済み `replay-8abe70c93edb5ebe.tar.gz` の `accepted.material`（1,599,245 bytes、SHA-256 `584dd4d79ab84313eda4b3ca90f810f2ec0ec3e8a7ffc5133db807676ae72bcf`）を一時領域に展開し、模擬DBと実資料を通常の `restore_peer` で復元した。書き換え前の複製ファイル専有量0 bytes、復元先内のhard linkを保持し、復元先への書込み後も原本hashが一致した。DB全体の容量測定ではない。DB・復元回帰5件、0.144秒、終了コード0。
+- 既存のnative試験では、EXEC・PANELのjournal再開、share配送とcertificate受理、pruning後の読戻しが1件成功、44.39秒、終了コード0。成熟仕事量をfixtureから与えており、4台が同じgenesisで自然成熟する条件は引き続き未達。
+
+```sh
+python3 -m unittest discover -s scripts/drills/tests -p test_tb1_anchor_history.py
+python3 -m unittest discover -s scripts/drills/tests -p test_copy_closed_rocksdb.py
+RUST_MIN_STACK=67108864 target/debug/deps/kaspa_consensus-44da767ddc291312 private_tb1_certifies_pruned_panel_from_native_ready --test-threads=1
+```
+
 - `d8d91c735` はBase0 claimの署名付きCourt裁定を通常の受付・foldに通した。producerから1,280,384,610,960 sompiを回収し、Panel外の発見者の登録鍵に627,388,459,370 sompiの出力を1件生成した。差引652,996,151,590 sompi。Panelの個別減額984,302,020,940 sompiを発見者配分の分母から除いた。支払直前のDB読戻しとdelta逆適用でroot `ca1023c69e2e4ea7bb9b5cd27273f7c884d65bbc7a3c51716866d4ee680b6175fe68172a4214ff874eb835d03df9caff5b61662ceae6ca36d6b5bab7c09f0c2d` が一致し、次のfoldで追加支払は0件。下記cargoコマンドのfilterを `court_fraud_renders_49` と `t46t_a_proven_court_fraud_still_convicts` に替えて再現する。隔離49%と旧10%が各1件成功、1.51秒と1.46秒、終了コード0。coinbase出力生成までの試験で、採掘済みブロックへの収録と成熟後のUTXO支出は未検証。
 
 - `8fbd54261` では隔離profileの held-dissection Court で、3通りの裁定入力それぞれについて、producer担保の減額と裁定の実回収額が12,208 sompiで一致した。発見者の支払予約は5,981 sompi、差引残額は6,227 sompi。選出署名者の担保は維持され、支払キューは1回だけ消費された。各遷移でdelta逆適用と再適用のrootを照合した。下記cargo設定を `-p kaspa-consensus-core --lib f3b_a_held_dissections_verdict -- --test-threads=1 --nocapture` に置き換え、`--features evm` を外すと再現できる。1件成功、0.24秒、終了コード0。用途別lotからの引落し、burnの供給照合、実UTXO支出は別途検証を要する。
