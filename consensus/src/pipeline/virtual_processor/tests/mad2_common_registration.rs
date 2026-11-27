@@ -616,7 +616,8 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         rig.api().as_ref(), &enrollment, cut, dir.path(), slot, key, [68; 32],
     );
     assert!(sign_retirement(1, &keys[0], &ballot).is_err());
-    assert!(sign_retirement(0, &keys[0], &retirement::Ballot { sequence: 99, ..ballot }).is_err());
+    let wrong_sequence = retirement::Ballot { sequence: 99, ..ballot };
+    assert!(sign_retirement(0, &keys[0], &wrong_sequence).is_err());
     let approvals = keys[..3].iter().enumerate().map(|(i, k)| sign_retirement(i as u32, k, &ballot).unwrap()).collect::<Vec<_>>();
     let rows = approvals.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
     let payload = roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, &rows).unwrap();
