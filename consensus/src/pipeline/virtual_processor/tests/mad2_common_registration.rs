@@ -17,7 +17,13 @@ async fn publish_transactions(rig: &mut Rig, txs: Vec<Transaction>) -> Hash64 {
     miner.extra_data.clear();
     let block = stable_panel::heartbeat_with_transactions(rig, miner, txs);
     let block = rig.take(block, "common model registration").await;
-    await_certificate_fixture_checkpoint(rig, &block.header).await;
+    if std::env::var_os("MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD").is_some() {
+        tokio::time::timeout(Duration::from_secs(5), model_audit::await_pruning_capture(rig, block.header.pruning_point))
+            .await
+            .expect("the archival fixture captured the advertised pruning point");
+    } else {
+        await_certificate_fixture_checkpoint(rig, &block.header).await;
+    }
     block.hash()
 }
 

@@ -130,16 +130,17 @@ async fn compare_launch_ledger(
                 prefix.checkpoint_database(&path);
             }
         }
-        let (tx, _rx) = async_channel::unbounded();
+        let (tx, rx) = async_channel::unbounded();
         let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
         let factory = Factory::retained_wire_fixture_v1(
             management, settings, root.clone(), notifications.clone(), premine,
             settings.params.genesis.hash, &settings.params.consensus_params_id().to_string(), clock.clone(),
         );
-        WireNode::start(factory, settings, notifications, root.join("addresses"), role == "archive")
+        // The Factory checks that the notification channel remains open when it creates a staging DB.
+        (WireNode::start(factory, settings, notifications, root.join("addresses"), role == "archive"), rx)
     };
 
-    let source = start("archive", cfg, false, false);
+    let (source, _source_notifications) = start("archive", cfg, false, false);
     let archive = source.factory.retained_fixture_active_consensus_v1();
     let step = cfg.params.target_time_per_block();
     let mut opening_block = None;
@@ -243,7 +244,7 @@ async fn compare_launch_ledger(
     };
 
     storage_boundary("ibd-start");
-    let fresh = start("pruned", &pruned, true, false);
+    let (fresh, _fresh_notifications) = start("pruned", &pruned, true, false);
     let original = fresh.factory.retained_fixture_active_directory_v1();
     connect(&fresh).await;
     converge(&fresh, initial_tip).await;
@@ -263,7 +264,7 @@ async fn compare_launch_ledger(
     drop(active);
     storage_boundary("compaction-end");
     fresh.stop().await;
-    let cold = start("pruned", &pruned, false, true);
+    let (cold, _cold_notifications) = start("pruned", &pruned, false, true);
     assert_eq!(cold.factory.retained_fixture_active_directory_v1(), imported);
     compare(&cold, initial_tip, true, "cold-reopen");
     if let Some(held) = &held_capture { held.check(&cold, cfg, "cold-reopen"); }
@@ -277,13 +278,13 @@ async fn compare_launch_ledger(
     };
     let branch_a = economic_block.hash();
     // Produce both continuations independently on the same accepted prefix.
-    let alternative = start("fork", cfg, false, false);
+    let (alternative, _alternative_notifications) = start("fork", cfg, false, false);
     let alt = alternative.factory.retained_fixture_active_consensus_v1();
     if let Some(open) = &opening_block { alt.validate_and_insert_block(open.clone()).virtual_state_task.await.unwrap(); }
     let b = launch_heartbeat_blocks(&alt, &clock, step, 0xb100, 2, pow).await;
     drop(alt);
     alternative.stop().await;
-    let continued = start("continued", cfg, false, false);
+    let (continued, _continued_notifications) = start("continued", cfg, false, false);
     let miner = continued.factory.retained_fixture_active_consensus_v1();
     if let Some(open) = opening_block { miner.validate_and_insert_block(open).virtual_state_task.await.unwrap(); }
     miner.validate_and_insert_block(economic_block).virtual_state_task.await.unwrap();
