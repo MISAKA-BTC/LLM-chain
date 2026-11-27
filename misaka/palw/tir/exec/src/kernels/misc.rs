@@ -127,8 +127,8 @@ fn topk_t<T: Elem>(values: &[T], layout: &Layout, axis: usize, k: usize, out: &m
     let o = out_vec::<u32>(out);
     o.clear();
     o.resize(outer * k * inner, 0);
-    let mut kept: BinaryHeap<(Reverse<T>, usize)> = BinaryHeap::with_capacity(if k <= 64 && k < n { k } else { 0 });
-    let mut chosen = Vec::with_capacity(if k == n {
+    let mut kept: BinaryHeap<(Reverse<T>, usize)> = BinaryHeap::with_capacity(if (2..=64).contains(&k) && k < n { k } else { 0 });
+    let mut chosen = Vec::with_capacity(if k == 1 || k == n {
         0
     } else if k <= 64 {
         k
@@ -150,6 +150,19 @@ fn topk_t<T: Elem>(values: &[T], layout: &Layout, axis: usize, k: usize, out: &m
                 rem %= stride;
             }
             let at = |t: usize| values[base + t * layout.strides[axis]];
+            if k == 1 {
+                let mut winner = 0;
+                let mut maximum = at(0);
+                for idx in 1..n {
+                    let score = at(idx);
+                    if score > maximum {
+                        maximum = score;
+                        winner = idx;
+                    }
+                }
+                o[oo * inner + ii] = winner as u32;
+                continue;
+            }
             chosen.clear();
             if k <= 64 {
                 kept.clear();
