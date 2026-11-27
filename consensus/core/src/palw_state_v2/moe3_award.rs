@@ -50,6 +50,28 @@ pub struct AwardReceipt {
     pub miner_atoms: u128,
 }
 
+impl AwardReceipt {
+    /// The same checks apply to the first decision, the bounded retry and
+    /// restored receipts observed by pruned and archival peers.
+    pub fn check_conservation(&self) -> Result<(), &'static str> {
+        let market = self.purchase.checked_add(self.lp_cash).ok_or("MOE3 market cash overflow")?;
+        if self.coinbase == 0 || self.panel != self.coinbase / 20 || self.bft != self.coinbase / 20
+            || self.lp_cash != self.coinbase / 5 || market.checked_add(self.panel).and_then(|n| n.checked_add(self.bft)) != Some(self.coinbase)
+        {
+            return Err("MOE3 coinbase legs differ from the authenticated source");
+        }
+        if self.miner_atoms.checked_add(self.lp_atoms) != Some(self.gross_atoms) {
+            return Err("MOE3 purchased POSITION atoms do not balance");
+        }
+        match (self.market_terminal, self.gross_atoms) {
+            (None, 0) if self.unallocated_cash == 0 => Ok(()),
+            (Some(_), 0) if self.unallocated_cash == market => Ok(()),
+            (Some(_), n) if n > 0 && self.unallocated_cash == 0 => Ok(()),
+            _ => Err("MOE3 terminal market does not account for its source cash"),
+        }
+    }
+}
+
 pub(super) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
     let mut bytes = b"MOE3".to_vec();
     bytes.push(kind);
@@ -150,6 +172,7 @@ pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
         receipt.market_terminal = Some(point.block);
         receipt.unallocated_cash = receipt.purchase.checked_add(receipt.lp_cash).ok_or(bad("MOE3 unused market amount overflow"))?;
     }
+    receipt.check_conservation().map_err(bad)?;
     builder.write_kernel_row_encoded_v1(TABLE, &row(b'r', pending.claim.as_byte_slice()), Some(&receipt))?;
     builder.write_kernel_row(TABLE, RETRY.to_vec(), None)
 }
@@ -283,6 +306,7 @@ pub(super) fn apply(
             reservation_digest: digest, reservation_bytes: bytes, offer: slot.quote, anchor: award.anchor_market };
         builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
     }
+    receipt.check_conservation().map_err(bad)?;
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
     for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
     Ok(())
