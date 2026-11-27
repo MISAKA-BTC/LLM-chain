@@ -16,6 +16,8 @@ use std::{
     path::Path,
 };
 
+#[path = "tb1-ready-fixture/moe2_archive.rs"]
+mod moe2_archive;
 #[path = "tb1-ready-fixture/moe3_award.rs"]
 mod moe3_award;
 #[path = "tb1-ready-fixture/paid_qf1.rs"]
@@ -60,6 +62,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(&state, &params)
         .ok_or("missing state commitment opening")?
         .committed_root();
+    if command == "--read-moe2-worker-outputs" {
+        return moe2_archive::observe(&state, &params, committed, rest);
+    }
     if command == "--read-moe3-queue" {
         return moe3_award::queue(&state, committed, rest);
     }
@@ -417,7 +422,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

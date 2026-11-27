@@ -505,7 +505,8 @@ impl Moe2NativeExecSettlement {
         Moe2ExecSlot::reservation_key_for_digest(self.signed_slot) == self.reservation
     }
 
-    pub(crate) fn total_reward(&self) -> Option<u64> {
+    /// Original priced amount committed by a completed native settlement.
+    pub fn total_reward(&self) -> Option<u64> {
         let allocation = &self.reward.allocation;
         let market = allocation.market.map_or(Some(0), |q| q.split.purchase.checked_add(q.split.liquidity))?;
         allocation.miner.checked_add(allocation.panel_pool)?.checked_add(market)
