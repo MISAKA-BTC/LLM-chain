@@ -100,6 +100,13 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
                 assert!(material.openings(kind, &[0, 2]).is_err());
                 assert!(material.openings(kind, &[0; 17]).is_err());
             }
+            let last = run.roots[3].count() - 1;
+            let indices = [last, 0, last - 1, last];
+            let trace = material.openings(kaspa_consensus_core::palw_qf1::TreeKind::Trace, &indices).unwrap();
+            for (opening, index) in trace.iter().zip(indices) {
+                assert_eq!(opening.index, index);
+                assert!(run.roots[3].verify_opening(index, &opening.record, &opening.siblings));
+            }
             control.cancel();
             assert_eq!(material.end_openings().err().unwrap().to_string(), "QF1 execution cancelled");
             assert_eq!(material.stop_openings().err().unwrap().to_string(), "QF1 execution cancelled");

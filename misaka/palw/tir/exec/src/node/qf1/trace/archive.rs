@@ -351,6 +351,8 @@ struct Manifest {
     has_values: bool,
 }
 
+const MAX_OPENINGS: usize = 16;
+
 impl RetainedTrace {
     pub fn open(dir: &Path, expected: TreeRoot) -> io::Result<Self> {
         Self::open_controlled(dir, expected, RunControl::new(None))
@@ -377,37 +379,66 @@ impl RetainedTrace {
         Ok(Self { control, dir: dir.to_owned(), manifest: Manifest { attempt, roots, ticket, has_values: &magic == MAGIC } })
     }
     pub fn opening(&self, index: u64) -> io::Result<TraceOpening> {
+        self.openings(&[index])?.pop().ok_or_else(|| io::Error::other("missing QF1 opening"))
+    }
+
+    /// Return authenticated records in caller order, opening each level file once.
+    pub fn openings(&self, indices: &[u64]) -> io::Result<Vec<TraceOpening>> {
         self.control.check().map_err(io::Error::other)?;
+        if indices.is_empty() || indices.len() > MAX_OPENINGS {
+            return Err(io::Error::other("expected 1 to 16 QF1 opening indices"));
+        }
         let root = self.manifest.roots[3];
-        if index >= root.count() {
+        if indices.iter().any(|&i| i >= root.count()) {
             return Err(io::Error::other("TRACE index outside Original"));
         }
+        let depth = root.count().next_power_of_two().ilog2();
         let mut offsets = File::open(self.dir.join("offsets"))?;
-        offsets.seek(SeekFrom::Start(index.checked_mul(8).ok_or_else(|| io::Error::other("TRACE offset overflow"))?))?;
-        let at = u64::from_le_bytes(array(&mut offsets)?);
         let mut records = File::open(self.dir.join("records"))?;
-        records.seek(SeekFrom::Start(at))?;
-        let header = array::<5>(&mut records)?;
-        let len = u32::from_le_bytes(header[1..].try_into().unwrap()) as usize;
-        if len > END_BYTES as usize - 5 {
-            return Err(io::Error::other("oversized retained record"));
-        }
-        let mut record = header.to_vec();
-        record.resize(5 + len, 0);
-        records.read_exact(&mut record[5..])?;
-        let mut siblings = Vec::new();
-        for h in 0..root.count().next_power_of_two().ilog2() {
+        let mut openings = Vec::with_capacity(indices.len());
+        for &index in indices {
             self.control.check().map_err(io::Error::other)?;
-            let mut level = File::open(self.dir.join(format!("level-{h}")))?;
-            let offset = ((index >> h) ^ 1).checked_mul(64).ok_or_else(|| io::Error::other("TRACE digest offset overflow"))?;
-            level.seek(SeekFrom::Start(offset))?;
-            siblings.push(array(&mut level)?);
+            offsets.seek(SeekFrom::Start(index.checked_mul(8).ok_or_else(|| io::Error::other("TRACE offset overflow"))?))?;
+            records.seek(SeekFrom::Start(u64::from_le_bytes(array(&mut offsets)?)))?;
+            let header = array::<5>(&mut records)?;
+            let len = u32::from_le_bytes(header[1..].try_into().unwrap()) as usize;
+            if len > END_BYTES as usize - 5 {
+                return Err(io::Error::other("oversized retained record"));
+            }
+            let mut record = header.to_vec();
+            record.resize(5 + len, 0);
+            records.read_exact(&mut record[5..])?;
+            openings.push(TraceOpening { index, record, siblings: Vec::with_capacity(depth as usize) });
         }
-        if !root.verify_opening(index, &record, &siblings) {
-            return Err(io::Error::other("retained TRACE opening differs from Original"));
+        let mut order: Vec<_> = (0..indices.len()).collect();
+        order.sort_unstable_by_key(|&i| indices[i]);
+        for h in 0..depth {
+            let mut level = File::open(self.dir.join(format!("level-{h}")))?;
+            let mut previous = None;
+            for &i in &order {
+                self.control.check().map_err(io::Error::other)?;
+                let sibling = (indices[i] >> h) ^ 1;
+                let hash = match previous {
+                    Some((node, hash)) if node == sibling => hash,
+                    _ => {
+                        let offset = sibling.checked_mul(64).ok_or_else(|| io::Error::other("TRACE digest offset overflow"))?;
+                        level.seek(SeekFrom::Start(offset))?;
+                        let hash = array(&mut level)?;
+                        previous = Some((sibling, hash));
+                        hash
+                    }
+                };
+                openings[i].siblings.push(hash);
+            }
+        }
+        for opening in &openings {
+            self.control.check().map_err(io::Error::other)?;
+            if !root.verify_opening(opening.index, &opening.record, &opening.siblings) {
+                return Err(io::Error::other("retained TRACE opening differs from Original"));
+            }
         }
         self.control.check().map_err(io::Error::other)?;
-        Ok(TraceOpening { index, record, siblings })
+        Ok(openings)
     }
 }
 
@@ -443,7 +474,7 @@ impl RetainedOriginal {
     pub fn end_openings(&self) -> io::Result<[TraceOpening; 2]> {
         let count = self.0.manifest.roots[3].count();
         let chunk = count.checked_sub(2).ok_or_else(|| io::Error::other("absent QF1 End records"))?;
-        Ok([self.0.opening(chunk)?, self.0.opening(chunk + 1)?])
+        self.0.openings(&[chunk, chunk + 1])?.try_into().map_err(|_| io::Error::other("missing QF1 End openings"))
     }
 
     /// Check the two local terminal relations. The caller supplies the generation
@@ -481,16 +512,13 @@ impl RetainedOriginal {
     /// Disclose up to sixteen leaves from one tree, in request order. Value
     /// trees retain one bounded frontier for all requested paths in the scan.
     pub fn openings(&self, kind: TreeKind, indices: &[u64]) -> io::Result<Vec<TraceOpening>> {
-        const MAX: usize = 16;
+        if kind == TreeKind::Trace { return self.0.openings(indices); }
         self.0.control.check().map_err(io::Error::other)?;
-        if indices.is_empty() || indices.len() > MAX {
+        if indices.is_empty() || indices.len() > MAX_OPENINGS {
             return Err(io::Error::other("expected 1 to 16 QF1 opening indices"));
         }
         if indices.len() == 1 { return self.opening(kind, indices[0]).map(|open| vec![open]); }
-        if kind == TreeKind::Trace {
-            return indices.iter().map(|&i| self.0.opening(i)).collect();
-        }
-        self.value_openings(kind, std::array::from_fn::<_, MAX, _>(|i| indices.get(i).copied()))
+        self.value_openings(kind, std::array::from_fn::<_, MAX_OPENINGS, _>(|i| indices.get(i).copied()))
     }
 
     fn value_openings<const N: usize>(&self, kind: TreeKind, indices: [Option<u64>; N]) -> io::Result<Vec<TraceOpening>> {

@@ -403,8 +403,8 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
     use kaspa_consensus_core::palw_qf1::TreeKind;
     use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RetainedTrace};
     let (extra_indices, flags) = flags.split_at(flags.iter().position(|s| s.starts_with("--")).unwrap_or(flags.len()));
-    if (original.is_none() && !extra_indices.is_empty()) || extra_indices.len() >= 16 {
-        return Err("open-trace accepts one index and open-original accepts up to sixteen".into());
+    if extra_indices.len() >= 16 {
+        return Err("expected 1 to 16 QF1 opening indices".into());
     }
     let mut indices = vec![index];
     for s in extra_indices { indices.push(s.parse()?); }
@@ -421,7 +421,7 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
             };
             RetainedOriginal::open_controlled(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control)?.openings(kind, &indices)?
         }
-        None => vec![RetainedTrace::open_controlled(dir, root, control)?.opening(index)?],
+        None => RetainedTrace::open_controlled(dir, root, control)?.openings(&indices)?,
     };
     let mut rows = open.into_iter().map(|o| json!({
         "index":o.index,"record":o.record,"siblings":o.siblings.into_iter().map(|h|Hash64::from_bytes(h).to_string()).collect::<Vec<_>>()
@@ -989,7 +989,7 @@ fn main() -> Result<()> {
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
-            "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [--timeout-ms <milliseconds>] | ",
+            "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [--timeout-ms <milliseconds>] | ",

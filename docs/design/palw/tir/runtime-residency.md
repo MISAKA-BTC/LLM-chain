@@ -761,9 +761,15 @@ requests emit no opening or adjudication outcome.
 For disclosures from the same tree, `open-original` accepts up to 16
 indices in one request. Input, Answer and Readout share one scan of their
 stored leaves across the requested paths. TRACE uses the persisted
-offsets and sibling levels. One index returns the existing JSON object.
+offsets and sibling levels. Both `open-original` and `open-trace` read the
+offset file, records file and each required level file once per TRACE batch.
+Paths that share a sibling reuse its digest within that request. Each
+record and path is checked against the externally supplied TRACE root.
+One index returns the existing JSON object.
 Multiple indices return an array in caller order, including duplicates.
 An invalid index or an expired request produces no partial output.
+[16 TRACE openings from a 20,334,597-record Original](../../../evidence/palw/pgm1-qf1-runtime/trace-batch-reader.json)
+
 [All 1,024 Answer records and paths checked against an independently built tree](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
 
 The wgpu projection provider can retain one uploaded activation during an
