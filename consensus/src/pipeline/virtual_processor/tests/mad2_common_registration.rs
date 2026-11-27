@@ -30,7 +30,7 @@ fn launch_float(rig: &Rig, card: usize, minimum: u64) -> (TransactionOutpoint, U
     }).max_by_key(|(_, entry)| entry.amount).expect("available unbonded carrier float")
 }
 
-async fn buy_launch_position(rig: &mut Rig, model: Hash64) -> u128 {
+async fn buy_launch_position(rig: &mut Rig, model: Hash64, creator: kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator) -> u128 {
     use kaspa_consensus_core::{
         palw_model_market_v1::moe3::trade::Creator,
         palw_state_v2::moe3_order::{Order, Side},
@@ -43,7 +43,12 @@ async fn buy_launch_position(rig: &mut Rig, model: Hash64) -> u128 {
     let (_, state) = rig.chain.tip_state();
     let bond = rig.chain.bonds[card];
     let payer = state.bond(&bond).unwrap().payout_payload;
-    let expected = state.moe3_market(model).unwrap().buy_atoms(gross, Creator::Genesis).unwrap();
+    let expected = state.moe3_market(model).unwrap().buy_atoms(gross, creator).unwrap();
+    let (creator_fee, net) = match creator {
+        Creator::Genesis => (0, gross * 95 / 100),
+        Creator::Registered => (gross / 100, gross * 94 / 100),
+    };
+    assert_eq!((expected.cash.burn, expected.cash.registrant, expected.cash.net), (gross / 20, creator_fee, net));
     let old = state.moe3_position_atoms(model, bond);
     let order = Order {
         genesis: rig.config.params.genesis.hash, model, bond: Some(bond),
@@ -576,7 +581,9 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         publish(&mut rig, vec![]).await;
         let (_, current) = rig.chain.tip_state();
         assert!(current.bmr1_registrant_lot(id.class).unwrap().remaining > 0);
-        let position = buy_launch_position(&mut rig, genesis_model).await;
+        use kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator;
+        assert!(buy_launch_position(&mut rig, id.class, Creator::Registered).await > 0);
+        let position = buy_launch_position(&mut rig, genesis_model, Creator::Genesis).await;
         let receipt = open_launch_receipt(&mut rig, dir.path()).await;
         Some((id.class, receipt, position))
     } else {
