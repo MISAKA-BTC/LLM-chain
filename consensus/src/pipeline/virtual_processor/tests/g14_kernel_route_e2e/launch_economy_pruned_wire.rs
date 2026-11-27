@@ -252,10 +252,10 @@ async fn compare_launch_ledger(
     assert!(fresh.reset.0.load(Ordering::Relaxed) > 0);
     storage_boundary("ibd-end");
     compare(&fresh, initial_tip, true, "fresh-ibd");
-    if external && let Some(manifest) = std::env::var_os("MISAKA_PRIVATE_PAID_MATERIALS") {
+    let held_capture = if external && let Some(manifest) = std::env::var_os("MISAKA_PRIVATE_PAID_MATERIALS") {
         assert!(retirement.is_none());
-        paid_material_gc::measure(&fresh, &dir.path().join("pruned"), cfg, manifest.as_ref());
-    }
+        Some(paid_material_gc::measure(&fresh, &dir.path().join("pruned"), cfg, manifest.as_ref()))
+    } else { None };
     storage_boundary("compaction-start");
     let active = fresh.factory.retained_fixture_active_consensus_v1();
     active.virtual_processor.db.flush().unwrap();
@@ -266,6 +266,7 @@ async fn compare_launch_ledger(
     let cold = start("pruned", &pruned, false, true);
     assert_eq!(cold.factory.retained_fixture_active_directory_v1(), imported);
     compare(&cold, initial_tip, true, "cold-reopen");
+    if let Some(held) = &held_capture { held.check(&cold, cfg, "cold-reopen"); }
     connect(&cold).await;
     let economic_block = if let Some(block) = transition {
         block
@@ -301,6 +302,7 @@ async fn compare_launch_ledger(
         let path = receiver.get_virtual_chain_from_block(prior, None).unwrap();
         assert!(path.removed.contains(&prior) && path.added.contains(&end));
         compare(&cold, end, on_a, stage);
+        if let Some(held) = &held_capture { held.check(&cold, cfg, stage); }
         prior = end;
     }
     cold.stop().await;

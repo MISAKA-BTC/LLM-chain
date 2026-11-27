@@ -310,6 +310,12 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                             or [x['claim'] for x in paid_gc['inputs']] != [p.stem for p in materials]
                             or [x['retentionOwed'] for x in paid_gc['inputs']] != [True, False]):
                         raise ValueError('retention or GC evidence differs from supplied cut and claims')
+                    retained = [json.loads(line[len('paid held capture '):]) for line in output.splitlines() if line.startswith('paid held capture ')]
+                    expected_retained = [dict(stage=point['stage'], tip=point['tip'], claim=paid_gc['inputs'][0]['claim'],
+                                              sha3_512=paid_gc['inputs'][0]['sha3_512']) for point in checkpoints[1:]]
+                    if retained != expected_retained:
+                        raise ValueError('held capture did not survive production GC after reopen, rollback and reapplication')
+                    paid_gc['heldAfterGc'] = retained
                 absent = sorted(key for key in REQUIRED_ASSETS if not (
                     type(source_evidence['inventory'].get(key)) is int and source_evidence['inventory'][key] > 0))
                 if absent and not extension:

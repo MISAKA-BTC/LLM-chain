@@ -11,7 +11,33 @@ use std::{
     path::Path,
 };
 
-pub(super) fn measure(peer: &WireNode, root: &Path, cfg: &Config, inputs: &Path) {
+pub(super) struct HeldCapture {
+    path: std::path::PathBuf,
+    digest: Hash64,
+    claim: Hash64,
+}
+
+impl HeldCapture {
+    pub(super) fn check(&self, peer: &WireNode, cfg: &Config, stage: &str) {
+        use sha3::{Digest, Sha3_512};
+        let node = peer.factory.retained_fixture_active_consensus_v1();
+        assert_eq!(node.palw_material_gc_pinned_v1(self.claim), Ok(true), "expected held claim at {stage}");
+        let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::new(
+            peer.manager.clone(),
+            self.path.parent().unwrap().to_path_buf(),
+            Duration::from_secs(3600),
+            cfg.params.palw_rcore_plus_fence(),
+        );
+        assert_eq!(janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete), 0);
+        assert_eq!(Hash64::from_bytes(Sha3_512::digest(std::fs::read(&self.path).unwrap()).into()), self.digest);
+        eprintln!(
+            "paid held capture {}",
+            serde_json::json!({"stage":stage,"tip":node.get_sink(),"claim":self.claim,"sha3_512":self.digest})
+        );
+    }
+}
+
+pub(super) fn measure(peer: &WireNode, root: &Path, cfg: &Config, inputs: &Path) -> HeldCapture {
     use sha3::{Digest, Sha3_512};
     let node = peer.factory.retained_fixture_active_consensus_v1();
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
@@ -91,4 +117,7 @@ pub(super) fn measure(peer: &WireNode, root: &Path, cfg: &Config, inputs: &Path)
     assert_eq!(Hash64::from_bytes(Sha3_512::digest(std::fs::read(&copies[0].0).unwrap()).into()), copies[0].1);
     assert_eq!(node.get_sink(), tip);
     eprintln!("paid retention {}", serde_json::json!({"tip":tip,"inputs":evidence,"janitorReportedBytes":released}));
+    let (path, digest) = copies.remove(0);
+    let claim = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
+    HeldCapture { path, digest, claim }
 }
