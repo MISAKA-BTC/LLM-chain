@@ -109,5 +109,24 @@
       "fallbacks": 0,
       "verified_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
     }
+  },
+  "shared_weight_mapping_probe": {
+    "scope": "Standalone M1 Max shared-buffer experiment. Alternated copy and alias over the same anonymous page-aligned 4 MiB mapping. Changed the first byte between commands, waited for completion, and checked every 256-lane signed-byte sum on CPU. Result buffer allocated before timing. No QF1 model execution in this measurement.",
+    "mapping_bytes": 4194304,
+    "signed_sums_checked_per_command": 16384,
+    "copy": {
+      "commands": 16,
+      "median_buffer_creation_ns": 361083.5,
+      "median_creation_to_command_completion_ns": 677916.5,
+      "buffer_allocated_size_bytes": 4194304,
+      "device_current_allocated_size_delta_bytes": 4194304
+    },
+    "alias": {
+      "commands": 16,
+      "median_buffer_creation_ns": 16479.5,
+      "median_creation_to_command_completion_ns": 391229.0,
+      "buffer_allocated_size_bytes": 4194304,
+      "device_current_allocated_size_delta_bytes": 4194304
+    }
   }
 }
