@@ -13,6 +13,7 @@ and the committed native effect. Keep the FPC1 through its signed retention term
 """
 import argparse
 from contextlib import ExitStack, closing
+from types import SimpleNamespace
 import json
 from pathlib import Path
 import shutil
@@ -26,7 +27,7 @@ from palw_devnet_volume import S3_DEFAULT_RUN_GROWTH, S3_FREE_FLOOR, volume_writ
 from protected_claim_observation import block_read, chain_read, hash64, require
 
 
-def run(args, log):
+def run(args, log, *, peers=None, advance=None, check=None):
     with args.request.open() as stream:
         request = json.load(stream)
     stage = request['stage']
@@ -40,6 +41,8 @@ def run(args, log):
     end = time.monotonic() + args.timeout
 
     def budget():
+        if check:
+            check()
         free = shutil.disk_usage(args.output.parent).free
         require(time.monotonic() < end, 'wall time exceeded')
         require(free >= args.min_free_bytes and start_free - free < args.max_growth_bytes, 'disk budget exceeded')
@@ -49,7 +52,9 @@ def run(args, log):
         log.flush()
 
     with ExitStack() as stack:
-        peers = [stack.enter_context(closing(WsRpc('127.0.0.1', port))) for port in args.ports]
+        if peers is None:
+            peers = [stack.enter_context(closing(WsRpc('127.0.0.1', port))) for port in args.ports]
+        require(len(peers) == 3, 'three private peers required')
         genesis = json.loads(subprocess.check_output([
             args.reader.resolve(), '--describe', args.config.resolve(), args.profile
         ], timeout=args.timeout))['genesis']
@@ -65,6 +70,7 @@ def run(args, log):
                 time.sleep(0.25)
 
         before = common_tip()
+        initial_height = block_read(peers[0], before)['header']['blueScore']
         _, built = read_state(args, peers, before, '--build-legacy-duty', [args.request.resolve()])
         claim = hash64(built['claim'])
         require(len(built['transactions']) == 1 and stage.get('claim', claim) == claim, 'different duty carrier')
@@ -72,6 +78,8 @@ def run(args, log):
         tx = peers[0].call('submitTransaction', {'transaction': built['transactions'][0], 'allowOrphan': False})
         txid = hash64(tx['transactionId'])
         record(genesis=genesis, stage=role, claim=claim, submitted=txid, before=before)
+        if advance:
+            advance(txid)
         previous = before
         while True:
             tip = common_tip()
@@ -88,10 +96,75 @@ def run(args, log):
                             'attest': state['attested'] and (state['gateCLotSompi'] or 0) > 0,
                             'reserve': state['reserved'], 'prosecute': (state['collectedSompi'] or 0) > 0}[role]
                     if done:
-                        record(accepted=accepted[0], selectedChild=tip, state=state)
-                        return
+                        result = dict(accepted=accepted[0], selectedChild=tip, claim=claim, state=state, submitted=txid)
+                        if role == 'open':
+                            result['material'] = str(Path(stage['material_dir']) / (claim + '.material'))
+                        record(**result)
+                        return result
                 previous = tip
+            if advance:
+                require(block_read(peers[0], tip)['header']['blueScore'] - initial_height < args.max_blocks,
+                        'duty acceptance exceeded block budget')
+                budget()
+                advance(None)
             time.sleep(0.25)
+
+
+def run_configured(paid, clients, reader, config, directory, advance, phase):
+    """Execute paid.job['legacy_duties'] under its existing host lease and controlled miner.
+
+    Each list item has phase (before_service or before_settlement_observation),
+    name, and request (JSON object or file). Optional claim_from and material_from
+    name an earlier successful duty in the same job. Fees in each request must
+    use separate ordinary fee UTXOs. Results retain their original phase and
+    selected child for subsequent stopped-ledger checks.
+    """
+    import re
+    duties = paid.job.get('legacy_duties', [])
+    require(isinstance(duties, list) and len(duties) <= 16, 'at most 16 ordered legacy duties')
+    names = set()
+    for duty in duties:
+        name = duty['name']
+        require(isinstance(name, str) and re.fullmatch('[A-Za-z0-9_-]{1,48}', name) and name not in names,
+                'invalid or repeated legacy duty name')
+        require(duty['phase'] in ('before_service', 'before_settlement_observation'), 'invalid legacy duty phase')
+        for key in ('claim_from', 'material_from'):
+            if key in duty:
+                require(duty[key] in names, 'duty references must name an earlier stage')
+        names.add(name)
+        if duty['phase'] != phase:
+            continue
+        paid.check()
+        request = duty['request']
+        if isinstance(request, str):
+            path = Path(request)
+            require(path.is_absolute() and path.stat().st_size <= 65536, 'use an absolute request file under 64 KiB')
+            request = json.loads(path.read_bytes())
+        request = dict(request)
+        stage = dict(request['stage'])
+        for key, field in [('claim_from', 'claim'), ('material_from', 'material')]:
+            if key in duty:
+                prior = json.loads((directory / ('legacy-' + duty[key] + '-result.json')).read_bytes())
+                require(field not in stage or stage[field] == prior[field], 'named duty output differs from request')
+                stage[field] = prior[field]
+        request['stage'] = stage
+        stem = 'legacy-' + name
+        request_file = directory / (stem + '-request.json')
+        with request_file.open('x') as stream:
+            json.dump(request, stream)
+        output = directory / (stem + '.jsonl')
+        args = SimpleNamespace(request=request_file, output=output, reader=Path(reader), config=Path(config),
+                               profile='fow1-paid-qf1-v1', min_free_bytes=paid.floor, max_growth_bytes=paid.growth,
+                               timeout=max(1, int(paid.deadline - time.monotonic())), max_blocks=paid.job['max_blocks'])
+        with output.open('x') as stream:
+            try:
+                result = run(args, stream, peers=clients, advance=advance, check=paid.check)
+            except Exception as error:
+                stream.write(json.dumps({'error': str(error)}) + '\n')
+                raise
+        paid.check()
+        with (directory / (stem + '-result.json')).open('x') as stream:
+            json.dump(result, stream)
 
 
 def main():
