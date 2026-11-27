@@ -193,7 +193,7 @@ fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_rpc_c
     let payer = ml_dsa_87::generate_key_pair(seed(&funding.payer_seed)?);
     let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key, funding.accepting_daa, false);
     let mut tx =
-        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(&config, &payer, funding.point, &entry, bytes, funding.fee_cap)?;
+        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, &payer, funding.point, &entry, bytes, funding.fee_cap)?;
     tx.finalize();
     Ok(kaspa_rpc_core::RpcTransaction::from(&tx))
 }
@@ -221,9 +221,8 @@ enum Operation {
 fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
     let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(file, cap)?)?;
     let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
-    if kaspa_consensus_core::merkle::calc_hash_merkle_root(block.transactions.iter()) != block.header.hash_merkle_root {
-        return Err("retained block body differs from header Merkle root".into());
-    }
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, block.hash())
+        .map_err(|error| format!("paid trial cannot authenticate the retained header and body: {error:?}"))?;
     Ok(block)
 }
 
