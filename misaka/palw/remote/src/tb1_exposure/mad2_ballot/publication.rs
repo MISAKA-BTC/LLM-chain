@@ -23,28 +23,33 @@ fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
 
 impl OpenProposal<'_> {
     pub fn assigned_quorum_payload(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<Vec<u8>> {
-        let (_, legacy) = self.quorum_publication(vote, rows)?;
-        let mut payload = mad2_quorum::TAG.to_vec();
+        self.quorum_marker(vote, rows)?;
+        let mut payload = if self.common { mad2_admission::QUORUM_TAG } else { mad2_quorum::TAG }.to_vec();
         payload.extend_from_slice(&self.roster.epoch.to_be_bytes());
         payload.extend_from_slice(&self.roster.fault_budget.to_be_bytes());
         for key in self.roster.keys {
             payload.extend_from_slice(key.as_slice());
         }
-        payload.extend_from_slice(&legacy[QUORUM.len()..]);
+        self.write_quorum_rows(&mut payload, vote, rows);
         Ok(payload)
     }
 
     /// Producer-side coinbase marker and corresponding lifecycle payload.
     pub fn quorum_publication(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<([u8; 64], Vec<u8>)> {
+        if self.common { return Err(invalid("common ballots require the assigned quorum carrier")); }
         let marker = self.quorum_marker(vote, rows)?;
         let mut payload = QUORUM.to_vec();
+        self.write_quorum_rows(&mut payload, vote, rows);
+        Ok((marker, payload))
+    }
+
+    fn write_quorum_rows(&self, payload: &mut Vec<u8>, vote: Vote, rows: &[AdmissionSignature<'_>]) {
         payload.extend_from_slice(self.anchor.as_byte_slice());
         payload.push(vote as u8);
         for row in rows {
             payload.extend_from_slice(&row.slot.to_be_bytes());
             payload.extend_from_slice(row.signature.as_slice());
         }
-        Ok((marker, payload))
     }
 }
 

@@ -104,7 +104,7 @@ impl ReadoutBinding {
 }
 
 /// The public Readout preimage named by an owner-signed QF1 descriptor.
-#[derive(Clone, borsh::BorshDeserialize, borsh::BorshSerialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshDeserialize, borsh::BorshSerialize)]
 pub struct ReadoutMetadata {
     pub manifest: Hash64,
     pub final_norm: u16,

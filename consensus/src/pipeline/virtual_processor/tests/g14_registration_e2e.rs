@@ -2180,3 +2180,15 @@ pub(super) async fn register_held_tir_on_branch(
     assert_eq!(signed.env.chain.tip_state().1.class(&signed.class_id).unwrap().artifact_root, root);
     signed.env.chain
 }
+
+/// Prepare (without submitting) the signed transaction object that the common-model roster will vote on.
+pub(super) fn common_registration_candidate(
+    parts: &(Config, PalwConsensusParamsV2, Premine, Premine),
+    state: &PalwChainStateV2,
+    class: PalwTirClassV1,
+    root: Hash64,
+    activation_daa: u64,
+) -> Obj {
+    let env = Env::over(parts.clone());
+    signed(&env, state, &Spec { class, root, card: 2, share: 0, activation_daa })
+}

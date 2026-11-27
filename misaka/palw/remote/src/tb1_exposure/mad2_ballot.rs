@@ -2,8 +2,8 @@
 //! enrollment from selected-parent state. Legacy profiles use local enrollment.
 mod publication;
 pub use publication::{
-    PublishedAdmissionVote, read_assigned_qf1_work_vote, read_exec_registration_vote, read_latest_qf1_work_vote, read_native_qf1_work_vote,
-    read_published_qf1_work_vote,
+    PublishedAdmissionVote, read_assigned_qf1_work_vote, read_exec_registration_vote, read_latest_qf1_work_vote,
+    read_native_qf1_work_vote, read_published_qf1_work_vote,
 };
 
 use super::{invalid, stable_import_epoch};
@@ -14,6 +14,7 @@ use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
 pub use kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN;
+use kaspa_consensus_core::palw_tb1::mad2_admission::{self, AdmissionProposal};
 
 pub struct AdmissionRoster<'a> {
     pub chain_id: &'a str,
@@ -75,10 +76,36 @@ pub struct OpenProposal<'a> {
     vote_key: [u8; 64],
     deadline: u64,
     ballot_ledger: bool,
+    common: bool,
     registered: Option<(&'a ReadoutRegistration, &'a [u8], Hash64)>,
 }
 
 impl<'a> OpenProposal<'a> {
+    /// Open only an assigned, retained RFC-0007 ballot in the selected ledger.
+    pub fn read_common(native: &dyn ConsensusApi, roster: &'a AdmissionRoster<'a>, enrollment: &AdmissionEnrollment, proposal: &AdmissionProposal, anchor: Hash64) -> io::Result<Self> {
+        let epoch = stable_import_epoch(native)?;
+        let tip = native.get_sink();
+        let authority = native.palw_mad2_admission_authority(tip).map_err(io::Error::other)?
+            .ok_or_else(|| invalid("missing common admission authority"))?;
+        if authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
+            || authority.marker != roster.commitment(enrollment.max_roster)? || authority.policy != proposal.policy || authority.version != proposal.policy_version {
+            return Err(invalid("common proposal outside its assigned authority"));
+        }
+        let marker = proposal.commitment(authority);
+        if native.palw_mad2_pending_marker(tip, roster.network(), anchor)? != Some(marker) {
+            return Err(invalid("no matching pending common proposal"));
+        }
+        if native.get_sink() != tip || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        // Replacing a proposal or anchor on a fork cannot create another signing slot.
+        let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/MAD2/vote-key/v2").chain_update(authority.marker)
+            .chain_update(proposal.model.as_bytes()).chain_update(proposal.generation.to_be_bytes()).finalize().into();
+        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger: true, common: true, registered: None })
+    }
+
+    fn sign_domain(&self) -> &'static [u8] {
+        if self.common { mad2_admission::SIGN_DOMAIN } else { SIGN_DOMAIN }
+    }
+
     /// The enrollment block, assigned digest and bound come from the local
     /// authority configuration, independently of the proposal or its carrier.
     pub fn read(
@@ -110,10 +137,12 @@ impl<'a> OpenProposal<'a> {
         // Historical ballot verification may reopen an already decided proposal.
         let valid = match retained {
             Some(value) => value == marker,
-            None => native.is_chain_ancestor_of(before, anchor).map_err(io::Error::other)?
-                && native.is_chain_ancestor_of(anchor, tip).map_err(io::Error::other)?
-                && native.palw_coinbase_commits_to(roster.network(), anchor, &marker).map_err(io::Error::other)?
-                && native.get_header(anchor).map_err(io::Error::other)?.daa_score < proposal.deadline_exclusive,
+            None => {
+                native.is_chain_ancestor_of(before, anchor).map_err(io::Error::other)?
+                    && native.is_chain_ancestor_of(anchor, tip).map_err(io::Error::other)?
+                    && native.palw_coinbase_commits_to(roster.network(), anchor, &marker).map_err(io::Error::other)?
+                    && native.get_header(anchor).map_err(io::Error::other)?.daa_score < proposal.deadline_exclusive
+            }
         };
         if !valid {
             return Err(invalid("MAD2 proposal outside its assigned authority or window"));
@@ -130,7 +159,7 @@ impl<'a> OpenProposal<'a> {
             .chain_update(proposal.generation.to_be_bytes())
             .finalize()
             .into();
-        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger, registered: None })
+        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger, common: false, registered: None })
     }
 
     /// Open an additional-model ballot only for the exact registered QF1
@@ -171,6 +200,7 @@ impl<'a> OpenProposal<'a> {
     }
 
     pub fn ballot(&self, decision: Vote) -> [u8; 64] {
+        if self.common { return mad2_admission::ballot(self.proposal, self.anchor, decision == Vote::Yes); }
         kaspa_consensus_core::palw_tb1::mad2_quorum::ballot(self.proposal, self.anchor, decision as u8)
     }
 
@@ -234,8 +264,8 @@ impl<'a> OpenProposal<'a> {
         record.sync_all()?;
         dir.sync_all()?;
         let sig =
-            ml_dsa_65::sign(&key.signing_key, &ballot, SIGN_DOMAIN, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
-        ml_dsa_65::verify(&key.verification_key, &ballot, SIGN_DOMAIN, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+            ml_dsa_65::sign(&key.signing_key, &ballot, self.sign_domain(), randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
+        ml_dsa_65::verify(&key.verification_key, &ballot, self.sign_domain(), &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
         let saved = record.metadata()?;
         let named = std::fs::symlink_metadata(path)?;
         if (saved.dev(), saved.ino()) != (named.dev(), named.ino()) {
@@ -253,14 +283,15 @@ impl<'a> OpenProposal<'a> {
             return Err(invalid("MAD2 admission quorum"));
         }
         let ballot = self.ballot(vote);
-        let mut h = Sha3_512::new().chain_update(kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN).chain_update(ballot);
+        let domain = if self.common { mad2_admission::QUORUM_DOMAIN } else { kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN };
+        let mut h = Sha3_512::new().chain_update(domain).chain_update(ballot);
         let mut prior = None;
         for row in rows {
             let key = self.roster.keys.get(row.slot as usize).ok_or_else(|| invalid("unknown MAD2 admission slot"))?;
             if prior.is_some_and(|slot| slot >= row.slot) {
                 return Err(invalid("duplicate or unordered MAD2 admission slot"));
             }
-            ml_dsa_65::verify(key, &ballot, SIGN_DOMAIN, row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
+            ml_dsa_65::verify(key, &ballot, self.sign_domain(), row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
             h.update(row.slot.to_be_bytes());
             h.update(row.signature.as_slice());
             prior = Some(row.slot);
@@ -310,8 +341,12 @@ impl<'a> OpenProposal<'a> {
         }
         self.check_registered(native, parent)?;
         let digest = self.quorum_marker(vote, rows)?;
-        let included = if self.ballot_ledger {
-            native.palw_mad2_verified_ballot(parent, self.roster.network(), accepted).map_err(io::Error::other)?
+        let included = if self.common {
+            native.palw_common_admission_decision(parent, accepted)?.is_some_and(|row| row.anchor == self.anchor && row.marker == digest && row.yes == (vote == Vote::Yes))
+        } else if self.ballot_ledger {
+            native
+                .palw_mad2_verified_ballot(parent, self.roster.network(), accepted)
+                .map_err(io::Error::other)?
                 .is_some_and(|row| row.anchor == self.anchor && row.marker == digest && row.yes == (vote == Vote::Yes))
         } else {
             native.is_chain_ancestor_of(self.anchor, accepted).map_err(io::Error::other)?

@@ -2467,6 +2467,10 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             // opportunity) past `palw_model_eligibility_v1`; below it (no mirror) every model counts as before.
             let params = builder.params;
             // RFC-0006 (RFC06-1): the roll reads every bond and rewrites every model row and every seasoning assignment.
+            let common_admission = builder.extras.private_common_admission;
+            if common_admission && policy.average.is_none() {
+                return Err(PalwStateV2Error::InvalidParams("common allocation requires the capital average"));
+            }
             let (roll_rows, assignment_rows) = builder.state.bond_budget.as_ref().map_or((0, 0), |b| {
                 (b.models.len().saturating_add(b.assignments.len()).saturating_add(builder.state.bonds.len()), b.assignments.len())
             });
@@ -2476,6 +2480,9 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
                     None => (0, false),
                 };
                 let eligible_capital = |model: &Hash64, capital: u128| {
+                    if common_admission {
+                        return if state.common_model_authorized(*model) { capital } else { 0 };
+                    }
                     let class =
                         if state.class(model).is_some() { Some(*model) } else { state.model_line(model).map(|line| line.class_id) };
                     let stage = class.and_then(|class| {
@@ -2487,6 +2494,9 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
                 // `c_m · S̄_m^α` — 1.0 for `ApprovedModels(h)`, the fixed 0.3 for every registered model — applied ONCE here, with the
                 // registered tier's aggregate cap κ (RFC-0016's entrant reserve and RFC-0017's Probation are moot past it: κ is the
                 // one tier bound). Below it: the untiered roll, byte for byte.
+                if common_admission {
+                    return budget.roll_epoch_v3(&policy, epoch, now, capital_of, &verifier, eligible_capital, j);
+                }
                 let tier_mirror = params.model_tier_v1().filter(|mirror| mirror.active_at(now));
                 match (policy.average.is_some(), tier_mirror) {
                     (true, Some(mirror)) => {

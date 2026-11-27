@@ -2331,11 +2331,11 @@ impl VirtualStateProcessor {
                 coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, palw_coinbase_marker, private_moe2_award_marker},
                 palw_exec_v2_anchor::{PALW_EXEC_V2_ANCHOR_MAGIC, PALW_EXEC_V2_MAX_HEADS},
                 palw_native_resource_v1::reserve_native_requests_v1,
-                palw_tb1::candidate_carriage::private_transition_tag,
+                palw_tb1::candidate_carriage::admission_transition_tag,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
             let has_tb1_carrier = if self.private_tb1_panel_policy.is_some() {
-                private_transition_tag(&txs, self.private_mad2_plan.is_some()).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
+                admission_transition_tag(&txs, self.private_mad2_plan.is_some(), self.private_common_admission).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
             } else {
                 false
             };
@@ -2594,9 +2594,22 @@ impl VirtualStateProcessor {
                 &candidate, plan_id, self.palw_network_domain_v2().as_bytes(), marker,
             )
         {
+            if self.private_common_admission {
+                use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
+                let genesis_models = self.palw_genesis_objects_v2.iter().filter_map(|object| match object {
+                    Object::ClassRegistered { class_id, artifact_root, .. }
+                    | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
+                    | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
+                    _ => None,
+                }).collect();
+                return Ok(Some(Qf1TerminalUpdate::CommonAuthority { receipt, genesis_models }));
+            }
             return Ok(Some(Qf1TerminalUpdate::AdmissionAuthority(receipt)));
         }
-        if self.private_mad2_ballot_ledger && let Some(authority) = state.mad2_admission_authority() {
+        if self.private_common_admission {
+            if let Some((expected, update)) = state.common_admission_update(&candidate.transactions, self.palw_network_domain_v2().as_bytes(), header.daa_score, &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok())
+                && marker == expected { return Ok(Some(update)); }
+        } else if self.private_mad2_ballot_ledger && let Some(authority) = state.mad2_admission_authority() {
             use kaspa_consensus_core::palw_tb1::{mad2_proposal, mad2_quorum};
             if let Some(proposal) = mad2_proposal::opening(&candidate.transactions, authority, header.daa_score)
                 && proposal.commitment(authority.block, authority.marker) == marker

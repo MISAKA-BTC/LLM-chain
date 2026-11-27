@@ -97,7 +97,7 @@ pub fn allocate_coinbase(coinbase: u128, max_coinbase: u128, weights: &[(Hash64,
 }
 
 /// All POSITION fields count atoms (100,000,000 atoms per POSITION).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct MarketAmounts {
     pub virtual_cash: u128,
     pub real_cash: u128,
@@ -127,6 +127,14 @@ pub struct MarketQuote {
 }
 
 impl MarketAmounts {
+    pub fn at_registration() -> Self {
+        let issued = u128::from(super::PALW_MODEL_POSITION_SUPPLY_V1) * POSITION_ATOMS_PER_WHOLE;
+        Self {
+            virtual_cash: u128::from(super::PALW_MODEL_MARKET_VIRTUAL_SOMPI_V2), real_cash: 0, seed_floor: 0,
+            inventory: issued, holders: 0, retired: 0, issued,
+        }
+    }
+
     pub(crate) fn effective_reserve(&self) -> Result<u128, Refusal> {
         let x = self.virtual_cash.checked_add(self.real_cash).ok_or(Refusal::Overflow)?;
         let supply = self.inventory.checked_add(self.holders).and_then(|n| n.checked_add(self.retired)).ok_or(Refusal::Overflow)?;

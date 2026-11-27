@@ -1,0 +1,163 @@
+use super::*;
+use kaspa_consensus_core::{
+    palw_lifecycle_objects_v2::{PALW_LIFECYCLE_TX_VERSION_V2, PalwLifecycleTxPayloadV2},
+    palw_model_market_v1::moe3::MarketAmounts,
+    palw_tb1::mad2_admission::{AdmissionProposal, registration},
+};
+use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionEnrollment, AdmissionRoster, AdmissionSignature, OpenProposal, Vote};
+
+async fn publish(rig: &mut Rig, payloads: Vec<Vec<u8>>) -> Hash64 {
+    let txs = stable_panel::evidence_transactions(rig, payloads);
+    let mut miner = new_miner_data();
+    miner.extra_data.clear();
+    let block = stable_panel::heartbeat_with_transactions(rig, miner, txs);
+    let block = rig.take(block, "common model registration").await;
+    await_certificate_fixture_checkpoint(rig, &block.header).await;
+    block.hash()
+}
+
+#[tokio::test]
+async fn common_model_registration_uses_current_yes_and_creates_one_market() {
+    use crate::pipeline::virtual_processor::tests::g14_registration_e2e::{
+        common_registration_candidate, private_moe2::arm_private_registration,
+    };
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let panel = native_fixture_panel_policy().0;
+    let safety_keys = (0..4).map(|i| ml_dsa_65::generate_key_pair([191 + i; 32])).collect::<Vec<_>>();
+    let safety = kaspa_consensus_core::palw_tb1::mad2_admission::control::assignment(
+        1,
+        1,
+        safety_keys.iter().map(|k| k.verification_key.as_slice()),
+    )
+    .unwrap();
+    let (plan, terms) = mad2_registered_qf1::enrollment_for_policy(0, safety);
+    let mut parts = parts_custom(Some(FENCE), false, |params| {
+        let base = params.genesis.clone();
+        arm_private_registration(params, true);
+        params.genesis =
+            kaspa_consensus_core::palw_g14_gates_v1::palw_private_common_admission_genesis(&base, &plan, panel.id()).unwrap();
+    });
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &parts.0.params.palw_consensus_mode else {
+        unreachable!()
+    };
+    parts.1 = bundle.clone();
+    let mut rig = Rig::new(&parts, 0x12_c522_0000);
+    stable_panel::arm(&mut rig);
+    while rig.chain.tip_state().1.last_point().unwrap().daa_score < 1 {
+        publish(&mut rig, vec![]).await;
+    }
+    let enrolled = publish(&mut rig, vec![terms]).await;
+    let (tip, state) = rig.chain.tip_state();
+    let authority = state.mad2_admission_authority().unwrap();
+    assert_eq!((tip, authority.block), (enrolled, enrolled));
+    use kaspa_consensus_core::palw_tb1::mad2_admission::control::{self, Action, Control};
+    let genesis_model = rig.bundle.base_class_id;
+    let root = state.class(&genesis_model).unwrap().artifact_root;
+    assert!(state.common_model_authorized(genesis_model));
+    let mut stop = None;
+    for sequence in 1..=2 {
+        let (parent, before) = rig.chain.tip_state();
+        let action =
+            if sequence == 1 { Action::Stop { cause: Hash64::from_u64_word(911) } } else { Action::Release { stop: stop.unwrap() } };
+        let control = Control {
+            model: genesis_model,
+            artifact: root,
+            policy: authority.policy,
+            version: authority.version,
+            parent,
+            predecessor: stop,
+            sequence,
+            deadline: before.last_point().unwrap().daa_score + 50,
+            action,
+        };
+        let mut payload = control::TAG.to_vec();
+        borsh::to_writer(&mut payload, &control).unwrap();
+        payload.extend_from_slice(&1u64.to_be_bytes());
+        payload.extend_from_slice(&1u32.to_be_bytes());
+        for key in &safety_keys {
+            payload.extend_from_slice(key.verification_key.as_slice());
+        }
+        payload.extend_from_slice(parent.as_byte_slice());
+        payload.push(1);
+        let message = control.message(rig.domain.as_bytes(), safety);
+        for (slot, key) in safety_keys[..3].iter().enumerate() {
+            payload.extend_from_slice(&(slot as u32).to_be_bytes());
+            payload.extend_from_slice(ml_dsa_65::sign(&key.signing_key, &message, control::SIGN_DOMAIN, [23; 32]).unwrap().as_slice());
+        }
+        stop = Some(publish(&mut rig, vec![payload]).await);
+        assert_eq!(rig.chain.tip_state().1.common_model_authorized(genesis_model), sequence == 2);
+    }
+    let (artifact, norm) = prediction::artifact(&dir.path().join("candidate.palwtir"));
+    let bound = prediction::bind(&artifact, norm);
+    let identity = bound.identity();
+    let daa = state.last_point().unwrap().daa_score;
+    let object = common_registration_candidate(&parts, &state, artifact.class().unwrap(), identity.inventory, daa + 200);
+    let request = borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object: object.clone() }).unwrap();
+    let proposal = AdmissionProposal {
+        proposal_id: Hash64::from_u64_word(22),
+        model: identity.class,
+        artifact_root: identity.inventory,
+        descriptor: identity.descriptor,
+        registration_ref: registration::registration_ref(&object).unwrap(),
+        readout: prediction::readout_metadata(norm, b"unit scale"),
+        kernel_contract: registration::active_kernel(&rig.config.params, daa).unwrap(),
+        measurement_ref: None,
+        policy: authority.policy,
+        policy_version: authority.version,
+        generation: 1,
+        deadline_exclusive: daa + 100,
+    };
+    let candidate = registration::candidate_payload(&object).unwrap();
+    let keys = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
+    let public = keys.iter().map(|p| p.verification_key.clone()).collect::<Vec<_>>();
+    let chain = rig.config.params.net.to_string();
+    let roster =
+        AdmissionRoster { chain_id: &chain, genesis: rig.config.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
+    let enrollment = AdmissionEnrollment { accepting_block: enrolled, authorized_marker: authority.marker, max_roster: 4 };
+    for wrong in [
+        AdmissionProposal { kernel_contract: Hash64::default(), ..proposal },
+        AdmissionProposal { deadline_exclusive: daa, ..proposal },
+    ] {
+        let attempted = publish(&mut rig, vec![wrong.evidence_payload().unwrap(), candidate.clone()]).await;
+        assert!(OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &wrong, attempted).is_err());
+    }
+    for (generation, decision) in [(1, Vote::No), (2, Vote::Yes)] {
+        let proposal = AdmissionProposal {
+            generation,
+            proposal_id: Hash64::from_u64_word(22 + generation),
+            measurement_ref: (generation == 1).then_some(Hash64::from_u64_word(810)),
+            ..proposal
+        };
+        let anchor = publish(&mut rig, vec![proposal.evidence_payload().unwrap(), candidate.clone()]).await;
+        let ballot = OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &proposal, anchor).unwrap();
+        let signatures = keys[..3]
+            .iter()
+            .enumerate()
+            .map(|(slot, key)| ballot.sign_vote(rig.api().as_ref(), dir.path(), slot as u32, key, decision, [64; 32]).unwrap())
+            .collect::<Vec<_>>();
+        let rows =
+            signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+        assert!(ballot.assigned_quorum_payload(decision, &rows[..2]).is_err());
+        let block = publish(&mut rig, vec![ballot.assigned_quorum_payload(decision, &rows).unwrap()]).await;
+        assert_eq!(ballot.read_quorum(rig.api().as_ref(), block, block, decision, &rows).unwrap(), decision);
+        publish(&mut rig, vec![request.clone()]).await;
+        let (_, prior) = rig.chain.tip_state();
+        let effect = publish(&mut rig, vec![]).await;
+        let (_, after) = rig.chain.tip_state();
+        let approved = decision == Vote::Yes;
+        assert_eq!(after.class(&identity.class).is_some(), approved);
+        assert_eq!(after.moe3_market(identity.class), approved.then(MarketAmounts::at_registration));
+        if approved {
+            assert_eq!(after.effective_common_admission(identity.class).unwrap().proposal, proposal);
+            let (_, delta) = rig.vp().palw_state_v2_store.read().delta_of(effect).unwrap();
+            let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&after, &delta, &rig.bundle.state).unwrap();
+            assert_eq!(restored.state_root(), prior.state_root());
+            assert!(restored.moe3_market(identity.class).is_none());
+            let path = dir.path().join("accepted");
+            rig.api().checkpoint_database(&path);
+            let cold = stable_panel::reopen_checkpoint(&rig.config, &path);
+            let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
+            assert_eq!(reopened.state_root(), after.state_root());
+        }
+    }
+}

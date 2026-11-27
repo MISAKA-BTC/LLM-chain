@@ -1,0 +1,239 @@
+//! Selected-branch RFC-0007 opening, decision and registration rows.
+use super::qf1_terminal_court::{TABLE, key};
+use super::*;
+use crate::palw_model_market_v1::moe3::MarketAmounts;
+use crate::palw_tb1::mad2_admission::{self, AdmissionDecision, AdmissionProposal};
+
+impl PalwChainStateV2 {
+    fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
+        let model = control.model;
+        if self.class(&model)?.artifact_root != control.artifact {
+            return None;
+        }
+        let route = self.kernel_route.as_ref()?;
+        let head: Option<(Hash64, u64, u64)> = route.aux_row(TABLE, &key(b's', &model.as_bytes()));
+        if head.map(|h| h.0) != control.predecessor || head.map_or(0, |h| h.1).checked_add(1)? != control.sequence {
+            return None;
+        }
+        let count = head.map_or(0, |h| h.2);
+        match control.action {
+            mad2_admission::control::Action::Stop { .. } => count.checked_add(1),
+            mad2_admission::control::Action::Release { stop } => {
+                let (owner, active): (Hash64, bool) = route.aux_row(TABLE, &key(b't', &stop.as_bytes()))?;
+                (owner == model && active).then_some(())?;
+                count.checked_sub(1)
+            }
+        }
+    }
+
+    pub fn common_model_stopped(&self, model: Hash64) -> bool {
+        let safety: Option<(Hash64, u64, u64)> =
+            self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
+        safety.is_some_and(|(_, _, count)| count > 0)
+            || self.model_burn_receipt(model).is_some_and(|r| r.paused())
+            || self.class(&model).is_some_and(|r| matches!(r.status, PalwClassStatusV2::Frozen { .. }))
+            || self.model_line(&model).is_some_and(|r| r.retired_daa.is_some())
+    }
+
+    pub fn common_model_authorized(&self, model: Hash64) -> bool {
+        if self.common_model_stopped(model) {
+            return false;
+        }
+        if self.effective_common_admission(model).is_some() {
+            return true;
+        }
+        let genesis: Option<Hash64> = self.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'z', &model.as_bytes())));
+        genesis.is_some_and(|root| self.class(&model).is_some_and(|r| r.artifact_root == root))
+    }
+
+    pub fn moe3_market(&self, model: Hash64) -> Option<MarketAmounts> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'n', &model.as_bytes()))
+    }
+
+    pub fn effective_common_admission(&self, model: Hash64) -> Option<AdmissionDecision> {
+        let block = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes()))?;
+        self.common_admission_decision(block)
+    }
+
+    pub fn common_admission_decision(&self, accepted: Hash64) -> Option<AdmissionDecision> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'k', &accepted.as_bytes()))
+    }
+
+    pub fn common_admission_pending(&self, anchor: Hash64, daa: u64) -> Option<AdmissionProposal> {
+        let route = self.kernel_route.as_ref()?;
+        let p: AdmissionProposal = route.aux_row(TABLE, &key(b'j', &anchor.as_bytes()))?;
+        let (head, generation): (Hash64, u64) = route.aux_row(TABLE, &key(b'm', &p.model.as_bytes()))?;
+        (head == anchor && generation == p.generation && daa < p.deadline_exclusive).then_some(p)
+    }
+
+    /// Only the proposal and signed decision enter this journal. Registration and
+    /// accounting must validate the candidate independently before consuming a YES.
+    pub fn common_admission_update(
+        &self,
+        txs: &[crate::tx::Transaction],
+        network: [u8; 64],
+        daa: u64,
+        params: &crate::config::params::Params,
+        signed: impl FnOnce(&Self, &PalwConsensusObjectV2) -> bool,
+    ) -> Option<([u8; 64], Qf1TerminalUpdate)> {
+        if !params.private_common_admission() {
+            return None;
+        }
+        crate::palw_tb1::candidate_carriage::admission_transition_tag(txs, true, true).ok()??;
+        let authority = self.mad2_admission_authority()?;
+        let route = self.kernel_route.as_ref()?;
+        if let Some((control, marker)) = mad2_admission::control::verify(
+            txs,
+            network,
+            authority,
+            authority.policy,
+            self.last_point()?.block,
+            daa,
+        ) {
+            self.safety_next(&control)?;
+            return Some((marker, Qf1TerminalUpdate::ModelSafety(control)));
+        }
+        if let Some(p) = mad2_admission::opening(txs, authority, daa) {
+            let seen: Option<Hash64> = route.aux_row(TABLE, &key(b'l', &p.proposal_id.as_bytes()));
+            let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &p.model.as_bytes()));
+            if seen.is_some() {
+                return None;
+            }
+            let next = match head {
+                Some((anchor, generation)) if self.common_admission_pending(anchor, daa).is_none() => generation.checked_add(1)?,
+                Some(_) => return None,
+                None => 1,
+            };
+            if p.generation != next {
+                return None;
+            }
+            mad2_admission::registration::compatible(&p, txs, params, self, daa, signed)?;
+            return Some((p.commitment(authority), Qf1TerminalUpdate::CommonOpening(Box::new(p))));
+        }
+        let vote = mad2_admission::verify(|anchor| self.common_admission_pending(anchor, daa), network, authority, daa, txs)?;
+        if mad2_admission::registration::active_kernel(params, daa) != Some(vote.proposal.kernel_contract) {
+            return None;
+        }
+        Some((vote.marker, Qf1TerminalUpdate::CommonDecision(Box::new(vote))))
+    }
+}
+
+pub(super) fn install_genesis_market(
+    builder: &mut TransitionBuilder<'_>,
+    model: Hash64,
+    artifact: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    let row = builder.state.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis registration"))?;
+    if row.artifact_root != artifact || row.registrant_bond.is_some() || builder.state.model_market(&model).is_some() {
+        return Err(PalwStateV2Error::TirRegistrationRefused(
+            "genesis model differs from the initial manifest or requires market migration",
+        ));
+    }
+    builder.write_kernel_row(
+        TABLE,
+        key(b'n', &model.as_bytes()),
+        Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
+    )?;
+    builder.write_kernel_row(TABLE, key(b'z', &model.as_bytes()), Some(borsh::to_vec(&artifact).expect("fixed artifact")))
+}
+
+pub(super) fn apply_registration(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    object: &PalwConsensusObjectV2,
+    model: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    let refused = PalwStateV2Error::TirRegistrationRefused;
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("missing common model authority"))?;
+    let block =
+        route.aux_row(TABLE, &key(b'o', &model.as_bytes())).ok_or_else(|| refused("registration requires a current BFT YES"))?;
+    let vote = builder.state.common_admission_decision(block).ok_or_else(|| refused("missing common model decision"))?;
+    let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &model.as_bytes()));
+    let kernel = builder.extras.common_admission_kernel.ok_or_else(|| refused("inactive common admission kernel"))?;
+    if !vote.yes
+        || point.daa_score >= vote.proposal.deadline_exclusive
+        || head != Some((vote.anchor, vote.proposal.generation))
+        || !vote.proposal.matches_registration(object, kernel)
+    {
+        return Err(refused("registration differs from the current approved execution contract"));
+    }
+    if builder.extras.private_model_burns.iter().any(|control| control.receipt.class() == model && control.receipt.paused())
+        || builder.state.common_model_stopped(model)
+    {
+        return Err(refused("model stopped at registration"));
+    }
+    if builder.state.moe3_market(model).is_none() {
+        if builder.state.model_market(&model).is_some() {
+            return Err(refused("legacy market requires reserve migration"));
+        }
+        builder.write_kernel_row(
+            TABLE,
+            key(b'n', &model.as_bytes()),
+            Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
+        )?;
+    }
+    builder.write_kernel_row(TABLE, key(b'v', &model.as_bytes()), Some(borsh::to_vec(&block).expect("decision pointer")))?;
+    builder.write_kernel_row(TABLE, key(b'o', &model.as_bytes()), None)
+}
+
+pub(super) fn record_opening(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    p: &AdmissionProposal,
+) -> Result<(), PalwStateV2Error> {
+    builder.write_kernel_row(TABLE, key(b'l', &p.proposal_id.as_bytes()), Some(borsh::to_vec(&point.block).expect("fixed block")))?;
+    builder.write_kernel_row(
+        TABLE,
+        key(b'm', &p.model.as_bytes()),
+        Some(borsh::to_vec(&(point.block, p.generation)).expect("fixed generation")),
+    )?;
+    builder.write_kernel_row(TABLE, key(b'j', &point.block.as_bytes()), Some(borsh::to_vec(&p).expect("bounded proposal")))
+}
+
+pub(super) fn record_decision(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    vote: &AdmissionDecision,
+) -> Result<(), PalwStateV2Error> {
+    if builder.state.common_admission_pending(vote.anchor, point.daa_score) != Some(vote.proposal) {
+        return Err(PalwStateV2Error::DeltaMismatch("common ballot opening changed"));
+    }
+    builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
+    if vote.yes && !builder.state.common_model_stopped(vote.proposal.model) {
+        let model = vote.proposal.model;
+        // Reapproval on an already initialized market leaves inventory, balances,
+        // and the original registration intact. A NO never consumes a live approval.
+        let existing = builder.state.class(&model).is_some_and(|r| r.artifact_root == vote.proposal.artifact_root)
+            && builder.state.tir_class_v1(&model).is_some()
+            && builder.state.moe3_market(model).is_some();
+        let pointer = if existing { b'v' } else { b'o' };
+        builder.write_kernel_row(
+            TABLE,
+            key(pointer, &model.as_bytes()),
+            Some(borsh::to_vec(&point.block).expect("decision pointer")),
+        )?;
+    }
+    builder.write_kernel_row(TABLE, key(b'k', &point.block.as_bytes()), Some(borsh::to_vec(&vote).expect("bounded ballot")))
+}
+
+pub(super) fn apply_safety(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    control: &mad2_admission::control::Control,
+) -> Result<(), PalwStateV2Error> {
+    let count = builder.state.safety_next(control).ok_or(PalwStateV2Error::DeltaMismatch("model safety predecessor changed"))?;
+    let (stop, active) = match control.action {
+        mad2_admission::control::Action::Stop { .. } => (point.block, true),
+        mad2_admission::control::Action::Release { stop } => (stop, false),
+    };
+    builder.write_kernel_row(
+        TABLE,
+        key(b't', &stop.as_bytes()),
+        Some(borsh::to_vec(&(control.model, active)).expect("fixed stop")),
+    )?;
+    builder.write_kernel_row(
+        TABLE,
+        key(b's', &control.model.as_bytes()),
+        Some(borsh::to_vec(&(point.block, control.sequence, count)).expect("fixed safety head")),
+    )
+}

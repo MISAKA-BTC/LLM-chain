@@ -64,25 +64,46 @@ pub fn verify(
     let mut payloads =
         txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).filter_map(|tx| tx.payload.strip_prefix(TAG));
     let witness = Witness::decode(payloads.next()?)?;
-    let keys = witness.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
-    if payloads.next().is_some() || roster_marker(network, witness.epoch, witness.f, keys.clone()) != authority.marker {
+    if payloads.next().is_some() {
         return None;
     }
-    let (anchor, body) = witness.quorum.split_first_chunk()?;
-    let anchor = Hash64::from_bytes(*anchor);
-    let (&decision, sigs) = body.split_first()?;
-    let rows = sigs.chunks_exact(ROW);
-    if decision > 1 || !rows.remainder().is_empty() || rows.len() < keys.len() - witness.f as usize || rows.len() > keys.len() {
-        return None;
-    }
+    let (anchor, decision, sigs) = witness.ballot_rows(network, authority)?;
     let proposal = opening(anchor)?;
     if proposal.policy != authority.policy || proposal.policy_version != authority.version || daa >= proposal.deadline_exclusive {
         return None;
     }
     let ballot = ballot(proposal.commitment(authority.block, authority.marker), anchor, decision);
-    let mut hash = Sha3_512::new().chain_update(QUORUM_DOMAIN).chain_update(ballot);
+    let marker = verify_rows(&witness, sigs, ballot, SIGN_DOMAIN, QUORUM_DOMAIN)?;
+    Some(VerifiedBallot { anchor, proposal, yes: decision == 1, marker })
+}
+
+impl<'a> Witness<'a> {
+    pub(super) fn ballot_rows(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> Option<(Hash64, u8, &'a [u8])> {
+        let keys = self.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
+        if roster_marker(network, self.epoch, self.f, keys.clone()) != authority.marker {
+            return None;
+        }
+        let (anchor, body) = self.quorum.split_first_chunk()?;
+        let anchor = Hash64::from_bytes(*anchor);
+        let (&decision, sigs) = body.split_first()?;
+        let rows = sigs.chunks_exact(ROW);
+        if decision > 1 || !rows.remainder().is_empty() || rows.len() < keys.len() - self.f as usize || rows.len() > keys.len() {
+            return None;
+        }
+        Some((anchor, decision, sigs))
+    }
+}
+
+pub(super) fn verify_rows(
+    witness: &Witness<'_>,
+    sigs: &[u8],
+    ballot: [u8; 64],
+    sign_domain: &[u8],
+    quorum_domain: &[u8],
+) -> Option<[u8; 64]> {
+    let mut hash = Sha3_512::new().chain_update(quorum_domain).chain_update(ballot);
     let mut prior = None;
-    for row in rows {
+    for row in sigs.chunks_exact(ROW) {
         let (slot, signature) = row.split_first_chunk()?;
         let slot = u32::from_be_bytes(*slot);
         if prior.is_some_and(|last| last >= slot) {
@@ -91,9 +112,9 @@ pub fn verify(
         let offset = (slot as usize).checked_mul(PANEL_REPLY_KEY_BYTES)?;
         let key = MLDSA65VerificationKey::new(*witness.keys.get(offset..)?.first_chunk()?);
         let sig = MLDSA65Signature::new(signature.try_into().ok()?);
-        ml_dsa_65::verify(&key, &ballot, SIGN_DOMAIN, &sig).ok()?;
+        ml_dsa_65::verify(&key, &ballot, sign_domain, &sig).ok()?;
         hash.update(row);
         prior = Some(slot);
     }
-    Some(VerifiedBallot { anchor, proposal, yes: decision == 1, marker: hash.finalize().into() })
+    Some(hash.finalize().into())
 }

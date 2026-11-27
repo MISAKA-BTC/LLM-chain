@@ -72,14 +72,14 @@ impl VirtualStateProcessor {
         }
         use kaspa_consensus_core::palw_tb1::{
             bootstrap,
-            candidate_carriage::private_transition_tag,
+            candidate_carriage::admission_transition_tag,
             exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
             mad2_authority,
             panel_material::{REQUEST_TAG, REPLY_TAG},
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
-        let tag = match private_transition_tag(&template.block.transactions, self.private_mad2_plan.is_some()) {
+        let tag = match admission_transition_tag(&template.block.transactions, self.private_mad2_plan.is_some(), self.private_common_admission) {
             Ok(Some(tag)) => tag,
             Ok(None) => {
                 if let Some(rules) = self.private_moe2_exec_rules
@@ -111,6 +111,9 @@ impl VirtualStateProcessor {
             &tag,
             REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
                 | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::control::TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::PROPOSAL_TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::QUORUM_TAG
                 | kaspa_consensus_core::palw_tb1::mad2_proposal::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_quorum::TAG
                 | EXEC_CLOSE_CARRIER_TAG
@@ -154,6 +157,13 @@ impl VirtualStateProcessor {
                 })
             })
         };
+        use kaspa_consensus_core::palw_tb1::{mad2_admission, mad2_quorum, mad2_proposal};
+        if self.private_common_admission && matches!(tag, mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
+            if let Some((marker, _)) = parent_state()?.common_admission_update(&template.block.transactions, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score, &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok()) {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         if tag == kaspa_consensus_core::palw_tb1::mad2_quorum::TAG {
             let state = parent_state()?;
             if let Some(authority) = state.mad2_admission_authority()

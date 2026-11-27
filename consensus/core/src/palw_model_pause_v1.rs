@@ -139,6 +139,9 @@ fn catalog_exempts(
 pub(crate) fn blocks_new_effect(
     state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, class: Hash64, daa: u64,
 ) -> bool {
+    if state.moe3_market(class).is_some() {
+        return !state.common_model_authorized(class);
+    }
     if !state.model_burn_receipt(class).is_some_and(|receipt| receipt.paused()) {
         return false;
     }

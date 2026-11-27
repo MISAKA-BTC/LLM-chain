@@ -4142,7 +4142,8 @@ fn apply_object_batch_10_v1(
                 Some(*claim_id),
             )?;
             let class = builder.state.classes.get(class_id).ok_or(PalwStateV2Error::MissingClass(*class_id))?;
-            if let PalwClassStatusV2::Frozen { .. } = class.status {
+            if matches!(class.status, PalwClassStatusV2::Frozen { .. })
+                || (builder.extras.private_common_admission && !builder.state.common_model_authorized(*class_id)) {
                 return Err(PalwStateV2Error::FrozenClass(*class_id));
             }
             // Ordinary (eval=None) legacy free-prompt generation has no wide

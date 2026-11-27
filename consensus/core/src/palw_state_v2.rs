@@ -12000,6 +12000,7 @@ pub struct PalwChainStateV2 {
 }
 
 mod chain_state;
+mod common_admission;
 pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::{Mad2Undecided, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
@@ -16142,6 +16143,13 @@ fn apply_palw_transition_v7_inner(
         da_court,
         extras,
     )?;
+    let private_qf1_court = match private_qf1_court {
+        Some(Qf1TerminalUpdate::ModelSafety(control)) if extras.private_common_admission => {
+            common_admission::apply_safety(&mut builder, ctx, &control)?;
+            None
+        }
+        other => other,
+    };
     ordered_prefix::apply_ordered_prefix_v1(&mut builder, parent, ctx, accepted_objects)?;
     qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
     if let Some(court) = private_qf1_court {
@@ -20445,7 +20453,10 @@ fn apply_class_registration_v1(
     // could exist holding a root it does not own would have its own attribution paid to a
     // stranger, which is the defect, not a milder form of it.
     builder.claim_artifact_root(artifact_root, class_id, *class_id, 1)?;
-    let open_moe2 = builder.extras.private_moe2_registration && builder.state.class(class_id).is_none();
+    if builder.extras.private_common_admission {
+        common_admission::apply_registration(builder, ctx, object, *class_id)?;
+    }
+    let open_moe2 = !builder.extras.private_common_admission && builder.extras.private_moe2_registration && builder.state.class(class_id).is_none();
     builder.write_class(
         *class_id,
         Some(PalwClassStateV2 {
@@ -21710,6 +21721,9 @@ pub fn palw_model_refund_payout_key_v1(carrier: &crate::tx::TransactionId) -> Ha
 /// transition before the struct existed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PalwTransitionExtrasV1 {
+    /// Assigned RFC-0007 role on an isolated genesis and its active technical contract.
+    pub private_common_admission: bool,
+    pub common_admission_kernel: Option<Hash64>,
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.
     pub private_moe2_registration: bool,
@@ -23639,7 +23653,8 @@ fn apply_attempt(
         return Err(PalwStateV2Error::ProducerFrozen { bond: bond_key });
     }
     let class = builder.state.classes.get(&attempt.class_id).ok_or(PalwStateV2Error::MissingClass(attempt.class_id))?;
-    if let PalwClassStatusV2::Frozen { .. } = class.status {
+    if matches!(class.status, PalwClassStatusV2::Frozen { .. })
+        || (builder.extras.private_common_admission && !builder.state.common_model_authorized(attempt.class_id)) {
         return Err(PalwStateV2Error::FrozenClass(attempt.class_id));
     }
     // This legacy claim path has no wide reader/court adapter. It must refuse

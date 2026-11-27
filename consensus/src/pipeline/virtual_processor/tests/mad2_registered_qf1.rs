@@ -11,12 +11,16 @@ pub(super) fn enrollment() -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1Boo
 }
 
 pub(super) fn enrollment_after_prefix(offset: u64) -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
+    enrollment_for_policy(offset, Hash64::from_u64_word(2))
+}
+
+pub(super) fn enrollment_for_policy(offset: u64, policy: Hash64) -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
         mad2_authority::{assignment_digest, assignment_terms, enrollment_payload},
     };
     let public = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32]).verification_key).collect::<Vec<_>>();
-    let terms = assignment_terms(Hash64::from_u64_word(2), 1, 1, 1, &public).unwrap();
+    let terms = assignment_terms(policy, 1, 1, 1, &public).unwrap();
     let plan = Tb1BootstrapPlan {
         isolation: assignment_digest(&terms),
         holder_keys: [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]).verification_key.as_slice().try_into().unwrap()),

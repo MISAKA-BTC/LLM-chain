@@ -16,6 +16,9 @@ use crate::palw_tb1::{
 
 use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
 
+use crate::palw_model_market_v1::moe3::MarketAmounts;
+use crate::palw_qf1::{ReadoutMetadata, ROLES};
+use crate::palw_tb1::mad2_admission::{AdmissionProposal, AdmissionDecision};
 use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
 
 use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::VerifiedBallot};
@@ -51,6 +54,10 @@ impl NativeWireScanV1 for ModelClass {
     }
 }
 wire_struct!(Proposal; Hash64, Hash64, Hash64, ModelClass, ModelClass, Hash64, u64, u64, u64);
+wire_struct!(MarketAmounts; u128, u128, u128, u128, u128, u128, u128);
+wire_struct!(ReadoutMetadata; Hash64, u16, [Hash64; ROLES]);
+wire_struct!(AdmissionProposal; Hash64, Hash64, Hash64, Hash64, ReadoutMetadata, Hash64, Hash64, Option<Hash64>, Hash64, u64, u64, u64);
+wire_struct!(AdmissionDecision; Hash64, AdmissionProposal, bool, [u8; 64]);
 wire_struct!(VerifiedBallot; Hash64, Proposal, bool, [u8; 64]);
 wire_struct!(AdmissionAuthorityReceipt; Hash64, [u8; 64], Hash64, u64);
 wire_struct!(CourtStatus; u32, bool);
@@ -97,6 +104,13 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
         b'u' => <(Hash64, Hash64, u64, bool, Hash64)>::scan_native_wire_v1(frame),
+        b'j' => AdmissionProposal::scan_native_wire_v1(frame),
+        b'k' => AdmissionDecision::scan_native_wire_v1(frame),
+        b's' => <(Hash64, u64, u64)>::scan_native_wire_v1(frame),
+        b't' => <(Hash64, bool)>::scan_native_wire_v1(frame),
+        b'n' => MarketAmounts::scan_native_wire_v1(frame),
+        b'l' | b'o' | b'v' | b'z' => Hash64::scan_native_wire_v1(frame),
+        b'm' => <(Hash64, u64)>::scan_native_wire_v1(frame),
         b'p' => Proposal::scan_native_wire_v1(frame),
         b'g' => Hash64::scan_native_wire_v1(frame),
         b'q' => VerifiedBallot::scan_native_wire_v1(frame),
@@ -122,7 +136,11 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
     AdmissionAuthority(AdmissionAuthorityReceipt),
+    CommonAuthority { receipt: AdmissionAuthorityReceipt, genesis_models: Vec<(Hash64, Hash64)> },
     AdmissionOpening(Proposal),
+    ModelSafety(crate::palw_tb1::mad2_admission::control::Control),
+    CommonOpening(Box<AdmissionProposal>),
+    CommonDecision(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>),
@@ -157,7 +175,7 @@ pub enum Qf1CourtOutcome {
     ReplayVerified,
 }
 
-fn key(kind: u8, digest: &[u8; 64]) -> Vec<u8> {
+pub(super) fn key(kind: u8, digest: &[u8; 64]) -> Vec<u8> {
     let mut key = Vec::with_capacity(65);
     key.push(kind);
     key.extend_from_slice(digest);
@@ -593,6 +611,12 @@ pub(super) fn fold_terminal_court(
         return Err(mismatch("QF1 terminal Court outside the private profile"));
     }
     let (ruling, resolves, relation) = match update {
+        Qf1TerminalUpdate::CommonOpening(p) if builder.extras.private_common_admission => {
+            return super::common_admission::record_opening(builder, point, &p);
+        }
+        Qf1TerminalUpdate::CommonDecision(vote) if builder.extras.private_common_admission => {
+            return super::common_admission::record_decision(builder, point, &vote);
+        }
         Qf1TerminalUpdate::AdmissionOpening(proposal) => {
             let bytes = borsh::to_vec(&proposal).expect("fixed MAD2 proposal");
             return builder.write_kernel_row(TABLE, key(b'p', &point.block.as_bytes()), Some(bytes));
@@ -617,6 +641,14 @@ pub(super) fn fold_terminal_court(
             }
             let bytes = borsh::to_vec(&vote).expect("fixed MAD2 ballot");
             return builder.write_kernel_row(TABLE, key(b'q', &point.block.as_bytes()), Some(bytes));
+        }
+        Qf1TerminalUpdate::CommonAuthority { receipt, genesis_models } if builder.extras.private_common_admission && receipt.block == point.block => {
+            if builder.state.mad2_admission_authority().is_some() { return Ok(()); }
+            super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
+            for (model, artifact) in genesis_models {
+                super::common_admission::install_genesis_market(builder, model, artifact)?;
+            }
+            return builder.write_kernel_row(TABLE, MAD2_AUTHORITY_KEY.to_vec(), Some(borsh::to_vec(&receipt).expect("fixed authority")));
         }
         Qf1TerminalUpdate::AdmissionAuthority(authority) if authority.block == point.block => {
             super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;

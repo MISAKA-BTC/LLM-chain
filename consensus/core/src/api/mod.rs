@@ -566,6 +566,12 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    fn palw_common_admission_decision(
+        &self, _parent: BlockHash, _accepted: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_tb1::mad2_admission::AdmissionDecision>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_mad2_latest_additional_ballot(
         &self, _parent: BlockHash, _model: &crate::palw_qf1::readout_court::ReadoutRegistration, _disclosure: &[u8],
     ) -> Result<Option<(BlockHash, crate::palw_tb1::mad2_quorum::VerifiedBallot)>, String> {

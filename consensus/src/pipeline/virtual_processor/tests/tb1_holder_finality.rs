@@ -42,6 +42,9 @@ macro_rules! peer_log {
     }};
 }
 
+#[path = "mad2_common_registration.rs"]
+mod common_registration;
+
 #[path = "mad2_registered_qf1.rs"]
 mod mad2_registered_qf1;
 

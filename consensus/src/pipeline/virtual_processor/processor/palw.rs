@@ -7237,7 +7237,7 @@ impl VirtualStateProcessor {
     /// stranger's unsigned carrier costs one signature check and no slot, and the gate's graph walk
     /// (`verify_class_admission_v9`, ~211 ms for a 1,024-layer held profile in a debug build) runs
     /// at most that many times a block. `Err` for any other object, which callers never pass.
-    pub(super) fn palw_v2_class_registration_is_signed(
+    pub(in crate::pipeline::virtual_processor) fn palw_v2_class_registration_is_signed(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         object: &kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2,

@@ -38,12 +38,17 @@ pub fn private_transition_tag(
     transactions: &[Transaction],
     mad2_assigned: bool,
 ) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
+    admission_transition_tag(transactions, mad2_assigned, false)
+}
+
+pub fn admission_transition_tag(transactions: &[Transaction], mad2_assigned: bool, common: bool) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
     let mut carriers = transactions
         .iter()
         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
         .filter_map(|tx| tx.payload.first_chunk::<8>())
         .filter(|tag| {
             TRANSITION_TAGS.contains(tag)
+                || (common && [super::mad2_admission::PROPOSAL_TAG, super::mad2_admission::QUORUM_TAG, super::mad2_admission::control::TAG].contains(tag))
                 || (mad2_assigned
                     && [
                         super::mad2_authority::TAG,

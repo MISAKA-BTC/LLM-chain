@@ -29256,6 +29256,8 @@ mod evm_market {
 
     fn extras(actions: Vec<PalwEvmMarketActionV1>) -> PalwTransitionExtrasV1 {
         PalwTransitionExtrasV1 {
+            private_common_admission: false,
+            common_admission_kernel: None,
             private_moe2_registration: false,
             private_moe2_exec_close: None,
             private_model_burns: Vec::new(),
@@ -29583,6 +29585,8 @@ mod evm_market {
         assert_eq!(st[0].escrow_sompi, 10 * MSK, "a refused buy's escrow is the refund the child pays");
         // Below the fence the same actions write nothing.
         let dormant = PalwTransitionExtrasV1 {
+            private_common_admission: false,
+            common_admission_kernel: None,
             private_moe2_registration: false,
             private_moe2_exec_close: None,
             private_model_burns: Vec::new(),

@@ -1598,10 +1598,23 @@ impl ConsensusApi for Consensus {
             return Err(Error::new(ErrorKind::InvalidInput, "MAD2 opening outside assigned network"));
         }
         self.read_holder_state(parent, |state, _| {
+            if params.private_common_admission() {
+                let daa = state.last_point().ok_or_else(|| Error::other("missing selected point"))?.daa_score;
+                let Some(proposal) = state.common_admission_pending(anchor, daa) else { return Ok(None) };
+                let authority = state.mad2_admission_authority().ok_or_else(|| Error::other("missing admission authority"))?;
+                return Ok(Some(proposal.commitment(authority)));
+            }
             let Some(proposal) = state.mad2_open_proposal(anchor) else { return Ok(None) };
             let authority = state.mad2_admission_authority().ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing MAD2 authority"))?;
             Ok(Some(proposal.commitment(authority.block, authority.marker)))
         })
+    }
+
+    fn palw_common_admission_decision(
+        &self, parent: BlockHash, accepted: BlockHash,
+    ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::mad2_admission::AdmissionDecision>> {
+        if !self.config.params.private_common_admission() { return Err(std::io::ErrorKind::Unsupported.into()); }
+        self.read_holder_state(parent, |state, _| Ok(state.common_admission_decision(accepted)))
     }
 
     fn palw_mad2_latest_additional_ballot(
