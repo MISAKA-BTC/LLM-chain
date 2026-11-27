@@ -63,11 +63,15 @@ class DevnetTests(unittest.TestCase):
             samples = [SimpleNamespace(free=S3_FREE_FLOOR + delta) for delta in (S3_DEFAULT_RUN_GROWTH, S3_DEFAULT_RUN_GROWTH, 0)]
             with patch('palw_devnet_run.shutil.disk_usage', side_effect=samples), patch('palw_devnet_run.run', pending):
                 self.assertEqual(serve(home, cfg), 130)
-            self.assertIn('growth budget reached', json.loads(next(home.glob('run-*/exit.json')).read_text())['reason'])
+            outcome = json.loads(max(home.glob('run-*/exit.json')).read_text())
+            self.assertIn('growth budget reached', outcome['reason'])
+            self.assertEqual(outcome['volume']['peakObservedGrowthBytes'], outcome['volume']['growthBudgetBytes'])
             samples = [SimpleNamespace(free=S3_FREE_FLOOR + delta) for delta in (100, 100, 90)]
             with patch('palw_devnet_run.shutil.disk_usage', side_effect=samples), patch('palw_devnet_run.run', pending):
                 self.assertEqual(serve(home, cfg, max_volume_growth=10), 130)
-            self.assertIn('growth budget reached', json.loads(next(home.glob('run-*/exit.json')).read_text())['reason'])
+            outcome = json.loads(max(home.glob('run-*/exit.json')).read_text())
+            self.assertIn('growth budget reached', outcome['reason'])
+            self.assertEqual(outcome['volume']['peakObservedGrowthBytes'], outcome['volume']['growthBudgetBytes'])
 
     def test_settled_run_is_terminal_before_creating_a_successor(self):
         from unittest.mock import patch

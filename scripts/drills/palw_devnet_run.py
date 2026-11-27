@@ -134,13 +134,15 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
     return {'resume_' + stage: previous}
 
 
-def settlement_stop_reason(home, deadline, minimum_free, growth_floor=None):
+def settlement_stop_reason(home, deadline, minimum_free, growth_floor=None, observe=None):
     if time.monotonic() >= deadline:
         return 'settlement time budget reached'
     try:
         free = shutil.disk_usage(home).free
     except OSError as error:
         return f'cannot measure devnet volume: {error}'
+    if observe is not None:
+        observe(free)
     if growth_floor is not None and free <= growth_floor:
         return f'devnet volume growth budget reached: {free} bytes free, stop threshold {growth_floor}'
     if free < minimum_free:
@@ -199,12 +201,24 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
         stopped = threading.Event()
 
         stop_reason = None
+        initial_free = None
+        lowest_free = None
+
+        def observe_free(free):
+            nonlocal lowest_free
+            lowest_free = free if lowest_free is None else min(lowest_free, free)
+
+        def volume_result():
+            if initial_free is None:
+                return {}
+            return {'volume': dict(startFreeBytes=initial_free, lowestObservedFreeBytes=lowest_free,
+                                   peakObservedGrowthBytes=initial_free - lowest_free, growthBudgetBytes=max_volume_growth)}
 
         def stop_requested():
             nonlocal stop_reason
             while not stopped.wait(.5):
                 if minimum_free or max_volume_growth:
-                    stop_reason = settlement_stop_reason(home, deadline, minimum_free, growth_floor)
+                    stop_reason = settlement_stop_reason(home, deadline, minimum_free, growth_floor, observe_free)
                 if stop_reason or (out / 'down.request').exists():
                     os.kill(os.getpid(), signal.SIGINT)
                     return
@@ -247,11 +261,12 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
 
         if max_volume_growth is not None:
             initial_free = shutil.disk_usage(home).free
+            observe_free(initial_free)
             growth_floor = initial_free - max_volume_growth
             if growth_floor < minimum_free:
                 raise ValueError(f'devnet volume has {initial_free} bytes free, needs {max_volume_growth} above reserve {minimum_free}')
         if minimum_free or max_volume_growth:
-            reason = settlement_stop_reason(home, deadline, minimum_free)
+            reason = settlement_stop_reason(home, deadline, minimum_free, growth_floor, observe_free)
             if reason:
                 raise ValueError(reason)
         watcher = threading.Thread(target=stop_requested, daemon=True)
@@ -264,16 +279,16 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             if status not in ('receipt-settled', 'ticket-lost', 'receipt-deadline-passed-unspent'):
                 raise ValueError(f'unexpected terminal receipt outcome: {status}')
             code = 0 if status == 'receipt-settled' else 3
-            write_new(out / 'exit.json', dict(status=status, exitCode=code))
+            write_new(out / 'exit.json', dict(status=status, exitCode=code, **volume_result()))
             return code
         except KeyboardInterrupt:
             if out.is_dir():
-                write_new(out / 'exit.json', dict(status='stopped', exitCode=130, **({'reason': stop_reason} if stop_reason else {})))
+                write_new(out / 'exit.json', dict(status='stopped', exitCode=130, **volume_result(), **({'reason': stop_reason} if stop_reason else {})))
             print(json.dumps(dict(status='stopped', run=str(out))))
             return 130
         except Exception as error:
             if out.is_dir():
-                write_new(out / 'exit.json', dict(status='local-failure', error=str(error), exitCode=1))
+                write_new(out / 'exit.json', dict(status='local-failure', error=str(error), exitCode=1, **volume_result()))
             raise
         finally:
             stopped.set()
