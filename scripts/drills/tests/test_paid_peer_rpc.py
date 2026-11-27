@@ -29,3 +29,13 @@ class PaidPeerRpcTests(unittest.TestCase):
                 peer.call('submitBlock', {'block': 'signed'})
             create.assert_called_once()
             create.return_value.call.assert_called_once()
+
+    def test_capacity_observation_timeout_keeps_budget_guard_active(self):
+        from paid_qf1_bootstrap import PaidBootstrap
+        paid = Mock(max_total_blue=800, next_storage_sample=0)
+        paid.sample_storage.side_effect = socket.timeout()
+        with patch('paid_qf1_bootstrap.block_read', return_value={'header': {'blueScore': 450, 'daaScore': 225}}):
+            for _ in range(2):
+                PaidBootstrap.check_head(paid, [Mock()], {'sink': 'fixture'})
+        paid.sample_storage.assert_called_once()
+        self.assertEqual(paid.check.call_count, 2)

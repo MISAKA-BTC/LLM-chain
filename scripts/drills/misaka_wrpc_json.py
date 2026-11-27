@@ -98,17 +98,20 @@ class PaidPeerRpc:
     def call(self, method, params=None):
         attempts = 3 if method in ('getBlockDagInfo', 'getPalwNodeStatus') else 1
         for attempt in range(attempts):
+            if self.client is None:
+                self.client = WsRpc(self.host, self.port, timeout=self.timeout)
             try:
                 return self.client.call(method, params)
             except socket.timeout:
+                # Discard partial frames before another request is sent.
                 self.client.close()
+                self.client = None
                 if attempt + 1 == attempts:
                     raise
-                # An interrupted frame cannot be resumed by sending another request on this socket.
-                self.client = WsRpc(self.host, self.port, timeout=self.timeout)
 
     def close(self):
-        self.client.close()
+        if self.client is not None:
+            self.client.close()
 
 
 if __name__ == "__main__":

@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 from time import monotonic, sleep
 
@@ -65,8 +67,13 @@ class PaidBootstrap:
         header = block_read(clients[0], view['sink'])['header']
         require(header['blueScore'] < self.max_total_blue, 'paid job reached the total selected blue-score budget')
         if header['daaScore'] and monotonic() >= self.next_storage_sample:
-            sampled = self.sample_storage(clients, view['sink'], header)
-            self.next_storage_sample = monotonic() + (600 if sampled else 5)
+            try:
+                sampled = self.sample_storage(clients, view['sink'], header)
+            except socket.timeout as error:
+                print(f'Capacity observation at {view["sink"]} timed out: {error}', file=sys.stderr, flush=True)
+                self.next_storage_sample = monotonic() + 600
+            else:
+                self.next_storage_sample = monotonic() + (600 if sampled else 5)
 
     def sample_storage(self, clients, tip, header):
         from paid_live_launch import storage_cut
