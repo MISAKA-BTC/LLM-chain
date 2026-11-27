@@ -188,7 +188,7 @@ Step 1・2 `2380c4f1a`。同一Finalを観測した3ピアの子ヘッダーか�
 
 Step 4 `9b2f53010`。有償3ピア起動中の `legacy_duties` で資料・署名・Court操作を同じ容量予約内で進める。独立の `clone-retirement` 検証（`cd9ae550c`）の変更は元の受賞台帳の資産充足に算入しない。Step 5の `cef47413f` は実際の当選ticket、独立再実行のreadout、Final前の裁定・期限、資金元DAA、事前承認したBFT受取人と決済受取人の一致を最終証跡に含める。
 
-ビルドの容量監視は `805b797fa` と境界fixture `85e8be3ac`。全Stepの実装後に `python3 scripts/drills/palw_devnet_volume.py --destination "$TARGET" --min-free-bytes "$FLOOR" --peak-growth-bytes "$GROWTH" --monitor -- env CARGO_TARGET_DIR="$TARGET" cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture --example tfo3-consumed-receipt` で実行可能。開始時の予約に加え、ビルド中の実空きを0.25秒間隔で測定し、下限を割るか増加枠に達した場合は起動したビルドのプロセスグループを停止。終了時に観測最大増加量、予算到達有無、子プロセス終了コードを標準エラーへ出す。監視間隔内のピークと他プロセスによる増減は分離できない。このコマンドの実行はまだ0件。
+ビルドの容量監視は `805b797fa` と境界fixture `85e8be3ac`。全Stepの実装後に `python3 scripts/drills/palw_devnet_volume.py --destination "$TARGET" --min-free-bytes "$FLOOR" --peak-growth-bytes "$GROWTH" --monitor -- env CARGO_TARGET_DIR="$TARGET" cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture --example tfo3-consumed-receipt` で実行可能。開始時の予約に加え、ビルド中の実空きを0.25秒間隔で測定し、下限を割るか増加枠に達した場合は起動したビルドのプロセスグループを停止。終了時に観測最大増加量、予算到達有無、子プロセス終了コードを標準エラーへ出す。監視間隔内のピークと他プロセスによる増減は分離できない。一括ビルドの実行結果は次段落に記録する。
 
 Step 4 `226c97ee0`、`1447b9fd5`。新しい有償3ピアの本台帳で、既登録のgenesis 8Kモデルを識別し、3/4署名による廃止と実burnを観測する経路を接続。設定は `legacy_retirement.model="genesis-qwen25-a16-8k"`、一意の `case_id` と実額の `max_burn_sompi`。全11分類は元の台帳で照合する。停止DB比較の `--paid-handoff-datadirs`（`ee7f73eb6`）は各ノードの `datadir/meta` を読取専用で開き、active世代だけを選択する。stagingが並存する境界の回帰コードは `stopped_reader_uses_active_generation_while_staging_exists`。
 
@@ -197,6 +197,10 @@ Step 4 `226c97ee0`、`1447b9fd5`。新しい有償3ピアの本台帳で、既�
 実モデルの入力確認。保全した `qwen3-8b-court.palwtir` と同じディレクトリの `tokenizer.json` は11,422,654 B。元バイト長をlittle-endian u64で先頭に付けた登録規定のkeyed Blake2b-512で `10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5` に一致。モデル推論と受賞は未実行。
 
 Step 4 `57b74a1a5`。同じ有償台帳で `legacy_market_seed_cap_sompi` の上限を照合し、担保とは別のgenesis UTXOを通常のModelSeed支出に使用して2Mモデルの旧市場を生成する入口を接続。3ピアの受理・実seed額を照合してから8Kモデルを廃止する。元台帳上で旧市場と廃止済み市場を対照できる構成。全11分類のうち正のCourt回収には、申立受付DAAと元期限を満たす同一genesisの裁定可能な資料・元本が必要。現時点でその実台帳や回収額の証跡は得ていない。別genesisの署名、期限切れだけのclaim、支払済み旧MOE2を代用しない。
+
+11月27日一括ビルド着手。全Stepの通常経路を接続後、主担当で `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2` と既存 `target` を使い、下記の3バイナリをoffline build。初回は `source_template_request` の64 Bと240 Bの固定長配列の型不一致で終了101。容量ガード上の開始実空き16,585,973,760 B、最低16,479,535,104 B、観測最大増加106,438,656 B。予算到達なし。 `230b09dde` で連結前に両方をバイトスライスへ変換して再ビルド。各Stepの実行合格はまだ判定しない。
+
+`7d8d304b6`。有償v9の自然成熟にはEXECで最短blue 74,985、PANELで最短314,968が要る。PANEL release DAAは300,048。期限・native safe frontier・pruning point執行も別に必要。短い予算で台帳を作って待ち続ける前に `--describe-paid-plan` で実planを取得して下限を検査する。模擬深度のfixtureと、同一genesis・同一jobの成熟済み実checkpointの結果は区別する。
 
 ### Step 5 一括検証の準備（実走前）
 
