@@ -17,6 +17,7 @@ use misaka_palw_tir::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod history;
 pub mod projection;
 
 type Reader<'a> = dyn FnMut(u16, Option<u16>, usize) -> Result<i128, String> + 'a;

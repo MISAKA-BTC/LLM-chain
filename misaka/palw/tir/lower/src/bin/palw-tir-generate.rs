@@ -64,7 +64,7 @@ struct Args {
     /// Commit every prefill and decode position's TIR values and compare them during replay.
     #[arg(long, requires = "expect_decoder")]
     trace_positions: bool,
-    /// Export a tile at RECORD,POSITION,INDEX. Repeat for up to 16 distinct tiles in one replay.
+    /// Export a tile at RECORD,POSITION,INDEX. Repeat for up to 16 tiles per position and 513 per replay.
     #[arg(long, requires_all = ["trace_positions", "replay_readout"], value_parser = trace_coordinate)]
     open_trace_tile: Vec<[u32; 3]>,
     /// Ids to generate per prompt at most.
@@ -194,12 +194,17 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
 }
 
 fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String> {
-    if a.open_trace_tile.len() > 16 {
-        return Err("a replay supports up to 16 tile requests".into());
+    if a.open_trace_tile.len() > 513 {
+        return Err("a replay supports up to 513 tile requests".into());
     }
-    for (i, coord) in a.open_trace_tile.iter().enumerate() {
-        if a.open_trace_tile[..i].contains(coord) {
-            return Err("duplicate trace tile request".into());
+    for group in a.open_trace_tile.chunk_by(|a, b| a[..2] == b[..2]) {
+        if group.len() > 16 {
+            return Err("at most 16 trace tiles per position".into());
+        }
+        for (i, coord) in group.iter().enumerate() {
+            if group[..i].contains(coord) {
+                return Err("duplicate trace tile request".into());
+            }
         }
     }
     let t0 = Instant::now();
@@ -769,7 +774,8 @@ fn run_loaded(
                 let pos = exec.pos();
                 use misaka_palw_tir_exec::node::decoder_trace::{DecoderPositionTrace, verify_readout_tile, verify_tile};
                 let mut trace = DecoderPositionTrace::new(pos);
-                for &[_, _, index] in a.open_trace_tile.iter().filter(|[r, p, _]| *r as usize == record && *p == pos) {
+                let start = a.open_trace_tile.partition_point(|&[r, p, _]| (r as usize, p) < (record, pos));
+                for &[_, _, index] in a.open_trace_tile[start..].iter().take_while(|[r, p, _]| *r as usize == record && *p == pos) {
                     let count = expected_trace
                         .and_then(|v| v.get(positions.len()))
                         .and_then(|entry| entry["tiles"].as_u64())
@@ -943,6 +949,7 @@ fn run_loaded(
 
 fn main() {
     let mut a = Args::parse();
+    a.open_trace_tile.sort_by_key(|c| (c[0], c[1]));
     let start = Instant::now();
     let deadline = a.deadline_ms.map(|ms| start.checked_add(std::time::Duration::from_millis(ms)));
     if deadline == Some(None) {

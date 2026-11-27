@@ -4,6 +4,7 @@ import argparse
 import json
 import struct
 import os
+import tempfile
 from pathlib import Path
 
 from check_decoder_work import digest, require, trace_records, decoder_bytes
@@ -137,6 +138,10 @@ def export_position_token(replay, decision=False):
 
 
 def export(replay):
+    return tile_suffix(export_prefix(replay), replay["trace_opening"])
+
+
+def export_prefix(replay):
     opening = replay["trace_opening"]
     record, pos, index = (opening[k] for k in ("record", "position", "index"))
     require(0 <= record < len(replay["records"]), "unknown job")
@@ -163,6 +168,10 @@ def export(replay):
     ticket = digest("MISAKA/PALW/TIR/hex64-work/ticket/v1", spec_digest + attempt +
                     b"".join(struct.pack("<Q", n) + root for n, root in roots), 32)
     require(ticket.hex() == work["ticket"], "inconsistent ticket")
+    return out
+
+
+def tile_suffix(out, opening):
     raw = bytes.fromhex(opening["tile_hex"])
     require(len(raw) <= 2048 and len(opening["siblings"]) <= 32, "oversized tile opening")
     out += struct.pack("<H", len(raw)) + raw
@@ -171,6 +180,33 @@ def export(replay):
         require(len(value) == 64, "bad sibling size")
         out += value
     return bytes(out)
+
+
+def export_record_tiles(replay, record, claim=None):
+    """Pack individually checkable openings; reuse the outer position path for every tile at that position."""
+    entries = replay.get("trace_openings") or [replay["trace_opening"]]
+    entries = sorted((e for e in entries if e["record"] == record), key=lambda e: (e["position"], e["index"]))
+    require(0 < len(entries) <= 513, "expected 1 to 513 openings for this record")
+    result = bytearray(b"PALWHSET" + struct.pack("<I", len(entries)))
+    previous = None
+    for entry in entries:
+        pos, index = entry["position"], entry["index"]
+        coord = (pos, index)
+        require(coord != previous, "duplicate tile coordinate")
+        source = dict(replay, trace_opening=entry)
+        if claim is not None:
+            source = opening_for_claim(source, claim)
+        require(0 <= record < len(source["records"]) and 0 <= pos < len(source["records"][record]["trace_positions"]),
+                "unknown record or position")
+        require(0 <= index < entry["tiles"] == source["records"][record]["trace_positions"][pos]["tiles"], "unknown tile")
+        if previous is None or pos != previous[0]:
+            prefix = export_prefix(source)
+        material = tile_suffix(bytearray(prefix), entry)
+        require(len(material) <= 6519, "oversized opening")
+        result.extend(struct.pack("<IIH", pos, index, len(material)))
+        result.extend(material)
+        previous = coord
+    return result
 
 
 def opening_for_claim(panel, claim):
@@ -207,6 +243,7 @@ if __name__ == "__main__":
     parser.add_argument("--claim-report", type=Path, help="use the disputed report’s work paths at a matching Panel position")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--readout", type=Path, help="open the matching decision and lanes from the raw Readout file")
+    mode.add_argument("--record-tiles", type=int, metavar="RECORD", help="pack all reported tiles for a record into one history opening set")
     mode.add_argument("--end", type=int, metavar="RECORD", help="open the final answer token and terminal record")
     mode.add_argument("--execution-token", action="store_true", help="export the path for the token consumed at this position")
     mode.add_argument("--decision-token", action="store_true", help="open the chosen answer at this decision")
@@ -214,13 +251,17 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         replay = json.loads(args.replay.read_bytes())
-        if args.coordinate is not None or (args.logit_program is None and args.end is None):
+        if args.record_tiles is not None:
+            require(args.coordinate is None, "--record-tiles selects the whole record")
+        elif args.coordinate is not None or (args.logit_program is None and args.end is None):
             replay = select_opening(replay, args.coordinate)
-        if args.claim_report:
+        if args.claim_report and args.record_tiles is None:
             require(not (args.logit_program or args.end is not None or args.readout or args.execution_token),
                     "--claim-report applies to numerical tiles and decision tokens")
             replay = opening_for_claim(replay, json.loads(args.claim_report.read_bytes()))
-        if args.logit_program:
+        if args.record_tiles is not None:
+            data = export_record_tiles(replay, args.record_tiles, json.loads(args.claim_report.read_bytes()) if args.claim_report else None)
+        elif args.logit_program:
             data = export_logit_program(replay, args.logit_program)
         elif args.decision_token:
             data = export_position_token(replay, decision=True)
@@ -231,7 +272,9 @@ if __name__ == "__main__":
                 data = export_readout(replay, rows)
         else:
             data = export_position_token(replay) if args.execution_token else export(replay)
-        with args.opening.open("xb") as f:
+        with tempfile.NamedTemporaryFile(dir=args.opening.parent) as f:
             f.write(data)
+            f.flush()
+            os.link(f.name, args.opening)
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error) as e:
         parser.exit(1, f"{e}\n")

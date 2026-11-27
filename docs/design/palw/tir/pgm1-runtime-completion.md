@@ -57,6 +57,8 @@ python3 -B misaka/palw/tir/lower/tools/measure_qf1_quality.py "$new_reports" "$t
 python3 -B misaka/palw/tir/lower/tools/measure_qf1_quality.py "$new_reports" "$tokenizer"
 ```
 
+QF1 の対照では、各問の第 1 試行と同じ試行値・テンプレート・質問・生成上限を使い、入力列から 64 桁だけを除いた。3 問とも上限の 8 token に達し、受理表現一致は **0/3**。出力を読んでも 3 問に正答していない。したがって今回の誤答は challenge の 64 桁を取り除いても再現する。固定小数点変換、入力テンプレート、元のモデルのどこに原因があるかはこの比較では判定できない。同じ測定コマンドに `--without-digits` を付けると、対照の実行または保存済み報告の監査ができる。[対照 3 問の全入力・回答・Ticket](../../../evidence/palw/pgm1-common-runtime/quality-qf1-control.json)
+
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
@@ -168,7 +170,7 @@ target/debug/palw-check-ticket-tile check-decision program.bin selected.bin cand
 
 SmolLM2・Mixtral の各実モデルで、最初の生成 token と別タイルの候補を比較した。両モデルで最初の選択は比較を通過し、同じ logits を保持したまま回答を候補に差し替え、四 Root から Ticket を作り直した事例には終了コード 2 を返した。判断ごとの開示は両系列とも合計 3,806 バイトだった。[四事例の開示バイト列・Ticket・測定値](../../../evidence/palw/pgm1-common-runtime/greedy-decision-court.json)
 
-Panel は一度の再実行で最大 16 個の異なる座標を指定できる。単一指定は従来の報告形式を維持する。複数指定では各タイルの開示を個別に取り出せる。提出物と Panel の回答が異なる場合、Panel は固定した入力と試行から自分で作った報告を再実行に使う。`--claim-report` は decoder・試行・入力と対象位置の Trace レコードが一致することを確認し、その位置の数値開示を提出物側の Answer・Trace 経路へ結び付ける。通常 Node は提出物側の Ticket で最終照合する。対象位置の Trace Root 自体が異なる場合は提出物側の数値開示が必要になる。
+Panel は一度の再実行で、各レコードの同一位置につき最大 16 個、ジョブ全体で最大 513 個の異なる座標を指定できる。単一指定は従来の報告形式を維持する。複数指定では各タイルの開示を個別に取り出せる。提出物と Panel の回答が異なる場合、Panel は固定した入力と試行から自分で作った報告を再実行に使う。`--claim-report` は decoder・試行・入力と対象位置の Trace レコードが一致することを確認し、その位置の数値開示を提出物側の Answer・Trace 経路へ結び付ける。通常 Node は提出物側の Ticket で最終照合する。対象位置の Trace Root 自体が異なる場合は提出物側の数値開示が必要になる。
 
 2 タイルを取得する全量再実行は SmolLM2 が 32.70 秒、Mixtral が 10.45 秒だった。同じ環境で個別に取得した際の合計はそれぞれ 65.27 秒、19.70 秒。両系列で開示のバイト列が一致し、回答を差し替えた提出物の Ticket に対しても局所検査器が反証を受理した。[測定条件と照合した Ticket](../../../evidence/palw/pgm1-common-runtime/paired-tile-replay.json)
 
@@ -213,6 +215,23 @@ target/debug/palw-check-ticket-tile check-layer "$layer" "$src" "$dst" params.bi
 ```
 
 SmolLM2・日本語 Mixtral の第 2 層で、Q・K・V の各整数投影、位置回転後の Q・K を個別に照合した。各モデルの最初の生成位置・lane 13 の計 10 出力が Metal の記録と一致し、同じ 10 出力の 1 ビットを変更して正しい経路・Ticket を作り直すと算術不一致を検出した。正しい Ticket で開いた Q を V 投影の入力に指定した別試験では、規定の正規化済み入力が欠けているため両系列で資料エラーを返した。過去位置の K・V に依存するスコア・文脈ベクトルは別途履歴開示を要する。[開示座標・整数値・再封印結果・費用](../../../evidence/palw/pgm1-common-runtime/attention-layer-vectors.json)
+
+### 過去の K・V から Attention の文脈ベクトルを検査する
+
+`history-targets` は指定した層から、局所再計算で履歴を読む committed ベクトルとその幅を列挙する。対象の層・ノード・位置・lane は争点から固定する。参照評価器が過去の KV を要求すると、検査器は固定プログラムの state・layer から、その行を書いたノードと元の位置を解決する。同じ Ticket で開いた元位置のタイルを検査し、参照された lane を供給する。現在位置の行も同じ計算仕様から得られる。これにより 1 成分を得るための履歴内積、softmax の整数近似、V の加重和と丸めを再計算できる。
+
+```sh
+target/debug/palw-check-ticket-tile history-targets program.bin "$digest" "$layer"
+target/debug/palw-check-ticket-tile history-indices program.bin "$digest" "$position" "$layer" "$node" "$lane" > coordinates.txt
+# 各行の位置・index を --open-trace-tile "0,位置,index" として Panel の再実行に渡す。
+python3 -B misaka/palw/tir/lower/tools/export_ticket_tile.py panel.json history.set --record-tiles 0
+target/debug/palw-check-ticket-tile prepare-history "$model" "$limit" "$eos" frame.bin "$digest" "$attempt" "$ticket" "$position" "$layer" "$node" "$lane" history.set params.bin
+target/debug/palw-check-ticket-tile check-history params.bin "$digest" "$attempt" "$ticket" "$position" "$layer" "$node" "$lane" history.set
+```
+
+座標の事前計画は外部入力にゼロを仮置きする。データ依存のアドレスが変わった場合、準備・検査は必要な位置とタイル番号を返して停止する。両方とも数値を得る経路では実際の重みと認証済みの開示を要求する。上限は入力 512 タイル、出力 1 タイル、評価 131,072 要素・131,072 reduction terms。重み資料は最大 16 片・1 MiB。履歴窓と計算予算に収まる争点を扱う。過去位置の K・V を生成した算術は、その元位置で別途争う。
+
+M1 Max の実重みで第 2 層・最初の生成位置の文脈ベクトルの lane 13 を検査した。SmolLM2 は位置 101 で 206 タイル、Mixtral は位置 80 で 246 タイルを各 1 回の Metal 再実行から開いた。元の整数値は 1440 と 4299。位置 0 の V の指定 lane を変更し、出力を維持して位置 Root・Trace Root・Ticket と全開示を再構成すると、再計算値は 1437 と 4284 になり、両方で矛盾を検出した。出力だけの変更も検出した。16 位置窓の小規模試験では窓を超えた位置の再計算と、別位置の真正な開示・欠落・壊れた一括資料の拒否を確認した。[実モデルの値・Tile 件数・費用・各 Ticket](../../../evidence/palw/pgm1-common-runtime/attention-history-court.json)
 
 ### 入力埋め込みの局所算術検査
 

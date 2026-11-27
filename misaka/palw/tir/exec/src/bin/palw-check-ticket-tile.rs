@@ -1,4 +1,5 @@
 //! Open a single position and numerical tile against the local work ticket supplied by the caller.
+use misaka_palw_tir_exec::node::decoder_court::history;
 use misaka_palw_tir_exec::node::decoder_court::projection::{self, ProjectionRequest};
 use misaka_palw_tir_exec::node::decoder_work::{MAX_TICKET_TILE_BYTES, open_ticket_tile};
 use misaka_palw_tir_exec::node::{
@@ -61,6 +62,55 @@ fn input_tiles(paths: &[String]) -> Result<Vec<Vec<u8>>, String> {
     paths.iter().map(|p| read(p, MAX_TICKET_TILE_BYTES)).collect()
 }
 
+fn history_request(spec: &str, pos: &str, layer: &str, node: &str, lane: &str) -> Result<history::Request, String> {
+    Ok(history::Request {
+        spec: hex(spec)?,
+        attempt: [0; 32],
+        ticket: [0; 32],
+        position: pos.parse().map_err(|_| "position")?,
+        layer: layer.parse().map_err(|_| "layer")?,
+        node: node.parse().map_err(|_| "node")?,
+        lane: lane.parse().map_err(|_| "lane")?,
+    })
+}
+fn tile_loader(path: &str) -> Result<impl FnMut(u32, u32) -> Result<Vec<u8>, String> + '_, String> {
+    let mut packed = std::collections::BTreeMap::new();
+    let directory = Path::new(path).is_dir();
+    if !directory {
+        let data = read(path, 12 + 513 * (10 + MAX_TICKET_TILE_BYTES))?;
+        let mut input = data.as_slice();
+        let header = input.split_off(..12).ok_or("truncated history set")?;
+        let count = u32::from_le_bytes(header[8..].try_into().expect("count"));
+        if &header[..8] != b"PALWHSET" || !(1..=513).contains(&count) {
+            return Err("incorrect history set header".into());
+        }
+        let mut previous = None;
+        for _ in 0..count {
+            let key = input.split_off(..10).ok_or("truncated history set entry")?;
+            let coord =
+                (u32::from_le_bytes(key[..4].try_into().expect("pos")), u32::from_le_bytes(key[4..8].try_into().expect("index")));
+            let bytes = u16::from_le_bytes(key[8..].try_into().expect("size")) as usize;
+            if bytes > MAX_TICKET_TILE_BYTES || previous.is_some_and(|prev| prev >= coord) {
+                return Err("invalid history set entry".into());
+            }
+            packed.insert(coord, input.split_off(..bytes).ok_or("truncated history opening")?.to_vec());
+            previous = Some(coord);
+        }
+        if !input.is_empty() {
+            return Err("trailing history set bytes".into());
+        }
+    }
+    Ok(move |pos, index| {
+        let name = format!("{pos}-{index}.bin");
+        if directory {
+            read(Path::new(path).join(&name).to_str().ok_or("opening path")?, MAX_TICKET_TILE_BYTES)
+                .map_err(|e| format!("{name}: {e}"))
+        } else {
+            packed.get(&(pos, index)).cloned().ok_or_else(|| format!("missing {name}"))
+        }
+    })
+}
+
 fn run() -> Result<std::process::ExitCode, String> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     let stage = match args.first().map(String::as_str) {
@@ -78,6 +128,43 @@ fn run() -> Result<std::process::ExitCode, String> {
         _ => projection::Stage::OutputProjection,
     };
     match args.as_slice() {
+        [mode, program, spec, layer] if mode == "history-targets" => {
+            for (node, width) in history::targets(&read(program, MAX_COURT_BYTES)?, &hex(spec)?, layer.parse().map_err(|_| "layer")?)?
+            {
+                println!("{node} {width}");
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, program, spec, pos, layer, node, lane] if mode == "history-indices" => {
+            let q = history_request(spec, pos, layer, node, lane)?;
+            for (pos, index) in history::preview(&read(program, MAX_COURT_BYTES)?, &q)? {
+                println!("{pos} {index}");
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, model, limit, eos, frame, spec, attempt, ticket, pos, layer, node, lane, dir, out] if mode == "prepare-history" => {
+            let mut q = history_request(spec, pos, layer, node, lane)?;
+            q.attempt = hex(attempt)?;
+            q.ticket = hex(ticket)?;
+            let data = history::prepare(
+                &TirArtifactV1::open(Path::new(model))?,
+                limit.parse().map_err(|_| "limit")?,
+                if eos == "none" { None } else { Some(eos.parse().map_err(|_| "eos")?) },
+                &read(frame, MAX_COURT_BYTES)?,
+                &q,
+                &mut tile_loader(dir)?,
+            )?;
+            write_material(out, &data)?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, params, spec, attempt, ticket, pos, layer, node, lane, dir] if mode == "check-history" => {
+            let mut q = history_request(spec, pos, layer, node, lane)?;
+            q.attempt = hex(attempt)?;
+            q.ticket = hex(ticket)?;
+            let (computed, recorded) = history::check(&read(params, MAX_COURT_BYTES)?, &q, &mut tile_loader(dir)?)?;
+            println!("lane {lane} computed {computed} recorded {recorded}");
+            return Ok(std::process::ExitCode::from(if computed == recorded { 0 } else { 2 }));
+        }
         [mode, program, spec, layer] if mode == "layer-vectors" => {
             for (input, output, width) in
                 projection::layer_vectors(&read(program, MAX_COURT_BYTES)?, &hex(spec)?, layer.parse().map_err(|_| "layer")?)?
@@ -227,6 +314,10 @@ fn run() -> Result<std::process::ExitCode, String> {
     let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
         return Err(concat!(
             "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
+            "  history-targets PROGRAM DIGEST LAYER (target node and vector width)\n",
+            "  history-indices PROGRAM DIGEST POSITION LAYER NODE LANE (preview, output last)\n",
+            "  prepare-history MODEL LIMIT EOS|none FRAME DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES PARAMS\n",
+            "  check-history PARAMS DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES\n",
             "  layer-vectors PROGRAM DIGEST LAYER lists INPUT_NODE OUTPUT_NODE OUTPUT_WIDTH candidates.\n",
             "  layer-indices, prepare-layer, check-layer take LAYER INPUT_NODE OUTPUT_NODE before the corresponding projection arguments. Targets use zero-based lanes.\n",
             "  activation-indices, prepare-activation, check-activation take the same arguments as the projection commands, with a final activation lane in place of TOKEN.\n",

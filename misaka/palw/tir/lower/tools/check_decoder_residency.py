@@ -195,6 +195,8 @@ def reseal_projection_openings(last, raw):
     nodes = {}
     altered = reseal_changed_tile(last, raw, changed_nodes=nodes)
     for proof in altered["trace_openings"]:
+        if (proof["record"], proof["position"]) != (last["trace_opening"]["record"], last["trace_opening"]["position"]):
+            continue
         if proof["index"] == index:
             proof["tile_hex"] = raw.hex()
             continue
@@ -249,6 +251,51 @@ def check_vector_fixture(work, artifact, products, generate, replay_args, run, s
     original = params.read_bytes()
     params.write_bytes(original[:-1])
     assert run(*cmd, should_pass=False).returncode == 1
+
+
+def check_history_fixture(work, artifact, products, generate, replay_args, run):
+    from export_ticket_tile import export, export_logit_program, export_record_tiles, select_opening
+    checker = "palw-check-ticket-tile"
+    desc, rec = products["decoder_spec"], products["records"][0]
+    spec = desc["digest"]
+    program, frame, params = (work / ("history." + name) for name in ["program", "frame", "params"])
+    program.write_bytes(export_logit_program(products, artifact))
+    frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
+    target, width = map(int, run(checker, "history-targets", program, spec, 0).stdout.splitlines()[0].split())
+    pos, lane = 19, width-1
+    selector = [pos, 0, target, lane]
+    def plan(position):
+        result = run(checker, "history-indices", program, spec, position, 0, target, lane)
+        return [tuple(map(int, row.split())) for row in result.stdout.splitlines()]
+    assert all(t == 0 for t, _ in plan(0))
+    coords = plan(pos)
+    # Fixture models were lowered with --max-window 16.
+    assert max(t for t, _ in coords) == pos and pos-15 <= min(t for t, _ in coords) < pos
+    multi = generate(*replay_args, *(arg for t, i in coords for arg in ("--open-trace-tile", f"0,{t},{i}")))
+    tile_dir = work / "history-tiles"
+    tile_dir.mkdir()
+    paths = [tile_dir / f"{t}-{i}.bin" for t, i in coords]
+    for status, report in [(0, multi), (2, change_projection_lane(multi, coords[-1][1], pos, lane))]:
+        for path, (t, i) in zip(paths, coords, strict=True):
+            path.write_bytes(export(select_opening(report, f"0,{t},{i}")))
+        q = [spec, rec["attempt"], report["records"][0]["work"]["ticket"], *selector]
+        if status == 0:
+            run(checker, "prepare-history", artifact, desc["max_new_tokens"], "none", frame, *q, tile_dir, params)
+        cmd = [checker, "check-history", params, *q, tile_dir]
+        assert run(*cmd, should_pass=status == 0).returncode == status
+        packed = work / "history.set"
+        data = export_record_tiles(report, 0)
+        packed.write_bytes(data)
+        assert run(*cmd[:-1], packed, should_pass=status == 0).returncode == status
+        for broken in (data[:-1], data+b"x", data[:8]+struct.pack("<I", 514)+data[12:]):
+            packed.write_bytes(broken)
+            assert run(*cmd[:-1], packed, should_pass=False).returncode == 1
+        # A valid opening from another position in this ticket cannot supply an old KV row.
+        wrong = next(file for file, coord in zip(paths, coords) if coord[0] != coords[0][0])
+        paths[0].write_bytes(wrong.read_bytes())
+        assert run(*cmd, should_pass=False).returncode == 1
+        paths[0].unlink()
+        assert paths[0].name in run(*cmd, should_pass=False).stderr
 
 
 def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, run):
@@ -601,6 +648,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     if ticket_tiles:
         from export_ticket_tile import export
         check_greedy_fixture(work, artifact, products, generate, framed_replay, run)
+        check_history_fixture(work, artifact, products, generate, framed_replay, run)
         for stage in ["projection", "activation", "layer"]:
             check_vector_fixture(work, artifact, products, generate, framed_replay, run, stage)
         path = work / "ticket-tile.bin"
