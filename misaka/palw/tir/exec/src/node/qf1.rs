@@ -106,6 +106,8 @@ pub struct GenerationTimings {
 }
 
 pub struct LocalAnswer {
+    /// Input token commitment used by the execution context.
+    pub prompt_token_ids_root: Hash64,
     /// Complete GPU kernel calls in successful positions and batches of this execution.
     pub gpu_kernels: u64,
     /// Numerical probes of the selected Metal route after admission, before executing positions.
@@ -531,6 +533,7 @@ impl<'a> LocalInstance<'a> {
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
         let answer = LocalAnswer {
+            prompt_token_ids_root: ctx.prompt_token_ids_hash,
             gpu_kernels,
             metal_kernel_checks,
             timings: GenerationTimings {

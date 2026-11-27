@@ -562,35 +562,34 @@ fn replay(
         "decode_tokens_per_s":timing.decode_after_first.and_then(|d|rate(answer.tokens.len()-1,d)),
     });
     let (_, leaves) = a.inventory_root()?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({
-            "purpose":purpose, "process_host_budget_bytes":options.host_bytes, "process_host_peak_reserved_bytes":host.as_ref().map(|p|p.usage().peak_reserved_bytes),
-            "process_storage_io":{"open":storage_delta(io_start,io_open),"execution":storage_delta(io_open,io_end)},
-            "process_memory":{"after_open":memory_open,"after_execution":memory_end},
-            "open_ms":open_millis,"execution_ms":exec_millis,"generation_timing":generation_timing,"weight_store":weights,
-            "metal_device_memory":metal_enabled.then(metal_device_memory).flatten(),
-            "metal_buffer_heap":heap_budget.map(|_|json!({
-                "budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,
-                "peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused,
-                "allocations":metal.heap_allocations,"gemv_buffer_reuses":metal.gemv_buffer_reuses,
-                "retained_gemv_heap_bytes":metal.retained_gemv_heap_bytes
-            })),
-            "gpu_required":options.gpu_required,"committed_gpu_kernels":answer.gpu_kernels,"metal_environment":metal_environment(),
-            "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
-            "metal_command_metrics": (metal_launches > 0).then(||json!({
-                "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
-                "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
-            })),
-            "metal_exp_dispatches":misaka_palw_tir_exec::fused::metal::metal_exp_dispatches(), "metal_value_dispatches":misaka_palw_tir_exec::fused::metal::metal_value_dispatches(), "metal_score_dispatches":misaka_palw_tir_exec::fused::metal::metal_score_dispatches(), "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
-            "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
-            "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
-            "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
-            "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
-            "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
-            "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
-        }))?
-    );
+    let mut report = json!({
+        "purpose":purpose, "process_host_budget_bytes":options.host_bytes, "process_host_peak_reserved_bytes":host.as_ref().map(|p|p.usage().peak_reserved_bytes),
+        "process_storage_io":{"open":storage_delta(io_start,io_open),"execution":storage_delta(io_open,io_end)},
+        "process_memory":{"after_open":memory_open,"after_execution":memory_end},
+        "open_ms":open_millis,"execution_ms":exec_millis,"generation_timing":generation_timing,"weight_store":weights,
+        "metal_device_memory":metal_enabled.then(metal_device_memory).flatten(),
+        "metal_buffer_heap":heap_budget.map(|_|json!({
+            "budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,
+            "peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused,
+            "allocations":metal.heap_allocations,"gemv_buffer_reuses":metal.gemv_buffer_reuses,
+            "retained_gemv_heap_bytes":metal.retained_gemv_heap_bytes
+        })),
+        "gpu_required":options.gpu_required,"committed_gpu_kernels":answer.gpu_kernels,"metal_environment":metal_environment(),
+        "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
+        "metal_command_metrics": (metal_launches > 0).then(||json!({
+            "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
+            "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
+        })),
+        "metal_exp_dispatches":misaka_palw_tir_exec::fused::metal::metal_exp_dispatches(), "metal_value_dispatches":misaka_palw_tir_exec::fused::metal::metal_value_dispatches(), "metal_score_dispatches":misaka_palw_tir_exec::fused::metal::metal_score_dispatches(), "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
+        "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
+        "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
+        "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
+        "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
+        "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
+        "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
+    });
+    report["prompt_token_ids_root"] = json!(answer.prompt_token_ids_root.to_string());
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 

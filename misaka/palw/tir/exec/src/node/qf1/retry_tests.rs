@@ -146,7 +146,7 @@ fn private_8b_recovers_matching_external_ticket() {
         .unwrap()
         .with_retained_trace(retained.path(), 128 << 20)
         .unwrap()
-        .with_progress_observer(|p, _| stages.lock().unwrap().push((p.phase, p.position_committed)));
+        .with_progress_observer(|p, _| stages.lock().unwrap().push((p.phase, p.position_committed, p.output_tokens_committed)));
     let job = keyed(b"MISAKA/private/QF1/replay-job/v1", class_id.as_byte_slice());
     let context = keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
     set_metal_backend(true).unwrap();
@@ -154,9 +154,9 @@ fn private_8b_recovers_matching_external_ticket() {
     let run = instance.produce_trace(&[151644, 8948], 1, 32000000, job, [0; 32], context, Some(1)).unwrap();
     assert_eq!(run.answer.cpu_retry, Some(CpuRetry { position: 1, reason: crate::fused::metal::MetalFailure::Command }));
     let stages = stages.lock().unwrap();
-    let retried: Vec<_> = stages.iter().filter(|(phase, _)| *phase == RunPhase::RetryCpu).copied().collect();
-    assert_eq!(retried, [(RunPhase::RetryCpu, 1)]);
-    assert_eq!(stages.last(), Some(&(RunPhase::ResultReady, 2)));
+    let retried: Vec<_> = stages.iter().filter(|(phase, _, _)| *phase == RunPhase::RetryCpu).copied().collect();
+    assert_eq!(retried, [(RunPhase::RetryCpu, 1, 0)]);
+    assert_eq!(stages.last(), Some(&(RunPhase::ResultReady, 2, 1)));
     assert_eq!(run.answer.tokens, [43323]);
     assert_eq!(Hash64::from_bytes(run.answer.z).to_string(), source["readout_z"]);
     for (i, r) in run.roots.iter().enumerate() {

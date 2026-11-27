@@ -294,7 +294,10 @@ position flushes a partial page. Each row keeps its own checksum. The
 The progress stream includes `kv_io` from pager initialization through the
 terminal event. Byte and page counts include tentative operations performed
 before a retry. The committed position advances only after successful
-execution. Runs without a pager report null.
+execution. Runs without a pager report null. The CLI also reports
+`output_tokens_committed` from the first decision through sealing, alongside
+the requested `decode_limit`. The final report includes the execution
+context’s `prompt_token_ids_root` so results can be matched by input.
 [CPU replay progress and final counters](../../../evidence/palw/pgm1-qf1-runtime/live-kv-io.json)
 
 With a stated weight budget and at least two positions in the effective batch,
