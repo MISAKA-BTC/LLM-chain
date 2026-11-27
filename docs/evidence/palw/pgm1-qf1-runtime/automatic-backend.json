@@ -20,5 +20,19 @@
         101902
       ]
     }
-  ]
+  ],
+  "worker_manifest": {
+    "schema": "misaka.palw.fp-v3-manifest.v1",
+    "tokenizer_id": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+    "shape_profile_id": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+    "n_ctx": 8193,
+    "vocab": 151936
+  },
+  "worker_environment": {
+    "MISAKA_PALW_TIR_BACKEND": "auto",
+    "MISAKA_PALW_TIR_HOST_BUDGET_BYTES": "2147483648",
+    "MISAKA_PALW_TIR_METAL_BUFFER_BYTES": "1048576",
+    "MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES": "67108864",
+    "MISAKA_PALW_NETWORK_ID": "testnet-12"
+  }
 }
