@@ -249,3 +249,19 @@ So the executor API and its identity tests ship; the duty keeps its executor.
 * **Promotion**: a row hot enough to be worth pinning is still an LRU entry.
 * **The evaluation executor on the typed backend**, which would make RFC-0004's adjacent same-item
   tasks a lockstep batch (§8).
+
+## 10. Standalone host reservations across processes
+
+On Linux and macOS, cooperating QF1 processes can share a host budget. Give every
+process the same existing writable directory on a local filesystem and the same
+byte limit. For example, pass `--host-pool-dir /srv/palw/pools --host-budget-bytes
+2147483648` to `qf1-8b-artifact replay` or `trace`. For `palw-tir-fp-worker`,
+set `MISAKA_PALW_TIR_HOST_POOL_DIR` and `MISAKA_PALW_TIR_HOST_BUDGET_BYTES`.
+A confined worker needs write access to the directory.
+
+The first process sets the capacity in a private `pgm1-host-pool-v1` subdirectory.
+Keep that directory in place for the lifetime of every participating worker.
+Artifact placement and execution each acquire a reservation before allocation.
+A live file lock owns each reservation. After a process exits, the next admission
+can reclaim its records. The per-process peak counter reports that process's
+reservations. System page cache and other programs' memory use are outside this pool.

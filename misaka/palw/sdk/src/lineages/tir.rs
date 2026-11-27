@@ -52,6 +52,19 @@ pub fn standalone_memory_limits(
     metal: bool,
     heap: Option<u64>,
 ) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    standalone_memory_limits_with_pool(host, metal, heap, None)
+}
+
+/// Optionally share placement and execution reservations with cooperating standalone processes.
+pub fn standalone_memory_limits_with_pool(
+    host: Option<std::num::NonZeroU64>,
+    metal: bool,
+    heap: Option<u64>,
+    directory: Option<&std::path::Path>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    if directory.is_some() && host.is_none() {
+        return Err("shared host pool requires a host budget".into());
+    }
     if !metal && heap.is_some() {
         return Err("Metal buffer budget requires the metal backend".into());
     }
@@ -63,7 +76,12 @@ pub fn standalone_memory_limits(
             set_metal_buffer_budget(bytes)?;
         }
     }
-    host.map(misaka_palw_tir_exec::node::memory::ProcessMemoryBudget::install).transpose()
+    use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
+    host.map(|cap| match directory {
+        Some(dir) => ProcessMemoryBudget::install_shared(cap, dir),
+        None => ProcessMemoryBudget::install(cap),
+    })
+    .transpose()
 }
 
 pub use misaka_palw_tir_exec::node::tir_full_tree_storage_need_v1;

@@ -1,0 +1,42 @@
+{
+  "scope": "Concurrent private QF1 8B Original producers sharing a local host pool",
+  "baseline": "host-budget.json",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "32000000",
+    "67108864",
+    "metal",
+    "12800",
+    "294912",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--retain",
+    "<private-directory>",
+    "67108864",
+    "--progress-ms",
+    "100",
+    "--host-budget-bytes",
+    "<budget_bytes>",
+    "--host-pool-dir",
+    "<shared-directory>"
+  ],
+  "budget_bytes": 1564617851,
+  "first_exit": 0,
+  "peak_reserved_bytes": 1564617851,
+  "first_ticket": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+  "contender_exit": 1,
+  "contender_reason": "shared TIR host pool requested 67108864 bytes, 0 available of 1564617851",
+  "contender_retained_generations": 0,
+  "crash_recovery_test": "node::memory::shared_budget::tests::workers_share_capacity_and_recover_after_process_death",
+  "crash_recovery_result": "7 bytes in a child process and 4 bytes in its parent saturate an 11-byte pool. One further byte is refused. Killing the child makes exactly 7 bytes available to the parent.",
+  "composite_race_test": "a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candidate_runs",
+  "platform": "macOS"
+}

@@ -53,6 +53,7 @@ mod linux;
 /// | `MISAKA_PALW_ARTIFACT` | the A16 / Qwen3.6 free-prompt workers' pinned artifact |
 /// | `MISAKA_PALW_TOKENIZER` | the free-prompt worker's tokenizer |
 /// | `MISAKA_PALW_TIR_HOST_BUDGET_BYTES` | standalone TIR host reservation limit |
+/// | `MISAKA_PALW_TIR_HOST_POOL_DIR` | optional shared local directory for host reservations |
 /// | `MISAKA_PALW_TIR_METAL_BUFFER_BYTES` | unified Metal heap limit |
 /// | `MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES` | optional local weight residency budget |
 /// | `MISAKA_PALW_TIR_PROJECTION_CACHE_BYTES` | optional projection cache within the weight budget |
@@ -95,6 +96,7 @@ pub const PALW_WORKER_ENV_ALLOWLIST: &[&str] = &[
     "MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES",
     "MISAKA_PALW_TIR_PROJECTION_CACHE_BYTES",
     "MISAKA_PALW_TIR_HOST_BUDGET_BYTES",
+    "MISAKA_PALW_TIR_HOST_POOL_DIR",
     "MISAKA_PALW_TIR_METAL_BUFFER_BYTES",
     "MISAKA_PALW_TIR_BACKEND",
     "MISAKA_PALW_TIR_CLASS_ID",
@@ -922,6 +924,7 @@ mod tests {
             ("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES", "65536"),
             ("MISAKA_PALW_TIR_PROJECTION_CACHE_BYTES", "32768"),
             ("MISAKA_PALW_TIR_HOST_BUDGET_BYTES", "1073741824"),
+            ("MISAKA_PALW_TIR_HOST_POOL_DIR", "/srv/palw/worker-pool"),
             ("MISAKA_PALW_TIR_METAL_BUFFER_BYTES", "1048576"),
             // Everything below is what the finding is about.
             ("SSH_AUTH_SOCK", "/private/tmp/ssh-agent.sock"),
@@ -946,6 +949,7 @@ mod tests {
             ("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES", "65536"),
             ("MISAKA_PALW_TIR_PROJECTION_CACHE_BYTES", "32768"),
             ("MISAKA_PALW_TIR_HOST_BUDGET_BYTES", "1073741824"),
+            ("MISAKA_PALW_TIR_HOST_POOL_DIR", "/srv/palw/worker-pool"),
             ("MISAKA_PALW_TIR_METAL_BUFFER_BYTES", "1048576"),
             ("TZ", "UTC"),
         ]

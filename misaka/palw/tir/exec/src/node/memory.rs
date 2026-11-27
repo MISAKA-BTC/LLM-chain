@@ -3,6 +3,8 @@
 //! Requested-storage envelopes are operational policy, not measured RSS/fee proofs.
 
 mod process_budget;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod shared_budget;
 pub use process_budget::{ProcessMemoryBudget, ProcessMemoryUsage};
 
 use std::sync::{Arc, OnceLock};

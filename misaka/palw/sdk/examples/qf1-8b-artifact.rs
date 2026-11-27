@@ -159,6 +159,7 @@ struct RunOptions<'a> {
     metal_bytes: Option<u64>,
     projection_cache: Option<std::num::NonZeroU64>,
     host_bytes: Option<std::num::NonZeroU64>,
+    host_pool: Option<&'a Path>,
     expected: Option<(u32, [u8; 32])>,
 }
 
@@ -179,6 +180,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, bytes, rest @ ..] if flag == "--body-spool-bytes" && options.body_bytes.is_none() => {
                     options.body_bytes = Some(bytes.parse()?);
+                    rest
+                }
+                [flag, dir, rest @ ..] if flag == "--host-pool-dir" && options.host_pool.is_none() => {
+                    options.host_pool = Some(Path::new(dir));
                     rest
                 }
                 [flag, bytes, rest @ ..] if flag == "--host-budget-bytes" && options.host_bytes.is_none() => {
@@ -300,7 +305,7 @@ fn replay(
         None => TirResidencyPolicyV1::PageCache,
     };
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
-    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits(options.host_bytes, metal_enabled, options.metal_bytes)?;
+    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool)?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
     let io_start = process_storage_io();
     let start = std::time::Instant::now();
@@ -640,8 +645,8 @@ fn main() -> Result<()> {
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--storage <archive-parent>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",

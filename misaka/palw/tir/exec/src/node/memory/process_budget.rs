@@ -14,12 +14,16 @@ pub struct ProcessMemoryUsage {
 
 pub struct ProcessMemoryBudget {
     capacity: u64,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    shared: Option<super::shared_budget::SharedBudget>,
     usage: Mutex<ProcessMemoryUsage>,
 }
 
 struct Reservation {
     pool: Arc<ProcessMemoryBudget>,
     bytes: u64,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    _shared: Option<tempfile::NamedTempFile>,
 }
 
 impl Drop for Reservation {
@@ -31,7 +35,12 @@ impl Drop for Reservation {
 
 impl ProcessMemoryBudget {
     pub(in crate::node) fn local(capacity: u64) -> Arc<Self> {
-        Arc::new(Self { capacity, usage: Mutex::default() })
+        Arc::new(Self {
+            capacity,
+            usage: Mutex::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            shared: None,
+        })
     }
 
     /// Install once, before opening models or starting execution threads.
@@ -40,7 +49,24 @@ impl ProcessMemoryBudget {
     /// The snapshot measures outstanding reservations, not resident pages.
     /// Refuse to replace an existing host ledger.
     pub fn install(capacity: NonZeroU64) -> Result<Arc<Self>, String> {
-        let pool = Self::local(capacity.get());
+        Self::install_pool(Self::local(capacity.get()))
+    }
+
+    /// Share the same total capacity with standalone workers using this directory.
+    pub fn install_shared(capacity: NonZeroU64, directory: &std::path::Path) -> Result<Arc<Self>, String> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let shared = super::shared_budget::SharedBudget::open(directory, capacity.get()).map_err(|e| e.to_string())?;
+            Self::install_pool(Arc::new(Self { capacity: capacity.get(), shared: Some(shared), usage: Mutex::default() }))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (capacity, directory);
+            Err("shared standalone host pool requires Linux or macOS".into())
+        }
+    }
+
+    fn install_pool(pool: Arc<Self>) -> Result<Arc<Self>, String> {
         let callback = pool.clone();
         let reserver = HostReserver {
             executor: Arc::new(move |role, _, _, bytes| callback.reserve(role, bytes)),
@@ -59,9 +85,16 @@ impl ProcessMemoryBudget {
         if bytes > free {
             return Err(format!("TIR host budget refused {role}: requested {bytes} bytes, {free} available of {}", self.capacity));
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let shared = self.shared.as_ref().map(|p| p.reserve(bytes)).transpose().map_err(|e| format!("{role}: {e}"))?;
         usage.reserved_bytes += bytes;
         usage.peak_reserved_bytes = usage.peak_reserved_bytes.max(usage.reserved_bytes);
-        Ok(Box::new(Reservation { pool: self.clone(), bytes }))
+        Ok(Box::new(Reservation {
+            pool: self.clone(),
+            bytes,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            _shared: shared,
+        }))
     }
 
     pub fn usage(&self) -> ProcessMemoryUsage {

@@ -163,7 +163,8 @@ fn run() -> Result<(), String> {
         .transpose()?;
     let backend = std::env::var_os("MISAKA_PALW_TIR_BACKEND").unwrap_or_else(|| "cpu".into());
     let metal = misaka_palw_sdk::lineages::tir::select_standalone_backend(backend.to_str().ok_or("invalid MISAKA_PALW_TIR_BACKEND")?)?;
-    misaka_palw_sdk::lineages::tir::standalone_memory_limits(host, metal, heap)?;
+    let shared = std::env::var_os("MISAKA_PALW_TIR_HOST_POOL_DIR").map(PathBuf::from);
+    misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(host, metal, heap, shared.as_deref())?;
 
     let args: Vec<_> = std::env::args().skip(1).collect();
     let flag = |name| args.windows(2).find(|pair| pair[0] == name).map(|pair| pair[1].as_str());
