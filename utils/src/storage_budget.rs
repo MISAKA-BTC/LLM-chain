@@ -681,7 +681,7 @@ impl StorageBudget {
         for r in reclaimers {
             let request = match mode {
                 ReclaimMode::UnderPressure { need } => {
-                    let remaining = initial.headroom.saturating_add(need).saturating_sub(headroom);
+                    let remaining = need.saturating_sub(headroom.saturating_sub(initial.headroom));
                     if remaining == 0 { break; }
                     ReclaimMode::UnderPressure { need: remaining }
                 }
