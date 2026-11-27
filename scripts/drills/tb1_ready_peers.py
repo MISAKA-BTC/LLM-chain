@@ -58,7 +58,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     paid.checkpoint = open_before_original(paid, resume, generator)
                 else:
                     paid.checkpoint = open_checkpoint(paid, resume)
-                paid.data_root = resume
+                paid.data_root = Path(paid.checkpoint.get('dataRoot',str(resume)))
+                paid.evidence_root = resume
             paid.plan_run(generator)
             compare_reader = None
             if paid.job.get('launch_award'):
@@ -90,7 +91,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
     if maturity_schedule:
         require(not resume and quorum and profile == 'tb1-short-v1', 'maturity schedule requires fresh short-profile quorum')
     work.mkdir(mode=0o700)
-    config = (resume or work) / 'config'
+    config = (paid.data_root if paid else (resume or work)) / 'config'
     data_root = paid.data_root if paid else work
     if paid and paid.checkpoint:
         cut = paid.checkpoint

@@ -134,6 +134,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                     advance(None)
                 time.sleep(0.25)
 
+        restored_original = None
         def submit(stage, client, built):
             packet = built.get('result', built)
             txs = packet['transactions']
@@ -144,7 +145,17 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 # This durable boundary precedes any RPC publication. A failed
                 # inference can safely restart up to here without another ticket.
                 save('original-signed.json', built)
-            ids = [client.call('submitTransaction', {'transaction':tx, 'allowOrphan':False})['transactionId'] for tx in txs]
+            pool = []
+            if stage == 'original' and restored_original:
+                entries = client.call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))['mempoolEntries']
+                pool = [entry['transaction'] for entry in entries]
+            def submit_missing(tx):
+                fields = ('version','inputs','outputs','lockTime','subnetworkId','gas','payload')
+                matched = [p for p in pool if all(tx.get(k) == p.get(k) for k in fields)]
+                if matched:
+                    return matched[0]['verboseData']['transactionId']
+                return client.call('submitTransaction', {'transaction':tx, 'allowOrphan':False})['transactionId']
+            ids = [submit_missing(tx) for tx in txs]
             save(stage + '-submitted.json', {'before': before, 'transactionIds': ids, 'packet': built})
             if advance:
                 advance(ids[-1])
@@ -183,17 +194,44 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                     shutil.copyfile(prior/name, args.output/name)
                 current = block_read(clients[0],tip,transactions=True)
                 require(json.loads(close_file.read_text())['header']['hash'] == close, 'retained close body changed')
+                if checkpoint.get('signedOriginal'):
+                    restored_original = json.loads(Path(checkpoint['signedOriginal']).read_text())
+                    require(restored_original['close'] == close and restored_original['result']['won'], 'saved signed Original mismatches close')
                 def has_original(txs):
-                    return any(tx.get('payload','').startswith(b'TB1ORG01'.hex()) for tx in txs)
+                    allowed = [] if not restored_original else [tx['payload'] for tx in restored_original['result']['transactions']]
+                    return any(tx.get('payload','').startswith(b'TB1ORG01'.hex()) and tx['payload'] not in allowed for tx in txs)
                 require(not has_original(current['transactions']), 'unapplied selected tip carries an Original')
                 for c in clients:
                     pool = c.call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))
                     require(not has_original([e['transaction'] for e in pool['mempoolEntries']]), 'pending Original in reopened mempool')
-                native = [from_state(c, tip, '--read-paid-before-original', current['header']['palwStateRoot'], close_file, slot,
+                if restored_original and any(t['payload'] == restored_original['result']['transactions'][0]['payload'] for t in current['transactions']):
+                    # Its predecessor state has not folded the already selected Original.
+                    receipts = [from_state(c,tip,'--read-paid-before-original',current['header']['palwStateRoot'],close_file,slot,
+                                           checkpoint['registrationKey'],checkpoint['freeze'],args.output/'close-request.json') for c in clients]
+                    require(all(r == receipts[0] and r['close'] == close for r in receipts), 'selected close differs before Original')
+                    advance(None)
+                    tip = common_tip()
+                    current = block_read(clients[0],tip,transactions=True)
+                known = None if not restored_original else from_state(clients[0],tip,'--read-paid-qf1',close,restored_original['result']['claim'])
+                if known and known['original']:
+                    accepted = known['original'][0]
+                    block = block_read(clients[0],accepted,transactions=True)
+                    payloads = {t['payload'] for t in block['transactions']}
+                    require(all(t['payload'] in payloads for t in restored_original['result']['transactions']), 'selected Original carriers differ')
+                    original_block = save('original-block.json',block)
+                    claim,attempt = restored_original['result']['claim'],restored_original['attempt']
+                    work = None
+                    save('original-signed.json',restored_original)
+                    included = {t['payload']:t['verboseData']['transactionId'] for t in block['transactions']}
+                    save('original-submitted.json',dict(before=block['verboseData']['selectedParentHash'],
+                         transactionIds=[included[t['payload']] for t in restored_original['result']['transactions']],packet=restored_original))
+                else:
+                    claim = original_block = work = attempt = None
+                if original_block is None:
+                    native = [from_state(c, tip, '--read-paid-before-original', current['header']['palwStateRoot'], close_file, slot,
                                      checkpoint['registrationKey'],checkpoint['freeze'],args.output/'close-request.json') for c in clients]
-                require(all(r == native[0] and r['close'] == close for r in native), 'reopened paid slot differs')
-                save('before-original-resume.json',dict(tip=tip, receipt=native[0]))
-                claim = original_block = work = attempt = None
+                    require(all(r == native[0] and r['close'] == close for r in native), 'reopened paid slot differs')
+                    save('before-original-resume.json',dict(tip=tip, receipt=native[0]))
             else:
                 close, slot, claim, attempt = (checkpoint[k] for k in ('close','slot','claim','attempt'))
                 certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
@@ -239,7 +277,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             return save(stage+'-consumers.json',dict(selectedChild=tip, opening=opening, consumers=row))
 
         for stage, client, template in [('original',clients[0],args.original),('replay',clients[1],args.replay),('final',clients[0],args.final)]:
-            if resume and resume[1].get('stage') != 'before-original' and stage == 'original':
+            if resume and original_block is not None and stage == 'original':
                 continue
             spec = json.loads(template.read_text())
             require(spec['operation']['stage'] == stage, 'request selects another paid stage')
@@ -262,7 +300,12 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 seeds = spec['operation'].pop('panel_seeds')
                 spec['operation']['panel_seed'] = seeds[audit['draw'][0]]
             save(stage + '-before.json', audit)
-            built = from_state(client, tip, '--execute-paid-qf1', save(stage + '-request.json',spec))
+            request = save(stage + '-request.json',spec)
+            if stage == 'original' and restored_original:
+                require(restored_original['certificate'] == audit['certificate'], 'signing certificate changed')
+                built = restored_original
+            else:
+                built = from_state(client, tip, '--execute-paid-qf1', request)
             if stage == 'original' and built.get('won') is False:
                 save('result.json', built)
                 raise SystemExit(3)

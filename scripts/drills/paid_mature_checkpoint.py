@@ -22,7 +22,7 @@ def digest(path):
         return h.hexdigest()
 
 
-def journal_cut(root):
+def journal_cut(root, evidence):
     roots = [root/'config']
     for n in range(3):
         peers = list((root/f'db-{n}').glob('*/palw-panel'))
@@ -36,10 +36,10 @@ def journal_cut(root):
             if path.is_file():
                 files[str(path.relative_to(root))] = digest(path)
     for name in ('clock/clock.json','paid-bootstrap.json'):
-        files[name] = digest(root/name)
+        files[name] = digest(evidence/name)
     for name in RETAINED:
-        path = root/'paid-final'/name
-        files[str(path.relative_to(root))] = digest(path)
+        path = evidence/'paid-final'/name
+        files[str(path.relative_to(evidence))] = digest(path)
     return files
 
 
@@ -51,7 +51,7 @@ def job_terms(job):
 
 def seal(paid, result):
     root = paid.work
-    checkpoint = dict(version=1, root=str(root), terms=job_terms(paid.job), journals=journal_cut(root),
+    checkpoint = dict(version=1, root=str(root), dataRoot=str(paid.data_root), terms=job_terms(paid.job), journals=journal_cut(paid.data_root,root),
                       bootstrap=result['bootstrap'], state=result['matureState'], meta=result['nodeMeta'],
                       clockMs=result['clockMs'], initialTip=result['matureState']['tip'])
     publish(root/'paid-mature-checkpoint.json', checkpoint)
@@ -69,7 +69,9 @@ def open_checkpoint(paid, source):
     require(manifest['bootstrap'] == json.loads((root/'paid-bootstrap.json').read_text()), 'retained paid bootstrap receipt changed')
     require(manifest['terms'] == job_terms(paid.job), 'signed paid job terms, tokenizer, or input differ')
     require(not paid.job.get('stop_at_mature'), 'resume must continue past the sealed boundary')
-    require(manifest['journals'] == journal_cut(root), 'retained evidence or signing journals changed since the clean stop')
+    data_root = Path(manifest.get('dataRoot',str(root))).resolve(strict=True)
+    require(data_root.stat().st_dev == root.stat().st_dev, 'original DB outside reserved volume')
+    require(manifest['journals'] == journal_cut(data_root,root), 'retained evidence or signing journals changed since the clean stop')
     return manifest
 
 
@@ -96,13 +98,24 @@ def open_before_original(paid, source, generator):
             'retained job has already entered the signing or submission stage')
     clock_dir = root / 'clock'
     lineage = root/'paid-pre-original-session.json'
+    signed = None
     if lineage.exists():
         prior = json.loads(lineage.read_text())
         require(prior['close'] == close, 'last run belongs to a different paid close')
         clock_dir = Path(prior['clock'])
         old_output = clock_dir.parent/'paid-final'
-        require(not any((old_output/n).exists() for n in ('original-signed.json','original-submitted.json','result.json')),
-                'latest run has a signed Original, publication receipt, or terminal result')
+        require(not any((old_output/n).exists() for n in ('replay-request.json','final-request.json','result.json')),
+                'latest run advanced beyond Original or has a terminal result')
+        signed_file = old_output/'original-signed.json'
+        if signed_file.exists():
+            signed = str(signed_file)
+        else:
+            signed = prior.get('signedOriginal')
+        if signed:
+            packet = json.loads(Path(signed).read_text())
+            require(packet['close'] == close and packet['result']['won'] and len(packet['result']['transactions']) == 3,
+                    'saved signed Original differs from paid close')
+        require(signed or not (old_output/'original-submitted.json').exists(), 'cannot recover an unknown signed Original')
     clock = json.loads((clock_dir/'clock.json').read_text())
     require(clock['genesis'] == receipt['genesis'], 'retained clock belongs to another chain')
     # The last permit names an actual agreed parent. A validated successor may
@@ -137,4 +150,4 @@ def open_before_original(paid, source, generator):
                 panelKeys=replay['panel_seeds'], split=json.loads((config/'paid/split.json').read_text())))
     return dict(bootstrap=receipt, meta=meta, clockMs=clock['timestampMs'], initialTip=anchor, state=dict(stage='before-original',
                 tip=anchor, genesis=receipt['genesis'], close=close, slot=submitted['slot'], registrationKey=submitted['registrationKey'],
-                freeze=submitted['freeze']))
+                freeze=submitted['freeze'], signedOriginal=signed))

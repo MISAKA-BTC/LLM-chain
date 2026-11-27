@@ -215,11 +215,16 @@ class PaidBootstrap:
             import tempfile
             lineage = self.data_root/'paid-pre-original-session.json'
             with tempfile.NamedTemporaryFile(dir=self.data_root, mode='w', delete=False) as f:
-                json.dump(dict(close=cut['state']['close'],clock=str(self.work/'clock'),tip=cut['initialTip']),f)
+                json.dump(dict(close=cut['state']['close'],clock=str(self.work/'clock'),tip=cut['initialTip'],signedOriginal=cut['state'].get('signedOriginal')),f)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(f.name,lineage)
-        main(argv, advance, resume=(self.data_root/'paid-final', cut['state']))
+        if self.job.get('stop_at_mature'):
+            with (self.work/'paid-bootstrap.json').open('x') as stream:
+                json.dump(receipt,stream)
+        reached = main(argv, advance, resume=(self.evidence_root/'paid-final', cut['state']), stop_at_mature=self.job.get('stop_at_mature',False))
+        if reached:
+            return dict(bootstrap=receipt, matureState=reached, nodeMeta=cut['meta'])
         return dict(**{**receipt, 'testKind':('retained-pre-original' if cut['state'].get('stage') == 'before-original' else 'retained-native-maturity'), 'rpcPorts':ports,
                        'resumeTip':cut['initialTip'], 'maxTotalBlue':self.max_total_blue},
                     result=json.loads((result/'result.json').read_text()))
