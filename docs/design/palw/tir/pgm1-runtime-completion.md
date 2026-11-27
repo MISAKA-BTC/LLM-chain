@@ -27,7 +27,7 @@ Miner・Panel・計算検証担当 Validator は同じ不変のモデル仕様�
 | --- | --- | --- |
 | Qwen3-8B の固定スケール QF1 | CPU・Metal、低 RAM、四 Root・Ticket、Stop・End の局所検査。最大生成長の一致を確認。 | private QF1 の署名済み EXEC と選出 Panel を三ピアで接続。公開状態は REVIEW_HOLD。 |
 | SmolLM2-135M-Instruct | HF 取り込み、CPU 生成と予算付き Metal Panel、四 Root・Ticket、モデル非保有 Court、バッチ再開。 | ローカルの固定 target 判定まで確認。共通 EXEC による採用・発効後の結合試験が残る。 |
-| SmolLM2-360M-Instruct | 同じ取り込み・worker・局所 Readout 検査の経路で別サイズを実行。低 RAM での再変換と採掘入力の FP32 比較を実施。 | 135M と異なる descriptor を使用。採用・発効・受賞が未確認。 |
+| SmolLM2-360M-Instruct | 同じ取り込み・worker・局所 Readout 検査の経路で別サイズを実行。低 RAM での再変換と採掘入力の FP32 比較を実施。 | 135M と異なる descriptor で、Ticket と固定 target の等値による落選・EOS 開示も確認。採用・発効・受賞が未確認。 |
 | tiny_mixtral_ja_instruction | top-2 ルーティングを含む CPU・Metal 再実行、選択 expert の局所検査、四 Root・Ticket、バッチ再開。 | ローカルの固定 target 判定まで確認。共通 EXEC の結合試験が残り、短答の品質測定は 0/6。 |
 
 QF1 の残差スケールをタイル別にした composite 候補は別 class として品質測定した。下記の候補試験・品質試験・三ピア実行に、対象モデル・数値形式・入力条件ごとの個別結果を収録する。
@@ -480,6 +480,8 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
 
 8,192 入力・生成上限 1 の実 QF1 8B は、M1 Max で 1 トークンを生成し LIMIT で停止した。実行時間は 7 時間 1 分 45 秒、うち Merkle 封印は 85.45 秒。実行時のホスト予約ピークは 3,523,695,396 バイトで、KV ファイルの実割当は 1,207,959,552 バイト。参照 codec で入力・回答・Readout の三つの Root と Ticket が一致し、TRACE 142,084,566 件は実長からの計画と一致した。TRACE Root 自体の別プロセス再実行との一致は引き続き確認する。[8,192 入力の実測](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json)
 
+7,169 入力・生成上限 1,024 の実 QF1 8B は、8,192 位置を処理して 1,024 token を生成し、LIMIT で停止した。M1 Max で生成・封印に 9 時間 11 分 25 秒を要した。Python 参照実装で Input・Answer・Readout の三 Root と Ticket を再構成した。実長から求めた TRACE は 144,656,389 件で生成側と一致した。生成に使った版の plan には内訳がないため、同じ artifact・長さで後続版の plan を使い、両バイナリのハッシュを記録した。TRACE Root を含む四 Root の全面再実行は別プロセスで確認する。[合計位置上限の計測値と照合結果](../../../evidence/palw/pgm1-qf1-runtime/max-combined-8192.json)
+
 低 RAM 構成（host 2 GiB、重み 64 MiB、Metal heap 1 MiB）では、生成側・Panel、CPU・Metal、初回・再使用の全 8 実行が同じ参照値に一致した。2 入力・3 生成の短い測定で、生成側の初回は CPU 67.53 秒、Metal 18.61 秒、重み再使用時は CPU 57.75 秒、Metal 19.29 秒。Panel の重み再使用時は CPU 76.84 秒、Metal 17.21 秒。別試験が同じ実機で動作しており、GPU 自動選択を有効にするための単独性能試験は別扱いとする。[実行別の計測値](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json)
 
 全投影重みを置ける構成（host 22 GiB、重み 10 GiB、Metal heap 8 GiB、KV はファイル）でも全 8 実行が同じ参照値に一致した。重み再使用時、生成側の保存完了まで CPU 114.09 秒・Metal 8.02 秒、Panel 全面再実行は CPU 69.63 秒・Metal 8.43 秒。実行中に Metal が予約した heap のピークは 7,568,130,048 バイト。ほかのジョブの同時実行と、2 入力・3 生成という短い workload を含む測定条件である。[常駐構成の実行別記録](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)
@@ -490,7 +492,7 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
 | --- | --- | --- |
 | CPU・GPU・低 RAM で同じ Original を得る | QF1 8B の 33 入力・2 判断で Metal が生成した Original を独立 CPU プロセスが全面再実行した。[入力・出力と照合結果](../../../evidence/palw/pgm1-qf1-runtime/33-token-original.json) | 上限入力・合計位置上限でも TRACE Root の一致を確認する。 |
 | position の中断・再実行、資料の保持 | Metal コマンド失敗後の同一位置からの再試行と、保存途中でプロセスを終了した後の確定済み資料の開示を確認した。[Metal 再試行](../../../evidence/palw/pgm1-qf1-runtime/metal-position-retry.json)・[保存世代の復旧](../../../evidence/palw/pgm1-qf1-runtime/restart-recovery.json) | 上限実走の結果と短時間の障害注入試験を個別に評価する。 |
-| 最大生成と最大入力 | 1 入力・1,024 判断は独立再実行済み。8,192 入力・1 判断は生成側と参照 codec の照合済み。[最大生成](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)・[最大入力](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json) | 8,192 入力の全面再実行、および 7,169 入力・1,024 判断の生成と全面再実行。 |
+| 最大生成と最大入力 | 1 入力・1,024 判断は独立再実行済み。8,192 入力・1 判断は生成側と参照 codec の照合済み。[最大生成](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)・[最大入力](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json) | 7,169 入力・1,024 判断も生成・参照 codec 照合済み。両方の上限条件で TRACE Root の独立再実行結果を確認する。 |
 | 元 claim に結び付く Court 資料 | Stop と End は独立プロセスで開示・検査し、改変した資料、異なる Ticket、期限切れを拒否した。[開示結果](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json) | 別試行・異なる D・異なる位置の opening 拒否も確認した。固定 QF1 の StateMap 全 37 役と KV の書き込み元を照合し、誤った StateMap・KV・Stop・TRACE 件数を再封印した世代で検出した。公開 Court での受理・裁定はチェーン担当の検証範囲。[再封印した各ケース](../../../evidence/palw/pgm1-qf1-runtime/registered-kv-and-state-map.json)[試行間の検査](../../../evidence/palw/pgm1-qf1-runtime/cross-attempt-openings.json) |
 | 選出された Panel が元の EXEC と Original を再実行 | 三ピア試験で選出された 2 ピアがそれぞれ外部 worker を起動し、111 入力・3 判断の同じ Original を再実行。両ピアとも CPU と署名対象が一致し、応答の受付は DAA 27。[照合結果](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.json)・[実行ログ](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.txt.zst) | 生成側も外部 worker で実行し、保存世代と Stop・End 開示を三ピアで確認済み。この試験の範囲は異議なしの private QF1。[生成・再実行の試験結果](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json) |
 | 実用速度と自動 GPU 選択 | M1 Max の producer と Panel で、常駐・低 RAM の初回・再使用を測定した。[常駐](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)・[低 RAM](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json) | 同時負荷のある短時間測定から用途別期限への適合や他の機材の性能を確定しない。 |

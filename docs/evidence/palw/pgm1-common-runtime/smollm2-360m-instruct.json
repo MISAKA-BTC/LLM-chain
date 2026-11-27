@@ -237,5 +237,69 @@
     ],
     "answer": "The capital of France is Paris.",
     "stop": "EOS"
+  },
+  "fixed_target_trial": {
+    "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+    "runtime_sha256": "9c99c0f699475fbcf0da782114477fa143bd16ab021780af05470dc5da12b783",
+    "producer_seconds": 99.979,
+    "panel_seconds": 54.623,
+    "producer_peak_rss_bytes": 497729536,
+    "panel_peak_rss_bytes": 186122240,
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "material_and_check_seconds": 0.005
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 8960,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "wrong_ticket_exit": 1,
+      "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
+      "material_and_check_seconds": 0.017
+    },
+    "readout_sha256": "baed551fb6601b73c0817d1e4374b46192414bedaf678fc514a1a6693bc936fe",
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 102,
+        "output_ids": [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            120,
+            110
+          ],
+          "fixed_target_decimal": "34780214683523134352542888870281338320580030386872698931920727684391479430719",
+          "roots": [
+            "a1905eed1ecaaccbecd91d018471a32f559175183ac04f9a404a154ae97df0f1567d12c86069aaa9e6285a93fdddfdebf084e402bc76e7befea959fee436c219",
+            "fdbbcbe9e6c139b3d6c0f143eeda14b20839f52533b1ed5f2c9785a1ab2500924932cf3ff1c4f64826315e8409349a48989e38ca582e0ed9a47e0428da2c82c3",
+            "34b7e9957b1faa53fadc0a4ca231fa7a940894b43ecd7495335e7482a53594333c9b8a6d23e7459c5d1eec5c678bb9667e1e72645513bce237cb50454016aed3",
+            "b587c90810c90cc1b94734ba764fb66a1803dd461e3470be73cb5c3be0ff5d981566d0088e293e68e8d17a428f86275578f85fe3f02de10fcb587cfe1a7e8022"
+          ],
+          "stop": "EOS",
+          "ticket": "4ce4e7664376afdee0fa998f563d1ebab89a3c8b72680eba54faeb5327fa4e3f",
+          "ticket_meets_target": false
+        }
+      }
+    ]
   }
 }
