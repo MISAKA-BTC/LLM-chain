@@ -130,7 +130,8 @@ class PaidBootstrap:
                 json.dump(body,out)
             argv.extend(['--'+name,str(path)])
         receipt = dict(genesis=meta['genesis'], admissionBlocks=self.blocks, classAdmission=ready, rpcPorts=ports,
-                       holderCount=4, preparationChild=prepared_child, feeSplit=paid['split']['id'], splitAcceptingDaa=self.split_daa)
+                       holderCount=4, verifierBonds=[s["bond"] for s in paid["floorSeats"]], producerBond=paid["floorSeats"][5]["bond"],
+                       preparationChild=prepared_child, feeSplit=paid['split']['id'], splitAcceptingDaa=self.split_daa)
         with (self.work / 'paid-bootstrap.json').open('x') as out:
             json.dump(receipt,out)
         main(argv, advance)

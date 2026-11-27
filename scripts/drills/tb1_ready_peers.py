@@ -133,10 +133,15 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
             if paid:
-                seat = meta['paid']['floorSeats'][i]
+                seats = meta['paid']['floorSeats']
+                require(len(seats) == len({s['bond'] for s in seats}) == len({s['key'] for s in seats})
+                        == len({s['fee'] for s in seats}) == 8, 'expected eight different funded bonds and keys')
+                seat = seats[5+i]
                 args.extend(['--palw-produce' if i == 0 else '--palw-panel', '--utxoindex', '--enable-unsynced-mining',
                              '--palw-producer-key=' + seat['key'], '--palw-producer-bond=' + seat['bond'],
                              '--palw-fee-outpoint=' + seat['fee'], '--palw-producer-pay-address=' + seat['address']])
+                for extra in seats[i:5:node_count]:
+                    args.append('--palw-drill-extra-seat=key={key},bond={bond},fee={fee},pay={address}'.format(**extra))
             if paid and i == 0:
                 args.append('--private-probe-extra-tb1-holder=' + str(dirs[3]))
             if producer and i in seats:

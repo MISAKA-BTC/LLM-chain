@@ -489,6 +489,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let params = fixture_params(&salt, path, &profile)?;
     let genesis_utxos = palw_t12_drill_genesis_utxos_v1(&salt);
     let mut splits = Vec::new();
+    let mut verifier_fees = Vec::new();
     for i in 0..4 {
         let holder = path.join(format!("holder-{i}"));
         fs::create_dir(&holder)?;
@@ -517,10 +518,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p,
                 &genesis_utxos[&p],
                 1_000_000,
-                assigned.len() + if i == 0 { 6 } else { 0 },
+                assigned.len() + if i == 0 { 6 } else { 0 } + usize::from(params.private_paid_qf1()),
                 params.storage_mass_parameter,
             )?;
             split.finalize();
+            if params.private_paid_qf1() {
+                // The last change output belongs to this bond and is independent of TB1 custody.
+                verifier_fees.push(format!("{}:{}", split.id(), split.outputs.len() - 1));
+            }
             if i == 0 {
                 fs::write(holder.join("panel.borsh"), borsh::to_vec(&panel)?)?;
                 fs::create_dir(path.join("provider-outbox"))?;
@@ -570,15 +575,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             panel.insert(actor.to_string(),serde_json::json!(dir.join(name).canonicalize()?));
         }
         let mut floor_seats = Vec::new();
-        for i in 5..=7usize {
+        if verifier_fees.len() != 4 {
+            return Err("paid fixture needs a four-holder funded quorum".into());
+        }
+        verifier_fees.push(format!("{}:19", split["id"].as_str().ok_or("invalid paid split ID")?));
+        for i in 0..8usize {
             let key_path = dir.join(format!("floor-{i}.hex"));
             let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&key_path)?;
             file.write_all(faster_hex::hex_string(&card[i].bond.seed).as_bytes())?;
             file.sync_all()?;
             let bond = kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt,card[i].premine_index);
-            let fee = palw_t12_drill_fee_float_outpoint_v1(&salt, i as u32);
+            let fee = verifier_fees.get(i).cloned().unwrap_or_else(|| {
+                let point = palw_t12_drill_fee_float_outpoint_v1(&salt, i as u32);
+                format!("{}:{}", point.transaction_id, point.index)
+            });
             floor_seats.push(serde_json::json!({"bond":format!("{}:{}",bond.transaction_id,bond.index),"key":key_path.canonicalize()?,
-                "fee":format!("{}:{}",fee.transaction_id,fee.index),"address":card[i].bond.address(params.prefix()).to_string()}));
+                "fee":fee,"address":card[i].bond.address(params.prefix()).to_string()}));
         }
         let outpoint=|i:usize| kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt,card[i].premine_index);
         meta["paid"]=serde_json::json!({"fundingBond":outpoint(4),"producerBond":outpoint(5),"panelKeys":panel,"floorSeats":floor_seats,"prefix":prefix,"split":split});
