@@ -57,6 +57,8 @@ Metal の予算付き decoder は `--metal-shared-weights` で、専用のホス
 
 M1 Max・Metal heap 8 MiB で 2 入力・計 8 位置の全語彙 logits を照合した。SmolLM2-135M（重み 96 MiB）では、共有を有効にすると重みコピーが 849,348,610 B から 2,050 B になり、849,346,560 B を直接参照した。日本語 tiny Mixtral（重み 96,164,864 B）では 847,669,250 B から 589,826,050 B になり、257,843,200 B を直接参照した。両系列とも常駐・予算付きコピー・予算付き共有の全構成で CPU の全整数 logits と一致した。ここで測った削減量は転送バイト数で、採掘速度や SLA の判定には別に所要時間を使う。[配置ごとの転送量・GPU 処理件数と logits の識別子](../../../evidence/palw/pgm1-common-runtime/metal-transfer-counters.json)
 
+共有ページを使う Metal Panel で、固定済みの CPU 原本から両系列 1 件ずつの HEX64 採掘入力を独立再実行した。どちらも全位置の Trace、生成列、Readout、四 Root・Ticket が一致し、別プロセスがモデル重みなしで End を検査した。[モデル別の Ticket・開示サイズ・転送量](../../../evidence/palw/pgm1-common-runtime/metal-shared-framed-panel.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。
