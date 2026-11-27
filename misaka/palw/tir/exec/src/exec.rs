@@ -878,6 +878,24 @@ impl<'a> TirExecutor<'a> {
         (hist.window > 0).then(|| (&self.run.tails[k], hist.row))
     }
 
+    /// The longer suffix needed to restart numerical execution and serve the next history tile.
+    #[cfg(feature = "node")]
+    pub(crate) fn checkpoint_history_lanes(&self, j: u16, layer: Option<u16>) -> Option<Vec<Vec<i32>>> {
+        let k = self.plan.instance(j, layer)? as usize;
+        let h = &self.run.hist[k];
+        if h.window == 0 { return None; }
+        let tail = &self.run.tails[k];
+        if tail.len() >= h.rows {
+            return Some(tail.iter().cloned().collect());
+        }
+        let data = h.data.slice();
+        let end = h.start.checked_add(h.rows)?;
+        if end.checked_mul(h.row)? > data.len() { return None; }
+        Some((h.start..end).map(|index| {
+            with_slice!(data.sub(index * h.row, h.row), lanes => lanes.iter().map(|v| v.to_i64() as i32).collect())
+        }).collect())
+    }
+
     /// The current value of the `Fixed` instance of state `j` at `layer` (after the last
     /// successful step).
     pub fn fixed_value(&self, j: u16, layer: Option<u16>) -> Option<Slice<'_>> {

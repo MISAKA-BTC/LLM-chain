@@ -776,19 +776,9 @@ impl<'a> TirClassRunnerV1<'a> {
             .iter()
             .map(|inst| exec.fixed_value(inst.state, inst.layer).map(|v| v.to_i128s()).ok_or("a Fixed instance"))
             .collect::<Result<Vec<_>, _>>()?;
-        let state = exec.export_state();
-        let mut hist = Vec::with_capacity(space.hist_instances().len());
-        for inst in space.hist_instances() {
-            // The window's rows and the kept tail are two suffixes of one append sequence: the
-            // longer covers both the next window and the next tile's earlier rows.
-            let window: Vec<Vec<i32>> = state
-                .hist
-                .get(&(inst.state, inst.layer))
-                .map(|rows| rows.iter().map(|t| t.data.iter().map(|v| *v as i32).collect()).collect())
-                .unwrap_or_default();
-            let tail: Vec<Vec<i32>> = exec.hist_tail(inst.state, inst.layer).map(|t| t.iter().cloned().collect()).unwrap_or_default();
-            hist.push(if window.len() >= tail.len() { window } else { tail });
-        }
+        let hist = space.hist_instances().iter().map(|inst| {
+            exec.checkpoint_history_lanes(inst.state, inst.layer).ok_or("history unavailable at checkpoint")
+        }).collect::<Result<Vec<_>, _>>()?;
         Ok(TirResumePointV1 { position: a, fixed, hist, generated: generated.to_vec() })
     }
 

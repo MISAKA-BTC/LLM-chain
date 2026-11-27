@@ -73,3 +73,14 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
 低 RAM 構成（host 2 GiB、重み 64 MiB、Metal heap 1 MiB）では、生成側・Panel、CPU・Metal、初回・再使用の全 8 実行が同じ参照値に一致した。2 入力・3 生成の短い測定で、生成側の初回は CPU 67.53 秒、Metal 18.61 秒、重み再使用時は CPU 57.75 秒、Metal 19.29 秒。Panel の重み再使用時は CPU 76.84 秒、Metal 17.21 秒。別試験が同じ実機で動作しており、GPU 自動選択を有効にするための単独性能試験は別扱いとする。[実行別の計測値](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json)
 
 全投影重みを置ける構成（host 22 GiB、重み 10 GiB、Metal heap 8 GiB、KV はファイル）でも全 8 実行が同じ参照値に一致した。重み再使用時、生成側の保存完了まで CPU 114.09 秒・Metal 8.02 秒、Panel 全面再実行は CPU 69.63 秒・Metal 8.43 秒。実行中に Metal が予約した heap のピークは 7,568,130,048 バイト。ほかのジョブの同時実行と、2 入力・3 生成という短い workload を含む測定条件である。[常駐構成の実行別記録](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)
+
+## 実行結果と残る受入条件
+
+| 添付仕様の受入条件 | 確認できた範囲 | 残る確認 |
+| --- | --- | --- |
+| CPU・GPU・低 RAM で同じ Original を得る | QF1 8B の 33 入力・2 判断で Metal が生成した Original を独立 CPU プロセスが全面再実行した。[入力・出力と照合結果](../../../evidence/palw/pgm1-qf1-runtime/33-token-original.json) | 上限入力・合計位置上限でも TRACE Root の一致を確認する。 |
+| position の中断・再実行、資料の保持 | Metal コマンド失敗後の同一位置からの再試行と、保存途中でプロセスを終了した後の確定済み資料の開示を確認した。[Metal 再試行](../../../evidence/palw/pgm1-qf1-runtime/metal-position-retry.json)・[保存世代の復旧](../../../evidence/palw/pgm1-qf1-runtime/restart-recovery.json) | 上限実走の結果と短時間の障害注入試験を個別に評価する。 |
+| 最大生成と最大入力 | 1 入力・1,024 判断は独立再実行済み。8,192 入力・1 判断は生成側と参照 codec の照合済み。[最大生成](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)・[最大入力](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json) | 8,192 入力の全面再実行、および 7,169 入力・1,024 判断の生成と全面再実行。 |
+| 元 claim に結び付く Court 資料 | Stop と End は独立プロセスで開示・検査し、改変した資料、異なる Ticket、期限切れを拒否した。[開示結果](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json) | StateMap、KV、ReadoutChunk、異なる試行の正規 leaf の負例を、対象となる checker とそれぞれ対応付ける。 |
+| 選出された Panel が元の EXEC と Original を再実行 | 短い実モデル試験で外部 worker の応答を参照 Original と照合した。上記の三ピア試験では同じ署名対象になることを検査する。 | 三ピア試験の終了後、選出者・署名対象・プロセスと元の receipt の対応を最終ログで確認する。 |
+| 実用速度と自動 GPU 選択 | M1 Max の producer と Panel で、常駐・低 RAM の初回・再使用を測定した。[常駐](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)・[低 RAM](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json) | 同時負荷のある短時間測定から用途別期限への適合や他の機材の性能を確定しない。 |
