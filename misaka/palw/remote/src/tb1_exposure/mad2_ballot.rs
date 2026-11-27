@@ -216,11 +216,6 @@ impl<'a> OpenProposal<'a> {
         decision: Vote,
         randomness: [u8; 32],
     ) -> io::Result<MLDSA65Signature> {
-        use std::{
-            fs::File,
-            io::{Read, Write},
-            os::unix::fs::MetadataExt,
-        };
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
         if self.roster.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice())
@@ -241,36 +236,7 @@ impl<'a> OpenProposal<'a> {
         }
         self.check_registered(native, tip)?;
         let ballot = self.ballot(decision);
-        let dir = File::open(directory)?;
-        crate::monetary_material::try_exclusive_lease(&dir)?;
-        let path = directory.join(format!("mad2-{}-{slot}", Hash64::from_bytes(self.vote_key)));
-        let (mut record, fresh) = match super::options().create_new(true).open(&path) {
-            Ok(new) => (new, true),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (super::options().open(&path)?, false),
-            Err(e) => return Err(e),
-        };
-        if fresh {
-            record.write_all(&ballot)?;
-        } else {
-            let mut saved = [0; 64];
-            if !record.metadata()?.is_file() || record.metadata()?.len() != 64 {
-                return Err(invalid("incomplete MAD2 vote reservation"));
-            }
-            record.read_exact(&mut saved)?;
-            if saved != ballot {
-                return Err(invalid("conflicting MAD2 vote reservation"));
-            }
-        }
-        record.sync_all()?;
-        dir.sync_all()?;
-        let sig =
-            ml_dsa_65::sign(&key.signing_key, &ballot, self.sign_domain(), randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
-        ml_dsa_65::verify(&key.verification_key, &ballot, self.sign_domain(), &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
-        let saved = record.metadata()?;
-        let named = std::fs::symlink_metadata(path)?;
-        if (saved.dev(), saved.ino()) != (named.dev(), named.ino()) {
-            return Err(invalid("MAD2 vote reservation replaced"));
-        }
+        let sig = sign_reserved(directory, self.vote_key, slot, key, ballot, self.sign_domain(), randomness)?;
         if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -362,4 +328,46 @@ impl<'a> OpenProposal<'a> {
         }
         Ok(vote)
     }
+}
+
+fn sign_reserved(
+    directory: &std::path::Path, vote_key: [u8; 64], slot: u32, key: &MLDSA65KeyPair,
+    ballot: [u8; 64], domain: &[u8], randomness: [u8; 32],
+) -> io::Result<MLDSA65Signature> {
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        os::unix::fs::MetadataExt,
+    };
+    let dir = File::open(directory)?;
+    crate::monetary_material::try_exclusive_lease(&dir)?;
+    let path = directory.join(format!("mad2-{}-{slot}", Hash64::from_bytes(vote_key)));
+    let (mut record, fresh) = match super::options().create_new(true).open(&path) {
+        Ok(new) => (new, true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (super::options().open(&path)?, false),
+        Err(e) => return Err(e),
+    };
+    if fresh {
+        record.write_all(&ballot)?;
+    } else {
+        let mut saved = [0; 64];
+        if !record.metadata()?.is_file() || record.metadata()?.len() != 64 {
+            return Err(invalid("incomplete MAD2 vote reservation"));
+        }
+        record.read_exact(&mut saved)?;
+        if saved != ballot {
+            return Err(invalid("conflicting MAD2 vote reservation"));
+        }
+    }
+    record.sync_all()?;
+    dir.sync_all()?;
+    let sig =
+        ml_dsa_65::sign(&key.signing_key, &ballot, domain, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
+    ml_dsa_65::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+    let saved = record.metadata()?;
+    let named = std::fs::symlink_metadata(path)?;
+    if (saved.dev(), saved.ino()) != (named.dev(), named.ino()) {
+        return Err(invalid("MAD2 vote reservation replaced"));
+    }
+    Ok(sig)
 }

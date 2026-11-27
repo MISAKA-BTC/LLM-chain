@@ -22,29 +22,62 @@ fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
 }
 
 impl AdmissionRoster<'_> {
-    /// Re-read the active case before assembling a MODEL_RETIRE quorum.
-    pub fn model_retirement_payload(
-        &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, case_id: Hash64,
-        rows: &[AdmissionSignature<'_>],
-    ) -> io::Result<Vec<u8>> {
-        use mad2_admission::retirement::{Ballot, TAG};
-        let epoch = stable_import_epoch(native)?;
-        let parent = native.get_sink();
+    fn retirement_cut(
+        &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, case_id: Hash64, parent: Hash64,
+    ) -> io::Result<(mad2_admission::retirement::Ballot, kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt, u64)> {
         let review = native.palw_bmr1_review_collateral(parent, case_id)?.ok_or_else(|| invalid("no active BMR1 case"))?;
         let authority = review.opening.authority;
         if review.parent != parent || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
             || authority.marker != self.commitment(enrollment.max_roster)?
             || native.palw_mad2_admission_authority(parent).map_err(io::Error::other)? != Some(authority)
-            || rows.len() > self.keys.len()
         {
             return Err(invalid("retirement differs from the active case or roster"));
         }
-        let ballot = Ballot::from_review(self.genesis, &review).ok_or_else(|| invalid("retirement sequence exhausted"))?;
+        let ballot = mad2_admission::retirement::Ballot::from_review(self.genesis, &review)
+            .ok_or_else(|| invalid("retirement sequence exhausted"))?;
+        Ok((ballot, authority, review.parent_daa))
+    }
+
+    /// Sign the caller's reviewed cut only while its collateral and authority
+    /// are current. Reusing a seat on the same cut requires the identical vote.
+    pub fn sign_model_retirement(
+        &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, expected: &mad2_admission::retirement::Ballot,
+        directory: &std::path::Path, slot: u32, key: &MLDSA65KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA65Signature> {
+        let epoch = stable_import_epoch(native)?;
+        let parent = native.get_sink();
+        let (ballot, authority, _) = self.retirement_cut(native, enrollment, expected.case_id, parent)?;
+        if ballot != *expected || self.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice()) {
+            return Err(invalid("retirement signing cut or seat differs"));
+        }
+        let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/BMR1/retirement-vote-key/v1")
+            .chain_update(self.network()).chain_update(authority.marker).chain_update(ballot.case_id.as_bytes())
+            .chain_update(parent.as_bytes()).finalize().into();
+        let sig = sign_reserved(directory, vote_key, slot, key, ballot.message(self.network(), authority),
+            mad2_admission::retirement::SIGN_DOMAIN, randomness)?;
+        if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(sig)
+    }
+
+    /// Re-read the active case before assembling a MODEL_RETIRE quorum.
+    pub fn model_retirement_payload(
+        &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, case_id: Hash64,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        use mad2_admission::retirement::TAG;
+        let epoch = stable_import_epoch(native)?;
+        let parent = native.get_sink();
+        let (ballot, authority, daa) = self.retirement_cut(native, enrollment, case_id, parent)?;
+        if rows.len() > self.keys.len() {
+            return Err(invalid("too many retirement votes"));
+        }
         let mut payload = TAG.to_vec();
         borsh::to_writer(&mut payload, &ballot)?;
         self.append_yes_witness(&mut payload, parent, rows);
         let tx = kaspa_consensus_core::tx::Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
-        if ballot.verify(std::slice::from_ref(&tx), self.network(), authority, review.parent_daa).is_none() {
+        if ballot.verify(std::slice::from_ref(&tx), self.network(), authority, daa).is_none() {
             return Err(invalid("invalid retirement quorum"));
         }
         if native.get_sink() != parent || stable_import_epoch(native)? != epoch {

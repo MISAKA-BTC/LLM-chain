@@ -455,7 +455,12 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     let review = rig.api().palw_bmr1_review_collateral(open, terms.case_id).unwrap().unwrap();
     use kaspa_consensus_core::palw_tb1::mad2_admission::retirement;
     let ballot = retirement::Ballot::from_review(roster.genesis, &review).unwrap();
-    let approvals = sign(ballot.message(rig.domain.as_bytes(), authority), retirement::SIGN_DOMAIN);
+    let sign_retirement = |slot, key, cut| roster.sign_model_retirement(
+        rig.api().as_ref(), &enrollment, cut, dir.path(), slot, key, [68; 32],
+    );
+    assert!(sign_retirement(1, &keys[0], &ballot).is_err());
+    assert!(sign_retirement(0, &keys[0], &retirement::Ballot { sequence: 99, ..ballot }).is_err());
+    let approvals = keys[..3].iter().enumerate().map(|(i, k)| sign_retirement(i as u32, k, &ballot).unwrap()).collect::<Vec<_>>();
     let rows = approvals.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
     let payload = roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, &rows).unwrap();
     let terminal = publish(&mut rig, vec![payload.clone()]).await;
