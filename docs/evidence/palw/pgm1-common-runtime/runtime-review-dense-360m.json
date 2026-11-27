@@ -99,6 +99,10 @@
       "file": "quality-dense-360m.json",
       "sha256": "d38b2a37bab82fdf39f5681b8bb2e31abb0380b20a9bb9b16b5a1e921d69e82a"
     },
+    "soak": {
+      "file": "soak-32-dense-360m.json",
+      "sha256": "d5124e7ceec7278a0b546487382aa95234e271008f643f98007709afd6259154"
+    },
     "readout": {
       "file": "core-readout-dense-360m.json",
       "sha256": "c8fc10b70fb33c4ed3d84cd1cf7458662b87647ef4ede359583f233b95de6f28"
@@ -184,7 +188,199 @@
       }
     }
   },
-  "sustained_execution": "UNKNOWN",
+  "sustained_execution": {
+    "scope": "32 local HEX64 claims, CPU producer and independent Metal Panel, model-free End checks and sampled Readout. Local trials only.",
+    "records": 32,
+    "positions": 3498,
+    "decisions": 256,
+    "runtime_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+    "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+    "usage": {
+      "producer": {
+        "record_intervals_ms": {
+          "sum": 2356307,
+          "median": 42472.0,
+          "max": 193318
+        },
+        "metal_allocated_bytes": {
+          "first": null,
+          "last": null,
+          "sampled_max": null,
+          "available_samples": 0
+        },
+        "resident_bytes": {
+          "first": 152616960,
+          "last": 206635008,
+          "sampled_max": 207863808,
+          "available_samples": 33
+        },
+        "storage_read_bytes": {
+          "first": 16384,
+          "last": 94031872,
+          "sampled_max": 94031872,
+          "available_samples": 33,
+          "interval_bytes": 94015488
+        },
+        "storage_write_bytes": {
+          "first": 0,
+          "last": 79937536,
+          "sampled_max": 79937536,
+          "available_samples": 33,
+          "interval_bytes": 79937536
+        },
+        "time_to_first_token_us": {
+          "generated": {
+            "count": 32,
+            "min": 10284844,
+            "median": 39415345.0,
+            "max": 179610341
+          }
+        },
+        "physical_footprint_bytes": {
+          "first": 146211344,
+          "last": 188400168,
+          "sampled_max": 199721512
+        },
+        "lifetime_peak_physical_footprint_bytes": {
+          "first": 146211344,
+          "last": 199721512,
+          "sampled_max": 199721512
+        },
+        "seconds": 2360.509,
+        "peak_rss_bytes": 207863808,
+        "storage": {
+          "budget_bytes": null,
+          "logical_bytes": 1621713,
+          "retained_charge_bytes": null,
+          "allocated_bytes": 1650688,
+          "files": {
+            "readout.i32le": {
+              "logical_bytes": 983040,
+              "allocated_bytes": 987136
+            },
+            "report.json": {
+              "logical_bytes": 638673,
+              "allocated_bytes": 663552
+            }
+          }
+        },
+        "weights": {
+          "budget_bytes": 251658240,
+          "floor_bytes": 121765608,
+          "pin_below_bytes": 1048576,
+          "pinned_bytes": 121763048,
+          "projection_cache_bytes": 16776960,
+          "projection_cache_limit_bytes": 16777216,
+          "projection_read_bytes": 1041689848320,
+          "projection_served_from_cache_bytes": 58685806080,
+          "resident_routed_bytes": 0,
+          "routed_capacity_bytes": 110660632,
+          "routed_evictions": 0,
+          "routed_hits": 0,
+          "routed_misses": 0,
+          "routed_read_bytes": 0,
+          "whole_reads": 0
+        }
+      },
+      "panel": {
+        "record_intervals_ms": {
+          "sum": 1285384,
+          "median": 37708.0,
+          "max": 60667
+        },
+        "metal_allocated_bytes": {
+          "first": 393216,
+          "last": 393216,
+          "sampled_max": 393216,
+          "available_samples": 33
+        },
+        "resident_bytes": {
+          "first": 161071104,
+          "last": 220921856,
+          "sampled_max": 226508800,
+          "available_samples": 33
+        },
+        "storage_read_bytes": {
+          "first": 138891264,
+          "last": 207007744,
+          "sampled_max": 207007744,
+          "available_samples": 33,
+          "interval_bytes": 68116480
+        },
+        "storage_write_bytes": {
+          "first": 49152,
+          "last": 97452032,
+          "sampled_max": 97452032,
+          "available_samples": 33,
+          "interval_bytes": 97402880
+        },
+        "time_to_first_token_us": {
+          "generated": {
+            "count": 32,
+            "min": 20547418,
+            "median": 34240923.0,
+            "max": 55556360
+          }
+        },
+        "physical_footprint_bytes": {
+          "first": 150143696,
+          "last": 214647552,
+          "sampled_max": 214647552
+        },
+        "lifetime_peak_physical_footprint_bytes": {
+          "first": 150143696,
+          "last": 215892736,
+          "sampled_max": 215892736
+        },
+        "seconds": 1287.371,
+        "peak_rss_bytes": 228753408,
+        "storage": {
+          "budget_bytes": null,
+          "logical_bytes": 641608,
+          "retained_charge_bytes": null,
+          "allocated_bytes": 663552,
+          "files": {
+            "report.json": {
+              "logical_bytes": 641608,
+              "allocated_bytes": 663552
+            }
+          }
+        },
+        "weights": {
+          "budget_bytes": 251658240,
+          "floor_bytes": 121765608,
+          "pin_below_bytes": 1048576,
+          "pinned_bytes": 121763048,
+          "projection_cache_bytes": 16776960,
+          "projection_cache_limit_bytes": 16777216,
+          "projection_read_bytes": 1041689848320,
+          "projection_served_from_cache_bytes": 58685806080,
+          "resident_routed_bytes": 0,
+          "routed_capacity_bytes": 110660632,
+          "routed_evictions": 0,
+          "routed_hits": 0,
+          "routed_misses": 0,
+          "routed_read_bytes": 0,
+          "whole_reads": 0
+        }
+      }
+    },
+    "readout_check": {
+      "record": 0,
+      "decision": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 8960,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "opening_sha256": "fa053f75fb9b7e2384fe6670d0dd9088c8cb987a88eadf2d366408899e95dac3",
+      "row_evidence_sha256": "770f34de58ca1dd8bf3fd986355978a37c553bb361b85565cedb1c1ff0ee0ac7",
+      "wrong_ticket_exit": 1,
+      "other_job_exit": 1,
+      "checker_sha256": "be22b3b5a455d227484e1173abb14ad6e08491a0f3d9b3d89bcd78aac03ebd94",
+      "material_and_check_seconds": 0.017
+    }
+  },
   "readout_reuse_sample": {
     "scope": "Complete unsalted i32le decision rows from the sealed producer. Independent reference codec checked the work roots and Tickets for all 32 attempts. Matching row hashes are checked byte for byte. Counts apply to this fixed workload.",
     "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
