@@ -116,6 +116,20 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
     const K: usize = 4096;
     const ROWS: usize = 65;
     let x = vec![3; K];
+    let initial = metal_buffer_stats();
+    tile.visit(K * ROWS, |buf| {
+        // SAFETY: i8 and u8 have identical layout.
+        let weights = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), buf.len()) };
+        let err = gemv(weights, &x, &mut vec![0; ROWS], &|| {
+            if metal_buffer_stats().gemv_aliased_weight_bytes > initial.gemv_aliased_weight_bytes {
+                return Err(misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Operand, "cancel after shared command"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.msg, "cancel after shared command");
+    });
+    assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
     for (offset, value) in [(0, 2u8), (1, 5), (0, 11)] {
         tile.fill(value);
         let before = metal_buffer_stats();

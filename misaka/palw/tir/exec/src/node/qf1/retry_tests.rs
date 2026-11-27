@@ -140,11 +140,35 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
 #[test]
 #[ignore = "requires the pinned QF1 8B artifact and a unified Metal device"]
 fn private_8b_recovers_matching_external_ticket() {
+    verify_private_8b_retry(false);
+}
+
+#[test]
+#[ignore = "requires the pinned QF1 8B artifact and a unified Metal device"]
+fn private_8b_recovers_after_shared_weight_command() {
+    // Isolate the process-wide heap cap and placement setting.
+    const CHILD: &str = "MISAKA_TEST_PRIVATE_SHARED_RETRY";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "node::qf1::retry_tests::private_8b_recovers_after_shared_weight_command", "--nocapture"])
+            .env(CHILD, "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    verify_private_8b_retry(true);
+}
+
+fn verify_private_8b_retry(shared: bool) {
     use crate::node::TirResidencyPolicyV1;
     use kaspa_consensus_core::palw_tir_step_v1::PalwTirStepSpaceV1;
     let source: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../../../docs/evidence/palw/pgm1-qf1-runtime/retained-original.json")).unwrap();
     let path = std::env::var_os("MISAKA_PRIVATE_QF1_FULL").unwrap();
+    if shared {
+        set_metal_backend(true).unwrap();
+        crate::fused::metal::set_metal_buffer_budget(8 << 20).unwrap();
+        crate::fused::metal::set_metal_shared_weight_staging(true);
+    }
     let artifact =
         TirArtifactV1::open_with_residency(std::path::Path::new(&path), TirResidencyPolicyV1::StreamedBytes(64 << 20)).unwrap();
     assert_eq!(artifact.inventory_root().unwrap().0.to_string(), source["artifact_root"]);
@@ -192,11 +216,17 @@ fn private_8b_recovers_matching_external_ticket() {
     let material = RetainedOriginal::open(&run.retained_generation.unwrap(), run.roots[3], run.ticket).unwrap();
     assert_eq!(material.end_openings().unwrap()[1].record, run.end_openings[1].record);
     let kv = run.kv_spill.unwrap();
+    let stats = crate::fused::metal::metal_buffer_stats();
+    if shared {
+        assert!(stats.gemv_aliased_weight_bytes > 0);
+        assert_eq!(stats.retained_gemv_heap_bytes, 0);
+        assert!(stats.peak_allocated_bytes <= stats.peak_reserved_bytes && stats.peak_reserved_bytes <= 8 << 20);
+    }
     println!(
         "{}",
         serde_json::json!({
             "scope":"Private QF1 8B Original with a test-only Metal command failure",
-            "successful_projection_tiles_before_injected_error":4000,"cpu_retry_position":run.answer.cpu_retry.unwrap().position,
+            "shared_staging":shared,"aliased_weight_bytes":stats.gemv_aliased_weight_bytes,"successful_projection_tiles_before_injected_error":4000,"cpu_retry_position":run.answer.cpu_retry.unwrap().position,
             "reason":format!("{:?}",run.answer.cpu_retry.unwrap().reason),"processed_positions":run.answer.processed_positions,
             "output_ids":run.answer.tokens,"readout_z":Hash64::from_bytes(run.answer.z).to_string(),"ticket_hex":ticket,
             "verified_cpu_roots":run.roots.map(|r|Hash64::from_bytes(r.digest).to_string()),
