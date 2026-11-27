@@ -66,6 +66,15 @@ class RegistrationTests(unittest.TestCase):
                 self.assertEqual(acknowledge_requested_slot(clock, before), None if fields else 2000)
             self.assertIsNone(acknowledge_requested_slot(clock, before))
 
+    def test_reorg_declines_low_volume_before_reading_or_copying_the_snapshot(self):
+        from types import SimpleNamespace
+        from palw_devnet_reorg import run, S3_FREE_FLOOR
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_volume.shutil.disk_usage', return_value=SimpleNamespace(free=S3_FREE_FLOOR - 1)):
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, 'reserve ' + str(S3_FREE_FLOOR)):
+                run(root / 'home', '0' * 32, root / 'result', 48370, True, None)
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_reorg_accounting_requires_a_stable_expected_tip_and_certified_spend(self):
         from unittest.mock import Mock
         from palw_devnet_reorg import accounting
