@@ -781,6 +781,20 @@ and Ticket. Kernel tests separately lowered the reported limits to exercise
 both matrix multiplication paths and both reduction paths on the same GPU.
 [Worker capabilities and QF1 replay](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
 
+During generic TIR replay, a CPU fallback borrows host operands with their
+original strides. For batched operands it reads the current position and its
+valid history window. Shared operands are downloaded once for that fallback
+node. The padded output uses the node's planned storage dtype. These buffers
+still consume host memory in proportion to the logical operands and output.
+
+Tensor downloads return rows in logical order. Each staging submission is
+limited to the smaller of 256 KiB and the adapter's allocation limit, rounded
+down to a multiple of 16 bytes. Dense views that fit use one aligned copy.
+Larger or sparse views group up to 256 copy regions per submission. Packed
+i8/i16 edges include the alignment bytes required by the GPU. Broadcast runs
+can expand on the host from a single lane. This bound applies to staging each
+tensor download. The size of the returned host tensor depends on its shape.
+
 At projection worker startup, a discrete adapter must have space in its
 observed separate pool for the provider quote (64 times the weight tile
 plus 1 MiB). `MISAKA_TIR_GPU_POOL_BYTES` can reduce that pool. A separate

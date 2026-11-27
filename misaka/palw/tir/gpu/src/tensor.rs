@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use misaka_palw_tir::DType;
-use misaka_palw_tir_exec::elem::{Buf, Slice};
+use misaka_palw_tir_exec::elem::{Buf, Elem, Slice};
 use misaka_palw_tir_exec::layout::Layout;
 use misaka_palw_tir_exec::{with_dtype, with_slice};
 use wgpu::util::DeviceExt;
@@ -83,6 +83,17 @@ impl Form {
         let end = layout.extent() as u64 * width;
         let alignment = wgpu::COPY_BUFFER_ALIGNMENT;
         first / alignment * alignment..end.next_multiple_of(alignment)
+    }
+
+    fn decode_lane(self, bytes: &[u8]) -> i128 {
+        match self {
+            Self::P8 => i128::from(bytes[0] as i8),
+            Self::P16 => i128::from(i16::from_le_bytes(bytes.try_into().unwrap())),
+            Self::S32 => i128::from(i32::from_le_bytes(bytes.try_into().unwrap())),
+            Self::U32 => i128::from(u32::from_le_bytes(bytes.try_into().unwrap())),
+            Self::I64 => i128::from(i64::from_le_bytes(bytes.try_into().unwrap())),
+            Self::I128 => i128::from_le_bytes(bytes.try_into().unwrap()),
+        }
     }
 
     /// The WGSL element type of the buffer array.
@@ -169,6 +180,19 @@ impl GpuDevice {
             return Vec::new();
         }
         let size = width * rows;
+        self.readback(size, |enc, staging| {
+            if width == stride || rows == 1 {
+                enc.copy_buffer_to_buffer(buf, offset, staging, 0, size);
+            } else {
+                for row in 0..rows {
+                    enc.copy_buffer_to_buffer(buf, offset + row * stride, staging, row * width, width);
+                }
+            }
+        })
+    }
+
+    fn readback(&self, size: u64, record: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Buffer)) -> Vec<u8> {
+        debug_assert!(size <= self.limits.max_buffer_size);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tir readback"),
             size,
@@ -176,13 +200,7 @@ impl GpuDevice {
             mapped_at_creation: false,
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
-        if width == stride || rows == 1 {
-            enc.copy_buffer_to_buffer(buf, offset, &staging, 0, size);
-        } else {
-            for row in 0..rows {
-                enc.copy_buffer_to_buffer(buf, offset + row * stride, &staging, row * width, width);
-            }
-        }
+        record(&mut enc, &staging);
         self.queue.submit([enc.finish()]);
         staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("a readback maps"));
         self.wait();
@@ -191,22 +209,74 @@ impl GpuDevice {
         out
     }
 
-    /// A tensor's elements as a host buffer of its dtype, row-major over its layout. A strided
-    /// layout is gathered on the host (callers that need speed materialize on the device first).
+    /// Read logical lanes in layout order, bounding each staging allocation and copy list.
     pub fn download(&self, t: &DevTensor) -> Buf {
-        let range = t.form.readback_range(&t.layout);
-        let first_lane = (range.start / t.form.lane_bytes()) as usize;
-        let bytes = self.read_bytes(&t.buf, range.start, range.end - range.start);
-        let words = unpack(&bytes, t.form, t.layout.extent() - first_lane);
-        if t.layout.is_contiguous() {
-            return Buf::from_i128s(t.dtype, &words[t.layout.offset - first_lane..]);
-        }
-        let mut vals: Vec<i128> = Vec::with_capacity(t.numel());
-        t.layout.for_each_run(|start, len, stride| {
-            vals.extend((0..len).map(|i| words[start - first_lane + i * stride]));
-        });
-        Buf::from_i128s(t.dtype, &vals)
+        let tile_bytes = self.limits.max_buffer_size.min(256 * 1024) / 16 * 16;
+        with_dtype!(t.dtype, T => {
+            let mut values = Vec::<T>::with_capacity(t.numel());
+            let width = t.form.lane_bytes();
+            let span = t.form.readback_range(&t.layout);
+            let bytes = span.end - span.start;
+            if bytes <= tile_bytes && bytes <= (t.numel() as u64 * width).saturating_mul(2).max(4) {
+                let data = self.read_bytes(&t.buf, span.start, bytes);
+                t.layout.for_each_run(|start, len, stride| {
+                    for i in 0..len {
+                        let at = ((start + i * stride) as u64 * width - span.start) as usize;
+                        values.push(T::from_i128(t.form.decode_lane(&data[at..at + width as usize])));
+                    }
+                });
+                return T::into_buf(values);
+            }
+            let mut copies = Vec::<LaneCopy>::new();
+            let mut size = 0;
+            let mut flush = |copies: &mut Vec<LaneCopy>, size: u64| {
+                if copies.is_empty() { return; }
+                let bytes = self.readback(size, |enc, staging| {
+                    for copy in copies.iter() {
+                        enc.copy_buffer_to_buffer(&t.buf, copy.source, staging, copy.dest, copy.bytes);
+                    }
+                });
+                for copy in copies.drain(..) {
+                    let start = (copy.dest + copy.skip) as usize;
+                    let end = start + copy.lanes * width as usize;
+                    for lane in bytes[start..end].chunks_exact(width as usize) {
+                        let value = T::from_i128(t.form.decode_lane(lane));
+                        values.extend(std::iter::repeat_n(value, copy.repeat));
+                    }
+                }
+            };
+            t.layout.for_each_run(|start, len, stride| {
+                let mut i = 0;
+                while i < len {
+                    let first = (start + i * stride) as u64 * width;
+                    let source = first / 4 * 4;
+                    let skip = first - source;
+                    let lanes = if stride == 1 { (len - i).min(((tile_bytes - skip) / width) as usize) } else { 1 };
+                    let bytes = (skip + lanes as u64 * width).next_multiple_of(4);
+                    if size + bytes > tile_bytes || copies.len() == 256 {
+                        flush(&mut copies, size);
+                        size = 0;
+                    }
+                    let repeat = if stride == 0 { len - i } else { 1 };
+                    copies.push(LaneCopy { source, dest: size, bytes, skip, lanes, repeat });
+                    size += bytes;
+                    i += lanes * repeat;
+                }
+            });
+            flush(&mut copies, size);
+            T::into_buf(values)
+        })
     }
+}
+
+/// One copy-aligned region, including the prefix required by packed i8/i16 views.
+struct LaneCopy {
+    source: u64,
+    dest: u64,
+    bytes: u64,
+    skip: u64,
+    lanes: usize,
+    repeat: usize,
 }
 
 /// Little-endian bytes of `data` in `form`.
@@ -247,14 +317,7 @@ pub fn pack(data: Slice<'_>, form: Form) -> Vec<u8> {
 
 /// The first `n` elements of a buffer's bytes in `form`, as mathematical integers.
 pub fn unpack(bytes: &[u8], form: Form, n: usize) -> Vec<i128> {
-    match form {
-        Form::S32 => bytes.chunks_exact(4).take(n).map(|c| i32::from_le_bytes(c.try_into().unwrap()) as i128).collect(),
-        Form::U32 => bytes.chunks_exact(4).take(n).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as i128).collect(),
-        Form::I64 => bytes.chunks_exact(8).take(n).map(|c| i64::from_le_bytes(c.try_into().unwrap()) as i128).collect(),
-        Form::P8 => bytes.iter().take(n).map(|b| *b as i8 as i128).collect(),
-        Form::P16 => bytes.chunks_exact(2).take(n).map(|c| i16::from_le_bytes(c.try_into().unwrap()) as i128).collect(),
-        Form::I128 => bytes.chunks_exact(16).take(n).map(|c| i128::from_le_bytes(c.try_into().unwrap())).collect(),
-    }
+    bytes.chunks_exact(form.lane_bytes() as usize).take(n).map(|lane| form.decode_lane(lane)).collect()
 }
 
 /// A host buffer of `dtype` from lanes (sign-extended 32-bit words, or idx words).
@@ -280,6 +343,29 @@ mod tests {
             assert_eq!(dev.download(&t.view(row)).to_i128s(), [1, 2, 3]);
             let tile = t.layout.sliced(0, 4, 2).sliced(1, 1, 3).transposed(&[1, 0]);
             assert_eq!(dev.download(&t.view(tile)).to_i128s(), [1, 9, 2, 10, 3, 11]);
+        }
+    }
+
+    #[test]
+    fn tiled_readback_handles_packed_offsets_large_strides_and_broadcasts() {
+        let Ok(mut dev) = GpuDevice::new() else { return };
+        let max_bytes = dev.limits.max_buffer_size;
+        let shape = [515, 69];
+        let values: Vec<_> = (0..515 * 69).map(|i| ((i % 127) as i128) - 63).collect();
+        for (dtype, form) in [(DType::I8, Form::P8), (DType::I16, Form::P16), (DType::I128, Form::I128)] {
+            let buf = Buf::from_i128s(dtype, &values);
+            dev.limits.max_buffer_size = max_bytes;
+            let tensor = dev.upload(buf.slice(), form, &shape);
+            dev.limits.max_buffer_size = 4096;
+            for view in [
+                tensor.layout.sliced(0, 1, 512),
+                tensor.layout.sliced(1, 3, 1).transposed(&[1, 0]),
+                tensor.layout.sliced(0, 1, 1).sliced(1, 3, 1).broadcast_to(&[9, 15]),
+            ] {
+                let mut expected = Vec::new();
+                view.for_each_run(|at, n, stride| expected.extend((0..n).map(|i| values[at + i * stride])));
+                assert_eq!(dev.download(&tensor.view(view)).to_i128s(), expected);
+            }
         }
     }
 

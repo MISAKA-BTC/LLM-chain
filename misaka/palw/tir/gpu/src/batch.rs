@@ -62,13 +62,14 @@
 //! hold at all (a param past one binding, a rank-4 carry, a value past one binding at a single
 //! position) is replayed by [`GpuExecutor`], position by position.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
 use misaka_palw_tir::program::{StateDecl, StateKind};
 use misaka_palw_tir::{DType, Dim, Prim, Ref, TirError, TirErrorKind, TirResult};
-use misaka_palw_tir_exec::elem::{Buf, Slice};
+use misaka_palw_tir_exec::elem::{Buf, Elem, Slice};
 use misaka_palw_tir_exec::kernels::{Opd, Scratch, elementwise, matmul, misc, reduce};
 use misaka_palw_tir_exec::layout::{Layout, MAX_RANK, numel, row_major};
 use misaka_palw_tir_exec::plan::{Acc, BlockPlan, NodePlan, TirPlan};
@@ -364,7 +365,7 @@ fn valid(block: &[i128], pad: &[usize], h: Option<usize>, hp: usize) -> Vec<i128
 }
 
 /// The inverse of [`valid`]: `src` (exact at `hp`) into a padded block.
-fn place(dst: &mut [i128], pad: &[usize], h: Option<usize>, hp: usize, src: &[i128]) {
+fn place<T: Elem>(dst: &mut [T], pad: &[usize], h: Option<usize>, hp: usize, src: &[T]) {
     let Some(h) = h.filter(|h| pad[*h] != hp) else {
         dst.copy_from_slice(src);
         return;
@@ -1305,17 +1306,14 @@ impl<'a> Chunk<'_, 'a> {
         let s = self.s;
         let dev = s.dev;
         let t = self.t;
-        let host: Vec<(bool, Vec<i128>, DType)> = ins
-            .iter()
-            .map(|v| match v {
-                BV::Batched(x) => (true, dev.download(x).to_i128s(), x.dtype),
-                BV::Shared(x) => (false, dev.download(x).to_i128s(), x.dtype),
-            })
-            .collect();
+        let shared: Vec<_> = ins.iter().map(|v| match v {
+            BV::Shared(x) if self.p0 < first => Some(dev.download(x)),
+            _ => None,
+        }).collect();
         let out_pad = at_h(&node.out.shape, hmax);
         let n_out = numel(&out_pad);
         let h_out = h_axis(&node.out.shape);
-        let mut out = vec![0i128; t * n_out];
+        let mut out = Buf::zeros(node.store, t * n_out);
         let states = &s.plan.program.states;
         for pr in 0..t {
             let p = self.p0 + pr;
@@ -1323,24 +1321,25 @@ impl<'a> Chunk<'_, 'a> {
                 break;
             }
             let hp = hp_of(p, w);
-            let mut bufs = Vec::with_capacity(ins.len());
-            let mut shapes = Vec::with_capacity(ins.len());
-            for (k, (batched, data, dt)) in host.iter().enumerate() {
-                let ty = &node.in_types[k].shape;
-                let vals = if *batched {
-                    let pad = at_h(ty, hmax);
-                    let n = numel(&pad);
-                    valid(&data[pr * n..(pr + 1) * n], &pad, h_axis(ty), hp)
-                } else {
-                    data.clone()
-                };
-                bufs.push(Buf::from_i128s(*dt, &vals));
-                shapes.push(at_h(ty, hp));
-            }
-            let opds: Vec<Opd<'_>> =
-                bufs.iter().zip(&shapes).map(|(b, sh)| Opd { data: b.slice(), layout: Layout::contiguous(sh) }).collect();
+            let bufs: Vec<_> = ins.iter().enumerate().map(|(k, v)| match v {
+                BV::Shared(_) => Cow::Borrowed(shared[k].as_ref().expect("downloaded shared operand")),
+                BV::Batched(x) => {
+                    let mut layout = x.layout.sliced(0, pr, 1).without_axis(0);
+                    if let Some(axis) = h_axis(&node.in_types[k].shape) {
+                        layout = layout.sliced(axis, 0, hp);
+                    }
+                    Cow::Owned(dev.download(&x.view(layout)))
+                }
+            }).collect();
+            let opds: Vec<_> = bufs.iter().zip(&node.in_types).map(|(buf, ty)| Opd {
+                data: buf.slice(), layout: Layout::contiguous(&at_h(&ty.shape, hp)),
+            }).collect();
             match cpu_kernel(node, &opds, &at_h(&node.out.shape, hp), states) {
-                Ok(b) => place(&mut out[pr * n_out..(pr + 1) * n_out], &out_pad, h_out, hp, &b.to_i128s()),
+                Ok(b) => misaka_palw_tir_exec::with_dtype!(node.store, T => {
+                    let dst = T::vec_of(&mut out).expect("allocated in node storage type");
+                    let src = T::slice_of(b.slice()).expect("CPU kernel writes node storage type");
+                    place(&mut dst[pr * n_out..(pr + 1) * n_out], &out_pad, h_out, hp, src);
+                }),
                 Err(e) => {
                     self.fail_host(p, slot, e);
                     break;
@@ -1349,7 +1348,7 @@ impl<'a> Chunk<'_, 'a> {
         }
         let form = Form::computed(node.store).expect("every dtype has a form");
         let shape: Vec<usize> = std::iter::once(t).chain(out_pad).collect();
-        Ok(BV::Batched(dev.upload(Buf::from_i128s(node.store, &out).slice(), form, &shape)))
+        Ok(BV::Batched(dev.upload(out.slice(), form, &shape)))
     }
 
     // ------------------------------------------------------------ position by position

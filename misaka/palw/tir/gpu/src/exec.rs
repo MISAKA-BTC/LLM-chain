@@ -18,6 +18,7 @@
 //! **Failures** are reported as the CPU executor reports them: the first failing node in slot order,
 //! and within it the first failing element (the status words of [`crate::kernels`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -780,15 +781,11 @@ impl<'a> GpuExecutor<'a> {
                 return Err(f.to_error(&format!("slot {s}")));
             }
         }
-        let host: Vec<Buf> = ins
-            .iter()
-            .map(|v| match v {
-                Val::Dev(t) => dev.download(t),
-                Val::Host(b, l) => host_gather(b, l),
-            })
-            .collect();
-        let opds: Vec<Opd<'_>> =
-            host.iter().zip(ins).map(|(b, v)| Opd { data: b.slice(), layout: Layout::contiguous(v.layout().shape()) }).collect();
+        let host: Vec<(Cow<'_, Buf>, Layout)> = ins.iter().map(|v| match v {
+            Val::Dev(t) => (Cow::Owned(dev.download(t)), Layout::contiguous(t.shape())),
+            Val::Host(b, layout) => (Cow::Borrowed(b.as_ref()), *layout),
+        }).collect();
+        let opds: Vec<_> = host.iter().map(|(buf, layout)| Opd { data: buf.slice(), layout: *layout }).collect();
         let mut out = Buf::default();
         let mut scratch = Scratch::default();
         let states = &self.plan.program.states;
