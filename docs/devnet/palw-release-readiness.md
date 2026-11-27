@@ -42,6 +42,8 @@ DAA 1,381の同一tipで通常8Kの2 claimを `getPalwDerivedArtifacts` で再�
 
 devnetのビルド等に使う容量監視 `palw_devnet_volume.py --monitor` は、子プロセス終了後の最終計測も合否に含める。最後の書込みで増加上限に到達した場合、子の終了コード0と観測したピークを記録し、監視コマンドは終了1を返す。最終使用量が枠内・ちょうど上限・上限超過の3境界を回帰で確認。`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は449件成功、11.303秒、終了0。
 
+TB1の成熟前の基準値。DAA 1,417で3台の同一選択tipを読取り前後に確認し、4 holderのcustodyにある `*.tb1-exposure` を各2件、計8件照合した。すべて76 Bで、`TB1EXP01`、ファイル名に対応する64 Bのbinding、各holder自身のslotが一致。全件ともheader直後がEOFで、署名前に永続化する曝露予約レコードは0件。この時点のslot・binding・SHA-256を同runの `reopen.TjyugHHg/tb1-pre-maturity-journals.json` に記録した（終了0）。成熟時には実予約、配送、certificate受理の順に照合する。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
