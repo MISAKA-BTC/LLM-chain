@@ -292,6 +292,22 @@ class DevnetTests(unittest.TestCase):
             restore(home, milestone)
             self.assertEqual(state.read_bytes(), b'award')
 
+    def test_restore_rejects_older_signing_and_exposure_history(self):
+        from palw_devnet_snapshot import snapshot, restore
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}):
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            for name in ('validator-state.json', 'validator-state.precommits.json', 'slot.tb1-exposure'):
+                with self.subTest(name=name):
+                    journal = home / name
+                    journal.write_bytes(b'original')
+                    image = snapshot(home)['snapshot']
+                    journal.write_bytes(b'signed')
+                    with self.assertRaisesRegex(ValueError, 'local signing or exposure history'):
+                        restore(home, image)
+                    self.assertEqual(journal.read_bytes(), b'signed')
+
     def test_snapshot_caps_include_legacy_and_restore_backups(self):
         from palw_devnet_snapshot import snapshot, restore
         from unittest.mock import patch

@@ -470,6 +470,21 @@ def recover_restore(home):
     sync_path(home.parent)
 
 
+def check_signing_history(home, files):
+    # These native journals are local obligations and survive a ledger rollback.
+    def fail(error):
+        raise error
+
+    for directory, _, names in os.walk(home, followlinks=False, onerror=fail):
+        for name in names:
+            if name not in ('validator-state.json', 'validator-state.precommits.json') and not name.endswith('.tb1-exposure'):
+                continue
+            path = Path(directory) / name
+            key = str(path.relative_to(home))
+            if not stat.S_ISREG(path.lstat().st_mode) or files.get(key) != dict(sha256=sha256_file(path)):
+                raise ValueError(f'restore would replace local signing or exposure history: {key}')
+
+
 def restore(home, identifier, *, min_free_bytes=0,
             max_generations=DEFAULT_MAX_GENERATIONS, max_bytes=DEFAULT_MAX_SNAPSHOT_BYTES):
     if not re.fullmatch('[0-9a-f]{32}', identifier):
@@ -484,6 +499,7 @@ def restore(home, identifier, *, min_free_bytes=0,
     check_copy_space(home.parent, min_free_bytes)
     if home.exists():
         generation_budget(store, set(), max_generations, max_bytes, home)
+        check_signing_history(home, manifest['files'])
     data = image / 'data'
     if inventory(data, home) != manifest['files']:
         raise ValueError('snapshot contents changed')
