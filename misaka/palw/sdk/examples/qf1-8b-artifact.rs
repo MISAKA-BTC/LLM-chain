@@ -325,6 +325,7 @@ struct RunOptions<'a> {
     host_admission: Option<misaka_palw_tir_exec::node::memory::SharedHostAdmission>,
     expected: Option<(u32, [u8; 32])>,
     expected_trace_count: Option<std::num::NonZeroU64>,
+    trace_context: Option<(Hash64, kaspa_hashes::Hash, Hash64)>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -398,6 +399,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, ms, rest @ ..] if flag == "--timeout-ms" && options.timeout_ms.is_none() => {
                     options.timeout_ms = Some(ms.parse()?);
+                    rest
+                }
+                [flag, job, seed, context, rest @ ..] if flag == "--trace-context" && options.trace_context.is_none() => {
+                    options.trace_context = Some((job.parse()?, seed.parse()?, context.parse()?));
                     rest
                 }
                 [flag, count, rest @ ..] if flag == "--verify-trace-count" && options.expected_trace_count.is_none() => {
@@ -582,7 +587,7 @@ fn replay(
         .checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 job timeout out of range")).transpose()?;
     let open_control = job_deadline.map(|end| misaka_palw_tir_exec::node::qf1::RunControl::new(Some(end)));
     if let Some(control) = &open_control { control.check()?; }
-    if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some()) {
+    if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some() || options.trace_context.is_some()) {
         return Err("Original material and comparison options require trace execution".into());
     }
     if options.expected.is_some_and(|(answer_len, _)| answer_len == 0 || answer_len > limit) {
@@ -685,7 +690,11 @@ fn replay(
     }
     let class = a.class()?;
     let id = local.identity();
-    let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice());
+    let (job, attempt, context) = options.trace_context.unwrap_or_else(|| {
+        let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice());
+        let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
+        (job, kaspa_hashes::Hash::from_bytes([0; 32]), context)
+    });
     let open_millis = start.elapsed().as_millis();
     let io_open = process_storage_io();
     let memory_open = process_memory::sample();
@@ -760,16 +769,15 @@ fn replay(
         });
     }
     let (answer, trace_result) = if trace {
-        let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
         let run = match options.expected {
             Some((answer_len, ticket)) => {
                 let request = misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: context, answer_len, open: Some(1) };
                 let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation {
                     ticket, trace_count: options.expected_trace_count.map(|n| n.get()),
                 };
-                local.replay_trace_with_original(&ids, limit, cap, job, [0; 32], request, Some(expected))?
+                local.replay_trace_with_original(&ids, limit, cap, job, attempt.as_bytes(), request, Some(expected))?
             }
-            None => local.produce_trace(&ids, limit, cap, job, [0; 32], context, Some(1))?,
+            None => local.produce_trace(&ids, limit, cap, job, attempt.as_bytes(), context, Some(1))?,
         };
         let opening = run.opening.ok_or("missing requested local trace opening")?;
         if !run.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings) {
@@ -783,7 +791,7 @@ fn replay(
             "retained_generation": run.retained_generation,
             "retained_files":run.retained_files.map(|u|json!({"logical_bytes":u.logical_bytes,"allocated_bytes_after_seal":u.allocated_bytes})),
             "trace_count": run.roots[3].count(),
-            "attempt": kaspa_hashes::Hash::from_bytes([0;32]).to_string(),
+            "job":job.to_string(), "attempt":attempt.to_string(), "context_digest":context.to_string(),
             "kv_io": run.kv_spill.map(kv_io),
             "complete_replay": options.expected.is_some(),
             "spool_allocated_file_bytes_at_reservation":spool.and_then(|s|s.allocated_file_bytes),
@@ -1138,7 +1146,7 @@ fn main() -> Result<()> {
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex>] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>]] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",

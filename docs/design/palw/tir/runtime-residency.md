@@ -467,6 +467,14 @@ For the nine-token sample, both the retained plan and the running host pool
 reported 1,576,992,548 bytes reserved at peak.
 [Configuration and replay measurements](../../../evidence/palw/pgm1-qf1-runtime/runtime-config.json)
 
+A standalone producer or verifier can use the same conformance context across
+processes with `trace --trace-context JOB ATTEMPT CONTEXT` after its positional
+arguments. Supply a 64-byte job ID, a 32-byte attempt seed, and a 64-byte
+context digest as hex. The result includes `trace.job`, `trace.attempt` and
+`trace.context_digest`. Omitting this option uses the historical private job
+and context with a zero seed. This local interface runs under
+`fow1-conformance`; the caller supplies the provenance of the external values.
+
 To size a verifier, pass `--verify-answer-length N` to `plan`, using the
 answer count from the external Original. The `verification` object gives the
 execution reservation, total host reservation including weight placement, and
