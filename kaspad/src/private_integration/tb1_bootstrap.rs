@@ -210,6 +210,12 @@ mod tests {
         one_seat.seats = 1;
         std::fs::write(&panel_file, borsh::to_vec(&one_seat).unwrap()).unwrap();
         let final_profile = private_fow1_public_final_params(&salt, path).unwrap();
+        let paid = private_paid_qf1_params(&salt, path).unwrap();
+        assert!(paid.private_paid_qf1() && paid.private_fow1_public_final());
+        assert!(paid.palw_tir_fence2_active_at(1));
+        assert_ne!(paid.genesis.hash, final_profile.genesis.hash);
+        assert!(!final_profile.private_paid_qf1() && !short.private_paid_qf1() && !p.private_paid_qf1());
+        assert_eq!(params_for_ids(&salt, plan.id(), one_seat.id(), Tb1Profile::of_params(&paid)).unwrap().consensus_params_id(), paid.consensus_params_id());
         assert!(final_profile.private_fow1_public_final());
         assert!(!short.private_fow1_public_final());
         assert_ne!(short.genesis.hash, final_profile.genesis.hash);
