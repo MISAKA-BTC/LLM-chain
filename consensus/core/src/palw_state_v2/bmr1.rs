@@ -148,6 +148,15 @@ pub enum Duty {
     Escrow,
 }
 
+/// Source and debit limit recorded by a Court authorization for one claim duty.
+#[derive(Clone, Copy)]
+pub struct CourtLot {
+    pub duty: Duty,
+    pub bond: PalwBondKeyV2,
+    pub index: u64,
+    pub maximum: u64,
+}
+
 impl Duty {
     fn purpose(self) -> Purpose {
         match self {
@@ -244,19 +253,20 @@ impl PalwChainStateV2 {
     /// This read authenticates backing; the caller must establish the judgement and payees.
     pub fn bmr1_court_recovery_plan(
         &self, judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64,
-        defendant: Hash64, purpose: Purpose, ceiling: u64, duties: &[(Duty, PalwBondKeyV2, u64)],
+        defendant: Hash64, purpose: Purpose, ceiling: u64, duties: &[CourtLot],
     ) -> Result<(crate::palw_bmr1::RecoveryPlan, crate::palw_bmr1::Offence), crate::palw_bmr1::Refusal> {
         use crate::palw_bmr1::{RecoveryPlan, Refusal};
         let route = self.kernel_route.as_ref().ok_or(Refusal::WrongSource)?;
         let mut liabilities = Vec::with_capacity(duties.len());
         let mut subtotals = std::collections::BTreeMap::<PalwBondKeyV2, u64>::new();
-        for &(duty, bond, maximum) in duties {
+        for &CourtLot { duty, bond, index, maximum } in duties {
             if duty.purpose() != purpose { return Err(Refusal::WrongSource); }
-            let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &duty.key(claim, bond)).ok_or(Refusal::WrongSource)?;
+            let active: (PalwBondKeyV2, u64) = route.aux_row(TABLE, &duty.key(claim, bond)).ok_or(Refusal::WrongSource)?;
+            if active != (bond, index) { return Err(Refusal::WrongSource); }
             let lot = self.bmr1_lot(bond, index).ok_or(Refusal::WrongSource)?;
             let source = self.bmr1_source(bond).ok_or(Refusal::WrongSource)?;
             let backing = self.bond(&bond).ok_or(Refusal::WrongSource)?;
-            if funding != bond || lot.funding != bond || lot.index != index || !lot.held || index > source.sequence
+            if lot.funding != bond || lot.index != index || !lot.held || index > source.sequence
                 || source.funding != bond || source.owner != defendant || backing.operator_id != defendant {
                 return Err(Refusal::WrongSource);
             }

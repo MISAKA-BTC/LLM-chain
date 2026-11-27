@@ -2024,13 +2024,16 @@ fn bmr1_ordinary_mining_principal_tracks_real_claims_and_original_hold() {
             let claim = mined.claim(&id).unwrap();
             let model = claim.class_id;
             let owner = mined.bond(&bond).unwrap().operator_id;
-            let resolve = |state: &PalwChainStateV2, claim, role| state.bmr1_court_recovery_plan(
-                h64(80), h64(81), claim, model, owner, crate::palw_bmr1::Purpose::Mining, 1, &[(role, bond, 1)],
+            let resolve = |state: &PalwChainStateV2, claim, duty, index| state.bmr1_court_recovery_plan(
+                h64(80), h64(81), claim, model, owner, crate::palw_bmr1::Purpose::Mining, 1, &[Bmr1CourtLot { duty, bond, index, maximum: 1 }],
             );
-            assert!(resolve(&mined, id, Bmr1Duty::Producer).is_ok());
-            assert!(resolve(&base, id, Bmr1Duty::Producer).is_err());
-            assert!(resolve(&mined, h64(82), Bmr1Duty::Producer).is_err());
-            assert!(resolve(&mined, id, Bmr1Duty::PanelSeat).is_err());
+            assert!(resolve(&mined, id, Bmr1Duty::Producer, 2).is_ok());
+            assert!(resolve(&mined, id, Bmr1Duty::Escrow, 1).is_ok());
+            assert_eq!(resolve(&mined, id, Bmr1Duty::Producer, 1).unwrap_err(), crate::palw_bmr1::Refusal::WrongSource);
+            assert_eq!(resolve(&mined, id, Bmr1Duty::Escrow, 2).unwrap_err(), crate::palw_bmr1::Refusal::WrongSource);
+            assert!(resolve(&base, id, Bmr1Duty::Producer, 2).is_err());
+            assert!(resolve(&mined, h64(82), Bmr1Duty::Producer, 2).is_err());
+            assert!(resolve(&mined, id, Bmr1Duty::PanelSeat, 2).is_err());
             let case = Record {
                 terms: Terms {
                     action: Action::Open,
