@@ -2383,7 +2383,7 @@ impl VirtualStateProcessor {
                             .map_err(PrivateMoe2AwardMalformed)?;
                         let (close, original) = self.private_qf1_award_sources(parent, source)?;
                         let work = self.decode_private_moe2_award_work(parent, source, wire, &close, &original)?;
-                        if parent.private_moe2_work_claim(&work.key()).is_some() {
+                        if parent.private_moe2_work_claim(&work.key()).is_some() || parent.moe3_work_consumed(work.key()) {
                             return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
                         }
                         let payment = self.palw_state_params_v2.as_ref()

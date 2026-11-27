@@ -965,10 +965,11 @@ impl PalwChainStateV2 {
         if position.point != point || self.last_point() != Some(&point) || !bundle.state.bond_budget_active_at(point.daa_score) {
             return Err(UnknownClaimContext);
         }
-        if book.entitlement(&claim).is_some() || (slot.is_some() && self.private_moe2_exec_settlement(&claim).is_some()) {
+        if book.entitlement(&claim).is_some() || self.moe3_award_receipt(claim).is_some()
+            || (slot.is_some() && self.private_moe2_exec_settlement(&claim).is_some()) {
             return Err(AlreadySettled);
         }
-        if work.is_some_and(|key| self.private_moe2_work_claim(&key).is_some()) {
+        if work.is_some_and(|key| self.private_moe2_work_claim(&key).is_some() || self.moe3_work_consumed(key)) {
             return Err(WorkAlreadyConsumed);
         }
         let terms = *book.admitted_terms(&claim).ok_or(UnknownClaimContext)?;
