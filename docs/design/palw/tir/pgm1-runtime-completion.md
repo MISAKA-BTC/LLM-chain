@@ -164,6 +164,21 @@ Panel は一度の再実行で最大 16 個の異なる座標を指定できる�
 
 2 タイルを取得する全量再実行は SmolLM2 が 32.70 秒、Mixtral が 10.45 秒だった。同じ環境で個別に取得した際の合計はそれぞれ 65.27 秒、19.70 秒。両系列で開示のバイト列が一致し、回答を差し替えた提出物の Ticket に対しても局所検査器が反証を受理した。[測定条件と照合した Ticket](../../../evidence/palw/pgm1-common-runtime/paired-tile-replay.json)
 
+### 出力投影の 1 語を算術再計算する
+
+`projection-indices` は固定済み program から、post block 内で logits に先行する最後の committed 活性ベクトルの全タイルと、指定語の出力タイルを順に返す。Panel はこれらを同じ試行・位置で開く。モデル保有側の `prepare-projection` は認証された活性を使って指定された 1 語だけを参照評価し、実際に読んだ重み・再量子化パラメータの inventory 片と経路を出力する。`check-projection` はモデルファイルを使わず、同一 Ticket に対する各タイルと不変 descriptor に対する各パラメータ片を照合し、同じ語の整数演算を TIR 参照評価器で再計算する。
+
+```sh
+target/debug/palw-check-ticket-tile projection-indices program.bin "$digest" "$position" "$token"
+# 上の順で Panel の開示を用意し、最後のものを output.bin、それ以外を配列 inputs に入れる。
+target/debug/palw-check-ticket-tile prepare-projection "$model" "$limit" "$eos" frame.bin "$digest" "$attempt" "$ticket" "$position" "$token" params.bin "${inputs[@]}"
+target/debug/palw-check-ticket-tile check-projection params.bin "$digest" "$attempt" "$ticket" "$position" "$token" output.bin "${inputs[@]}"
+```
+
+計算は最大 4,096 活性 lane、65,536 評価要素、16,384 reduction terms。パラメータ資料は最大 16 片・1 MiB、各タイルは最大 6,519 バイト。指定した活性以外の committed node・履歴・状態・入力 token が必要なプログラムは理由を返して停止する。終了コードは一致が 0、不足・認証失敗が 1、認証済みの算術不一致が 2。正規化済み活性を起点としており、正規化そのものの算術には別の開示が要る。
+
+SmolLM2 は 576 lane から語 504 の logit 533365432、Mixtral は 640 lane と 16 列の補正項から語 1174 の logit −83250127 を再計算し、Metal の記録と一致した。各系列で出力の 1 ビットを変えたケース、活性の 1 ビットを変えて元の出力を残したケースを作り、位置 Root・Trace Root・Ticket と関係する全開示を更新した。4 ケースすべてで終了コード 2 を得た。[計算値・記録値・資料サイズと測定条件](../../../evidence/palw/pgm1-common-runtime/output-projection-court.json)
+
 ### 入力埋め込みの局所算術検査
 
 `check-pre` は、pre block の第 1 carry を生成する TIR ノードを固定済みプログラムから選び、指定位置の最大 64 lane を参照評価器で再計算する。SmolLM2 と Mixtral の対象プログラムでは、入力 token で embedding とスケール値を引き、整数乗算、丸め付き除算、i32 範囲への clamp を行う。入力中の位置では Input Root、生成中の位置では直前の生成 token を Answer Root へ照合する。モデル重みを保有する側は、評価器が実際に参照したパラメータ片と inventory の経路を提出する。検査側は同じ decoder digest に固定された program・inventory と、Ticket に固定された Trace タイルを使う。

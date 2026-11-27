@@ -17,6 +17,10 @@ use misaka_palw_tir::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod projection;
+
+type Reader<'a> = dyn FnMut(u16, Option<u16>, usize) -> Result<i128, String> + 'a;
+
 const MAX_PIECES: usize = 16;
 pub const MAX_COURT_BYTES: usize = 1 << 20;
 
@@ -27,22 +31,24 @@ pub struct PreCarryRequest {
     pub first_lane: u32,
 }
 
-struct Params<F> {
-    position: u32,
-    token: u32,
+struct Params<F, N> {
+    input: Option<(u32, u32)>,
+    node_value: N,
     read: F,
 }
 
 fn missing() -> TirError {
-    TirError::new(TirErrorKind::Missing, "pre-carry cone requires an additional committed node or state")
+    TirError::new(TirErrorKind::Missing, "missing committed node, token or state in local calculation")
 }
 
-impl<F: FnMut(u16, Option<u16>, usize) -> Result<i128, String>> DemandSource for Params<F> {
+impl<F: FnMut(u16, Option<u16>, usize) -> Result<i128, String>, N: FnMut(DemandContext, u16, usize) -> TirResult<i128>> DemandSource
+    for Params<F, N>
+{
     fn param(&mut self, param: u16, layer: Option<u16>, idx: usize) -> TirResult<i128> {
         (self.read)(param, layer, idx).map_err(|e| TirError::new(TirErrorKind::Missing, e))
     }
-    fn node(&mut self, _: DemandContext, _: u16, _: usize) -> TirResult<i128> {
-        Err(missing())
+    fn node(&mut self, ctx: DemandContext, node: u16, i: usize) -> TirResult<i128> {
+        (self.node_value)(ctx, node, i)
     }
     fn state(&mut self, _: u32, _: u16, _: Option<u16>, _: usize) -> TirResult<StateSupply> {
         Err(missing())
@@ -51,7 +57,7 @@ impl<F: FnMut(u16, Option<u16>, usize) -> Result<i128, String>> DemandSource for
         Err(missing())
     }
     fn token(&mut self, pos: u32) -> TirResult<u32> {
-        (pos == self.position).then_some(self.token).ok_or_else(missing)
+        self.input.filter(|(at, _)| *at == pos).map(|(_, t)| t).ok_or_else(missing)
     }
 }
 
@@ -94,7 +100,7 @@ fn recompute(
     let lanes: Vec<_> = (q.first_lane..q.first_lane + count).map(|i| i as usize).collect();
     let request =
         DemandRequest { target: DemandTarget::Node { ctx: DemandContext { pos: q.position, occurrence: 0 }, node }, elements: &lanes };
-    let mut source = Params { position: q.position, token: q.token, read };
+    let mut source = Params { input: Some((q.position, q.token)), node_value: |_, _, _| Err(missing()), read };
     let (v, _) = eval_demanded(p, &info, &request, &mut source, &DemandLimits { max_elements: 4096, max_terms: 8192 })
         .map_err(|e| e.to_string())?;
     let mut header = q.position.to_le_bytes().to_vec();
@@ -135,6 +141,17 @@ pub fn prepare_pre_carry(
     frame: &[u8],
     q: &PreCarryRequest,
 ) -> Result<Vec<u8>, String> {
+    prepare_parameters(model, limit, eos, frame, b"PALWPRE1", |p, read| recompute(p, q, read).map(|_| ()))
+}
+
+fn prepare_parameters(
+    model: &TirArtifactV1,
+    limit: u32,
+    eos: Option<u32>,
+    frame: &[u8],
+    tag: &[u8; 8],
+    evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
     let decoder = DecoderSpec::from_artifact(model, limit, eos)?;
     if !frame.starts_with(decoder.digest().as_bytes()) || frame.len() > MAX_COURT_BYTES {
         return Err("frame does not bind decoder".into());
@@ -145,18 +162,18 @@ pub fn prepare_pre_carry(
         return Err("inventory changed".into());
     }
     let mut leaves = BTreeSet::new();
-    recompute(p, q, |j, l, i| {
+    evaluate(p, &mut |j, l, i| {
         let (leaf, offset) = coords(p, tree.index(), j, l, i)?;
         leaves.insert(leaf);
         if leaves.len() > MAX_PIECES {
-            return Err("pre-carry operand budget exceeded".into());
+            return Err("parameter operand budget exceeded".into());
         }
         let dtype = p.params[j as usize].dtype;
         let mut buf = [0; 16];
         model.read_bytes(j, l, offset, &mut buf[..dtype.width()])?;
         Ok(dtype.decode_le(&buf[..dtype.width()]))
     })?;
-    let mut out = b"PALWPRE1".to_vec();
+    let mut out = tag.to_vec();
     field(&mut out, &decoder.encode())?;
     field(&mut out, frame)?;
     field(&mut out, &model.header().program)?;
@@ -171,13 +188,13 @@ pub fn prepare_pre_carry(
     }
     model.check_weights_unmodified()?;
     if out.len() > MAX_COURT_BYTES {
-        return Err("oversized pre-carry evidence".into());
+        return Err("oversized parameter evidence".into());
     }
     Ok(out)
 }
 
 fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
-    let (v, r) = input.split_at_checked(n).ok_or("truncated pre-carry evidence")?;
+    let (v, r) = input.split_at_checked(n).ok_or("truncated parameter evidence")?;
     *input = r;
     Ok(v)
 }
@@ -203,11 +220,32 @@ pub fn check_pre_carry(
     q: &PreCarryRequest,
     tile: &[u8],
     token_path: &[u8],
-    mut evidence: &[u8],
+    evidence: &[u8],
 ) -> Result<PreCarryOutcome, String> {
     check_position_token(spec, attempt, ticket, q.position, q.token, tile, token_path)?;
-    if evidence.len() > MAX_COURT_BYTES || take(&mut evidence, 8)? != b"PALWPRE1" {
-        return Err("invalid pre-carry evidence".into());
+    let expected = with_parameters(spec, evidence, b"PALWPRE1", |p, read| recompute(p, q, read))?;
+    let opened = open_ticket_tile(spec, attempt, ticket, q.position, expected.index, tile)?;
+    let values = opened.strip_prefix(expected.header.as_slice()).ok_or("wrong pre-carry tile coordinates")?;
+    if values.len() != expected.values.len() * expected.dtype.width() {
+        return Err("wrong pre-carry lane count".into());
+    }
+    for (i, (bytes, computed)) in values.chunks_exact(expected.dtype.width()).zip(expected.values).enumerate() {
+        let recorded = expected.dtype.decode_le(bytes);
+        if recorded != computed {
+            return Ok(PreCarryOutcome::Mismatch { lane: q.first_lane + i as u32, computed, recorded });
+        }
+    }
+    Ok(PreCarryOutcome::Matches)
+}
+
+fn with_parameters<T>(
+    spec: &[u8; 64],
+    mut evidence: &[u8],
+    tag: &[u8; 8],
+    evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    if evidence.len() > MAX_COURT_BYTES || take(&mut evidence, 8)? != tag {
+        return Err("invalid parameter evidence".into());
     }
     let base = read_field(&mut evidence)?;
     let frame = read_field(&mut evidence)?;
@@ -244,10 +282,10 @@ pub fn check_pre_carry(
         }
     }
     if !evidence.is_empty() {
-        return Err("trailing pre-carry evidence".into());
+        return Err("trailing parameter evidence".into());
     }
     let mut used = BTreeSet::new();
-    let expected = recompute(&p, q, |j, l, i| {
+    let expected = evaluate(&p, &mut |j, l, i| {
         let (leaf, byte) = coords(&p, &index, j, l, i)?;
         let (start, data) = pieces.get(&leaf).ok_or("missing parameter piece")?;
         let at = usize::try_from(byte.checked_sub(*start).ok_or("invalid piece")?).map_err(|_| "invalid offset")?;
@@ -258,16 +296,5 @@ pub fn check_pre_carry(
     if used.len() != pieces.len() {
         return Err("unused parameter pieces".into());
     }
-    let opened = open_ticket_tile(spec, attempt, ticket, q.position, expected.index, tile)?;
-    let values = opened.strip_prefix(expected.header.as_slice()).ok_or("wrong pre-carry tile coordinates")?;
-    if values.len() != expected.values.len() * expected.dtype.width() {
-        return Err("wrong pre-carry lane count".into());
-    }
-    for (i, (bytes, computed)) in values.chunks_exact(expected.dtype.width()).zip(expected.values).enumerate() {
-        let recorded = expected.dtype.decode_le(bytes);
-        if recorded != computed {
-            return Ok(PreCarryOutcome::Mismatch { lane: q.first_lane + i as u32, computed, recorded });
-        }
-    }
-    Ok(PreCarryOutcome::Matches)
+    Ok(expected)
 }

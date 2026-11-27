@@ -1,4 +1,5 @@
 //! Open a single position and numerical tile against the local work ticket supplied by the caller.
+use misaka_palw_tir_exec::node::decoder_court::projection::{self, ProjectionRequest};
 use misaka_palw_tir_exec::node::decoder_work::{MAX_TICKET_TILE_BYTES, open_ticket_tile};
 use misaka_palw_tir_exec::node::{
     TirArtifactV1,
@@ -36,9 +37,64 @@ fn request(pos: &str, token: &str, lane: &str) -> Result<PreCarryRequest, String
     })
 }
 
+fn write_material(out: &str, data: &[u8]) -> Result<(), String> {
+    let path = Path::new(out);
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut f = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    f.write_all(data).map_err(|e| e.to_string())?;
+    f.persist_noclobber(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn projection_request(spec: &str, attempt: &str, ticket: &str, pos: &str, token: &str) -> Result<ProjectionRequest, String> {
+    Ok(ProjectionRequest {
+        spec: hex(spec)?,
+        attempt: hex(attempt)?,
+        ticket: hex(ticket)?,
+        position: pos.parse().map_err(|_| "position")?,
+        token: token.parse().map_err(|_| "token")?,
+    })
+}
+fn input_tiles(paths: &[String]) -> Result<Vec<Vec<u8>>, String> {
+    if paths.is_empty() || paths.len() > projection::MAX_INPUT_TILES {
+        return Err("invalid number of input tiles".into());
+    }
+    paths.iter().map(|p| read(p, MAX_TICKET_TILE_BYTES)).collect()
+}
+
 fn run() -> Result<std::process::ExitCode, String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, program, spec, pos, token] if mode == "projection-indices" => {
+            for index in projection::indices(
+                &read(program, MAX_COURT_BYTES)?,
+                &hex(spec)?,
+                pos.parse().map_err(|_| "position")?,
+                token.parse().map_err(|_| "token")?,
+            )? {
+                println!("{index}");
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, model, limit, eos, frame, spec, attempt, ticket, pos, token, out, inputs @ ..] if mode == "prepare-projection" => {
+            let q = projection_request(spec, attempt, ticket, pos, token)?;
+            let data = projection::prepare(
+                &TirArtifactV1::open(Path::new(model))?,
+                limit.parse().map_err(|_| "limit")?,
+                if eos == "none" { None } else { Some(eos.parse().map_err(|_| "eos")?) },
+                &read(frame, MAX_COURT_BYTES)?,
+                &q,
+                &input_tiles(inputs)?,
+            )?;
+            write_material(out, &data)?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, params, spec, attempt, ticket, pos, token, output, inputs @ ..] if mode == "check-projection" => {
+            let q = projection_request(spec, attempt, ticket, pos, token)?;
+            let (computed, recorded) =
+                projection::check(&read(params, MAX_COURT_BYTES)?, &q, &input_tiles(inputs)?, &read(output, MAX_TICKET_TILE_BYTES)?)?;
+            println!("token {token} computed {computed} recorded {recorded}");
+            return Ok(std::process::ExitCode::from(if computed == recorded { 0 } else { 2 }));
+        }
         [mode, program, spec, pos, token] if mode == "logit-index" => {
             let logits = misaka_palw_tir_exec::node::decoder_work::greedy::DecisionLogits::resolve(
                 &hex(spec)?,
@@ -117,11 +173,7 @@ fn run() -> Result<std::process::ExitCode, String> {
                 &frame,
                 &q,
             )?;
-            let path = Path::new(out);
-            let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            let mut f = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-            f.write_all(&data).map_err(|e| e.to_string())?;
-            f.persist_noclobber(path).map_err(|e| e.to_string())?;
+            write_material(out, &data)?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
         [mode, path, params, token_path, spec, attempt, ticket, pos, token, lane] if mode == "check-pre" => {
@@ -146,6 +198,9 @@ fn run() -> Result<std::process::ExitCode, String> {
     let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
         return Err(concat!(
             "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
+            "  projection-indices PROGRAM DIGEST POSITION TOKEN (input tiles in order, then output)\n",
+            "  prepare-projection MODEL LIMIT EOS|none FRAME DIGEST ATTEMPT TICKET POSITION TOKEN PARAMS INPUT_TILES...\n",
+            "  check-projection PARAMS DIGEST ATTEMPT TICKET POSITION TOKEN OUTPUT_TILE INPUT_TILES...\n",
             "  logit-index PROGRAM DIGEST POSITION TOKEN\n",
             "  check-decision PROGRAM SELECTED_TILE CANDIDATE_TILE ANSWER_PATH DIGEST ATTEMPT TICKET POSITION SELECTED CANDIDATE\n",
             "  check-end END_OPENING DIGEST ATTEMPT TICKET\n",

@@ -18,7 +18,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def reseal_changed_tile(replay, replacement=None):
+def reseal_changed_tile(replay, replacement=None, *, changed_nodes=None):
     """Negative fixture: change a numerical lane and seal the new bytes in consistent work roots."""
     from check_decoder_work import digest
     altered = deepcopy(replay)
@@ -37,7 +37,11 @@ def reseal_changed_tile(replay, replacement=None):
                   struct.pack("<III", 0xffffffff, 0, len(raw)) + raw)
     at, width = opening["index"], opening["tiles"]
     siblings = iter(bytes.fromhex(h) for h in opening["siblings"])
+    level = 0
     while width > 1:
+        if changed_nodes is not None:
+            changed_nodes[level, at] = node.hex()
+        level += 1
         if (at ^ 1) < width:
             sibling = next(siblings)
             node = digest("misaka-palw/artifact/node/v1", sibling + node if at % 2 else node + sibling)
@@ -173,6 +177,59 @@ def check_greedy_fixture(work, artifact, products, generate, replay_args, run):
             raw[start:start+width] = value.to_bytes(width, "little", signed=True)
         report = change_selection(reseal_changed_tile(opening, raw), actual)
         compare(report, actual, challenger, status)
+
+
+def change_projection_lane(report, index, position, lane, byte=0):
+    """Flip one lane byte and rebuild all paths that include the changed subtree."""
+    from export_ticket_tile import select_opening
+    last = select_opening(report, f"0,{position},{index}")
+    raw = bytearray.fromhex(last["trace_opening"]["tile_hex"])
+    width = (len(raw)-24)//raw[23]
+    assert 0 <= byte < width and 0 <= lane % 64 < raw[23]
+    raw[24 + width*(lane % 64) + byte] ^= 1
+    nodes = {}
+    altered = reseal_changed_tile(last, raw, changed_nodes=nodes)
+    for proof in altered["trace_openings"]:
+        if proof["index"] == index:
+            proof["tile_hex"] = raw.hex()
+            continue
+        at, size, level, used = proof["index"], proof["tiles"], 0, 0
+        while size > 1:
+            if (at ^ 1) < size:
+                if (level, at ^ 1) in nodes:
+                    proof["siblings"][used] = nodes[level, at ^ 1]
+                used += 1
+            at, size, level = at//2, (size+1)//2, level+1
+    del altered["trace_opening"]
+    return altered
+
+
+def check_projection_fixture(work, artifact, products, generate, replay_args, run):
+    from export_ticket_tile import export, export_logit_program, select_opening
+    checker = "palw-check-ticket-tile"
+    desc = products["decoder_spec"]
+    rec = products["records"][0]
+    spec, attempt = desc["digest"], rec["attempt"]
+    position, token = len(rec["input_ids"])-1, rec["generated"][0]
+    program, frame, params = (work / ("projection." + name) for name in ["program", "frame", "params"])
+    program.write_bytes(export_logit_program(products, artifact))
+    frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
+    indices = list(map(int, run(checker, "projection-indices", program, spec, position, token).stdout.split()))
+    coords = [f"0,{position},{i}" for i in indices]
+    multi = generate(*replay_args, *(arg for coord in coords for arg in ("--open-trace-tile", coord)))
+    files = [work / f"projection-{i}.bin" for i in indices]
+    for bad, report in [(False, multi), (True, change_projection_lane(multi, indices[-1], position, token))]:
+        for path, coord in zip(files, coords, strict=True):
+            path.write_bytes(export(select_opening(report, coord)))
+        q = [spec, attempt, report["records"][0]["work"]["ticket"], position, token]
+        if not bad:
+            run(checker, "prepare-projection", artifact, desc["max_new_tokens"], "none", frame, *q, params, *files[:-1])
+        cmd = [checker, "check-projection", params, *q, files[-1], *files[:-1]]
+        assert run(*cmd, should_pass=not bad).returncode == (2 if bad else 0)
+        assert run(*cmd[:-1], should_pass=False).returncode == 1
+    original = params.read_bytes()
+    params.write_bytes(original[:-1])
+    assert run(*cmd, should_pass=False).returncode == 1
 
 
 def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, run):
@@ -525,6 +582,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     if ticket_tiles:
         from export_ticket_tile import export
         check_greedy_fixture(work, artifact, products, generate, framed_replay, run)
+        check_projection_fixture(work, artifact, products, generate, framed_replay, run)
         path = work / "ticket-tile.bin"
         positions = second["trace_positions"]
         for position, index in [(0, 0), (len(positions)-1, positions[-1]["readout_first_tile"])]:

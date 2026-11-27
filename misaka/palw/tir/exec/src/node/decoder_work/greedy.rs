@@ -11,12 +11,18 @@ pub struct DecisionLogits {
     slot: u32,
     first_tile: u32,
     tiles: u32,
-    vocab: u32,
+    width: u32,
     dtype: DType,
 }
 
 impl DecisionLogits {
-    pub fn resolve(spec: &[u8; 64], position: u32, mut data: &[u8]) -> Result<Self, String> {
+    pub fn resolve(spec: &[u8; 64], position: u32, data: &[u8]) -> Result<Self, String> {
+        let p = Self::program(spec, data)?;
+        let info = misaka_palw_tir::validate::validate(&p).map_err(|e| e.to_string())?;
+        Self::for_node(spec, position, &p, &info, p.logits)
+    }
+
+    pub(crate) fn program(spec: &[u8; 64], mut data: &[u8]) -> Result<TirProgramV1, String> {
         if data.len() > super::super::decoder_court::MAX_COURT_BYTES || take(&mut data, 8)? != b"PALWLOG1" {
             return Err("invalid decision program evidence".into());
         }
@@ -24,19 +30,31 @@ impl DecisionLogits {
         if blake2b_simd::blake2b(data).as_bytes() != desc.program_digest {
             return Err("decision program digest mismatch".into());
         }
-        let p = TirProgramV1::decode_canonical(data).map_err(|e| e.to_string())?;
-        let info = misaka_palw_tir::validate::validate(&p).map_err(|e| e.to_string())?;
+        TirProgramV1::decode_canonical(data).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn for_node(
+        spec: &[u8; 64],
+        position: u32,
+        p: &TirProgramV1,
+        info: &misaka_palw_tir::validate::ProgramInfo,
+        node: u16,
+    ) -> Result<Self, String> {
         let block = p.schedule.post;
-        let node = p.logits;
-        let target = &p.blocks[block as usize].nodes[node as usize];
-        if position >= p.history_bound || target.out.shape != [Dim::Fixed(p.token_bound)] || !target.out.dtype.committable() {
+        let target = p.blocks[block as usize].nodes.get(node as usize).ok_or("unknown post-block node")?;
+        let [Dim::Fixed(width)] = target.out.shape.as_slice() else { return Err("expected fixed post-block vector".into()) };
+        if position >= p.history_bound
+            || !target.commit
+            || (node == p.logits && *width != p.token_bound)
+            || !target.out.dtype.committable()
+        {
             return Err("decision checker requires committed vocabulary-vector logits at a valid position".into());
         }
         // Count each block's committed geometry once even when many layers reuse it.
         let mut per_block = Vec::new();
         let mut logits_offset = 0;
         for (b, body) in p.blocks.iter().enumerate() {
-            let h = history_length_v1(&info, b as u8, position).ok_or("invalid history block")?;
+            let h = history_length_v1(info, b as u8, position).ok_or("invalid history block")?;
             let mut tiles = 0u32;
             for (n, op) in body.nodes.iter().enumerate().filter(|(_, op)| op.commit) {
                 if b == block as usize && n == node as usize {
@@ -60,7 +78,7 @@ impl DecisionLogits {
             block,
             node,
             slot,
-            vocab: p.token_bound,
+            width: *width,
             dtype: target.out.dtype,
             first_tile: prefix.checked_add(logits_offset).ok_or("logits tile overflow")?,
             tiles: prefix.checked_add(per_block[block as usize]).ok_or("position tile count overflow")?,
@@ -68,13 +86,30 @@ impl DecisionLogits {
     }
 
     pub fn index(&self, token: u32) -> Result<u32, String> {
-        if token >= self.vocab {
+        if token >= self.width {
             return Err("token outside vocabulary".into());
         }
         self.first_tile.checked_add(token / 64).ok_or_else(|| "logit index overflow".into())
     }
 
     fn lane<'a>(&self, attempt: &[u8; 32], ticket: &[u8; 32], token: u32, evidence: &'a [u8]) -> Result<(OpenTile<'a>, i128), String> {
+        let (opened, data) = self.fragment(attempt, ticket, token, evidence)?;
+        let at = (token % 64) as usize * self.dtype.width();
+        Ok((opened, self.dtype.decode_le(&data[at..at + self.dtype.width()])))
+    }
+
+    pub(crate) fn values(&self, attempt: &[u8; 32], ticket: &[u8; 32], first: u32, evidence: &[u8]) -> Result<Vec<i128>, String> {
+        let (_, data) = self.fragment(attempt, ticket, first, evidence)?;
+        Ok(data.chunks_exact(self.dtype.width()).map(|b| self.dtype.decode_le(b)).collect())
+    }
+
+    fn fragment<'a>(
+        &self,
+        attempt: &[u8; 32],
+        ticket: &[u8; 32],
+        token: u32,
+        evidence: &'a [u8],
+    ) -> Result<(OpenTile<'a>, &'a [u8]), String> {
         let opened =
             open_position_tile(&self.spec, attempt, ticket, self.position, TileIndex::Absolute(self.index(token)?), evidence)?;
         if opened.tiles != self.tiles {
@@ -82,23 +117,21 @@ impl DecisionLogits {
         }
         let mut data = opened.bytes;
         let first = token / 64 * 64;
-        let count = (self.vocab - first).min(64);
+        let count = (self.width - first).min(64);
         if u32::from_le_bytes(array(&mut data)?) != self.position
             || u32::from_le_bytes(array(&mut data)?) != self.slot
             || take(&mut data, 1)? != [self.block]
             || u16::from_le_bytes(array(&mut data)?) != u16::MAX
             || u16::from_le_bytes(array(&mut data)?) != self.node
             || take(&mut data, 2)? != [self.dtype.tag(), 1]
-            || u32::from_le_bytes(array(&mut data)?) != self.vocab
+            || u32::from_le_bytes(array(&mut data)?) != self.width
             || u32::from_le_bytes(array(&mut data)?) != first
             || take(&mut data, 1)? != [count as u8]
             || data.len() != count as usize * self.dtype.width()
         {
             return Err("incorrect committed logit coordinates".into());
         }
-        let at = (token - first) as usize * self.dtype.width();
-        let value = self.dtype.decode_le(&data[at..at + self.dtype.width()]);
-        Ok((opened, value))
+        Ok((opened, data))
     }
 
     pub fn compare(
