@@ -72,3 +72,30 @@ class ClosedDbCopyTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             copy_closed_db(self.source, self.target)
         self.assertTrue((self.target / 'prior').exists())
+
+    def test_peer_restore_preserves_retained_aliases_without_writable_links_to_source(self):
+        from tb1_resume_claim import restore_peer
+        peer = self.source.parent / 'peer'
+        net = peer / 'misaka-testnet-12'
+        for db in ('meta', 'consensus/gen-0'):
+            path = net / 'datadir' / db
+            path.mkdir(parents=True)
+            (path / 'CURRENT').write_text('MANIFEST-1\n')
+        (net / 'palw-drill-genesis').touch()
+        (peer / 'rfc12-private-probe-v1.json').write_text('{}')
+        retained = net / 'palw-retention'
+        retained.mkdir()
+        material = retained / 'claim.material'
+        material.write_bytes(b'original')
+        os.link(material, retained / 'claim.answer')
+        restore_peer(peer, self.target, indexed=False)
+        restored = self.target / material.relative_to(peer)
+        self.assertFalse(os.path.samefile(material, restored))
+        self.assertTrue(os.path.samefile(restored, restored.with_suffix('.answer')))
+        restored.write_bytes(b'only scratch')
+        self.assertEqual(material.read_bytes(), b'original')
+        (retained / 'outside').symlink_to(self.source)
+        refused = self.target.with_name('refused')
+        with self.assertRaisesRegex(ValueError, 'sealed peer'):
+            restore_peer(peer, refused, indexed=False)
+        self.assertFalse(refused.exists())
