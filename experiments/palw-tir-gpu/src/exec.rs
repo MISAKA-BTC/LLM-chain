@@ -349,6 +349,7 @@ impl<'a> GpuExecutor<'a> {
             return Err(TirError::new(TirErrorKind::Operand, format!("token {token} ≥ token_bound {}", p.token_bound)));
         }
         // The plans are read while the run state is written: hold them apart for the step.
+        sink.check_execution()?;
         let occ_plans = std::mem::take(&mut self.occ_plans);
         let r = self.step_inner(token, pos, sink, &occ_plans, occ, carry0);
         self.occ_plans = occ_plans;
@@ -495,7 +496,9 @@ impl<'a> GpuExecutor<'a> {
         let lanes =
             if lanes_at > 0 { unpack(&dev.read_bytes(&staging, 0, 4 * lanes_at as u64), Form::S32, lanes_at) } else { Vec::new() };
         self.stats.wait_ns += t_wait.elapsed().as_nanos() as u64;
+        sink.check_execution()?;
         for pv in pending {
+            sink.check_execution()?;
             let buf = match (&pv.val, pv.lanes_at) {
                 (_, Some(at)) => {
                     let n = numel(&pv.shape);
@@ -511,7 +514,7 @@ impl<'a> GpuExecutor<'a> {
                 self.logits = buf;
                 continue;
             }
-            sink.node(&NodeValue {
+            sink.try_node(&NodeValue {
                 slot: pv.slot,
                 block: pv.block,
                 layer: pv.layer,
@@ -520,7 +523,7 @@ impl<'a> GpuExecutor<'a> {
                 dtype: pv.dtype,
                 shape: &pv.shape,
                 data: buf.slice(),
-            });
+            })?;
         }
         Ok(carry)
     }

@@ -152,6 +152,36 @@ fn the_golden_program_vectors_run_on_the_device_node_for_node() {
         }
         let steps = doc["steps"].as_array().unwrap();
         let tokens: Vec<u32> = steps.iter().map(|s| s["token"].as_u64().unwrap() as u32).collect();
+        // Refuse the last commit, after the GPU submitted all state updates.
+        // The next attempt must see exactly the previous position's history.
+        struct Reject(u32);
+        impl StepSink for Reject {
+            fn node(&mut self, _: &NodeValue<'_>) { panic!("fallible observer bypassed") }
+            fn try_node(&mut self, v: &NodeValue<'_>) -> misaka_palw_tir::TirResult<()> {
+                if v.slot == self.0 {
+                    return Err(misaka_palw_tir::TirError::new(TirErrorKind::Operand, "observation refused"));
+                }
+                Ok(())
+            }
+        }
+        let plan = TirPlan::compile(&p).unwrap();
+        let tp = TirParams::from_map(&plan, &params).unwrap();
+        let mut gpu = GpuExecutor::new(&dev, &plan, &tp).unwrap();
+        for (&token, step) in tokens.iter().zip(steps) {
+            let slot = step["commits"].as_array().unwrap().last().unwrap()["slot"].as_u64().unwrap() as u32;
+            let pos = gpu.pos();
+            let logits = gpu.logits().1.clone();
+            assert_eq!(gpu.step(token, &mut Reject(slot)).unwrap_err().kind, TirErrorKind::Operand);
+            assert_eq!(gpu.pos(), pos);
+            assert_eq!(*gpu.logits().1, logits);
+            let mut observed = Collect::default();
+            gpu.step(token, &mut observed).unwrap();
+            for commit in step["commits"].as_array().unwrap() {
+                let slot = commit["slot"].as_u64().unwrap() as u32;
+                let expected: Vec<i128> = commit["value"]["data"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().parse().unwrap()).collect();
+                assert_eq!(observed.values[&slot].3, expected, "{name}: retried position {pos}, slot {slot}");
+            }
+        }
         for every in [true, false] {
             let outs = differential(&dev, &p, &params, &tokens, every, &name, &mut t);
             // The device's committed values ARE the vector's.
