@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use misaka_palw_tir::program::StateKind;
 use misaka_palw_tir::{DType, Prim, Ref, TirError, TirErrorKind, TirResult};
-use misaka_palw_tir_exec::elem::{Buf, Slice};
+use misaka_palw_tir_exec::elem::{Buf, Elem, Slice};
 use misaka_palw_tir_exec::kernels::{Opd, Scratch, elementwise, matmul, misc, reduce};
 use misaka_palw_tir_exec::layout::{Layout, numel};
 use misaka_palw_tir_exec::plan::{BlockPlan, NodePlan, TirPlan};
@@ -73,10 +73,16 @@ impl<'a> Val<'a> {
     }
 }
 
-/// A `Hist` instance on the device: rows `start .. start + rows` of `buf` are the visible prior
+enum HistoryStorage {
+    Device(Arc<wgpu::Buffer>),
+    Host(Arc<Buf>),
+}
+
+/// A `Hist` instance: rows `start .. start + rows` of `buf` are the visible prior
 /// rows; this step's row sits just past them until the step succeeds.
-struct HistDev {
-    buf: Arc<wgpu::Buffer>,
+struct History {
+    storage: HistoryStorage,
+    max_cap: usize,
     form: Form,
     dtype: DType,
     row: usize,
@@ -119,7 +125,7 @@ pub struct GpuExecutor<'a> {
     fixed: Vec<Option<Val<'a>>>,
     fixed_next: Vec<Option<Val<'a>>>,
     written: Vec<bool>,
-    hist: Vec<Option<HistDev>>,
+    hist: Vec<Option<History>>,
     logits: Buf,
     logits_shape: Vec<usize>,
     /// This step's token and position, as the host knows them (a gather by the token is a view).
@@ -245,13 +251,24 @@ impl<'a> GpuExecutor<'a> {
                 StateKind::Hist { window } => {
                     fixed.push(None);
                     let row = numel(&inst.shape);
-                    hist.push(Some(HistDev {
-                        buf: dev.alloc(form, 8 * row),
+                    let device_rows = ((max / 16 * 4) / row as u64).min(u64::from(u32::MAX) / row as u64) as usize;
+                    let active_rows = window.min(plan.program.history_bound) as usize;
+                    let on_device = active_rows <= device_rows;
+                    let max_cap = if on_device { device_rows } else { usize::MAX / row };
+                    let cap = active_rows.min(8).max(1);
+                    let storage = if on_device {
+                        HistoryStorage::Device(dev.alloc(form, cap * row))
+                    } else {
+                        HistoryStorage::Host(Arc::new(Buf::zeros(inst.dtype, cap * row)))
+                    };
+                    hist.push(Some(History {
+                        storage,
+                        max_cap,
                         form,
                         dtype: inst.dtype,
                         row,
                         row_shape: inst.shape.clone(),
-                        cap: 8,
+                        cap,
                         start: 0,
                         rows: 0,
                         window,
@@ -377,8 +394,7 @@ impl<'a> GpuExecutor<'a> {
         })
     }
 
-    /// Fixed and history buffers store narrow state as signed 32-bit lanes,
-    /// already in the little-endian format used by cell openings.
+    /// Expose the selected fixed lanes in the little-endian i32 format of a cell opening.
     pub(crate) fn fixed_lane_bytes(&self, state: u16, layer: Option<u16>, first: usize, n: usize) -> Option<Vec<u8>> {
         let k = self.plan.instance(state, layer)? as usize;
         let fixed = self.fixed[k].as_ref()?;
@@ -400,7 +416,18 @@ impl<'a> GpuExecutor<'a> {
         let h = self.hist[k].as_ref()?;
         if rows > h.rows || first.checked_add(n)? > h.row { return None; }
         let start = (h.start + h.rows - rows) * h.row + first;
-        Some(self.dev.read_rows(&h.buf, start as u64 * 4, h.row as u64 * 4, n as u64 * 4, rows as u64))
+        Some(match &h.storage {
+            HistoryStorage::Device(buf) => self.dev.read_rows(buf, start as u64 * 4, h.row as u64 * 4, n as u64 * 4, rows as u64),
+            HistoryStorage::Host(buf) => {
+                let data = buf.slice();
+                let mut bytes = Vec::with_capacity(rows * n * 4);
+                for r in 0..rows {
+                    let at = start + r * h.row;
+                    for lane in at..at + n { bytes.extend_from_slice(&(data.get(lane) as i32).to_le_bytes()); }
+                }
+                bytes
+            }
+        })
     }
 
     /// The newest `n` rows of the history instance of `(state, layer)` after the last successful step, oldest first, as `i32` lanes;
@@ -673,6 +700,9 @@ impl<'a> GpuExecutor<'a> {
             }
             _ => {}
         }
+        if let Prim::HistAppend { state } = node.prim {
+            return self.hist_append(rec, state, layer, &ins[0], slot);
+        }
         // The device, when every operand is there and the plan allows it.
         let dev_ins: Option<Vec<DevTensor>> = ins
             .iter()
@@ -684,13 +714,6 @@ impl<'a> GpuExecutor<'a> {
         let tried: Result<Val<'a>, Unsupported> = match (&dev_ins, &node.prim) {
             (None, _) => Err(Unsupported::HostOperand),
             (Some(d), Prim::StateWrite { state }) => self.state_write(rec, node, *state, layer, &d[0], slot),
-            (Some(d), Prim::HistAppend { state }) => {
-                // A copy into the history; a history of the wrong length is the reference's
-                // Position error, never a fallback.
-                let v = self.hist_append(rec, *state, layer, &d[0], slot)?;
-                self.stats.device_nodes += 1;
-                return Ok(v);
-            }
             (Some(d), _) => {
                 let refs: Vec<&DevTensor> = d.iter().collect();
                 rec.node(node, &refs, out_shape, slot).map(Val::Dev)
@@ -755,7 +778,7 @@ impl<'a> GpuExecutor<'a> {
         rec: &mut Recorder<'_>,
         state: u16,
         layer: Option<u16>,
-        row: &DevTensor,
+        row: &Val<'a>,
         slot: u32,
     ) -> Result<Val<'a>, TirError> {
         let inst = self.plan.instance(state, layer).ok_or_else(|| missing("history instance".into()))? as usize;
@@ -767,27 +790,74 @@ impl<'a> GpuExecutor<'a> {
             return Err(TirError::new(TirErrorKind::Position, format!("history: {} prior rows, want {want}", h.rows)));
         }
         if h.start + h.rows + 1 > h.cap {
-            // Grow (or compact): the live rows to the front of a fresh buffer.
-            let cap = (2 * (h.rows + 1)).max(8);
-            let buf = dev.alloc(h.form, cap * h.row);
-            if h.rows > 0 {
-                let w = 4u64; // lanes: states are i8/i16/i32
-                rec.encoder().copy_buffer_to_buffer(&h.buf, (h.start * h.row) as u64 * w, &buf, 0, (h.rows * h.row) as u64 * w);
+            let cap = (2 * (h.rows + 1)).min(h.max_cap);
+            match &mut h.storage {
+                HistoryStorage::Device(old) => {
+                    let buf = dev.alloc(h.form, cap * h.row);
+                    if h.rows > 0 {
+                        rec.encoder().copy_buffer_to_buffer(old, (h.start * h.row) as u64 * 4, &buf, 0, (h.rows * h.row) as u64 * 4);
+                    }
+                    *old = buf;
+                }
+                HistoryStorage::Host(old) => {
+                    let from = h.start * h.row;
+                    misaka_palw_tir_exec::with_buf_mut!(Arc::make_mut(old), lanes => {
+                        lanes.copy_within(from..from + h.rows * h.row, 0);
+                        lanes.resize(cap * h.row, Default::default());
+                    });
+                }
             }
-            h.buf = buf;
             h.cap = cap;
             h.start = 0;
         }
         let at = (h.start + h.rows) * h.row;
-        let region = Layout::contiguous_at(&h.row_shape, at);
-        let row_shape = h.row_shape.clone();
-        let (buf, form) = (Arc::clone(&h.buf), h.form);
-        rec.ew(EwOp::Copy, &row_shape, (&buf, form, &region), &[(row, row.layout)], &[], &[], None, false, slot)
-            .map_err(|u| TirError::new(TirErrorKind::Shape, format!("history row: {u:?}")))?;
-        h.pending = true;
         let mut shape = vec![h.rows + 1];
         shape.extend_from_slice(&h.row_shape);
-        Ok(Val::Dev(DevTensor { buf, form, dtype: h.dtype, layout: Layout::contiguous_at(&shape, h.start * h.row) }))
+        let layout = Layout::contiguous_at(&shape, h.start * h.row);
+        let value = match &mut h.storage {
+            HistoryStorage::Device(buf) => {
+                let uploaded;
+                let row = match row {
+                    Val::Dev(t) => t,
+                    Val::Host(b, l) => {
+                        let data = host_gather(b.slice(), l);
+                        uploaded = dev.upload(data.slice(), h.form, &h.row_shape);
+                        &uploaded
+                    }
+                };
+                let region = Layout::contiguous_at(&h.row_shape, at);
+                rec.ew(EwOp::Copy, &h.row_shape, (buf, h.form, &region), &[(row, row.layout)], &[], &[], None, false, slot)
+                    .map_err(|u| TirError::new(TirErrorKind::Shape, format!("history row: {u:?}")))?;
+                self.stats.device_nodes += 1;
+                Val::Dev(DevTensor { buf: buf.clone(), form: h.form, dtype: h.dtype, layout })
+            }
+            HistoryStorage::Host(buf) => {
+                let downloaded;
+                let operand = match row {
+                    Val::Dev(t) => {
+                        rec.flush();
+                        self.stats.syncs += 1;
+                        downloaded = dev.download(t);
+                        Opd { data: downloaded.slice(), layout: Layout::contiguous(t.shape()) }
+                    }
+                    Val::Host(b, l) => Opd { data: b.slice(), layout: *l },
+                };
+                misaka_palw_tir_exec::with_dtype!(h.dtype, T => {
+                    let lanes = T::vec_of(Arc::make_mut(buf)).expect("allocated in history dtype");
+                    let mut dst = at;
+                    operand.layout.for_each_run(|start, n, stride| {
+                        for i in 0..n {
+                            lanes[dst] = T::from_i128(operand.data.get(start + i * stride));
+                            dst += 1;
+                        }
+                    });
+                });
+                *self.stats.fallback.entry("HistAppend: host history".into()).or_default() += 1;
+                Val::Host(HostData::Owned(buf.clone()), layout)
+            }
+        };
+        h.pending = true;
+        Ok(value)
     }
 
     /// Run `node` on the CPU executor's kernel: synchronise (an earlier device failure wins), bring
@@ -864,6 +934,14 @@ mod tests {
     use super::*;
     use crate::fixtures::{Geo, map_params, qwen2_program};
 
+    struct RejectObservation;
+    impl StepSink for RejectObservation {
+        fn node(&mut self, _: &NodeValue<'_>) {}
+        fn try_node(&mut self, _: &NodeValue<'_>) -> TirResult<()> {
+            Err(missing("cancelled".into()))
+        }
+    }
+
     #[test]
     fn oversized_embedding_and_its_row_share_the_bound_parameter() {
         let Ok(mut dev) = GpuDevice::new() else { return };
@@ -905,13 +983,6 @@ mod tests {
         let mut cpu = TirExecutor::new(&plan, &params).unwrap();
         let mut gpu = GpuExecutor::new(&dev, &plan, &params).unwrap();
         assert!(matches!(&gpu.fixed[0], Some(Val::Host(..))));
-        struct RejectObservation;
-        impl StepSink for RejectObservation {
-            fn node(&mut self, _: &NodeValue<'_>) {}
-            fn try_node(&mut self, _: &NodeValue<'_>) -> TirResult<()> {
-                Err(missing("cancelled".into()))
-            }
-        }
         for expected in [-2i32, -3] {
             let before = gpu.fixed_value(state, None).unwrap();
             assert!(gpu.step(0, &mut RejectObservation).is_err());
@@ -922,6 +993,50 @@ mod tests {
             assert_eq!(gpu.fixed_value(state, None).unwrap().to_i128s(), cpu.fixed_value(state, None).unwrap().to_i128s());
             assert_eq!(gpu.fixed_lane_bytes(state, None, 2046, 2).unwrap(), expected.to_le_bytes().repeat(2));
             assert!(gpu.fixed_lane_bytes(state, None, 2047, 2).is_none());
+        }
+    }
+
+
+    #[test]
+    fn sliding_history_opens_committed_rows_across_host_and_device_limits() {
+        use misaka_palw_tir::{Dim, TensorType, builder::ProgramBuilder};
+        use misaka_palw_tir_exec::{NoSink, TirExecutor};
+
+        let Ok(mut dev) = GpuDevice::new() else { return };
+        let mut p = ProgramBuilder::new(32, 1 << 18);
+        let history = p.hist_state("keys", DType::I16, &[600], 3, false);
+        let mut pre = p.block("window", vec![]);
+        let token = pre.cast(Ref::Input(0), DType::I16);
+        let row = pre.broadcast(token, &[Dim::Fixed(600)]);
+        let window = pre.hist_append(history, row);
+        let sum = pre.reduce_sum(window, 0, DType::I32);
+        let pre = pre.finish(&[sum]);
+        let mut post = p.block("head", vec![TensorType::fixed(DType::I32, &[1, 600])]);
+        let y = post.reshape_fixed(Ref::CarryIn(0), &[600]);
+        let Ref::Node(logits) = post.commit(y) else { unreachable!() };
+        let post = post.finish(&[]);
+        let plan = TirPlan::compile(&p.finish(pre, vec![], post, logits)).unwrap();
+        let params = TirParams::new(&plan);
+        for limit in [4096, 8192] {
+            dev.limits.max_buffer_size = limit;
+            let mut cpu = TirExecutor::new(&plan, &params).unwrap();
+            let mut gpu = GpuExecutor::new(&dev, &plan, &params).unwrap();
+            assert_eq!(matches!(&gpu.hist[0].as_ref().unwrap().storage, HistoryStorage::Host(_)), limit == 4096);
+            for token in 1..12 {
+                if token > 2 {
+                    let before = gpu.hist_lane_bytes(history, None, 2, 599, 1).unwrap();
+                    assert!(gpu.step(31, &mut RejectObservation).is_err());
+                    assert_eq!(gpu.hist_lane_bytes(history, None, 2, 599, 1).unwrap(), before);
+                }
+                gpu.step(token, &mut NoSink).unwrap();
+                cpu.step(token, &mut NoSink).unwrap();
+                assert_eq!(gpu.logits().1.to_i128s(), cpu.logits().1.to_i128s());
+                if token >= 2 {
+                    let expected = [(token - 1).to_le_bytes(), token.to_le_bytes()].concat();
+                    assert_eq!(gpu.hist_lane_bytes(history, None, 2, 599, 1).unwrap(), expected);
+                    assert!(gpu.hist_lane_bytes(history, None, 3, 599, 1).is_none());
+                }
+            }
         }
     }
 

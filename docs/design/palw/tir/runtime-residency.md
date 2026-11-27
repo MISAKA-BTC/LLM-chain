@@ -793,6 +793,13 @@ writes the next state and publishes it only after all observations succeed.
 Cell openings read the requested host lanes and sign-extend them to the same
 little-endian i32 representation used by the device.
 
+Generic TIR history placement uses the declared row width, window and position
+bound. When that window fits in one GPU binding, growth and compaction stay
+within the adapter limit. A larger window starts in host storage and grows as
+rows arrive. Appending a GPU result to a host window reads back the new row.
+A rejected step leaves the committed row count and its cell openings intact.
+The QF1 packed-KV pager has its own placement and disk accounting.
+
 Tensor downloads return rows in logical order. Each staging submission is
 limited to the smaller of 256 KiB and the adapter's allocation limit, rounded
 down to a multiple of 16 bytes. Dense views that fit use one aligned copy.
