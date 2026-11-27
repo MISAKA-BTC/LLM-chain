@@ -48,6 +48,16 @@ python3 scripts/drills/measure_devnet_snapshot_rotation.py --volume-directory .
 
 `48e1e71f2`・`eb18577c6` では、既存homeのvalidator署名・precommit、round producerの最終署名round、TB1曝露journalが復元先と異なる場合、切替前に停止する。外部holderや元home喪失後の履歴は独立に保全が必要。devnet管理34件、2.738秒、終了コード0。`1eaff6283` の短時間fixtureは各8 MiBの独立データ3世代を作り、退役直前のファイル割当33,599,488 bytes、直後25,198,592 bytes、volume実空き11,093,467,136→11,101,868,032 bytes（+8,400,896）。保持2世代の署名履歴一致、終了コード0。S3の実世代を削除した結果ではない。
 
+停止済みT12 VMのraw保存入口は `df7ce889b`。同じ保存先にある既存rawと中断時の一時rawを世代数・論理bytesに算入し、同一volumeの予約下で保存理由と画像を新規作成する。保存時の実体増加を元画像の論理長まで見積もる。短時間fixtureは世代数超過・1 byte超過・同名を拒否し、上限ちょうどで保存した画像の内容と理由を照合した。上記devnet管理試験35件成功、2.502秒、終了コード0。次のT12現物での受付検査は空き10,417,233,920 bytes、予定70,866,960,384 bytes、維持下限12,884,901,888 bytesでコピー開始前に停止（終了コード1）。追加・削除した実VM世代は0。直接の手動コピーはこの入口の管理外で、既存8世代の解除条件とVM全体の復元検証は未確定。
+
+```sh
+vm_store="$HOME/.local/share/misaka-t12-isolated"
+python3 scripts/drills/palw_devnet_vm_checkpoint.py \
+  "$vm_store/three-peer-court-withdrawals-accepted.raw" "$vm_store/storage-budget-check.raw" \
+  --pin-reason 'retention budget probe' --max-generations 5 \
+  --max-bytes 128849018880 --min-free-bytes 12884901888
+```
+
 P0の残件は既存VM生成経路の予約への接続、保存理由・復元点の依存確認、外部復元世代を含む総量予算の検証。P2で保持理由ごとのpin・解放と実媒体回収を検証し、P3で受賞・決済・公開反証をpruned構成で照合する。DAA 8602世代と未決済の権利、元期限、署名情報を保全する。
 
 ### Step 1（Round 22）進行中
