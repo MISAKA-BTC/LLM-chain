@@ -2547,6 +2547,64 @@ impl VirtualStateProcessor {
         Ok(())
     }
 
+    /// Only the ordinary coinbase's selected-parent worker subsidy may fund
+    /// this award. Both the source miner's committed script and the destination
+    /// of the actual validated output must agree with the signed winning slot.
+    pub(super) fn prepare_moe3_award(
+        &self, ctx: &UtxoProcessingContext<'_>, parent: &PalwChainStateV2,
+        header: &Header, non_daa: &BlockHashSet,
+    ) -> BlockProcessResult<Option<kaspa_consensus_core::palw_state_v2::moe3_award::Award>> {
+        use kaspa_consensus_core::palw_state_v2::moe3_award::{Award, TAG, funding_script};
+        use kaspa_consensus_core::palw_tb1::{candidate_carriage::profile_transition_tag, panel_payee::PayeeError, qf1_work_carrier};
+        use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+        if !self.private_common_admission { return Ok(None); }
+        let txs = self.block_transactions_store.get(header.hash)
+            .map_err(|_| LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+        if !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG)) {
+            return Ok(None);
+        }
+        if profile_transition_tag(&txs, true, true, self.private_public_material).map_err(|_| ConflictingPrivateTb1Transitions)? != Some(TAG)
+            || !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == TAG)
+        {
+            return Err(ConflictingPrivateTb1Transitions);
+        }
+        let source = Moe2AwardSource::from_transactions(txs.iter()).map_err(|error| PrivateMoe2AwardMalformed(error.reason()))?;
+        let reference = source.reference;
+        let parent_hash = ctx.selected_parent();
+        let worker = ctx.mergeset_rewards.get(&parent_hash).ok_or(PrivateMoe2AwardUnresolved)?;
+        let script = funding_script(self.genesis.hash, reference);
+        if non_daa.contains(&parent_hash) || ctx.palw_v2_unentitled_blues.contains(&parent_hash)
+            || ctx.palw_v2_receipt_v4_payouts.contains_key(&parent_hash)
+            || self.palw_round_blocks_of(&ctx.ghostdag_data).contains(&parent_hash)
+            || !ctx.ghostdag_data.mergeset_blues.contains(&parent_hash)
+            || worker.script_public_key != script
+        {
+            return Err(PrivateMoe2AwardMalformed("MOE3 source has no ordinary subsidy payable to this job"));
+        }
+        let subsidy = self.fee_split_at(header.daa_score).map_or(worker.subsidy, |split|
+            kaspa_consensus_core::dns_finality::split_block_subsidy(worker.subsidy, &split).worker_base_sompi);
+        let c = subsidy.checked_sub(ctx.palw_v2_escrow_withheld).filter(|v| *v > 0)
+            .ok_or(PrivateMoe2AwardMalformed("MOE3 source subsidy already allocated"))?;
+        if !txs.first().filter(|tx| tx.is_coinbase()).is_some_and(|tx| tx.outputs.iter().any(|out| out.script_public_key == script && out.value >= c)) {
+            return Err(PrivateMoe2AwardMalformed("MOE3 subsidy destination absent from candidate coinbase"));
+        }
+        reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
+        reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
+        let (slot, price) = self.read_private_moe2_reserved_terms(parent_hash, source)?;
+        let wire = qf1_work_carrier::work_disclosure(&txs).map_err(PrivateMoe2AwardMalformed)?;
+        let (close, original) = self.private_qf1_award_sources(parent, source)?;
+        let mut work = self.decode_private_moe2_award_work(parent, source, wire, &close, &original)?;
+        if c / 20 > 0 {
+            work.bind_panel_payees(parent, &close).map_err(|e| match e {
+                NativeDecodeErrorV1::Resource(e) => LocalNativeCapacityUnavailable(e),
+                NativeDecodeErrorV1::Decode(PayeeError::History) => LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable),
+                NativeDecodeErrorV1::Decode(PayeeError::Encoding(e)) => PrivateMoe2AwardMalformed(e),
+            })?;
+        }
+        let anchor = self.restore_private_moe2_price_state(parent, price)?;
+        Award::from_work(parent, &anchor, slot, c, &work).map(Some).map_err(PrivateMoe2AwardMalformed)
+    }
+
     /// The private Court uses the existing case carrier and funded award
     /// reference. A plain private replay transcript cannot write native state.
     pub(super) fn prepare_private_qf1_court(

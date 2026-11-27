@@ -59,10 +59,10 @@ impl Moe2AwardReference {
     /// Check the selected parent's replay indexes before loading archived
     /// evidence. The numerical key is checked once the EXEC input is resolved.
     pub fn check_parent_unspent(&self, parent: &PalwChainStateV2) -> Result<(), &'static str> {
-        if parent.private_moe2_exec_settlement(&self.claim).is_some() {
+        if parent.private_moe2_exec_settlement(&self.claim).is_some() || parent.moe3_award_receipt(self.claim).is_some() {
             return Err("private MOE2 claim has already settled on this branch");
         }
-        if parent.private_moe2_attempt_work(&self.attempt).is_some() {
+        if parent.private_moe2_attempt_work(&self.attempt).is_some() || parent.moe3_attempt_consumed(&self.attempt) {
             return Err("private MOE2 attempt has already settled on this branch");
         }
         Ok(())

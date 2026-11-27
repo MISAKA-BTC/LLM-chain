@@ -82,6 +82,7 @@ impl NativeWireScanV1 for crate::palw_bmr1::Purpose {
 wire_struct!(crate::palw_bmr1::Lot; PalwBondKeyV2, Hash64, u64, Hash64, crate::palw_bmr1::Purpose, u64, Option<u64>, bool, u64);
 wire_struct!(crate::palw_bmr1::RetirementLotScope; Hash64, u32, u128, u128);
 wire_struct!(crate::palw_bmr1::OpeningAssets; review::Record, AdmissionAuthorityReceipt, [u8; 64], crate::palw_bmr1::RetirementLotScope, MarketAmounts);
+wire_struct!(super::moe3_award::AwardReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, Hash64, u64, u128, u128, u128);
 wire_struct!(MarketAmounts; u128, u128, u128, u128, u128, u128, u128);
 wire_struct!(ReadoutMetadata; Hash64, u16, [Hash64; ROLES]);
 wire_struct!(AdmissionProposal; Hash64, Hash64, Hash64, Hash64, ReadoutMetadata, Hash64, Hash64, Option<Hash64>, Hash64, u64, u64, u64);
@@ -148,6 +149,14 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if let Some(rest) = key.strip_prefix(b"MOE3") {
+        return match (rest.first(), rest.len()) {
+            (Some(b'r'), 65) => super::moe3_award::AwardReceipt::scan_native_wire_v1(frame),
+            (Some(b'p'), 133) => u128::scan_native_wire_v1(frame),
+            (Some(b'w' | b's'), 65) | (Some(b'a'), 33) => Hash64::scan_native_wire_v1(frame),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MOE3 award row key")),
+        };
+    }
     if key.strip_prefix(b"BMR1/retired-model/").is_some_and(|id| id.len() == 64) {
         return retirement::Record::scan_native_wire_v1(frame);
     }
@@ -228,6 +237,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
+    Moe3Award(Box<super::moe3_award::Award>),
     AdmissionAuthority(AdmissionAuthorityReceipt),
     CommonAuthority { receipt: AdmissionAuthorityReceipt, genesis_models: Vec<(Hash64, Hash64)> },
     AdmissionOpening(Proposal),

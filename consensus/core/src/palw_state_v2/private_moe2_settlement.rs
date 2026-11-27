@@ -297,7 +297,7 @@ pub(super) fn fold_exec_award_v1(
         parent, &builder.state, builder.params, point.daa_score, award.claim,
         certified_work.as_ref().map(CertifiedQf1Work::certification_subject), award.payees.miner,
     )?;
-    if builder.state.private_moe2_attempt_work(&attempt).is_some() {
+    if builder.state.private_moe2_attempt_work(&attempt).is_some() || builder.state.moe3_attempt_consumed(&attempt) {
         return Err(refuse(Moe2SettlementError::AttemptAlreadyConsumed));
     }
     if builder.native_writers_tracking_v1() {
@@ -725,7 +725,7 @@ impl PalwChainStateV2 {
         {
             return Err(UnknownClaimContext);
         }
-        if self.private_moe2_work_claim(&work).is_some() {
+        if self.private_moe2_work_claim(&work).is_some() || self.moe3_work_consumed(work) {
             return Err(WorkAlreadyConsumed);
         }
         let key = slot.reservation_key();

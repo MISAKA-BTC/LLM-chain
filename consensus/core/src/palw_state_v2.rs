@@ -12010,6 +12010,7 @@ mod common_admission;
 pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::{Mad2Undecided, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
+pub mod moe3_award;
 pub use private_moe2_settlement::{Moe2ExecAwardInputV1, Moe2ExecAwardV1, Moe2ExecCloseV1, Moe2ExecWorkerPayees, Moe2QuoteAnchorV1};
 mod evm_replay_settlements_owned_v2;
 mod evm_view_owned_v2;
@@ -16139,6 +16140,10 @@ fn apply_palw_transition_v7_inner(
     ),
     PalwStateV2Error,
 > {
+    let (moe3_award, private_qf1_court) = match private_qf1_court {
+        Some(Qf1TerminalUpdate::Moe3Award(award)) => (Some(award), None),
+        other => (None, other),
+    };
     let (review, retirement, private_qf1_court) = match private_qf1_court {
         Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => (Some(*case), None, None),
         Some(Qf1TerminalUpdate::ModelRetirement(vote)) if extras.private_common_admission => (None, Some(*vote), None),
@@ -16822,6 +16827,10 @@ fn apply_palw_transition_v7_inner(
     }
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
+    }
+    if let Some(award) = moe3_award {
+        if private_moe2_award.is_some() { return Err(PalwStateV2Error::DeltaMismatch("multiple award contracts")); }
+        moe3_award::apply(&mut builder, parent, ctx, *award)?;
     }
     if let Some(award) = private_moe2_award {
         private_moe2_settlement::fold_exec_award_v1(&mut builder, parent, ctx, award)?;

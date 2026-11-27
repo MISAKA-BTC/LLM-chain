@@ -1,0 +1,198 @@
+//! Private RFC-0016 award tied to a signed EXEC slot and its own selected-parent
+//! subsidy. Entries share the normal native kernel journal and rollback delta.
+use super::*;
+use super::qf1_terminal_court::{TABLE, key};
+use crate::palw_model_market_v1::{
+    moe2::{award_reference::Moe2AwardReference, settlement::{Moe2ExecSlot, Moe2WorkerRelease}},
+    moe3::{MarketAmounts, reservation::ReservationBook},
+};
+use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
+use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
+use crate::tx::{ScriptPublicKey, ScriptVec};
+
+pub const TAG: &[u8; 8] = b"MOE3PAY1";
+
+/// Mining a source block to this script commits its worker subsidy to one
+/// previously drawn job. Transactions cannot spend the funding output.
+pub fn funding_script(genesis: Hash64, reference: Moe2AwardReference) -> ScriptPublicKey {
+    use sha3::{Digest, Sha3_512};
+    let digest = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/source/v1")
+        .chain_update(genesis.as_bytes()).chain_update(reference.encode()).finalize();
+    let mut script = vec![0x6a, 8];
+    script.extend_from_slice(TAG);
+    script.push(64);
+    script.extend_from_slice(&digest);
+    ScriptPublicKey::new(0, ScriptVec::from_slice(&script))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct AwardReceipt {
+    pub source: Hash64,
+    pub block: Hash64,
+    pub work: Hash64,
+    pub model: Hash64,
+    pub reservation: Hash64,
+    pub miner: PalwBondKeyV2,
+    pub coinbase: u64,
+    pub purchase: u64,
+    pub lp_cash: u64,
+    pub panel: u64,
+    pub bft: u64,
+    pub bft_authority: Hash64,
+    pub deadline: u64,
+    pub gross_atoms: u128,
+    pub lp_atoms: u128,
+    pub miner_atoms: u128,
+}
+
+pub(super) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
+    let mut bytes = b"MOE3".to_vec();
+    bytes.push(kind);
+    bytes.extend_from_slice(id);
+    bytes
+}
+
+fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
+    let mut key = row(b'p', model.as_byte_slice());
+    key.extend_from_slice(miner.0.transaction_id.as_byte_slice());
+    key.extend_from_slice(&miner.0.index.to_be_bytes());
+    key
+}
+
+impl PalwChainStateV2 {
+    pub fn moe3_award_receipt(&self, claim: Hash64) -> Option<AwardReceipt> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))
+    }
+
+    pub fn moe3_position_atoms(&self, model: Hash64, miner: PalwBondKeyV2) -> u128 {
+        self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &position(model, miner))).unwrap_or_default()
+    }
+
+    pub fn moe3_work_consumed(&self, work: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(b'w', work.as_byte_slice()))))
+    }
+
+    pub fn moe3_attempt_consumed(&self, attempt: &[u8; 32]) -> bool {
+        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(b'a', attempt))))
+    }
+}
+
+#[derive(Clone)]
+pub struct Award {
+    source: Hash64,
+    subject: Fow1CertificationSubjectV1,
+    slot: Moe2ExecSlot,
+    anchor_market: MarketAmounts,
+    source_sompi: u64,
+    panel: Vec<(PalwBondKeyV2, u64)>,
+}
+
+impl Award {
+    /// The block owner checks the exact worker subsidy destination, ordinary
+    /// coinbase outputs and quote anchor header. Work includes the winning
+    /// ticket, public Readout and authenticated PANEL directions.
+    pub fn from_work(
+        parent: &PalwChainStateV2, anchor: &PalwChainStateV2, slot: Moe2ExecSlot,
+        source_sompi: u64, work: &CertifiedQf1Work<'_>,
+    ) -> Result<Self, &'static str> {
+        let subject = work.certification_subject();
+        let source = parent.last_point().ok_or("MOE3 source absent")?;
+        if slot.quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
+            || subject.class != slot.quote.model || subject.work != work.key()
+            || work.registered_readout().0 != source.block
+            || anchor.last_point().is_none_or(|p| p.block != slot.quote.quote_anchor
+                || !anchor.common_model_mining_authorized(subject.class, p.daa_score))
+            || !parent.common_model_mining_authorized(subject.class, source.daa_score)
+            || source_sompi == 0 || source_sompi > source.subsidy || source_sompi > slot.quote.limits.max_reward
+        {
+            return Err("MOE3 award differs from its signed source or quote");
+        }
+        subject.source.check_execution_slot(subject.source.claim, subject.source.attempt, &slot)?;
+        Ok(Self { source: source.block, subject, slot, source_sompi,
+            anchor_market: anchor.moe3_market(subject.class).ok_or("missing MOE3 price anchor")?,
+            panel: work.panel_reward_outputs(parent, source_sompi / 20)? })
+    }
+}
+
+pub(super) fn apply(
+    builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, point: &PalwBlockContextV2, award: Award,
+) -> Result<(), PalwStateV2Error> {
+    use super::palw_bond_budget_fold_v1::PalwBudgetGrowthV1;
+    use crate::palw_settlement_liability_v1::{palw_settlement_liability_sourced_v1, PalwSettlementTermsSourcedV1};
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let subject = award.subject;
+    let reference = subject.source;
+    let model = subject.class;
+    let work = subject.work;
+    let c = award.source_sompi;
+    let daa = point.daa_score;
+    let slot = award.slot;
+    if !builder.extras.private_common_admission || parent.last_point().map(|p| p.block) != Some(award.source)
+        || !builder.state.common_model_mining_authorized(model, daa)
+        || builder.state.qf1_court_outcome_at(reference.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
+        || builder.state.qf1_terminal_blocks_award(reference.claim)
+        || builder.state.private_moe2_exec_settlement(&reference.claim).is_some()
+        || builder.state.private_moe2_attempt_work(&reference.attempt).is_some()
+        || builder.state.private_moe2_work_claim(&work).is_some()
+    { return Err(bad("MOE3 award is unavailable on the selected branch")); }
+    let route = builder.state.kernel_route.as_ref().ok_or(bad("missing MOE3 ledger"))?;
+    let claim = row(b'r', reference.claim.as_byte_slice());
+    let uses = [row(b's', award.source.as_byte_slice()), row(b'w', work.as_byte_slice()), row(b'a', &reference.attempt)];
+    if std::iter::once(&claim).chain(uses.iter()).any(|k| route.aux.contains_key(&(TABLE, k.clone()))) {
+        return Err(bad("MOE3 source, right or work already settled"));
+    }
+    let funds = reference.parent_reservation(parent, daa).map_err(bad)?;
+    let live = reference.parent_reservation(&builder.state, daa).map_err(bad)?;
+    if live != funds || funds.model.map(|p| p.0) != Some(model) || funds.bond != slot.quote.funding_bond {
+        return Err(bad("MOE3 slot funding changed"));
+    }
+    let payment = subject.certified_payment(parent, builder.params, daa).ok_or(bad("missing MOE3 Final or Gate C"))?;
+    if subject.certified_payment(&builder.state, builder.params, daa) != Some(payment) {
+        return Err(bad("MOE3 certified payment changed"));
+    }
+    let horizon = payment.minimum_liability_until();
+    let release = Moe2WorkerRelease { reward: c, miner_now: 0, panel_now: c/20, vest_until: None,
+        liability_until: horizon, signed_hard_deadline: slot.quote.deadline, material_ttl_until: horizon,
+        retire_not_before: horizon };
+    payment.check_release(daa, &release, true).map_err(bad)?;
+    for s in [parent, &builder.state] {
+        payment.check_anchor_maturity(s, daa, builder.params.window_court(), super::palw_settled_anchor_depth_v1(builder.extras)).map_err(bad)?;
+    }
+    let (bond_collateral, other_live_liability, bond_locked_until) = builder.state.bond_liability_terms_v1(&funds.bond, funds.liability_sompi);
+    let policy = &builder.params.bond_budget().ok_or(bad("MOE3 budget absent"))?.policy;
+    palw_settlement_liability_sourced_v1(&PalwSettlementTermsSourcedV1 {
+        reserved_reward: Ok(funds.reserved.reward_sompi), consumed_reward: Ok(funds.consumed.reward_sompi),
+        draw: c, payment: c, paid_now: c, exported_before: Ok(funds.consumed.reward_sompi),
+        export_cap: Ok(crate::palw_bond_budget_v1::palw_bond_budget_export_cap_v1(policy, funds.liability_sompi)),
+        liability_sompi: Ok(funds.liability_sompi), bond_collateral, other_live_liability, bond_locked_until,
+        liability_until: Ok(horizon), signed_hard_deadline: Ok(slot.quote.deadline), material_ttl_until: Ok(horizon),
+        vest_until: None, retire_not_before: Ok(horizon), now: daa,
+    }).map_err(|_| bad("MOE3 liability insufficient"))?;
+    let mut book = ReservationBook::default();
+    book.reserve(parent, c.into(), &[(model, 1)], None).map_err(|_| bad("MOE3 source reservation refused"))?;
+    let reservation = book.get(award.source).ok_or(bad("MOE3 source missing"))?;
+    let market = builder.state.moe3_market(model).ok_or(bad("MOE3 market missing"))?;
+    let quote = reservation.quote_signed(&slot.quote, &award.anchor_market, &market).map_err(|_| bad("MOE3 signed market quote refused"))?;
+    let allocation = reservation.allocation();
+    let budget = allocation.models[&model];
+    let authority = builder.state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
+    let receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
+        miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
+        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block,
+        deadline: slot.quote.deadline, gross_atoms: quote.gross_atoms, lp_atoms: quote.lp_atoms, miner_atoms: quote.miner_atoms };
+    let atoms = builder.state.moe3_position_atoms(model, payment.miner).checked_add(receipt.miner_atoms)
+        .ok_or(bad("MOE3 holder atoms overflow"))?;
+    builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
+        budget.consume_exec_slot_reward(&reference.reservation, c, journal)
+    })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;
+    for (bond, amount) in award.panel {
+        let payload = builder.state.bond(&bond).ok_or(bad("MOE3 Panel payee missing"))?.payout_payload;
+        if parent.bond(&bond).map(|row| row.payout_payload) != Some(payload) { return Err(bad("MOE3 Panel destination changed")); }
+        builder.add_panel_payout(payload, amount)?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&quote.after))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &position(model, payment.miner), Some(&atoms))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
+    for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
+    Ok(())
+}

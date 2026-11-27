@@ -870,8 +870,22 @@ impl VirtualStateProcessor {
         if transition_extras.private_model_burns != ctx.private_model_burns {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
+        let moe3 = if projecting { None } else {
+            match self.prepare_moe3_award(ctx, state, header, merged_non_daa) {
+                Ok(award) => award,
+                Err(RuleError::ConsensusExiting) => return Err(PalwLocalTransitionFaultV1::Shutdown),
+                Err(RuleError::LocalNativeCapacityUnavailable(e)) => return Err(e.into()),
+                Err(RuleError::LocalNativeStateContextUnavailable(e)) => return Err(PalwLocalTransitionFaultV1::Context(e)),
+                Err(e) => return Ok(PalwCandidateResultV3::Refused { stage: "MOE3", why: e.to_string() }),
+            }
+        };
         let private_qf1_court = if projecting {
             None
+        } else if let Some(award) = moe3 {
+            if exec_receipt.is_some() {
+                return Ok(PalwCandidateResultV3::Refused { stage: "MOE3", why: "conflicting EXEC close".into() });
+            }
+            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Moe3Award(Box::new(award)))
         } else if let Some((receipt, roots)) = exec_receipt {
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots))
         } else {
