@@ -176,6 +176,8 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 ### Step 1（Round 22）進行中
 
+- `49d50c8d6`。隔離profileのnative mining Courtでは、採掘者の予算IDが認める回収額を、同じbondの他用途lotを控除した現物残高に制限した。無回答actionのfixtureで、元本10,000 sompiのうち別claim・別モデルのPanel lotが9,401を予約した場合、実減額は599、元の発見者宛ては293、残差は306。元本全額が予約されている場合も有罪裁定は成立し、採掘者の減額・発見者出力はともに0。別用途lotと資金元の予約行は同一で、再提出は追加減額なし。タグなしの対照は従来どおり4,000減額・1,960支払。直下の `2994d51bb` と同じCargoコマンドで11件成功（0.03秒、終了コード0）。この試験の照合範囲は実bondと支払キューまで。
+
 - `2994d51bb` はnative mining Courtで、隔離profileの無回答裁定時の発見者宛先を元の資料要求の受付記録に束縛する。旧profileは従来の支払先選択を維持する。fixtureでは第三者のbondが期限後に通常の無回答actionを提出し、元の申立bondの宛先変更後も、実減額4,000 sompiのうち1,960と申立担保の返金50が元宛先に入った。期限当日と決済後の再提出は拒否され、前後のrootは一致。下記Cargo設定で `-p kaspa-consensus-core --lib palw_native_job_fold_v39::mining_court::tests:: -- --test-threads=1`（evm指定なし）。11件、0.03秒、終了コード0。検査対象は通常ハンドラーの支払キューまで。
 
 - `73cd62cf6` で、選択親における廃止審査の読取り結果に、取消対象の採掘権をclaimごとに追加した。元の資金outpoint、quantum総数、使用済みindex、未発行予算残額を同じ台帳行から照合する。モデル別予算がある場合は対象モデルの一致も要求する。2個のquantumのうち枝Aでは0、枝Bでは1を実際のreceipt遷移で消費し、残数と未発行額が等しくても取消対象が入れ替わることを確認した。下記のcargo設定で `-p kaspa-consensus-core --lib bmr1 -- --test-threads=1`（evm指定なし）を実行。11件成功、0.48秒、終了コード0。これは未発行権利の特定までで、発行済み現金またはPOSITIONの消却額へは算入しない。終端での取消・実escrowの消却・巻戻しは残る。
