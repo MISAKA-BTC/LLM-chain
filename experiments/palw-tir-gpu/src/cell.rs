@@ -92,6 +92,7 @@ impl GpuDeviceV1 {
     /// Open the machine's device, or say why not.
     pub fn open() -> Result<Self, String> {
         let dev = GpuDevice::new().map_err(|e| e.to_string())?;
+        dev.check_integer_kernels()?;
         let name = format!("wgpu/{}", dev.describe());
         // A unified-memory adapter's bytes ARE the host's: no separate device pool (§9).
         let capacity = (dev.info.device_type != wgpu::DeviceType::IntegratedGpu).then_some(dev.limits.max_buffer_size);

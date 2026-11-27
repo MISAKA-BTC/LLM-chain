@@ -481,3 +481,15 @@ uses this placement for replay, Original production and verification. The
 nine-position verification below compares all roots, the Ticket and output
 IDs with the paged execution and records the planned and acquired leases.
 [Resident KV verification](../../../evidence/palw/pgm1-qf1-runtime/resident-kv-verification.json)
+
+### wgpu cell worker startup
+
+The separate wgpu cell worker exercises its signed 64-bit division and
+integer exponential kernels before replying to its first handshake. It
+checks device status and compares downloaded values with the TIR arithmetic
+on signed rails, half ties, wide divisors and exponential bucket edges.
+The normal worker protocol then serves the cell steps. Reproduce the
+cross-process comparison with
+`cargo test --locked --manifest-path experiments/palw-tir-gpu/Cargo.toml --test helper -- --nocapture`.
+On an Apple M1 Max the Metal adapter served 14 cells and 68 positions in
+the mirrored comparison with the CPU.

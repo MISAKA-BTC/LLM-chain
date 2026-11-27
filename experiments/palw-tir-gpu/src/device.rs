@@ -74,6 +74,38 @@ impl GpuDevice {
         Ok(GpuDevice { device, queue, info, limits, pipelines: Mutex::new(HashMap::new()), layouts: Mutex::new(HashMap::new()) })
     }
 
+    /// Exercise the same elementwise pipeline and status/readback path as a cell
+    /// before a worker advertises readiness. Includes wide signed division and
+    /// inputs on either side of the integer exponential range reduction.
+    pub fn check_integer_kernels(&self) -> Result<(), String> {
+        use crate::{DevTensor, Form, Recorder, wgsl::EwOp};
+        use misaka_palw_tir::{DType, Rounding, arith};
+        use misaka_palw_tir_exec::{elem::Slice, layout::Layout};
+
+        let x = [i64::MIN, -(1i64 << 48) - 1, -11_629_081, -11_629_080, -3, 3, i64::MAX];
+        let d = [1i64 << 32, (1i64 << 34) + 3, 7, 2, 2, 2, i64::MAX - 1];
+        let shape = [x.len()];
+        let a = self.upload(Slice::I64(&x), Form::I64, &shape);
+        let b = self.upload(Slice::I64(&d), Form::I64, &shape);
+        let args = [(&a, a.layout), (&b, b.layout)];
+        let output = DevTensor {
+            buf: self.alloc(Form::I64, x.len()), form: Form::I64, dtype: DType::I64, layout: Layout::contiguous(&shape),
+        };
+        let divided = std::array::from_fn(|i| arith::div_round(x[i].into(), d[i].into(), Rounding::HalfAwayFromZero).unwrap());
+        for (op, operands, expected) in [
+            (EwOp::Div(2), &args[..], divided),
+            (EwOp::IntExp, &args[..1], x.map(|n| arith::int_exp(n.into()))),
+        ] {
+            let mut command = Recorder::new(self, 1);
+            command.ew(op, &shape, (&output.buf, output.form, &output.layout), operands, &[], &[], None, false, 0)
+                .map_err(|error| format!("wgpu {op:?} startup check unavailable: {error:?}"))?;
+            if command.finish()[0] != 0 || self.download(&output).to_i128s() != expected {
+                return Err(format!("wgpu {op:?} startup check failed on {}", self.describe()));
+            }
+        }
+        Ok(())
+    }
+
     /// One line naming the device (benchmarks, test logs).
     pub fn describe(&self) -> String {
         format!("{} ({:?}, {:?})", self.info.name, self.info.backend, self.info.device_type)
