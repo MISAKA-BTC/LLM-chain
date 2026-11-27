@@ -2632,8 +2632,63 @@ async fn exercise_prepared_exec_certificate(
             peer_log!("TB1 native replay original={} approval={}", original, approval.hash());
             return;
         }
+        if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").is_some() {
+            use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
+            use misaka_palw_remote::tb1_exposure::exec_input::material_request::public_end_material_request;
+            let tip = node.api().get_sink();
+            let record = PublicEndRecord::End;
+            let key = record.request_key(original);
+            let (claims, _) = node.api().palw_qf1_live_original_page(tip, None).unwrap();
+            assert_eq!(claims.as_slice(), &[(original, original_block)]);
+            let chunk_record = PublicEndRecord::LastChunk;
+            let chunk_key = chunk_record.request_key(original);
+            let chunk_packets = public_end_material_request(node.api().as_ref(), tip, original, chunk_record).unwrap().unwrap();
+            let pool = stable_panel::panel_mempool(node);
+            let txs = stable_panel::evidence_transactions(node, chunk_packets);
+            let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+            let chunk_request = node.take(template, "public final Readout chunk request").await;
+            pool.handle_new_block_transactions(node.api().as_ref(), chunk_request.header.daa_score, &chunk_request.transactions).unwrap();
+            let retained = [chunk.as_slice(), chunk_path.as_flattened(), end.as_slice(), end_path.as_flattened()].concat();
+            let (reply, reference) = misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_reply(
+                node.api().as_ref(), chunk_request.hash(), original, chunk_key, || Ok(&retained),
+            ).unwrap().unwrap();
+            let txs = stable_panel::evidence_transactions(node, [reply, reference.encode().to_vec()]);
+            let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+            let supplied = node.take(template, "third party supplies public final Readout chunk").await;
+            pool.handle_new_block_transactions(node.api().as_ref(), supplied.header.daa_score, &supplied.transactions).unwrap();
+            let (tip, before) = node.chain.tip_state();
+            assert_eq!(tip, supplied.hash());
+            assert_eq!(before.qf1_answered_trace_opening(original, &supplied, 2), Some((chunk.as_slice(), chunk_path.as_flattened())));
+            assert!(!before.qf1_terminal_blocks_award(original));
+            assert!(public_end_material_request(node.api().as_ref(), tip, original, chunk_record).unwrap().is_none());
+            let packets = public_end_material_request(node.api().as_ref(), tip, claims[0].0, record).unwrap().unwrap();
+            let mut invalid = packets.clone();
+            *invalid[0].last_mut().unwrap() ^= 1;
+            let txs = stable_panel::evidence_transactions(node, invalid);
+            assert!(read_marker(&stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)).is_none());
+            let txs = stable_panel::evidence_transactions(node, packets.clone());
+            let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+            assert!(read_marker(&template).is_some());
+            let opened = node.take(template, "shared public End request without a seat").await;
+            let (_, pending) = node.chain.tip_state();
+            assert!(pending.qf1_pending_material_case(original, key).unwrap().is_some());
+            assert!(pending.qf1_terminal_blocks_award(original));
+            let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(opened.hash()).unwrap();
+            assert_eq!(revert_delta_v2(&pending, &delta, &node.bundle.state).unwrap().state_root(), before.state_root());
+            assert!(public_end_material_request(node.api().as_ref(), opened.hash(), original, record).unwrap().is_none());
+            let retry = stable_panel::evidence_transactions(node, packets);
+            assert!(read_marker(&stable_panel::heartbeat_with_transactions(node, new_miner_data(), retry)).is_none());
+            accept_court_deadline(node, original, Qf1CourtOutcome::Unverified, None).await;
+            return;
+        }
         if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_REFUTATION").is_some() {
             assert!(end_case && replay.is_none());
+            use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
+            let unsupported = node.api().palw_qf1_public_end_original(node.api().get_sink(), original, PublicEndRecord::End);
+            assert_eq!(unsupported.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+            let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
+            let ignored = stable_panel::evidence_transactions(node, [PublicEndRecord::End.encode(original, 0), reference.encode().to_vec()]);
+            assert!(read_marker(&stable_panel::heartbeat_with_transactions(node, new_miner_data(), ignored)).is_none());
             let (tip, before) = node.chain.tip_state();
             let (claims, next) = node.api().palw_qf1_live_original_page(tip, None).unwrap();
             assert!(next.is_none());
@@ -3344,7 +3399,9 @@ async fn run(stable: bool, registered: bool) {
                 // directly. Only this isolated genesis pins the PANEL policy.
                 let plan = Hash64::from_u64_word(64);
                 let panel = native_fixture_panel_policy().0.id();
-                p.genesis = if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
+                p.genesis = if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").is_some() {
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_qf1_public_material_genesis(&base, plan, panel)
+                } else if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
                     let (bootstrap, _) = mad2_registered_qf1::enrollment();
                     let mut legacy = p.clone();
                     legacy.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_genesis(&base, &bootstrap, panel).unwrap();

@@ -16,6 +16,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
 use sha3::{Digest, Sha3_512};
 
+pub const PUBLIC_END_REQUEST_TAG: &[u8; 8] = b"QF1PREQ1";
 pub const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
 pub const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
 const MAX_TRACE_RECORD_BYTES: usize = 4096;
@@ -84,9 +85,44 @@ pub struct VerifiedMaterialRequest {
     actor: Hash64,
     index: u64,
     deadline: u64,
+    end_offset: Option<u8>,
+}
+
+/// Two shared positions per Original. Requesters pay their own transaction fee;
+/// a second requester can consume the published response for the same position.
+#[derive(Clone, Copy)]
+pub enum PublicEndRecord { End = 1, LastChunk = 2 }
+
+impl PublicEndRecord {
+    pub fn encode(self, original: Hash64, index: u64) -> Vec<u8> {
+        [PUBLIC_END_REQUEST_TAG.as_slice(), original.as_byte_slice(), &[self as u8], &index.to_be_bytes()].concat()
+    }
+
+    pub fn request_key(self, original: Hash64) -> Hash64 {
+        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/private/QF1/public-end-position/v1")
+            .chain_update(original.as_bytes()).chain_update([self as u8]).finalize().into())
+    }
 }
 
 impl VerifiedMaterialRequest {
+    pub fn public_end_for_template(duty: &PanelReplayDuty, parent: Hash64, candidate: &Block) -> Option<(Self, [u8; 64])> {
+        let bytes = payload(candidate, PUBLIC_END_REQUEST_TAG)?;
+        let (original, fields) = bytes.split_first_chunk::<64>()?;
+        let (&offset, index) = fields.split_first()?;
+        let record = match offset { 1 => PublicEndRecord::End, 2 => PublicEndRecord::LastChunk, _ => return None };
+        let index = u64::from_be_bytes(index.try_into().ok()?);
+        if duty.original.as_bytes() != *original || candidate.header.daa_score.checked_add(1)? >= duty.deadline
+            || !candidate.header.direct_parents().contains(&parent) {
+            return None;
+        }
+        let actor = record.request_key(duty.original);
+        let marker = Sha3_512::new().chain_update(b"MISAKA/private/QF1/public-end-request/v1")
+            .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
+            .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
+        Some((Self { block: candidate.hash(), parent, original: duty.original, original_block: duty.original_block,
+            actor, index, deadline: duty.deadline, end_offset: Some(offset) }, marker))
+    }
+
     pub fn verify(duty: &PanelReplayDuty, parent: Hash64, candidate: &Block) -> Option<Self> {
         let (request, marker) = Self::for_template(duty, parent, candidate)?;
         (qf1_marker(candidate) == Some(marker)).then_some(request)
@@ -116,6 +152,7 @@ impl VerifiedMaterialRequest {
             actor,
             index,
             deadline: duty.deadline,
+            end_offset: None,
         }, message))
     }
 
@@ -130,7 +167,8 @@ impl VerifiedMaterialRequest {
 
     pub fn bind_material(self, material: OriginalMaterial, reference: Moe2AwardReference) -> Option<MaterialCaseOpened> {
         let OriginalMaterial { block, reference: accepted, count, root } = material;
-        if block != self.original_block || reference.claim != self.original || accepted != reference || self.index >= count {
+        if block != self.original_block || reference.claim != self.original || accepted != reference || self.index >= count
+            || self.end_offset.is_some_and(|offset| count.checked_sub(u64::from(offset)) != Some(self.index)) {
             return None;
         }
         Some(MaterialCaseOpened {

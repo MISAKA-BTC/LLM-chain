@@ -72,14 +72,14 @@ impl VirtualStateProcessor {
         }
         use kaspa_consensus_core::palw_tb1::{
             bootstrap,
-            candidate_carriage::admission_transition_tag,
+            candidate_carriage::profile_transition_tag,
             exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
             mad2_authority,
-            panel_material::{REQUEST_TAG, REPLY_TAG},
+            panel_material::{PUBLIC_END_REQUEST_TAG, REQUEST_TAG, REPLY_TAG},
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
-        let tag = match admission_transition_tag(&template.block.transactions, self.private_mad2_plan.is_some(), self.private_common_admission) {
+        let tag = match profile_transition_tag(&template.block.transactions, self.private_mad2_plan.is_some(), self.private_common_admission, self.private_public_material) {
             Ok(Some(tag)) => tag,
             Ok(None) => {
                 if let Some(rules) = self.private_moe2_exec_rules
@@ -114,7 +114,7 @@ impl VirtualStateProcessor {
         }
         if matches!(
             &tag,
-            REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
+            PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
                 | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
                 | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::review::TAG
@@ -269,15 +269,15 @@ impl VirtualStateProcessor {
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
-        use kaspa_consensus_core::palw_tb1::panel_material::{REQUEST_TAG, REPLY_TAG};
+        use kaspa_consensus_core::palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REQUEST_TAG, REPLY_TAG};
         use kaspa_consensus_core::palw_tb1::panel_mismatch::TAG as MISMATCH_TAG;
         use kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG as APPROVAL_TAG;
-        if matches!(tag, REQUEST_TAG | REPLY_TAG | MISMATCH_TAG | APPROVAL_TAG) {
+        if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | MISMATCH_TAG | APPROVAL_TAG) {
             if tag != APPROVAL_TAG && self.private_tb1_panel_policy.is_none() { return Ok(()); }
             let Ok(reference) = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
                 candidate.transactions.iter(),
             ) else { return Ok(()) };
-            let marker = if tag == REQUEST_TAG {
+            let marker = if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG) {
                 self.prepare_qf1_material_request(&state, parent, &candidate, reference, None)
                     .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?.map(|(_, marker)| marker)
             } else if tag == APPROVAL_TAG {

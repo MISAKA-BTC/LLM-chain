@@ -1485,6 +1485,19 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, _| state.qf1_live_original_page(after))
     }
 
+    fn palw_qf1_public_end_original(&self, tip: BlockHash, claim: BlockHash, record: kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord)
+        -> std::io::Result<Option<BlockHash>> {
+        if !self.config.params.private_qf1_public_material() { return Err(std::io::ErrorKind::Unsupported.into()); }
+        self.read_holder_state(tip, |state, _| {
+            let Some(draw) = state.qf1_panel_draw(claim) else { return Ok(None) };
+            let daa = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?.daa_score;
+            Ok((daa.checked_add(1).is_some_and(|at| at < draw.deadline)
+                && !state.qf1_material_request_exists(claim, record.request_key(claim))
+                && state.qf1_court_outcome(claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted))
+                .then_some(draw.original_block))
+        })
+    }
+
     fn palw_qf1_original_block(&self, tip: BlockHash, original: BlockHash) -> std::io::Result<Option<BlockHash>> {
         self.read_holder_state(tip, |state, _| Ok(state.qf1_original_receipt(original).map(|(block, _)| block)))
     }

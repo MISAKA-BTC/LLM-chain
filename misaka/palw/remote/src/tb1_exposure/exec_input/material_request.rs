@@ -19,6 +19,32 @@ fn on_material_branch(native: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> 
     })
 }
 
+fn original_material_terms(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, block: Hash64) -> io::Result<(Moe2AwardReference, u64)> {
+    match material_reference::available_body(native, block)? {
+        Some(block) => {
+            let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
+            Ok((reference, decode_published_qf1_original(&block)?.0.counts[3]))
+        }
+        None => material_reference::retained_terms(native, tip, claim, block),
+    }
+}
+
+/// Prepare a shared request from a discovered claim ID. No selected-seat credential is required.
+pub fn public_end_material_request(
+    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, record: kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord,
+) -> io::Result<Option<[Vec<u8>; 2]>> {
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    let Some(block) = native.palw_qf1_public_end_original(tip, claim, record)? else { return Ok(None) };
+    if !on_material_branch(native, block, tip)? { return Err(io::ErrorKind::WouldBlock.into()); }
+    let (reference, count) = original_material_terms(native, tip, claim, block)?;
+    let index = count.checked_sub(record as u64).ok_or_else(|| invalid("public End position outside trace"))?;
+    if reference.claim != claim { return Err(invalid("public End request belongs to another claim")); }
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(Some([record.encode(claim, index), reference.encode().to_vec()]))
+}
+
 /// Prepare both carriers of a material request from a local EXEC slot and seat key.
 /// The selected ledger supplies the Original, draw and one-request-per-actor status.
 pub fn end_material_request(
@@ -61,13 +87,7 @@ pub fn end_material_request_for_draw(
     if !on_material_branch(native, draw.original_block, tip)? {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    let (reference, count) = match material_reference::available_body(native, draw.original_block)? {
-        Some(block) => {
-            let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
-            (reference, decode_published_qf1_original(&block)?.0.counts[3])
-        }
-        None => material_reference::retained_terms(native, tip, draw.original, draw.original_block)?,
-    };
+    let (reference, count) = original_material_terms(native, tip, draw.original, draw.original_block)?;
     if reference.claim != draw.original {
         return Err(invalid("QF1 material request differs from the admitted Original"));
     }

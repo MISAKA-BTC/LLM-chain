@@ -518,6 +518,10 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Return the Original for an unused shared terminal request in the isolated public-material profile.
+    fn palw_qf1_public_end_original(&self, _tip: BlockHash, _claim: BlockHash, _record: crate::palw_tb1::panel_material::PublicEndRecord)
+        -> std::io::Result<Option<BlockHash>> { Err(std::io::ErrorKind::Unsupported.into()) }
+
     /// Accepted Original block indexed by the selected ledger, for holders whose request body was pruned.
     fn palw_qf1_original_block(&self, _tip: BlockHash, _original: BlockHash) -> std::io::Result<Option<BlockHash>> {
         Ok(None)

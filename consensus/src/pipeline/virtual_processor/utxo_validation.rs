@@ -2331,11 +2331,11 @@ impl VirtualStateProcessor {
                 coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, palw_coinbase_marker, private_moe2_award_marker},
                 palw_exec_v2_anchor::{PALW_EXEC_V2_ANCHOR_MAGIC, PALW_EXEC_V2_MAX_HEADS},
                 palw_native_resource_v1::reserve_native_requests_v1,
-                palw_tb1::candidate_carriage::admission_transition_tag,
+                palw_tb1::candidate_carriage::profile_transition_tag,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
             let has_tb1_carrier = if self.private_tb1_panel_policy.is_some() {
-                admission_transition_tag(&txs, self.private_mad2_plan.is_some(), self.private_common_admission).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
+                profile_transition_tag(&txs, self.private_mad2_plan.is_some(), self.private_common_admission, self.private_public_material).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
             } else {
                 false
             };
@@ -2735,7 +2735,12 @@ impl VirtualStateProcessor {
             || draw.chain != self.palw_network_domain_v2().as_bytes() || draw.original != reference.claim {
             return Ok(None);
         }
-        let Some((request, marker)) = VerifiedMaterialRequest::for_template(&draw, parent, candidate) else { return Ok(None) };
+        let request = VerifiedMaterialRequest::for_template(&draw, parent, candidate).or_else(|| {
+            if self.private_public_material
+                && state.qf1_court_outcome(reference.claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted)
+            { VerifiedMaterialRequest::public_end_for_template(&draw, parent, candidate) } else { None }
+        });
+        let Some((request, marker)) = request else { return Ok(None) };
         if expected_marker.is_some_and(|expected| expected != marker) || state.qf1_material_request_exists(reference.claim, request.actor()) {
             return Ok(None);
         }
