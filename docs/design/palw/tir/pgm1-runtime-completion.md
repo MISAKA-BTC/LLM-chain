@@ -418,6 +418,8 @@ M1 Max の実重みで第 2 層・最初の生成位置の文脈ベクトルの 
 
 履歴資料をまとめて取り出すときは、選択した全位置への Merkle 経路を Trace 1 回の走査で作る。争点の claim を別に指定した場合は対象位置ごとに Panel との commitment の一致を確認する。学習済み Dense の 102 位置・206 タイルで資料生成が 28.2 ms から 1.2 ms、日本語 MoE の 81 位置・246 タイルで 18.9 ms から 1.3 ms になった。レポート読込後の梱包のみの中央値。正常・出力改変・過去位置の値の改変で、両モデルとも従来資料と全バイトが一致し、独立した局所検査器が各改変を検出した。[計測値と局所判定](../../../evidence/palw/pgm1-common-runtime/batched-history-export.json)
 
+履歴の反証資料を作る際、利用可能な開示が 1～513 件なら 1 ファイルにまとめて資料作成器に渡す。実際に必要だった開示が全件なら同じファイルを Court に渡し、余分な開示があれば必要な分だけを梱包する。SmolLM2-135M では完了時の作業ディレクトリが 211 ファイルから 5、日本語 Mixtral では 251 から 5 になった。両方式が作った ZIP 内の全ファイルが一致し、モデル非保有 Court がどちらも同じ矛盾と判定した。[対象座標・ファイル数・実割当バイト数](../../../evidence/palw/pgm1-common-runtime/packed-history-preparation.json)
+
 ### MoE の expert 選択と中間演算を検査する
 
 `layer-tensors program.bin "$digest" "$layer"` で固定形状を持つ committed tensor を列挙できる。争点の lane は行優先の平坦な index で指定する。上記の `history-indices`、`prepare-history`、`check-history` が各次元も照合する。日本語 Mixtral の第 2 層・位置 80 で、選択された二つの expert ID、route weight、gate、up、activation、product、down をそれぞれ独立再計算した。8 件とも値が一致し、各出力の 1 ビットを変更して Ticket を再封印した 8 件すべてで矛盾を検出した。gate の形状を同じ要素数の `[2,2400]` から `[3,1600]` に変えると資料エラーになった。

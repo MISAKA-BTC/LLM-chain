@@ -139,24 +139,22 @@ def save_readout_dispute(claim, result, rows, checker, spec, attempt, ticket, ou
     first = claim["records"][record]["trace_positions"][pos].get("readout_first_tile")
     require(first is not None, "position has no Readout")
     lane = 64 * (opening["index"] - first)
-    with rows.open("rb") as stream:
-        row = export_readout(selected, stream, answer_lengths)
-    tile = export(selected)
     tile_path, row_path = directory / "tile.bin", directory / "row.bin"
-    tile_path.write_bytes(tile)
-    row_path.write_bytes(row)
+    with rows.open("rb") as stream:
+        row_path.write_bytes(export_readout(selected, stream, answer_lengths))
+    tile_path.write_bytes(export(selected))
     checked = subprocess.run([checker, "check-readout", tile_path, row_path, spec, attempt, ticket, str(pos), str(lane)],
                              capture_output=True, text=True)
     require(checked.returncode == 2, "claim Readout contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
-    publish_bundle(output, {"tile.bin": tile, "row.bin": row}, "readout.json", dict(position=pos, first_lane=lane))
+    publish_bundle(output, (tile_path, row_path), "readout.json", dict(position=pos, first_lane=lane))
     return checked.stderr.strip()
 
 
 def publish_bundle(output, files, tag, coordinates):
     with tempfile.NamedTemporaryFile(dir=output.parent) as temp:
         with zipfile.ZipFile(temp, "w") as bundle:
-            for name, data in files.items():
-                bundle.writestr(name, data)
+            for path in files:
+                bundle.write(path, path.name)
             bundle.writestr(tag, json.dumps(coordinates))
         temp.flush()
         os.link(temp.name, output)
@@ -185,10 +183,11 @@ def pre_carry_dispute(claim, coordinate, artifact, checker, pins, output, direct
     command = [checker, "prepare-pre", artifact, str(desc["max_new_tokens"]), "none" if desc["eos"] is None else str(desc["eos"]),
                frame, *selector, params]
     subprocess.run(command, check=True)
-    files = {"tile.bin": export(selected), "params.bin": params.read_bytes(), "token.path": export_position_token(selected)}
-    for name in ("tile.bin", "token.path"):
-        (directory / name).write_bytes(files[name])
-    checked = subprocess.run([checker, "check-pre", *(directory / name for name in files), *pins, *selector],
+    tile_path, token_path = directory / "tile.bin", directory / "token.path"
+    tile_path.write_bytes(export(selected))
+    token_path.write_bytes(export_position_token(selected))
+    files = (tile_path, params, token_path)
+    checked = subprocess.run([checker, "check-pre", *files, *pins, *selector],
                              capture_output=True, text=True)
     require(checked.returncode == 2, "claim pre-carry contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
     publish_bundle(output, files, "pre-carry.json", coordinates)
@@ -233,17 +232,13 @@ def post_dispute(claim, result, artifact, checker, pins, output, directory):
     if missing or output is None:
         return dict(status="claim-openings-required" if missing else "preview", stage=stage, coordinates=coordinates, missing=missing)
     prefix = export_prefix(dict(claim, trace_opening=available[index]))
-    files = {}
     inputs = []
     for n, i in enumerate(indices[:-1]):
-        name = f"input-{n}.bin"
-        files[name] = tile_suffix(bytearray(prefix), available[i])
-        path = directory / name
-        path.write_bytes(files[name])
+        path = directory / f"input-{n}.bin"
+        path.write_bytes(tile_suffix(bytearray(prefix), available[i]))
         inputs.append(path)
-    files["output.bin"] = tile_suffix(bytearray(prefix), available[index])
     out_tile = directory / "output.bin"
-    out_tile.write_bytes(files["output.bin"])
+    out_tile.write_bytes(tile_suffix(bytearray(prefix), available[index]))
     desc = claim["decoder_spec"]
     frame, params = directory / "frame.bin", directory / "params.bin"
     frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
@@ -251,8 +246,7 @@ def post_dispute(claim, result, artifact, checker, pins, output, directory):
                     "none" if desc["eos"] is None else str(desc["eos"]), frame, *pins, *selector, params, *inputs], check=True)
     checked = subprocess.run([checker, "check-" + stage, params, *pins, *selector, out_tile, *inputs], capture_output=True, text=True)
     require(checked.returncode == 2, "claim post arithmetic contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
-    files["params.bin"] = params.read_bytes()
-    publish_bundle(output, files, stage + ".json", coordinates)
+    publish_bundle(output, [*inputs, out_tile, params], stage + ".json", coordinates)
     return dict(status="contradiction", stage=stage, coordinates=coordinates, court_result=checked.stdout.strip())
 
 
@@ -299,14 +293,20 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     desc = claim["decoder_spec"]
     frame, tiles, params = (directory / name for name in ("frame.bin", "tiles.bin", "params.bin"))
     frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
-    tile_dir = directory / "sources"
-    tile_dir.mkdir()
-    # The zero-input preview can choose different experts. Gather real dependencies under the claim Ticket.
-    prefixes = position_prefixes(claim, record, available.values()) if available else {}
-    for (p, i), entry in available.items():
-        (tile_dir / f"{p}-{i}.bin").write_bytes(tile_suffix(bytearray(prefixes[p]), entry))
+    # Probe the claimed arithmetic using every usable opening. Reuse the packed
+    # inputs whenever the demanded set is complete. An empty set uses a directory,
+    # as does a merged claim/Panel inventory above the per-set wire bound.
+    if 0 < len(available) <= 513:
+        source = directory / "sources.set"
+        source.write_bytes(export_record_tiles(dict(claim, trace_openings=list(available.values())), record))
+    else:
+        source = directory / "sources"
+        source.mkdir()
+        prefixes = position_prefixes(claim, record, available.values()) if available else {}
+        for (p, i), entry in available.items():
+            (source / f"{p}-{i}.bin").write_bytes(tile_suffix(bytearray(prefixes[p]), entry))
     command = [checker, "prepare-history-used", artifact, str(desc["max_new_tokens"]), "none" if desc["eos"] is None else str(desc["eos"]),
-               frame, *pins, *selector, tile_dir, params]
+               frame, *pins, *selector, source, params]
     prepared = subprocess.run(command, capture_output=True, text=True)
     if prepared.returncode == 3:
         p, i = map(int, prepared.stdout.split())
@@ -317,12 +317,15 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     used = {tuple(map(int, row.split())) for row in prepared.stdout.splitlines()}
     used.add((pos, index))
     require(0 < len(used) <= 513 and used <= available.keys(), "invalid prepared dependency list")
-    collected = [available[key] for key in sorted(used)]
-    tiles.write_bytes(export_record_tiles(dict(claim, trace_openings=collected), record))
+    if used == available.keys() and source.is_file():
+        source.rename(tiles)
+    else:
+        collected = [available[key] for key in used]
+        tiles.write_bytes(export_record_tiles(dict(claim, trace_openings=collected), record))
     checked = subprocess.run([checker, "check-history", params, *pins, *selector, tiles], capture_output=True, text=True)
     require(checked.returncode == 2, "claim arithmetic contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
-    publish_bundle(output, {"params.bin": params.read_bytes(), "tiles.bin": tiles.read_bytes()}, "history.json", coordinates)
-    return dict(status="contradiction", coordinates=coordinates, opening_count=len(collected), court_result=checked.stdout.strip())
+    publish_bundle(output, (params, tiles), "history.json", coordinates)
+    return dict(status="contradiction", coordinates=coordinates, opening_count=len(used), court_result=checked.stdout.strip())
 
 
 def arithmetic_dispute(claim, panel, result, artifact, checker, pins, output, directory, *, panel_record=None):

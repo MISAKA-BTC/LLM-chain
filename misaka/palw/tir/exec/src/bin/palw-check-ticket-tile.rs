@@ -79,8 +79,8 @@ fn history_request(spec: &str, pos: &str, layer: &str, node: &str, lane: &str) -
 fn tile_loader(path: &str) -> Result<impl FnMut(u32, u32) -> Result<Option<Vec<u8>>, String> + '_, String> {
     let mut packed = std::collections::BTreeMap::new();
     let directory = Path::new(path).is_dir();
+    let data = if directory { Vec::new() } else { read(path, 12 + 513 * (10 + MAX_TICKET_TILE_BYTES))? };
     if !directory {
-        let data = read(path, 12 + 513 * (10 + MAX_TICKET_TILE_BYTES))?;
         let mut input = data.as_slice();
         let header = input.split_off(..12).ok_or("truncated history set")?;
         let count = u32::from_le_bytes(header[8..].try_into().expect("count"));
@@ -96,7 +96,9 @@ fn tile_loader(path: &str) -> Result<impl FnMut(u32, u32) -> Result<Option<Vec<u
             if bytes > MAX_TICKET_TILE_BYTES || previous.is_some_and(|prev| prev >= coord) {
                 return Err("invalid history set entry".into());
             }
-            packed.insert(coord, input.split_off(..bytes).ok_or("truncated history opening")?.to_vec());
+            let start = data.len() - input.len();
+            input.split_off(..bytes).ok_or("truncated history opening")?;
+            packed.insert(coord, start..start + bytes);
             previous = Some(coord);
         }
         if !input.is_empty() {
@@ -104,15 +106,15 @@ fn tile_loader(path: &str) -> Result<impl FnMut(u32, u32) -> Result<Option<Vec<u
         }
     }
     Ok(move |pos, index| {
-        let name = format!("{pos}-{index}.bin");
         if directory {
+            let name = format!("{pos}-{index}.bin");
             match std::fs::File::open(Path::new(path).join(&name)) {
                 Ok(file) => read_bounded(file, MAX_TICKET_TILE_BYTES).map(Some).map_err(|e| format!("{name}: {e}")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(format!("{name}: {e}")),
             }
         } else {
-            Ok(packed.get(&(pos, index)).cloned())
+            Ok(packed.get(&(pos, index)).map(|range| data[range.clone()].to_vec()))
         }
     })
 }

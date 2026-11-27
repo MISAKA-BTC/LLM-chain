@@ -453,6 +453,17 @@ def check_history_fixture(binaries, work, artifact, products, generate, replay_a
             native = binaries / checker
             checked = history_dispute(report, multi, located, artifact, native, q[:3], bundle, directory)
             assert checked["status"] == "contradiction" and checked["coordinates"]["lane"] == lane
+            assert not (directory / "sources").exists()
+            assert not (directory / "sources.set").exists() and (directory / "tiles.bin").read_bytes() == data
+            # An authentic but unrequested tile must stay out of the portable contradiction.
+            extra = next(i for i in range(multi["records"][0]["trace_positions"][0]["tiles"]) if (0, i) not in coords)
+            extra_opening = generate(*replay_args, "--open-trace-tile", f"0,0,{extra}")["trace_opening"]
+            extra_panel = dict(multi, trace_openings=[*multi["trace_openings"], extra_opening])
+            with tempfile.TemporaryDirectory(dir=work) as tmp:
+                scratch = Path(tmp)
+                superset = history_dispute(report, extra_panel, located, artifact, native, q[:3], scratch / "history.zip", scratch)
+                assert superset == checked and (scratch / "sources.set").is_file()
+                assert (scratch / "tiles.bin").read_bytes() == data
             # Missing dependencies at a shared earlier position can be requested from the Panel.
             key = coords[0]
             def omit(source):

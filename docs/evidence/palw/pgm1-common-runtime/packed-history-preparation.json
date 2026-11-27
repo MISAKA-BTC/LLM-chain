@@ -1,0 +1,71 @@
+{
+  "scope": "Trained models, changed attention output at layer 1. Compared directory and packed preparation on the same M1 Max APFS volume. File counts and allocated bytes include the portable bundle in the work directory at successful return. Each archive member matched byte for byte; model-free checker returned 2 for each bundle.",
+  "models": [
+    {
+      "model": "moe",
+      "position": 80,
+      "lane": 13,
+      "digest": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "ticket": "4641397bd5c70692077954127e5324e705a0eb5b00fcb849fec3a570f5c1c416",
+      "archive_members_sha256": {
+        "params.bin": "f94326f613985e017e184e4aeee79e0baf089b50bd915620104ecd16699edf32",
+        "tiles.bin": "bc2a2d858230ca5a7a4e186fcc8b530ac790c107322b9b3ae975c763b352acae",
+        "history.json": "fc6adea563d1a9f38513b092ce09c0d0a3ce5d03288290b56a99f0b8ac8498cc"
+      },
+      "court": {
+        "status": "contradiction",
+        "coordinates": {
+          "position": 80,
+          "layer": 1,
+          "node": 159,
+          "lane": 13
+        },
+        "opening_count": 246,
+        "court_result": "lane 13 computed 4299 recorded 4298"
+      },
+      "scratch": {
+        "directory": {
+          "files": 251,
+          "allocated_bytes": 1937408
+        },
+        "packed": {
+          "files": 5,
+          "allocated_bytes": 929792
+        }
+      }
+    },
+    {
+      "model": "dense",
+      "position": 101,
+      "lane": 13,
+      "digest": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "ticket": "a613384110b24e759570c409dbbb97d523636b057ba2870fc6e953fe6e48c098",
+      "archive_members_sha256": {
+        "params.bin": "5676c1ec540a289c39b7714846164757caaf42fa499e917e8f774f199a4843a2",
+        "tiles.bin": "634f58930eff852c69fefd5dbdc0141f989b34f5a92f6c4444b95b965ef191b0",
+        "history.json": "457b3a1b1891bf25b26bfc155a71a0ce31f955dafe12b706270e6eaa773e5897"
+      },
+      "court": {
+        "status": "contradiction",
+        "coordinates": {
+          "position": 101,
+          "layer": 1,
+          "node": 159,
+          "lane": 13
+        },
+        "opening_count": 206,
+        "court_result": "lane 13 computed 1440 recorded 1441"
+      },
+      "scratch": {
+        "directory": {
+          "files": 211,
+          "allocated_bytes": 1658880
+        },
+        "packed": {
+          "files": 5,
+          "allocated_bytes": 815104
+        }
+      }
+    }
+  ]
+}
