@@ -1,0 +1,71 @@
+{
+  "scope": "M1 Max, Llama fixture, 96 independently framed jobs, 68 positions each. RSS is from three fresh localize_decoder_trace.py processes per implementation including Python startup and loading both reports.",
+  "records": 96,
+  "selected_record": 95,
+  "coordinate": "95,67,28",
+  "spec": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+  "attempt": "000000000000000000000000000000000000000000000000000000000000005f",
+  "ticket": "1765b12b8320b539022ad1dd6646c47a7a413a7bac50bf81239669406476ca17",
+  "readout_sha256": "c7e7102434794561d203f9f537c72bd403b81e479f808f93cf19942c03fabeef",
+  "files": {
+    "row": "149139a158cec3706cbb475e0c29b1eb12f0a3b5aa38075504d4383a077f4181",
+    "tile": "ce2718d7e9e35bdb01d2bd725c1aa77336d61682fb419c75a7c45b73147694f3",
+    "end": "bdf14c8012aff56e3edeb36d1f4fc5a305b234b6de0ccb854afe804486ff249f"
+  },
+  "matched_full_report_material": true,
+  "readout_and_end_accepted": true,
+  "adjacent_ticket_refused": true,
+  "localization": {
+    "full": {
+      "peak_rss_bytes": [
+        38518784,
+        36257792,
+        38633472
+      ],
+      "median_bytes": 38518784
+    },
+    "selected": {
+      "peak_rss_bytes": [
+        28590080,
+        28573696,
+        28524544
+      ],
+      "median_bytes": 28573696
+    }
+  },
+  "disputes": {
+    "readout": {
+      "claim_ticket": "7dd8a0ff3ed83da285470526f70fd61f8988c4368aeb90223ccc3dd824068de0",
+      "panel_ticket": "1765b12b8320b539022ad1dd6646c47a7a413a7bac50bf81239669406476ca17",
+      "record": 95,
+      "coordinates": [
+        "95,67,28"
+      ],
+      "material_sha256": {
+        "tile.bin": "84da533a3f78e3068228cb1550ee407e1c1b298e58800ee0b5e7820d2f99216a",
+        "row.bin": "149139a158cec3706cbb475e0c29b1eb12f0a3b5aa38075504d4383a077f4181",
+        "readout.json": "54eae9cd6f06390a2756a5613ffa0a608d3262d08ee347425509fed9cf158cb7"
+      },
+      "offline_contradiction_exit": 2,
+      "other_ticket_exit": 1
+    },
+    "decision": {
+      "claim_ticket": "f18bb24d01878afdae80c633bdfbf06b0e7df758c0d335e6e584ad9f1d51ab83",
+      "panel_ticket": "1765b12b8320b539022ad1dd6646c47a7a413a7bac50bf81239669406476ca17",
+      "record": 95,
+      "coordinates": [
+        "95,67,30"
+      ],
+      "material_sha256": {
+        "program.bin": "f327cfcc370e8d79fb1a44b5383048ae33814e889e604edd5175d282f1a0043d",
+        "selected.bin": "36099e0ec6a67cd8e9ba6de4f1ae0833b0eb44acefb6f5d2f0b5b5b9fcfde4d7",
+        "challenger.bin": "36099e0ec6a67cd8e9ba6de4f1ae0833b0eb44acefb6f5d2f0b5b5b9fcfde4d7",
+        "answer.path": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "decision.json": "afa2593b7e8832068d46a754b8ddfbe3e63c2dc867c64b2545691617bf4b796e"
+      },
+      "offline_contradiction_exit": 2,
+      "other_ticket_exit": 1
+    }
+  },
+  "implicit_readout_matched": true
+}

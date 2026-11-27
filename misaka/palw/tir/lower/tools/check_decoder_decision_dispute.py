@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
+from decoder_report import selected_report
 from check_decoder_work import require
 from export_ticket_tile import export, export_end, export_interior_token, export_logit_program, export_position_token, opening_for_claim, select_opening
 
@@ -62,8 +63,8 @@ def verify_bundle(args, work):
 
 
 def inspect(args, work):
-    claim = json.loads(args.claim.read_bytes())
-    panel = json.loads(args.panel.read_bytes())
+    claim = selected_report(args.claim, args.record)
+    panel = selected_report(args.panel, args.record)
     require(claim["decoder_spec"] == panel["decoder_spec"] and claim["decoder_spec"]["digest"] == args.spec,
             "decoder differs from pinned specification")
     require(0 <= args.record < min(len(panel["records"]), len(claim["records"])), "unknown record")

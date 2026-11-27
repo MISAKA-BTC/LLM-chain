@@ -111,8 +111,7 @@ def measure(args, work):
     def check_panel(index, record):
         require(record_digest(record) == record_hashes[index], f"record {index}: Panel replay mismatch")
         terminals.append(check_terminal(checker, description, record, index, args.spec, work))
-        # Readout offsets need all answer lengths. Only the selected job needs its trace.
-        opening_records.append(record if index == 0 else {"generated": attempts[index]["output_ids"]})
+        opening_records.append(record if index == 0 else None)
 
     # The replay worker compares each row to the submission and publishes its verified report.
     replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel)
@@ -123,7 +122,7 @@ def measure(args, work):
     opening, row = work / "tile.bin", work / "row.bin"
     opening.write_bytes(export(replay))
     with rows.open("rb") as stream:
-        row.write_bytes(export_readout(replay, stream))
+        row.write_bytes(export_readout(replay, stream, [len(a["output_ids"]) for a in attempts]))
     court_args = [checker, "check-readout", opening, row, args.spec, attempt]
     subprocess.run([*court_args, ticket, str(position), "0"], stdout=subprocess.PIPE, check=True)
     wrong = bytes([int(ticket[:2], 16) ^ 1]).hex() + ticket[2:]

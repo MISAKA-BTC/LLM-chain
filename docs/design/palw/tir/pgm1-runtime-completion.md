@@ -254,6 +254,10 @@ Panel は一度の再実行で、同じ位置への指定を含め、ジョブ�
 
 2 タイルを取得する全量再実行は SmolLM2 が 32.70 秒、Mixtral が 10.45 秒だった。同じ環境で個別に取得した際の合計はそれぞれ 65.27 秒、19.70 秒。両系列で開示のバイト列が一致し、回答を差し替えた提出物の Ticket に対しても局所検査器が反証を受理した。[測定条件と照合した Ticket](../../../evidence/palw/pgm1-common-runtime/paired-tile-replay.json)
 
+バッチの局所裁定では、`localize_decoder_trace.py` と `check_decoder_decision_dispute.py prepare` が、元 claim と Panel の公開レポートをそれぞれ順に読み、指定 record の Trace を保持する。Readout の開示には他ジョブの回答長も読み、提出ファイル全体の長さと、対象の先頭オフセットを検査する。単一タイルの `export_ticket_tile.py` では `--coordinate RECORD,POSITION,INDEX` を指定すると 1 回の走査で済む。座標を省略して先頭以外の record が指定されていた場合は、末尾の開示情報を読んでから対象を再読する。旧レイアウトの JSON は従来の一括読み込みを使う。
+
+Llama fixture の 96 件・6,528 位置で、最後の record の End・Readout・Trace 開示が従来資料と全バイト一致した。Readout タイルと生成 token を別々に改変して封印し直した claim は、どちらも 96 件目の座標で反証を作成でき、モデルを持たない検査器で各 Ticket に結び付く矛盾を確認した。元の正常な Ticket で同じ反証を検査すると資料エラーになった。同じ正常な claim・Panel レポートの組を照合する Python プロセスの最大 RSS は 3 回の中央値で 36.7 MiB から 27.3 MiB になった。[実行条件・試行・開示のハッシュ](../../../evidence/palw/pgm1-common-runtime/selected-record-court.json)
+
 ### 出力投影の 1 語を算術再計算する
 
 `projection-indices` は固定済み program から、post block 内で logits に先行する最後の committed 活性ベクトルの全タイルと、指定語の出力タイルを順に返す。Panel はこれらを同じ試行・位置で開く。モデル保有側の `prepare-projection` は認証された活性を使って指定された 1 語だけを参照評価し、実際に読んだ重み・再量子化パラメータの inventory 片と経路を出力する。`check-projection` はモデルファイルを使わず、同一 Ticket に対する各タイルと不変 descriptor に対する各パラメータ片を照合し、同じ語の整数演算を TIR 参照評価器で再計算する。

@@ -57,3 +57,19 @@ class DecoderReport:
                     pending = pending[end:].lstrip(" \t\r\n")
                     yield record
                     break
+
+
+def selected_report(path, index, *, answer_lengths=None):
+    """Keep original batch coordinates while retaining the trace of only the disputed job."""
+    if index < 0:
+        raise ValueError("unknown record")
+    reader = DecoderReport(path)
+    records = []
+    for number, record in enumerate(reader.records()):
+        records.append(record if number == index else None)
+        if answer_lengths is not None:
+            # The raw Readout concatenates the jobs in report order.
+            answer_lengths.append(len(record["generated"]))
+    if index >= len(records):
+        raise ValueError("unknown record")
+    return dict(reader.metadata, records=records)

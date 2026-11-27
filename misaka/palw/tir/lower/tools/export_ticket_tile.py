@@ -8,6 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from decoder_report import selected_report
 from check_decoder_work import digest, require, trace_records, decoder_bytes
 
 
@@ -91,7 +92,7 @@ def export_end(report, record):
     return b"PALWEND1" + headers + descriptor_fields(desc) + last + end + y_path + t_path
 
 
-def export_readout(replay, stream):
+def export_readout(replay, stream, answer_lengths=None):
     opening = replay["trace_opening"]
     records = replay["records"]
     record = opening["record"]
@@ -108,8 +109,11 @@ def export_readout(replay, stream):
     count = len(run["generated"]) * chunks
     require(count == run["work"]["counts"][2], "Readout leaf count")
     stream.seek(0, os.SEEK_END)
-    require(stream.tell() == 4 * width * sum(len(r["generated"]) for r in records), "Readout file length")
-    stream.seek(4 * width * sum(len(r["generated"]) for r in records[:record]))
+    if answer_lengths is None:
+        answer_lengths = [len(r["generated"]) for r in records]
+    require(len(answer_lengths) == len(records) and answer_lengths[record] == len(run["generated"]), "Readout batch layout")
+    require(stream.tell() == 4 * width * sum(answer_lengths), "Readout file length")
+    stream.seek(4 * width * sum(answer_lengths[:record]))
     def row_leaves():
         for i in range(count):
             row, tile = divmod(i, chunks)
@@ -272,6 +276,22 @@ def select_opening(report, coordinate):
     return dict(report, trace_opening=matches[0])
 
 
+def load_opening_report(path, record, readout):
+    lengths = [] if readout else None
+    if record is not None:
+        return selected_report(path, record, answer_lengths=lengths), lengths
+
+    # The worker writes opening metadata after the records. Most single openings are in job 0.
+    report = select_opening(selected_report(path, 0, answer_lengths=lengths), None)
+    record = report["trace_opening"]["record"]
+    if record != 0:
+        del report
+        lengths = [] if readout else None
+        report = select_opening(selected_report(path, record, answer_lengths=lengths), None)
+        require(report["trace_opening"]["record"] == record, "opening record changed during export")
+    return report, lengths
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("replay", type=Path)
@@ -287,7 +307,13 @@ if __name__ == "__main__":
     mode.add_argument("--logit-program", type=Path, help="extract pinned logit geometry from a PALWTIR1 header")
     args = parser.parse_args()
     try:
-        replay = json.loads(args.replay.read_bytes())
+        record = args.end if args.end is not None else args.record_tiles
+        if args.coordinate is not None and record is None:
+            record = int(args.coordinate.split(",", 1)[0])
+        if args.logit_program and record is None:
+            replay = json.loads(args.replay.read_bytes())
+        else:
+            replay, answer_lengths = load_opening_report(args.replay, record, args.readout)
         if args.record_tiles is not None:
             require(args.coordinate is None, "--record-tiles selects the whole record")
         elif args.coordinate is not None or (args.logit_program is None and args.end is None):
@@ -295,9 +321,9 @@ if __name__ == "__main__":
         if args.claim_report and args.record_tiles is None:
             require(not (args.logit_program or args.end is not None or args.readout or args.execution_token),
                     "--claim-report applies to numerical tiles and decision tokens")
-            replay = opening_for_claim(replay, json.loads(args.claim_report.read_bytes()))
+            replay = opening_for_claim(replay, selected_report(args.claim_report, replay["trace_opening"]["record"]))
         if args.record_tiles is not None:
-            data = export_record_tiles(replay, args.record_tiles, json.loads(args.claim_report.read_bytes()) if args.claim_report else None)
+            data = export_record_tiles(replay, args.record_tiles, selected_report(args.claim_report, args.record_tiles) if args.claim_report else None)
         elif args.logit_program:
             data = export_logit_program(replay, args.logit_program)
         elif args.decision_token:
@@ -306,7 +332,7 @@ if __name__ == "__main__":
             data = export_end(replay, args.end)
         elif args.readout:
             with args.readout.open("rb") as rows:
-                data = export_readout(replay, rows)
+                data = export_readout(replay, rows, answer_lengths)
         else:
             data = export_position_token(replay) if args.execution_token else export(replay)
         with tempfile.NamedTemporaryFile(dir=args.opening.parent) as f:

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import zipfile
 
+from decoder_report import selected_report
 from check_decoder_work import require
 from export_ticket_tile import export, export_logit_program, export_readout, export_record_tiles, export_prefix, position_prefixes, select_opening, tile_suffix
 
@@ -85,7 +86,7 @@ def localize(claim, panel, record, spec, attempt, tickets, checker, directory):
         index = next_tile(index, traces[0][pos]["tiles"], *siblings)
 
 
-def save_readout_dispute(claim, result, rows, checker, spec, attempt, ticket, output, directory):
+def save_readout_dispute(claim, result, rows, checker, spec, attempt, ticket, output, directory, answer_lengths=None):
     require(result["status"] == "different-tile", "a localized tile is required for a Readout dispute")
     selected = select_opening(claim, result["coordinate"])
     opening = selected["trace_opening"]
@@ -94,7 +95,7 @@ def save_readout_dispute(claim, result, rows, checker, spec, attempt, ticket, ou
     require(first is not None, "position has no Readout")
     lane = 64 * (opening["index"] - first)
     with rows.open("rb") as stream:
-        row = export_readout(selected, stream)
+        row = export_readout(selected, stream, answer_lengths)
     tile = export(selected)
     tile_path, row_path = directory / "tile.bin", directory / "row.bin"
     tile_path.write_bytes(tile)
@@ -203,8 +204,9 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory(prefix="palw-localize-") as tmp:
             require(args.layer_model or bool(args.claim_readout) == bool(args.evidence), "select --layer-model or supply --claim-readout with --evidence")
-            claim = json.loads(args.claim.read_bytes())
-            panel = json.loads(args.panel.read_bytes())
+            answer_lengths = [] if args.claim_readout else None
+            claim = selected_report(args.claim, args.record, answer_lengths=answer_lengths)
+            panel = selected_report(args.panel, args.record)
             result = localize(claim, panel, args.record,
                               args.spec, args.attempt, [args.claim_ticket, args.panel_ticket], args.checker, Path(tmp))
             if args.layer_model and result["status"] == "different-tile":
@@ -212,7 +214,7 @@ if __name__ == "__main__":
                                                        [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
             elif args.evidence and result["status"] == "different-tile":
                 result["court_result"] = save_readout_dispute(claim, result, args.claim_readout, args.checker, args.spec,
-                                                             args.attempt, args.claim_ticket, args.evidence, Path(tmp))
+                                                             args.attempt, args.claim_ticket, args.evidence, Path(tmp), answer_lengths)
         print(json.dumps(result, indent=2))
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error) as error:
         parser.exit(1, f"{error}\n")
