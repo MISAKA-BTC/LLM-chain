@@ -594,6 +594,20 @@ python3 -B misaka/palw/tir/lower/tools/decoder_review_material.py \
   --jobs "$assigned_jobs" --court-checker target/debug/palw-check-ticket-tile
 ```
 
+学習済み [SmolLM2-360M の 32 件](../../../evidence/palw/pgm1-common-runtime/dense-360m-32-review.zip)と[日本語 Mixtral の 32 件](../../../evidence/palw/pgm1-common-runtime/mixtral-32-review.zip)にはこの形式の資料を保存した。360M は CPU 生成・Metal Panel の各 32 件、全 End、位置 101 の Readout を再検査した。別 claim の End に差し替えた場合は対応するファイル名とともに拒否された。下記はリポジトリのルートから実行する 360M の再検査例。入力は保存した報告とは別に固定 suite と品質ケースから再生成する。
+
+```sh
+e=docs/evidence/palw/pgm1-common-runtime
+tools=misaka/palw/tir/lower/tools
+work=$(mktemp -d)
+unzip -q "$e/dense-360m-32-review.zip" -d "$work"
+python3 -c 'import json,sys; print(json.dumps(next(m["frame"] for m in json.load(open(sys.argv[1]))["models"] if m["id"] == "dense-360m")))' \
+  "$e/quality-suite-360m.json" > "$work/frame.json"
+python3 -B "$tools/check_decoder_soak.py" jobs "$e/quality-dense-360m.json" "$work/frame.json" 32 > "$work/assigned.json"
+python3 -B "$tools/decoder_review_material.py" "$e/quality-suite-360m.json" dense-360m "$work/trial.json" \
+  --jobs "$work/assigned.json" --review-directory "$work/review" --court-checker target/debug/palw-check-ticket-tile
+```
+
 候補試験に `--court-directory openings` を付けると、全 claim の End 開示と、指定した Readout の Trace タイル・行開示を、検査が成功した後でまとめて保存する。審査側では同じ trial JSON と固定 suite を用い、モデルを取得せずに次のコマンドで再検査できる。各ファイルのサイズと SHA-256 を照合し、外部の Court 検査器に decoder・attempt・Ticket と座標を渡して評価する。結果には実際に使った検査器の SHA-256、End の件数、Readout の検査対象を記録する。
 
 ```sh
