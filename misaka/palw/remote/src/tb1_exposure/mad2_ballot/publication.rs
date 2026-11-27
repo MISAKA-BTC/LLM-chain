@@ -22,6 +22,51 @@ fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
 }
 
 impl AdmissionRoster<'_> {
+    /// Re-read the active case before assembling a MODEL_RETIRE quorum.
+    pub fn model_retirement_payload(
+        &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, case_id: Hash64,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        use mad2_admission::retirement::{Ballot, TAG};
+        let epoch = stable_import_epoch(native)?;
+        let parent = native.get_sink();
+        let review = native.palw_bmr1_review_collateral(parent, case_id)?.ok_or_else(|| invalid("no active BMR1 case"))?;
+        let authority = review.opening.authority;
+        if review.parent != parent || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
+            || authority.marker != self.commitment(enrollment.max_roster)?
+            || native.palw_mad2_admission_authority(parent).map_err(io::Error::other)? != Some(authority)
+            || rows.len() > self.keys.len()
+        {
+            return Err(invalid("retirement differs from the active case or roster"));
+        }
+        let ballot = Ballot::from_review(self.genesis, &review).ok_or_else(|| invalid("retirement sequence exhausted"))?;
+        let mut payload = TAG.to_vec();
+        borsh::to_writer(&mut payload, &ballot)?;
+        self.append_yes_witness(&mut payload, parent, rows);
+        let tx = kaspa_consensus_core::tx::Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        if ballot.verify(std::slice::from_ref(&tx), self.network(), authority, review.parent_daa).is_none() {
+            return Err(invalid("invalid retirement quorum"));
+        }
+        if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(tx.payload)
+    }
+
+    fn append_yes_witness(&self, payload: &mut Vec<u8>, parent: Hash64, rows: &[AdmissionSignature<'_>]) {
+        payload.extend_from_slice(&self.epoch.to_be_bytes());
+        payload.extend_from_slice(&self.fault_budget.to_be_bytes());
+        for key in self.keys {
+            payload.extend_from_slice(key.as_slice());
+        }
+        payload.extend_from_slice(parent.as_byte_slice());
+        payload.push(1);
+        for row in rows {
+            payload.extend_from_slice(&row.slot.to_be_bytes());
+            payload.extend_from_slice(row.signature.as_slice());
+        }
+    }
+
     /// Assemble the separate case-control quorum against the current native enrollment.
     pub fn retirement_review_payload(
         &self,
@@ -44,13 +89,6 @@ impl AdmissionRoster<'_> {
         }
         let mut payload = mad2_admission::review::TAG.to_vec();
         borsh::to_writer(&mut payload, terms)?;
-        payload.extend_from_slice(&self.epoch.to_be_bytes());
-        payload.extend_from_slice(&self.fault_budget.to_be_bytes());
-        for key in self.keys {
-            payload.extend_from_slice(key.as_slice());
-        }
-        payload.extend_from_slice(parent.as_byte_slice());
-        payload.push(1);
         let message = terms.message(self.network(), authority);
         let mut previous = None;
         for row in rows {
@@ -58,10 +96,9 @@ impl AdmissionRoster<'_> {
             if previous.is_some_and(|slot| slot >= row.slot) || ml_dsa_65::verify(key, &message, terms.action.domain(), row.signature).is_err() {
                 return Err(invalid("invalid review signature or slot order"));
             }
-            payload.extend_from_slice(&row.slot.to_be_bytes());
-            payload.extend_from_slice(row.signature.as_slice());
             previous = Some(row.slot);
         }
+        self.append_yes_witness(&mut payload, parent, rows);
         if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }

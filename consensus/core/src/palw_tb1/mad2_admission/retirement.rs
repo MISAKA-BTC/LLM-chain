@@ -1,0 +1,109 @@
+//! Dedicated MODEL_RETIRE vote for the isolated BMR1 case. Authorization
+//! identifies an execution cut; only the settlement owner can apply its debits.
+use super::super::{
+    mad2_authority::AdmissionAuthorityReceipt,
+    mad2_quorum::{Witness, verify_rows},
+};
+use crate::{
+    Hash64,
+    palw_bmr1::{ReceiptScope, RetirementLotScope, ReviewCollateral},
+    palw_model_market_v1::moe3::MarketAmounts,
+    tx::Transaction,
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use sha3::{Digest, Sha3_512};
+
+pub const TAG: &[u8; 8] = b"BMR1RT01";
+pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/BMR1/MODEL_RETIRE/full-burn/no-bounty/v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct Ballot {
+    pub genesis: Hash64,
+    pub parent: Hash64,
+    pub state_root: Hash64,
+    pub case_id: Hash64,
+    pub opening: Hash64,
+    pub model: Hash64,
+    pub artifact: Hash64,
+    pub sequence: u64,
+    pub deadline: u64,
+    pub lots: RetirementLotScope,
+    pub market: MarketAmounts,
+    pub receipts: ReceiptScope,
+}
+
+impl Ballot {
+    /// Build from the case currently active at the native selected parent.
+    pub fn from_review(genesis: Hash64, review: &ReviewCollateral) -> Option<Self> {
+        let opening = review.opening.review;
+        Some(Self {
+            genesis,
+            parent: review.parent,
+            state_root: review.state_root,
+            case_id: opening.terms.case_id,
+            opening: opening.block,
+            model: opening.terms.model,
+            artifact: opening.terms.artifact,
+            sequence: opening.terms.sequence.checked_add(1)?,
+            deadline: opening.terms.deadline,
+            lots: review.current_lots,
+            market: review.opening.market,
+            receipts: review.receipts,
+        })
+    }
+
+    pub fn message(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> [u8; 64] {
+        Sha3_512::new()
+            .chain_update(SIGN_DOMAIN)
+            .chain_update(network)
+            .chain_update(borsh::to_vec(&(authority, self)).expect("fixed retirement ballot"))
+            .finalize()
+            .into()
+    }
+
+    /// The expected ballot and authority come from the selected state, independent
+    /// of the carrier. Return the quorum marker only while the case is live.
+    pub fn verify(&self, txs: &[Transaction], network: [u8; 64], authority: AdmissionAuthorityReceipt, daa: u64) -> Option<[u8; 64]> {
+        if daa >= self.deadline || super::super::candidate_carriage::profile_transition_tag(txs, true, true, true).ok()? != Some(TAG) {
+            return None;
+        }
+        let mut bytes = super::carrier(txs, TAG)?;
+        if Self::deserialize(&mut bytes).ok()? != *self {
+            return None;
+        }
+        let witness = Witness::decode(bytes)?;
+        let (anchor, decision, rows) = witness.ballot_rows(network, authority)?;
+        if anchor != self.parent || decision != 1 {
+            return None;
+        }
+        verify_rows(&witness, rows, self.message(network, authority), SIGN_DOMAIN, b"MISAKA/private/BMR1/retirement-quorum/v1")
+    }
+}
+
+/// Authenticate a candidate against its native parent, including any changes to
+/// outstanding principal since the opening. Does not consume the authorization.
+pub fn verify_selected(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    params: &crate::config::params::Params,
+    network: [u8; 64],
+    daa: u64,
+    txs: &[Transaction],
+) -> Option<(Ballot, [u8; 64])> {
+    if !params.private_common_admission() {
+        return None;
+    }
+    let mut bytes = super::carrier(txs, TAG)?;
+    let candidate = Ballot::deserialize(&mut bytes).ok()?;
+    let parent = state.last_point()?;
+    if candidate.parent != parent.block || daa < parent.daa_score || daa >= candidate.deadline {
+        return None;
+    }
+    let review = state.bmr1_review_collateral(candidate.case_id, daa).ok()??;
+    let authority = state.mad2_admission_authority()?;
+    if authority != review.opening.authority {
+        return None;
+    }
+    let expected = Ballot::from_review(params.genesis.hash, &review)?;
+    let marker = expected.verify(txs, network, authority, daa)?;
+    Some((expected, marker))
+}

@@ -287,6 +287,40 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         if terms.action == review::Action::Open {
             assert_eq!(assets.review, review::Record { terms, block });
             let scope = current.as_ref().unwrap();
+            use kaspa_consensus_core::palw_tb1::mad2_admission::retirement::{Ballot, SIGN_DOMAIN};
+            let ballot = Ballot::from_review(roster.genesis, scope).unwrap();
+            assert_eq!((ballot.parent, ballot.state_root, ballot.opening), (block, after.state_root(), block));
+            assert!(roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, &rows).is_err());
+            let signed: Vec<_> = keys[..3].iter().map(|k| ml_dsa_65::sign(
+                &k.signing_key, &ballot.message(rig.domain.as_bytes(), authority), SIGN_DOMAIN, [42; 32],
+            ).unwrap()).collect();
+            let retire_rows: Vec<_> = signed.iter().enumerate().map(|(slot, signature)| AdmissionSignature {
+                slot: slot as u32, signature,
+            }).collect();
+            let assemble = |rows: &[AdmissionSignature<'_>]| roster.model_retirement_payload(
+                rig.api().as_ref(), &enrollment, terms.case_id, rows,
+            );
+            assert!(assemble(&retire_rows[..2]).is_err());
+            let txs = [Transaction::new(0, vec![], vec![], 0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, assemble(&retire_rows).unwrap())];
+            let verify = |ballot: Ballot, daa| ballot.verify(&txs, rig.domain.as_bytes(), authority, daa);
+            let marker = verify(ballot, scope.parent_daa).unwrap();
+            let selected = |state, daa| kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
+                state, &rig.config.params, rig.domain.as_bytes(), daa, &txs,
+            );
+            assert_eq!(selected(&after, scope.parent_daa), Some((ballot, marker)));
+            assert!(selected(&before, scope.parent_daa).is_none());
+            assert!(selected(&after, deadline).is_none());
+            assert!(verify(ballot, deadline).is_none());
+            let mut mixed = txs.to_vec();
+            mixed.push(Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0, review::TAG.to_vec()));
+            assert!(ballot.verify(&mixed, rig.domain.as_bytes(), authority, scope.parent_daa).is_none());
+            assert!(verify(Ballot { state_root: before.state_root(), ..ballot }, scope.parent_daa).is_none());
+            let mut changed = ballot;
+            changed.lots.mining_sompi += 1;
+            assert!(verify(changed, scope.parent_daa).is_none());
+
             if model == identity.class {
                 let lot = before.bmr1_registrant_lot(model).unwrap();
                 assert_eq!(scope.lot_debits.len(), 1);

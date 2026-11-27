@@ -65,7 +65,7 @@ pub struct OpeningAssets {
 
 /// FreePrompt rights still recorded at the selected parent. Reward capacity is
 /// denominated in sompi but has never been issued or placed in an escrow.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct ReceiptScope {
     pub digest: Hash64,
     pub claims: u32,
@@ -84,6 +84,9 @@ pub struct RetirementDebit {
 /// Selected-parent evidence for the collateral, pool and FreePrompt receipt rights.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReviewCollateral {
+    pub parent: Hash64,
+    pub parent_daa: u64,
+    pub state_root: Hash64,
     pub opening: OpeningAssets,
     pub current_lots: RetirementLotScope,
     pub lot_debits: Vec<RetirementDebit>,
