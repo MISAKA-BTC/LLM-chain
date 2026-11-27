@@ -7,7 +7,21 @@
 
 #![allow(warnings)]
 fn main() {
-    let device = match misaka_palw_tir_gpu::GpuDeviceV1::open() {
+    let limit = match std::env::var("MISAKA_TIR_GPU_POOL_BYTES") {
+        Ok(raw) => match raw.parse::<std::num::NonZeroU64>() {
+            Ok(bytes) => Some(bytes),
+            Err(_) => {
+                eprintln!("MISAKA_TIR_GPU_POOL_BYTES requires a positive integer in bytes");
+                std::process::exit(2);
+            }
+        },
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => {
+            eprintln!("MISAKA_TIR_GPU_POOL_BYTES is not valid UTF-8");
+            std::process::exit(2);
+        }
+    };
+    let device = match misaka_palw_tir_gpu::GpuDeviceV1::open_with_pool_limit(limit) {
         Ok(d) => d,
         Err(why) => {
             eprintln!("palw-tir-gpu-helper: no device: {why}");

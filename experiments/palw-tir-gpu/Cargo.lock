@@ -469,11 +469,13 @@ dependencies = [
 name = "misaka-palw-tir-gpu"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "blake2b_simd",
  "borsh",
  "bytemuck",
  "misaka-palw-tir",
  "misaka-palw-tir-exec",
+ "objc2-metal",
  "pollster",
  "rand",
  "rand_chacha",

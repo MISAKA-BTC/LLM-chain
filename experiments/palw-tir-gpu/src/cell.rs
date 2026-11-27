@@ -91,11 +91,19 @@ pub struct GpuDeviceV1 {
 impl GpuDeviceV1 {
     /// Open the machine's device, or say why not.
     pub fn open() -> Result<Self, String> {
+        Self::open_with_pool_limit(None)
+    }
+
+    /// Restrict the pool advertised to the host broker on a discrete adapter.
+    pub fn open_with_pool_limit(limit: Option<std::num::NonZeroU64>) -> Result<Self, String> {
         let dev = GpuDevice::new().map_err(|e| e.to_string())?;
+        let capacity = match (dev.separate_pool_bytes()?, limit) {
+            (Some(bytes), Some(limit)) => Some(bytes.min(limit.get())),
+            (None, Some(_)) => return Err("a separate device pool requires a discrete adapter".into()),
+            (capacity, None) => capacity,
+        };
         dev.check_integer_kernels()?;
         let name = format!("wgpu/{}", dev.describe());
-        // A unified-memory adapter's bytes ARE the host's: no separate device pool (§9).
-        let capacity = (dev.info.device_type != wgpu::DeviceType::IntegratedGpu).then_some(dev.limits.max_buffer_size);
         Ok(Self { dev, name, capacity })
     }
 }

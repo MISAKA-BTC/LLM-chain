@@ -39,6 +39,7 @@ impl std::error::Error for DeviceError {}
 /// A TIR device: the wgpu device and queue, the adapter's description and limits, and the
 /// pipelines compiled so far.
 pub struct GpuDevice {
+    pub(crate) adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
@@ -71,7 +72,7 @@ impl GpuDevice {
             trace: Default::default(),
         }))
         .map_err(|e| DeviceError::Request(e.to_string()))?;
-        Ok(GpuDevice { device, queue, info, limits, pipelines: Mutex::new(HashMap::new()), layouts: Mutex::new(HashMap::new()) })
+        Ok(GpuDevice { adapter, device, queue, info, limits, pipelines: Mutex::new(HashMap::new()), layouts: Mutex::new(HashMap::new()) })
     }
 
     /// Exercise the same elementwise pipeline and status/readback path as a cell

@@ -30,6 +30,7 @@ pub mod device;
 pub mod exec;
 pub mod fixtures;
 pub mod kernels;
+mod memory;
 pub mod tensor;
 pub mod wgsl;
 

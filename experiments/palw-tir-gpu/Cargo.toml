@@ -32,6 +32,12 @@ pollster = "0.4"
 bytemuck = "1"
 rayon = "1.8.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+ash = { version = "0.38", default-features = false }
+
 [dev-dependencies]
 # The RFC-0006 prototype's trace root (tests/layer_shard.rs): leaves opened against a Merkle root.
 blake2b_simd = "1.0.2"

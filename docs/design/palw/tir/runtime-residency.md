@@ -493,3 +493,15 @@ cross-process comparison with
 `cargo test --locked --manifest-path experiments/palw-tir-gpu/Cargo.toml --test helper -- --nocapture`.
 On an Apple M1 Max the Metal adapter served 14 cells and 68 positions in
 the mirrored comparison with the CPU.
+
+The cell worker reads the selected adapter's memory topology during startup.
+A Metal adapter with unified memory advertises a shared host pool. A discrete
+Metal adapter quotes its recommended working set minus already allocated
+device bytes. On discrete Vulkan adapters the worker uses the largest
+device-local heap. With Vulkan 1.1 and `VK_EXT_memory_budget` it subtracts
+that heap's current usage from the smaller of its budget and physical size.
+Without the extension the quote describes physical heap size. On discrete
+hardware, set e.g. `MISAKA_TIR_GPU_POOL_BYTES=1073741824` in the worker
+environment to cap the capacity advertised to the host broker at 1 GiB.
+This is a startup observation. Driver usage can change after admission.
+A separate-pool setting on unified hardware fails before the handshake.
