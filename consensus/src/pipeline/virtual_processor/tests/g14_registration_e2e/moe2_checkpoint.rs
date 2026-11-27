@@ -1176,6 +1176,17 @@ pub(super) async fn check_exec_settlement_rewind(
     let saved: PalwStateCarriageV2 = borsh::from_slice(&carriage_bytes).unwrap();
     let recovered = saved.into_state(params, Some(retained_child.state_root())).unwrap();
     assert_eq!(recovered.private_moe2_attempt_work(&attempt), Some(&work));
+    let original_outputs = recovered.recover_private_moe2_worker_outputs(config, selected_parent, &award_block, attempt, &input()).unwrap();
+    assert_eq!(original_outputs.len(), outputs.len());
+    for (offset, ((outpoint, actual), expected)) in original_outputs.iter().zip(&outputs).enumerate() {
+        assert_eq!(outpoint.transaction_id, award_block.transactions[0].id());
+        assert_eq!(outpoint.index as usize, worker_start + offset);
+        assert_eq!(actual, expected);
+    }
+    assert!(recovered.recover_private_moe2_worker_outputs(config, selected_parent, &award_block, [44; 32], &input()).is_err());
+    assert!(recovered.recover_private_moe2_worker_outputs(config, selected_parent, &award_block, attempt, &Moe2ExecAwardV1 {
+        release: Moe2WorkerRelease { material_ttl_until: release.material_ttl_until - 1, ..release }, ..input()
+    }).is_err());
     let reversed = revert_delta_v2(&recovered, &retained_delta, params).unwrap();
     assert_eq!(reversed.state_root(), restored.state_root());
     assert!(reversed.private_moe2_attempt_work(&attempt).is_none());

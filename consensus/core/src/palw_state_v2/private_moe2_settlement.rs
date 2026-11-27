@@ -533,6 +533,42 @@ impl PalwChainStateV2 {
         self.private_moe2_work_uses.get(work)
     }
 
+    /// Recover outputs from a historical award that actually journaled the slot,
+    /// work and attempt. The marker binds the original vesting and liability
+    /// preimage as well as the worker range. This read grants no new entitlement.
+    pub fn recover_private_moe2_worker_outputs(
+        &self, config: &Params, selected_parent: Hash64, block: &Block, attempt: [u8; 32], award: &Moe2ExecAwardV1<'_>,
+    ) -> Result<Vec<(crate::tx::TransactionOutpoint, TransactionOutput)>, Moe2SettlementError> {
+        use Moe2SettlementError::{ReservationMismatch, WorkerOutputsMismatch};
+        let record = self.private_moe2_exec_settlement(&award.claim).ok_or(ReservationMismatch)?;
+        let source = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|_| ReservationMismatch)?;
+        source.check_execution_slot(award.claim, attempt, award.slot).map_err(|_| ReservationMismatch)?;
+        if record.position != award.position || record.reservation != source.reservation || !record.has_matching_reservation_key()
+            || !record.has_consistent_reward() || record.total_reward() != Some(award.release.reward)
+            || (record.reward.miner_now, record.reward.panel_now, record.reward.vest_until)
+                != (award.release.miner_now, award.release.panel_now, award.release.vest_until)
+            || self.private_moe2_attempt_work(&attempt) != Some(&award.work) || self.private_moe2_work_claim(&award.work) != Some(&award.claim)
+            || !self.private_moe2_settled_reservations.contains(&source.reservation)
+            || self.bond_budget().and_then(|budget| budget.claim_row(&source.reservation)).is_some_and(|r| !record.matches_consumed_reservation(r))
+        {
+            return Err(ReservationMismatch);
+        }
+        let expected = award.coinbase_marker(config.genesis.hash, selected_parent, &attempt);
+        let coinbase = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or(WorkerOutputsMismatch)?;
+        if coinbase_payload_extra_data(&coinbase.payload).and_then(|extra| private_moe2_award_marker(extra).ok().flatten())
+            .as_ref().map(|marker| marker.as_slice()) != Some(&expected[MOE2_EXEC_AWARD_MARKER_TAG.len()..])
+        {
+            return Err(WorkerOutputsMismatch);
+        }
+        self.check_moe2_award_coinbase(config, record.position.point, award.position, award.release, award.payees, block, award.worker_start)?;
+        let count = usize::from(award.release.miner_now > 0) + award.payees.panel.len();
+        let end = award.worker_start.checked_add(count).ok_or(WorkerOutputsMismatch)?;
+        (award.worker_start..end).map(|i| {
+            let index = u32::try_from(i).map_err(|_| WorkerOutputsMismatch)?;
+            Ok((crate::tx::TransactionOutpoint::new(coinbase.id(), index), coinbase.outputs[i].clone()))
+        }).collect()
+    }
+
     /// Render the immediately payable worker section of the award coinbase.
     /// Construction and settlement compare use the same native payout payloads.
     pub fn private_moe2_exec_worker_outputs(
