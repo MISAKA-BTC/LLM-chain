@@ -1,0 +1,10 @@
+schema = 1
+backend = "metal-gqa"
+host_budget_mib = 2048
+device_budget_mib = 1
+weight_budget_mib = 64
+projection_cache_mib = 32
+prefill_chunk_positions = 4
+kv_ssd_spill = true
+kv_host_budget_mib = 1
+kv_disk_budget_mib = 2

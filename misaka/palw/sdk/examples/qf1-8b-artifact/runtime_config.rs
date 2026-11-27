@@ -1,0 +1,148 @@
+//! Standalone QF1 resource policy, shared by header planning and execution.
+use super::{Result, RunOptions};
+use serde::Deserialize;
+use std::{
+    fs,
+    num::{NonZeroU32, NonZeroU64},
+    path::Path,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    schema: u32,
+    backend: Backend,
+    host_budget_mib: NonZeroU64,
+    weight_budget_mib: NonZeroU64,
+    device_budget_mib: Option<NonZeroU64>,
+    projection_cache_mib: Option<u64>,
+    prefill_chunk_positions: Option<NonZeroU32>,
+    #[serde(default)]
+    kv_ssd_spill: bool,
+    kv_host_budget_mib: Option<NonZeroU64>,
+    kv_disk_budget_mib: Option<NonZeroU64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Backend {
+    Auto,
+    Cpu,
+    Metal,
+    MetalGqa,
+}
+
+pub(super) struct RuntimeConfig {
+    pub backend: &'static str,
+    pub host: NonZeroU64,
+    pub weight: u64,
+    pub device: Option<u64>,
+    pub cache: Option<u64>,
+    pub batch: NonZeroU32,
+    pub kv: Option<(u64, u64)>,
+}
+
+fn bytes(mib: u64) -> Result<u64> {
+    mib.checked_mul(1 << 20).ok_or_else(|| "runtime MiB budget exceeds byte range".into())
+}
+
+impl RuntimeConfig {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::parse(&fs::read_to_string(path)?)
+    }
+
+    fn parse(source: &str) -> Result<Self> {
+        let cfg: FileConfig = toml::from_str(source)?;
+        if cfg.schema != 1 {
+            return Err("unsupported PGM1 runtime configuration schema".into());
+        }
+        let backend = match cfg.backend {
+            Backend::Auto | Backend::Cpu => "cpu",
+            Backend::Metal => "metal",
+            Backend::MetalGqa => "metal-gqa",
+        };
+        let host = cfg.host_budget_mib.get();
+        if cfg.weight_budget_mib.get() > host {
+            return Err("weight budget exceeds host budget".into());
+        }
+        match (backend, cfg.device_budget_mib) {
+            ("cpu", Some(_)) => return Err("CPU backend cannot use a device budget".into()),
+            ("metal" | "metal-gqa", None) => return Err("Metal backend requires a device budget".into()),
+            _ => {}
+        }
+        if cfg.device_budget_mib.is_some_and(|n| n.get() > host) {
+            return Err("shared Metal heap exceeds host budget".into());
+        }
+        let batch = cfg.prefill_chunk_positions.unwrap_or(NonZeroU32::MIN);
+        let kv = match (cfg.kv_ssd_spill, cfg.kv_host_budget_mib, cfg.kv_disk_budget_mib) {
+            (true, Some(h), Some(d)) => Some((bytes(h.get())?, bytes(d.get())?)),
+            (false, None, None) if batch.get() == 1 => None,
+            _ => return Err("paged prefill requires KV spill with host and disk budgets".into()),
+        };
+        Ok(Self {
+            backend,
+            host: NonZeroU64::new(bytes(host)?).unwrap(),
+            weight: bytes(cfg.weight_budget_mib.get())?,
+            device: cfg.device_budget_mib.map(|n| bytes(n.get())).transpose()?,
+            cache: cfg.projection_cache_mib.map(bytes).transpose()?,
+            batch,
+            kv,
+        })
+    }
+
+    pub fn configure_run(&self, options: &mut RunOptions<'_>) -> Result<()> {
+        if options.kv.is_some()
+            || options.host_bytes.is_some()
+            || options.projection_cache.is_some()
+            || options.metal_bytes.is_some()
+            || options.prefill_batch.is_some()
+        {
+            return Err("resource options overlap --runtime-config".into());
+        }
+        options.kv = self.kv;
+        options.host_bytes = Some(self.host);
+        options.projection_cache = self.cache;
+        options.metal_bytes = self.device;
+        options.prefill_batch = Some(self.batch);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CPU: &str = "schema = 1\nbackend = 'auto'\nhost_budget_mib = 4096\nweight_budget_mib = 64\n";
+
+    #[test]
+    fn budgets_are_exact_and_malformed_resource_policies_are_refused() {
+        let c = RuntimeConfig::parse(CPU).unwrap();
+        assert_eq!((c.backend, c.host.get(), c.weight, c.kv), ("cpu", 4u64 << 30, 64 << 20, None));
+        for extra in [
+            "schema = 1",
+            "unknown_key = 1",
+            "device_budget_mib = 1",
+            "kv_host_budget_mib = 4",
+            "kv_ssd_spill = true",
+            "prefill_chunk_positions = 2",
+            "prefill_chunk_positions = 0",
+        ] {
+            assert!(RuntimeConfig::parse(&format!("{CPU}{extra}")).is_err(), "{extra}");
+        }
+        for host in ["0", "-1", "32", "9223372036854775807"] {
+            assert!(RuntimeConfig::parse(&CPU.replace("4096", host)).is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn sample_config_and_job_options_share_one_run() {
+        let c = RuntimeConfig::parse(include_str!("../../../../../docs/design/palw/tir/examples/pgm1-runtime.toml")).unwrap();
+        let flags = ["--timeout-ms".to_owned(), "1000".to_owned()];
+        let mut options = RunOptions::parse(&flags).unwrap();
+        c.configure_run(&mut options).unwrap();
+        assert_eq!(options.timeout_ms, Some(1000));
+        assert_eq!(options.kv, Some((1 << 20, 2 << 20)));
+        assert_eq!(options.metal_bytes, Some(1 << 20));
+        assert!(c.configure_run(&mut options).is_err());
+    }
+}

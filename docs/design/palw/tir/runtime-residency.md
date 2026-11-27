@@ -384,3 +384,30 @@ remaining output count by elapsed time from the first to the last commitment.
 A one-token answer has null decode duration and rate. Retries are included in
 the elapsed intervals. Progress logging is optional.
 [QF1 8B CPU replay timing](../../../evidence/palw/pgm1-qf1-runtime/generation-timing.json)
+
+## 13. Standalone runtime configuration
+
+The QF1 artifact tool accepts one TOML resource policy for planning and
+execution. All `_mib` values use 1,048,576 bytes per MiB. The sample runs a
+short job on unified-memory Metal and charges its device heap to the host
+budget. Use `cpu` or `auto` and omit `device_budget_mib` for CPU execution.
+[Sample pgm1-runtime.toml](examples/pgm1-runtime.toml)
+
+```sh
+qf1-8b-artifact plan "$model" 9 1 --runtime-config pgm1-runtime.toml --storage "$archive"
+qf1-8b-artifact trace "$model" "$ids" 1 163143 --runtime-config pgm1-runtime.toml --retain "$archive" 134217728
+```
+
+In the plan, `configured_retention` reports the host reservation for the
+selected KV policy and any capacity shortfalls. `storage_volumes` gives
+available space when a storage directory is supplied. The run enforces the
+budgets during placement and execution. A projection cache of zero selects
+streamed projections. KV spill defaults to off; enabling it takes both KV
+budgets. A prefill batch larger than one requires KV spill. Job-specific
+options such as the archive directory, timeout and external ticket remain
+available on the command line. Unknown keys, duplicate fields and overlapping
+resource flags produce an error.
+
+For the nine-token sample, both the retained plan and the running host pool
+reported 1,576,992,548 bytes reserved at peak.
+[Configuration and replay measurements](../../../evidence/palw/pgm1-qf1-runtime/runtime-config.json)
