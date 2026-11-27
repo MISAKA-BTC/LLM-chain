@@ -182,6 +182,12 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 | Step 3・MOE3 | `f1ab255e1`、`fe722d54b`、`382d08d76`。POSITIONのatoms単位の価格計算、価格上限付き署名plan、通常候補foldの市場・支払予約を接続。 | BFT役務支払・通常売買・統合fixtureを実装中。 |
 | Step 4・Pruned / Archival | `a37451f59`。TCP同期、cold reopen、compaction、GCの各境界に容量と状態の計測を接続。 | 全経済状態が非空のcheckpointと、共有volumeでの実測が必要。 |
 
+### Step 5 一括検証の準備（実走前）
+
+- `3f7c0f62f`。ローカル3ピアの選択tipを固定し、親・state root・carriageの長さとSHA-256を照合する読取コマンドを追加した。Rust側は指定したclaim・attempt・work・model・reservationに対し、市場処理が終端した受賞と、資金元・work・attemptの消費先がすべて同一claimであることを読む。atomsと未配分額を個別に出力する。ピア間の照合であり、rootの独立再計算・支払UTXO確認は別途必要。
+- 一括ビルド後のコマンドは `python3 scripts/drills/check_moe3_award.py READER CLAIM ATTEMPT WORK MODEL RESERVATION --ports PORT1 PORT2 PORT3`。READERは `kaspa-consensus-core` のexample `moe3_award_observe`。今回の静的な構文・差分確認は終了コード0、実行結果は未取得。
+- Step 2の隔離起動profileは `23ba17aae`、Step 3の署名済み注文の再見積りは `43b13908a`。有償profileを使った同一jobでの決済と、全経済状態を含むStep 4の復元確認は引き続き未完。
+
 ### Step 1（Round 22）進行中
 
 - `e09ad2de9`。BMR1審査開始では、対象モデルの登録者・採掘lotを資金outpoint順に読み、同じbondの正味担保全額を一度だけUTXOと照合する。ブロック受付は選択親にmergesetの受理差分を適用したview、heartbeatテンプレート作成は選択親と全直接親が一致するvirtualのviewを使用。資金が消費済み、または金額不足なら審査を開始しない。保存状態の正味担保と同額・欠落・1 sompi不足の3条件を試験コードに追加。Step 5実装後に一括検証予定。廃止決議の終端処理と、その時点での再照合は残件。
