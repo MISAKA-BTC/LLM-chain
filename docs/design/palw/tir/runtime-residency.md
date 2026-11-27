@@ -635,3 +635,11 @@ RSS, high-water mark and visible cgroup v2 charge. A cgroup can include
 several processes. The observer samples the child while its connection
 holds the process identity, skips a busy connection, and returns null
 when the process is unavailable.
+
+A separate process can check both local terminal relations with
+`qf1-8b-artifact check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit>`.
+Supply the trace identity, ticket and generation limit from the external
+Original and job. The command opens authenticated retained records and
+runs the existing Stop and End checkers without loading weights. It
+reports each relation's outcome separately. An archive or opening that
+fails authentication produces an error before any outcome is printed.

@@ -432,6 +432,31 @@ impl RetainedOriginal {
         Ok([self.0.opening(chunk)?, self.0.opening(chunk + 1)?])
     }
 
+    /// Check the two local terminal relations. The caller supplies the generation
+    /// limit from the external job, just as it supplies the ticket when opening.
+    pub fn check_terminal(&self, decode_limit: u32) -> io::Result<[palw_qf1::terminal::TerminalOutcome; 2]> {
+        use kaspa_consensus_core::{Hash64, palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES, Qf1TerminalContext}};
+        let roots = self.roots();
+        let digests = roots.map(|r| Hash64::from_bytes(r.digest));
+        let ctx = Qf1TerminalContext {
+            attempt: self.0.manifest.attempt, counts: roots.map(|r| r.count()), roots: &digests, decode_limit,
+        };
+        let [last_answer, stop] = self.stop_openings()?;
+        let paths = |opening: &TraceOpening| opening.siblings.iter().copied().map(Hash64::from_bytes).collect::<Vec<_>>();
+        let token = u32::from_le_bytes(last_answer.record.as_slice().try_into().map_err(|_| io::Error::other("invalid answer width"))?);
+        let stop_outcome = ctx.judge_stop(
+            token, stop.record.as_slice().try_into().map_err(|_| io::Error::other("invalid Stop width"))?,
+            &paths(&last_answer), &paths(&stop),
+        )?;
+        let mut wire = Vec::new();
+        for (opening, width) in self.end_openings()?.into_iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {
+            if opening.record.len() != width { return Err(io::Error::other("invalid End disclosure width")); }
+            wire.extend_from_slice(&opening.record);
+            for hash in opening.siblings { wire.extend_from_slice(&hash); }
+        }
+        Ok([stop_outcome, ctx.judge_end(&wire)?])
+    }
+
     pub fn opening(&self, kind: TreeKind, index: u64) -> io::Result<TraceOpening> {
         let manifest = &self.0.manifest;
         let [x, y, z, _] = manifest.roots;

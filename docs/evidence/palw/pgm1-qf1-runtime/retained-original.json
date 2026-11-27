@@ -69,5 +69,28 @@
       "siblings": 16
     }
   },
-  "wrong_ticket_rejected": true
+  "wrong_ticket_rejected": true,
+  "offline_terminal_cli": {
+    "scope": "Separate one-position retained QF1 Original, model-free terminal relations only",
+    "input_ids": [
+      151644
+    ],
+    "output_ids": [
+      101902
+    ],
+    "decode_limit": 1,
+    "trace_count": 19862,
+    "trace_root": "8c2625112ff28b96d73fd479401f99cde23dfa7733a9026f8c92314053b1d40e927cdb69efab2e422dd9539f26e2311ff3928ce68bf56226345d32b5d69dfeab",
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "command": "qf1-8b-artifact check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <external-decode-limit>",
+    "matching_external_limit": {
+      "stop": "ChallengeNotEstablished",
+      "end": "ChallengeNotEstablished"
+    },
+    "test_external_limit_2": {
+      "stop": "ComputationRefuted",
+      "end": "ChallengeNotEstablished"
+    },
+    "wrong_ticket_refused": true
+  }
 }

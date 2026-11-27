@@ -319,15 +319,17 @@ impl<'a> RunOptions<'a> {
     }
 }
 
-fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64, original: Option<(&str, &str)>) -> Result<()> {
+fn claimed_trace(attempt: &str, count: u64, digest: &str) -> Result<kaspa_consensus_core::palw_qf1::TreeRoot> {
     use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot};
+    Ok(TreeRoot::from_claimed_digest(
+        attempt.parse::<kaspa_hashes::Hash>()?.as_bytes(), TreeKind::Trace, count, digest.parse::<Hash64>()?.as_bytes(),
+    )?)
+}
+
+fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64, original: Option<(&str, &str)>) -> Result<()> {
+    use kaspa_consensus_core::palw_qf1::TreeKind;
     use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RetainedTrace};
-    let root = TreeRoot::from_claimed_digest(
-        attempt.parse::<kaspa_hashes::Hash>()?.as_bytes(),
-        TreeKind::Trace,
-        count,
-        digest.parse::<Hash64>()?.as_bytes(),
-    )?;
+    let root = claimed_trace(attempt, count, digest)?;
     let open = match original {
         Some((ticket, kind)) => {
             let kind = match kind {
@@ -790,6 +792,15 @@ fn main() -> Result<()> {
         [cmd, dir, attempt, count, root, index] if cmd == "open-trace" => {
             open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,None)
         }
+        [cmd, dir, attempt, count, root, ticket, limit] if cmd == "check-terminal" => {
+            let root = claimed_trace(attempt, count.parse()?, root)?;
+            let material = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open(
+                Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(),
+            )?;
+            let [stop, end] = material.check_terminal(limit.parse()?)?;
+            println!("{}", json!({"scope":"local_qf1_terminal_relations","stop":format!("{stop:?}"),"end":format!("{end:?}")}));
+            Ok(())
+        }
         [cmd, dir, attempt, count, root, ticket, kind, index] if cmd == "open-original" => {
             open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,Some((ticket,kind)))
         }
@@ -843,6 +854,7 @@ fn main() -> Result<()> {
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
+            "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
