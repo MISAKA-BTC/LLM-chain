@@ -437,6 +437,8 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 日本語 tiny Mixtral の 32 件連続試験は、CPU 生成 1,524.217 秒、独立した Metal Panel 再実行 502.053 秒で完走した。2,806 位置・256 判断を処理し、全件の記録・Readout を照合した。四 Root と Ticket は独立 codec と一致し、モデル非保有の検査器で 32 件すべての End を確認した。両 worker の重み予算は各 100 MiB、OS が観測した最大 RSS はそれぞれ 314,015,744 B、346,636,288 B。Panel で Metal の対象演算を 276,936 回実行した。同一マシンで他の試験も並行した測定であり、試験を超える連続運転時間や別機種の速度は未測定。[モデル・入力の識別子、全 Ticket、資源と局所検査結果](../../../evidence/palw/pgm1-common-runtime/soak-32-moe.json)
 
+SmolLM2-135M の 32 件では、CPU 生成が 3,137.941 秒、独立した Metal Panel 再実行が 2,277.355 秒で完了した。3,498 位置・256 判断を処理し、全 32 件で四 Root・Ticket・Readout が一致した。モデル非保有の検査器で各 End と 1 件の Readout 開示を検査した。CPU と Panel の最大 RSS はそれぞれ 140,148,736 B、154,861,568 B、Panel の Metal 対象演算は 836,940 回。これらは他の処理と並行した実測値である。初回 Panel の公開ディレクトリは削除前の容量測定が間に合わず、その値は未計測とした。[全試行・局所検査・メモリ・処理時間](../../../evidence/palw/pgm1-common-runtime/soak-32-dense.json)
+
 候補試験の `core_readout` は、各試行の全判断・全 lane を規定順に並べた i32le の実バイト列を比較する。同じ長さ・SHA-256 の候補はバイト単位で照合する。SmolLM2-135M の 3 問・32 試行では、496 組のうち生成 token 列が一致したのは 156 組、Readout 全体が一致したのは 0 組だった。この標本から他の入力での衝突率や正しい Ticket の生成費用は決まらない。[試行別の判断数・バイト数・Readout digest](../../../evidence/palw/pgm1-common-runtime/core-readout-dense.json)
 
 日本語 tiny Mixtral では同じ 3 問・32 試行を Metal で再生成し、先行する CPU・Panel 試験と全 Readout の SHA-256 および各試行の四 Root・Ticket が一致した。496 組中、生成 token 列の一致は 32 組、Readout 全体の一致は 0 組だった。[Mixtral の試行別結果と先行試験との照合](../../../evidence/palw/pgm1-common-runtime/core-readout-moe.json)
