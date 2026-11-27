@@ -11,7 +11,7 @@ import unicodedata
 
 from check_decoder_work import check_report
 from measure_worker import measure_worker
-from hf_checkpoint_reference import source_pins, verify_pins
+from hf_checkpoint_reference import model_bytes, source_pins, verify_pins
 
 
 def sha256(path):
@@ -40,13 +40,18 @@ def comparisons(controls, framed):
     return comparisons
 
 
-def verify_checkpoint(source, model):
+def verify_checkpoint(source, model, max_fp32_weight_bytes=None):
+    if max_fp32_weight_bytes is not None and max_fp32_weight_bytes < 1:
+        raise ValueError("FP32 weight byte limit must be positive")
     if "source_files" not in model:
         if sha256(source / "model.safetensors") != model["weights_sha256"]:
             raise ValueError("different weights_sha256")
         if sha256(source / "config.json") != model["config_sha256"]:
             raise ValueError("different config_sha256")
-        return
+        if max_fp32_weight_bytes is not None:
+            weight = source / "model.safetensors"
+            return model_bytes(source, [{"path": weight.name, "bytes": weight.stat().st_size}], max_fp32_weight_bytes)
+        return None
 
     pins = source_pins(source, {"repository": model["source"], "revision": model["revision"],
                                 "source_files": model["source_files"]})
@@ -70,6 +75,7 @@ def verify_checkpoint(source, model):
         index = json.loads((source / "model.safetensors.index.json").read_bytes())
         if set(index["weight_map"].values()) != weights:
             raise ValueError("indexed shard names differ from verified files")
+    return model_bytes(source, pins, max_fp32_weight_bytes) if max_fp32_weight_bytes is not None else None
 
 
 @contextmanager
@@ -107,16 +113,16 @@ def verified_quality_records(result, jobs, spec):
 
 
 def measure(a):
-    import tokenizers
-    import torch
-    import transformers
-
     suite = json.loads(a.suite.read_bytes())
     m = next(model for model in suite["models"] if model["id"] == a.model)
     for path, key in [(a.artifact, "artifact_sha256"), (a.tokenizer, "tokenizer_sha256")]:
         if sha256(path) != m[key]:
             raise ValueError(f"{path}: different {key}")
-    verify_checkpoint(a.source, m)
+    fp32_bytes = verify_checkpoint(a.source, m, a.max_fp32_weight_bytes)
+    import tokenizers
+    import torch
+    import transformers
+
     tokenizer = tokenizers.Tokenizer.from_file(str(a.tokenizer))
     frame = m["frame"]
     conditions = []
@@ -190,7 +196,8 @@ def measure(a):
               for kind, group in [("no_digits", controls), ("with_digits", results)]}
     return {"model": a.model, "suite_sha256": sha256(a.suite), "decoder_spec": m["spec"],
             "torch": str(torch.__version__), "transformers": transformers.__version__, "tokenizers": tokenizers.__version__,
-            "threads": a.threads, "metal_buffer_bytes": a.metal_buffer_bytes, "framed_batch_seconds": framed_usage["seconds"],
+            "threads": a.threads, "fp32_source_tensor_bytes": fp32_bytes, "max_fp32_weight_bytes": a.max_fp32_weight_bytes,
+            "metal_buffer_bytes": a.metal_buffer_bytes, "framed_batch_seconds": framed_usage["seconds"],
             "framed_peak_rss_bytes": framed_usage["peak_rss_bytes"], "control_worker": control_usage,
             "gpu_answered_calls": product.get("metal", {}).get("answered_calls", 0), "accepted_counts": counts,
             "controls_without_64_digits": controls, "framed": results, "case_comparisons": comparisons(controls, results)}
@@ -202,6 +209,7 @@ if __name__ == "__main__":
         p.add_argument("--" + field, required=True, type=Path)
     p.add_argument("--model", required=True)
     p.add_argument("--metal-buffer-bytes", type=int, default=0)
+    p.add_argument("--max-fp32-weight-bytes", type=int, help="reject the FP32 reference before inference if its stored tensors exceed this byte limit after widening")
     p.add_argument("--threads", type=int, default=3)
     args = p.parse_args()
     args.out.write_text(json.dumps(measure(args), indent=2, ensure_ascii=False) + "\n")

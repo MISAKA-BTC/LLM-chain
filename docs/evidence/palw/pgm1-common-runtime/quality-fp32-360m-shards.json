@@ -170,5 +170,12 @@
         2
       ]
     }
-  ]
+  ],
+  "fp32_source_tensor_budget": {
+    "single_file_bytes": 1447284480,
+    "two_shards_bytes": 1447284480,
+    "accepted_budget": 1447284480,
+    "rejected_budget": 1447284479,
+    "covers": "Stored tensor extents after FP32 widening; excludes KV, activations, allocator and execution overhead."
+  }
 }
