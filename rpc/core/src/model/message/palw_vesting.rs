@@ -2101,6 +2101,8 @@ impl Deserializer for ConsensusMetrics {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageMetrics {
+    /// Last complete storage-budget scan of the managed paths, excluding
+    /// reservations. Zero also covers nodes with no completed managed scan.
     pub storage_size_bytes: u64,
 }
 

@@ -5939,7 +5939,14 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
             None
         };
 
-        let storage_metrics = req.storage_metrics.then_some(StorageMetrics { storage_size_bytes: 0 });
+        // Reuse the last complete managed-root scan. Polling metrics must not
+        // rescan RocksDB or count outstanding write reservations as disk usage.
+        let storage_metrics = req.storage_metrics.then(|| {
+            let storage_size_bytes = kaspa_utils::storage_budget::global().map_or(0, |budget| {
+                budget.snapshot().scanned.iter().copied().fold(0u64, u64::saturating_add)
+            });
+            StorageMetrics { storage_size_bytes }
+        });
 
         let custom_metrics: Option<HashMap<String, CustomMetricValue>> = None;
 
