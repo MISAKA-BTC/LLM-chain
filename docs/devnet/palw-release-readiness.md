@@ -248,6 +248,10 @@ DAA 107で、最初の仕事claim 2件のIDと受付ブロックを `getPalwClai
 
 現在の9月1日起点では、PANEL release開始のDAA 300,048に必要な120秒枠を14日の試験中に消化できない。通常仕事によるblue進行と、決済に算入される成熟仕事と、DAAを進める時計枠は別々に検証する。8K readinessが揃っても、この実行だけで最終PANEL成熟まで到達できる保証はない。
 
+同じ3 DBの `reopen.rWJ6FdEx` ではDAA 149で7席目の8K readinessを確認し、DAA 150で3ピアのregistryがProbationに移った。8K classと担当bondの通常productionが許可され、peer 1がdrawingを開始した。120秒枠が終わってから、最初の計算がまだ完了していないのにheartbeatが選択親を先へ進めた。 `superseded-turn.json` に両方のtip、drawing、完了draw 0を保存し、当該運転をSIGINTで停止（監視ラッパー終了130、容量ガード未作動、実空き最大減少906,825,728 B）。仕事ブロックの受理は未確認。
+
+`7983c7625` で、枠内の完了drawが0なら同じ親を保持して停止するようにした。完了0・完了1での分岐とpermit解放を短時間検査し終了0。同じ3 DB・署名履歴を `reopen.1FRX7hL8` で再開。通常の8K drawに与える1ターンの上限を120秒から10,800秒に変更し、全体の時間・容量制限は引き継いだ。元と同じcloseの予約、DAA 151で7席・Probation・通常production許可を再確認した。
+
 Step 1・2 のv9起点を再確認。現行の `target/debug/examples/tb1-ready-fixture` に順に `--describe-paid-plan fow1-paid-qf1-v1 --quorum`、`NEW_CONFIG fow1-paid-qf1-v1 --quorum`、`--describe NEW_CONFIG fow1-paid-qf1-v1` を渡した。予定・実生成・再読込でgenesisと全予定項目が一致し、生成した8座席のbond・署名鍵・手数料入力は項目ごとに8種類だった。3コマンドと比較は終了0、設定と出力の使用量は412 KiB。EXEC窓は [65, 73, 200048]、PANEL窓は [240048, 300048, 600048]（順にclose blue、release開始DAA、終了DAA）。新規設定だけを生成したため、成熟cutは含まない。
 
 Step 4 の追加実測。下記「常駐holder 2プロセスの自動要求・応答とTCP収録」の初回配送設定で、現行の `target/debug/deps/kaspa_consensus-44da767ddc291312 private_registered_tb1_pending_freeze --ignored --test-threads=1 --nocapture` を実行した。登録tokenizerに `~/.local/share/misaka-t12-handoff/2026-11-22/inputs/misaka-revised-docs.93V32hbU/tokenizer.json`、`RUST_MIN_STACK=67108864` を指定。要求と応答の収録時のUTXOは52・53行で、Pruned新規同期後の応答側rootは `52906b3072aacc1db305d779b819c8f8071291726ed2f6c925ec76e5bd9f4d002d2e2da1cf095501e89c769eb8aaa3f47fbdbd273b0e29ea66449b5b1cea16e9`。再起動と往復reorgの照合、EndのCourt裁定まで14.44秒、終了0。ログはホスト上の `/tmp/misaka-qf1-holder.XT1cdzvG`。有償v9の自然成熟と同一受賞の最終試験は引き続き未実測。
