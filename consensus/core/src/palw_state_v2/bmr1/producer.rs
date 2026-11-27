@@ -249,7 +249,7 @@ impl PalwChainStateV2 {
 /// principal. The ordinary conviction owner computes and pays its finder
 /// share from the observed collateral delta under the same offence ID.
 pub(in crate::palw_state_v2) fn collect_post_final(
-    builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, offence: Hash64, tier: u128, now: u64,
+    builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, offence: Hash64, challenger: PalwBondKeyV2, tier: u128, now: u64,
 ) -> Result<Option<u64>, PalwStateV2Error> {
     let Some(lot) = lot(&builder.state, id, bond)? else {
         return Ok(indexed_contract(&builder.state, id).then_some(0));
@@ -273,7 +273,13 @@ pub(in crate::palw_state_v2) fn collect_post_final(
         return Ok(Some(0));
     }
     let duty = CourtLot { duty: Duty::Producer, bond, index: lot.index, maximum: debit };
-    let (plan, terms) = builder.state.bmr1_court_recovery_plan(offence, offence, id, model, lot.owner, lot.purpose, ceiling, &[duty])
+    // Bind the named Court reporter used by the reward fold to this source authorization.
+    use sha3::{Digest, Sha3_512};
+    let distribution = Hash64::from_bytes(Sha3_512::new()
+        .chain_update(b"MISAKA/private/BMR1/court-named-finder/v1")
+        .chain_update(borsh::to_vec(&challenger).expect("fixed Court challenger"))
+        .finalize().into());
+    let (plan, terms) = builder.state.bmr1_court_recovery_plan(offence, distribution, id, model, lot.owner, lot.purpose, ceiling, &[duty])
         .map_err(|_| invalid())?;
     let (settled, next_source, next_lot, split) = terms.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
     if let Some(review) = review_hold::scheduled_case(&builder.state, model) {

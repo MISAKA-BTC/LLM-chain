@@ -2253,11 +2253,16 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
         &qf1_terminal_court::key(b'Y', &model.as_bytes()), Some(&case)).unwrap();
     let original_bond = charged.state.bond(&bond).unwrap().clone();
     let offence = palw_court_conviction_offence_id_v1(&bond.0, &id);
-    assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, 1, 131).unwrap(), Some(1));
+    assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, bond, 1, 131).unwrap(), Some(1));
     let collection = charged.state.bmr1_court_collection(offence).unwrap();
+    let mut other = TransitionBuilder::new(&first, &p, false, false, false, false, &extras);
+    assert_eq!(bmr1::producer::collect_post_final(&mut other, id, bond, offence, bond_key(2), 1, 131).unwrap(), Some(1));
+    let other_collection = other.state.bmr1_court_collection(offence).unwrap();
+    assert_ne!(collection.offence.plan, other_collection.offence.plan);
+    assert_eq!(collection.finder_allocation, other_collection.finder_allocation);
     assert_eq!((collection.claim, collection.funding, collection.offence.collected), (id, bond, 1));
     assert_eq!((collection.finder_allocation, collection.initial_burn), (0, 1));
-    assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, 1, 131).unwrap(), Some(0));
+    assert_eq!(bmr1::producer::collect_post_final(&mut charged, id, bond, offence, bond, 1, 131).unwrap(), Some(0));
     let scope_after = charged.state.bmr1_retirement_lot_scope(model, 512).unwrap();
     assert_eq!(scope_after.mining_sompi + 1, scope_before.mining_sompi);
     assert_eq!(charged.state.bond(&bond).unwrap().collateral + 1, original_bond.collateral);
@@ -2327,7 +2332,7 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let mut late = TransitionBuilder::new(&released_after_review, &p, false, false, false, false, &extras);
     assert!(bmr1::producer::indexed_contract(&late.state, id));
     let root = late.state.state_root();
-    assert_eq!(bmr1::producer::collect_post_final(&mut late, id, bond, offence, 99, 201).unwrap(), Some(0));
+    assert_eq!(bmr1::producer::collect_post_final(&mut late, id, bond, offence, bond, 99, 201).unwrap(), Some(0));
     assert_eq!(late.state.state_root(), root);
     let last = fold(&first, ctx(7, 131, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
     assert_eq!(last.bond_budget().unwrap().kept_liability_v1(&bond), original);

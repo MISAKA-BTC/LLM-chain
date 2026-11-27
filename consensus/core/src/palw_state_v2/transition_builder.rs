@@ -3611,27 +3611,43 @@ impl<'a> TransitionBuilder<'a> {
         g: u128,
         fp_first: Option<u128>,
     ) -> Result<u128, PalwStateV2Error> {
-        // The burn can remove the last surviving vesting row and its contract marker.
-        let indexed_court = self.extras.private_common_admission
-            && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction
-            && bmr1::producer::indexed_contract(&self.state, claim_id);
-        let action = match (self.burn_vesting_row(claim_id, offence_id, kind)?, fp_first) {
+        let action = self.post_final_producer_action(conv, claim_id, producer, offence_id, kind, g, fp_first)?;
+        if action > 0 {
+            self.slash_bond(producer, action)?;
+        }
+        Ok(action)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn post_final_producer_action(
+        &mut self, conv: &PalwConvictionV1, claim_id: Hash64, producer: PalwBondKeyV2, offence_id: Hash64,
+        kind: crate::palw_offence_v1::PalwOffenceKindV1, g: u128, fp_first: Option<u128>,
+    ) -> Result<u128, PalwStateV2Error> {
+        Ok(match (self.burn_vesting_row(claim_id, offence_id, kind)?, fp_first) {
             (Some(_), _) => palw_rcore_s3s4_action_v1(conv.c0(&producer), g),
             (None, Some(g_fp)) => palw_rcore_s3s4_action_v1(conv.c0(&producer), g_fp),
-            (None, None) => return Ok(0),
-        };
-        if self.extras.private_common_admission && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction {
-            if !conv.bonds.iter().any(|(bond, _, locked)| *bond == producer && *locked) {
-                return Ok(action);
-            }
-            if super::bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, action, conv.now_daa)?.is_none() && !indexed_court {
-                // Pre-index liabilities use their original contract, backed
-                // only by collateral outside every live model-specific lot.
+            (None, None) => 0,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn post_final_court_leg(
+        &mut self, conv: &PalwConvictionV1, claim_id: Hash64, producer: PalwBondKeyV2, offence_id: Hash64,
+        challenger: PalwBondKeyV2, g: u128, fp_first: Option<u128>,
+    ) -> Result<u128, PalwStateV2Error> {
+        let kind = crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction;
+        if !self.extras.private_common_admission {
+            return self.post_final_producer_leg_v1(conv, claim_id, producer, offence_id, kind, g, fp_first);
+        }
+        // The burn can remove the last surviving vesting row and its contract marker.
+        let indexed = bmr1::producer::indexed_contract(&self.state, claim_id);
+        let action = self.post_final_producer_action(conv, claim_id, producer, offence_id, kind, g, fp_first)?;
+        if action > 0 && conv.bonds.iter().any(|(bond, _, locked)| *bond == producer && *locked) {
+            let collected = bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, challenger, action, conv.now_daa)?;
+            if collected.is_none() && !indexed {
                 let free = self.state.collateral_outside_bmr1_lots(producer)?.unwrap_or(0);
                 self.slash_bond(producer, action.min(u128::from(free)))?;
             }
-        } else {
-            self.slash_bond(producer, action)?;
         }
         Ok(action)
     }
@@ -3702,15 +3718,7 @@ impl<'a> TransitionBuilder<'a> {
                 nominal = nominal.saturating_add(self.charge_court_time_v1(producer, claim.reserved, opened, now)?);
             }
         } else {
-            let tier = self.post_final_producer_leg_v1(
-                &conv,
-                claim_id,
-                producer,
-                key,
-                crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction,
-                g,
-                fp_first,
-            )?;
+            let tier = self.post_final_court_leg(&conv, claim_id, producer, key, challenger, g, fp_first)?;
             nominal = nominal.saturating_add(tier);
         }
         // ADR-0160 (D-5): a proven verdict is intent-class; a held dissection's verdict proves the
