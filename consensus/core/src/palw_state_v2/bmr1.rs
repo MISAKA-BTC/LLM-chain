@@ -8,6 +8,54 @@ use super::qf1_terminal_court::{TABLE, key};
 use super::*;
 use crate::palw_bmr1::{Lot, Purpose, Source};
 
+// The model prefix permits bounded enumeration of outstanding receipt rights.
+// The claim row retains its original funding outpoint, quantum count and spent set.
+fn receipt_key(model: Hash64, claim: Hash64) -> Vec<u8> {
+    let mut bytes = vec![b'U'];
+    bytes.extend_from_slice(model.as_byte_slice());
+    bytes.extend_from_slice(claim.as_byte_slice());
+    bytes
+}
+
+impl PalwChainStateV2 {
+    pub fn bmr1_receipt_held(&self, id: Hash64, daa: u64) -> bool {
+        let Some(route) = &self.kernel_route else { return false };
+        let Some(claim) = self.claim(&id) else { return false };
+        route.aux.contains_key(&(TABLE, receipt_key(claim.class_id, id)))
+            && self.retirement_review(claim.class_id).is_some_and(|review| review.active(daa))
+    }
+}
+
+pub(super) fn enroll_receipt(builder: &mut TransitionBuilder<'_>, claim: &PalwClaimStateV2, id: Hash64) -> Result<(), PalwStateV2Error> {
+    if !builder.extras.private_common_admission {
+        return Ok(());
+    }
+    if builder.state.kernel_route.is_none() {
+        return Err(PalwStateV2Error::DeltaMismatch("BMR1 receipt has no native ledger"));
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &receipt_key(claim.class_id, id), Some(&claim.bond))
+}
+
+pub(super) fn close_receipt(builder: &mut TransitionBuilder<'_>, id: Hash64, next: Option<&PalwClaimStateV2>) -> Result<(), PalwStateV2Error> {
+    let Some(route) = &builder.state.kernel_route else { return Ok(()) };
+    let Some(old) = builder.state.claim(&id) else { return Ok(()) };
+    if !matches!(old.source, PalwClaimSourceV2::FreePrompt { .. }) {
+        return Ok(());
+    }
+    if let Some(claim) = next
+        && let PalwClaimSourceV2::FreePrompt { quanta, spent } = &claim.source
+        && spent.len() < *quanta as usize
+        && !matches!(claim.phase, PalwClaimPhaseV2::Voided { .. })
+    {
+        return Ok(());
+    }
+    let k = receipt_key(old.class_id, id);
+    if route.aux.contains_key(&(TABLE, k.clone())) {
+        builder.write_kernel_row(TABLE, k, None)?;
+    }
+    Ok(())
+}
+
 fn source_key(bond: PalwBondKeyV2) -> Vec<u8> {
     let mut bytes = vec![b'F'];
     bytes.extend_from_slice(bond.0.transaction_id.as_byte_slice());

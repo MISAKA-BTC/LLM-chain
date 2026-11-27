@@ -21485,6 +21485,9 @@ fn apply_receipt_spend(
     if !matches!(claim.phase, PalwClaimPhaseV2::Final { .. }) {
         return Err(PalwStateV2Error::WrongPhase { claim: claim_id, edge: "ReceiptSpend" });
     }
+    if builder.state.bmr1_receipt_held(claim_id, ctx.daa_score) {
+        return Err(PalwStateV2Error::ExecV2Refused("BMR1 retirement review holds the receipt right".into()));
+    }
     if !palw_protected_receipt_window_open_v1(&builder.state, &claim_id, claim.accepted_daa, ctx.daa_score) {
         return Err(PalwStateV2Error::ExecV2Refused("protected receipt window is closed".into()));
     }

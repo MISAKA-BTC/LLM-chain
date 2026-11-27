@@ -4526,6 +4526,7 @@ fn apply_object_batch_10_v1(
             } else if builder.extras.tir_funded_originals.get(claim_id).is_some_and(|pair| pair.public_companion_v3().is_some()) {
                 return Err(PalwStateV2Error::PublicOriginalProfileUnavailable { claim: *claim_id });
             }
+            bmr1::enroll_receipt(builder, &claim, *claim_id)?;
             bmr1::producer::principal(builder, *claim_id, &claim, true)?;
             builder.reserve_for_claim(&claim)?;
             if let Some(contract) = consumer_plan {

@@ -1608,6 +1608,7 @@ def observe_admitted_studio(config, registration, clients, until, log_dirs, data
                     write_new(blocked, dict(reason='RECEIPT_BOND_BUDGET', claim=expected['claim'], draw=draw,
                                             stateRoot=draw['budgetRefusalStateRoot'], retry='candidate budget fits on selected parent'))
             if (draw and draw['winningIndices'] and draw['beaconBlock'] not in offered_beacons
+                    and not draw.get('retirementReviewHeld', False)
                     and draw.get('spendBudgetFits', True) and current['tipDaa'] <= draw['lastEligibleDaa']):
                 # Keep the native winner's parent available for template signing. Driving another
                 # heartbeat immediately can stale a valid template while the producer is hashing it.

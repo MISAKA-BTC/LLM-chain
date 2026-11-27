@@ -65,6 +65,8 @@ pub enum PalwFpAdmissionV3Error {
     QuantumOutOfRange { claim: Hash64, index: u32, quanta: u32 },
     #[error("claim {claim} quantum {index} is already spent on this chain")]
     QuantumAlreadySpent { claim: Hash64, index: u32 },
+    #[error("claim {0} has a receipt right held by a BMR1 retirement review")]
+    RetirementReview(Hash64),
     #[error("the draw slot overflows the DAA space — this receipt draws never")]
     DrawSlotOverflow,
     #[error("the carried beacon fact does not hold for the claim's draw slot: {0}")]
@@ -191,6 +193,9 @@ pub(crate) fn receipt_items_1_to_5<'a>(
     let PalwClaimPhaseV2::Final { final_daa } = claim.phase else {
         return Err(PalwFpAdmissionV3Error::NotCertified(spend.claim_id));
     };
+    if state.bmr1_receipt_held(spend.claim_id, ctx.daa_score) {
+        return Err(PalwFpAdmissionV3Error::RetirementReview(spend.claim_id));
+    }
     // 1'. RFC-0018 18-A (Gate C): a governed claim licenses receipts only once `SecurityCertified`, and its lane's clock starts at
     //     certification (`None` — the stateless callers and every claim below Gate C's fence — is the released rule: the clock is Final).
     let final_daa = match gate_c {

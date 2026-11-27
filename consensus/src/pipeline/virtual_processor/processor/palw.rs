@@ -2632,6 +2632,7 @@ impl VirtualStateProcessor {
             self.palw_escrow_carve_at(candidate_daa, candidate_daa),
         );
         let budget_fits = state.bond_budget_spend_fits_v1(params, &id, candidate_daa, || carve);
+        let review_held = state.bmr1_receipt_held(id, candidate_daa);
         let export_hold = params.bond_budget().filter(|mirror| mirror.active_at(candidate_daa)).map(|mirror| {
             let cap = kaspa_consensus_core::palw_bond_budget_v1::palw_bond_budget_export_cap_v1(&mirror.policy, claim.reserved);
             serde_json::json!({"untilDaa": final_daa.saturating_add(mirror.policy.liability_hold_daa), "capSompi": cap.to_string()})
@@ -2640,7 +2641,7 @@ impl VirtualStateProcessor {
             "selectedParent": point.block, "beaconBlock": beacon.beacon_block, "beaconDaa": beacon.beacon_daa,
             "candidateDaa": candidate_daa, "workerCarveSompi": carve.to_string(),
             "budgetRefusalStateRoot": (!budget_fits).then(|| state.state_root()),
-            "spendBudgetFits": budget_fits, "exportHold": export_hold, "claimReserveSompi": claim.reserved.to_string(),
+            "retirementReviewHeld": review_held, "spendBudgetFits": budget_fits, "exportHold": export_hold, "claimReserveSompi": claim.reserved.to_string(),
             "lastEligibleDaa": end, "target": target.to_string(), "maximumRemainingTarget": maximum.to_string(),
             "tickets": tickets.iter().map(u128::to_string).collect::<Vec<_>>(), "winningIndices": winners,
             "allLoseThroughDeadline": tickets.iter().all(|&ticket| !palw_ticket_admits_v1(ticket, maximum))
@@ -4867,6 +4868,9 @@ impl VirtualStateProcessor {
             };
             // Receipt candidates use the model worker carve. Apply the same strict
             // ADR-0176 budget and export hold the selected-parent admission checks.
+            if state.bmr1_receipt_held(*claim_id, candidate_daa) {
+                continue;
+            }
             if !state.bond_budget_spend_fits_v1(state_params, claim_id, candidate_daa, || {
                 state_params.worker_carve_at(
                     self.coinbase_manager.calc_block_subsidy(candidate_daa),
@@ -11694,6 +11698,9 @@ impl VirtualStateProcessor {
         // whose commitment's reservation cannot pay it (one block, this block's carve) is refused for the reason the fold would refuse
         // it. `true` for every unbudgeted claim — every claim of every network that never armed `palw_bond_budget_v1` — and the carve
         // is not even read then.
+        if state.bmr1_receipt_held(envelope.spend.claim_id, point.daa_score) {
+            return Err(format!("claim {} is held by a BMR1 retirement review", envelope.spend.claim_id));
+        }
         if !state.bond_budget_spend_fits_v1(state_params, &envelope.spend.claim_id, point.daa_score, || {
             state_params.worker_carve_at(point.subsidy, self.palw_escrow_for_carrier_at(point.block, point.daa_score, point.daa_score))
         }) {

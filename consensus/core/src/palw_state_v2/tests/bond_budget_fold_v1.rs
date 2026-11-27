@@ -2177,6 +2177,32 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     assert_eq!(final_state.bmr1_producer_tail(bond, 124).unwrap(), original);
     let first = fold(&final_state, ctx(6, 130, 6), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 0)));
     assert!(first.bond_budget().unwrap().claim_row(&id).unwrap().open);
+    // Only the second, unspent quantum is subject to a subsequent review.
+    let mut reviewing = TransitionBuilder::new(&first, &p, false, false, false, false, &extras);
+    let review_key = qf1_terminal_court::key(b'Y', &case.terms.model.as_bytes());
+    reviewing.write_kernel_row(qf1_terminal_court::TABLE, review_key.clone(), Some(borsh::to_vec(&case).unwrap())).unwrap();
+    assert!(reviewing.state.bmr1_receipt_held(id, 131));
+    assert!(reviewing.state.bond_budget_spend_fits_v1(&p, &id, 131, || 0));
+    use crate::palw_fp_admission_v3::{PalwFpAdmissionV3Error, ReceiptSpendFacts, receipt_items_1_to_5};
+    let facts = ReceiptSpendFacts { network_domain: h64(0), claim_id: id, quantum_index: 1, beacon_block: h64(6) };
+    let beacon = crate::palw_freeprompt_v3::PalwBeaconFactV3 { beacon_block: h64(6), beacon_daa: 130, prev_attempt_daa: 125 };
+    assert_eq!(
+        receipt_items_1_to_5(&reviewing.state, &ctx(7, 131, 7), 6, 20, &beacon, &facts, None, Some(&p)).unwrap_err(),
+        PalwFpAdmissionV3Error::RetirementReview(id),
+    );
+    assert!(matches!(
+        spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 1)),
+        Err(PalwStateV2Error::ExecV2Refused(reason)) if reason.contains("BMR1 retirement review")
+    ));
+    assert!(!reviewing.state.bmr1_receipt_held(id, case.terms.deadline));
+    let mut legacy = certify_fp_claim(&p, 40, 2);
+    legacy.kernel_route = init.state.kernel_route.clone();
+    let mut old_review = TransitionBuilder::new(&legacy, &p, false, false, false, false, &extras);
+    old_review.write_kernel_row(qf1_terminal_court::TABLE, review_key, Some(borsh::to_vec(&case).unwrap())).unwrap();
+    assert!(!old_review.state.bmr1_receipt_held(id, 131));
+    spend_at(&old_review.state, &p, &ctx(6, 131, 6), &fp_spend(0xfc, 0)).unwrap();
+    let expired = fold(&reviewing.state, ctx(7, 150, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
+    assert!(!expired.bmr1_receipt_held(id, 131)); // Final consumption removed the right.
     let last = fold(&first, ctx(7, 131, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
     assert_eq!(last.bond_budget().unwrap().kept_liability_v1(&bond), original);
     let held = fold(&last, ctx(8, 200, 8), &[], PalwBlockWorkV3::None);

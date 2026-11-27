@@ -891,6 +891,7 @@ impl<'a> TransitionBuilder<'a> {
         {
             super::palw_claim_local_legacy_terminal_v18::guard_actual_removal_v18(self, key, old)?;
         }
+        bmr1::close_receipt(self, key, new.as_ref())?;
         if !self.state.claims.contains_key(&key) {
             if let Some(claim) = &new {
                 self.stamp_reader_router_claim_v2(key, claim)?;
