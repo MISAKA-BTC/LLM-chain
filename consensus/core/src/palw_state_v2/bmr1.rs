@@ -273,8 +273,10 @@ impl PalwChainStateV2 {
         let mut subtotals = std::collections::BTreeMap::<PalwBondKeyV2, u64>::new();
         for &CourtLot { duty, bond, index, maximum } in duties {
             if duty.purpose() != purpose { return Err(Refusal::WrongSource); }
-            let active: (PalwBondKeyV2, u64) = route.aux_row(TABLE, &duty.key(claim, bond)).ok_or(Refusal::WrongSource)?;
-            if active != (bond, index) { return Err(Refusal::WrongSource); }
+            let priced = matches!(duty, Duty::Escrow) && formula::priced_court_escrow(self, bond, claim, model, index, maximum)?;
+            if !priced && route.aux_row(TABLE, &duty.key(claim, bond)) != Some((bond, index)) {
+                return Err(Refusal::WrongSource);
+            }
             let lot = self.bmr1_lot(bond, index).ok_or(Refusal::WrongSource)?;
             let source = self.bmr1_source(bond).ok_or(Refusal::WrongSource)?;
             let backing = self.bond(&bond).ok_or(Refusal::WrongSource)?;

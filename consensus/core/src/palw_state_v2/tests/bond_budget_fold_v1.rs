@@ -2131,6 +2131,14 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let lead_id = attempt_id_v2(&attempt.attempt);
     let mined = fold(&init.state, PalwBlockContextV2 { subsidy: 50, ..ctx(2, 101, 2) }, &[], PalwBlockWorkV3::Attempt(&attempt));
     let lead = mined.claim(&lead_id).unwrap();
+    let escrow = |state: &PalwChainStateV2, id, index, maximum| state.bmr1_court_recovery_plan(
+        h64(80), h64(81), id, lead.class_id, mined.bond(&lead.bond).unwrap().operator_id,
+        crate::palw_bmr1::Purpose::Mining, maximum, &[Bmr1CourtLot { duty: Bmr1Duty::Escrow, bond: lead.bond, index, maximum }],
+    );
+    let lot = mined.bmr1_lot(lead.bond, 1).unwrap();
+    assert!(escrow(&mined, lead_id, lot.index, lot.remaining).is_ok());
+    assert!(escrow(&mined, h64(82), lot.index, 1).is_err());
+    assert!(escrow(&mined, lead_id, lot.index + 1, 1).is_err());
     let mut split = lead.clone();
     split.escrowed_reward /= 2;
     let mut staged = TransitionBuilder::new(&mined, &p, false, false, false, false, &extras);
@@ -2165,6 +2173,8 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     bmr1::producer::sweep(&mut staged, 115).unwrap();
     assert_eq!(staged.state.bmr1_review_balance(lead.bond, 115).unwrap(), (original as u64, (original - expected) as u64));
     assert_eq!(staged.state.bmr1_producer_tail(lead.bond, 115).unwrap(), 0);
+    assert!(escrow(&staged.state, lead_id, lot.index, lot.remaining).is_err());
+    assert!(escrow(&staged.state, lead_id, lot.index, 1).is_ok());
     bmr1::review_hold::expire(&mut staged, 150).unwrap();
     assert_eq!(u128::from(staged.state.bmr1_source(lead.bond).unwrap().reserved), expected);
 

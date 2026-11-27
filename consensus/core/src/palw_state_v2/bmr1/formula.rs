@@ -47,6 +47,28 @@ fn read(state: &PalwChainStateV2, bond: PalwBondKeyV2, id: Hash64) -> Result<Opt
     raw.map(|v| borsh::from_slice(v).map_err(|_| INVALID)).transpose()
 }
 
+/// The priced escrow has its own claim and reverse-lot records. Review can
+/// freeze a larger balance than either obligation still authorizes.
+pub(super) fn priced_court_escrow(
+    state: &PalwChainStateV2, bond: PalwBondKeyV2, claim: Hash64, model: Hash64, index: u64, maximum: u64,
+) -> Result<bool, crate::palw_bmr1::Refusal> {
+    use crate::palw_bmr1::Refusal;
+    let Some(row) = read(state, bond, claim).map_err(|_| Refusal::WrongSource)? else { return Ok(false) };
+    let route = state.kernel_route.as_ref().ok_or(Refusal::WrongSource)?;
+    if index == 0 || row.index != index || row.model != model || route.aux_row::<Hash64>(TABLE, &owner(bond, index)) != Some(claim) {
+        return Err(Refusal::WrongSource);
+    }
+    let now = state.last_point().ok_or(Refusal::WrongSource)?.daa_score;
+    let deadline = route.aux.get(&(TABLE, key(b'i', &claim.as_bytes())))
+        .map(|raw| borsh::from_slice::<u64>(raw).map_err(|_| Refusal::WrongSource))
+        .transpose()?;
+    let budget = if deadline.is_some_and(|daa| daa <= now) { 0 } else { row.budget };
+    if maximum > row.live.max(budget) {
+        return Err(Refusal::InsufficientCollateral);
+    }
+    Ok(true)
+}
+
 pub(in crate::palw_state_v2) fn tracked(state: &PalwChainStateV2, bond: PalwBondKeyV2, id: Hash64) -> Result<bool, PalwStateV2Error> {
     Ok(read(state, bond, id)?.is_some())
 }
