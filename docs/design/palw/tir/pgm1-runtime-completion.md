@@ -400,9 +400,13 @@ M1 Max 上で SmolLM2 と日本語 Mixtral の実重みを使い、各系列で�
 python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
   target/debug/palw-tir-generate "$artifact" "$tokenizer" "$frame" "$jobs" "$digest" \
   --court-checker target/debug/palw-check-ticket-tile --limit 8 --eos 2 \
-  --panel-weight-bytes 104857600 --metal-buffer-bytes 8388608 \
+  --producer-weight-bytes 104857600 --panel-weight-bytes 104857600 --metal-buffer-bytes 8388608 \
   --kv-host-bytes 16777216 --kv-disk-bytes 67108864
 ```
+
+このコマンドの `--producer-weight-bytes` は CPU の descriptor 取得と採掘の両方に適用する。省略時は従来の重み配置を使う。予算は重み配置分であり、プロセス全体の RSS は別に記録する。審査ツールは tokenizer を分割してハッシュ化し、worker の公開 JSON をレコード順に読み、独立 codec で四 Root と Ticket を検査する。Panel の全レコードについて生成側との一致と Court の End 検査を要求する。先頭の Readout 開示用 Trace、ジョブごとの出力要約、公開 JSON の末尾メタデータは保持する。旧配置の JSON は一括読み込みに対応する。独立検証用の `check_decoder_work.py` も、固定済み digest とともに `--descriptor <describe-decoder の JSON>` を指定すると、同じ経路で検査し、末尾の descriptor まで照合する。
+
+SmolLM2-135M と日本語 Mixtral で CPU と Metal Panel の重み予算を各 100 MiB に設定し、従来の候補試験と同じ回答・四 Root・Ticket・Readout を取得した。96 試行・6,528 位置の fixture では全 96 件の End を局所検査した。同じレポートを読み全レコードをハッシュする単独の Python プロセスの最大 RSS は、一括読み込みで 29.0 MiB、逐次読み込みで 24.8 MiB だった。[試験入力と照合結果](../../../evidence/palw/pgm1-common-runtime/candidate-streamed-weights.json)
 
 共通 worker は実行前に全件の attempt・固定入力・指定 target を照合し、検証するレコードだけ Trace を展開する。`--publish-job` では検査済みの出力レコードを非公開の作業ディレクトリへ順に書き出し、Readout と JSON で同じ残りバイト数を使う。最後のレコードや封印時に不一致・容量不足があれば途中のレポートは公開しない。公開 JSON の `records` は先頭にコンパクト形式で格納する。通常の `--out` は従来の整形形式を保持する。
 

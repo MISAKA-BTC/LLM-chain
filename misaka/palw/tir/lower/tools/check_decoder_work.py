@@ -6,6 +6,8 @@ import json
 import struct
 from pathlib import Path
 
+from decoder_report import DecoderReport
+
 
 def digest(key, data, size=64):
     return hashlib.blake2b(data, key=key.encode("ascii"), digest_size=size).digest()
@@ -119,16 +121,36 @@ def check(report, jobs, stream, expected_spec, fixed_target=None):
     require(not stream.read(1), "trailing Readout")
 
 
+def check_report(path, description, jobs, rows, spec, fixed_target=None, observe=None):
+    reader = DecoderReport(path)
+
+    def records():
+        for index, record in enumerate(reader.records()):
+            yield record
+            if observe is not None:
+                observe(index, record)
+
+    with rows.open("rb") as stream:
+        check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target)
+    require(reader.metadata["decoder_spec"] == description, "reported decoder descriptor mismatch")
+    return reader.metadata
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("report", "jobs", "readout"):
         parser.add_argument(name, type=Path)
     parser.add_argument("expected_spec")
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
+    parser.add_argument("--descriptor", type=Path, help="separate --describe-decoder JSON for single-pass managed report verification")
     a = parser.parse_args()
     try:
-        with a.readout.open("rb") as rows:
-            check(json.loads(a.report.read_bytes()), json.loads(a.jobs.read_bytes()), rows, a.expected_spec, a.fixed_target)
+        jobs = json.loads(a.jobs.read_bytes())
+        if a.descriptor is not None:
+            check_report(a.report, json.loads(a.descriptor.read_bytes()), jobs, a.readout, a.expected_spec, a.fixed_target)
+        else:
+            with a.readout.open("rb") as rows:
+                check(json.loads(a.report.read_bytes()), jobs, rows, a.expected_spec, a.fixed_target)
     except (ValueError, KeyError, IndexError, TypeError, OSError, struct.error) as error:
         parser.exit(1, f"{error}\n")
     print("Four local work roots and ticket matched")
