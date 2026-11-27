@@ -256,6 +256,8 @@ Rust短時間fixtureの一括リンクは `cargo +1.93.0 test --locked --offline
 
 物理回収の市場fixture。 `python3 scripts/drills/measure_pruned_market_fixture.py target/debug/deps/kaspa_consensus-44da767ddc291312 target --fixture market --growth-bytes 268435456 --timeout-seconds 90 --require-physical-reclaim --output NEW.json`。2.822秒、終了0。合算inode割当ピーク4,849,664 B、volume最大使用増分17,657,856 B。GCで資料割当1,048,576 Bを解放し、同区間のvolume実空き増加は1,044,480 B。IBDのvolumeピーク増分2,244,608 B、compactionは12,288 B。測定結果はホスト上の `~/.local/share/misaka-devnet-maintenance/pruned-market-physical-2026-11-28.json`。新規有償v9元台帳の全11分類・実資料の物理回収は未実施。
 
+Step 1の短時間4ピア試験。現行private nodeとfixtureを使い、`python3 scripts/drills/tb1_ready_peers.py --node NODE --generator FIXTURE --work NEW --metal --quorum --profile tb1-short-v1`。初回はvolumeの減少1,097,519,104 Bで1 GiB枠に達し終了1、試験の一時領域1.8 MiB。2回目は12 GiB下限を維持し3 GiB枠で終了0、観測最大減少543,666,176 B、最低20,338,024,448 B。4 holderでReady候補32件、通常PoW、EXEC closeを選択し、コールド再起動後の一致と全4ピアの終了コード0を確認。自然成熟後のEXEC/PANEL share配送は未確認。出力 `/tmp/misaka-current-tb1-ready.5j12aScp/work/result.json`。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
