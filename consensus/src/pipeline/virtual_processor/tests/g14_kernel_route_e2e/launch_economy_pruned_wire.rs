@@ -322,7 +322,11 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     };
     let (tip, state) = prefix.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
     assert_eq!((tip, state.state_root()), (handoff.tip, handoff.state_root));
-    assert_eq!(prefix.get_block(handoff.award_block).unwrap().hash(), handoff.award_block);
+    let original_award = prefix.get_block(handoff.award_block).unwrap();
+    assert_eq!(original_award.hash(), handoff.award_block);
+    let reference = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
+        original_award.transactions.iter()).unwrap();
+    assert_eq!(reference.claim, handoff.claim);
     assert!(prefix.is_chain_ancestor_of(handoff.award_block, tip).unwrap());
     // Require archived bodies strictly below the actual pruning point.
     let point = prefix.pruning_point();
@@ -330,7 +334,10 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     let old = prefix.get_header(point).unwrap().direct_parents()[0];
     assert_eq!(prefix.get_block(old).unwrap().hash(), old);
     let read = |state: &PalwChainStateV2, _on_a: bool| {
-        let receipt = state.moe3_award_receipt(handoff.claim).expect("the input claim must be settled in this ledger");
+        let receipt = state.moe3_terminal_award(handoff.claim, &reference.attempt)
+            .expect("the restored claim, source, work and attempt must name the same award");
+        assert_eq!(receipt.reservation, reference.reservation);
+        assert!(reference.check_parent_unspent(state).is_err());
         receipt.check_conservation().unwrap();
         assert_eq!(receipt.block, handoff.award_block);
         assert!(receipt.market_terminal.is_some() && receipt.lp_atoms > 0 && receipt.miner_atoms > 0);
@@ -343,7 +350,47 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     eprintln!("launch source {}", serde_json::json!({"tip":tip, "stateRoot":state.state_root(),
         "inventory":economic_inventory(&state), "scratchRetiredModel":extension}));
     let awarded = state.moe3_award_receipt(handoff.claim).unwrap().model;
-    drop(state);
+    // Rotate the reopened scratch state across the actual award, not only
+    // across descendants which already contain its one-use rows on both forks.
+    // Keep hashes in memory; retrieve one existing journal per transition.
+    let mut cursor = state;
+    let mut suffix = Vec::new();
+    loop {
+        let point = *cursor.last_point().unwrap();
+        let (root, delta) = prefix.storage.palw_state_v2_store.read().delta_of(point.block).unwrap();
+        assert_eq!((root, delta.point), (cursor.state_root(), point));
+        suffix.push(point.block);
+        let before = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&cursor, &delta, &bundle.state).unwrap();
+        if point.block == handoff.award_block {
+            let paid = cursor.moe3_award_receipt(reference.claim).unwrap();
+            assert_eq!(before.last_point().unwrap().block, paid.source);
+            assert!(before.moe3_award_receipt(reference.claim).is_none() && !before.moe3_work_consumed(paid.work)
+                && !before.moe3_attempt_consumed(&reference.attempt));
+            assert!(reference.check_parent_unspent(&before).is_ok());
+            assert!(reference.check_parent_reservation(&before, point.daa_score).is_ok());
+            assert!(reference.check_parent_unspent(&cursor).is_err());
+            assert!(reference.check_parent_reservation(&cursor, point.daa_score).is_err());
+            let alias = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference {
+                claim: paid.source, ..reference
+            };
+            assert_ne!(alias.claim, reference.claim);
+            assert!(cursor.moe3_award_receipt(alias.claim).is_none() && alias.check_parent_unspent(&cursor).is_err());
+            assert!(kaspa_consensus_core::palw_state_v2::apply_delta_v2(&cursor, &delta, &bundle.state).is_err());
+            cursor = before;
+            break;
+        }
+        assert!(before.last_point().unwrap().blue_score < point.blue_score);
+        cursor = before;
+    }
+    for hash in suffix.iter().rev() {
+        let (expected, delta) = prefix.storage.palw_state_v2_store.read().delta_of(*hash).unwrap();
+        cursor = kaspa_consensus_core::palw_state_v2::apply_delta_v2(&cursor, &delta, &bundle.state).unwrap();
+        assert_eq!(cursor.state_root(), expected);
+    }
+    assert_eq!(cursor.state_root(), handoff.state_root);
+    read(&cursor, true);
+    eprintln!("settled award rollback/replay award={} originalTip={} transitions={}", handoff.award_block, tip, suffix.len());
+    drop(cursor);
     let retirement = extension.map(|m| (m, awarded, handoff.tb1_directory.as_path()));
     compare_launch_ledger(&prefix, &cfg, &premine, None, retirement, read).await;
 }
