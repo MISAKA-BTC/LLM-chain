@@ -187,6 +187,8 @@ python3 -B misaka/palw/tir/lower/tools/measure_decoder_quality.py \
 
 日本語 Mixtral の重みを 256 MiB、KV をホスト 16 MiB・ディスク 64 MiB、Metal を 8 MiB に制限して品質試験を再実行した。採掘 6 件と対照 3 件の回答 ID・採点結果、採掘 6 件の Ticket は以前の常駐重みの試験と全件一致した。採掘短答の正答数は 0/6。[同じ配置で実行した対照・採掘 worker の使用量と比較対象](../../../evidence/palw/pgm1-common-runtime/quality-paged-moe.json)
 
+SmolLM2-135M でも重みを 128 MiB、投影キャッシュを 16 MiB、KV をホスト 16 MiB・ディスク 64 MiB、Metal heap を 8 MiB に設定した。採掘 6 件の Ticket、全 9 件の入力・回答 ID、短答採点は保存済みの試験と一致した。採掘入力で整数版と FP32 版は各 4/6。採掘バッチの所要時間は 1185.834 秒で、他の実行との同時負荷を含む。[低 RAM 実行の品質・配置・所要時間](../../../evidence/palw/pgm1-common-runtime/quality-paged-dense.json)
+
 品質検査で全語彙の logits を出す `palw-tir-generate --sequences` は、入力 JSON にある各系列の位置とハッシュを記録し、使う系列だけを読み直す。パイプ入力は `--input-spool-bytes`、logits ファイルは `--output-budget-bytes` で制限できる。モデル・入力と同じ出力先は拒否する。小型 fixture の正常な 7 位置で従来の整数 logits がバイト単位で一致した。メモリ測定では 4,097 系列を読み、先頭の語彙外 ID を拒否するまでの最大 RSS が 49,594,368 B から 13,516,800 B に減った。これは入力処理の測定であり、4,097 系列の推論時間を含まない。[入力、logits、実行ファイルのハッシュと最大 RSS](../../../evidence/palw/pgm1-common-runtime/teacher-sequence-input.json)
 
 ### Dense・MoE の生成判断と Readout
