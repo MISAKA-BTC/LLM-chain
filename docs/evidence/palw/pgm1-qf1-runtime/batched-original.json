@@ -1,0 +1,225 @@
+{
+  "producer": {
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 1327104,
+      "batched_positions": 8,
+      "disk_reserved_bytes": 1327104,
+      "host_payload_quote_bytes": 57600,
+      "prefill_batches": 2,
+      "read_bytes": 1769472,
+      "read_pages": 144,
+      "verified_rows": 864,
+      "written_bytes": 1327104,
+      "written_pages": 648
+    },
+    "execution_ms": 36272,
+    "process_host_peak_reserved_bytes": 1577058811
+  },
+  "serial": {
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 1327104,
+      "batched_positions": 0,
+      "disk_reserved_bytes": 1327104,
+      "host_payload_quote_bytes": 57600,
+      "prefill_batches": 0,
+      "read_bytes": 5308416,
+      "read_pages": 576,
+      "verified_rows": 2592,
+      "written_bytes": 1327104,
+      "written_pages": 648
+    },
+    "execution_ms": 34144,
+    "process_host_peak_reserved_bytes": 1566056443,
+    "batch": 1
+  },
+  "identical_retained_files": [
+    {
+      "name": "level-0",
+      "bytes": 16777216,
+      "sha256": "2af9931210176edf465dc824a3aaf360f52448478ce4839606dc29b20bb9daed"
+    },
+    {
+      "name": "level-1",
+      "bytes": 8388608,
+      "sha256": "1c03d85edc884ff0823d3eab93977d165d8090e9e07489e4f54ab7bb9a0e1ad6"
+    },
+    {
+      "name": "level-10",
+      "bytes": 16384,
+      "sha256": "16ce5398959a6afd5601c0c114a024ef14e3dfec8187912949037f14a4b713be"
+    },
+    {
+      "name": "level-11",
+      "bytes": 8192,
+      "sha256": "659e5c7951336283b5dd29ff614d454342325c7f718b4532081319ae0cc6e885"
+    },
+    {
+      "name": "level-12",
+      "bytes": 4096,
+      "sha256": "54b0361432dfd9ba98c165e264558459f054caae3cfaf3ee9d26350555ec519f"
+    },
+    {
+      "name": "level-13",
+      "bytes": 2048,
+      "sha256": "6f7f65c7ebab30e69e06051e8fe41f90dcf479f8301e2cb08aff99e6dcb0811e"
+    },
+    {
+      "name": "level-14",
+      "bytes": 1024,
+      "sha256": "383526c6cef2f0a9707eca20dbc46dd068a7a65123c70f454fd22ec85ef1b460"
+    },
+    {
+      "name": "level-15",
+      "bytes": 512,
+      "sha256": "c783231cdc3c89b7be641375322e721865617bf9d617bd2b8168a26e05b8d98d"
+    },
+    {
+      "name": "level-16",
+      "bytes": 256,
+      "sha256": "dd77bd08ff2c6fdc7c3ca74503110e7ecdb0ac90e303463874f41110989d03ca"
+    },
+    {
+      "name": "level-17",
+      "bytes": 128,
+      "sha256": "9c365e5e91d308bd59e6c9933f25a88bb9ee8f44a7972ffe47ef99efd3d2ac5c"
+    },
+    {
+      "name": "level-18",
+      "bytes": 64,
+      "sha256": "3ba776bc798a83239a49f63c8d463c65f8d16ec1906570704eb3f3fd79551fa7"
+    },
+    {
+      "name": "level-2",
+      "bytes": 4194304,
+      "sha256": "426d7192ea635114f9aa51aaafc7a7b76d9d9e4511a3e9a4eb01c84ac31fcb6b"
+    },
+    {
+      "name": "level-3",
+      "bytes": 2097152,
+      "sha256": "d1c8a7ccb54ae5e774534d5be6ed607b3683ad88ef049b68445b20ddf60dd87e"
+    },
+    {
+      "name": "level-4",
+      "bytes": 1048576,
+      "sha256": "237db3dc7325dc62443083a2d9478fefa20c7ac7b5e0ff0e33437f98da9a45c9"
+    },
+    {
+      "name": "level-5",
+      "bytes": 524288,
+      "sha256": "adb0bc2d351cf317b4c1f1ce7397ea1ee61968d82d409ca65c238d1936d4650a"
+    },
+    {
+      "name": "level-6",
+      "bytes": 262144,
+      "sha256": "7d08b4dc4adb4c3b050b89061d5d1f6898d507e92340799c08c0abfa30476cbe"
+    },
+    {
+      "name": "level-7",
+      "bytes": 131072,
+      "sha256": "9f1cfd673c94884651db608d43086bb48813e77576659f9de2917c28cf626701"
+    },
+    {
+      "name": "level-8",
+      "bytes": 65536,
+      "sha256": "f7aaa2746a5f6bc11d15fb2c6233d1b5fde3401913b0ec25ce40b1117b464f37"
+    },
+    {
+      "name": "level-9",
+      "bytes": 32768,
+      "sha256": "3051949f98e6a8d0bd6de376e2388632b5af0872554c04d4b72634d551e74bef"
+    },
+    {
+      "name": "manifest",
+      "bytes": 360,
+      "sha256": "60819cb4f0de8b88e5dad1d70b0c1a9343587161122c0a2153e5827024982a9c"
+    },
+    {
+      "name": "offsets",
+      "bytes": 1268912,
+      "sha256": "2f666c4bd272ce7fd6ff5856fd3bd75276a85d4496389aa389ec4c8c04f0f846"
+    },
+    {
+      "name": "records",
+      "bytes": 24249408,
+      "sha256": "c9940fb0ca246cee622ab8b37f3c65fc589e2c810b68f7255208f9f2a950c874"
+    },
+    {
+      "name": "values",
+      "bytes": 104,
+      "sha256": "9f59b778ae3834d75417ffded7c292f82315817b9fef37a998e644aa18f2e791"
+    }
+  ],
+  "verifier": {
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 1327104,
+      "batched_positions": 8,
+      "disk_reserved_bytes": 1327104,
+      "host_payload_quote_bytes": 57600,
+      "prefill_batches": 2,
+      "read_bytes": 1769472,
+      "read_pages": 144,
+      "verified_rows": 864,
+      "written_bytes": 1327104,
+      "written_pages": 648
+    },
+    "execution_ms": 34544,
+    "process_host_peak_reserved_bytes": 1576802596
+  },
+  "reference": "metal-gqa-scores.json#cpu",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "output_ids": [
+    116037
+  ],
+  "readout_z": "59d0d83cad49687da44aaeaef582a696ba80d2840031435ceeeff960e423ed11cf2084f05c57608d3961f07f55818a4e4d93f640be92aef9f17d3f19388febc5",
+  "roots": [
+    "31db7c07ca81cbada09b90d3e3ecd5c41d6fe727a53edc6901fa365bc3af95318528d2cf49797203f672d6ec0767b66db996e8d2e85ac4e60cc38b914037bfe9",
+    "0c7a33d63924793297c6adae8ac3d36c98f4c4c1127d20d92acabde84cfdd878a203b862de326256575053f658566d8529e816b5d8a152b2c4742948e817cfc7",
+    "eb4566a8a8f7bb9f15bcb55960a4cf8e55f507387e25371b14225aea59145b1c997bce39784beb83c83c07604c7a4dacf8a2d3c17b4c51db3e5e4fa6fe8c3e94",
+    "89b915882c69a0f6864ac567b105e00fffee5bf5fb116fd9cbe5e1d431563948e2ef91c34356053546da9bc560f33933173140f9c96fafa6ce138e94a85d555c"
+  ],
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "batch": 4,
+  "metal_buffer_bytes": 1048576,
+  "host_budget_bytes": 2147483648,
+  "projection_cache_bytes": 33554432,
+  "scope": "Private QF1 8B, nine input positions and one decision. Producer, serial comparison and independent verifier used separate processes with the metal-gqa backend. Each reproduced the CPU reference.",
+  "one_byte_below_retained_budget": {
+    "process_host_budget_bytes": 1577058810,
+    "error": "1 Error: \"TIR host budget refused tir-qf1-local: requested 1509949947 bytes, 1509949946 available of 1577058810\"",
+    "published_generations": 0
+  },
+  "capacity_plans": [
+    {
+      "input_positions": 9,
+      "generation_limit": 1,
+      "trace_prefill_batch_host_bytes": 11002368,
+      "streamed_retained_process_host_bytes": 1577058811,
+      "retained_run_logical_file_bytes": 84643049
+    },
+    {
+      "input_positions": 8192,
+      "generation_limit": 1,
+      "trace_prefill_batch_host_bytes": 11002368,
+      "streamed_retained_process_host_bytes": 3238360955,
+      "retained_run_logical_file_bytes": 79614537285
+    },
+    {
+      "input_positions": 7169,
+      "generation_limit": 1024,
+      "trace_prefill_batch_host_bytes": 11002368,
+      "streamed_retained_process_host_bytes": 3250477527,
+      "retained_run_logical_file_bytes": 81016509773
+    }
+  ]
+}

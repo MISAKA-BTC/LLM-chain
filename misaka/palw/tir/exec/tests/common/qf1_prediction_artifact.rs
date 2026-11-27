@@ -11,19 +11,27 @@ pub fn increment(t: u32) -> i16 {
 }
 
 pub fn write(path: &Path, project_logits: bool, history: bool, tokenizer: [u8; 64]) -> u16 {
+    write_schedule(path, project_logits, history, tokenizer, true)
+}
+
+pub fn write_schedule(path: &Path, project_logits: bool, history: bool, tokenizer: [u8; 64], fixed: bool) -> u16 {
     let mut p = ProgramBuilder::new(VOCAB, HISTORY_BOUND_V1_SMALL);
     let table = p.param("token_increment", DType::I16, &[VOCAB], false);
     let signs = p.param("logit_sign", DType::I8, &[VOCAB], false);
     let projection = project_logits.then(|| p.param("selection_rows", DType::I8, &[8, WIDTH as u32], false));
     let lanes = p.konst(DType::I8, &[WIDTH as u32], &(0..WIDTH).map(|i| (i % 7) as i128 - 3).collect::<Vec<_>>());
-    let acc = p.fixed_state("prefix_sum", DType::I16, &[], -32767, 32767, false);
+    let acc = fixed.then(|| p.fixed_state("prefix_sum", DType::I16, &[], -32767, 32767, false));
     let kv = history.then(|| p.hist_state("fixture_kv", DType::I16, &[4], 2, true));
     let one = p.scalar(DType::I16, 1);
     let five = p.scalar(DType::I16, 5);
     let mut pre = p.block("prefill", vec![]);
     let delta = pre.gather(table, Ref::Input(0), 0, 0);
-    let sum = pre.add(Ref::State(acc), delta, DType::I32);
-    let state = pre.state_write(acc, sum);
+    let state = if let Some(acc) = acc {
+        let sum = pre.add(Ref::State(acc), delta, DType::I32);
+        pre.state_write(acc, sum)
+    } else {
+        delta
+    };
     let x = pre.add(state, lanes, DType::I32);
     let x = pre.clamp(x, -32767, 32767, DType::I16);
     let carry = vec![pre.ty(x)];

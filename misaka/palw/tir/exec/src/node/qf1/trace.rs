@@ -2,6 +2,7 @@
 //! count. Replay can stream directly with the signed answer length; a producer
 //! can buffer canonical records until numerical execution determines Stop.
 mod archive;
+pub(super) mod prefill;
 mod spool;
 use super::{LocalAnswer, LocalInstance};
 use crate::{NodeValue, StepSink, TirExecutor};
@@ -18,6 +19,9 @@ use misaka_palw_tir::{DType, TirError, TirErrorKind, TirResult};
 use spool::{BodySpool, SpoolPlan};
 
 pub use spool::TraceSpoolUsage;
+
+// Framing, position, stage, layer, node, lane offset, lane count and dtype.
+const TILE_HEADER_BYTES: usize = 23;
 
 pub struct LocalTrace {
     /// Transient body storage used by an Original. Known-length replay writes directly to its tree.
@@ -94,7 +98,7 @@ pub fn body_spool_bytes(
     let shape = PalwTirJobShapeV1 { prefill: len, positions };
     let tiles = space.running_commit_tiles(&shape, positions);
     // Init envelope, two digests, seed, input root, prompt length and generation limit.
-    let mut bytes = 5 + 64 + 64 + 32 + 64 + 4 + 2 + 25 * u128::from(limit) + 23 * tiles;
+    let mut bytes = 5 + 64 + 64 + 32 + 64 + 4 + 2 + 25 * u128::from(limit) + TILE_HEADER_BYTES as u128 * tiles;
     for &(block, _) in space.occurrences() {
         let first = if block == space.program.schedule.post { len - 1 } else { 0 };
         let window = u128::from(space.info.blocks[block as usize].window.unwrap_or(1));
@@ -363,30 +367,9 @@ impl Trace {
         if !v.commit || !v.dtype.committable() {
             return Err("QF1 invalid commit type");
         }
-        let stage = if v.layer.is_some() {
-            1
-        } else if v.block == self.post {
-            2
-        } else {
-            0
-        };
         for start in (0..v.data.len()).step_by(64) {
-            let lanes = 64.min(v.data.len() - start);
-            let record = self.start(1);
-            record.extend_from_slice(&pos.to_le_bytes());
-            record.push(stage);
-            record.extend_from_slice(&v.layer.unwrap_or(u16::MAX).to_le_bytes());
-            record.extend_from_slice(&u32::from(v.node).to_le_bytes());
-            record.extend_from_slice(&u32::try_from(start).map_err(|_| "QF1 tile index")?.to_le_bytes());
-            record.extend_from_slice(&(lanes as u16).to_le_bytes());
-            record.push(v.dtype.tag());
-            for i in start..start + lanes {
-                let value = v.data.get(i);
-                if !v.dtype.contains(value) || (v.dtype == DType::I16 && value == i128::from(i16::MIN)) {
-                    return Err("QF1 committed lane outside declared type");
-                }
-                v.dtype.encode_le(value, record);
-            }
+            self.record.clear();
+            prefill::append_tile(&mut self.record, pos, self.post, v, start)?;
             self.push()?;
             self.tiles += 1;
         }

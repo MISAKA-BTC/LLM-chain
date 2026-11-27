@@ -1,5 +1,4 @@
-//! Occurrence-major execution of a bounded prompt tile. Only digest-only
-//! prefill uses this route. History extents have distinct occurrence owners.
+//! Occurrence-major execution of a bounded prompt tile. History extents have distinct occurrence owners.
 use super::*;
 use misaka_palw_tir::Dim;
 
@@ -39,20 +38,35 @@ impl KvSpill {
         tokens: &[u32],
         check: &dyn Fn() -> TirResult<()>,
     ) -> TirResult<()> {
-        struct Control<'a>(&'a dyn Fn() -> TirResult<()>);
+        self.prefill_observed(exec, tokens, check, &mut |_, _| Ok(()))
+    }
+
+    pub(crate) fn prefill_observed(
+        &mut self,
+        exec: &mut TirExecutor<'_>,
+        tokens: &[u32],
+        check: &dyn Fn() -> TirResult<()>,
+        observe: &mut dyn FnMut(u32, &crate::NodeValue<'_>) -> TirResult<()>,
+    ) -> TirResult<()> {
+        struct Control<'a> {
+            pos: u32,
+            check: &'a dyn Fn() -> TirResult<()>,
+            observe: &'a mut dyn FnMut(u32, &crate::NodeValue<'_>) -> TirResult<()>,
+        }
         impl StepSink for Control<'_> {
             fn check_execution(&self) -> TirResult<()> {
-                (self.0)()
+                (self.check)()
             }
             fn node(&mut self, _: &crate::NodeValue<'_>) {}
-            fn try_node(&mut self, _: &crate::NodeValue<'_>) -> TirResult<()> {
-                self.check_execution()
+            fn try_node(&mut self, v: &crate::NodeValue<'_>) -> TirResult<()> {
+                self.check_execution()?;
+                (self.observe)(self.pos, v)
             }
         }
         // drive() quotes carries and checks state eligibility before reserving.
         debug_assert!(exec.plan.instances.iter().all(|s| matches!(s.kind, StateKind::Hist { .. })));
-        let mut sink = Control(check);
         let start = exec.pos();
+        let mut sink = Control { pos: start, check, observe };
         let end = start.checked_add(u32::try_from(tokens.len()).map_err(error)?).ok_or_else(|| error("position overflow"))?;
         if end > exec.plan.program.history_bound
             || tokens.iter().any(|&id| exec.plan.reads_token && id >= exec.plan.program.token_bound)
@@ -68,6 +82,7 @@ impl KvSpill {
                 for (i, (&token, carry)) in tokens.iter().zip(&mut carries).enumerate() {
                     check()?;
                     exec.run.pos = start + i as u32;
+                    sink.pos = exec.run.pos;
                     exec.work.inputs = [token, exec.run.pos];
                     std::mem::swap(carry, &mut exec.work.carry);
                     for &k in &self.by_occurrence[occ] {
@@ -130,6 +145,7 @@ mod tests {
         let pre = pre.finish(&[row]);
         let mut layer = p.block("causal_sum", vec![ty.clone()]);
         let window = layer.hist_append(history, Ref::CarryIn(0));
+        layer.commit(window);
         let sum = layer.reduce_sum(window, 0, DType::I64);
         let narrowed = layer.clamp(sum, i32::MIN as i64, i32::MAX as i64, DType::I32);
         let out = layer.reshape_fixed(narrowed, &[1]);
@@ -148,6 +164,26 @@ mod tests {
             oracle.step(&mut serial, token, &mut NoSink, i == 7).unwrap();
         }
         let expected = serial.logits().1.to_i128s();
+        // Reject an observation in the second occurrence, after the first
+        // occurrence already wrote all tentative positions to the page file.
+        let mut exec = TirExecutor::new(&plan, &params).unwrap();
+        let mut pager = KvSpill::open(&mut exec, 8, cap.host_payload_bytes, cap.disk_bytes, &|| Ok(())).unwrap();
+        pager.step(&mut exec, tokens[0], &mut NoSink, false).unwrap();
+        let mut observed = Vec::new();
+        let result = pager.prefill_observed(&mut exec, &tokens[1..7], &|| Ok(()), &mut |pos, value| {
+            observed.push((value.layer, pos));
+            if value.layer == Some(1) && pos == 3 { Err(error("stage rejected")) } else { Ok(()) }
+        });
+        assert!(result.is_err());
+        assert!(observed.contains(&(Some(0), 6)));
+        assert_eq!(exec.pos(), 1);
+        for (i, &token) in tokens[1..].iter().enumerate() {
+            pager.step(&mut exec, token, &mut NoSink, i == 6).unwrap();
+        }
+        assert_eq!(exec.logits().1.to_i128s(), expected);
+        for (a, b) in pager.extents.iter().zip(&oracle.extents) {
+            assert_eq!(a.digests, b.digests);
+        }
         let mut polls = 0;
         for fail_at in 0.. {
             let mut exec = TirExecutor::new(&plan, &params).unwrap();

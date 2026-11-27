@@ -93,7 +93,9 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: u64, bat
     let batch = batch.min(prompt.saturating_sub(1)).max(1);
     let replay_bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(&exec, streamed, limit, batch as usize)?;
     let replay_total = replay_bytes.checked_add(budget).ok_or("standalone replay host reservation overflow")?;
-    let retained = retained_original_capacity(&space, prompt, limit, streamed)?;
+    let batch_trace = misaka_palw_tir_exec::node::qf1::trace_prefill_quote(&space, &exec, prompt, batch as usize)?;
+    let retained =
+        retained_original_capacity(&space, prompt, limit, streamed.checked_add(batch_trace).ok_or("trace batch quote overflow")?)?;
     let total_host = budget.checked_add(retained.execution_host_bytes).ok_or("standalone host reservation overflow")?;
     let disk = retained
         .spool_file_bytes
@@ -138,7 +140,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: u64, bat
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
-            "replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
+            "trace_prefill_batch_host_bytes":batch_trace,"replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
             "backend": if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
             "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
             "streamed_retained_execution_host_bytes": retained.execution_host_bytes,
@@ -303,8 +305,8 @@ fn replay(
     if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some()) {
         return Err("Original material and comparison options require trace execution".into());
     }
-    if options.prefill_batch.is_some_and(|b| b.get() > 1) && (trace || options.kv.is_none()) {
-        return Err("--prefill-batch requires replay with KV spill budgets".into());
+    if options.prefill_batch.is_some_and(|b| b.get() > 1) && options.kv.is_none() {
+        return Err("--prefill-batch requires KV spill budgets".into());
     }
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
     let policy = match weight_budget {
@@ -676,7 +678,7 @@ fn main() -> Result<()> {
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",

@@ -268,7 +268,8 @@ reservations. System page cache and other programs' memory use are outside this 
 
 ## 11. Batched QF1 prefill
 
-For local digest-only replay, `--prefill-batch 4` with KV spill budgets evaluates
+For local replay, Original production and Original verification,
+`--prefill-batch 4` with KV spill budgets evaluates
 up to four prompt positions per layer. The pager loads that layer's previous
 history once, appends rows in position order, and publishes the batch after the
 last layer succeeds. A failed tile restores its starting position and visible
@@ -278,4 +279,18 @@ With `--projection-cache-bytes`, this mode reuses the same cache allowance at
 each layer. The first position can fill it with complete projection rows, which
 later positions in that layer can read from memory. Carry buffers for the
 batched positions enter the host reservation before execution. The default
-batch size is one. Original trace production and verification use position order.
+batch size is one.
+
+Original production and verification stage committed records in one buffer per
+position within the current batch. The runtime derives the sizes from the
+registered schedule and history windows. Once the batch succeeds, it passes
+records to the existing trace writer in absolute position order. A failed batch
+discards its staged records. The `plan` field `trace_prefill_batch_host_bytes`
+includes both the carry buffers and the position records in the retained host
+reservation.
+
+On the nine-token QF1 8B input, two four-position batches produced the CPU
+reference ticket and all four roots. All 23 retained files matched the serial
+run byte for byte. A separate process reproduced the ticket using the batched
+verifier. The 8K entries in the same report are capacity estimates.
+[Batch conformance results](../../../evidence/palw/pgm1-qf1-runtime/batched-original.json)

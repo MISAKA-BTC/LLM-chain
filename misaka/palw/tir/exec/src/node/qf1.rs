@@ -170,7 +170,7 @@ impl<'a> LocalInstance<'a> {
         Ok(self)
     }
 
-    /// Number of prompt positions to execute together in paged, digest-only replay.
+    /// Number of prompt positions to execute together with paged KV histories.
     pub fn with_prefill_batch(mut self, size: std::num::NonZeroU32) -> Self {
         self.prefill_batch = size.get() as usize;
         self
@@ -339,12 +339,16 @@ impl<'a> LocalInstance<'a> {
             }
             (None, _) => memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?,
         };
-        if self.prefill_batch > 1 && (trace.is_some() || self.kv_spill.is_none()) {
-            return Err("batched prefill requires paged, digest-only QF1 replay".into());
+        if self.prefill_batch > 1 && self.kv_spill.is_none() {
+            return Err("batched prefill requires paged KV histories".into());
         }
         let batch = self.prefill_batch.min(prompt.len().saturating_sub(1)).max(1);
         let quote = match trace.as_deref() {
-            Some(t) => execution_reservation(need, limit, Some(t.buffer_reservation()))?,
+            Some(t) => execution_reservation(
+                need.checked_add(trace_prefill_quote(&self.space, plan, len, batch)?).ok_or("QF1 batch quote overflow")?,
+                limit,
+                Some(t.buffer_reservation()),
+            )?,
             None => replay_execution_quote(plan, need, limit, batch)?,
         };
         progress.state.host_quote_bytes = quote;
@@ -389,8 +393,23 @@ impl<'a> LocalInstance<'a> {
             progress.record(RunPhase::Prefill);
         }
         for ids in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")?.chunks(batch) {
-            if ids.len() > 1 && let Some(pager) = &mut pager {
-                if pager.prefill_batch(&mut exec, ids, &|| self.control.check_execution()).is_ok() {
+            if ids.len() > 1
+                && let Some(pager) = &mut pager
+            {
+                let check = || self.control.check_execution();
+                let mut records =
+                    trace.as_ref().map(|_| trace::prefill::PrefillRecords::new(&self.space, exec.pos(), ids.len())).transpose()?;
+                let result = match &mut records {
+                    Some(stage) => pager.prefill_observed(&mut exec, ids, &check, &mut |pos, v| {
+                        stage.observe(pos, v, &self.control).map_err(|s| TirError::new(TirErrorKind::Operand, s))
+                    }),
+                    None => pager.prefill_batch(&mut exec, ids, &check),
+                };
+                if result.is_ok() {
+                    if let (Some(records), Some(t)) = (records, trace.as_deref_mut()) {
+                        records.publish(t)?;
+                        progress.state.trace_spool_bytes = t.written_spool_bytes();
+                    }
                     progress.state.position_committed = exec.pos();
                     progress.record(RunPhase::Prefill);
                     continue;
@@ -473,6 +492,16 @@ impl<'a> LocalInstance<'a> {
         self.control.check()?;
         Ok(answer)
     }
+}
+
+/// Additional host reservation for causal carry buffers and position-ordered trace records.
+pub fn trace_prefill_quote(space: &PalwTirStepSpaceV1, plan: &crate::TirPlan, prompt: u32, batch: usize) -> Result<u64, String> {
+    if batch <= 1 {
+        return Ok(0);
+    }
+    trace::prefill::record_quote(space, prompt, batch)?
+        .checked_add(crate::exec::kv_spill::prefill_carry_quote(plan, batch)?)
+        .ok_or_else(|| "QF1 trace batch quote overflow".into())
 }
 
 /// Local replay working bytes after accounting for the effective prefill batch.
@@ -652,6 +681,38 @@ mod control_tests {
         assert_eq!(reported.logical_bytes, actual);
         assert_eq!(reported.allocated_bytes, Some(allocated));
         assert!(actual < plan.retained_original_bytes);
+    }
+
+    #[test]
+    fn batched_original_matches_serial_across_sliding_windows_and_short_final_batch() {
+        let models = tempfile::tempdir().unwrap();
+        let path = models.path().join("history.palwtir");
+        let norm = prediction_fixture::write_schedule(&path, false, true, [8; 64], false);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let prompt = [9, 2, 5, 8, 1, 3, 4];
+        let kv = kv_spill_capacity(artifact.plan(), prompt.len() as u32).unwrap();
+        let bind = |batch| {
+            LocalInstance::bind(&artifact, id, norm, &[id; ROLES])
+                .unwrap()
+                .with_kv_spill(kv.host_payload_bytes, kv.disk_bytes)
+                .unwrap()
+                .with_prefill_batch(std::num::NonZeroU32::new(batch).unwrap())
+        };
+        let produce = |batch| bind(batch).produce_trace(&prompt, 1, 400000, id, [3; 32], id, Some(4)).unwrap();
+        let serial = produce(1);
+        let batched = produce(4);
+        assert_eq!(batched.kv_spill.unwrap().batched_positions, 6);
+        assert_eq!(batched.roots, serial.roots);
+        assert_eq!(batched.ticket, serial.ticket);
+        let opening = serial.opening.unwrap();
+        let staged = batched.opening.unwrap();
+        assert_eq!(staged.record, opening.record);
+        assert_eq!(staged.siblings, opening.siblings);
+        let request = TraceRequest { context_digest: id, answer_len: 1, open: Some(4) };
+        let replay = bind(4).replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket)).unwrap();
+        assert_eq!(replay.roots, serial.roots);
+        assert_eq!(replay.kv_spill.unwrap().batched_positions, 6);
     }
 
     #[test]
