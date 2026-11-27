@@ -1333,6 +1333,10 @@ impl PalwProducerService {
             // runs it on every node, producing or not, once a minute (it ran here, where a node that
             // did not produce never pruned, and where it ran every 300 draws rather than every minute).
             let session = self.consensus_manager.consensus().unguarded_session();
+            #[cfg(feature = "private-integration-config")]
+            if self.consensus_config.params.private_paid_qf1() && !private_source::floor_turn(session.async_get_sink().await) {
+                continue;
+            }
             if session.async_is_consensus_in_transitional_ibd_state().await {
                 self.flow_context.update_palw_runtime(|r| r.set_producer("syncing", "the node is in IBD"));
                 continue;
@@ -2973,6 +2977,10 @@ impl PalwProducerService {
             }
             self.checked_producer_publish_v1(session, context_epoch).await?;
             require_fresh_routing_v2()?;
+            #[cfg(feature = "private-integration-config")]
+            if self.consensus_config.params.private_paid_qf1() && !private_source::floor_turn(facts.chain_point) {
+                return Err("isolated producer turn ended before submission".into());
+            }
             #[cfg(feature = "private-integration-config")]
             if let Some(path) = &award_export {
                 private_source::export(path, &block)?;

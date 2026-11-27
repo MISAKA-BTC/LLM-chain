@@ -5,7 +5,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from time import monotonic
+from time import monotonic, sleep
+
+from palw_devnet_reorg import agreed
 
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, require
@@ -77,6 +79,26 @@ class PaidBootstrap:
             view = step(view)
         self.admission = phase('ready', self.blocks['vote'])
         return view
+
+    def floor_turn(self, clock, clients, expected, view):
+        # Give the ordinary bonded producer one parent. An unspent permit
+        # cannot authorize a draw on a later parent after the heartbeat wins.
+        permit = clock.directory / 'floor-parent'
+        with tempfile.NamedTemporaryFile(dir=clock.directory) as tmp:
+            tmp.write(view['sink'].encode('ascii'))
+            tmp.flush()
+            os.link(tmp.name, permit)
+        try:
+            stop = min(self.deadline, monotonic() + self.job.get('floor_seconds_per_turn', 2))
+            while monotonic() < stop:
+                self.check()
+                latest = agreed(clients, expected)
+                if latest and latest['sink'] != view['sink']:
+                    return latest
+                sleep(0.1)
+        finally:
+            permit.unlink()
+        return None
 
     def execute(self, generator, config, meta, ports, prepared_child, advance):
         from paid_qf1_run import main

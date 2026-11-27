@@ -71,7 +71,7 @@ class ProtectedHistoricalClock:
             if os.path.exists(name):
                 os.unlink(name)
 
-    def start_peer(self, name, executable, arguments, *, heartbeat_permit=None, heartbeat_nonce_dir=None):
+    def start_peer(self, name, executable, arguments, *, heartbeat_permit=None, heartbeat_nonce_dir=None, floor_parent=None):
         """Launch and retain the actual Popen handle; never attach by PID alone.
 
         The native entry point independently checks exact private policy,
@@ -92,6 +92,11 @@ class ProtectedHistoricalClock:
                 '--private-probe-clock-file=' + str(self.path), *arguments]
         path = self.directory / (name + '.log')
         env = {**os.environ, 'KASPA_TEST_CLOCK_ISOLATED': '1'}
+        env.pop('MISAKA_PRIVATE_FLOOR_PARENT', None)
+        if floor_parent is not None:
+            if self.profile != 'fow1-paid-qf1-v1' or floor_parent.parent != self.directory:
+                raise ValueError('floor permit requires the isolated paid clock directory')
+            env['MISAKA_PRIVATE_FLOOR_PARENT'] = str(floor_parent)
         env.pop('MISAKA_PRIVATE_HEARTBEAT_PERMIT', None)
         if heartbeat_permit is not None:
             heartbeat_permit = Path(heartbeat_permit)

@@ -125,6 +125,11 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             args = [*node_args, '--appdir=' + str(work / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
+            if paid:
+                seat = meta['paid']['floorSeats'][i]
+                args.extend(['--palw-produce' if i == 0 else '--palw-panel', '--utxoindex', '--enable-unsynced-mining',
+                             '--palw-producer-key=' + seat['key'], '--palw-producer-bond=' + seat['bond'],
+                             '--palw-fee-outpoint=' + seat['fee'], '--palw-producer-pay-address=' + seat['address']])
             if paid and i == 0:
                 args.append('--private-probe-extra-tb1-holder=' + str(dirs[3]))
             if producer and i in seats:
@@ -136,7 +141,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             permit = clock.directory / 'heartbeat-permit.json' if i == 0 else None
             if permit:
                 args.append('--palw-heartbeat-miner-address=' + meta['pay'])
-            clock.start_peer(f'peer-{i}', binary, args, heartbeat_permit=permit, heartbeat_nonce_dir=nonce_dir if permit else None)
+            clock.start_peer(f'peer-{i}', binary, args, heartbeat_permit=permit, heartbeat_nonce_dir=nonce_dir if permit else None,
+                             floor_parent=clock.directory / 'floor-parent' if paid and i == 0 else None)
         clock.seal(timeout=60)
         startup_deadline = time.monotonic() + 150
         for port in ports[12:12+node_count]:
@@ -335,7 +341,12 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             require(block_read(clients[0], close_parent['sink'])['header']['blueScore'] == prefix+16, 'missed EXEC close parent')
             if paid:
                 def advance(txid):
-                    return step(agreed(clients, expected), txid)
+                    view = agreed(clients, expected)
+                    if txid is None:
+                        moved = paid.floor_turn(clock, clients, expected, view)
+                        if moved:
+                            return moved
+                    return step(view, txid)
                 return paid.execute(generator, config, meta, ports[12:15], final['sink'], advance)
             signed = json.loads(subprocess.check_output([generator, '--build-close', config, profile, state_path,
                 carrying['sink'], states[0]['root'], close_parent['sink'], preparation['transactionId'],

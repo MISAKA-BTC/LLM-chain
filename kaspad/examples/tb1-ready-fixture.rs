@@ -569,8 +569,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let name=format!("panel-{i}.seed");write_seed(&name,[i;32])?;
             panel.insert(actor.to_string(),serde_json::json!(dir.join(name).canonicalize()?));
         }
+        let mut floor_seats = Vec::new();
+        for i in 5..=7usize {
+            let key_path = dir.join(format!("floor-{i}.hex"));
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&key_path)?;
+            file.write_all(faster_hex::hex_string(&card[i].bond.seed).as_bytes())?;
+            file.sync_all()?;
+            let bond = kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt,card[i].premine_index);
+            let fee = palw_t12_drill_fee_float_outpoint_v1(&salt, i as u32);
+            floor_seats.push(serde_json::json!({"bond":format!("{}:{}",bond.transaction_id,bond.index),"key":key_path.canonicalize()?,
+                "fee":format!("{}:{}",fee.transaction_id,fee.index),"address":card[i].bond.address(params.prefix()).to_string()}));
+        }
         let outpoint=|i:usize| kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt,card[i].premine_index);
-        meta["paid"]=serde_json::json!({"fundingBond":outpoint(4),"producerBond":outpoint(5),"panelKeys":panel,"prefix":prefix,"split":split});
+        meta["paid"]=serde_json::json!({"fundingBond":outpoint(4),"producerBond":outpoint(5),"panelKeys":panel,"floorSeats":floor_seats,"prefix":prefix,"split":split});
     }
     meta["splits"] = serde_json::json!(splits);
     println!("{meta}");

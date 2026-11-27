@@ -45,3 +45,13 @@ pub(super) fn export(path: &std::path::Path, block: &kaspa_consensus_core::block
     tmp.persist_noclobber(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// A rehearsal controller may allocate one ordinary floor-production turn at a
+/// particular parent while its heartbeat miner is idle. Consensus admission
+/// and the signed attempt still use the regular producer.
+pub(super) fn floor_turn(parent: Hash64) -> bool {
+    let Some(path) = std::env::var_os("MISAKA_PRIVATE_FLOOR_PARENT") else { return true };
+    let Ok(file) = File::open(path) else { return false };
+    let mut bytes = Vec::new();
+    file.take(129).read_to_end(&mut bytes).is_ok() && bytes == parent.to_string().as_bytes()
+}
