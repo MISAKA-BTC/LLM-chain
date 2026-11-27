@@ -2,12 +2,21 @@
 import json
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError(f"duplicate field {name}")
+        fields[name] = value
+    return fields
+
+
 class _JSONStream:
     def __init__(self, source):
         self.source = source
         self.buffer = ""
         self.offset = 0
-        self.decoder = json.JSONDecoder()
+        self.decoder = json.JSONDecoder(object_pairs_hook=_unique_fields)
 
     def refill(self):
         remaining = self.buffer[self.offset:]
@@ -91,7 +100,7 @@ class DecoderReport:
                                 stream.expect(",")
                         stream.expect("]")
                     else:
-                        if name in ("decoder_spec", "readout") and name in metadata:
+                        if name in metadata:
                             raise ValueError(f"duplicate field {name}")
                         metadata[name] = stream.value()
                     if stream.peek() == "}":
