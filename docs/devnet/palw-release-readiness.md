@@ -224,6 +224,9 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 - Step 3 `5820d5ba5` と `cc1a04a68`。旧readerと組み合わせる決定論的fixtureに、未決済bookの復元、旧40/10/30/20配分、重複決済・MOE3 plan混入の拒否、旧vestingのDAA 5/6での残額400/100の境界を追加。対象は `moe2_registered_market_settles_a_reserved_fixture_reward` と `settlement_is_atomic_across_dust_order_retries_and_alternate_forks`。旧MOE2保全のコード実装済み、実行待ち。
 - Step 3 `1ad132dcd`、`745c96740`。Step 2と同じFinal・Original・slotから、新MOE3受賞に必要な署名済み取引3件を構成。 `python3 scripts/drills/stage_moe3_award.py --trial FINAL_DIR --fixture READER --config CONFIG --request AWARD_REQUEST.json --packet NEW_PACKET.json --source SOURCE_HASH --port PRODUCER_RPC`。当該sourceが選択されている間に通常受付へ資料・参照を投入し、最後に受賞マーカーを投入する。
 - Step 1 `ec4ee41c6`。生存中のclaimをvoidした後も別の用途に拘束されているlotを、名目ペナルティだけで取り崩せないよう残高更新を変更。Step 4 `6d5fbb2cf` は停止DB比較JSONを直接読み、資産欠落・容量エラーを理由とともに記録する。
+- Step 1 `7abcbd8c6`。Final後も元予算が拘束する固定担保と価格付きescrowを同一の裁定・申立人に結び付ける。各lotに対する実回収額、残存予約、実bond引落と49%の累積端数を照合する回帰ケースを追加。二つのlotを回収したときのindex・sequence・金額を固定長で保存し、Pruned復元のwire readerにも接続した。Rust構文・差分確認は終了0、fixture未実行。
+- Step 5 `b4c9a8b9b`、`2940388bb`。 `python3 scripts/drills/collect_paid_launch_evidence.py TRIAL_DIR RELAY.json SETTLEMENT.json STOPPED.json RESTORE.json SUMMARY.json` で独立した各段階の結果を、同一job・受賞block・genesis・P2P ID・tip/rootに照合する。元JSONのSHA-256、UTXO行数、決済frontier、PrunedのIBD・再起動・枝切替、物理回収がそろった場合に要約を書き出す。公開候補の判定には各Stepの実行結果と継続負荷試験が別途必要。
+
 - 一括ビルド前の追加容量回収。作業worktreeのCargoロック下で既存の中間成果物1,172件をAPFS透過圧縮し、SHA-256・長さ・mode・所有者・mtimeを照合した。対象割当減少2,633,768,960 B、同一volumeの実空き6,789,160,960 → 9,069,801,472 B（約6.32 → 8.45 GiB）。この時間帯は別worktreeでもCargoが動作。S3・VM世代の追加削除0。計測明細 `~/.local/share/misaka-devnet-maintenance/prebuild-compression-1795784882121900000.json`。12.25 GiBの運転開始条件は未達。
 
 
