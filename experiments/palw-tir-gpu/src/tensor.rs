@@ -63,14 +63,26 @@ impl Form {
     /// Bytes of storage for `n` elements, rounded up to whole 16-byte units (a binding is never
     /// empty and every copy is 4-byte aligned).
     pub fn bytes(self, n: usize) -> u64 {
-        let raw = match self {
-            Form::S32 | Form::U32 => 4 * n,
-            Form::I64 => 8 * n,
-            Form::P8 => n,
-            Form::P16 => 2 * n,
-            Form::I128 => 16 * n,
-        };
-        (raw.max(1).div_ceil(16) * 16) as u64
+        (n as u64 * self.lane_bytes()).max(1).next_multiple_of(16)
+    }
+
+    fn lane_bytes(self) -> u64 {
+        match self {
+            Form::S32 | Form::U32 => 4,
+            Form::I64 => 8,
+            Form::P8 => 1,
+            Form::P16 => 2,
+            Form::I128 => 16,
+        }
+    }
+
+    /// Smallest copy-aligned byte interval covering every lane in this view.
+    fn readback_range(self, layout: &Layout) -> std::ops::Range<u64> {
+        let width = self.lane_bytes();
+        let first = layout.offset as u64 * width;
+        let end = layout.extent() as u64 * width;
+        let alignment = wgpu::COPY_BUFFER_ALIGNMENT;
+        first / alignment * alignment..end.next_multiple_of(alignment)
     }
 
     /// The WGSL element type of the buffer array.
@@ -158,11 +170,16 @@ impl GpuDevice {
     /// A tensor's elements as a host buffer of its dtype, row-major over its layout. A strided
     /// layout is gathered on the host (callers that need speed materialize on the device first).
     pub fn download(&self, t: &DevTensor) -> Buf {
-        let extent = t.layout.extent();
-        let words = unpack(&self.read_bytes(&t.buf, 0, t.form.bytes(extent)), t.form, extent);
+        let range = t.form.readback_range(&t.layout);
+        let first_lane = (range.start / t.form.lane_bytes()) as usize;
+        let bytes = self.read_bytes(&t.buf, range.start, range.end - range.start);
+        let words = unpack(&bytes, t.form, t.layout.extent() - first_lane);
+        if t.layout.is_contiguous() {
+            return Buf::from_i128s(t.dtype, &words[t.layout.offset - first_lane..]);
+        }
         let mut vals: Vec<i128> = Vec::with_capacity(t.numel());
         t.layout.for_each_run(|start, len, stride| {
-            vals.extend((0..len).map(|i| words[start + i * stride]));
+            vals.extend((0..len).map(|i| words[start - first_lane + i * stride]));
         });
         Buf::from_i128s(t.dtype, &vals)
     }
@@ -222,4 +239,37 @@ pub fn buf_from_lanes(dtype: DType, lanes: &[i128]) -> Buf {
         let v: Vec<T> = lanes.iter().map(|x| <T as misaka_palw_tir_exec::elem::Elem>::from_i128(*x)).collect();
         <T as misaka_palw_tir_exec::elem::Elem>::into_buf(v)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_unaligned_packed_views_on_device() {
+        let Ok(dev) = GpuDevice::new() else { return };
+        for (dtype, form) in [(DType::I8, Form::P8), (DType::I16, Form::P16)] {
+            let values: Vec<i128> = (0..64).map(|x| x - 32).collect();
+            let buf = Buf::from_i128s(dtype, &values);
+            let t = dev.upload(buf.slice(), form, &[8, 8]);
+            let row = t.layout.sliced(0, 4, 1).sliced(1, 1, 3);
+            assert_eq!(dev.download(&t.view(row)).to_i128s(), [1, 2, 3]);
+            let tile = t.layout.sliced(0, 4, 2).sliced(1, 1, 3).transposed(&[1, 0]);
+            assert_eq!(dev.download(&t.view(tile)).to_i128s(), [1, 9, 2, 10, 3, 11]);
+        }
+    }
+
+    #[test]
+    fn last_embedding_row_reads_only_its_copy_aligned_span() {
+        let offset = 151_935 * 4096 + 1;
+        let row = Layout::contiguous_at(&[1023], offset);
+        for form in [Form::P8, Form::P16, Form::S32, Form::U32, Form::I64, Form::I128] {
+            let span = form.readback_range(&row);
+            let width = form.lane_bytes();
+            assert!(span.start <= offset as u64 * width);
+            assert!(offset as u64 * width - span.start < 4);
+            assert_eq!(span.start % 4, 0);
+            assert_eq!(span.end, ((offset + 1023) as u64 * width).next_multiple_of(4));
+        }
+    }
 }
