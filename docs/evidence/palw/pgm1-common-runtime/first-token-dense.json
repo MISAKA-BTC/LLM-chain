@@ -1,0 +1,66 @@
+{
+  "scope": "Two distinct fixed HEX64 attempts in one worker process per role. First validated greedy token; worker elapsed includes model opening, and record elapsed starts before parsing that record. Includes concurrent workloads, not a hardware SLO.",
+  "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+  "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+  "jobs_sha256": "4aa17d3c67f804bd63332244b245bb842dbd100c8e0a666ee9267dbb4e472dc9",
+  "runtime_sha256": "4e323817adee10d81f06fdf2f993d4589fde3128b4aee456ecdbde413a4c6e57",
+  "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+  "readout_sha256": "76f8cc964d5004af4a55e98de36d5ca5812c0c39a162926c51179ac68d864be2",
+  "tickets": [
+    "26d06b9e23f7edd2c7f454947183e557218a735c236520b961c1bac6c59047ed",
+    "df088c7f370390769161bcfd1a644b579565522d71478c553eee8b6340b1095f"
+  ],
+  "roles": {
+    "producer": {
+      "events": [
+        {
+          "record_elapsed_us": 432939304,
+          "source": "generated",
+          "worker_elapsed_us": 440331743
+        },
+        {
+          "record_elapsed_us": 425057173,
+          "source": "generated",
+          "worker_elapsed_us": 898278752
+        }
+      ],
+      "worker_seconds": 931.083,
+      "time_to_first_token_us": {
+        "generated": {
+          "count": 2,
+          "min": 425057173,
+          "median": 428998238.5,
+          "max": 432939304
+        }
+      }
+    },
+    "panel": {
+      "events": [
+        {
+          "record_elapsed_us": 179466014,
+          "source": "generated",
+          "worker_elapsed_us": 186908813
+        },
+        {
+          "record_elapsed_us": 175935325,
+          "source": "generated",
+          "worker_elapsed_us": 377285273
+        }
+      ],
+      "worker_seconds": 388.209,
+      "time_to_first_token_us": {
+        "generated": {
+          "count": 2,
+          "min": 175935325,
+          "median": 177700669.5,
+          "max": 179466014
+        }
+      }
+    }
+  },
+  "build_profile": "dev",
+  "producer_backend": "cpu",
+  "panel_backend": "metal",
+  "weight_budget_bytes": 104857600,
+  "metal_buffer_budget_bytes": 8388608
+}

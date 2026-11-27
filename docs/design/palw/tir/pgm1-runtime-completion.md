@@ -484,6 +484,8 @@ python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
   --kv-host-bytes 16777216 --kv-disk-bytes 67108864
 ```
 
+SmolLM2-135M の異なる採掘入力 2 件で、レコード開始から最初の生成トークンまでの時間を測った。開発ビルドで CPU 生成側が 432.9 秒・425.1 秒、独立 Metal Panel が 179.5 秒・175.9 秒。他のジョブが同時に動く環境で各役割の重み予算は 100 MiB。両件とも保存済みの生成列・四 Root・Ticket と一致した。役割と backend を同時に変えたため、この 2 組の値から同一役割の高速化率は算出しない。[入力・worker の識別子と各時計](../../../evidence/palw/pgm1-common-runtime/first-token-dense.json)
+
 同じ採掘入力で CPU・Metal を役割別に比較するには、最適化した worker と同じ model・jobs・decoder digest を固定し、上記コマンドを 2 回実行する。1 回目は `--metal-buffer-bytes` で Panel を Metal にし、2 回目はそのフラグを `--producer-metal-buffer-bytes` に替えて生成側を Metal にする。共有投影ページは Metal 側に応じて `--metal-shared-weights` または `--producer-metal-shared-weights` を指定する。両回で重み・KV・投影キャッシュの予算と開示座標を揃える。出力の `positions_per_second` は役割ごとの prefill と decode、`producer_seconds` と `panel_seconds` はそれぞれの worker 起動から公開・終了までの実時間である。
 
 両方の JSON が揃ったら、同じ tools ディレクトリの `python3 compare_decoder_backends.py cpu-producer.json metal-producer.json` で比較する。入力・全 attempt・Court の対象・worker 予算を照合してから、同じ役割における CPU 所要秒数 ÷ Metal 所要秒数、および prefill・decode の速度比を出力する。decode の観測値がゼロなら速度比は未測定になる。
