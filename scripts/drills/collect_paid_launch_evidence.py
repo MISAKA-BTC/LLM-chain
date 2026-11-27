@@ -86,6 +86,17 @@ def collect(args):
     require(all(run['exitCode'] == 0 and 'error' not in run for run in (market, restored))
             and restored['fullEconomicInventory'] and market['physicalReclaimObserved'],
             'required pruned inventory or physical recovery is missing')
+    paid_gc = restored.get('paidRetentionGc')
+    require(isinstance(paid_gc, dict) and paid_gc['tip'] == tip and restored['physicalReclaimObserved'] is True,
+            'physical reclamation was not observed on the settled source ledger')
+    inputs = paid_gc['inputs']
+    require(len(inputs) == 2 and [row['retentionOwed'] for row in inputs] == [True, False]
+            and hash64(inputs[0]['claim']) != hash64(inputs[1]['claim']),
+            'paid reclamation requires distinct retained and expired claim materials')
+    physical = restored['phases']['gc']
+    require(physical['retainedMaterialAllocationReleasedBytes'] > 0 and physical['volumeFreeChangeBytes'] > 0
+            and paid_gc['janitorReportedBytes'] == inputs[1]['bytes'],
+            'paid reclamation did not free the expired material and release physical capacity')
     source = restored['handoff']
     for key, restored_key in [('tip', 'sourceTip'), ('stateRoot', 'sourceRoot'), ('claim', 'claim'),
                               ('awardBlock', 'awardBlock'), ('genesis', 'genesis'), ('consensusParamsId', 'consensusParamsId')]:
@@ -119,7 +130,8 @@ def collect(args):
     return dict(profile=handoff['profile'], **identity, consensusParamsId=award['consensusParamsId'],
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
-                physicalReclaim=market['phases']['gc'], restoration=checkpoints, awardRollbackReplay=award_replay,
+                physicalReclaim=physical, paidRetentionGc=paid_gc, marketFixtureReclaim=market['phases']['gc'],
+                restoration=checkpoints, awardRollbackReplay=award_replay,
                 storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)
