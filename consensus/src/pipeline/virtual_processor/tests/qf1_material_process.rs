@@ -74,8 +74,13 @@ fn configure(node: &Rig, root: &Path, actor: Hash64, assignment: &Assignment<'_>
     });
     let payer = if let Some((original, bytes, retry)) = assignment.disclosure {
         std::fs::write(root.join(format!("{original}.end")), bytes).unwrap();
+        let subject = if node.config.params.private_qf1_public_material() {
+            serde_json::json!("public_end")
+        } else {
+            serde_json::json!(actor)
+        };
         fees["panel_answers"] = serde_json::json!([{
-            "actor": actor, "outpoints": outpoints, "original": retry.then_some(original),
+            "actor": subject, "outpoints": outpoints, "original": retry.then_some(original),
             "retry_from_change": retry, "discover_original": !retry
         }]);
         ANSWER_PAYER

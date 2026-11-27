@@ -44,8 +44,30 @@ struct PanelAnswerFunding {
     #[serde(default)]
     discover_original: bool,
     original: Option<kaspa_consensus_core::Hash64>,
-    actor: kaspa_consensus_core::Hash64,
+    actor: AnswerActor,
     outpoints: [String; 2],
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Hash, serde::Deserialize)]
+#[serde(untagged)]
+enum AnswerActor {
+    Fixed(kaspa_consensus_core::Hash64),
+    Public(SharedPosition),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SharedPosition { PublicEnd, PublicLastChunk }
+
+impl AnswerActor {
+    fn key(self, original: kaspa_consensus_core::Hash64) -> kaspa_consensus_core::Hash64 {
+        use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
+        match self {
+            Self::Fixed(actor) => actor,
+            Self::Public(SharedPosition::PublicEnd) => PublicEndRecord::End.request_key(original),
+            Self::Public(SharedPosition::PublicLastChunk) => PublicEndRecord::LastChunk.request_key(original),
+        }
+    }
 }
 struct PanelAnswer {
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
@@ -114,6 +136,17 @@ pub(super) struct ReadyFees {
 }
 fn invalid(reason: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.to_string())
+}
+
+fn same_material_branch(
+    native: &dyn ConsensusApi, prior: kaspa_consensus_core::Hash64, current: kaspa_consensus_core::Hash64,
+) -> io::Result<bool> {
+    use kaspa_consensus_core::errors::consensus::ConsensusError;
+    match native.is_chain_ancestor_of(prior, current) {
+        Ok(on_branch) => Ok(on_branch),
+        Err(ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_)) => Ok(false),
+        Err(error) => Err(io::Error::other(error)),
+    }
 }
 
 impl ReadyFees {
@@ -198,19 +231,25 @@ impl ReadyFees {
             })
             .transpose()?;
         let mut answers = Vec::new();
-        let mut subjects = HashSet::new();
+        let mut subjects: HashSet<(Option<kaspa_consensus_core::Hash64>, AnswerActor)> = HashSet::new();
         for spec in spec.panel_answers {
             if spec.discover_original == spec.original.is_some() || (spec.discover_original && spec.retry_from_change) {
                 return Err(invalid("select one named Original or explicit discovery using the initial fee inputs"));
             }
-            if !subjects.insert((spec.original, spec.actor)) {
-                return Err(invalid("duplicate QF1 material answer assignment"));
+            for &(other_id, other_actor) in &subjects {
+                let overlaps = match (spec.original, other_id) {
+                    (Some(id), Some(other)) if id != other => false,
+                    (Some(id), _) | (_, Some(id)) => spec.actor.key(id) == other_actor.key(id),
+                    (None, None) => match (spec.actor, other_actor) {
+                        (AnswerActor::Fixed(_), AnswerActor::Public(_)) | (AnswerActor::Public(_), AnswerActor::Fixed(_)) => true,
+                        (left, right) => left == right,
+                    },
+                };
+                if overlaps { return Err(invalid("overlapping QF1 material answer assignments")); }
             }
+            subjects.insert((spec.original, spec.actor));
             let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
             answers.push(PanelAnswer { spec, points, directory: root.to_owned(), scan: None, deferred: false, retry_inputs: None });
-        }
-        if subjects.iter().any(|(original, actor)| original.is_some() && subjects.contains(&(None, *actor))) {
-            return Err(invalid("overlapping QF1 answer discovery and named assignment"));
         }
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
@@ -284,26 +323,53 @@ impl ReadyFees {
             _ if answer.spec.retry_from_change => None,
             _ => return Ok(None),
         };
+        if matches!(answer.spec.actor, AnswerActor::Public(_)) && !config.params.private_qf1_public_material() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let original = if let Some(original) = answer.spec.original {
             original
         } else {
             let after = match answer.scan {
                 Some((head, None)) if head == tip => return Ok(None),
                 Some((head, after)) if head == tip => after,
+                Some((previous, Some(cursor))) if matches!(answer.spec.actor, AnswerActor::Public(_))
+                    && same_material_branch(native, previous, tip)? =>
+                {
+                    // Finish the pass, then rescan for claims inserted before the cursor.
+                    answer.deferred = true;
+                    Some(cursor)
+                }
                 _ => {
                     answer.deferred = false;
                     None
                 }
             };
-            let (pending, next) = native.palw_qf1_pending_material_page(tip, answer.spec.actor, after)?;
-            let Some(&original) = pending.first() else {
+            let (pending, next) = match answer.spec.actor {
+                AnswerActor::Fixed(actor) => {
+                    let (pending, next) = native.palw_qf1_pending_material_page(tip, actor, after)?;
+                    (pending.first().copied(), next)
+                }
+                subject @ AnswerActor::Public(_) => {
+                    let (live, next) = native.palw_qf1_live_original_page(tip, after)?;
+                    let mut pending = None;
+                    for (original, _) in live {
+                        if native.palw_qf1_pending_material_case(tip, original, subject.key(original))?.is_some() {
+                            pending = Some(original);
+                            break;
+                        }
+                    }
+                    (pending, next)
+                }
+            };
+            let Some(original) = pending else {
                 answer.scan = if next.is_none() && answer.deferred { None } else { Some((tip, next)) };
                 return Ok(None);
             };
             original
         };
         let mut not_held = false;
-        let prepared = end_material_reply(native, tip, original, answer.spec.actor, || {
+        let actor = answer.spec.actor.key(original);
+        let prepared = end_material_reply(native, tip, original, actor, || {
             let path = answer.directory.join(format!("{original}.end"));
             let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
                 .inspect_err(|error| not_held = error.kind() == io::ErrorKind::NotFound)?;
@@ -338,7 +404,7 @@ impl ReadyFees {
             funding
         } else {
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs;
-            let Some(case) = native.palw_qf1_pending_material_case(tip, original, answer.spec.actor)? else {
+            let Some(case) = native.palw_qf1_pending_material_case(tip, original, actor)? else {
                 return Ok(None);
             };
             let Some(change) = material_pair_retry_inputs(native, tip, case.request_block(), answer.points, [&reply, &reference])? else {
@@ -416,14 +482,7 @@ impl ReadyFees {
             let scan = plan.public_scan.as_mut().expect("public request has a page cursor");
             let scope = public_scan::Scope { genesis: config.params.genesis.hash, points: plan.points,
                 original: plan.spec.original, end_record: plan.spec.end_record };
-            let (start, after, revisit) = scan.resume(scope, tip, |prior, current| {
-                use kaspa_consensus_core::errors::consensus::ConsensusError;
-                match native.is_chain_ancestor_of(prior, current) {
-                    Ok(on_branch) => Ok(on_branch),
-                    Err(ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_)) => Ok(false),
-                    Err(error) => Err(io::Error::other(error)),
-                }
-            })?;
+            let (start, after, revisit) = scan.resume(scope, tip, |prior, current| same_material_branch(native, prior, current))?;
             let (claims, next) = native.palw_qf1_live_original_page(tip, after)?;
             let mut request = None;
             for (claim, block) in claims {
