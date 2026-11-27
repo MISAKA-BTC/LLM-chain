@@ -36,10 +36,18 @@ def verify_bundle(args, work):
     size = args.bundle.stat().st_size
     require(size <= max(sum(files.values()) for files, _ in formats.values()) + 8192, "oversized Court bundle")
     with zipfile.ZipFile(args.bundle) as bundle:
-        tags = formats.keys() & set(bundle.namelist())
+        post = {"projection.json", "activation.json"}
+        tags = (formats.keys() | post) & set(bundle.namelist())
         require(len(tags) == 1, "unknown or ambiguous Court bundle")
         tag = tags.pop()
-        files, fields = formats[tag]
+        if tag in post:
+            n = len(bundle.namelist()) - 3
+            require(1 <= n <= 64, "invalid number of post input tiles")
+            inputs = [f"input-{i}.bin" for i in range(n)]
+            files = {"params.bin": 1 << 20, "output.bin": 6519, **dict.fromkeys(inputs, 6519)}
+            fields = ("position", "lane")
+        else:
+            files, fields = formats[tag]
         limits = {**files, tag: 4096}
         require(size <= sum(limits.values()) + 4096 and sorted(bundle.namelist()) == sorted(limits), "unexpected Court bundle contents")
         for name, limit in limits.items():
@@ -53,7 +61,9 @@ def verify_bundle(args, work):
     values = [description[k] for k in fields]
     require(all(type(v) is int and 0 <= v < 2**32 for v in values), "invalid Court coordinate or token")
     pins = [args.spec, args.attempt, args.ticket]
-    if tag == "readout.json":
+    if tag in post:
+        command = ["check-" + tag.removesuffix(".json"), "params.bin", *pins, *map(str, values), "output.bin", *inputs]
+    elif tag == "readout.json":
         command = ["check-readout", "tile.bin", "row.bin", *pins, *map(str, values)]
     elif tag == "pre-carry.json":
         command = ["check-pre", "tile.bin", "params.bin", "token.path", *pins, *map(str, values)]

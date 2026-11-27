@@ -1,0 +1,84 @@
+[
+  {
+    "model": "dense",
+    "status": "contradiction",
+    "stage": "activation",
+    "coordinates": {
+      "position": 101,
+      "lane": 0
+    },
+    "court_result": "lane 0 computed -578 recorded -577",
+    "tile_index": 5049,
+    "missing": [
+      "0,101,5040"
+    ],
+    "input_tiles": 9,
+    "bundle_bytes": 40967,
+    "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "resealed_ticket": "6e913ad481c233ce714441698f6761a1c889f03f9dd81f5a1109fb5ef03d2e0d",
+    "original_ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb"
+  },
+  {
+    "model": "dense",
+    "status": "contradiction",
+    "stage": "projection",
+    "coordinates": {
+      "position": 101,
+      "lane": 504
+    },
+    "court_result": "token 504 computed 533365432 recorded 533365433",
+    "tile_index": 5065,
+    "missing": [
+      "0,101,5049"
+    ],
+    "input_tiles": 9,
+    "bundle_bytes": 101697,
+    "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "resealed_ticket": "4af0c6cf4917f8f221d027467c118709cdfe3a2c0473a7c4469bd0adb1d3be34",
+    "original_ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb"
+  },
+  {
+    "model": "moe",
+    "status": "contradiction",
+    "stage": "activation",
+    "coordinates": {
+      "position": 80,
+      "lane": 0
+    },
+    "court_result": "lane 0 computed 563 recorded 562",
+    "tile_index": 3266,
+    "missing": [
+      "0,80,3256"
+    ],
+    "input_tiles": 10,
+    "bundle_bytes": 45678,
+    "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "resealed_ticket": "d4bd5bfdf33acf1ec0ce7562f76cb68165c8f940d1cd5f3f4c7c35a9c40a8739",
+    "original_ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36"
+  },
+  {
+    "model": "moe",
+    "status": "contradiction",
+    "stage": "projection",
+    "coordinates": {
+      "position": 80,
+      "lane": 1174
+    },
+    "court_result": "token 1174 computed -83250127 recorded -83250128",
+    "tile_index": 3294,
+    "missing": [
+      "0,80,3266"
+    ],
+    "input_tiles": 10,
+    "bundle_bytes": 139957,
+    "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "resealed_ticket": "0688f4014159a1e1d4fbe4de596a9e96f34e785c5e15b078cf95ec1add39e932",
+    "original_ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "sample": "moe-post-projection.zip",
+    "sha256": "48189611b124bdf7fbcfcdbe09c961d6e0c0ff4de609e93b9b389e96681fd654"
+  }
+]

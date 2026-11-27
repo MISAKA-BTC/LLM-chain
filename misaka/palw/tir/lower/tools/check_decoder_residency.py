@@ -283,7 +283,7 @@ def check_trace_localization(binaries, work, artifact, generate, replay_args):
         raise AssertionError("localized inconsistent or unpinned trace")
 
 
-def check_vector_fixture(work, artifact, products, generate, replay_args, run, stage):
+def check_vector_fixture(binaries, work, artifact, products, generate, replay_args, run, stage):
     from export_ticket_tile import export, export_logit_program, select_opening
     checker = "palw-check-ticket-tile"
     desc = products["decoder_spec"]
@@ -304,7 +304,15 @@ def check_vector_fixture(work, artifact, products, generate, replay_args, run, s
             assert run(checker, "layer-indices", *invalid, program, spec, position, lane, should_pass=False).returncode == 1
     indices = list(map(int, run(checker, f"{stage}-indices", *selector, program, spec, position, lane).stdout.split()))
     coords = [f"0,{position},{i}" for i in indices]
-    multi = generate(*replay_args, *(arg for coord in coords for arg in ("--open-trace-tile", coord)))
+    requested = list(coords)
+    if stage in ("projection", "activation"):
+        # The localizer probes the left edge of each subtree containing the changed output.
+        for bits in range(indices[-1].bit_length(), -1, -1):
+            prefix = (indices[-1] >> bits) << bits
+            probe = f"0,{position},{prefix}"
+            if probe not in requested:
+                requested.append(probe)
+    multi = generate(*replay_args, *(arg for coord in requested for arg in ("--open-trace-tile", coord)))
     files = [work / f"{stage}-{i}.bin" for i in indices]
     first = select_opening(multi, coords[0])
     wrong_layer = bytearray.fromhex(first["trace_opening"]["tile_hex"])
@@ -320,6 +328,20 @@ def check_vector_fixture(work, artifact, products, generate, replay_args, run, s
         cmd = [checker, f"check-{stage}", *selector, params, *q, files[-1], *files[:-1]]
         assert run(*cmd, should_pass=status == 0).returncode == status
         assert run(*cmd[:-1], should_pass=False).returncode == 1
+    if stage in ("projection", "activation"):
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            directory = Path(tmp)
+            claim, panel, bundle = (directory / name for name in ("claim", "panel", "bundle.zip"))
+            claim.write_text(json.dumps(report))
+            panel.write_text(json.dumps(multi))
+            pins = [spec, attempt, report["records"][0]["work"]["ticket"]]
+            cmd = [sys.executable, "-B", Path(__file__).with_name("localize_decoder_trace.py"),
+                   claim, panel, binaries / checker, *pins, rec["work"]["ticket"], "--post-model", artifact, "--evidence", bundle]
+            result = json.loads(subprocess.check_output(cmd))
+            assert result["coordinate"] == coords[-1] and result["arithmetic"]["stage"] == stage
+            verify = [sys.executable, "-B", Path(__file__).with_name("check_decoder_decision_dispute.py"), "verify", bundle, binaries / checker]
+            assert subprocess.run([*verify, *pins], capture_output=True).returncode == 2
+            assert subprocess.run([*verify, *pins[:2], rec["work"]["ticket"]], capture_output=True).returncode == 1
     original = params.read_bytes()
     params.write_bytes(original[:-1])
     assert run(*cmd, should_pass=False).returncode == 1
@@ -1210,7 +1232,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         if model.name == "mixtral":
             check_expert_fixture(work, artifact, products, generate, framed_replay, run)
         for stage in ["projection", "activation", "layer"]:
-            check_vector_fixture(work, artifact, products, generate, framed_replay, run, stage)
+            check_vector_fixture(binaries, work, artifact, products, generate, framed_replay, run, stage)
         path = work / "ticket-tile.bin"
         positions = second["trace_positions"]
         for position, index in [(0, 0), (len(positions)-1, positions[-1]["readout_first_tile"])]:

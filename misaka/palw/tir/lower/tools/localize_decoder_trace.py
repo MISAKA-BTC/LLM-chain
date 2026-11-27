@@ -148,9 +148,7 @@ def pre_carry_dispute(claim, coordinate, artifact, checker, pins, output, direct
     return dict(status="contradiction", coordinates=coordinates, court_result=checked.stderr.strip())
 
 
-def history_dispute(claim, panel, result, artifact, checker, pins, output, directory):
-    """Use the first changed numerical lane to plan or check a decoder-layer operation."""
-    record, pos, index = map(int, result["coordinate"].split(","))
+def changed_lane(result):
     left, right = (bytes.fromhex(result[key]) for key in ("claim_tile_hex", "panel_tile_hex"))
     require(len(left) == len(right) and len(left) >= 20, "disputed tiles have different or invalid geometry")
     header = 20 + 4 * left[14]
@@ -160,10 +158,62 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     width = (len(left) - header) // count
     require(width in (1, 2, 4), "unsupported element width")
     layer, node = struct.unpack_from("<HH", left, 9)
-    require(layer != 65535, "tile is outside the decoder layers")
     first = struct.unpack_from("<I", left, header - 5)[0]
     offset = next(i for i, (a, b) in enumerate(zip(left[header:], right[header:])) if a != b)
     lane = first + offset // width
+    return layer, node, lane
+
+
+def post_dispute(claim, result, artifact, checker, pins, output, directory):
+    record, pos, index = map(int, result["coordinate"].split(","))
+    _, _, lane = changed_lane(result)
+    program = directory / "program.bin"
+    program.write_bytes(export_logit_program(claim, artifact))
+    selector = [str(pos), str(lane)]
+    for stage in ("projection", "activation"):
+        plan = subprocess.run([checker, stage + "-indices", program, pins[0], *selector], capture_output=True, text=True)
+        if plan.returncode == 0:
+            indices = [int(line) for line in plan.stdout.splitlines()]
+            if 2 <= len(indices) <= 65 and indices[-1] == index:
+                break
+    else:
+        raise ValueError("localized lane is outside the supported post projection and activation")
+    coordinates = dict(position=pos, lane=lane)
+    entries = claim.get("trace_openings") or [claim["trace_opening"]]
+    available = {e["index"]: e for e in entries if (e["record"], e["position"]) == (record, pos)}
+    require(len(available) == sum((e["record"], e["position"]) == (record, pos) for e in entries), "duplicate post tile")
+    missing = [f"{record},{pos},{i}" for i in indices if i not in available]
+    if missing or output is None:
+        return dict(status="claim-openings-required" if missing else "preview", stage=stage, coordinates=coordinates, missing=missing)
+    prefix = export_prefix(dict(claim, trace_opening=available[index]))
+    files = {}
+    inputs = []
+    for n, i in enumerate(indices[:-1]):
+        name = f"input-{n}.bin"
+        files[name] = tile_suffix(bytearray(prefix), available[i])
+        path = directory / name
+        path.write_bytes(files[name])
+        inputs.append(path)
+    files["output.bin"] = tile_suffix(bytearray(prefix), available[index])
+    out_tile = directory / "output.bin"
+    out_tile.write_bytes(files["output.bin"])
+    desc = claim["decoder_spec"]
+    frame, params = directory / "frame.bin", directory / "params.bin"
+    frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
+    subprocess.run([checker, "prepare-" + stage, artifact, str(desc["max_new_tokens"]),
+                    "none" if desc["eos"] is None else str(desc["eos"]), frame, *pins, *selector, params, *inputs], check=True)
+    checked = subprocess.run([checker, "check-" + stage, params, *pins, *selector, out_tile, *inputs], capture_output=True, text=True)
+    require(checked.returncode == 2, "claim post arithmetic contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
+    files["params.bin"] = params.read_bytes()
+    publish_bundle(output, files, stage + ".json", coordinates)
+    return dict(status="contradiction", stage=stage, coordinates=coordinates, court_result=checked.stdout.strip())
+
+
+def history_dispute(claim, panel, result, artifact, checker, pins, output, directory):
+    """Use the first changed numerical lane to plan or check a decoder-layer operation."""
+    record, pos, index = map(int, result["coordinate"].split(","))
+    layer, node, lane = changed_lane(result)
+    require(layer != 65535, "tile is outside the decoder layers")
     coordinates = dict(position=pos, layer=layer, node=node, lane=lane)
     selector = list(map(str, (pos, layer, node, lane)))
     program = directory / "program.bin"
@@ -228,6 +278,7 @@ if __name__ == "__main__":
         parser.add_argument(name, help="independently pinned " + name)
     parser.add_argument("--record", type=int, default=0)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--post-model", type=Path, help="plan or check the localized post-block activation or output projection")
     mode.add_argument("--pre-model", type=Path, help="prepare bounded pre-block carry evidence for the localized tile")
     mode.add_argument("--layer-model", type=Path, help="plan decoder-layer arithmetic or prepare its parameter openings")
     mode.add_argument("--claim-readout", type=Path, help="original claimed Readout stream")
@@ -235,14 +286,17 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="palw-localize-") as tmp:
-            require(args.layer_model or bool(args.claim_readout or args.pre_model) == bool(args.evidence),
-                    "select --layer-model or provide --evidence with --pre-model or --claim-readout")
+            require(args.layer_model or args.post_model or bool(args.claim_readout or args.pre_model) == bool(args.evidence),
+                    "select --post-model or --layer-model, or provide --evidence with --pre-model or --claim-readout")
             answer_lengths = [] if args.claim_readout else None
             claim = selected_report(args.claim, args.record, answer_lengths=answer_lengths)
             panel = selected_report(args.panel, args.record)
             result = localize(claim, panel, args.record,
                               args.spec, args.attempt, [args.claim_ticket, args.panel_ticket], args.checker, Path(tmp))
-            if args.pre_model and result["status"] == "different-tile":
+            if args.post_model and result["status"] == "different-tile":
+                result["arithmetic"] = post_dispute(claim, result, args.post_model, args.checker,
+                                                    [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
+            elif args.pre_model and result["status"] == "different-tile":
                 result["arithmetic"] = pre_carry_dispute(claim, result["coordinate"], args.pre_model, args.checker,
                                                          [args.spec, args.attempt, args.claim_ticket], args.evidence, Path(tmp))
             elif args.layer_model and result["status"] == "different-tile":

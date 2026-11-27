@@ -339,6 +339,8 @@ Llama fixture の 96 件・6,528 位置で、最後の record の End・Readout�
 
 `projection-indices` は固定済み program から、post block 内で logits に先行する最後の committed 活性ベクトルの全タイルと、指定語の出力タイルを順に返す。Panel はこれらを同じ試行・位置で開く。モデル保有側の `prepare-projection` は認証された活性を使って指定された 1 語だけを参照評価し、実際に読んだ重み・再量子化パラメータの inventory 片と経路を出力する。`check-projection` はモデルファイルを使わず、同一 Ticket に対する各タイルと不変 descriptor に対する各パラメータ片を照合し、同じ語の整数演算を TIR 参照評価器で再計算する。
 
+Panel は `localize_decoder_trace.py CLAIM PANEL CHECKER SPEC ATTEMPT CLAIM_TICKET PANEL_TICKET --post-model MODEL` で、最初に相違した post 演算の lane に必要な claim タイルを確認できる。開示不足は record・position・index で返す。全入力が揃った時に `--evidence dispute.zip` を渡すと、元 Ticket 上の整数値の不一致を再計算してから保存する。通常 Node の `check_decoder_decision_dispute.py verify` はモデル非保有で最終活性と出力投影の両形式を受け付ける。学習済み SmolLM2 と日本語 Mixtral の各 2 件では、出力を 1 だけ変更して再封印した claim を全件検出した。Dense は入力タイル 9 個、MoE は 10 個を使い、資料は 40,967～139,957 バイト。元の正しい出力については反証を発行しなかった。[各試行の lane・計算値・記録値](../../../evidence/palw/pgm1-common-runtime/post-court-bundles.json)・[モデルなしで再検査できる MoE 出力投影資料](../../../evidence/palw/pgm1-common-runtime/moe-post-projection.zip)
+
 ```sh
 target/debug/palw-check-ticket-tile projection-indices program.bin "$digest" "$position" "$token"
 # 上の順で Panel の開示を用意し、最後のものを output.bin、それ以外を配列 inputs に入れる。
