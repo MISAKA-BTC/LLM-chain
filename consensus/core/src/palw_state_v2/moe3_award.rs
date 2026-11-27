@@ -220,7 +220,7 @@ pub(super) fn apply(
     }
     let funds = reference.parent_reservation(parent, daa).map_err(bad)?;
     let live = reference.parent_reservation(&builder.state, daa).map_err(bad)?;
-    if live != funds || funds.model.map(|p| p.0) != Some(model) || funds.bond != slot.quote.funding_bond {
+    if !super::private_moe2_settlement::same_exec_reservation(funds, live) || funds.model.map(|p| p.0) != Some(model) || funds.bond != slot.quote.funding_bond {
         return Err(bad("MOE3 slot funding changed"));
     }
     let payment = subject.certified_payment(parent, builder.params, daa).ok_or(bad("missing MOE3 Final or Gate C"))?;

@@ -131,6 +131,54 @@ impl ClosedMoe2Quote {
         execution_parent: &PalwChainStateV2,
         reward: u64,
     ) -> io::Result<kaspa_consensus_core::palw_model_market_v1::moe2::Moe2RewardAllocation> {
+        let tip = self.check_selected_history(native, config, anchor_state, execution_parent)?;
+        let header = native.get_header(tip).map_err(io::Error::other)?;
+        let result = self.slot.quote.preview_at_position(config, anchor_state, execution_parent, header.daa_score, reward);
+        self.check_still_selected(native, tip)?;
+        result.map_err(|err| match err {
+            kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2SettlementError::OutsideWindow => {
+                io::Error::new(io::ErrorKind::TimedOut, "MOE2 quote outside its original window")
+            }
+            _ => invalid("MOE2 reward outside original market terms or active rules"),
+        })
+    }
+
+    /// Price the atomic POSITION legs under the signed limits. This view does
+    /// not reserve the source subsidy or predict later accepted AMM orders.
+    pub fn preview_moe3_for_selected_tip(
+        &self,
+        native: &dyn ConsensusApi,
+        config: &Params,
+        anchor_state: &PalwChainStateV2,
+        execution_parent: &PalwChainStateV2,
+        reward: u64,
+    ) -> io::Result<kaspa_consensus_core::palw_model_market_v1::moe3::MarketQuote> {
+        use kaspa_consensus_core::palw_model_market_v1::moe3::reservation::ReservationBook;
+        let tip = self.check_selected_history(native, config, anchor_state, execution_parent)?;
+        let header = native.get_header(tip).map_err(io::Error::other)?;
+        let offer = self.slot.quote;
+        let anchor = anchor_state.last_point().ok_or_else(|| invalid("missing MOE3 anchor"))?;
+        if anchor.block != offer.quote_anchor || !anchor_state.common_model_mining_authorized(offer.model, anchor.daa_score)
+            || !execution_parent.common_model_mining_authorized(offer.model, header.daa_score)
+            || !(offer.valid_from..=offer.deadline).contains(&header.daa_score)
+        {
+            return Err(invalid("MOE3 market unavailable at the selected position"));
+        }
+        let mut book = ReservationBook::default();
+        book.reserve(execution_parent, u128::from(reward), &[(offer.model, 1)], None)
+            .map_err(|_| invalid("MOE3 amount exceeds the selected source"))?;
+        let source = execution_parent.last_point().ok_or_else(|| invalid("missing MOE3 source"))?;
+        let reserved = book.get(source.block).ok_or_else(|| invalid("empty MOE3 reservation"))?;
+        let anchor_market = anchor_state.moe3_market(offer.model).ok_or_else(|| invalid("missing MOE3 anchor market"))?;
+        let current = execution_parent.moe3_market(offer.model).ok_or_else(|| invalid("missing MOE3 source market"))?;
+        let quote = reserved.quote_signed(&offer, &anchor_market, &current).map_err(|_| invalid("MOE3 quote exceeds signed limits"))?;
+        self.check_still_selected(native, tip)?;
+        Ok(quote)
+    }
+
+    fn check_selected_history(
+        &self, native: &dyn ConsensusApi, config: &Params, anchor_state: &PalwChainStateV2, execution_parent: &PalwChainStateV2,
+    ) -> io::Result<Hash64> {
         let tip = native.get_sink();
         let header = native.get_header(tip).map_err(io::Error::other)?;
         let parent = native.get_ghostdag_data(tip).map_err(io::Error::other)?.selected_parent;
@@ -144,17 +192,16 @@ impl ClosedMoe2Quote {
         {
             return Err(invalid("MOE2 quote differs from selected execution history"));
         }
-        let result = self.slot.quote.preview_at_position(config, anchor_state, execution_parent, header.daa_score, reward);
-        if native.get_sink() != tip {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "MOE2 execution view moved"));
-        }
-        result.map_err(|err| match err {
-            kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2SettlementError::OutsideWindow => {
-                io::Error::new(io::ErrorKind::TimedOut, "MOE2 quote outside its original window")
-            }
-            _ => invalid("MOE2 reward outside original market terms or active rules"),
-        })
+        Ok(tip)
     }
+
+    fn check_still_selected(&self, native: &dyn ConsensusApi, tip: Hash64) -> io::Result<()> {
+        if native.get_sink() != tip {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "EXEC quote execution view moved"));
+        }
+        Ok(())
+    }
+
 }
 
 /// Historical monetary capacity for one dual-signed slot in the complete close.

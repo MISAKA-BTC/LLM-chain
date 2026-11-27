@@ -441,7 +441,7 @@ fn project_award_model(
 
 // The ordinary clock can release window capacity independently of the
 // outstanding liability. Every other funding field must survive until debit.
-fn same_exec_reservation(original: &PalwBudgetClaimRowV1, current: &PalwBudgetClaimRowV1) -> bool {
+pub(super) fn same_exec_reservation(original: &PalwBudgetClaimRowV1, current: &PalwBudgetClaimRowV1) -> bool {
     (original.in_window || !current.in_window) && *original == (PalwBudgetClaimRowV1 { in_window: original.in_window, ..*current })
 }
 
