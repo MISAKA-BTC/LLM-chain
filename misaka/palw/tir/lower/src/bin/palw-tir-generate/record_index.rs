@@ -67,6 +67,8 @@ struct IndexSource<'a> {
     spool: Option<File>,
     remaining: &'a mut u64,
     #[cfg(feature = "node-runtime")]
+    args: &'a Args,
+    #[cfg(feature = "node-runtime")]
     scratch: Option<GrowingScratch>,
 }
 
@@ -77,7 +79,10 @@ impl Read for IndexSource<'_> {
             let left = self.remaining.checked_sub(n as u64).ok_or_else(|| io::Error::other("input spool byte budget exceeded"))?;
             #[cfg(feature = "node-runtime")]
             if let Some(scratch) = &mut self.scratch {
-                scratch.grow(n as u64).map_err(|e| io::Error::new(e.kind(), format!("input spool scratch reservation: {e}")))?;
+                scratch.grow(n as u64).map_err(|e| {
+                    super::report_pool_refusal(self.args, "input_spool", &e);
+                    io::Error::new(e.kind(), format!("input spool scratch reservation: {e}"))
+                })?;
             }
             spool.write_all(&buf[..n])?;
             *self.remaining = left;
@@ -190,6 +195,8 @@ pub(super) fn open(path: &Path, args: &Args, control: &ExecutionControl, remaini
             input,
             spool,
             remaining,
+            #[cfg(feature = "node-runtime")]
+            args,
             #[cfg(feature = "node-runtime")]
             scratch,
         },

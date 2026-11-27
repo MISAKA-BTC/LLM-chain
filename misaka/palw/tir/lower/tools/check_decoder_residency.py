@@ -517,6 +517,10 @@ def check_indexed_input(binaries, work, common, jobs, expected):
     result = subprocess.run([*worker, "--prompts", "/dev/stdin", "--publish-job", oversize, *opts],
                             input=payload + b" " * (kv_bytes + 1), capture_output=True, env=env, timeout=30)
     assert result.returncode == 1 and b"input spool scratch reservation" in result.stderr and not oversize.exists()
+    refusal = json.loads(next(line.removeprefix(b"decoder refusal ") for line in result.stderr.splitlines()
+                              if line.startswith(b"decoder refusal ")))
+    assert refusal["pool"] == "scratch" and refusal["stage"] == "input_spool"
+    assert refusal["resulting_lease_bytes"] > capacity and refusal["retry_condition"] == "change_request_or_capacity"
 
     # Hold a pipe at EOF admission with all bytes leased. A different live process must
     # observe that charge, and SIGKILL must release it for the exact-capacity retry.
@@ -861,11 +865,21 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         capacity = ["--device-pool-directory", pool, "--device-pool-bytes", metal_budget]
         refused = run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget + 1, should_pass=False)
         assert "device pool requested" in refused.stderr and not published.exists()
+        refusal = json.loads(next(line.removeprefix("decoder refusal ") for line in refused.stderr.splitlines()
+                                  if line.startswith("decoder refusal ")))
+        assert refusal["kind"] == "pool_capacity" and refusal["stage"] == "gpu_admission"
+        assert refusal["retry_condition"] == "change_request_or_capacity" and refusal["capacity_bytes"] == metal_budget
+        assert refusal["expected_decoder"] == framed_spec["digest"]
         ledger_fd = os.open(pool / "pgm1-device-pool-v1", os.O_RDONLY)
         try:
             flock(ledger_fd, LOCK_EX)
             failed = run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget, "--deadline-ms", 100, should_pass=False)
             assert failed.returncode == 124 and not published.exists()
+            for inputs in (["--prompts", prompts, "--out", work / "pool-result"],
+                           ["--sequences", sequences, "--logits-out", work / "pool-logits"]):
+                failed = run(worker, artifact, *inputs, *capacity, "--metal-buffer-bytes", metal_budget,
+                             "--deadline-ms", 100, should_pass=False)
+                assert failed.returncode == 124 and not inputs[-1].exists()
         finally:
             os.close(ledger_fd)
         observed = run(worker, *produce, *capacity, "--metal-buffer-bytes", metal_budget, "--record-resources")

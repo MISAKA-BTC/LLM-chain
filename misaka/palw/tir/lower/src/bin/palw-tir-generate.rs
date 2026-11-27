@@ -80,7 +80,7 @@ struct Args {
     #[arg(long, requires = "host_pool_directory", value_parser = host_priority)]
     host_pool_priority: Option<misaka_palw_tir_exec::shared_pool::HostPriority>,
     /// Directory for cooperating GPU workers on the same device.
-    #[arg(long, requires_all = ["publish_job", "metal_buffer_bytes", "device_pool_bytes"])]
+    #[arg(long, requires_all = ["metal_buffer_bytes", "device_pool_bytes"], conflicts_with = "describe_decoder")]
     device_pool_directory: Option<PathBuf>,
     /// Total device buffer capacity shared by all workers using this directory.
     #[arg(long, requires = "device_pool_directory")]
@@ -208,7 +208,27 @@ struct Args {
 
 impl Args {
     fn managed_execution(&self) -> bool {
-        self.publish_job.is_some() || self.kv_disk_bytes.is_some()
+        self.publish_job.is_some() || self.kv_disk_bytes.is_some() || self.device_pool_directory.is_some()
+    }
+}
+
+#[cfg(feature = "node-runtime")]
+fn report_pool_refusal(args: &Args, stage: &str, error: &std::io::Error) {
+    use misaka_palw_tir_exec::shared_pool::PoolCapacityError;
+    if let Some(e) = error.get_ref().and_then(|cause| cause.downcast_ref::<PoolCapacityError>()) {
+        let event = serde_json::json!({
+            "kind": "pool_capacity", "stage": stage, "pool": e.pool,
+            "expected_decoder": args.expect_decoder, "deadline_ms": args.deadline_ms,
+            "requested_bytes": e.requested_bytes, "resulting_lease_bytes": e.resulting_lease_bytes,
+            "available_bytes": e.available_bytes, "capacity_bytes": e.capacity_bytes,
+            "priority_limit_bytes": e.priority_limit_bytes,
+            "retry_condition": if e.resulting_lease_bytes > e.priority_limit_bytes {
+                "change_request_or_capacity"
+            } else {
+                "capacity_available"
+            },
+        });
+        eprintln!("decoder refusal {event}");
     }
 }
 
@@ -300,7 +320,7 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
     if a.attempt_frame.is_some() && !a.describe_decoder && a.expect_decoder.is_none() {
         return Err("framed execution requires --expect-decoder or --describe-decoder".into());
     }
-    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() || a.kv_disk_bytes.is_some() {
+    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() || a.managed_execution() {
         #[cfg(feature = "node-runtime")]
         {
             use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
@@ -666,7 +686,10 @@ fn attach_file_kv<'a>(
                     kv.disk_bytes,
                     std::sync::Arc::new(move || signal.check()),
                 )
-                .map_err(|e| format!("KV scratch reservation: {e}"))?,
+                .map_err(|e| {
+                    report_pool_refusal(args, "kv_reservation", &e);
+                    format!("KV scratch reservation: {e}")
+                })?,
             )
         } else {
             None
@@ -1260,16 +1283,16 @@ fn main() {
         if a.output_budget_bytes.is_some() && a.publish_job.is_none() && a.sequences.is_none() {
             return Err("output byte budget requires --publish-job or --sequences with --logits-out".into());
         }
-        if a.kv_disk_bytes.is_some() && a.prompts.is_none() && a.sequences.is_none() {
-            return Err("file-backed KV requires prompts or teacher-forced sequences".into());
+        if a.managed_execution() && a.prompts.is_none() && a.sequences.is_none() {
+            return Err("managed execution requires prompts or teacher-forced sequences".into());
         }
         let managed = a.managed_execution();
         if a.deadline_ms.is_some() && !managed {
-            return Err("decoder deadline requires --publish-job or file-backed KV".into());
+            return Err("decoder deadline requires job publication, file-backed KV or a device pool".into());
         }
         #[cfg(not(feature = "node-runtime"))]
         if managed {
-            return Err("job publication and file-backed KV require the node-runtime build feature".into());
+            return Err("managed execution requires the node-runtime build feature".into());
         }
         #[cfg(feature = "node-runtime")]
         if managed {
@@ -1336,7 +1359,10 @@ fn main() {
                     budget.get(),
                     Some(std::sync::Arc::new(move || signal.check())),
                 )
-                .map_err(|e| format!("GPU admission: {e}"))?,
+                .map_err(|e| {
+                    report_pool_refusal(&a, "gpu_admission", &e);
+                    format!("GPU admission: {e}")
+                })?,
             );
         }
         #[cfg(feature = "node-runtime")]
@@ -1399,7 +1425,10 @@ fn main() {
                     let signal = control.clone();
                     misaka_palw_tir_exec::shared_pool::retain_decoder_output(
                         directory, capacity, bytes, path, std::sync::Arc::new(move || signal.check()),
-                    ).map_err(|e| std::io::Error::new(e.kind(), format!("retained output reservation: {e}")))?;
+                    ).map_err(|e| {
+                        report_pool_refusal(&a, "publication", &e);
+                        std::io::Error::new(e.kind(), format!("retained output reservation: {e}"))
+                    })?;
                 }
                 Ok(())
             };

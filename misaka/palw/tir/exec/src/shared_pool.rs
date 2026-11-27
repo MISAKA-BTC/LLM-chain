@@ -15,6 +15,31 @@ pub enum HostPriority {
     Court = 3,
 }
 
+/// Capacity observed under the ledger lock. A growing lease asks for additional
+/// bytes, while its final size determines whether releasing other leases could help.
+#[derive(Debug)]
+pub struct PoolCapacityError {
+    pub pool: &'static str,
+    pub priority: Option<HostPriority>,
+    pub requested_bytes: u64,
+    pub resulting_lease_bytes: u64,
+    pub available_bytes: u64,
+    pub capacity_bytes: u64,
+    pub priority_limit_bytes: u64,
+}
+
+impl std::fmt::Display for PoolCapacityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "shared TIR {} pool", self.pool)?;
+        if let Some(priority) = self.priority {
+            write!(f, " priority {priority:?}")?;
+        }
+        write!(f, " requested {} bytes, {} available of {}", self.requested_bytes, self.available_bytes, self.capacity_bytes)
+    }
+}
+
+impl std::error::Error for PoolCapacityError {}
+
 /// Incremental host capacity reserved for ongoing work, Panel replay and Court
 /// material supply, respectively. Higher priorities may use all lower bands.
 #[derive(Clone, Copy, Debug, Default)]

@@ -77,6 +77,10 @@ SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予
 
 SmolLM2-135M は CPU、日本語 Mixtral は Metal でホスト KV 16 MiB・ディスク KV 64 MiB に制限した。各モデル 2 入力の生成列の先頭 2 トークンと、別の各 8 位置の全整数 logits が、既存の CPU 常駐実行と一致した。ディスク上限 1 B での拒否は既存出力を保持し、予算を戻すと両モデルとも成功した。[各モデルの識別子・KV 使用量・拒否理由](../../../evidence/palw/pgm1-common-runtime/inference-file-kv.json)
 
+通常推論・teacher-forced 推論・採掘の Metal worker は、`--device-pool-directory` と `--device-pool-bytes` で同じ GPU 予算を共有できる。日本語 Mixtral の通常推論が 8 MiB の枠を予約して入力待ちの間、同額を要求した採掘 worker は結果を書かずに終了した。入力待ちの worker を SIGINT で終了すると、同じ採掘コマンドが 8,688 回の GPU 処理を実行し、過去の CPU 原本の全位置・生成列・Readout・四 Root・Ticket と一致した。[予約競合と再試行の実測](../../../evidence/palw/pgm1-common-runtime/inference-device-contention.json)
+
+GPU 受付・入力パイプの一時保存・KV scratch 予約・公開時の保持容量が不足すると、生成 CLI は標準エラーの `decoder refusal` 行に JSON を出す。`requested_bytes` は今回の追加要求、`resulting_lease_bytes` は予約後に必要な合計額、`available_bytes` は台帳をロックして観測した空き容量である。要求がその優先度の上限に入る場合は `retry_condition=capacity_available`、要求または容量の変更が必要なら `change_request_or_capacity` を返す。取消・期限切れの終了コードはそれぞれ 130・124。
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。

@@ -195,22 +195,21 @@ impl SharedBudget {
             }
         }
         if bytes > free {
-            if protected {
-                return Err(io::Error::other(format!(
-                    "shared TIR host pool priority {:?} requested {bytes} bytes, {free} available of {}",
-                    self.admission.priority, self.capacity
-                )));
-            }
-            return Err(io::Error::other(format!(
-                "shared TIR {} pool requested {bytes} bytes, {free} available of {}",
-                match self.dir.file_name().and_then(|n| n.to_str()) {
+            let higher_reserves: u64 = self.admission.reserved_bytes[self.admission.priority as usize..].iter().sum();
+            return Err(io::Error::other(super::PoolCapacityError {
+                pool: match self.dir.file_name().and_then(|n| n.to_str()) {
                     Some("pgm1-device-pool-v1") => "device",
                     Some("pgm1-scratch-pool-v1") => "scratch",
                     Some("pgm1-retained-pool-v1") => "retained",
                     _ => "host",
                 },
-                self.capacity
-            )));
+                priority: protected.then_some(self.admission.priority),
+                requested_bytes: bytes,
+                resulting_lease_bytes: recorded,
+                available_bytes: free,
+                capacity_bytes: self.capacity,
+                priority_limit_bytes: self.capacity - higher_reserves,
+            }));
         }
         self.check_wait()?;
         let mut record = Builder::new().prefix("lease-").tempfile_in(&self.dir)?;
@@ -253,7 +252,10 @@ mod tests {
         assert!(court.reserve(1).is_err());
         drop((court_lease, new_lease, ongoing_lease, panel_lease));
         drop(panel.reserve(77).unwrap());
-        assert!(panel.reserve(78).is_err());
+        let err = panel.reserve(78).unwrap_err();
+        let refusal = err.get_ref().unwrap().downcast_ref::<crate::shared_pool::PoolCapacityError>().unwrap();
+        assert_eq!(refusal.priority, Some(HostPriority::Panel));
+        assert_eq!((refusal.resulting_lease_bytes, refusal.available_bytes, refusal.priority_limit_bytes), (78, 77, 77));
         drop(court.reserve(100).unwrap());
         {
             let start = std::sync::Barrier::new(2);
