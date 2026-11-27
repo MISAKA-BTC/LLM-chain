@@ -1,0 +1,75 @@
+{
+  "plain": {
+    "plan": {
+      "decisions": 1,
+      "prediction_read_bytes": 7568097280,
+      "prefill_read_bytes": 55566139392,
+      "prefix_positions": 8,
+      "served_from_cache_bytes": 0,
+      "total_read_bytes": 63134236672
+    },
+    "observed_projection_read_bytes": 63134236672,
+    "observed_cache_bytes": 0
+  },
+  "static_prefix": {
+    "plan": {
+      "decisions": 1,
+      "prediction_read_bytes": 7534542848,
+      "prefill_read_bytes": 55297703936,
+      "prefix_positions": 8,
+      "served_from_cache_bytes": 301989888,
+      "total_read_bytes": 62832246784
+    },
+    "observed_projection_read_bytes": 62832246784,
+    "observed_cache_bytes": 301989888
+  },
+  "rotating_layer": {
+    "plan": {
+      "decisions": 1,
+      "prediction_read_bytes": 7568097280,
+      "prefill_read_bytes": 45294354432,
+      "prefix_positions": 8,
+      "served_from_cache_bytes": 10271784960,
+      "total_read_bytes": 52862451712
+    },
+    "observed_projection_read_bytes": 52862451712,
+    "observed_cache_bytes": 10271784960
+  },
+  "maximum_decode": {
+    "plan": {
+      "decisions": 1024,
+      "prediction_read_bytes": 7749731614720,
+      "prefill_read_bytes": 0,
+      "prefix_positions": 0,
+      "served_from_cache_bytes": 0,
+      "total_read_bytes": 7749731614720
+    },
+    "observed_projection_read_bytes": 7749731614720,
+    "observed_cache_bytes": 0
+  },
+  "scope": "Header-only logical projection reads under fixed QF1 scheduling, separately checked against real 8B runs. Numerical execution without retry. Excludes filesystem caching, opening the artifact, gathered rows and KV I/O.",
+  "short_final_chunk": {
+    "input_ids": [
+      151644,
+      8948,
+      198,
+      40
+    ],
+    "output_ids": [
+      220,
+      66546
+    ],
+    "prefill_batch": 2,
+    "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+    "plan": {
+      "decisions": 2,
+      "prediction_read_bytes": 15136194560,
+      "prefill_read_bytes": 19125338112,
+      "prefix_positions": 3,
+      "served_from_cache_bytes": 1711964160,
+      "total_read_bytes": 34261532672
+    },
+    "observed_projection_read_bytes": 34261532672,
+    "observed_cache_bytes": 1711964160
+  }
+}

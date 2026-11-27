@@ -569,6 +569,11 @@ pub struct TirResidencyArithmeticV1 {
     pub fifth_bytes: u64,
     /// Dense weight bytes served by projection tiles instead of pinning.
     pub projection_bytes: u64,
+    /// Projection storage belonging to per-layer instances.
+    pub layered_projection_bytes: u64,
+    /// Sum of cacheable projection prefixes over all layer owners. For a
+    /// rotating slab these owners reuse the same physical storage.
+    pub layered_projection_prefix_bytes: u64,
     /// Single shared staging allocation under an explicit streamed weight budget.
     pub projection_tile_bytes: u64,
     /// Authenticated complete projection rows retained within the same weight budget.

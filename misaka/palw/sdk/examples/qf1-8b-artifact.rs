@@ -92,6 +92,31 @@ impl<'a> PlanOptions<'a> {
     }
 }
 
+/// Fixed QF1 visits every per-layer projection once per position and visits
+/// the non-layered output head only when predicting. A layer slab is cold on
+/// the first position of each prefix chunk, then shared within that chunk.
+fn projection_read_estimate(
+    p: &misaka_palw_tir_exec::tiers::TirResidencyArithmeticV1, policy: TirResidencyPolicyV1,
+    prompt: u32, decisions: u32, batch: u32,
+) -> serde_json::Value {
+    let prefix = u64::from(prompt - 1);
+    let decisions = u64::from(decisions);
+    let (prefix_hits, decision_hits) = match policy {
+        TirResidencyPolicyV1::LayerCachedBytes { .. } => {
+            let repeated = prefix - prefix.div_ceil(u64::from(batch));
+            (repeated * p.layered_projection_prefix_bytes, 0)
+        }
+        _ => (prefix * p.layered_projection_prefix_bytes, decisions * p.projection_cache_bytes),
+    };
+    let prefix_reads = prefix * p.layered_projection_bytes - prefix_hits;
+    let decision_reads = decisions * p.projection_bytes - decision_hits;
+    json!({
+        "decisions":decisions, "prefix_positions":prefix, "prefill_read_bytes":prefix_reads,
+        "prediction_read_bytes":decision_reads,"total_read_bytes":prefix_reads + decision_reads,
+        "served_from_cache_bytes":prefix_hits + decision_hits
+    })
+}
+
 /// Size an Original from the validated fixed-scale header without reading payload bytes.
 fn plan(
     path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<'_>, config: Option<&RuntimeConfig>,
@@ -162,6 +187,7 @@ fn plan(
         let quote = quote.checked_add(workspace).ok_or("verifier projection workspace overflow")?;
         let required = budget.checked_add(quote).ok_or("verifier host reservation overflow")?;
         Some(json!({
+            "projection_logical_io":projection_read_estimate(&placement, policy, prompt, answer_len, batch),
             "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
             "scratch_file_bytes":scratch_kv, "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host.get())),
             "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
@@ -215,6 +241,7 @@ fn plan(
         "{}",
         json!({
             "scope":"qf1_original_capacity","gpu_required":config.is_some_and(|c|c.gpu_required),"configured_retention":configured,"verification":verifier,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
+            "projection_logical_io_at_limit":projection_read_estimate(&placement, policy, prompt, limit, batch),
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "spare_weight_bytes_before_composites":placement.spare_weight_bytes(budget),"projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,

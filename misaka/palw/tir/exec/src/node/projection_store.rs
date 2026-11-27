@@ -78,6 +78,9 @@ impl ProjectionStore {
             let t = &tiers.params[j as usize];
             let bytes = t.instance_bytes.checked_mul(t.instances.len() as u64).ok_or("projection extent overflow")?;
             a.projection_bytes = a.projection_bytes.checked_add(bytes).ok_or("projection total overflow")?;
+            if p.params[j as usize].per_layer {
+                a.layered_projection_bytes = a.layered_projection_bytes.checked_add(bytes).ok_or("layer projection extent overflow")?;
+            }
             a.pinned_bytes = a.pinned_bytes.checked_sub(bytes).ok_or("invalid projection placement")?;
             a.pinned_instances -= t.instances.len() as u32;
             a.floor_bytes = a.floor_bytes.checked_sub(bytes).ok_or("invalid projection floor")?;
@@ -121,6 +124,9 @@ impl ProjectionStore {
                     }
                 }
             }
+            // Each owner's prefix is bounded by that owner's selected instance
+            // bytes; their sum fits the checked total layered projection extent.
+            a.layered_projection_prefix_bytes = owners.iter().filter(|(layer, _)| layer.is_some()).map(|(_, bytes)| *bytes).sum();
             a.projection_cache_bytes = owners.into_values().max().unwrap_or(0);
             return Ok(ProjectionPlacement { params: selected, prefixes, layer_bytes: Some(a.projection_cache_bytes) });
         }
@@ -140,6 +146,7 @@ impl ProjectionStore {
                         prefixes.insert((j, layer), usize::try_from(bytes).map_err(|_| "projection cache exceeds address space")?);
                         remaining -= bytes;
                         a.projection_cache_bytes += bytes;
+                        if layered { a.layered_projection_prefix_bytes += bytes; }
                     }
                 }
             }
@@ -226,6 +233,8 @@ mod tests {
             let policy = TirResidencyPolicyV1::LayerCachedBytes { budget_bytes: 4096, cache_bytes: limit };
             let placement = ProjectionStore::placement(&p, &tiers, &mut a, policy).unwrap();
             assert_eq!(a.projection_bytes, 128);
+            assert_eq!(a.layered_projection_bytes, 128);
+            assert_eq!(a.layered_projection_prefix_bytes, 4 * slab);
             assert_eq!(a.projection_cache_bytes, slab);
             let allocated = ProjectionStore::allocate(placement, a.projection_tile_bytes).unwrap();
             assert_eq!(allocated.layer_cache.unwrap().into_inner().unwrap().data.len() as u64, slab);

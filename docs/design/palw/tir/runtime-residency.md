@@ -751,3 +751,14 @@ connection starts empty. Older peers continue sending the complete vector.
 The transport report counts actual request bytes and records skipped
 payload bytes as `activation_bytes_omitted`.
 [Same-ticket 8B transfer measurements](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
+
+For the fixed QF1 program, the header plan estimates logical projection
+weight reads before opening payloads. `projection_logical_io_at_limit`
+assumes the full generation limit. With an externally known answer length,
+`verification.projection_logical_io` uses that length. The estimate covers
+prefix and prediction positions separately, including the output head only
+at predictions. Permanently placed row prefixes serve every matching visit.
+A rotating layer slab serves repeated visits within each prefix chunk.
+These figures exclude retries, gathered rows, artifact authentication and
+KV traffic. Physical storage I/O also depends on the OS page cache.
+[Header estimates compared to measured projection reads](../../../evidence/palw/pgm1-qf1-runtime/projection-io-plan.json)
