@@ -16145,6 +16145,10 @@ fn apply_palw_transition_v7_inner(
         extras,
     )?;
     let private_qf1_court = match private_qf1_court {
+        Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => {
+            common_admission::apply_review(&mut builder, parent.last_point().map(|p| p.block), ctx, *case)?;
+            None
+        }
         Some(Qf1TerminalUpdate::ModelSafety(control)) if extras.private_common_admission => {
             common_admission::apply_safety(&mut builder, ctx, &control)?;
             None
@@ -23655,7 +23659,7 @@ fn apply_attempt(
     }
     let class = builder.state.classes.get(&attempt.class_id).ok_or(PalwStateV2Error::MissingClass(attempt.class_id))?;
     if matches!(class.status, PalwClassStatusV2::Frozen { .. })
-        || (builder.extras.private_common_admission && !builder.state.common_model_authorized(attempt.class_id)) {
+        || (builder.extras.private_common_admission && !builder.state.common_model_mining_authorized(attempt.class_id, ctx.daa_score)) {
         return Err(PalwStateV2Error::FrozenClass(attempt.class_id));
     }
     // This legacy claim path has no wide reader/court adapter. It must refuse

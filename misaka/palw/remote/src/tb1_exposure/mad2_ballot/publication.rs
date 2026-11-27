@@ -21,6 +21,54 @@ fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
     Ok(body)
 }
 
+impl AdmissionRoster<'_> {
+    /// Assemble the separate case-control quorum against the current native enrollment.
+    pub fn retirement_review_payload(
+        &self,
+        native: &dyn ConsensusApi,
+        enrollment: &AdmissionEnrollment,
+        terms: &mad2_admission::review::Terms,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        let epoch = stable_import_epoch(native)?;
+        let parent = native.get_sink();
+        let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
+            .ok_or_else(|| invalid("missing BMR1 review authority"))?;
+        if terms.parent != parent || authority.block != enrollment.accepting_block
+            || authority.marker != enrollment.authorized_marker || authority.marker != self.commitment(enrollment.max_roster)?
+        {
+            return Err(invalid("review differs from the current enrollment or parent"));
+        }
+        if rows.len() < self.keys.len() - self.fault_budget as usize || rows.len() > self.keys.len() {
+            return Err(invalid("invalid review quorum size"));
+        }
+        let mut payload = mad2_admission::review::TAG.to_vec();
+        borsh::to_writer(&mut payload, terms)?;
+        payload.extend_from_slice(&self.epoch.to_be_bytes());
+        payload.extend_from_slice(&self.fault_budget.to_be_bytes());
+        for key in self.keys {
+            payload.extend_from_slice(key.as_slice());
+        }
+        payload.extend_from_slice(parent.as_byte_slice());
+        payload.push(1);
+        let message = terms.message(self.network(), authority);
+        let mut previous = None;
+        for row in rows {
+            let key = self.keys.get(row.slot as usize).ok_or_else(|| invalid("review slot outside assigned roster"))?;
+            if previous.is_some_and(|slot| slot >= row.slot) || ml_dsa_65::verify(key, &message, terms.action.domain(), row.signature).is_err() {
+                return Err(invalid("invalid review signature or slot order"));
+            }
+            payload.extend_from_slice(&row.slot.to_be_bytes());
+            payload.extend_from_slice(row.signature.as_slice());
+            previous = Some(row.slot);
+        }
+        if native.get_sink() != parent || stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(payload)
+    }
+}
+
 impl OpenProposal<'_> {
     pub fn assigned_quorum_payload(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<Vec<u8>> {
         self.quorum_marker(vote, rows)?;

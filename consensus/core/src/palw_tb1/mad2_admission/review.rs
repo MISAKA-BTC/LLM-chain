@@ -92,7 +92,7 @@ pub struct Context {
 }
 
 impl Context {
-    fn admits(&self, terms: Terms, daa: u64) -> bool {
+    pub(crate) fn admits(&self, terms: Terms, daa: u64) -> bool {
         if self.retired || (self.model, self.artifact) != (terms.model, terms.artifact) || !terms.follows(self.previous, daa) {
             return false;
         }

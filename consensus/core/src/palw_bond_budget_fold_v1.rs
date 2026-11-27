@@ -2481,7 +2481,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
                 };
                 let eligible_capital = |model: &Hash64, capital: u128| {
                     if common_admission {
-                        return if state.common_model_authorized(*model) { capital } else { 0 };
+                        return if state.common_model_mining_authorized(*model, now) { capital } else { 0 };
                     }
                     let class =
                         if state.class(model).is_some() { Some(*model) } else { state.model_line(model).map(|line| line.class_id) };

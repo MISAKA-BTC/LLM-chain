@@ -53,6 +53,18 @@ impl NativeWireScanV1 for ModelClass {
         }
     }
 }
+use crate::palw_tb1::mad2_admission::review;
+impl NativeWireScanV1 for review::Action {
+    fn scan_native_wire_v1<R: std::io::Read>(frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        match frame.byte()? {
+            0 => Ok(NativeWireShapeV1::default()),
+            1 => Hash64::scan_native_wire_v1(frame),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unknown BMR1 review action")),
+        }
+    }
+}
+wire_struct!(review::Terms; review::Action, Hash64, Hash64, Hash64, Hash64, Option<Hash64>, u64, u64);
+wire_struct!(review::Record; review::Terms, Hash64);
 wire_struct!(Proposal; Hash64, Hash64, Hash64, ModelClass, ModelClass, Hash64, u64, u64, u64);
 wire_struct!(crate::palw_bmr1::Source; PalwBondKeyV2, Hash64, u64, u64);
 impl NativeWireScanV1 for crate::palw_bmr1::Purpose {
@@ -118,6 +130,8 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unallocated TB1 Court row key");
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
+        b'Y' => review::Record::scan_native_wire_v1(frame),
+        b'y' => Hash64::scan_native_wire_v1(frame),
         b'u' => <(Hash64, Hash64, u64, bool, Hash64)>::scan_native_wire_v1(frame),
         b'J' => <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame),
         b'j' => AdmissionProposal::scan_native_wire_v1(frame),
@@ -154,6 +168,7 @@ pub enum Qf1TerminalUpdate {
     AdmissionAuthority(AdmissionAuthorityReceipt),
     CommonAuthority { receipt: AdmissionAuthorityReceipt, genesis_models: Vec<(Hash64, Hash64)> },
     AdmissionOpening(Proposal),
+    RetirementReview(Box<review::AuthorizedReview>),
     ModelSafety(crate::palw_tb1::mad2_admission::control::Control),
     CommonOpening(Box<AdmissionProposal>),
     CommonDecision(Box<AdmissionDecision>),

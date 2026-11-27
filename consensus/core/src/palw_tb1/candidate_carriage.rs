@@ -48,7 +48,7 @@ pub fn admission_transition_tag(transactions: &[Transaction], mad2_assigned: boo
         .filter_map(|tx| tx.payload.first_chunk::<8>())
         .filter(|tag| {
             TRANSITION_TAGS.contains(tag)
-                || (common && [super::mad2_admission::PROPOSAL_TAG, super::mad2_admission::QUORUM_TAG, super::mad2_admission::control::TAG].contains(tag))
+                || (common && [super::mad2_admission::PROPOSAL_TAG, super::mad2_admission::QUORUM_TAG, super::mad2_admission::control::TAG, super::mad2_admission::review::TAG].contains(tag))
                 || (mad2_assigned
                     && [
                         super::mad2_authority::TAG,

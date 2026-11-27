@@ -121,11 +121,11 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         let attempted = publish(&mut rig, vec![wrong.evidence_payload().unwrap(), candidate.clone()]).await;
         assert!(OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &wrong, attempted).is_err());
     }
-    for (generation, decision) in [(1, Vote::No), (2, Vote::Yes)] {
+    for (generation, decision) in [(1, Vote::No), (2, Vote::Yes), (3, Vote::Yes)] {
         let proposal = AdmissionProposal {
             generation,
             proposal_id: Hash64::from_u64_word(22 + generation),
-            measurement_ref: (generation == 1).then_some(Hash64::from_u64_word(810)),
+            measurement_ref: (generation != 2).then_some(Hash64::from_u64_word(810)),
             ..proposal
         };
         let anchor = publish(&mut rig, vec![proposal.evidence_payload().unwrap(), candidate.clone()]).await;
@@ -140,6 +140,15 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         assert!(ballot.assigned_quorum_payload(decision, &rows[..2]).is_err());
         let block = publish(&mut rig, vec![ballot.assigned_quorum_payload(decision, &rows).unwrap()]).await;
         assert_eq!(ballot.read_quorum(rig.api().as_ref(), block, block, decision, &rows).unwrap(), decision);
+        if generation == 3 {
+            let (_, state) = rig.chain.tip_state();
+            assert_eq!(state.effective_common_admission(identity.class).unwrap().proposal, proposal);
+            assert_eq!(state.moe3_market(identity.class), Some(MarketAmounts::at_registration()));
+            let lot = state.bmr1_registrant_lot(identity.class).unwrap();
+            assert_eq!(state.bmr1_source(lot.funding).unwrap().sequence, lot.index);
+            assert_eq!(state.bmr1_retirement_lot_scope(identity.class, 1).unwrap().count, 1);
+            continue;
+        }
         publish(&mut rig, vec![request.clone()]).await;
         let (_, prior) = rig.chain.tip_state();
         let effect = publish(&mut rig, vec![]).await;
@@ -172,4 +181,65 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
             assert_eq!(reopened.bmr1_registrant_lot(identity.class), Some(lot));
         }
     }
+
+    use kaspa_consensus_core::palw_tb1::mad2_admission::review;
+    let mut predecessor = None;
+    let mut deadline = 0;
+    for sequence in 1..=3 {
+        let (parent, before) = rig.chain.tip_state();
+        let now = before.last_point().unwrap().daa_score;
+        let action = if sequence == 2 {
+            review::Action::Reject { opening: predecessor.unwrap() }
+        } else {
+            deadline = now + if sequence == 3 { 4 } else { 40 };
+            review::Action::Open
+        };
+        let terms = review::Terms {
+            action,
+            model: genesis_model,
+            artifact: root,
+            case_id: Hash64::from_u64_word(if sequence == 3 { 802 } else { 801 }),
+            parent,
+            predecessor,
+            sequence,
+            deadline,
+        };
+        let signatures = keys[..3]
+            .iter()
+            .map(|key| {
+                ml_dsa_65::sign(&key.signing_key, &terms.message(rig.domain.as_bytes(), authority), action.domain(), [24; 32]).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let rows = signatures
+            .iter()
+            .enumerate()
+            .map(|(slot, signature)| AdmissionSignature { slot: slot as u32, signature })
+            .collect::<Vec<_>>();
+        assert!(roster.retirement_review_payload(rig.api().as_ref(), &enrollment, &terms, &rows[..2]).is_err());
+        let payload = roster.retirement_review_payload(rig.api().as_ref(), &enrollment, &terms, &rows).unwrap();
+        let block = publish(&mut rig, vec![payload]).await;
+        let (_, after) = rig.chain.tip_state();
+        assert_eq!(after.retirement_review(genesis_model), Some(review::Record { terms, block }));
+        assert!(after.common_model_authorized(genesis_model));
+        assert_eq!(after.common_model_mining_authorized(genesis_model, after.last_point().unwrap().daa_score), sequence == 2);
+        let (_, delta) = rig.vp().palw_state_v2_store.read().delta_of(block).unwrap();
+        let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&after, &delta, &rig.bundle.state).unwrap();
+        assert_eq!(restored.state_root(), before.state_root());
+        predecessor = Some(block);
+    }
+    for _ in 0..16 {
+        if rig.chain.tip_state().1.last_point().unwrap().daa_score >= deadline {
+            break;
+        }
+        publish(&mut rig, vec![]).await;
+    }
+    let (_, expired) = rig.chain.tip_state();
+    let now = expired.last_point().unwrap().daa_score;
+    assert!(now >= deadline && expired.common_model_mining_authorized(genesis_model, now));
+    let checkpoint = dir.path().join("expired-review");
+    rig.api().checkpoint_database(&checkpoint);
+    let cold = stable_panel::reopen_checkpoint(&rig.config, &checkpoint);
+    let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
+    assert_eq!(reopened.retirement_review(genesis_model), expired.retirement_review(genesis_model));
+    assert_eq!(reopened.state_root(), expired.state_root());
 }

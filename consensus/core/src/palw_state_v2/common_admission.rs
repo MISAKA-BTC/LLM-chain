@@ -4,7 +4,33 @@ use super::*;
 use crate::palw_model_market_v1::moe3::MarketAmounts;
 use crate::palw_tb1::mad2_admission::{self, AdmissionDecision, AdmissionProposal};
 
+use crate::palw_tb1::mad2_admission::review;
+
+// Bound for the isolated MAD2CM1 profile, in DAA units.
+const PRIVATE_REVIEW_LIMIT: u64 = 64;
+
 impl PalwChainStateV2 {
+    pub fn retirement_review(&self, model: Hash64) -> Option<review::Record> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'Y', &model.as_bytes()))
+    }
+
+    fn review_context(&self, terms: &review::Terms) -> Option<review::Context> {
+        let model = terms.model;
+        self.moe3_market(model)?;
+        Some(review::Context {
+            model,
+            artifact: self.class(&model)?.artifact_root,
+            retired: self.model_line(&model).is_some_and(|line| line.retired_daa.is_some()),
+            previous: self.retirement_review(model),
+            case_opening: self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'y', &terms.case_id.as_bytes())),
+            max_review_daa: PRIVATE_REVIEW_LIMIT,
+        })
+    }
+
+    pub fn common_model_mining_authorized(&self, model: Hash64, daa: u64) -> bool {
+        self.common_model_authorized(model) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
+    }
+
     fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
         let model = control.model;
         if self.class(&model)?.artifact_root != control.artifact {
@@ -82,14 +108,13 @@ impl PalwChainStateV2 {
         crate::palw_tb1::candidate_carriage::admission_transition_tag(txs, true, true).ok()??;
         let authority = self.mad2_admission_authority()?;
         let route = self.kernel_route.as_ref()?;
-        if let Some((control, marker)) = mad2_admission::control::verify(
-            txs,
-            network,
-            authority,
-            authority.policy,
-            self.last_point()?.block,
-            daa,
-        ) {
+        if let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms))
+        {
+            return Some((case.marker(), Qf1TerminalUpdate::RetirementReview(Box::new(case))));
+        }
+        if let Some((control, marker)) =
+            mad2_admission::control::verify(txs, network, authority, authority.policy, self.last_point()?.block, daa)
+        {
             self.safety_next(&control)?;
             return Some((marker, Qf1TerminalUpdate::ModelSafety(control)));
         }
@@ -214,6 +239,29 @@ pub(super) fn record_decision(
         )?;
     }
     builder.write_kernel_row(TABLE, key(b'k', &point.block.as_bytes()), Some(borsh::to_vec(&vote).expect("bounded ballot")))
+}
+
+pub(super) fn apply_review(
+    builder: &mut TransitionBuilder<'_>,
+    parent: Option<Hash64>,
+    point: &PalwBlockContextV2,
+    case: review::AuthorizedReview,
+) -> Result<(), PalwStateV2Error> {
+    let record = case.record(point.block);
+    let terms = record.terms;
+    if parent != Some(terms.parent)
+        || !builder.state.review_context(&terms).is_some_and(|context| context.admits(terms, point.daa_score))
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("retirement review predecessor changed"));
+    }
+    if terms.action == review::Action::Open {
+        builder.write_kernel_row(
+            TABLE,
+            key(b'y', &terms.case_id.as_bytes()),
+            Some(borsh::to_vec(&point.block).expect("fixed block")),
+        )?;
+    }
+    builder.write_kernel_row(TABLE, key(b'Y', &terms.model.as_bytes()), Some(borsh::to_vec(&record).expect("bounded review")))
 }
 
 pub(super) fn apply_safety(
