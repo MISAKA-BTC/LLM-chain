@@ -59,6 +59,10 @@ M1 Max・Metal heap 8 MiB で 2 入力・計 8 位置の全語彙 logits を照�
 
 共有ページを使う Metal Panel で、固定済みの CPU 原本から両系列 1 件ずつの HEX64 採掘入力を独立再実行した。どちらも全位置の Trace、生成列、Readout、四 Root・Ticket が一致し、別プロセスがモデル重みなしで End を検査した。[モデル別の Ticket・開示サイズ・転送量](../../../evidence/palw/pgm1-common-runtime/metal-shared-framed-panel.json)
 
+SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予算内に保持できる。モデルを開いて各重みを認証する走査中に、保持可能な完全な行をコピーする。固定の常駐重み、選択 expert の領域、読み込み中の領域、ステージングを先に確保するため、指定したキャッシュ上限に対して実際の割当がゼロになる場合もある。候補試験は CPU 生成側と Panel にそれぞれ `--producer-projection-cache-bytes`・`--panel-projection-cache-bytes` を指定できる。
+
+8 位置の全語彙 logits 試験で、SmolLM2 は総重み予算 128 MiB のうち 16,777,152 B を保持し、推論中の投影読み出しを 134,217,216 B 削減した。Mixtral は 128 MiB では投影キャッシュへの割当がゼロ、256 MiB では 16,776,960 B を保持して 134,215,680 B 削減した。いずれも CPU の全整数 logits と一致した。数値は executor が要求した読み出しで、物理 SSD の I/O は別の測定値である。[配置予算・読み出しと出力の照合結果](../../../evidence/palw/pgm1-common-runtime/hybrid-decoder-projection-cache.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。

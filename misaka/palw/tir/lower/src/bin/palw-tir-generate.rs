@@ -54,6 +54,9 @@ struct Args {
     /// Bound managed weight storage using the node pager (requires feature node-runtime).
     #[arg(long)]
     weight_budget_bytes: Option<std::num::NonZeroU64>,
+    /// Use up to this many bytes of the weight budget for reusable projection rows.
+    #[arg(long, requires = "weight_budget_bytes")]
+    projection_cache_bytes: Option<u64>,
     /// Keep row-addressable tensors below this size resident. Zero pages all eligible rows.
     #[arg(long, requires = "weight_budget_bytes")]
     pin_below_bytes: Option<u64>,
@@ -296,8 +299,11 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
             if let Some(bytes) = a.pin_below_bytes {
                 tiers.pin_below_bytes = bytes;
             }
-            let policy =
-                a.weight_budget_bytes.map_or(TirResidencyPolicyV1::PageCache, |b| TirResidencyPolicyV1::StreamedBytes(b.get()));
+            let policy = match (a.weight_budget_bytes, a.projection_cache_bytes) {
+                (Some(budget), Some(cache_bytes)) => TirResidencyPolicyV1::HybridBytes { budget_bytes: budget.get(), cache_bytes },
+                (Some(budget), None) => TirResidencyPolicyV1::StreamedBytes(budget.get()),
+                (None, _) => TirResidencyPolicyV1::PageCache,
+            };
             let model = if a.publish_job.is_some() {
                 TirArtifactV1::open_authenticated_with_rules(
                     &a.artifact,
@@ -368,6 +374,8 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
             result["weights"] = serde_json::json!({
                 "budget_bytes": budget.get(), "pinned_bytes": stats.pinned_bytes, "floor_bytes": stats.floor_bytes,
                 "projection_read_bytes": stats.projection_read_bytes, "routed_read_bytes": stats.routed_bytes_read,
+                "projection_cache_limit_bytes": a.projection_cache_bytes, "projection_cache_bytes": stats.projection_cache_bytes,
+                "projection_served_from_cache_bytes": stats.projection_served_from_cache_bytes,
                 "pin_below_bytes": tiers.pin_below_bytes, "routed_hits": stats.hits, "routed_misses": stats.misses,
                 "routed_evictions": stats.evictions, "routed_capacity_bytes": stats.routed_capacity_bytes,
                 "resident_routed_bytes": stats.resident_routed_bytes, "whole_reads": stats.whole_reads

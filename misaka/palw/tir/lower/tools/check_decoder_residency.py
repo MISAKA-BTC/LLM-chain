@@ -1346,6 +1346,18 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         result = generate("--sequences", sequences, "--logits-out", path, "--integer-logits", *flags)
         assert result["encoding"] == "i64le" and path.stat().st_size == 8 * 64 * 8
         logits.append(digest(path))
+    # A cache request at the weight floor may shrink to zero. Increasing the
+    # same budget must allow reusable rows without changing any vocabulary lane.
+    for budget in (floor, artifact.stat().st_size + (1 << 20)):
+        cached = generate("--sequences", sequences, "--logits-out", path, "--integer-logits", *tiers,
+                          "--weight-budget-bytes", budget, "--projection-cache-bytes", 16384)
+        weights = cached["weights"]
+        assert weights["projection_cache_limit_bytes"] == 16384 and 0 <= weights["projection_cache_bytes"] <= 16384
+        if budget == floor:
+            assert weights["projection_cache_bytes"] == weights["projection_served_from_cache_bytes"] == 0
+        else:
+            assert weights["projection_cache_bytes"] > 0 and weights["projection_served_from_cache_bytes"] > 0
+        assert digest(path) == logits[0]
     assert logits[0] == logits[1] and runs[0]["records"] == runs[1]["records"]
     assert runs[1]["weights"]["whole_reads"] == 0
     if model.name == "mixtral":

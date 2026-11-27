@@ -1,0 +1,110 @@
+{
+  "scope": "M1 Max. Eight real teacher-forced positions per model. Cache occupies part of a fixed host weight budget (128 MiB Dense, 256 MiB MoE); counters reflect projection reads issued by the executor, not physical SSD reads.",
+  "runtime_sha256": "1a3c4d20a81a4df2422edb974a6a8d05319402c61fb70c43a78a258b009c2e9e",
+  "models": [
+    {
+      "model": "dense",
+      "model_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "input_sha256": "12d59b751113d8e876f8dd82b954c7c697bcd305caaf54a5964daac68b568955",
+      "integer_logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "positions": 8,
+      "weight_budget_bytes": 134217728,
+      "projection_cache_limit_bytes": 16777216,
+      "projection_cache_bytes": 16777152,
+      "projection_reads_saved_bytes": 134217216
+    },
+    {
+      "model": "moe",
+      "model_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "input_sha256": "a2fdc26ac7ac8b68a326178dec04cf1b51472eaf9d897f283fd7d2fdf6ec9f1b",
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2",
+      "positions": 8,
+      "layouts": [
+        {
+          "projection_cache_limit_bytes": 0,
+          "weights": {
+            "budget_bytes": 268435456,
+            "floor_bytes": 90859512,
+            "pin_below_bytes": 1048576,
+            "pinned_bytes": 7914872,
+            "projection_cache_bytes": 0,
+            "projection_cache_limit_bytes": 0,
+            "projection_read_bytes": 258088960,
+            "projection_served_from_cache_bytes": 0,
+            "resident_routed_bytes": 156672000,
+            "routed_capacity_bytes": 247110280,
+            "routed_evictions": 0,
+            "routed_hits": 282,
+            "routed_misses": 102,
+            "routed_read_bytes": 156672000,
+            "whole_reads": 0
+          },
+          "metal": {
+            "answered_calls": 736,
+            "batched_projections": 384,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 1282050,
+            "gemv_aliased_weight_bytes": 257843200,
+            "gpu_time_ns": 26518005,
+            "history_copy_bytes": 340,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 609028488,
+            "peak_allocated_bytes": 4161536,
+            "peak_reserved_bytes": 4161536,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 11034064,
+            "shared_weights_requested": true,
+            "timed_commands": 739,
+            "value_dispatches": 8,
+            "weight_copy_bytes": 589826050
+          }
+        },
+        {
+          "projection_cache_limit_bytes": 16777216,
+          "weights": {
+            "budget_bytes": 268435456,
+            "floor_bytes": 90859512,
+            "pin_below_bytes": 1048576,
+            "pinned_bytes": 7914872,
+            "projection_cache_bytes": 16776960,
+            "projection_cache_limit_bytes": 16777216,
+            "projection_read_bytes": 123873280,
+            "projection_served_from_cache_bytes": 134215680,
+            "resident_routed_bytes": 156672000,
+            "routed_capacity_bytes": 230333320,
+            "routed_evictions": 0,
+            "routed_hits": 282,
+            "routed_misses": 102,
+            "routed_read_bytes": 156672000,
+            "whole_reads": 0
+          },
+          "metal": {
+            "answered_calls": 728,
+            "batched_projections": 384,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 1282050,
+            "gemv_aliased_weight_bytes": 176302080,
+            "gpu_time_ns": 26189185,
+            "history_copy_bytes": 340,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 690569608,
+            "peak_allocated_bytes": 8290304,
+            "peak_reserved_bytes": 8290304,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 11034064,
+            "shared_weights_requested": true,
+            "timed_commands": 731,
+            "value_dispatches": 8,
+            "weight_copy_bytes": 671367170
+          }
+        }
+      ]
+    }
+  ]
+}

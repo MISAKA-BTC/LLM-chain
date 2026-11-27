@@ -100,6 +100,9 @@ def measure(args, work):
     if args.eos is not None:
         common += ["--eos", str(args.eos)]
     producer_options = [] if args.producer_weight_bytes is None else ["--weight-budget-bytes", str(args.producer_weight_bytes)]
+    if args.producer_projection_cache_bytes is not None:
+        require(args.producer_weight_bytes is not None, "producer projection cache requires a weight budget")
+        producer_options += ["--projection-cache-bytes", str(args.producer_projection_cache_bytes)]
     description = json.loads(subprocess.check_output([*common, *producer_options, "--describe-decoder"]))
     require(description["digest"] == args.spec, "candidate decoder differs from pinned specification")
     require(description["tokenizer_id"] == tokenizer_id, "candidate tokenizer differs from artifact")
@@ -142,6 +145,8 @@ def measure(args, work):
         require(producer_weights and producer_weights["budget_bytes"] == args.producer_weight_bytes,
                 "producer did not use the requested weight placement")
     options = ["--weight-budget-bytes", str(args.panel_weight_bytes), "--open-trace-tile", f"{selected},{position},{tile}"]
+    if args.panel_projection_cache_bytes is not None:
+        options += ["--projection-cache-bytes", str(args.panel_projection_cache_bytes)]
     if args.metal_buffer_bytes is not None:
         options += ["--metal-buffer-bytes", str(args.metal_buffer_bytes)]
     if args.metal_shared_weights:
@@ -162,6 +167,11 @@ def measure(args, work):
     # The replay worker compares each row to the submission and publishes its verified report.
     verified_hash = hashlib.sha256()
     replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
+    for role, weights, limit in (("producer", producer_weights, args.producer_projection_cache_bytes),
+                                 ("Panel", replay["weights"], args.panel_projection_cache_bytes)):
+        if limit is not None:
+            require(weights["projection_cache_limit_bytes"] == limit and 0 <= weights["projection_cache_bytes"] <= limit,
+                    f"{role} projection cache differs from requested limit")
     replay["records"] = opening_records
     if args.metal_buffer_bytes is not None:
         require(replay["metal"]["answered_calls"] > 0, "Metal did not execute any measured operations")
@@ -227,6 +237,7 @@ if __name__ == "__main__":
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC target in hex")
     parser.add_argument("--deadline-ms", type=int, help="apply this deadline separately to each publication worker")
     for role in ("producer", "panel"):
+        parser.add_argument(f"--{role}-projection-cache-bytes", type=int, help=f"retain projection rows inside the {role} weight budget")
         parser.add_argument(f"--{role}-output-bytes", type=int, help=f"limit total logical bytes published by the {role}")
     parser.add_argument("--retained-pool-directory", type=Path, help="shared ledger for both completed worker outputs")
     parser.add_argument("--retained-pool-bytes", type=int, help="logical retained payload capacity shared with other jobs")
