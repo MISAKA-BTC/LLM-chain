@@ -2062,6 +2062,9 @@ async fn exercise_prepared_exec_certificate(
         await_certificate_fixture_checkpoint(node, &block.header).await;
         assert!(txids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
         let (tip, state) = node.chain.tip_state();
+    let (_, before_original) = node.chain.tip_state();
+    let before_credit = (before_original.safe_weight(), before_original.safe_frontier(), before_original.settled_attempt_finals());
+    drop(before_original);
         assert_eq!(tip, block.hash());
         assert!(state.qf1_original_receipt(claim).is_none());
         assert!(state.qf1_panel_intake(close.hash(), tip).unwrap().next().is_none());
@@ -2134,6 +2137,13 @@ async fn exercise_prepared_exec_certificate(
         let source = Moe2AwardSource::from_transactions(block.transactions.iter()).unwrap();
         let check = node.vp().check_private_moe2_award_ticket(&parent, source);
         if losing_ticket_fixture() {
+    let assert_no_fow1_credit = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, work: Hash64| {
+        assert_eq!((state.safe_weight(), state.safe_frontier(), state.settled_attempt_finals()), before_credit);
+        assert!(!state.round_finals().1.values().any(|row| row.claim_id == original));
+        assert!(state.private_moe2_attempt_work(&correct_attempt).is_none());
+        assert!(state.private_moe2_work_claim(&work).is_none());
+        assert!(state.private_moe2_exec_settlement(&original).is_none());
+    };
             assert!(matches!(check, Err(PrivateMoe2AwardMalformed("QF1 Original Ticket misses the frozen EXEC target"))));
         } else {
             check.unwrap();
@@ -2213,7 +2223,10 @@ async fn exercise_prepared_exec_certificate(
             assert_ne!(*subject.id(), palw_certification_id_v1(&original));
             assert_ne!(*subject.id(), palw_kernel_claim_certification_id_v1(&original.as_bytes()));
             assert_ne!(*subject.id(), palw_native_certification_id_v39(&original));
-            fow1_subject = Some(subject);
+            assert_eq!(parent.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
+            assert_no_fow1_credit(&parent, key);
+            assert!(subject.certified_payment(&parent, &node.bundle.state, parent.last_point().unwrap().daa_score).is_none());
+            fow1_subject = Some((subject, key));
             peer_log!("TB1 native checked settlement binding for numerical work {key}");
         }
         let wrong_source = Moe2AwardSource::archived(Moe2AwardReference { attempt: wrong_attempt, ..source.reference });
@@ -2641,12 +2654,19 @@ async fn exercise_prepared_exec_certificate(
             assert!(admitted.bond_budget().unwrap().claim_row(&slot.reservation_key()).is_none());
             if native_court_expiry() == Some(CourtExpiry::Clear) {
                 accept_court_deadline(node, original, Qf1CourtOutcome::ReplayVerified, None).await;
-                if let Some(subject) = fow1_subject {
+                if let Some((subject, work)) = fow1_subject {
                     let (_, state) = node.chain.tip_state();
                     let now = state.last_point().unwrap().daa_score;
                     assert!(node.bundle.state.rfc0018_v1().is_some_and(|mirror| mirror.gate_c_at(now)));
                     assert!(!subject.is_security_certified(&state, &node.bundle.state, now));
-                    peer_log!("TB1 native ReplayVerified Original has no independent FOW1 certification");
+                    assert_no_fow1_credit(&state, work);
+                    assert!(subject.certified_payment(&state, &node.bundle.state, now).is_none());
+                    peer_log!("FOW1 Original {original} work {work}: Pending, replay approval and elapsed Court deadline gave no uncertified credit");
+                }
+                if let Some((subject, work)) = fow1_subject {
+                    assert_eq!(admitted.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
+                    assert_no_fow1_credit(&admitted, work);
+                    assert!(subject.certified_payment(&admitted, &node.bundle.state, approval.header.daa_score).is_none());
                 }
             }
             peer_log!("TB1 native replay original={} approval={}", original, approval.hash());
