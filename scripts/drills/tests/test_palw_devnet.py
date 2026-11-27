@@ -391,6 +391,26 @@ class DevnetTests(unittest.TestCase):
                         restore(home, image)
                     self.assertEqual(journal.read_bytes(), b'signed')
 
+    def test_monitored_build_stops_only_its_group_at_growth_limit(self):
+        import io
+        import signal
+        from contextlib import redirect_stderr
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from palw_devnet_volume import monitored_command
+
+        usage = [SimpleNamespace(free=n) for n in (100, 90, 89)]
+        worker = Mock(pid=123, returncode=None)
+        worker.wait.return_value = -signal.SIGKILL
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as lock, redirect_stderr(io.StringIO()) as output:
+            with patch('palw_devnet_volume.shutil.disk_usage', side_effect=usage), patch(
+                'palw_devnet_volume.subprocess.Popen', return_value=worker
+            ) as spawn, patch('palw_devnet_volume.os.killpg') as stop:
+                self.assertEqual(monitored_command(['cargo'], Path(tmp), 50, 10, lock), 1)
+                spawn.assert_called_once_with(['cargo'], start_new_session=True, pass_fds=(lock.fileno(),))
+                stop.assert_called_once_with(worker.pid, signal.SIGKILL)
+                self.assertEqual(json.loads(output.getvalue())['peakObservedGrowthBytes'], 11)
+
     def test_volume_admission_serializes_homes_and_checks_planned_growth(self):
         from palw_devnet_volume import volume_writer
         from types import SimpleNamespace
