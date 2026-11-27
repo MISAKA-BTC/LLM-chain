@@ -435,6 +435,8 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 候補試験の `core_readout` は、各試行の全判断・全 lane を規定順に並べた i32le の実バイト列を比較する。同じ長さ・SHA-256 の候補はバイト単位で照合する。SmolLM2-135M の 3 問・32 試行では、496 組のうち生成 token 列が一致したのは 156 組、Readout 全体が一致したのは 0 組だった。この標本から他の入力での衝突率や正しい Ticket の生成費用は決まらない。[試行別の判断数・バイト数・Readout digest](../../../evidence/palw/pgm1-common-runtime/core-readout-dense.json)
 
+同じ 32 試行で先頭から同一の入力 token が何位置続くかも調べた。SmolLM2 は延べ 3,274 入力位置に対して異なる prefix が 2,974 個あり、同一 prefix の再出現は固定ヘッダで 279 位置、challenge 内で 21 位置あった。`check_decoder_soak.py audit` の `prefill_prefixes` で追試できる。この数は因果的な前処理で共用できる入力の範囲を表し、KV を保持する費用や Ticket・Trace の生成時間を含まない。
+
 保存済みのジョブで同じ集計を再現するには、以下のコマンドを使う。指定した decoder と入力に対する四 Root・Ticket を照合してから JSON を出力する。固定 target 付きの報告には生成時と同じ `--fixed-target` を渡す。
 
 ```sh

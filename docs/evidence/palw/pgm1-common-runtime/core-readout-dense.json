@@ -238,6 +238,13 @@
   "scope": "Complete unsalted i32le Readouts of 32 distinct fixed HEX64 attempts across three prompts. Hash matches are compared byte for byte. Counts describe only this workload.",
   "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
   "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+  "prefill_prefixes": {
+    "input_positions": 3274,
+    "distinct_prefix_positions": 2974,
+    "repeated_fixed_prefix_positions": 279,
+    "repeated_challenge_digit_positions": 21,
+    "longest_common_prefix": 11
+  },
   "same_prompt": [
     {
       "job_input_ids": [

@@ -27,6 +27,29 @@ def workload(quality, frame, count):
     return {"records": records}
 
 
+def count_prefill_prefixes(frame, records):
+    """Count identical causal prefix positions across the distinct HEX64 attempts in this workload."""
+    attempts = sorted(job["attempt"] for job in records)
+    require(attempts and len(set(attempts)) == len(attempts), "prefix measurement requires distinct attempts")
+    require(len(frame["hex_digits"]) == len(set(frame["hex_digits"])) == 16, "prefix measurement requires distinct digit IDs")
+    fixed = len(frame["prefix"])
+    total = sum(fixed + 64 + len(frame["middle"]) + len(job["input_ids"]) + len(frame["suffix"]) for job in records)
+    shared_digits = 0
+    longest = 0
+    for attempt in attempts:
+        require(len(attempt) == 64 and bytes.fromhex(attempt).hex() == attempt, "invalid HEX64 attempt")
+    # Lexical neighbors visit every shared trie edge. A distinct digit ends all
+    # further prefix sharing, irrespective of the question appended after it.
+    for left, right in zip(attempts, attempts[1:]):
+        common = next(i for i in range(64) if left[i] != right[i])
+        shared_digits += common
+        longest = max(longest, fixed + common)
+    repeated = fixed * (len(attempts) - 1) + shared_digits
+    return {"input_positions": total, "distinct_prefix_positions": total - repeated,
+            "repeated_fixed_prefix_positions": fixed * (len(attempts) - 1),
+            "repeated_challenge_digit_positions": shared_digits, "longest_common_prefix": longest}
+
+
 def boundary_usage(rows):
     durations = [right["elapsed_ms"] - left["elapsed_ms"] for left, right in zip(rows, rows[1:])]
     require(all(delta >= 0 for delta in durations), "elapsed time moved backwards")
@@ -93,7 +116,10 @@ def audit(quality, jobs, trial, log):
         require(len(rows) == len(records) + 1, f"incomplete {role} samples")
         if "published_storage" in trial:
             check_storage(role, rows, trial["published_storage"][role])
-    return {"records": len(records), "matched_reference_tickets": len(quality["framed"]),
+    prefixes = count_prefill_prefixes(trial["decoder_spec"]["attempt_frame"], records)
+    require(prefixes["input_positions"] == sum(result["input_tokens"] for result in attempts),
+            "reported input positions differ from framed workload")
+    return {"prefill_prefixes": prefixes, "records": len(records), "matched_reference_tickets": len(quality["framed"]),
             "decisions": sum(len(result["output_ids"]) for result in attempts),
             "positions": sum(result["input_tokens"] + len(result["output_ids"]) - 1 for result in attempts),
             "boundaries": {role: boundary_usage(rows) for role, rows in samples.items()}, "samples": samples}

@@ -857,27 +857,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     else:
         observed = run(worker, *produce, "--record-resources")
     from check_decoder_candidate import published_storage
-    from check_decoder_work import measure_readout
     from check_decoder_soak import check_storage
-
-    # Two equal answers may have different numerical Readout. Conversely, verify
-    # nonadjacent equal byte spans even when decision counts differ in between them.
-    sample_path = work / "sample-rows"
-    sample_path.write_bytes(struct.pack("<5i", -1, 0, 1, 2, -1))
-    inputs = [{"attempt": f"{i:064x}", "output_ids": ids} for i, ids in enumerate(([3], [3], [1, 2], [4]))]
-    whole, sample = measure_readout(sample_path, inputs, 1)
-    assert whole == digest(sample_path) and sample["pairs"] == 6 and sample["equal_output_id_pairs"] == 1
-    assert sample["equal_readout_pairs"] == 1 and sample["equal_readout_groups"] == [[0, 3]]
-    assert sample["records"][0]["sha256"] == hashlib.sha256(struct.pack("<i", -1)).hexdigest()
-
-    for wrong, expected_error in [(b"x" * 19, "incomplete core Readout"), (b"x" * 21, "trailing core Readout")]:
-        sample_path.write_bytes(wrong)
-        try:
-            measure_readout(sample_path, inputs, 1)
-        except ValueError as error:
-            assert str(error) == expected_error
-        else:
-            raise AssertionError("malformed Readout length accepted")
 
     def storage_samples(result, role, directory):
         samples = [json.loads(line.removeprefix("decoder resources ")) for line in result.stderr.splitlines()
@@ -1401,6 +1381,41 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
                 records=runs[0]["records"], metal=device, integer_logits_sha256=logits[0], weights=runs[1]["weights"])
 
 
+def check_measurements(work):
+    from check_decoder_work import measure_readout
+    from check_decoder_soak import count_prefill_prefixes
+
+    # Two equal answers may have different numerical Readout. Conversely, verify
+    # nonadjacent equal byte spans even when decision counts differ in between them.
+    sample_path = work / "sample-rows"
+    sample_path.write_bytes(struct.pack("<5i", -1, 0, 1, 2, -1))
+    inputs = [{"attempt": f"{i:064x}", "output_ids": ids} for i, ids in enumerate(([3], [3], [1, 2], [4]))]
+    whole, sample = measure_readout(sample_path, inputs, 1)
+    assert whole == digest(sample_path) and sample["pairs"] == 6 and sample["equal_output_id_pairs"] == 1
+    assert sample["equal_readout_pairs"] == 1 and sample["equal_readout_groups"] == [[0, 3]]
+    assert sample["records"][0]["sha256"] == hashlib.sha256(struct.pack("<i", -1)).hexdigest()
+
+    for wrong, expected_error in [(b"x" * 19, "incomplete core Readout"), (b"x" * 21, "trailing core Readout")]:
+        sample_path.write_bytes(wrong)
+        try:
+            measure_readout(sample_path, inputs, 1)
+        except ValueError as error:
+            assert str(error) == expected_error
+        else:
+            raise AssertionError("malformed Readout length accepted")
+
+    # Count distinct token prefixes directly, including the long shared digit
+    # runs of adjacent attempts and the single-record boundary.
+    prefix_frame = {"prefix": [7, 8], "hex_digits": list(range(16)), "middle": [3], "suffix": []}
+    for sample_jobs in [inputs[:1], inputs]:
+        records = [dict(attempt=job["attempt"], input_ids=job["output_ids"]) for job in sample_jobs]
+        sequences = [[7, 8] + [int(char, 16) for char in job["attempt"]] + [3] + job["input_ids"] for job in records]
+        prefixes = {tuple(ids[:n]) for ids in sequences for n in range(1, len(ids) + 1)}
+        counts = count_prefill_prefixes(prefix_frame, records)
+        assert counts["input_positions"] == sum(map(len, sequences)) and counts["distinct_prefix_positions"] == len(prefixes)
+        assert counts["longest_common_prefix"] == (65 if len(sample_jobs) > 1 else 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, help="directory with palw-tir-convert and the node-runtime palw-tir-generate")
@@ -1409,6 +1424,8 @@ def main():
     args = parser.parse_args()
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/hf"
     reports = []
+    with tempfile.TemporaryDirectory() as work:
+        check_measurements(Path(work))
     for family in ("llama", "mixtral"):
         with tempfile.TemporaryDirectory() as work:
             reports.append(check_family(args.binaries.resolve(), Path(work), fixtures / family, args.metal_buffer_bytes, args.ticket_tiles))
