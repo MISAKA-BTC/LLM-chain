@@ -178,11 +178,16 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 | 担当 | コード上の進捗（未検証） | 残件 |
 | --- | --- | --- |
-| Step 2・FOW1 | `08288b79d`、`4ebb4b7af`、`145729d7f`、`03a754755`。隔離有償profile、実QwenのOriginal生成、選出Panel席での再実行、期限後Final、3台の仕事・attempt所有者照合。 | 3台での初期BFT登録・TB1準備を接続済み。選出されたGate C席の実検証と成熟を準備中。同一jobの実行は一括検証待ち。 |
-| Step 3・MOE3 | `1ad132dcd`。Finalと選択済み資金元を照合し、受賞用取引3件を通常受付に投入。旧MOE2はreader互換、旧配分とvesting境界、二重支払および新plan拒否の回帰コードを追加（`5820d5ba5`、`cc1a04a68`）。 | 実未決済の旧MOE2は0件。再監査で、有償devnetのBFT役務5%の事前planを作成し通常手数料取引にする呼出し元の欠落を確認。接続を実装中。旧回帰と新規MOE3の受賞・一回決済・支払UTXOの合否は一括検証待ち。 |
+| Step 2・FOW1 | `08288b79d`、`4ebb4b7af`、`145729d7f`、`03a754755`。隔離有償profile、実QwenのOriginal生成、選出Panel席での再実行、期限後Final、3台の仕事・attempt所有者照合。 | 3台での初期BFT登録・TB1準備、8本の独立bond鍵による実検証席を接続済み（`d455105ca`）。成熟・41枠の承認は未実証。同一jobの実行は一括検証待ち。 |
+| Step 3・MOE3 | `1ad132dcd`。Finalと選択済み資金元を照合し、受賞用取引3件を通常受付に投入。旧MOE2はreader互換、旧配分とvesting境界、二重支払および新plan拒否の回帰コードを追加（`5820d5ba5`、`cc1a04a68`）。 | 実未決済の旧MOE2は0件。再監査で判明したBFT役務5%の事前plan提出を `8499375aa`、`a00f33c70` で接続。旧回帰と新規MOE3の受賞・一回決済・支払UTXOの合否は一括検証待ち。 |
 | Step 4・Pruned / Archival | `62982074e`、`6d5fbb2cf`。停止済みArchivalの同一tipからfresh TCP IBD、再起動、枝切替、全仮想UTXO比較。`970ebfc5b` で短時間fixtureに実入金POSITION、未使用receipt、担保、別モデルの廃止を同居。 | Step 3のv9受賞台帳を使う引渡しは `39efb415e`。全11分類の照合には別claimの旧Gate C担保・有罪Court実回収が必要。実媒体ピークと回収量は未計測。 |
 
+Step 3の追加実装は `1bf1e2c5f`（creatorあり・なしの通常署名AMM注文）と `d425e4076`（同じ原資の5配分・丸め残差・POSITION供給を独立照合）。Step 4の `1cfc13d93` で、同一v9上の独立FP claim、選出席の再実行と署名、予約、有罪裁定と実回収の各操作を追加。全11分類が同一受賞台帳に揃った実測記録はまだない。
+
 ### Step 5 一括検証の準備（実走前）
+
+`eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
+
 
 - `3f7c0f62f`。ローカル3ピアの選択tipを固定し、親・state root・carriageの長さとSHA-256を照合する読取コマンドを追加した。Rust側は指定したclaim・attempt・work・model・reservationに対し、市場処理が終端した受賞と、資金元・work・attemptの消費先がすべて同一claimであることを読む。atomsと未配分額を個別に出力する。追補 `184360299` で隔離profileの設定から状態を再構成し、carriageのrootと各ピアのブロックヘッダーのRule E commitmentを照合する。支払UTXO確認は別途必要。
 - 一括ビルド後のコマンドは `python3 scripts/drills/check_moe3_award.py READER CONFIG CLAIM ATTEMPT WORK MODEL RESERVATION --ports PORT1 PORT2 PORT3`。READERは `tb1-ready-fixture`、CONFIGは当該devnetのbootstrapディレクトリ。今回の静的な構文・差分確認は終了コード0、実行結果は未取得。
