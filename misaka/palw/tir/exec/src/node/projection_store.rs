@@ -12,6 +12,48 @@ pub(super) struct ProjectionStore {
     pub params: BTreeSet<u16>,
     pub tile: Mutex<Vec<u8>>,
     pub prefixes: BTreeMap<(u16, Option<u16>), Vec<u8>>,
+    pub layer_cache: Option<Mutex<LayerCache>>,
+}
+
+/// One shared slab. Only complete successful prefix reads enter the index.
+pub(super) struct LayerCache {
+    data: Vec<u8>,
+    layer: Option<u16>,
+    used: usize,
+    entries: BTreeMap<u16, std::ops::Range<usize>>,
+}
+
+impl LayerCache {
+    pub(super) fn visit(
+        &mut self,
+        param: u16,
+        layer: Option<u16>,
+        rows: usize,
+        width: usize,
+        tile: usize,
+        mut consume: impl FnMut(usize, &mut [u8], bool) -> misaka_palw_tir::TirResult<()>,
+    ) -> misaka_palw_tir::TirResult<usize> {
+        if self.layer != layer {
+            self.entries.clear();
+            self.used = 0;
+            self.layer = layer;
+        }
+        let existing = self.entries.get(&param);
+        let hit = existing.is_some();
+        let range = existing.cloned().unwrap_or_else(|| {
+            let count = rows.min((self.data.len() - self.used) / width);
+            self.used..self.used + count * width
+        });
+        for (i, chunk) in self.data[range.clone()].chunks_mut(tile).enumerate() {
+            consume(i * tile, chunk, hit)?;
+        }
+        let count = range.len() / width;
+        if !hit && count > 0 {
+            self.used = range.end;
+            self.entries.insert(param, range);
+        }
+        Ok(count)
+    }
 }
 
 pub(super) struct ProjectionPlacement {
@@ -85,19 +127,27 @@ impl ProjectionStore {
         Ok(ProjectionPlacement { params: selected, prefixes })
     }
 
-    pub fn allocate(placement: ProjectionPlacement, tile_bytes: u64) -> Result<Self, String> {
+    pub fn allocate(placement: ProjectionPlacement, tile_bytes: u64, layer_cache: Option<u64>) -> Result<Self, String> {
         let mut tile = Vec::new();
         let len = usize::try_from(tile_bytes).map_err(|_| "projection tile exceeds address space")?;
         tile.try_reserve_exact(len).map_err(|_| "cannot allocate projection tile")?;
         tile.resize(len, 0);
         let mut prefixes = BTreeMap::new();
+        if let Some(bytes) = layer_cache {
+            let len = usize::try_from(bytes).map_err(|_| "layer cache exceeds address space")?;
+            let mut data = Vec::new();
+            data.try_reserve_exact(len).map_err(|_| "cannot allocate layer projection cache")?;
+            data.resize(len, 0);
+            let cache = LayerCache { data, layer: None, used: 0, entries: BTreeMap::new() };
+            return Ok(Self { params: placement.params, tile: Mutex::new(tile), prefixes, layer_cache: Some(Mutex::new(cache)) });
+        }
         for (key, bytes) in placement.prefixes {
             let mut data = Vec::new();
             data.try_reserve_exact(bytes).map_err(|_| "cannot allocate projection cache")?;
             data.resize(bytes, 0);
             prefixes.insert(key, data);
         }
-        Ok(Self { params: placement.params, tile: Mutex::new(tile), prefixes })
+        Ok(Self { params: placement.params, tile: Mutex::new(tile), prefixes, layer_cache: None })
     }
 
     pub fn eligible(p: &TirProgramV1) -> BTreeSet<u16> {
@@ -124,5 +174,47 @@ impl ProjectionStore {
         }
         selected.retain(|j| !incompatible.contains(j));
         selected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use misaka_palw_tir::{TirError, TirErrorKind};
+
+    #[test]
+    fn layer_cache_indexes_complete_prefixes_and_changes_owner() {
+        let mut cache = LayerCache { data: vec![0; 17], layer: None, used: 0, entries: BTreeMap::new() };
+        // A consumer can fail after an earlier tile has already filled the slab.
+        assert!(
+            cache
+                .visit(9, Some(1), 4, 3, 6, |at, bytes, hit| {
+                    assert!(!hit);
+                    if at == 6 {
+                        return Err(TirError::new(TirErrorKind::Operand, "stop"));
+                    }
+                    bytes.fill(99);
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(cache.entries.is_empty());
+        for (layer, param, width, rows, hit) in
+            [(1, 9, 3, 4, false), (1, 9, 3, 4, true), (1, 7, 4, 1, false), (1, 7, 4, 1, true), (2, 7, 4, 4, false)]
+        {
+            let count = cache
+                .visit(param, Some(layer), 4, width, width * 2, |_, bytes, found| {
+                    assert_eq!(found, hit);
+                    let expected = (layer + param) as u8;
+                    if found {
+                        assert!(bytes.iter().all(|&x| x == expected));
+                    } else {
+                        bytes.fill(expected);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(count, rows);
+        }
     }
 }

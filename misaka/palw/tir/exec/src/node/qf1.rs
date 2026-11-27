@@ -72,6 +72,7 @@ pub struct LocalInstance<'a> {
     trace_spool_bytes: usize,
     archive: Option<(std::path::PathBuf, u64)>,
     kv_spill: Option<(u64, u64)>,
+    prefill_batch: usize,
     control: RunControl,
     observer: Option<progress::ProgressObserver<'a>>,
     work_model: OnceLock<Result<WorkModel, String>>,
@@ -152,6 +153,7 @@ impl<'a> LocalInstance<'a> {
             trace_spool_bytes: 1 << 30,
             archive: None,
             kv_spill: None,
+            prefill_batch: 1,
             control: RunControl::new(None),
             observer: None,
             work_model,
@@ -166,6 +168,12 @@ impl<'a> LocalInstance<'a> {
         }
         self.trace_spool_bytes = bytes;
         Ok(self)
+    }
+
+    /// Number of prompt positions to execute together in paged, digest-only replay.
+    pub fn with_prefill_batch(mut self, size: std::num::NonZeroU32) -> Self {
+        self.prefill_batch = size.get() as usize;
+        self
     }
 
     /// Keep the current occurrence's KV windows in memory and the complete history in private scratch.
@@ -331,7 +339,14 @@ impl<'a> LocalInstance<'a> {
             }
             (None, _) => memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?,
         };
-        let quote = execution_reservation(need, limit, trace.as_deref().map(Trace::buffer_reservation))?;
+        if self.prefill_batch > 1 && (trace.is_some() || self.kv_spill.is_none()) {
+            return Err("batched prefill requires paged, digest-only QF1 replay".into());
+        }
+        let batch = self.prefill_batch.min(prompt.len().saturating_sub(1)).max(1);
+        let quote = match trace.as_deref() {
+            Some(t) => execution_reservation(need, limit, Some(t.buffer_reservation()))?,
+            None => replay_execution_quote(plan, need, limit, batch)?,
+        };
         progress.state.host_quote_bytes = quote;
         let lease = memory::reserve_v1(&memory::memory_reserver_v1(), "tir-qf1-local", self.identity.class, &ctx, quote)?;
         if lease.is_some() {
@@ -373,11 +388,27 @@ impl<'a> LocalInstance<'a> {
         if exec.pos() < len - 1 {
             progress.record(RunPhase::Prefill);
         }
-        for &id in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")? {
-            trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device, &self.control, progress)?;
-            progress.state.position_committed = exec.pos();
-            progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
-            progress.record(RunPhase::Prefill);
+        for ids in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")?.chunks(batch) {
+            if ids.len() > 1 && let Some(pager) = &mut pager {
+                if pager.prefill_batch(&mut exec, ids, &|| self.control.check_execution()).is_ok() {
+                    progress.state.position_committed = exec.pos();
+                    progress.record(RunPhase::Prefill);
+                    continue;
+                }
+                // The pager restored the batch's committed start. Replay in
+                // canonical position order to preserve the first semantic failure.
+                self.control.check()?;
+                if let Some(reason) = device.resume_cpu() {
+                    progress.state.cpu_retry = Some(CpuRetry { position: exec.pos(), reason });
+                    progress.record(RunPhase::RetryCpu);
+                }
+            }
+            for &id in ids {
+                trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device, &self.control, progress)?;
+                progress.state.position_committed = exec.pos();
+                progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
+                progress.record(RunPhase::Prefill);
+            }
         }
         progress.record(RunPhase::Decision);
         let mut sink = Prediction {
@@ -442,6 +473,15 @@ impl<'a> LocalInstance<'a> {
         self.control.check()?;
         Ok(answer)
     }
+}
+
+/// Local replay working bytes after accounting for the effective prefill batch.
+pub fn replay_execution_quote(plan: &crate::TirPlan, need: u64, limit: u32, batch: usize) -> Result<u64, String> {
+    if batch == 0 {
+        return Err("prefill batch size must be positive".into());
+    }
+    let extra = if batch > 1 { crate::exec::kv_spill::prefill_carry_quote(plan, batch)? } else { 0 };
+    execution_reservation(need, limit, None)?.checked_add(extra).ok_or_else(|| "QF1 prefill reservation overflow".into())
 }
 
 fn execution_reservation(need: u64, limit: u32, trace_buffers: Option<u64>) -> Result<u64, String> {

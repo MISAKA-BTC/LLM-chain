@@ -6,6 +6,9 @@ use misaka_palw_tir::{Prim, TirError, TirErrorKind, TirResult, program::StateKin
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+mod prefill;
+pub(crate) use prefill::prefill_carry_quote;
+
 fn error(msg: impl ToString) -> TirError {
     TirError::new(TirErrorKind::Operand, format!("QF1 KV spill: {}", msg.to_string()))
 }
@@ -26,6 +29,8 @@ pub struct KvSpillUsage {
     pub verified_rows: u64,
     /// Completed file-level read batches. One batch can require several underlying reads.
     pub read_pages: u64,
+    pub prefill_batches: u64,
+    pub batched_positions: u64,
     /// Completed file-level write batches, including checkpoint import and tentative rows.
     pub written_pages: u64,
 }
@@ -169,6 +174,8 @@ impl KvSpill {
                 written_bytes: 0,
                 verified_rows: 0,
                 read_pages: 0,
+                prefill_batches: 0,
+                batched_positions: 0,
                 written_pages: 0,
             },
         };
@@ -200,53 +207,13 @@ impl KvSpill {
 
     pub(crate) fn step(&mut self, exec: &mut TirExecutor<'_>, token: u32, sink: &mut dyn StepSink, post: bool) -> TirResult<()> {
         let to = exec.begin_step(token, post)?;
-        let pos = exec.pos() as usize;
         let result = (|| {
-            for (occ, active) in self.by_occurrence.iter().take(to).enumerate() {
-                for &k in active {
-                    sink.check_execution()?;
-                    let h = &mut exec.run.hist[k];
-                    let e = &self.extents[k];
-                    let first = pos.checked_sub(h.rows).ok_or_else(|| error("invalid logical history"))?;
-                    h.start = 0;
-                    let len = (h.rows + 1).checked_mul(h.row).ok_or_else(|| error("window exceeds address space"))?;
-                    h.data = Buf::empty(exec.plan.instances[k].dtype);
-                    with_buf_mut!(&mut h.data, v => {
-                        v.try_reserve_exact(len).map_err(error)?;
-                        v.resize(len, Default::default());
-                    });
-                    let data = &mut bytes_mut(&mut h.data)[..h.rows * e.row_bytes];
-                    self.file.seek(SeekFrom::Start(e.offset + first as u64 * e.row_bytes as u64)).map_err(error)?;
-                    let mut index = first;
-                    for page in data.chunks_mut(e.page_bytes()) {
-                        sink.check_execution()?;
-                        self.file.read_exact(page).map_err(error)?;
-                        self.usage.read_pages += 1;
-                        self.usage.read_bytes += page.len() as u64;
-                        for row in page.chunks_exact(e.row_bytes) {
-                            if digest(row) != e.digests[index] {
-                                return Err(error("history checksum mismatch"));
-                            }
-                            index += 1;
-                            self.usage.verified_rows += 1;
-                        }
-                    }
-                }
+            for occ in 0..to {
+                self.load_occurrence(exec, occ, 1, sink)?;
                 sink.check_execution()?;
                 exec.run_occurrences(occ, occ + 1, sink)?;
-                for &k in active {
-                    sink.check_execution()?;
-                    let h = &mut exec.run.hist[k];
-                    let e = &mut self.extents[k];
-                    if h.pending != 1 {
-                        return Err(error("missing tentative history row"));
-                    }
-                    let row = &bytes_mut(&mut h.data)[h.rows * e.row_bytes..(h.rows + 1) * e.row_bytes];
-                    e.write(&mut self.file, pos, row)?;
-                    self.usage.written_bytes += e.row_bytes as u64;
-                    self.usage.written_pages += 1;
-                    h.data = Buf::empty(exec.plan.instances[k].dtype);
-                }
+                self.write_occurrence(exec, occ, sink)?;
+                self.release_occurrence(exec, occ);
             }
             sink.check_execution()
         })();
@@ -258,6 +225,64 @@ impl KvSpill {
             }
         }
         exec.end_step(result)
+    }
+    fn load_occurrence(&mut self, exec: &mut TirExecutor<'_>, occ: usize, positions: usize, sink: &dyn StepSink) -> TirResult<()> {
+        let pos = exec.pos() as usize;
+        for &k in &self.by_occurrence[occ] {
+            sink.check_execution()?;
+            let h = &mut exec.run.hist[k];
+            let e = &self.extents[k];
+            let first = pos.checked_sub(h.rows).ok_or_else(|| error("invalid logical history"))?;
+            h.start = 0;
+            let len = ((h.rows + positions).min(h.window as usize))
+                .checked_mul(h.row)
+                .ok_or_else(|| error("window exceeds address space"))?;
+            h.data = Buf::empty(exec.plan.instances[k].dtype);
+            with_buf_mut!(&mut h.data, v => {
+                v.try_reserve_exact(len).map_err(error)?;
+                v.resize(len, Default::default());
+            });
+            let data = &mut bytes_mut(&mut h.data)[..h.rows * e.row_bytes];
+            self.file.seek(SeekFrom::Start(e.offset + first as u64 * e.row_bytes as u64)).map_err(error)?;
+            let mut index = first;
+            for page in data.chunks_mut(e.page_bytes()) {
+                sink.check_execution()?;
+                self.file.read_exact(page).map_err(error)?;
+                self.usage.read_pages += 1;
+                self.usage.read_bytes += page.len() as u64;
+                for row in page.chunks_exact(e.row_bytes) {
+                    if digest(row) != e.digests[index] {
+                        return Err(error("history checksum mismatch"));
+                    }
+                    index += 1;
+                    self.usage.verified_rows += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_occurrence(&mut self, exec: &mut TirExecutor<'_>, occ: usize, sink: &dyn StepSink) -> TirResult<()> {
+        let pos = exec.pos() as usize;
+        for &k in &self.by_occurrence[occ] {
+            sink.check_execution()?;
+            let h = &mut exec.run.hist[k];
+            let e = &mut self.extents[k];
+            if h.pending != 1 {
+                return Err(error("missing tentative history row"));
+            }
+            let row = &bytes_mut(&mut h.data)[(h.start + h.rows) * e.row_bytes..(h.start + h.rows + 1) * e.row_bytes];
+            e.write(&mut self.file, pos, row)?;
+            self.usage.written_bytes += e.row_bytes as u64;
+            self.usage.written_pages += 1;
+        }
+        Ok(())
+    }
+
+    fn release_occurrence(&self, exec: &mut TirExecutor<'_>, occ: usize) {
+        for &k in &self.by_occurrence[occ] {
+            exec.run.hist[k].data = Buf::empty(exec.plan.instances[k].dtype);
+        }
     }
 }
 

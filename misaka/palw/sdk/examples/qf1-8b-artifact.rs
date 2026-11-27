@@ -57,7 +57,7 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Size an Original from the validated fixed-scale header without reading payload bytes.
-fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: u64, archive: Option<&Path>) -> Result<()> {
+fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: u64, batch: u32, archive: Option<&Path>) -> Result<()> {
     use kaspa_consensus_core::{
         palw_qf1::{self, ReadoutBinding},
         palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
@@ -90,6 +90,9 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: u64, arc
     let exec = misaka_palw_tir_exec::TirPlan::compile(&file.program)?;
     let kv_placement = misaka_palw_tir_exec::node::qf1::kv_spill_capacity(&exec, shape.positions)?;
     let streamed = misaka_palw_tir_exec::node::memory::qf1_streamed_executor_storage_need(&space, &exec, &ctx, &placement)?;
+    let batch = batch.min(prompt.saturating_sub(1)).max(1);
+    let replay_bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(&exec, streamed, limit, batch as usize)?;
+    let replay_total = replay_bytes.checked_add(budget).ok_or("standalone replay host reservation overflow")?;
     let retained = retained_original_capacity(&space, prompt, limit, streamed)?;
     let total_host = budget.checked_add(retained.execution_host_bytes).ok_or("standalone host reservation overflow")?;
     let disk = retained
@@ -135,6 +138,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: u64, arc
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
+            "replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
             "backend": if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
             "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
             "streamed_retained_execution_host_bytes": retained.execution_host_bytes,
@@ -157,6 +161,7 @@ struct RunOptions<'a> {
     timeout_ms: Option<u64>,
     progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
+    prefill_batch: Option<std::num::NonZeroU32>,
     projection_cache: Option<std::num::NonZeroU64>,
     host_bytes: Option<std::num::NonZeroU64>,
     host_pool: Option<&'a Path>,
@@ -184,6 +189,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, dir, rest @ ..] if flag == "--host-pool-dir" && options.host_pool.is_none() => {
                     options.host_pool = Some(Path::new(dir));
+                    rest
+                }
+                [flag, size, rest @ ..] if flag == "--prefill-batch" && options.prefill_batch.is_none() => {
+                    options.prefill_batch = Some(size.parse()?);
                     rest
                 }
                 [flag, bytes, rest @ ..] if flag == "--host-budget-bytes" && options.host_bytes.is_none() => {
@@ -294,10 +303,15 @@ fn replay(
     if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some()) {
         return Err("Original material and comparison options require trace execution".into());
     }
+    if options.prefill_batch.is_some_and(|b| b.get() > 1) && (trace || options.kv.is_none()) {
+        return Err("--prefill-batch requires replay with KV spill budgets".into());
+    }
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
     let policy = match weight_budget {
         Some(0) => return Err("weight budget must be positive".into()),
         Some(n) => match options.projection_cache {
+            Some(cache) if options.prefill_batch.is_some_and(|b| b.get() > 1) =>
+                TirResidencyPolicyV1::LayerCachedBytes { budget_bytes: n, cache_bytes: cache.get() },
             Some(cache) => TirResidencyPolicyV1::HybridBytes { budget_bytes: n, cache_bytes: cache.get() },
             None => TirResidencyPolicyV1::StreamedBytes(n),
         },
@@ -312,6 +326,7 @@ fn replay(
     let a = TirArtifactV1::open_with_residency(path, policy)?;
     let mut local = bind(&a)?;
     let kv = options.kv;
+    if let Some(batch) = options.prefill_batch { local = local.with_prefill_batch(batch); }
     if let Some((dir, bytes)) = options.retention {
         local = local.with_retained_trace(dir, bytes)?;
     }
@@ -381,6 +396,7 @@ fn replay(
     }
     let kv_io = |usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage| json!({
         "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
+        "prefill_batches": usage.prefill_batches, "batched_positions": usage.batched_positions,
         "read_pages": usage.read_pages, "written_pages": usage.written_pages,
         "disk_reserved_bytes": usage.capacity.disk_bytes, "allocated_file_bytes_at_reservation": usage.allocated_file_bytes,
         "host_payload_quote_bytes": usage.capacity.host_payload_bytes
@@ -620,14 +636,23 @@ fn main() -> Result<()> {
             open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,Some((ticket,kind)))
         }
         [cmd, file, prompt, limit, budget, backend @ ..] if cmd == "plan" => {
-            let (backend, archive) = match backend {
-                [rest @ .., flag, dir] if flag=="--storage" => (rest, Some(Path::new(dir))),
-                other => (other,None),
-            };
-            let (backend, cache_limit) = match backend {
-                [rest @ .., flag, bytes] if flag == "--projection-cache-bytes" => (rest, bytes.parse::<std::num::NonZeroU64>()?.get()),
-                other => (other, 0),
-            };
+            let split = backend.iter().position(|s| s.starts_with("--")).unwrap_or(backend.len());
+            let (backend, mut options) = backend.split_at(split);
+            let (mut archive, mut cache_limit, mut batch) = (None, None, None);
+            while !options.is_empty() {
+                options = match options {
+                    [flag, dir, rest @ ..] if flag == "--storage" && archive.is_none() => {
+                        archive = Some(Path::new(dir)); rest
+                    }
+                    [flag, bytes, rest @ ..] if flag == "--projection-cache-bytes" && cache_limit.is_none() => {
+                        cache_limit = Some(bytes.parse::<std::num::NonZeroU64>()?.get()); rest
+                    }
+                    [flag, size, rest @ ..] if flag == "--prefill-batch" && batch.is_none() => {
+                        batch = Some(size.parse::<std::num::NonZeroU32>()?.get()); rest
+                    }
+                    _ => return Err("invalid or duplicate QF1 plan option".into()),
+                };
+            }
             match backend {
                 [] => (),
                 [name] if name == "cpu" => (),
@@ -637,7 +662,7 @@ fn main() -> Result<()> {
                 }
                 _ => return Err("plan backend must be cpu, metal <heap-budget-bytes> or metal-gqa <heap-budget-bytes>".into()),
             }
-            plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, cache_limit, archive)
+            plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, cache_limit.unwrap_or(0), batch.unwrap_or(1), archive)
         }
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, RunOptions::default())
@@ -649,8 +674,8 @@ fn main() -> Result<()> {
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
-            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--storage <archive-parent>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",

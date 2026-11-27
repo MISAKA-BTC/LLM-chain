@@ -1,0 +1,180 @@
+//! Occurrence-major execution of a bounded prompt tile. Only digest-only
+//! prefill uses this route. History extents have distinct occurrence owners.
+use super::*;
+use misaka_palw_tir::Dim;
+
+pub(crate) fn prefill_carry_quote(plan: &TirPlan, batch: usize) -> Result<u64, String> {
+    if plan.instances.iter().any(|s| !matches!(s.kind, StateKind::Hist { .. })) {
+        return Err("batched prefill requires occurrence-owned histories and no fixed state".into());
+    }
+    let mut slot_bytes = Vec::<u64>::new();
+    for &(block, _) in plan.occurrences.iter().take(plan.occurrences.len() - 1) {
+        let bp = &plan.blocks[block as usize];
+        slot_bytes.resize(slot_bytes.len().max(bp.carry_out.len()), 0);
+        for (&slot, max_bytes) in bp.carry_out.iter().zip(&mut slot_bytes) {
+            let mut n = 1u64;
+            for d in &bp.nodes[slot as usize].out.shape {
+                let Dim::Fixed(dim) = d else { return Err("batched prefill requires fixed carry shapes".into()) };
+                n = n.checked_mul(u64::from(*dim)).ok_or("prefill carry extent overflow")?;
+            }
+            // Materialized views can use the producer's physical lane width.
+            let bytes = n.checked_mul(16).and_then(|n| n.checked_add(64)).ok_or("prefill carry size overflow")?;
+            *max_bytes = (*max_bytes).max(bytes);
+        }
+    }
+    // A reusable vector can retain the largest allocation for each individual slot.
+    let largest = slot_bytes.into_iter().try_fold(0u64, |sum, n| sum.checked_add(n)).ok_or("prefill carry sum overflow")?;
+    let buffers = largest
+        .checked_add(64)
+        .and_then(|n| n.checked_mul(2))
+        .and_then(|n| n.checked_mul(batch as u64))
+        .ok_or("prefill batch size overflow")?;
+    buffers.checked_add((plan.instances.len() * size_of::<(usize, usize)>()) as u64).ok_or_else(|| "prefill metadata overflow".into())
+}
+
+impl KvSpill {
+    pub(crate) fn prefill_batch(
+        &mut self,
+        exec: &mut TirExecutor<'_>,
+        tokens: &[u32],
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> TirResult<()> {
+        struct Control<'a>(&'a dyn Fn() -> TirResult<()>);
+        impl StepSink for Control<'_> {
+            fn check_execution(&self) -> TirResult<()> {
+                (self.0)()
+            }
+            fn node(&mut self, _: &crate::NodeValue<'_>) {}
+            fn try_node(&mut self, _: &crate::NodeValue<'_>) -> TirResult<()> {
+                self.check_execution()
+            }
+        }
+        // drive() quotes carries and checks state eligibility before reserving.
+        debug_assert!(exec.plan.instances.iter().all(|s| matches!(s.kind, StateKind::Hist { .. })));
+        let mut sink = Control(check);
+        let start = exec.pos();
+        let end = start.checked_add(u32::try_from(tokens.len()).map_err(error)?).ok_or_else(|| error("position overflow"))?;
+        if end > exec.plan.program.history_bound
+            || tokens.iter().any(|&id| exec.plan.reads_token && id >= exec.plan.program.token_bound)
+        {
+            return Err(error("prefill batch outside execution bounds"));
+        }
+        let marks: Vec<_> = exec.run.hist.iter().map(|h| (h.start, h.rows)).collect();
+        let mut carries = vec![Vec::new(); tokens.len()];
+        let result = (|| {
+            for occ in 0..exec.plan.occurrences.len() - 1 {
+                exec.run.pos = start;
+                self.load_occurrence(exec, occ, tokens.len(), &sink)?;
+                for (i, (&token, carry)) in tokens.iter().zip(&mut carries).enumerate() {
+                    check()?;
+                    exec.run.pos = start + i as u32;
+                    exec.work.inputs = [token, exec.run.pos];
+                    std::mem::swap(carry, &mut exec.work.carry);
+                    for &k in &self.by_occurrence[occ] {
+                        let h = &mut exec.run.hist[k];
+                        if (h.start + h.rows + 1) * h.row > h.data.len() {
+                            let offset = h.start * h.row;
+                            with_buf_mut!(&mut h.data, v => v.copy_within(offset..offset + h.rows * h.row, 0));
+                            h.start = 0;
+                        }
+                    }
+                    exec.run_occurrences(occ, occ + 1, &mut sink)?;
+                    self.write_occurrence(exec, occ, &sink)?;
+                    for &k in &self.by_occurrence[occ] {
+                        exec.run.hist[k].commit();
+                    }
+                    std::mem::swap(carry, &mut exec.work.carry);
+                }
+                self.release_occurrence(exec, occ);
+            }
+            check()
+        })();
+        exec.work.carry.clear();
+        exec.work.logits_shape.clear();
+        exec.work.logits = Buf::default();
+        if result.is_ok() {
+            exec.run.pos = end;
+            self.usage.prefill_batches += 1;
+            self.usage.batched_positions += tokens.len() as u64;
+        } else {
+            // All tentative disk writes are at absolute positions >= start.
+            // Restore the visible extents so single-position replay sees only
+            // previously committed rows and overwrites the tentative suffix.
+            exec.run.pos = start;
+            for (k, (h, (offset, rows))) in exec.run.hist.iter_mut().zip(marks).enumerate() {
+                h.data = Buf::empty(exec.plan.instances[k].dtype);
+                h.start = offset;
+                h.rows = rows;
+                h.pending = 0;
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NoSink, TirParams};
+    use misaka_palw_tir::{DType, Ref, TensorType, builder::ProgramBuilder, program::HISTORY_BOUND_V1_SMALL};
+    use std::cell::Cell;
+
+    #[test]
+    fn causal_tiles_restore_before_retry_and_match_sliding_histories() {
+        let mut p = ProgramBuilder::new(8, HISTORY_BOUND_V1_SMALL);
+        let history = p.hist_state("layer_rows", DType::I32, &[1], 3, true);
+        let ty = TensorType::fixed(DType::I32, &[1]);
+        let mut pre = p.block("embed", vec![]);
+        let token = pre.cast(Ref::Input(0), DType::I32);
+        let row = pre.reshape_fixed(token, &[1]);
+        let pre = pre.finish(&[row]);
+        let mut layer = p.block("causal_sum", vec![ty.clone()]);
+        let window = layer.hist_append(history, Ref::CarryIn(0));
+        let sum = layer.reduce_sum(window, 0, DType::I64);
+        let narrowed = layer.clamp(sum, i32::MIN as i64, i32::MAX as i64, DType::I32);
+        let out = layer.reshape_fixed(narrowed, &[1]);
+        let layer = layer.finish(&[out]);
+        let mut post = p.block("readout", vec![ty]);
+        let value = post.reshape_fixed(Ref::CarryIn(0), &[1]);
+        let Ref::Node(logits) = post.commit(value) else { unreachable!() };
+        let post = post.finish(&[]);
+        let plan = TirPlan::compile(&p.finish(pre, vec![layer, layer], post, logits)).unwrap();
+        let params = TirParams::new(&plan);
+        let mut serial = TirExecutor::new(&plan, &params).unwrap();
+        let cap = super::super::kv_spill_capacity(&plan, 8).unwrap();
+        let tokens = [1, 7, 3, 0, 2, 6, 5, 4];
+        let mut oracle = KvSpill::open(&mut serial, 8, cap.host_payload_bytes, cap.disk_bytes, &|| Ok(())).unwrap();
+        for (i, &token) in tokens.iter().enumerate() {
+            oracle.step(&mut serial, token, &mut NoSink, i == 7).unwrap();
+        }
+        let expected = serial.logits().1.to_i128s();
+        let mut polls = 0;
+        for fail_at in 0.. {
+            let mut exec = TirExecutor::new(&plan, &params).unwrap();
+            let mut pager = KvSpill::open(&mut exec, 8, cap.host_payload_bytes, cap.disk_bytes, &|| Ok(())).unwrap();
+            pager.step(&mut exec, tokens[0], &mut NoSink, false).unwrap();
+            let checks = Cell::new(0);
+            let result = pager.prefill_batch(&mut exec, &tokens[1..7], &|| {
+                checks.set(checks.get() + 1);
+                if checks.get() == fail_at { Err(error("cancelled")) } else { Ok(()) }
+            });
+            if fail_at == 0 {
+                result.unwrap();
+                polls = checks.get();
+            } else {
+                assert!(result.is_err());
+                assert_eq!(exec.pos(), 1);
+                pager.prefill_batch(&mut exec, &tokens[1..7], &|| Ok(())).unwrap();
+            }
+            pager.step(&mut exec, tokens[7], &mut NoSink, true).unwrap();
+            assert_eq!(exec.pos(), 8);
+            assert_eq!(exec.logits().1.to_i128s(), expected);
+            for (a, b) in pager.extents.iter().zip(&oracle.extents) {
+                assert_eq!(a.digests, b.digests);
+            }
+            if fail_at == polls {
+                break;
+            }
+        }
+    }
+}

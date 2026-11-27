@@ -265,3 +265,17 @@ Artifact placement and execution each acquire a reservation before allocation.
 A live file lock owns each reservation. After a process exits, the next admission
 can reclaim its records. The per-process peak counter reports that process's
 reservations. System page cache and other programs' memory use are outside this pool.
+
+## 11. Batched QF1 prefill
+
+For local digest-only replay, `--prefill-batch 4` with KV spill budgets evaluates
+up to four prompt positions per layer. The pager loads that layer's previous
+history once, appends rows in position order, and publishes the batch after the
+last layer succeeds. A failed tile restores its starting position and visible
+histories. The decision that predicts the first output still runs separately.
+
+With `--projection-cache-bytes`, this mode reuses the same cache allowance at
+each layer. The first position can fill it with complete projection rows, which
+later positions in that layer can read from memory. Carry buffers for the
+batched positions enter the host reservation before execution. The default
+batch size is one. Original trace production and verification use position order.

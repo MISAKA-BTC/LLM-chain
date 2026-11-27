@@ -65,6 +65,8 @@ pub enum TirResidencyPolicyV1 {
     StreamedBytes(u64),
     /// Stream projections with up to cache_bytes of reusable rows inside budget_bytes.
     HybridBytes { budget_bytes: u64, cache_bytes: u64 },
+    /// Reuse the cache allowance across successive layer occurrences during batched prefill.
+    LayerCachedBytes { budget_bytes: u64, cache_bytes: u64 },
     /// A fifth of the weights — the default where the host's spare memory cannot be read.
     FifthOfTheWeights,
     /// **The default where it can** (ADR-0112 Decision 2, amended 2026-09-11): a fifth of the
@@ -78,7 +80,7 @@ impl TirResidencyPolicyV1 {
         let fifth = weight_bytes.div_ceil(TIR_RESIDENT_FRACTION_DENOMINATOR_V1);
         match self {
             Self::PageCache => None,
-            Self::HybridBytes { budget_bytes, .. } => Some(budget_bytes),
+            Self::HybridBytes { budget_bytes, .. } | Self::LayerCachedBytes { budget_bytes, .. } => Some(budget_bytes),
             Self::Bytes(b) | Self::StreamedBytes(b) => Some(b),
             Self::FifthOfTheWeights => Some(fifth),
             Self::FifthWithin(spare) => Some(fifth.min(spare)),
@@ -88,7 +90,7 @@ impl TirResidencyPolicyV1 {
     pub(super) fn projection_cache_limit(self) -> Option<u64> {
         match self {
             Self::StreamedBytes(_) => Some(0),
-            Self::HybridBytes { cache_bytes, .. } => Some(cache_bytes),
+            Self::HybridBytes { cache_bytes, .. } | Self::LayerCachedBytes { cache_bytes, .. } => Some(cache_bytes),
             _ => None,
         }
     }
@@ -625,7 +627,11 @@ impl TirWeightStoreV1 {
         }
         let placement = super::memory::standalone_weight_lease(budget)?;
         let mut projections = match selected {
-            Some(selected) => super::projection_store::ProjectionStore::allocate(selected, a.projection_tile_bytes)?,
+            Some(selected) => super::projection_store::ProjectionStore::allocate(
+                selected,
+                a.projection_tile_bytes,
+                matches!(policy, TirResidencyPolicyV1::LayerCachedBytes { .. }).then_some(a.projection_cache_bytes),
+            )?,
             None => Default::default(),
         };
         // The inventory's own refusals first (an instance past 4 GiB, a leaf count past u32): the pass
@@ -889,16 +895,33 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
         let mut tile = self.projections.tile.lock().unwrap_or_else(|e| e.into_inner());
         let batch = tile.len() / k as usize;
         self.check_unmodified().map_err(missing)?;
-        let prefix = self.projections.prefixes.get(&(j, layer)).map_or(&[][..], Vec::as_slice);
-        for chunk in prefix.chunks(batch * k as usize) {
-            self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            visit(chunk)?;
-        }
-        for first in (prefix.len() / k as usize..rows as usize).step_by(batch) {
+        let read = |offset, chunk: &mut [u8]| {
+            self.read_bytes(j, layer, offset, chunk).map_err(missing)?;
+            self.projection_read_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            Ok(())
+        };
+        let cached_rows = if let Some(cache) = &self.projections.layer_cache {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.visit(j, layer, rows as usize, k as usize, batch * k as usize, |offset, chunk, hit| {
+                if hit {
+                    self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                } else {
+                    read(offset as u64, chunk)?;
+                }
+                visit(chunk)
+            })?
+        } else {
+            let prefix = self.projections.prefixes.get(&(j, layer)).map_or(&[][..], Vec::as_slice);
+            for chunk in prefix.chunks(batch * k as usize) {
+                self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                visit(chunk)?;
+            }
+            prefix.len() / k as usize
+        };
+        for first in (cached_rows..rows as usize).step_by(batch) {
             let count = batch.min(rows as usize - first);
             let chunk = &mut tile[..count * k as usize];
-            self.read_bytes(j, layer, first as u64 * k, chunk).map_err(missing)?;
-            self.projection_read_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            read(first as u64 * k, chunk)?;
             visit(chunk)?;
         }
         self.check_unmodified().map_err(missing)?;
