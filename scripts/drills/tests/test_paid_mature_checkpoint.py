@@ -1,0 +1,55 @@
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paid_mature_checkpoint import RETAINED, open_checkpoint, seal
+
+
+class MatureCheckpointTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name).resolve()
+        self.source = root / 'source'
+        self.source.mkdir()
+        config = self.source / 'config'
+        config.mkdir()
+        clock = self.source / 'clock'
+        clock.mkdir()
+        (clock / 'clock.json').write_text('{"genesis":"fixture","timestampMs":0}')
+        (self.source / 'paid-bootstrap.json').write_text('{}')
+        for index in range(3):
+            custody = self.source / f'db-{index}/private/palw-panel'
+            custody.mkdir(parents=True)
+            (custody / 'journal').write_bytes(b'signed')
+        self.cut = self.source / 'paid-final'
+        self.cut.mkdir()
+        for name in RETAINED:
+            (self.cut / name).write_text('{}')
+        self.artifact = root / 'model'
+        self.artifact.write_bytes(b'model')
+        job_path = root / 'job'
+        job_path.write_text('{}')
+        tokenizer = root / 'tokenizer'
+        tokenizer.write_text('{}')
+        terms = dict(decode_limit=1, max_leaves=1, deadline_exclusive=20, quote_deadline=10, limits={}, price_limits={},
+                     fee_cap=100, job=str(job_path), tokenizer=str(tokenizer), artifact=str(self.artifact))
+        payload = dict(bootstrap={}, matureState={'tip': 'terminal', 'genesis': 'fixture'}, nodeMeta={}, clockMs=0)
+        seal(SimpleNamespace(work=self.source, job=terms), payload)
+        self.resume = SimpleNamespace(work=root / 'new-report', job=terms)
+
+    def test_reuses_the_same_artifact_and_custody(self):
+        self.assertEqual(open_checkpoint(self.resume, self.source)['initialTip'], 'terminal')
+
+    def test_modified_artifact_at_the_same_path_is_rejected(self):
+        self.artifact.write_bytes(b'other')
+        with self.assertRaisesRegex(ValueError, 'job terms'):
+            open_checkpoint(self.resume, self.source)
+
+    def test_modified_published_original_is_rejected(self):
+        (self.cut / 'original-block.json').write_text('{"different":true}')
+        with self.assertRaisesRegex(ValueError, 'signing journals'):
+            open_checkpoint(self.resume, self.source)
