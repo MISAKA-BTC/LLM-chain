@@ -1112,6 +1112,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
 
         if let Some(job) = funding_job {
+            let tx = &block_template.block.transactions[COINBASE_TRANSACTION_INDEX];
+            // A template with no declared subsidy cannot fund a MOE3 source.
+            if !tx.is_coinbase() || !tx.payload.get(8..16).and_then(|b| <[u8; 8]>::try_from(b).ok())
+                .is_some_and(|encoded| u64::from_le_bytes(encoded) > 0)
+            {
+                return Err(RpcError::General("MOE3 source template has no worker subsidy".into()));
+            }
             let parent = block_template.selected_parent_hash;
             let daa = block_template.block.header.daa_score;
             session.spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))

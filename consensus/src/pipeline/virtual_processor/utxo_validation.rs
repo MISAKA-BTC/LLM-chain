@@ -2593,8 +2593,10 @@ impl VirtualStateProcessor {
             kaspa_consensus_core::dns_finality::split_block_subsidy(worker.subsidy, &split).worker_base_sompi);
         let c = subsidy.checked_sub(ctx.palw_v2_escrow_withheld).filter(|v| *v > 0)
             .ok_or(PrivateMoe2AwardMalformed("MOE3 source subsidy already allocated"))?;
-        if !txs.first().filter(|tx| tx.is_coinbase()).is_some_and(|tx| tx.outputs.iter().any(|out| out.script_public_key == script && out.value >= c)) {
-            return Err(PrivateMoe2AwardMalformed("MOE3 subsidy destination absent from candidate coinbase"));
+        let coinbase = txs.first().filter(|tx| tx.is_coinbase()).ok_or(PrivateMoe2AwardMalformed("MOE3 award coinbase absent"))?;
+        let mut deposits = coinbase.outputs.iter().filter(|out| out.script_public_key == script && out.value >= c);
+        if deposits.next().is_none() || deposits.next().is_some() {
+            return Err(PrivateMoe2AwardMalformed("MOE3 source requires one identifiable funded output"));
         }
         reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
         reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
