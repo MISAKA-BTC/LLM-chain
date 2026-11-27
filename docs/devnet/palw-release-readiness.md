@@ -52,6 +52,8 @@ P0の残件は既存VM生成経路の予約への接続、保存理由・復元�
 
 ### Step 1（Round 22）進行中
 
+- `8fbd54261` では隔離profileの held-dissection Court で、3通りの裁定入力それぞれについて、producer担保の減額と裁定の実回収額が12,208 sompiで一致した。発見者の支払予約は5,981 sompi、差引残額は6,227 sompi。選出署名者の担保は維持され、支払キューは1回だけ消費された。各遷移でdelta逆適用と再適用のrootを照合した。下記cargo設定を `-p kaspa-consensus-core --lib f3b_a_held_dissections_verdict -- --test-threads=1 --nocapture` に置き換え、`--features evm` を外すと再現できる。1件成功、0.24秒、終了コード0。用途別lotからの引落し、burnの供給照合、実UTXO支出は別途検証を要する。
+
 - `e7eb59eb2` では価格式付きescrowを、原claimの記録とlotからclaimへの逆引きの両方で照合する。回収計画に指定できる額を、存続中のclaim義務と予算義務の大きい方までに制限した。通常のattemptからできたlotで、別claim・別index・予算終了後に廃止審査だけで凍結された余剰への指定を拒否した。
 - `6a0214d97` では隔離profileのCourt指名と先行commitのrevealに同じ受取資格検査を適用した。異なるbondに同一operator IDを登録できた履歴で、被裁定者の別bondを拒否し、別operatorの先行commitをrevealしたブロックのdelta逆適用・再適用で各親子のstate rootが一致した。operator IDの一致を検査するもので、異なる鍵同士の実所有者を推定しない。
 - 下記Step 1のcargo設定でpackageとfilterを `-p kaspa-consensus-core --lib bmr1 -- --test-threads=1` に置き換え、`--features evm` は外した。最終ビルドで11件成功、0.47秒、終了コード0。同じ実行ファイルを `rcore_s7_reporter --test-threads=1` で実行し16件成功、0.03秒、終了コード0（1件共通）。受取資格fixtureは100 sompi回収済みの裁定記録を入力とする。実際の元本減額から支出可能な出力・burnまでの通算は未検証。
