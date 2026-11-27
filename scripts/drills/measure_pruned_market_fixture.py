@@ -95,11 +95,14 @@ def sample(root, private_bytes):
     return by_role, logical, breakdown, generations, unique_generation_bytes, private, combined_allocated
 
 
-def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', handoff=None, timeout=None):
-    economic = fixture in ('retirement', 'stopped')
-    test = {'market': TEST, 'retirement': RETIREMENT_TEST, 'stopped': 'stopped_paid_launch_ledger_pruned_wire'}[fixture]
+def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', handoff=None, timeout=None, retire_model=None):
+    extension = fixture == 'clone-retirement'
+    stopped = fixture in ('stopped', 'clone-retirement')
+    economic = fixture == 'retirement' or stopped
+    test = {'market': TEST, 'retirement': RETIREMENT_TEST, 'stopped': 'stopped_paid_launch_ledger_pruned_wire',
+            'clone-retirement': 'stopped_paid_launch_ledger_pruned_wire'}[fixture]
     operations = ('ibd', 'compaction') if economic else ('ibd', 'gc', 'compaction')
-    timeout = timeout or (3600 if fixture == 'stopped' else 90)
+    timeout = timeout or (3600 if stopped else 90)
     expected = tuple(f'{op}-{edge}' for op in operations for edge in ('start', 'end'))
     observed = dict(test=test, exitCode=None, minimumFreeBytes=floor, growthBudgetBytes=growth,
                     boundaries={}, samples=[])
@@ -127,12 +130,15 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
             if free < floor + growth:
                 return dict(observed, error=f'media run requires {floor + growth} free bytes, observed {free}')
             env = dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864', MISAKA_PRIVATE_MARKET_PROBE=str(probe))
+            env.pop('MISAKA_PRIVATE_RETIRE_AUX_MODEL', None)
+            if extension:
+                env['MISAKA_PRIVATE_RETIRE_AUX_MODEL'] = retire_model
             if fixture == 'retirement':
                 env['MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD'] = '1'
             elif fixture == 'market':
                 env['MISAKA_PRIVATE_MARKET_STORAGE_CAP'] = '1'
             extra = []
-            if fixture == 'stopped':
+            if stopped:
                 if not handoff:
                     return dict(observed, error='a stopped paid archival handoff from Step 3 or Step 5 is required')
                 try:
@@ -242,7 +248,24 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
             released = retained_allocation('start') - retained_allocation('end')
             phases['gc']['retainedMaterialAllocationReleasedBytes'] = released
             physical_reclaim = released > 0 and phases['gc']['volumeFreeChangeBytes'] > 0
-        return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger, missingEconomicAssets=missing_assets, boundaries=boundaries, phases=phases,
+        source_evidence = None
+        if stopped:
+            try:
+                (source_evidence,) = [json.loads(line[len('launch source '):]) for line in output.splitlines()
+                                      if line.startswith('launch source ')]
+                source = observed['handoff']
+                if (source_evidence['tip'] != source['sourceTip'] or source_evidence['stateRoot'] != source['sourceRoot']
+                        or source_evidence['scratchRetiredModel'] != (retire_model if extension else None)):
+                    raise ValueError('source identity differs from handoff')
+                absent = sorted(key for key in REQUIRED_ASSETS if not (
+                    type(source_evidence['inventory'].get(key)) is int and source_evidence['inventory'][key] > 0))
+                if absent and not extension:
+                    missing_assets['stopped-source'] = absent
+                    same_ledger = False
+            except (KeyError, ValueError, TypeError, AttributeError) as error:
+                return dict(observed, error='invalid source ledger evidence: ' + str(error))
+        return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger and not extension,
+                    stoppedSource=source_evidence, scratchExtensionInventoryComplete=same_ledger if extension else None, scratchRetiredModel=retire_model if extension else None, missingEconomicAssets=missing_assets, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth, handoff=observed.get('handoff'),
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
@@ -259,7 +282,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('scratch_parent', type=Path)
-    parser.add_argument('--fixture', choices=('market', 'retirement', 'stopped', 'all'), default='market')
+    parser.add_argument('--fixture', choices=('market', 'retirement', 'stopped', 'clone-retirement', 'all'), default='market')
+    parser.add_argument('--retire-model', help='disposable model id in the scratch-only v9 retirement fixture')
     parser.add_argument('--handoff', type=Path, help='settled Step 3 or Step 5 archival input (see pruned_launch_handoff.py)')
     parser.add_argument('--growth-bytes', type=int, default=256 << 20, help='peak growth allowed on the scratch volume')
     parser.add_argument('--timeout-seconds', type=int, help='wall-clock limit per fixture including normal PoW')
@@ -269,26 +293,32 @@ if __name__ == '__main__':
                         help='require both released material allocation and an observed increase in volume free space during GC')
     parser.add_argument('--output', type=Path, help='write complete evidence to a new JSON file')
     args = parser.parse_args()
-    if (args.fixture == 'stopped' and not args.handoff) or (args.handoff and args.fixture not in ('stopped', 'all')):
-        parser.error('--handoff requires --fixture stopped or all')
+    if args.fixture == 'clone-retirement':
+        import re
+        if not args.retire_model or not re.fullmatch('[0-9a-f]{128}', args.retire_model) or args.require_all_assets:
+            parser.error('clone-retirement requires one disposable model and reports only scratch evidence')
+    elif args.retire_model:
+        parser.error('--retire-model requires --fixture clone-retirement')
+    if (args.fixture in ('stopped', 'clone-retirement') and not args.handoff) or (args.handoff and args.fixture not in ('stopped', 'clone-retirement', 'all')):
+        parser.error('--handoff is required for stopped and clone-retirement, and is optional for all')
     if args.growth_bytes <= 0 or (args.timeout_seconds is not None and args.timeout_seconds <= 0):
         parser.error('growth and timeout must be positive')
     if args.require_all_assets and args.fixture == 'market':
         parser.error('--require-all-assets requires an economic transition fixture')
-    if args.require_physical_reclaim and args.fixture in ('retirement', 'stopped'):
+    if args.require_physical_reclaim and args.fixture in ('retirement', 'stopped', 'clone-retirement'):
         parser.error('--require-physical-reclaim requires the market retention fixture')
     runs = {}
     economic_source = 'stopped' if args.handoff else 'retirement'
     for name in (('market', economic_source) if args.fixture == 'all' else (args.fixture,)):
         try:
             runs[name] = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), growth=args.growth_bytes, fixture=name,
-                                 handoff=args.handoff, timeout=args.timeout_seconds)
+                                 handoff=args.handoff, timeout=args.timeout_seconds, retire_model=args.retire_model)
         except (OSError, ValueError) as error:
             runs[name] = dict(test=name, exitCode=None, error=str(error))
         if 'error' in runs[name]:
             break
     if not any('error' in run for run in runs.values()):
-        if (args.require_all_assets or args.handoff) and not runs[economic_source].get('fullEconomicInventory'):
+        if args.fixture != 'clone-retirement' and (args.require_all_assets or args.handoff) and not runs[economic_source].get('fullEconomicInventory'):
             runs[economic_source]['error'] = 'incomplete economic inventory; see missingEconomicAssets'
         if args.require_physical_reclaim and not runs['market'].get('physicalReclaimObserved'):
             runs['market']['error'] = 'physical space recovery was not observed in the GC window; see boundary measurements'

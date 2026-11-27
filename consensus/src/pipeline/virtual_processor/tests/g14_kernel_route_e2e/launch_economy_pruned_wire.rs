@@ -3,6 +3,9 @@
 use super::*;
 use kaspa_consensus_core::{block::Block, palw_state_v2::PalwChainStateV2};
 
+#[path = "paid_retirement_extension.rs"]
+mod paid_retirement_extension;
+
 /// Count live rows at one selected tip. Cross-test unions cannot satisfy this
 /// inventory. Legacy and converted markets can coexist under separate owners.
 fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'static str, usize> {
@@ -48,7 +51,7 @@ fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'
             }
         } else if key.first() == Some(&b'L') && key.len() == 77 {
             if let Ok(lot) = borsh::from_slice::<Lot>(bytes)
-                && lot.remaining > 0 && state.bmr1_lot(lot.funding, lot.index) == Some(lot) {
+                && lot.held && lot.remaining > 0 && state.bmr1_lot(lot.funding, lot.index) == Some(lot) {
                 let category = match lot.purpose {
                     Purpose::Registrant => "registrantLot", Purpose::Mining => "miningLot",
                     Purpose::Panel => "panelLot", Purpose::GateC => "gateCLot",
@@ -84,12 +87,12 @@ pub(in crate::pipeline::virtual_processor::tests) async fn compare_launch_transi
     check: impl Fn(&PalwChainStateV2, bool) -> serde_json::Value,
 ) {
     let (_, _, premine, _) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
-    compare_launch_ledger(prefix, cfg, &premine, Some(economic_block), check).await;
+    compare_launch_ledger(prefix, cfg, &premine, Some(economic_block), None, check).await;
 }
 
 async fn compare_launch_ledger(
     prefix: &TestConsensus, cfg: &Config, premine: &[(TransactionOutpoint, UtxoEntry)],
-    transition: Option<Block>, check: impl Fn(&PalwChainStateV2, bool) -> serde_json::Value,
+    transition: Option<Block>, retirement: Option<(Hash64, Hash64, &std::path::Path)>, check: impl Fn(&PalwChainStateV2, bool) -> serde_json::Value,
 ) {
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
         panic!("expected PALW consensus");
@@ -137,7 +140,16 @@ async fn compare_launch_ledger(
     let source = start("archive", cfg, false, false);
     let archive = source.factory.retained_fixture_active_consensus_v1();
     let step = cfg.params.target_time_per_block();
-    let initial_tip = if let Some(block) = &transition {
+    let mut opening_block = None;
+    let transition = if let Some((model, awarded, journal)) = retirement {
+        assert!(transition.is_none());
+        let (open, terminal) = paid_retirement_extension::append(&archive, cfg, &clock, model, awarded, journal).await;
+        opening_block = Some(open);
+        Some(terminal)
+    } else { transition };
+    let initial_tip = if opening_block.is_some() {
+        transition.as_ref().unwrap().hash()
+    } else if let Some(block) = &transition {
         archive.validate_and_insert_block(block.clone()).virtual_state_task.await.unwrap();
         block.hash()
     } else {
@@ -177,6 +189,9 @@ async fn compare_launch_ledger(
         let load = |native: &crate::consensus::Consensus| {
             let (block, state) = native.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
             assert_eq!((native.get_sink(), block), (tip, tip));
+            if let Some((model, _, _)) = retirement {
+                assert_eq!(state.bmr1_retirement(model).is_some(), on_a, "terminal must follow its selected branch");
+            }
             let economic = check(&state, on_a);
             (state, economic)
         };
@@ -228,10 +243,14 @@ async fn compare_launch_ledger(
     let branch_a = economic_block.hash();
     // Produce both continuations independently on the same accepted prefix.
     let alternative = start("fork", cfg, false, false);
-    let b = launch_heartbeat_blocks(&alternative.factory.retained_fixture_active_consensus_v1(), &clock, step, 0xb100, 2, pow).await;
+    let alt = alternative.factory.retained_fixture_active_consensus_v1();
+    if let Some(open) = &opening_block { alt.validate_and_insert_block(open.clone()).virtual_state_task.await.unwrap(); }
+    let b = launch_heartbeat_blocks(&alt, &clock, step, 0xb100, 2, pow).await;
+    drop(alt);
     alternative.stop().await;
     let continued = start("continued", cfg, false, false);
     let miner = continued.factory.retained_fixture_active_consensus_v1();
+    if let Some(open) = opening_block { miner.validate_and_insert_block(open).virtual_state_task.await.unwrap(); }
     miner.validate_and_insert_block(economic_block).virtual_state_task.await.unwrap();
     let a = launch_heartbeat_blocks(&miner, &clock, step, 0xa100, 2, pow).await;
     drop(miner);
@@ -281,6 +300,7 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     let handoff: StoppedLaunchLedger =
         serde_json::from_slice(&std::fs::read(scratch.join("launch-input.json")).unwrap()).unwrap();
     assert_eq!((handoff.version, handoff.profile.as_str()), (1, "fow1-paid-qf1-v1"));
+    let extension = std::env::var("MISAKA_PRIVATE_RETIRE_AUX_MODEL").ok().map(|s| s.parse::<Hash64>().unwrap());
     let salt = PalwDrillSaltV1::from_hex(&handoff.salt).unwrap();
     let params = kaspad_lib::private_integration::private_paid_qf1_params(&salt, &handoff.tb1_directory).unwrap();
     assert_eq!(params.genesis.hash, handoff.genesis);
@@ -320,6 +340,10 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
             "lpAtoms":receipt.lp_atoms.to_string(), "minerAtoms":receipt.miner_atoms.to_string()})
     };
     read(&state, true);
+    eprintln!("launch source {}", serde_json::json!({"tip":tip, "stateRoot":state.state_root(),
+        "inventory":economic_inventory(&state), "scratchRetiredModel":extension}));
+    let awarded = state.moe3_award_receipt(handoff.claim).unwrap().model;
     drop(state);
-    compare_launch_ledger(&prefix, &cfg, &premine, None, read).await;
+    let retirement = extension.map(|m| (m, awarded, handoff.tb1_directory.as_path()));
+    compare_launch_ledger(&prefix, &cfg, &premine, None, retirement, read).await;
 }

@@ -1269,6 +1269,13 @@ async fn launch_heartbeat_blocks(
     node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64, count: u64,
     pow: Option<(&str, u32)>,
 ) -> Vec<kaspa_consensus_core::block::Block> {
+    launch_heartbeat_with_carriers(node, clock, step, nonce, count, pow, &[]).await
+}
+
+async fn launch_heartbeat_with_carriers(
+    node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64, count: u64,
+    pow: Option<(&str, u32)>, first: &[kaspa_consensus_core::tx::Transaction],
+) -> Vec<kaspa_consensus_core::block::Block> {
     let mut suffix = Vec::new();
     for offset in 0..count {
         let parent = node.get_sink();
@@ -1277,7 +1284,7 @@ async fn launch_heartbeat_blocks(
         // reader may temporarily decline while that writer owns its generation.
         let mut template = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                match node.build_block_template(new_miner_data(), Box::new(OnetimeTxSelector::new(vec![])), TemplateBuildMode::Standard) {
+                match node.build_block_template(new_miner_data(), Box::new(OnetimeTxSelector::new(if offset == 0 { first.to_vec() } else { vec![] })), TemplateBuildMode::Standard) {
                     Ok(template) => break template,
                     Err(kaspa_consensus_core::errors::block::RuleError::LocalNativeStateContextUnavailable(
                         kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
