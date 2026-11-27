@@ -98,3 +98,5 @@ pub use memory::{
 
 /// Explicit wide local Panel material production; no native authority.
 pub mod positive_wide_material_v2;
+
+mod projection_store;

@@ -567,6 +567,10 @@ pub struct TirResidencyArithmeticV1 {
     pub floor_bytes: u64,
     /// A fifth of the weights, rounded up — the default budget's ratio.
     pub fifth_bytes: u64,
+    /// Dense weight bytes served by projection tiles instead of pinning.
+    pub projection_bytes: u64,
+    /// Single shared staging allocation under an explicit streamed weight budget.
+    pub projection_tile_bytes: u64,
     pub pinned_instances: u32,
     pub routed_instances: u32,
     pub gathered_instances: u32,
@@ -576,6 +580,6 @@ impl TirResidencyArithmeticV1 {
     /// What a budget of `budget` bytes leaves for the routed rows a cache keeps: the budget less
     /// the pinned set and one admission in flight.
     pub fn routed_capacity(&self, budget: u64) -> u64 {
-        budget.saturating_sub(self.pinned_bytes).saturating_sub(self.in_flight_bytes)
+        budget.saturating_sub(self.pinned_bytes).saturating_sub(self.in_flight_bytes).saturating_sub(self.projection_tile_bytes)
     }
 }

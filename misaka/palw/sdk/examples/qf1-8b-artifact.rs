@@ -56,19 +56,47 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replay(path: &Path, input: &Path, limit: u32, cap: u64) -> Result<()> {
-    let a = TirArtifactV1::open(path)?;
+fn replay(path: &Path, input: &Path, limit: u32, cap: u64, weight_budget: Option<u64>, trace: bool) -> Result<()> {
+    use misaka_palw_tir_exec::node::TirResidencyPolicyV1;
+    let policy = match weight_budget {
+        Some(0) => return Err("weight budget must be positive".into()),
+        Some(n) => TirResidencyPolicyV1::StreamedBytes(n),
+        None => TirResidencyPolicyV1::PageCache,
+    };
+    let start = std::time::Instant::now();
+    let a = TirArtifactV1::open_with_residency(path, policy)?;
     let local = bind(&a)?;
     let class = a.class()?;
     let ids: Vec<u32> = serde_json::from_slice(&fs::read(input)?)?;
     let id = local.identity();
-    let answer =
-        local.replay(&ids, limit, cap, blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice()), [0; 32])?;
+    let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice());
+    let open_millis = start.elapsed().as_millis();
+    let exec_start = std::time::Instant::now();
+    let (answer, trace_result) = if trace {
+        let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
+        let run = local.produce_trace(&ids, limit, cap, job, [0; 32], context, Some(1))?;
+        let opening = run.opening.ok_or("missing requested local trace opening")?;
+        if !run.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings) {
+            return Err("local trace opening failed verification".into());
+        }
+        let trace_result = json!({"roots": run.roots.map(|r| Hash64::from_bytes(r.digest).to_string()), "ticket":run.ticket});
+        (run.answer, Some(trace_result))
+    } else {
+        (local.replay(&ids, limit, cap, job, [0; 32])?, None)
+    };
+    let exec_millis = exec_start.elapsed().as_millis();
+    let (metal_launches, metal_fallbacks) = misaka_palw_tir_exec::fused::metal::metal_counts();
+    let weights = a.residency_stats().map(|s| json!({
+        "pinned_bytes":s.pinned_bytes,"projection_tile_bytes":s.projection_tile_bytes,
+        "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"whole_reads":s.whole_reads
+    }));
     let (_, leaves) = a.inventory_root()?;
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
-            "artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
+            "open_ms":open_millis,"execution_ms":exec_millis,"weight_store":weights,
+            "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
+            "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
             "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
             "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
             "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
@@ -226,10 +254,22 @@ fn main() -> Result<()> {
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None),
         [cmd, parent, section, input, limit] if cmd == "replay-tiles" => tiles(parent, section, Some((input, limit.parse()?))),
-        [cmd, file, ids, limit, cap] if cmd == "replay" => replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?),
+        [cmd, file, ids, limit, cap] if cmd == "replay" => {
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false)
+        }
+        [cmd, file, ids, limit, cap, bytes, backend] if cmd == "trace" => {
+            match backend.as_str() {
+                "metal" => misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?,
+                "cpu" => (),
+                _ => return Err("backend must be cpu or metal".into()),
+            }
+            let budget = if bytes == "mapped" { None } else { Some(bytes.parse()?) };
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, true)
+        }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )

@@ -253,7 +253,9 @@ impl TirArtifactV1 {
         parent_root: Option<Hash64>,
         policy: TirResidencyPolicyV1,
     ) -> Result<Self, String> {
-        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root) {
+        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root)
+            && (!matches!(policy, TirResidencyPolicyV1::StreamedBytes(_)) || store.policy() == policy)
+        {
             let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             return Self::composite_resident(store, container, section, r);
         }
@@ -370,9 +372,17 @@ impl TirArtifactV1 {
         let what = format!("{} over {}", section.display(), parent.display());
         // The adapter, read whole and pinned: the candidate's own params, read every forward.
         let file = TirWeightFileV1::open(section).map_err(|e| format!("{}: {e}", section.display()))?;
+        let mut remaining = store.composite_headroom();
+        let mut charge = |bytes: u64| -> Result<(), String> {
+            if let Some(left) = &mut remaining {
+                *left = left.checked_sub(bytes).ok_or_else(|| format!("{what}: composite weights exceed the streamed budget"))?;
+            }
+            Ok(())
+        };
         let mut adapters = BTreeMap::new();
         for &(j, layer) in plan.param_instances.iter().filter(|(j, _)| u32::from(*j) >= r.p) {
             let (off, len) = opened.locate(j, layer).ok_or_else(|| format!("{what}: no tensor for param {j} at {layer:?}"))?;
+            charge(len)?;
             let mut held = TirHeldBytesV1::zeroed(len as usize);
             file.read_at_par(off, held.as_mut_bytes())?;
             adapters.insert((j, layer), held);
@@ -382,14 +392,22 @@ impl TirArtifactV1 {
         // The candidate's tiers over its own program: a parent param it does not read the way the
         // store serves it is pinned here, for this candidate.
         let mine = TirTiersV1::of(&opened.program, rules);
+        let projections = super::projection_store::ProjectionStore::eligible(&opened.program);
         let mut private = BTreeMap::new();
         for &(j, layer) in plan.param_instances.iter().filter(|(j, _)| u32::from(*j) < r.p) {
             if !store.serves(j, layer) {
                 continue;
             }
+            if store.streams_projection(j) {
+                if projections.contains(&j) {
+                    continue;
+                }
+                return Err(format!("{what}: incompatible consumer of streamed projection {j}"));
+            }
             let t = &mine.params[j as usize];
             let same = t.tier.is_rows() && store.tiers().params.get(j as usize).is_some_and(|s| (s.rows, s.unit) == (t.rows, t.unit));
             if !same {
+                charge(t.instance_bytes)?;
                 private.insert((j, layer), store.read_instance(j, layer)?);
             }
         }

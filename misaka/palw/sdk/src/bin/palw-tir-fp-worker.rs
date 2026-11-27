@@ -50,7 +50,17 @@ fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclaratio
     let rules = fp_worker::fp_worker_attempt_rules_v1(&network)?;
     let artifact = env_path("MISAKA_PALW_ARTIFACT")?;
     let guard = MappedArtifactV1::verify_by_reading(&artifact)?;
-    let entry = TirLineageV1::open_entry(&artifact)?;
+    let entry = match std::env::var_os("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES") {
+        Some(value) => {
+            let bytes = value
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES must be a positive byte count")?;
+            TirLineageV1::open_entry_with(&artifact, misaka_palw_tir_exec::node::TirResidencyPolicyV1::StreamedBytes(bytes))?
+        }
+        None => TirLineageV1::open_entry(&artifact)?,
+    };
     let class_id = entry.class_id();
     if let Some(wanted) = std::env::var_os("MISAKA_PALW_TIR_CLASS_ID") {
         let wanted: Hash64 = wanted.to_str().ok_or("invalid TIR class ID")?.parse().map_err(|_| "invalid TIR class ID")?;

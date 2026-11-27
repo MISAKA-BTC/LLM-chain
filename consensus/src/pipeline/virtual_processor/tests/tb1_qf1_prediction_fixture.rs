@@ -226,11 +226,52 @@ fn qf1_producer_spool_matches_replay_after_eos_and_limit() {
 }
 
 #[test]
+fn qf1_streamed_projection_matches_mapped_original_at_weight_floor() {
+    use misaka_palw_tir_exec::node::TirResidencyPolicyV1::{Bytes, StreamedBytes};
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let path = dir.path().join("streamed.palwtir");
+    let (mapped, norm) = prediction_artifact(&path, true);
+    let held = TirArtifactV1::open_with_residency(&path, Bytes(u64::MAX)).unwrap();
+    let floor = held.residency_stats().unwrap().floor_bytes - 8 * WIDTH as u64 + WIDTH as u64;
+    assert!(TirArtifactV1::open_with_residency(&path, StreamedBytes(floor - 1)).is_err());
+    let streamed = TirArtifactV1::open_with_residency(&path, StreamedBytes(floor)).unwrap();
+    let a = bind(&mapped, norm);
+    let b = bind(&streamed, norm);
+    assert_eq!(a.identity(), b.identity());
+    let before = streamed.residency_stats().unwrap();
+    assert_eq!(before.projection_bytes, 8 * WIDTH as u64);
+    assert_eq!(before.projection_tile_bytes, WIDTH as u64);
+    assert_eq!(before.floor_bytes, floor);
+    let job = Hash64::from_u64_word(7);
+    let run = |instance: &LocalInstance<'_>| instance.produce_trace(&[9], 3, 400000, job, [9; 32], job, Some(1)).unwrap();
+    let expected = run(&a);
+    let actual = run(&b);
+    assert_eq!(actual.answer.tokens, expected.answer.tokens);
+    assert_eq!(actual.answer.z, expected.answer.z);
+    assert_eq!(actual.roots, expected.roots);
+    assert_eq!(actual.ticket, expected.ticket);
+    let stats = streamed.residency_stats().unwrap();
+    assert_eq!(stats.whole_reads, 0);
+    assert_eq!(stats.bytes_read - before.bytes_read, before.projection_bytes * actual.answer.tokens.len() as u64);
+    // Appending to this fixture changes its generation without invalidating existing mappings.
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&[0]).unwrap();
+    assert!(b.produce_trace(&[9], 3, 400000, job, [9; 32], job, Some(1)).is_err());
+}
+
+#[test]
 #[ignore = "requires the Metal feature and a unified-memory Metal adapter"]
 fn qf1_metal_projection_reproduces_original() {
     use misaka_palw_tir_exec::fused::metal::{metal_counts, set_metal_backend};
     let dir = kaspa_database::utils::get_kaspa_tempdir();
-    let (artifact, norm) = prediction_artifact(&dir.path().join("metal.palwtir"), true);
+    let path = dir.path().join("metal.palwtir");
+    let (artifact, norm) = prediction_artifact(&path, true);
+    let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(&path).unwrap();
+    let quote = misaka_palw_tir_exec::node::TirWeightStoreV1::streamed_weight_quote(&container, u64::MAX, Default::default()).unwrap();
+    let streamed =
+        TirArtifactV1::open_with_residency(&path, misaka_palw_tir_exec::node::TirResidencyPolicyV1::StreamedBytes(quote.floor_bytes))
+            .unwrap();
+    let tiled = bind(&streamed, norm);
     let instance = bind(&artifact, norm);
     let job = Hash64::from_u64_word(19);
     for (prompt, limit) in [(&[9][..], 3), (&[9, 2][..], 1)] {
@@ -241,8 +282,16 @@ fn qf1_metal_projection_reproduces_original() {
         set_metal_backend(true).unwrap();
         let before = metal_counts().0;
         let gpu = run();
-        set_metal_backend(false).unwrap();
         assert!(metal_counts().0 - before >= gpu.answer.tokens.len());
+        use misaka_palw_tir_exec::fused::metal::{DEFAULT_MIN_ELEMS, set_metal_min_elems};
+        set_metal_min_elems(0);
+        let before = metal_counts().0;
+        let tiled_gpu = tiled.produce_trace(prompt, limit, 400000, job, [13; 32], job, Some(1)).unwrap();
+        set_metal_min_elems(DEFAULT_MIN_ELEMS);
+        set_metal_backend(false).unwrap();
+        assert!(metal_counts().0 - before >= 8 * gpu.answer.tokens.len());
+        assert_eq!(tiled_gpu.roots, cpu.roots);
+        assert_eq!(tiled_gpu.ticket, cpu.ticket);
         assert_eq!(gpu.answer.tokens, cpu.answer.tokens);
         assert_eq!(gpu.answer.z, cpu.answer.z);
         assert_eq!(gpu.answer.stop, cpu.answer.stop);

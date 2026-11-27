@@ -364,6 +364,25 @@ pub(crate) fn eval_compute(
             Ok(None)
         }
         Prim::MatMul => {
+            if let Ref::Param(j) = node.inputs[0]
+                && rd.params.serves_rows(j, layer)
+                && let Some(source) = rd.params.row_source()
+            {
+                let k = plan.program.params[j as usize].shape.last().copied().unwrap_or(0) as usize;
+                if crate::rows::project(
+                    source.as_ref(),
+                    j,
+                    rd.params.instance_layer(j, layer),
+                    node,
+                    k,
+                    &o(1)?,
+                    out_shape,
+                    out,
+                    scratch,
+                )? {
+                    return Ok(None);
+                }
+            }
             matmul::matmul(node, &o(0)?, &o(1)?, out_shape, out, scratch)?;
             Ok(None)
         }
