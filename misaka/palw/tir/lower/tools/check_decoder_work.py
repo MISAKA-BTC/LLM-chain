@@ -92,7 +92,7 @@ def decoder_bytes(desc):
                         uint(desc["slot"], 32), uint(desc["width"], 32)))
 
 
-def check(report, jobs, stream, expected_spec, fixed_target=None):
+def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=None):
     threshold = None
     if fixed_target is not None:
         raw = bytes.fromhex(fixed_target)
@@ -129,6 +129,8 @@ def check(report, jobs, stream, expected_spec, fixed_target=None):
                     size = 4 * min(64, width - lane)
                     raw = stream.read(size)
                     require(len(raw) == size, "truncated Readout")
+                    if readout_hash is not None:
+                        readout_hash.update(raw)
                     yield struct.pack("<II", decision, lane) + raw
         roots = [tree(1, (u32s([v]) for v in ids), spec, attempt), tree(2, (u32s([v]) for v in y), spec, attempt),
                  tree(3, rows(), spec, attempt)]
@@ -147,7 +149,56 @@ def check(report, jobs, stream, expected_spec, fixed_target=None):
     require(not stream.read(1), "trailing Readout")
 
 
-def check_report(path, description, jobs, rows, spec, fixed_target=None, observe=None):
+def measure_readout(path, attempts, width):
+    """Compare complete unframed i32le decision rows across the batch's distinct attempts."""
+    require(type(width) is int and width > 0, "invalid core Readout width")
+    whole = hashlib.sha256()
+    groups = {}
+    answers = {}
+    samples = []
+    with path.open("rb") as stream, path.open("rb") as prior:
+        for index, record in enumerate(attempts):
+            start = stream.tell()
+            answer = tuple(record["output_ids"])
+            size = len(answer) * width * 4
+            require(size > 0, "empty core Readout")
+            remaining = size
+            hashed = hashlib.sha256()
+            while remaining:
+                data = stream.read(min(remaining, 64 << 10))
+                require(data, "incomplete core Readout")
+                hashed.update(data)
+                whole.update(data)
+                remaining -= len(data)
+            digest = hashed.hexdigest()
+            key = (size, digest)
+            if key in groups:
+                offset, indices = groups[key]
+                # Confirm a hash match against the actual bytes before counting an equal pair.
+                stream.seek(start)
+                prior.seek(offset)
+                remaining = size
+                while remaining:
+                    n = min(remaining, 64 << 10)
+                    current = stream.read(n)
+                    require(len(current) == n and current == prior.read(n), "core Readout hash match with different bytes")
+                    remaining -= n
+                indices.append(index)
+            else:
+                groups[key] = (start, [index])
+            answers[answer] = answers.get(answer, 0) + 1
+            samples.append({"record": index, "attempt": record["attempt"], "decisions": len(answer), "bytes": size, "sha256": digest})
+        require(not stream.read(1), "trailing core Readout")
+    def pairs(n):
+        return n * (n - 1) // 2
+    duplicates = [indices for _, indices in groups.values() if len(indices) > 1]
+    return whole.hexdigest(), {"width": width, "records": samples, "pairs": pairs(len(samples)),
+                               "equal_output_id_pairs": sum(pairs(n) for n in answers.values()),
+                               "equal_readout_pairs": sum(pairs(len(indices)) for indices in duplicates),
+                               "equal_readout_groups": duplicates}
+
+
+def check_report(path, description, jobs, rows, spec, fixed_target=None, observe=None, readout_hash=None):
     reader = DecoderReport(path)
 
     def records():
@@ -157,7 +208,7 @@ def check_report(path, description, jobs, rows, spec, fixed_target=None, observe
                 observe(index, record)
 
     with rows.open("rb") as stream:
-        check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target)
+        check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target, readout_hash)
     require(same_json(reader.metadata["decoder_spec"], description), "reported decoder descriptor mismatch")
     return reader.metadata
 
@@ -169,14 +220,33 @@ if __name__ == "__main__":
     parser.add_argument("expected_spec")
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
     parser.add_argument("--descriptor", type=Path, help="separate --describe-decoder JSON for single-pass managed report verification")
+    parser.add_argument("--measure-readout", action="store_true", help="report byte-identical complete Readouts across verified attempts as JSON")
     a = parser.parse_args()
     try:
         jobs = json.loads(a.jobs.read_bytes())
+        attempts = []
+        verified_hash = hashlib.sha256() if a.measure_readout else None
+
+        def capture(index, record):
+            attempts.append({"attempt": record["attempt"], "output_ids": record["generated"]})
+
         if a.descriptor is not None:
-            check_report(a.report, json.loads(a.descriptor.read_bytes()), jobs, a.readout, a.expected_spec, a.fixed_target)
+            description = json.loads(a.descriptor.read_bytes())
+            check_report(a.report, description, jobs, a.readout, a.expected_spec, a.fixed_target,
+                         capture if a.measure_readout else None, verified_hash)
         else:
+            report = json.loads(a.report.read_bytes())
+            description = report["decoder_spec"]
             with a.readout.open("rb") as rows:
-                check(json.loads(a.report.read_bytes()), jobs, rows, a.expected_spec, a.fixed_target)
+                check(report, jobs, rows, a.expected_spec, a.fixed_target, verified_hash)
+            if a.measure_readout:
+                for index, record in enumerate(report["records"]):
+                    capture(index, record)
+        if a.measure_readout:
+            whole, sample = measure_readout(a.readout, attempts, description["width"])
+            require(whole == verified_hash.hexdigest(), "Readout changed after verification")
+            print(json.dumps({"readout_sha256": whole, "core_readout": sample}))
+        else:
+            print("Four local work roots and ticket matched")
     except (ValueError, KeyError, IndexError, TypeError, OSError, struct.error) as error:
         parser.exit(1, f"{error}\n")
-    print("Four local work roots and ticket matched")

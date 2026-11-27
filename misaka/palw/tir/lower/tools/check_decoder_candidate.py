@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from check_decoder_work import check_report, require
+from check_decoder_work import check_report, measure_readout, require
 from measure_worker import measure_worker
 from export_ticket_tile import export, export_end, export_readout
 
@@ -157,7 +157,8 @@ def measure(args, work):
         opening_records.append(record if index == selected else None)
 
     # The replay worker compares each row to the submission and publishes its verified report.
-    replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel)
+    verified_hash = hashlib.sha256()
+    replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
     replay["records"] = opening_records
     if args.metal_buffer_bytes is not None:
         require(replay["metal"]["answered_calls"] > 0, "Metal did not execute any measured operations")
@@ -189,6 +190,8 @@ def measure(args, work):
     if args.retained_pool_directory is not None:
         charges = [usage["retained_charge_bytes"] for usage in storage.values()]
         require(None not in charges and sum(charges) <= args.retained_pool_bytes, "retained payload charge missing or over capacity")
+    readout_sha256, core_readout = measure_readout(rows, attempts, description["width"])
+    require(readout_sha256 == verified_hash.hexdigest(), "Readout changed after Panel verification")
     return {
         "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
         "artifact_sha256": model_hash, "runtime_sha256": binary_hash, "tokenizer_sha256": tokenizer_sha256,
@@ -201,7 +204,7 @@ def measure(args, work):
                             "material_and_check_seconds": round(court_seconds, 3)},
         "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
         "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],
-        "readout_sha256": file_hash(rows), "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
+        "readout_sha256": readout_sha256, "core_readout": core_readout, "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
         "producer_weights": producer_weights, "panel_weights": replay["weights"], "panel_metal": replay.get("metal"),
         "attempts": attempts,
     }

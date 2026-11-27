@@ -1,0 +1,321 @@
+{
+  "model": "SmolLM2-135M-Instruct",
+  "decoder_digest": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+  "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+  "frame_sha256": "d1d0903620a882de757e39b2eed7321528f9af2a30c553a757446360c5416442",
+  "readout_sha256": "dbe6b604cc707d76c40c62273f799ab166adc1991d420386fca72933f87340e9",
+  "width": 576,
+  "records": [
+    {
+      "record": 0,
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "e72d3259735553af96cff429ae71eff53c75c7f6ffbaa01a649e379a5bd9ffb1"
+    },
+    {
+      "record": 1,
+      "attempt": "3c5ba62ceb8833425ef90a824ebfaf23932e5291a1219fd5569705a0a8e7ed42",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "81c593a4b1507548d0e90ffce85d98bfe87267f9a382f2916a52654fb3fb308f"
+    },
+    {
+      "record": 2,
+      "attempt": "08582e58305bc85dfe5df4c211bd580c7fd69ea7ca46b70307464faf11db76c0",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "917915df66edf7a50ebdbccfe20833f17e77bc8f7bbe80bbd7c687c7ac2bc6de"
+    },
+    {
+      "record": 3,
+      "attempt": "e6816314144cf6aa2efb306e30eca4a97574939d4134cdf86a259fee32335b17",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "a64da1c8eaee4528b366cc27ed5cf6b9fa5b6b2a33316b74713e2d2ab67864f2"
+    },
+    {
+      "record": 4,
+      "attempt": "f1b5944dda0f01afd4166cd771c8d5b1491c008e401b92545e593695fa55933f",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "2dd140e872be715407242bb178ff89fd062d295a56f332d63820fc4282b43016"
+    },
+    {
+      "record": 5,
+      "attempt": "2d14c5a9db61a3ea36845160cf56800411ad692d055d871d6f7f0d8dddbd9e34",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "eb4fad27518fb4a0a2d8a4b356497ed949c77d8795efe5dbd6adf43b0adff43f"
+    },
+    {
+      "record": 6,
+      "attempt": "5b243cfa5673828ed57cbe030c19efad1350abc6af78269b63f727ab1325ab17",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "44259a1492af0483946ceae6b7d186e3c96fecce08726bfa4c3e84a928d25574"
+    },
+    {
+      "record": 7,
+      "attempt": "ab686cc03a349a409773eea978c4c7f7b622976533c77219ed232f71bfa85220",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "7bfb2709d5f87cc8d33784bb96643db8af66d32632ee721b0e0358129c201d00"
+    },
+    {
+      "record": 8,
+      "attempt": "ba9c41bb33f0090c35a0eb9ac650a144a07ec39acff980f3283b7968f33900e1",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "d17d93027b5a3c9dd133ec0929fe254db246399e7051056f5e5e72d52facf76d"
+    },
+    {
+      "record": 9,
+      "attempt": "31efe05ba386921c038f1b5f0da1fad079448d2cc7ceb2f706e6d90e8fdcf454",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "7db9511a4a37568b9096e74b60d81288220d8ff998b833eb07f0f40c2092142e"
+    },
+    {
+      "record": 10,
+      "attempt": "e8056426ed435404a1afd78d8b54c57d4a37e212885d59f4f7adfbd796e5641d",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "c665e209b8f7ca6aa7e9cf1105c2287f178861cba355e0925f05de475afb2192"
+    },
+    {
+      "record": 11,
+      "attempt": "88862c810a91c68985a4b88357f3bd930e954d3051163ece3c8dc1ffde77253f",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "d0f07b1430ec4eda60d5297ec147b180e61c33c53a293def4bc661ea79512d59"
+    },
+    {
+      "record": 12,
+      "attempt": "16edfbe56284a32f02a8e21e69f74a0b6a0326e2d12a7484bbc12671f1c0f1c1",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "ece5b9b10d0f55925cb404359ec09b3541790a2259066af6bc8c9c51214e56ab"
+    },
+    {
+      "record": 13,
+      "attempt": "4d34406e50cbf4438a87ea7650a35a3057bcdc5d57f0ff28afba2efe88f355b7",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "465beaeed83c99d3720a723e9d56cd40bb7d0bc2081a13ce7512caec681b766d"
+    },
+    {
+      "record": 14,
+      "attempt": "b30098349760f4a2c4488c765cff7e4bb51ce1cc664ee63ac640a0af2735f6b0",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "959c31389fbdee47e4377ce0370f317f087057afae052f63fc0b9c3063eb36f9"
+    },
+    {
+      "record": 15,
+      "attempt": "a4488a081be57996964b342d92a54614dc5b41cbb46d13379f44f9e2a3b3ed39",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "9261e6d342aaf4896b37cf3297339a3231527ba6e358b6f83567f9278c702071"
+    },
+    {
+      "record": 16,
+      "attempt": "b299c52ef28b8621909ddd73283dcd4ed4f8ee864cc9277a7e601bec6198eb25",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "588b3a8ef6007993ac18b9581ba131ab05e07c2f6dc5d5c2e601ea2728a2c9c2"
+    },
+    {
+      "record": 17,
+      "attempt": "8a27171c9e7428ec64c435c6ea52669360a747eaf3b54545c4a786727550c0a3",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "c4676c7ed3e80ccdbbe9ff641c08c904870178b35686c8f3d1f6aa3bbe2b4926"
+    },
+    {
+      "record": 18,
+      "attempt": "1dcc11562509ed38e67d34a1801384a47c7e2e5d05a047dcfb0353f4a6d622c9",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "14ec4731cd3ae52aab91743c4159008946899321edc9b4309cf1d0c9cff09746"
+    },
+    {
+      "record": 19,
+      "attempt": "70992a54df9c340a25e60f2565618df7fcc81c2a7997fb16aed8da8d6a4dcd54",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "789501f3df45d7c49cfcbad2de790bcbf5de1051180c796fa9ff968ab016e3c5"
+    },
+    {
+      "record": 20,
+      "attempt": "45d1751ab881ed29304941b50896ca18cc932aa02d10fe2b313e1a2f52650dfd",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "e6dfe3e7bcbc877fccc7285d05dc2569a67480dd7590313f01ed96ae4f9bf59d"
+    },
+    {
+      "record": 21,
+      "attempt": "e3bee2182ff5bfe40b769282c5be09534cc2b79d8ff004bf2616c0255ae2fd0d",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "0a36c6dbea3c49ad36032af338ed8227ed99ba64d4052c183c6bb36adf992913"
+    },
+    {
+      "record": 22,
+      "attempt": "0b920e6b0fc1b6cc326f877fb89e05797c5f934c5b4a0a0ddf7a6281b84df69a",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "b728fe1faef5575d91a28ff595ffaa021cf39450cf916cc1cf178af2923450f8"
+    },
+    {
+      "record": 23,
+      "attempt": "b7c19c56d791624996e0da26c94dd453e3f9ea9cfe06742031f79c5fb26776cb",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "bc42e297ccdf17b1c0697936c74de9dd6af79dcfa32c11905f905d2dd976a847"
+    },
+    {
+      "record": 24,
+      "attempt": "8915a1b63ae2b41d9d00a863151e3dd06fe944c621b4006c4a597bfb1b8bfe2b",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "f743dfd3801bb17f52431f9d1a321f4040fc1c4fcfd51dc011334991de0be5aa"
+    },
+    {
+      "record": 25,
+      "attempt": "e4ec73fc322ec99b4ce2875797e4f053c8aff244f8ef808cef14612544c619fa",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "83d3f7c1f7aa7e6c98ccbbfd601c001797cb859e39af3203b2807eadb3acdddf"
+    },
+    {
+      "record": 26,
+      "attempt": "e0964dc20ac3ac5934876422a7979e07a8ea1fa2eb430e50e572c0d24cb5a91e",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "d85f709aab9b985135368316a67e1b67b0a039612b8f6c45d1eee9087d539343"
+    },
+    {
+      "record": 27,
+      "attempt": "84c651f54db54c984dc0642715dff63054da1dede1c342869a75c2ee5a3c1947",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "64328ecd17515e815299180f1b50734f6c2472d03a17e5da1cb386401a193b85"
+    },
+    {
+      "record": 28,
+      "attempt": "1cdb29f0679dc421dc4ed4c618b621548fe093453c54626d4aa9b3f746b1e078",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "25b8a08acdd3a9d4dd6a6259aade37cdf809242a9376cd3f4969eb5edeebbc57"
+    },
+    {
+      "record": 29,
+      "attempt": "fc31631b2392791cc950cbc06f1b4b0c772903e64a4482e6025f02c64a2004e8",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "19e3d85518b30f56d0e632117ddf12bee1502b9c3fbfff830e9a56f2b49eccbd"
+    },
+    {
+      "record": 30,
+      "attempt": "84ad9c3289ce31ced5e60d8f1b8e3ddb539c661b7428eabb156f571fef882797",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "0134ebc8a179b15f31ad4ac3959d43e51f6cd99ca9e5352db4ef073543075aae"
+    },
+    {
+      "record": 31,
+      "attempt": "006dcdbd7ff2233a791fcfc3e7271ecb268b9e401154e6c57314f5261263c803",
+      "decisions": 8,
+      "bytes": 18432,
+      "sha256": "908f3de2573fdbd959b92059121860a3018cd5efab8daa28988de4d94f65584a"
+    }
+  ],
+  "pairs": 496,
+  "equal_output_id_pairs": 156,
+  "equal_readout_pairs": 0,
+  "equal_readout_groups": [],
+  "scope": "Complete unsalted i32le Readouts of 32 distinct fixed HEX64 attempts across three prompts. Hash matches are compared byte for byte. Counts describe only this workload.",
+  "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+  "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+  "same_prompt": [
+    {
+      "job_input_ids": [
+        5820,
+        260,
+        3575,
+        282,
+        4649,
+        30
+      ],
+      "records": [
+        0,
+        1,
+        6,
+        7,
+        12,
+        13,
+        18,
+        19,
+        24,
+        25,
+        30,
+        31
+      ],
+      "pairs": 66,
+      "equal_output_id_pairs": 66,
+      "equal_readout_pairs": 0
+    },
+    {
+      "job_input_ids": [
+        1780,
+        314,
+        827,
+        8055,
+        1296,
+        47
+      ],
+      "records": [
+        2,
+        3,
+        8,
+        9,
+        14,
+        15,
+        20,
+        21,
+        26,
+        27
+      ],
+      "pairs": 45,
+      "equal_output_id_pairs": 45,
+      "equal_readout_pairs": 0
+    },
+    {
+      "job_input_ids": [
+        1780,
+        314,
+        260,
+        7011,
+        282,
+        3380,
+        47
+      ],
+      "records": [
+        4,
+        5,
+        10,
+        11,
+        16,
+        17,
+        22,
+        23,
+        28,
+        29
+      ],
+      "pairs": 45,
+      "equal_output_id_pairs": 45,
+      "equal_readout_pairs": 0
+    }
+  ]
+}

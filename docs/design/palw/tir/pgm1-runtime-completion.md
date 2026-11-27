@@ -433,6 +433,15 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 日本語 tiny Mixtral の 32 件連続試験は、CPU 生成 1,524.217 秒、独立した Metal Panel 再実行 502.053 秒で完走した。2,806 位置・256 判断を処理し、全件の記録・Readout を照合した。四 Root と Ticket は独立 codec と一致し、モデル非保有の検査器で 32 件すべての End を確認した。両 worker の重み予算は各 100 MiB、OS が観測した最大 RSS はそれぞれ 314,015,744 B、346,636,288 B。Panel で Metal の対象演算を 276,936 回実行した。同一マシンで他の試験も並行した測定であり、試験を超える連続運転時間や別機種の速度は未測定。[モデル・入力の識別子、全 Ticket、資源と局所検査結果](../../../evidence/palw/pgm1-common-runtime/soak-32-moe.json)
 
+候補試験の `core_readout` は、各試行の全判断・全 lane を規定順に並べた i32le の実バイト列を比較する。同じ長さ・SHA-256 の候補はバイト単位で照合する。SmolLM2-135M の 3 問・32 試行では、496 組のうち生成 token 列が一致したのは 156 組、Readout 全体が一致したのは 0 組だった。この標本から他の入力での衝突率や正しい Ticket の生成費用は決まらない。[試行別の判断数・バイト数・Readout digest](../../../evidence/palw/pgm1-common-runtime/core-readout-dense.json)
+
+保存済みのジョブで同じ集計を再現するには、以下のコマンドを使う。指定した decoder と入力に対する四 Root・Ticket を照合してから JSON を出力する。固定 target 付きの報告には生成時と同じ `--fixed-target` を渡す。
+
+```sh
+python3 -B "$tools/check_decoder_work.py" producer/report.json jobs.json producer/readout.i32le "$digest" \
+  --descriptor descriptor.json --measure-readout
+```
+
 ### BFT モデル審査担当に渡せる実測値
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。

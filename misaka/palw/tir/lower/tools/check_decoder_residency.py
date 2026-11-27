@@ -857,7 +857,27 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     else:
         observed = run(worker, *produce, "--record-resources")
     from check_decoder_candidate import published_storage
+    from check_decoder_work import measure_readout
     from check_decoder_soak import check_storage
+
+    # Two equal answers may have different numerical Readout. Conversely, verify
+    # nonadjacent equal byte spans even when decision counts differ in between them.
+    sample_path = work / "sample-rows"
+    sample_path.write_bytes(struct.pack("<5i", -1, 0, 1, 2, -1))
+    inputs = [{"attempt": f"{i:064x}", "output_ids": ids} for i, ids in enumerate(([3], [3], [1, 2], [4]))]
+    whole, sample = measure_readout(sample_path, inputs, 1)
+    assert whole == digest(sample_path) and sample["pairs"] == 6 and sample["equal_output_id_pairs"] == 1
+    assert sample["equal_readout_pairs"] == 1 and sample["equal_readout_groups"] == [[0, 3]]
+    assert sample["records"][0]["sha256"] == hashlib.sha256(struct.pack("<i", -1)).hexdigest()
+
+    for wrong, expected_error in [(b"x" * 19, "incomplete core Readout"), (b"x" * 21, "trailing core Readout")]:
+        sample_path.write_bytes(wrong)
+        try:
+            measure_readout(sample_path, inputs, 1)
+        except ValueError as error:
+            assert str(error) == expected_error
+        else:
+            raise AssertionError("malformed Readout length accepted")
 
     def storage_samples(result, role, directory):
         samples = [json.loads(line.removeprefix("decoder resources ")) for line in result.stderr.splitlines()
