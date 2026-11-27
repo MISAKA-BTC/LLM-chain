@@ -37,22 +37,28 @@ impl AttemptFrame {
         Ok(b)
     }
 
-    /// The caller supplies the 32-byte attempt from its fixed job. Each hexadecimal digit is
-    /// mapped separately so tokenizer merges cannot change its length or alias two attempts.
-    pub fn render(&self, attempt: &str, job: &[u32], limit: usize, history: u32) -> Result<Vec<u32>, String> {
-        if attempt.len() != 64 || !attempt.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-            return Err("attempt must contain 64 lowercase hexadecimal digits".into());
-        }
-        if job.is_empty() || limit == 0 {
+    /// Size the fixed input without allocating its tokens, including the model's generation window.
+    pub fn input_len(&self, job_len: usize, limit: usize, history: u32) -> Result<usize, String> {
+        if job_len == 0 || limit == 0 {
             return Err("framed inference requires job tokens and a positive generation limit".into());
         }
-        let n = [self.prefix.len(), 64, self.middle.len(), job.len(), self.suffix.len()]
+        let n = [self.prefix.len(), 64, self.middle.len(), job_len, self.suffix.len()]
             .into_iter()
             .try_fold(0usize, |a, b| a.checked_add(b))
             .ok_or("frame length overflow")?;
         if n.checked_add(limit - 1).is_none_or(|total| total > history as usize) {
             return Err("framed input and generation limit exceed model history".into());
         }
+        Ok(n)
+    }
+
+    /// The caller supplies the 32-byte attempt from its fixed job. Each hexadecimal digit is
+    /// mapped separately so tokenizer merges cannot change its length or alias two attempts.
+    pub fn render(&self, attempt: &str, job: &[u32], limit: usize, history: u32) -> Result<Vec<u32>, String> {
+        if attempt.len() != 64 || !attempt.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err("attempt must contain 64 lowercase hexadecimal digits".into());
+        }
+        let n = self.input_len(job.len(), limit, history)?;
         let mut ids = Vec::with_capacity(n);
         ids.extend_from_slice(&self.prefix);
         ids.extend(attempt.bytes().map(|b| self.hex_digits[(if b <= b'9' { b - b'0' } else { b - b'a' + 10 }) as usize]));

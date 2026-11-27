@@ -108,6 +108,10 @@ impl<'a> Streamed<'a> {
             return Ok(geometry.clone());
         }
         let geometry = prepare_rows(&self.binding.srcs[p as usize], &self.resolver(), ml, &BTreeMap::new())?.map(Arc::new);
+        if let Some(rows) = &geometry {
+            let decl = &self.prog.params[p as usize];
+            check_shape(&decl.name, &rows.shape, &decl.shape)?;
+        }
         cache.insert((p, ml), geometry.clone());
         Ok(geometry)
     }
@@ -183,7 +187,7 @@ impl LazyParam for StreamedLazy<'_> {
         let (t, _) = bind_one(&self.binding.srcs[self.p as usize], &r, self.ml).map_err(|e| {
             LowerError::weights(format!("param `{}`{}: {e}", d.name, self.ml.map(|l| format!(" layer {l}")).unwrap_or_default()))
         })?;
-        check_shape(&d.name, &t, &d.shape)?;
+        check_shape(&d.name, &t.shape, &d.shape)?;
         Ok(t)
     }
     fn rows(&self, rows: Range<usize>) -> Result<Tensor> {
@@ -206,14 +210,6 @@ impl Streamed<'_> {
             return Ok(None);
         }
         let names = self.names.get_or_init(|| Arc::new(self.source.names().into_iter().collect())).clone();
-        let decl = &self.prog.params[pi as usize];
-        let shape = &geometry.shape;
-        if *shape != decl.shape {
-            return Err(LowerError::weights(format!(
-                "param `{}`: checkpoint gives {shape:?}, graph needs {:?}",
-                decl.name, decl.shape
-            )));
-        }
         Ok(Some(Arc::new(StreamedLazy { prog: self.prog, binding: self.binding, source: self.source, names, p: pi, ml, geometry })))
     }
 
@@ -236,12 +232,12 @@ impl Streamed<'_> {
                 let ml = self.prog.model_layer(l);
                 let (t, q) = bind_one(&self.binding.srcs[pi as usize], &r, Some(ml))
                     .map_err(|e| LowerError::weights(format!("param `{}` layer {ml}: {e}", d.name)))?;
-                check_shape(&d.name, &t, &d.shape)?;
+                check_shape(&d.name, &t.shape, &d.shape)?;
                 st.insert(pi, Some(l), t, q);
             } else {
                 let (t, q) = bind_one(&self.binding.srcs[pi as usize], &r, None)
                     .map_err(|e| LowerError::weights(format!("param `{}`: {e}", d.name)))?;
-                check_shape(&d.name, &t, &d.shape)?;
+                check_shape(&d.name, &t.shape, &d.shape)?;
                 st.insert(pi, None, t, q);
             }
         }

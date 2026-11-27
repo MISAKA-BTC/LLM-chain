@@ -599,7 +599,14 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert (race / "readout.i32le").read_bytes() == rows.read_bytes()
     replay_job = [*common, "--prompts", published / "report.json", "--replay-inputs", jobs,
                   "--replay-readout", published / "readout.i32le", "--publish-job", panel]
-    assert "output byte budget exceeded" in run(worker, *replay_job, "--output-budget-bytes", 1, should_pass=False).stderr
+    for role in (produce, replay_job):
+        # A one-byte budget cannot hold even the mandatory root strings. Use an unused destination
+        # for the producer so an existing sealed directory cannot account for the refusal.
+        args = list(role)
+        args[args.index("--publish-job") + 1] = work / "under-output-budget"
+        failed = run(worker, *args, "--output-budget-bytes", 1, "--progress-every", 1, should_pass=False)
+        assert "budget exceeded before execution" in failed.stderr and "decoder progress" not in failed.stderr
+        assert not (work / "under-output-budget").exists()
     assert not panel.exists()
     # Sequential records reuse a scratch quota sized for the largest file.
     scratch = work / "scratch-pool"

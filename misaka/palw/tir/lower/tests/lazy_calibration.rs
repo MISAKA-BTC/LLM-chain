@@ -191,13 +191,14 @@ fn concurrent_reads_charge_a_cached_tensor_once() {
 }
 
 #[test]
-fn lazy_embeddings_check_the_complete_table_shape_before_reading_any_row() {
-    use misaka_palw_tir_lower::float_ref::stream::OccParams;
+fn streamed_embeddings_check_all_axes_even_when_flattened_rows_and_columns_match() {
+    use misaka_palw_tir_lower::float_ref::stream::{OccParams, RowSource};
     let (mut model, source) = fidelity::open_model(&fixture("hf/llama"), &LowerOpts::default()).unwrap();
     let embedding = model.hl.block_params(model.hl.pre).into_iter().find(|p| model.hl.params[*p as usize].shape.len() == 2).unwrap();
     let shape = &mut model.hl.params[embedding as usize].shape;
-    shape[0] *= 2;
-    shape[1] /= 2;
+    shape.insert(0, 1);
     let loader = Streamed::new(&model.hl, &model.binding, source.as_ref()).with_lazy(1, 0);
+    assert!(loader.row_space(embedding, None).unwrap_err().to_string().contains("graph needs"));
+    assert!(loader.rows(embedding, None, 0..1).unwrap_err().to_string().contains("graph needs"));
     assert!(loader.load(model.hl.pre, None).err().unwrap().to_string().contains("graph needs"));
 }

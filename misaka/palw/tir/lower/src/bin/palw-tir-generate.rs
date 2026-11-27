@@ -592,6 +592,23 @@ fn run_loaded(
         }
         readout = Some(ReadoutFile::replay(path, plan)?);
     }
+    if let (Some(budget), Some(frame), Some(rows)) = (a.output_budget_bytes, frame, &readout) {
+        // Every executed position contributes a 128-character root to the report. Producers also
+        // write one i32 Readout row per decision. EOS may end the answer on its first decision.
+        let decisions = if a.eos.is_some() { 1 } else { a.new_tokens as u64 };
+        let row_bytes = if a.replay_readout.is_some() { 0 } else { u64::from(rows.source.width) * 4 };
+        let field = if a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" };
+        let mut minimum = 0u128;
+        for record in recs {
+            control.check()?;
+            let n = record[field].as_array().ok_or("missing job token IDs")?.len();
+            let input = frame.input_len(n, a.new_tokens, plan.program.history_bound)? as u64;
+            minimum += u128::from(input + decisions - 1) * 128 + u128::from(decisions) * u128::from(row_bytes);
+        }
+        if minimum > u128::from(budget) {
+            return Err(format!("job output byte budget exceeded before execution: Trace roots and Readout require at least {minimum} bytes, budget {budget}"));
+        }
+    }
     let mut opened: Vec<serde_json::Value> = Vec::new();
     #[cfg(feature = "node-runtime")]
     let trace_key = if a.trace_positions {

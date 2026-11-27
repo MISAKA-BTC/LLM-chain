@@ -234,13 +234,13 @@ impl<'src> ParamStore<'src> {
                 for l in layers_of_param(prog, pi) {
                     let (t, q) = bind_one(&binding.srcs[pi as usize], &r, Some(prog.model_layer(l)))
                         .map_err(|e| LowerError::weights(format!("param `{}` layer {}: {e}", d.name, prog.model_layer(l))))?;
-                    check_shape(&d.name, &t, &d.shape)?;
+                    check_shape(&d.name, &t.shape, &d.shape)?;
                     st.insert(pi, Some(l), t, q);
                 }
             } else {
                 let (t, q) = bind_one(&binding.srcs[pi as usize], &r, None)
                     .map_err(|e| LowerError::weights(format!("param `{}`: {e}", d.name)))?;
-                check_shape(&d.name, &t, &d.shape)?;
+                check_shape(&d.name, &t.shape, &d.shape)?;
                 st.insert(pi, None, t, q);
             }
         }
@@ -270,12 +270,11 @@ impl<'src> ParamStore<'src> {
     }
 }
 
-fn check_shape(name: &str, t: &Tensor, want: &[usize]) -> Result<()> {
-    if t.shape != want {
+fn check_shape(name: &str, actual: &[usize], want: &[usize]) -> Result<()> {
+    if actual != want {
         return Err(LowerError::weights(format!(
-            "param `{name}`: checkpoint gives {:?}, graph needs {want:?}{}",
-            t.shape,
-            crate::weights::size_one_hint(name, &t.shape, want)
+            "param `{name}`: checkpoint gives {actual:?}, graph needs {want:?}{}",
+            crate::weights::size_one_hint(name, actual, want)
         )));
     }
     Ok(())
