@@ -98,6 +98,10 @@
     "quality": {
       "file": "quality-dense-360m.json",
       "sha256": "d38b2a37bab82fdf39f5681b8bb2e31abb0380b20a9bb9b16b5a1e921d69e82a"
+    },
+    "readout": {
+      "file": "core-readout-dense-360m.json",
+      "sha256": "c8fc10b70fb33c4ed3d84cd1cf7458662b87647ef4ede359583f233b95de6f28"
     }
   },
   "local_trial": {
@@ -181,7 +185,14 @@
     }
   },
   "sustained_execution": "UNKNOWN",
-  "readout_reuse_sample": "UNKNOWN",
+  "readout_reuse_sample": {
+    "scope": "Complete unsalted i32le decision rows from the sealed producer. Independent reference codec checked the work roots and Tickets for all 32 attempts. Matching row hashes are checked byte for byte. Counts apply to this fixed workload.",
+    "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+    "readout_sha256": "ead770c020079c3fdf7f1f35516d27d04c42dcf640ec3b4f1f7c696c2cd015a0",
+    "pairs": 496,
+    "equal_output_id_pairs": 156,
+    "equal_readout_pairs": 0
+  },
   "predictability_on_unseen_attempts": "UNKNOWN",
   "minimum_cost_of_a_valid_ticket": "UNKNOWN",
   "network_base_compatibility": "UNKNOWN"

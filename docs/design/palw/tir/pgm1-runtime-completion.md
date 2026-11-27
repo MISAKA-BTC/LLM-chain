@@ -36,7 +36,7 @@ QF1 の残差スケールをタイル別にした composite 候補は別 class �
 
 SmolLM2-135M と日本語 Mixtral の候補ごとに、元の HF revision・重み・tokenizer・PALW artifact、正規 descriptor、生成・停止・Readout 座標を固定した。資料は取得元の JSON とその SHA-256、CPU 生成・Metal Panel の観測、Court の局所検査、32 試行の時間・資源・Readout 比較を含む。短答 3 問を各 2 challenge で評価した整数版の正答は SmolLM2 が 4/6、日本語 Mixtral が 0/6 で、同じ入力を使った FP32 版の正答数もそれぞれ 4/6、0/6 だった。未知の試行の予測可能性、妥当な Ticket を得る最小費用、対象ネットワークでの BaseCompatible 判定は UNKNOWN とした。[SmolLM2 の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense.json)・[日本語 Mixtral の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-moe.json)
 
-別サイズの SmolLM2-360M も同じ資料生成経路で処理した。artifact・実行仕様・固定 target 付き試行は 360M 自身のものを照合し、同じ質問の整数版と FP32 版は両方 4/6。32 試行の連続運転・Readout ペア比較は 360M の測定資料が揃うまで UNKNOWN とする。[SmolLM2-360M の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense-360m.json)
+別サイズの SmolLM2-360M も同じ資料生成経路で処理した。artifact・実行仕様・固定 target 付き試行は 360M 自身のものを照合し、同じ質問の整数版と FP32 版は両方 4/6。32 試行の生成側を独立 codec で照合した。全判断の Readout（983,040 バイト）を比較し、496 組のうち生成 ID 列が等しい組は 156、Readout 全体が等しい組は 0 だった。両役割の連続運転は独立 Panel の全件検証が終わってから判定する。[試行別の Readout](../../../evidence/palw/pgm1-common-runtime/core-readout-dense-360m.json)[SmolLM2-360M の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense-360m.json)
 
 候補試験は実行に使った PALW artifact と tokenizer を SHA-256 で再照合し、それぞれのファイル長とファイルシステムの割当バイト数を報告する。生成側・Panel が保存した出力は別計上する。3 候補を同じ方法で測り、SmolLM2-135M は実採掘入力の全記録と Readout を照合して公開時の値も確認した。[モデル別の論理容量・割当容量と公開出力](../../../evidence/palw/pgm1-common-runtime/model-storage.json)
 
