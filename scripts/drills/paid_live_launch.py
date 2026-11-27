@@ -3,6 +3,7 @@ from argparse import Namespace
 from contextlib import contextmanager
 import json
 import os
+import shutil
 import subprocess
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
@@ -28,8 +29,25 @@ def pinned_turn(path, parent):
             path.unlink()
 
 
+def storage_cut(paid, clients, tip):
+    request = dict(processMetrics=False, connectionMetrics=False, bandwidthMetrics=False, consensusMetrics=True,
+                   storageMetrics=True, customMetrics=False)
+    rows = []
+    for peer in clients:
+        require(peer.call('getBlockDagInfo')['sink'] == tip, 'storage observation started at a different tip')
+        metrics = peer.call('getMetrics', request)
+        counters = metrics['consensusMetrics']
+        rows.append(dict(peer=peer.call('getInfo')['p2pId'],
+                         managedAllocatedBytes=metrics['storageMetrics']['storageSizeBytes'],
+                         processedBlocks=counters['nodeBodiesProcessedCount'],
+                         processedTransactions=counters['nodeTransactionsProcessedCount']))
+        require(peer.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during storage observation')
+    return dict(tip=tip, volumeFreeBytes=shutil.disk_usage(paid.work).free, nodes=rows)
+
+
 def finish(paid, clients, reader, config, directory, ports, expected, advance, final):
     trial = paid.work / 'paid-final'
+    publish(trial / 'storage-at-final.json', storage_cut(paid, clients, final['selectedChild']))
     run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_service')
     service = authorize(paid, clients, reader, config, advance)
     publish(trial / 'service-plan.json', service)
@@ -77,6 +95,7 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
         except AwaitingSettlement:
             continue
         require(observed['award']['awardBlock'] == relay['awardBlock'], 'settlement identifies a different award')
+        publish(trial / 'storage-at-settlement.json', storage_cut(paid, clients, observed['selectedTip']))
         publish(trial / 'settlement.json', observed)
         return dict(source=source, awardBlock=relay['awardBlock'], selectedTip=observed['selectedTip'])
     raise TimeoutError('service outputs or settlement frontier did not complete within the block budget')

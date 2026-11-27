@@ -140,6 +140,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
             if paid:
+                if i and paid.job.get('launch_award'):
+                    args.append('--loglevel=info,kaspa_consensus::pipeline::virtual_processor::processor::palw_pruning_capture_v1=debug')
                 seats = meta['paid']['floorSeats']
                 require(len(seats) == len({s['bond'] for s in seats}) == len({s['key'] for s in seats})
                         == len({s['fee'] for s in seats}) == 8, 'expected eight different funded bonds and keys')
