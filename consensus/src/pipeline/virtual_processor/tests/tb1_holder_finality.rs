@@ -2777,6 +2777,13 @@ async fn exercise_prepared_exec_certificate(
                     let receipt = decided.qf1_first_refutation(original).unwrap();
                     assert_eq!((receipt.case, receipt.decision, receipt.verdict_marker), (case.hash(), decision.hash(), verdict_marker));
                     assert_eq!((receipt.filing.transaction, receipt.filing.funding), (evidence_id, Some((evidence_input, destination))));
+                    use misaka_palw_remote::tb1_exposure::exec_input::panel_cut::refuted_panel_approval;
+                    let api = node.api().as_ref();
+                    for signer in &draw.selected {
+                        let (signed, adverse) = refuted_panel_approval(api, &decided, original, *signer).unwrap().unwrap();
+                        assert_eq!((signed.original(), signed.accepting_block(), adverse), (original, approval.hash(), receipt));
+                    }
+                    assert!(refuted_panel_approval(api, &decided, original, actor_id(&outsider.verification_key)).unwrap().is_none());
                     let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(decision.hash()).unwrap();
                     let reverted = revert_delta_v2(&decided, &delta, &node.bundle.state).unwrap();
                     assert_eq!(reverted.state_root(), pending.state_root());

@@ -15,6 +15,40 @@ use kaspa_consensus_core::{
 use misaka_palw_tir_exec::node::qf1::LocalInstance;
 pub use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id};
 
+/// Look up a signer's accepted replay approval and the first effective
+/// computational refutation on the same selected history. The replay identity
+/// still requires a separate liability contract before its bond can be debited.
+pub fn refuted_panel_approval(
+    native: &dyn ConsensusApi,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    original: Hash64,
+    signer: Hash64,
+) -> io::Result<Option<(PublishedPanelApproval, kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt)>> {
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    let tip = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.block;
+    if native.get_sink() != tip { return Err(io::ErrorKind::WouldBlock.into()); }
+    let Some(receipt) = state.qf1_first_refutation(original) else { return Ok(None) };
+    let Some(approved) = state.qf1_panel_approval_block(original) else { return Ok(None) };
+    let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing draw for accepted QF1 approval"))?;
+    if draw.original != original || state.qf1_original_receipt(original) != Some((draw.original_block, draw.deadline)) {
+        return Err(invalid("QF1 approval differs from the selected Original"));
+    }
+    if !draw.selected.contains(&signer) { return Ok(None); }
+    let source = super::original::read_accepted_block(native, approved)?;
+    let parent = native.get_ghostdag_data(approved).map_err(io::Error::other)?.selected_parent;
+    let approval = draw.verify_candidate(native, parent, &source)?;
+    if !native.is_chain_ancestor_of(approved, receipt.case).map_err(io::Error::other)?
+        || !native.is_chain_ancestor_of(receipt.case, receipt.decision).map_err(io::Error::other)?
+        || !native.is_chain_ancestor_of(receipt.decision, tip).map_err(io::Error::other)?
+    {
+        return Err(invalid("QF1 approval and late refutation do not share the selected history"));
+    }
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(Some((approval, receipt)))
+}
+
 impl BranchExecInput<'_> {
     /// Re-execute the accepted Original for a selected native PANEL actor
     /// before returning the message that actor may sign.

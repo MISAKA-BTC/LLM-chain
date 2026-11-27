@@ -300,4 +300,4 @@ impl LocalPanelCut {
 
 #[path = "panel_duty.rs"]
 mod duty;
-pub use duty::{LocalReplayDraw, LocalReplayPolicy, PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id};
+pub use duty::{LocalReplayDraw, LocalReplayPolicy, PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id, refuted_panel_approval};
