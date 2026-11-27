@@ -30,6 +30,7 @@ def collect(args):
             'Final rights or original reservation differs from the settled award')
     require(relay['report']['type'] == 'success' and len(set(relay['nodeIds'])) == 3
             and set(map(int, relay['selectedAfterMs'])) == set(observation['ports'])
+            and dict(zip(relay['ports'], relay['nodeIds'])) == dict(zip(observation['ports'], observation['nodeIds']))
             and relay['source'] == award['source'] and relay['awardBlock'] == award['awardBlock']
             and relay['genesis'] == final['genesis'] and relay['consensusParamsId'] == award['consensusParamsId'],
             'first relay and settlement identify different peers, award or network')

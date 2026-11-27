@@ -192,6 +192,8 @@ def observe(args):
         def sinks():
             return [hash64(p.call('getBlockDagInfo')['sink']) for p in peers]
 
+        node_ids = [peer.call('getInfo')['p2pId'] for peer in peers]
+        require(all(node_ids) and len(set(node_ids)) == 3, 'expected three independent node identities')
         selected = sinks()
         require(len(set(selected)) == 1, 'peers disagree on the selected tip')
         tip = selected[0]
@@ -215,7 +217,7 @@ def observe(args):
         services = service_outputs(args, peers, award, funding, tip)
         settlement = settled_payments(peers, tip, services)
         require(sinks() == selected, 'selected tip moved during capture')
-        return dict(ports=args.ports, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services, settlement=settlement,
+        return dict(ports=args.ports, nodeIds=node_ids, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services, settlement=settlement,
                     marketTransition=dict(block=terminal, child=path[0], beforeCarriage=before_cut, before=before,
                                           afterCarriage=after_cut, after=after))
 

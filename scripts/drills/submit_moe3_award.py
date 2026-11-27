@@ -58,7 +58,7 @@ def submit(args):
             if len(received) < len(peers):
                 time.sleep(0.1)
     return dict(genesis=args.genesis, consensusParamsId=args.params, source=source, awardBlock=award,
-                submittedPort=args.ports[0], nodeIds=ids, topology=topology, report=report, selectedAfterMs=received)
+                submittedPort=args.ports[0], ports=args.ports, nodeIds=ids, topology=topology, report=report, selectedAfterMs=received)
 
 
 if __name__ == '__main__':
