@@ -94,7 +94,7 @@ pub struct VerifiedMoe2ExecClose {
     roots: ExecCloseRoots,
     close: Moe2ExecCloseV1,
     preparation: Hash64,
-    first_quoted_profile: Option<ExecRegistrationProfile>,
+    mining_eligibility: Result<(), &'static str>,
     freeze_id: [u8; 64],
 }
 
@@ -129,13 +129,7 @@ impl VerifiedMoe2ExecClose {
     }
 
     pub fn into_mining_reservation(self) -> io::Result<Moe2ExecCloseV1> {
-        if let Some(profile) = self.first_quoted_profile {
-            return Err(match profile {
-                ExecRegistrationProfile::Qf1Local { .. } => invalid("local QF1 inference cannot reserve a mining reward"),
-                ExecRegistrationProfile::Qf1BallotIntent { .. } => invalid("QF1 mining intent remains on REVIEW_HOLD"),
-                ExecRegistrationProfile::TirByte3 => invalid("TIR input has no admitted FOW1 mining profile"),
-            });
-        }
+        self.mining_eligibility.map_err(invalid)?;
         Ok(self.close)
     }
 }
@@ -232,7 +226,7 @@ pub fn verify_exec_close_with_rules(
         .map_err(evidence_error)?;
 
     let mut slots = Vec::new();
-    let mut first_quoted_profile = None;
+    let mut mining_eligibility = Ok(());
     let intent_count = rows.values().filter(|row| matches!(row.profile, ExecRegistrationProfile::Qf1BallotIntent { .. })).count();
     let programs = if intent_count > 0 {
         if !config.private_mad2_exec_intent() {
@@ -279,7 +273,14 @@ pub fn verify_exec_close_with_rules(
             }
         }
         slots.push(Moe2ExecSlot { registration: row.key, slot, close, close_daa: point.daa_score, quote });
-        first_quoted_profile.get_or_insert(row.profile);
+        // A close reserves the full authenticated batch. Every quoted slot must
+        // independently authorize mining under its signed execution profile.
+        let eligibility = match row.profile {
+            ExecRegistrationProfile::Qf1Local { .. } => Err("local QF1 inference cannot reserve a mining reward"),
+            ExecRegistrationProfile::Qf1BallotIntent { .. } => Err("QF1 mining intent remains on REVIEW_HOLD"),
+            ExecRegistrationProfile::TirByte3 => Err("TIR input has no admitted FOW1 mining profile"),
+        };
+        mining_eligibility = mining_eligibility.and(eligibility);
     }
     Ok(VerifiedMoe2ExecClose {
         roots: ExecCloseRoots { consumer_set: closure.consumer_set_root, policy: closure.policy_root },
@@ -293,7 +294,7 @@ pub fn verify_exec_close_with_rules(
             private_from,
             slots,
         },
-        first_quoted_profile,
+        mining_eligibility,
         freeze_id,
     })
 }
