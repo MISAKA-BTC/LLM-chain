@@ -18,6 +18,8 @@
 
 33 トークン入力と 2 回の生成判断で、全投影重みと packed i16 KV を Metal に保持する経路を検証した。各判断で KV の予約は 5,898,240 バイト、明示的な結果読み戻しの最大は 1 コマンド 32 KiB。8 MiB のデバイス予算と KV スピルでも同じ四 Root と Ticket を確認した。[KV 常駐・スピルの比較](../../../evidence/palw/pgm1-qf1-runtime/resident-metal-kv.json)
 
+共有ディスク割当の試験では、実 QF1 8B の 2 入力・3 生成で KV に 589,824 バイト、Original に 22,974,040 バイトを予約した。生成プロセス終了後も 32 MiB の保存枠に Original が残り、次のプロセスは容量不足で拒否された。Stop・End 資料を読み、試験用世代を削除した後の再生成では四 Root と Ticket が再度参照値に一致した。異常終了した未封印世代は復旧で解放できることも fixture で確認した。[共有保存枠と用途別の不足量](../../../evidence/palw/pgm1-qf1-runtime/volume-admission.json)
+
 **第 3 段階の進捗**　SDK の実行ファイル `palw-qf1-runtime` は、実行者が保存した Original から入力を読み、外部から渡された claim と照合して再実行できる。従来の Cargo example も同じ実装を呼ぶ。ビルドは `cargo build --locked -p misaka-palw-sdk --bin palw-qf1-runtime --features metal`。CPU のみの場合は Metal feature を省略できる。
 
 Panel 側では受領した job、attempt、context digest、生成上限、回答件数、TRACE 件数・Root、Ticket を指定する。入力ファイルを別途生成する必要はない。次の例では、保存世代の四 Root が外部 Ticket に結び付くことを確認し、Input 全件を認証してから推論を再実行する。`--job-timeout-ms` の期限には保存世代の読み取りも含まれる。
