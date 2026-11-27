@@ -70,7 +70,7 @@ class CompareBackends(unittest.TestCase):
             data["projection_helper_sha256"] = {role: "a" * 64}
             data[role + "_projection_worker"] = dict(acknowledged_dispatches=3, tile_bytes=32,
                 shared_pool_capacity_bytes=None, host_workspace_bytes=256,
-                adapter={"name": "GPU", "backend": "Metal"})
+                adapter={"name": "GPU", "backend": "Metal", "device_type": "IntegratedGpu"})
             return data
 
         cpu, gpu = external("panel"), external("producer")
@@ -81,7 +81,8 @@ class CompareBackends(unittest.TestCase):
             self.assertEqual(role["worker_speedup"], 2)
         for key, value in (("acknowledged_dispatches", 0), ("tile_bytes", 64),
                            ("shared_pool_capacity_bytes", 512), ("host_workspace_bytes", 1),
-                           ("adapter", {"name": "other", "backend": "Vulkan"})):
+                           ("adapter", {"name": "other", "backend": "Vulkan", "device_type": "DiscreteGpu"}),
+                           ("adapter", {"name": "software", "backend": "Vulkan", "device_type": "Cpu"})):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 other = external("producer")
                 other["producer_projection_worker"][key] = value
