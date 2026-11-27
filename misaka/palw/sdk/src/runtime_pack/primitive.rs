@@ -218,8 +218,8 @@ fn files(model: &Path) -> Result<Vec<SourceFile>, String> {
         .collect()
 }
 fn tokenizer(model: &Path, source: &FrontendSource) -> Result<[u8; 64], String> {
-    match artifact::tokenizer_path_in(source_dir(model)) {
-        Some(path) => Ok(artifact::tokenizer_id_of(&read(&path, 64 << 20)?)),
+    match artifact::tokenizer_path_in_checked(source_dir(model)).map_err(|e| e.to_string())? {
+        Some(path) => artifact::tokenizer_file_id(&path, Some(64 << 20)).map_err(|e| format!("tokenizer {}: {e}", path.display())),
         None => Ok(source.embedded_tokenizer_id().map_err(|e| e.to_string())?.unwrap_or([0; 64])),
     }
 }

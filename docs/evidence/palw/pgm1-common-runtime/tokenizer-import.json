@@ -1,0 +1,28 @@
+[
+  {
+    "source": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+    "tokenizer_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+    "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "bytes": 180336256,
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+    "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+    "explicit_missing_refused": true,
+    "dangling_preferred_link_refused": true,
+    "prior_output_preserved": true
+  },
+  {
+    "source": "if001/tiny_mixtral_ja_instruction",
+    "revision": "d57642b9391aa39abb1c1100303d34b383da499a",
+    "tokenizer_revision": "e47ab470bd1670b19a38376fced6bf39a5f523ff",
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "bytes": 306189176,
+    "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "tokenizer_sha256": "525fac6c78288d1334ece7e0300bb6554e71aaa818e71993da5fe86a35ee0717",
+    "tokenizer_id": "3dfbe403e1613fc58b65b73cc41e54542469d524b43a6cf6824913bece91810a4cabf71a17870d85c88c0294ac051060fd8d56c2005859f0534cd2a1f62446de",
+    "explicit_missing_refused": true,
+    "dangling_preferred_link_refused": true,
+    "prior_output_preserved": true
+  }
+]

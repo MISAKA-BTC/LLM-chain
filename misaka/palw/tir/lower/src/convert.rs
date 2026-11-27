@@ -271,6 +271,14 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
     if !matches!(req.logits_bits, 32 | 64) {
         return Err(LowerError::bad("logits_bits must be 32 or 64"));
     }
+    let tokenizer_file = match &req.tokenizer {
+        Some(path) => Some(path.clone()),
+        None => crate::artifact::tokenizer_path_in_checked(&req.model).map_err(|e| LowerError::Io(format!("{}: {e}", req.model.display())))?,
+    };
+    let tokenizer_id = match &tokenizer_file {
+        Some(path) => crate::artifact::tokenizer_file_id(path, None).map_err(|e| LowerError::Io(format!("tokenizer {}: {e}", path.display())))?,
+        None => [0; 64],
+    };
     let t0 = std::time::Instant::now();
     // Before the model is opened: lowering evaluates RoPE frequencies and the like, in this mode.
     crate::detmath::set_mode(req.math);
@@ -446,17 +454,6 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
     if let Some(p) = &req.stats_out {
         std::fs::write(p, stats_to_json(&stats)).map_err(|e| LowerError::Io(format!("{}: {e}", p.display())))?;
     }
-    // The tokenizer the class binds: the one given, else the model directory's first tokenizer file
-    // ([`crate::artifact::TOKENIZER_FILES_V1`]; `tokenizer.json` when it has one), zero when it has none.
-    let tokenizer_path = req
-        .tokenizer
-        .clone()
-        .or_else(|| crate::artifact::tokenizer_path_in(&req.model))
-        .unwrap_or_else(|| req.model.join("tokenizer.json"));
-    let (tokenizer_id, tokenizer_file) = match std::fs::read(&tokenizer_path) {
-        Ok(bytes) => (crate::artifact::tokenizer_id_of(&bytes), Some(tokenizer_path)),
-        Err(_) => ([0u8; 64], None),
-    };
     let store_dir = req.chunk_store.clone().unwrap_or_else(|| {
         let mut s = req.out.clone().into_os_string();
         s.push(".chunks");

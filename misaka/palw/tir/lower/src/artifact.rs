@@ -12,6 +12,7 @@ use crate::error::{LowerError, Result};
 use crate::lower::{IntParams, IntTensor};
 use misaka_palw_tir::TirProgramV1;
 use misaka_palw_tir_artifact::{PalwTirContainerV1, write_container_v1};
+use std::io::{self, Read, Seek};
 use std::path::Path;
 
 fn hex(b: &[u8]) -> String {
@@ -33,12 +34,44 @@ pub const TOKENIZER_COMMITMENT_DOMAIN_V1: &[u8] = b"MISAKA/PALW/BASE0/TOKENIZER/
 /// bytes, `BLAKE2b-512(key, len_le64 ‖ bytes)` — the id an A16 artifact converted to `PALWTIR1`
 /// carries, so an HF-lowered artifact of the same tokenizer carries the same one.
 pub fn tokenizer_id_of(tokenizer_bytes: &[u8]) -> [u8; 64] {
-    let mut state = blake2b_simd::Params::new().hash_length(64).key(TOKENIZER_COMMITMENT_DOMAIN_V1).to_state();
-    state.update(&(tokenizer_bytes.len() as u64).to_le_bytes());
+    let mut state = tokenizer_state(tokenizer_bytes.len() as u64);
     state.update(tokenizer_bytes);
-    let mut out = [0u8; 64];
-    out.copy_from_slice(state.finalize().as_bytes());
-    out
+    *state.finalize().as_array()
+}
+
+fn tokenizer_state(length: u64) -> blake2b_simd::State {
+    let mut state = blake2b_simd::Params::new().hash_length(64).key(TOKENIZER_COMMITMENT_DOMAIN_V1).to_state();
+    state.update(&length.to_le_bytes());
+    state
+}
+
+/// Hash a tokenizer without holding the vocabulary in memory. A nonseekable source
+/// is spooled because its byte length must precede its contents in the V1 commitment.
+pub fn tokenizer_file_id(path: &Path, max_bytes: Option<u64>) -> io::Result<[u8; 64]> {
+    let mut file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    let check_limit = |length| {
+        if max_bytes.is_some_and(|max| length > max) {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "FRONTEND_EXPANSION_LIMIT: tokenizer bytes"))
+        } else {
+            Ok(length)
+        }
+    };
+    let length = if metadata.is_file() {
+        check_limit(metadata.len())?
+    } else {
+        let mut spool = tempfile::tempfile()?;
+        let bound = max_bytes.unwrap_or(u64::MAX).saturating_add(1);
+        let length = check_limit(io::copy(&mut file.take(bound), &mut spool)?)?;
+        spool.rewind()?;
+        file = spool;
+        length
+    };
+    let mut state = tokenizer_state(length);
+    if io::copy(&mut file.take(length.saturating_add(1)), &mut state)? != length {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "tokenizer length changed while hashing"));
+    }
+    Ok(*state.finalize().as_array())
 }
 
 /// **The files a tokenizer is read from**, in the order the converter binds the first one present when no `--tokenizer <file>` is
@@ -76,13 +109,30 @@ pub fn tokenizer_file_among<'a>(names: impl IntoIterator<Item = &'a str> + Clone
 
 /// The tokenizer file of a model directory, if it has one ([`tokenizer_file_among`]).
 pub fn tokenizer_path_in(dir: &Path) -> Option<std::path::PathBuf> {
-    let names: Vec<String> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    tokenizer_file_among(names.iter().map(String::as_str)).map(|n| dir.join(n))
+    tokenizer_path_in_checked(dir).ok().flatten()
+}
+
+/// Resolve local files and HF cache links in the same preference order. A named
+/// dangling link is selected so the reader reports the missing tokenizer.
+pub fn tokenizer_path_in_checked(dir: &Path) -> io::Result<Option<std::path::PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotADirectory | io::ErrorKind::NotFound) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if !is_tokenizer_file(&name) {
+            continue;
+        }
+        let ty = entry.file_type()?;
+        if ty.is_file() || (ty.is_symlink() && !entry.path().is_dir()) {
+            names.push(name);
+        }
+    }
+    Ok(tokenizer_file_among(names.iter().map(String::as_str)).map(|n| dir.join(n)))
 }
 
 /// Write `params` for `program` as a `PALWTIR1` container; returns the file digest (hex).
@@ -120,6 +170,20 @@ pub fn read(path: &Path, program: &TirProgramV1) -> Result<(PalwTirContainerV1, 
 #[cfg(test)]
 mod tokenizer_file_tests {
     use super::*;
+
+    #[test]
+    fn streaming_identity_and_inclusive_frontend_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tokenizer.json");
+        for payload in [Vec::new(), vec![0x97; (1 << 20) + 3]] {
+            std::fs::write(&file, &payload).unwrap();
+            let size = payload.len() as u64;
+            assert_eq!(tokenizer_file_id(&file, Some(size)).unwrap(), tokenizer_id_of(&payload));
+            if size > 0 {
+                assert!(tokenizer_file_id(&file, Some(size - 1)).unwrap_err().to_string().contains("FRONTEND_EXPANSION_LIMIT"));
+            }
+        }
+    }
 
     #[test]
     fn the_converter_binds_the_first_tokenizer_file_in_the_tables_order_and_tokenizer_json_wins() {

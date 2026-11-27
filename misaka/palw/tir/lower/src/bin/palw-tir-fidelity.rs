@@ -403,10 +403,9 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
         }
         // The checkpoint's tokenizer file (`tokenizer.json`, else another of `artifact::TOKENIZER_FILES_V1`) binds the artifact to
         // its tokenizer (zero when absent).
-        let tokenizer_id = match std::fs::read(artifact::tokenizer_path_in(&a.model).unwrap_or_else(|| a.model.join("tokenizer.json")))
-        {
-            Ok(bytes) => artifact::tokenizer_id_of(&bytes),
-            Err(_) => [0u8; 64],
+        let tokenizer_id = match artifact::tokenizer_path_in_checked(&a.model).map_err(|e| e.to_string())? {
+            Some(path) => artifact::tokenizer_file_id(&path, None).map_err(|e| format!("tokenizer {}: {e}", path.display()))?,
+            None => [0; 64],
         };
         digest = Some(artifact::write(p, &prep.lowered.program, &mat.params, tokenizer_id, meta).map_err(|e| e.to_string())?);
     }

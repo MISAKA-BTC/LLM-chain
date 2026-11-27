@@ -34,6 +34,8 @@ QF1 の残差スケールをタイル別にした composite 候補は別 class �
 
 ### 共通経路の実装と測定
 
+HF キャッシュと同じシンボリックリンク構成で SmolLM2-135M と tiny Mixtral を再取り込みし、両方で固定済み成果物全体の SHA-256 と実行仕様 ID の一致を確認した。tokenizer はファイルから逐次ハッシュする。明示したファイルが欠けた場合と優先リンクが切れた場合は、どちらも既存成果物を保持して変換を終了した。[リビジョン・識別子と試験結果](../../../evidence/palw/pgm1-common-runtime/tokenizer-import.json)
+
 `palw-tir-convert` の出力を `palw-tir-generate` で開き、重み予算を `--weight-budget-bytes`、Metal のバッファ予算を `--metal-buffer-bytes` で指定できる。予算はそれぞれ重みストアとデバイスバッファを対象にする。CPU の通常配置と予算付き配置は同じ推論処理を呼ぶ。`--integer-logits` は全語彙の整数 logits を位置順に i64 little-endian で書き出す。テンソル全体の f32 変換による差の消失を避け、失敗時は直前の完了ファイルを保持する。
 
 ```sh

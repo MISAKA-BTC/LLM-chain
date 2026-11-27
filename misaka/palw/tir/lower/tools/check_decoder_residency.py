@@ -610,6 +610,23 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         run("palw-tir-convert", model, "--calib", sequences, "--out", path, "--max-window", 16, "--tokenizer", tokenizer, threads=threads)
     assert digest(artifact) == digest(repeat)
 
+    # HF cache snapshots link names to content blobs. A lower-priority local vocabulary
+    # must not override a linked tokenizer.json or mask a broken link to the chosen tokenizer.
+    view = work / "snapshot"
+    view.mkdir()
+    for entry in model.iterdir():
+        (view / entry.name).symlink_to(entry.resolve())
+    (view / "tokenizer.json").symlink_to(tokenizer)
+    (view / "vocab.txt").write_text("lower-priority vocabulary")
+    args = [view, "--calib", sequences, "--out", repeat, "--max-window", 16]
+    run("palw-tir-convert", *args)
+    assert digest(repeat) == digest(artifact)
+    (view / "tokenizer.json").unlink()
+    (view / "tokenizer.json").symlink_to(view / "missing")
+    for override in ([], ["--tokenizer", view / "missing"]):
+        refused = run("palw-tir-convert", *args, *override, should_pass=False)
+        assert "tokenizer" in refused.stderr and digest(repeat) == digest(artifact)
+
     def generate(*options, should_pass=True):
         report = work / "result.json"
         result = run("palw-tir-generate", artifact, *options, "--out", report, should_pass=should_pass)
