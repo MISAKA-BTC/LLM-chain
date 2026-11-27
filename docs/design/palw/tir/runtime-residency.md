@@ -764,8 +764,15 @@ At projection worker startup, a discrete adapter must have space in its
 observed separate pool for the provider quote (64 times the weight tile
 plus 1 MiB). `MISAKA_TIR_GPU_POOL_BYTES` can reduce that pool. A separate
 pool option on a unified adapter is refused. Startup errors reach the
-caller over a bounded diagnostic frame. The discrete check samples capacity
-at startup and does not reserve device memory across processes.
+caller over a bounded diagnostic frame. For cooperating workers on the same discrete adapter, configure the same
+existing local directory in `device_pool_directory` and the same
+`device_budget_mib`. Relative paths resolve against the runtime TOML.
+The helper reserves the provider quote in a private device ledger before
+opening the adapter and holds the locked reservation for its lifetime.
+The host ledger uses a separate namespace. The device ledger accounts for
+cooperating workers. Adapter observations also constrain admission when
+other programs occupy the device. Without a directory, admission uses the
+startup observation alone.
 
 While a tile is being sent or its reply is pending, the parent checks the
 job's cancellation or deadline between socket operations and on 50 ms

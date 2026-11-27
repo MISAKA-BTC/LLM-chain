@@ -15,6 +15,8 @@ use std::{
 };
 
 const READY: &[u8; 8] = b"PGMPRJ01";
+/// Startup prefix sent after the cooperating device lease is held.
+pub const DEVICE_LEASE_HELD: &[u8; 8] = b"PGMPRJDL";
 const START_FAILED: &[u8; 8] = b"PGMPRJER";
 mod device_info;
 pub use device_info::{INFO_ENV, WorkerDeviceInfo};
@@ -288,6 +290,7 @@ impl Connection {
         path: &Path,
         cap: NonZeroUsize,
         pool_limit: Option<NonZeroU64>,
+        pool_directory: Option<&Path>,
         check: &dyn Fn() -> TirResult<()>,
     ) -> io::Result<(Self, Option<WorkerDeviceInfo>)> {
         let (socket, remote) = UnixStream::pair()?;
@@ -295,6 +298,11 @@ impl Connection {
         socket.set_read_timeout(timeout)?;
         socket.set_write_timeout(timeout)?;
         let mut command = Command::new(path);
+        command.args(["--projection-v1", &cap.to_string()]);
+        if let Some(directory) = pool_directory {
+            let capacity = pool_limit.ok_or_else(|| io::Error::other("shared device pool requires a capacity"))?;
+            command.arg("--shared-device-pool").arg(directory).arg(capacity.to_string());
+        }
         let pool_limit = if let Some(job) = pool_limit {
             let pool_env = "MISAKA_TIR_GPU_POOL_BYTES";
             let limit = match std::env::var_os(pool_env) {
@@ -314,7 +322,6 @@ impl Connection {
             .env(INFO_ENV, "1")
             .env(TIMING_ENV, "1")
             .env(REUSE_ENV, "1")
-            .args(["--projection-v1", &cap.to_string()])
             .stdin(Stdio::from(OwnedFd::from(remote.try_clone()?)))
             .stdout(Stdio::from(OwnedFd::from(remote)))
             .stderr(Stdio::null())
@@ -323,6 +330,12 @@ impl Connection {
         let mut channel = ControlledSocket { socket: &mut connection.socket, bytes: &mut WireBytes::default(), check };
         let mut ready = [0; 8];
         channel.read_exact(&mut ready)?;
+        if pool_directory.is_some() && &ready != START_FAILED {
+            if &ready != DEVICE_LEASE_HELD {
+                return Err(io::Error::other("worker did not confirm shared device reservation"));
+            }
+            channel.read_exact(&mut ready)?;
+        }
         if &ready == START_FAILED {
             let message = device_info::read_text(&mut channel)?;
             return Err(io::Error::other(format!("projection helper startup: {message}")));
@@ -457,6 +470,7 @@ pub struct ProjectionProcess {
     path: PathBuf,
     cap: NonZeroUsize,
     pool_limit: Option<NonZeroU64>,
+    pool_directory: Option<PathBuf>,
     active_jobs: Mutex<usize>,
     transfers: Mutex<ProjectionTransfers>,
     device_info: Mutex<Option<WorkerDeviceInfo>>,
@@ -509,6 +523,13 @@ impl ProjectionProcess {
     }
 
     pub fn with_pool_limit(path: &Path, cap: NonZeroUsize, pool_limit: Option<NonZeroU64>) -> io::Result<Self> {
+        Self::with_shared_pool(path, cap, pool_limit, None)
+    }
+
+    pub fn with_shared_pool(path: &Path, cap: NonZeroUsize, pool_limit: Option<NonZeroU64>, directory: Option<&Path>) -> io::Result<Self> {
+        if directory.is_some() && pool_limit.is_none() {
+            return Err(io::Error::other("shared device pool requires a capacity"));
+        }
         #[cfg(not(unix))]
         return Err(io::Error::other("projection helper requires Unix sockets"));
         #[cfg(unix)]
@@ -518,6 +539,7 @@ impl ProjectionProcess {
                 path: path.to_owned(),
                 cap,
                 pool_limit,
+                pool_directory: directory.map(Path::to_owned),
                 active_jobs: Mutex::default(),
                 transfers: Mutex::default(),
                 device_info: Mutex::default(),
@@ -567,7 +589,7 @@ impl GpuProjectionKernel for ProjectionProcess {
                 *slot = None;
             }
             *self.device_info.lock().unwrap() = None;
-            let (connection, info) = Connection::start(&self.path, self.cap, self.pool_limit, check).map_err(transfer_error)?;
+            let (connection, info) = Connection::start(&self.path, self.cap, self.pool_limit, self.pool_directory.as_deref(), check).map_err(transfer_error)?;
             *self.device_info.lock().unwrap() = info;
             *slot = Some(connection);
             Ok(())

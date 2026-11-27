@@ -353,6 +353,7 @@ struct RunOptions<'a> {
     progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
     projection_pool_limit: Option<std::num::NonZeroU64>,
+    device_pool_directory: Option<&'a Path>,
     projection_helper: Option<(&'a Path, std::num::NonZeroUsize)>,
     prefill_batch: Option<std::num::NonZeroU32>,
     projection_cache: Option<u64>,
@@ -710,7 +711,7 @@ fn replay(
     if projection_selected && (misaka_palw_tir_exec::fused::metal::metal_enabled() || options.metal_bytes.is_some()) {
         return Err("wgpu projection helper requires the cpu base backend".into());
     }
-    let provider = options.projection_helper.map(|(path, cap)| misaka_palw_tir_exec::projection_process::ProjectionProcess::with_pool_limit(path, cap, options.projection_pool_limit)).transpose()?;
+    let provider = options.projection_helper.map(|(path, cap)| misaka_palw_tir_exec::projection_process::ProjectionProcess::with_shared_pool(path, cap, options.projection_pool_limit, options.device_pool_directory)).transpose()?;
     if options.gpu_required && !projection_selected && !misaka_palw_tir_exec::fused::metal::metal_enabled() {
         return Err("QF1 requires a GPU for this run".into());
     }
@@ -1060,6 +1061,7 @@ fn replay(
     report["metal_fallback_input_bytes"] = json!(misaka_palw_tir_exec::fused::metal::metal_fallback_input_bytes());
     if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
     if let Some(p) = &provider {
+        report["wgpu_device_pool_directory"] = json!(options.device_pool_directory);
         report["wgpu_projection_pool_limit_bytes"] = json!(options.projection_pool_limit);
         report["wgpu_projection_transfers"] = projection_transfers(p);
         report["wgpu_worker_device"] = worker_device_info(p);

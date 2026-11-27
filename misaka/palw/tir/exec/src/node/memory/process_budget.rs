@@ -1,6 +1,6 @@
 //! Fixed host reservation pool for standalone TIR processes. The daemon installs
 //! its host-wide ledger through the same executor hook.
-use super::{HostReserver, RESERVER, TirMemoryLeaseV1};
+use super::{SharedHostAdmission, HostReserver, RESERVER, TirMemoryLeaseV1};
 use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex},
@@ -12,29 +12,10 @@ pub struct ProcessMemoryUsage {
     pub peak_reserved_bytes: u64,
 }
 
-/// Local scheduling priority assigned by the trusted worker supervisor.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u8)]
-pub enum HostPriority {
-    #[default]
-    New = 0,
-    Ongoing = 1,
-    Panel = 2,
-    Court = 3,
-}
-
-/// Incremental host capacity reserved for ongoing work, Panel replay and Court
-/// material supply, respectively. Higher priorities may use all lower bands.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SharedHostAdmission {
-    pub priority: HostPriority,
-    pub reserved_bytes: [u64; 3],
-}
-
 pub struct ProcessMemoryBudget {
     capacity: u64,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    shared: Option<super::shared_budget::SharedBudget>,
+    shared: Option<crate::shared_pool::ledger::SharedBudget>,
     usage: Mutex<ProcessMemoryUsage>,
 }
 
@@ -97,7 +78,7 @@ impl ProcessMemoryBudget {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let shared =
-                super::shared_budget::SharedBudget::open(directory, capacity.get(), check, admission).map_err(|e| e.to_string())?;
+                crate::shared_pool::ledger::SharedBudget::open(directory, capacity.get(), check, admission).map_err(|e| e.to_string())?;
             Self::install_pool(Arc::new(Self { capacity: capacity.get(), shared: Some(shared), usage: Mutex::default() }))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]

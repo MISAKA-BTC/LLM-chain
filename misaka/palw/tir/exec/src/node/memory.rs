@@ -3,9 +3,8 @@
 //! Requested-storage envelopes are operational policy, not measured RSS/fee proofs.
 
 mod process_budget;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod shared_budget;
-pub use process_budget::{HostPriority, ProcessMemoryBudget, ProcessMemoryUsage, SharedHostAdmission};
+pub use crate::shared_pool::{AdmissionCheck, HostPriority, SharedHostAdmission};
+pub use process_budget::{ProcessMemoryBudget, ProcessMemoryUsage};
 
 use std::sync::{Arc, OnceLock};
 
@@ -20,8 +19,6 @@ use misaka_palw_tir::program::StateKind;
 use super::{evidence::TirRetainedJobV1, run::TirResumePointV1};
 use crate::TirPlan;
 
-/// Cooperative stop check for a standalone process waiting on its shared admission ledger.
-pub type AdmissionCheck = Arc<dyn Fn() -> Result<(), &'static str> + Send + Sync>;
 pub type TirMemoryLeaseV1 = Box<dyn Send + Sync>;
 pub type TirMemoryReserverV1 = Arc<dyn Fn(&'static str, Hash64, Hash64, u64) -> Result<TirMemoryLeaseV1, String> + Send + Sync>;
 struct HostReserver {

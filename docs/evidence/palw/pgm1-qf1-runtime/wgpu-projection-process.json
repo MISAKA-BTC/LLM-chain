@@ -469,5 +469,23 @@
     "target": "target/pgm1-gpu/debug/palw-tir-gpu-helper",
     "runtime_unit_tests_passed": 8,
     "legacy_helper_tests_passed": 10
+  },
+  "cooperating_device_pool": {
+    "hardware": "Apple M1 Max, unified memory",
+    "shared_capacity_fixture_bytes": 1048640,
+    "live_owner_bytes": 1,
+    "second_helper_workspace_bytes": 1048640,
+    "available_reported_to_parent_bytes": 1048639,
+    "second_helper_refused_before_adapter_open": true,
+    "full_capacity_recovered_after_killed_owner": true,
+    "older_helper_without_ack_refused": true,
+    "unified_adapter_refused_discrete_reservation": true,
+    "leases_after_unified_adapter_refusal": 0,
+    "successful_separate_heap_gpu_execution_measured": false,
+    "regression_tests": [
+      "helper_observes_live_reservation_and_recovers_crashed_owner",
+      "older_helper_cannot_ignore_the_lease_request",
+      "discrete_pool_directory_follows_operator_config_and_requires_a_capacity"
+    ]
   }
 }

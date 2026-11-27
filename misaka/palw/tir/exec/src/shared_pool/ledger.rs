@@ -11,21 +11,32 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile};
 
-pub(super) struct SharedBudget {
+pub(crate) struct SharedBudget {
     dir: PathBuf,
     capacity: u64,
-    pub(super) admission: SharedHostAdmission,
+    pub(crate) admission: SharedHostAdmission,
     check: Option<super::AdmissionCheck>,
 }
 
 impl SharedBudget {
-    pub(super) fn open(
+    #[cfg(feature = "node")]
+    pub(crate) fn open(
         parent: &Path,
         capacity: u64,
         check: Option<super::AdmissionCheck>,
         requested: Option<SharedHostAdmission>,
     ) -> io::Result<Self> {
-        let dir = parent.canonicalize()?.join("pgm1-host-pool-v1");
+        Self::open_named(parent, "pgm1-host-pool-v1", capacity, check, requested)
+    }
+
+    pub(super) fn open_named(
+        parent: &Path,
+        name: &str,
+        capacity: u64,
+        check: Option<super::AdmissionCheck>,
+        requested: Option<SharedHostAdmission>,
+    ) -> io::Result<Self> {
+        let dir = parent.canonicalize()?.join(name);
         match DirBuilder::new().mode(0o700).create(&dir) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
             result => result?,
@@ -117,7 +128,7 @@ impl SharedBudget {
         Ok(dir)
     }
 
-    pub(super) fn reserve(&self, bytes: u64) -> io::Result<NamedTempFile> {
+    pub(crate) fn reserve(&self, bytes: u64) -> io::Result<NamedTempFile> {
         let _lock = self.lock()?;
         let protected = self.admission.reserved_bytes != [0; 3];
         let mut used = [0u64; 4];
@@ -180,7 +191,8 @@ impl SharedBudget {
                 )));
             }
             return Err(io::Error::other(format!(
-                "shared TIR host pool requested {bytes} bytes, {free} available of {}",
+                "shared TIR {} pool requested {bytes} bytes, {free} available of {}",
+                if self.dir.ends_with("pgm1-device-pool-v1") { "device" } else { "host" },
                 self.capacity
             )));
         }
@@ -195,7 +207,7 @@ impl SharedBudget {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "node"))]
 mod tests {
     use super::*;
     use crate::node::memory::ProcessMemoryBudget;
@@ -311,7 +323,7 @@ mod tests {
         let pool = SharedBudget::open(temp.path(), cap.get(), None, None).unwrap();
         assert!(SharedBudget::open(temp.path(), 12, None, None).is_err());
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "node::memory::shared_budget::tests::workers_share_capacity_and_recover_after_process_death"])
+            .args(["--exact", "shared_pool::ledger::tests::workers_share_capacity_and_recover_after_process_death"])
             .env(CHILD, temp.path())
             .stdin(Stdio::piped())
             .spawn()

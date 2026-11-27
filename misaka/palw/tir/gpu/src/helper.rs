@@ -5,14 +5,22 @@ fn pool_limit() -> Result<Option<std::num::NonZeroU64>, String> {
     }).transpose()
 }
 
-fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn projections(amount: &std::ffi::OsStr, shared: Option<(&std::ffi::OsStr, &std::ffi::OsStr)>) -> Result<(), Box<dyn std::error::Error>> {
     use misaka_palw_tir_exec::{kernels::matmul::GpuProjectionKernel, projection_process};
     use crate::{GpuDevice, device::ProjectionProvider};
     let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
     let prepare = || -> Result<_, Box<dyn std::error::Error>> {
-        let cap = amount.parse()?;
+        let cap = amount.to_str().ok_or("invalid projection tile size")?.parse()?;
         projection_process::workspace_bytes(cap)?;
         let limit = pool_limit()?;
+        let lease = if let Some((directory, capacity)) = shared {
+            let capacity = capacity.to_str().ok_or("invalid shared device capacity")?.parse()?;
+            if limit.is_none_or(|n| n > capacity) {
+                return Err("shared GPU reservation requires a discrete pool limit within capacity".into());
+            }
+            Some(misaka_palw_tir_exec::shared_pool::reserve_device(directory.as_ref(), capacity,
+                projection_process::worker_workspace_bytes(cap)?)?)
+        } else { None };
         let device = GpuDevice::new()?;
         let pool = device.limited_pool_bytes(limit)?;
         if let Some(capacity) = pool {
@@ -21,15 +29,20 @@ fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("projection workspace requires {required} bytes, separate GPU pool has {capacity}").into());
             }
         }
-        Ok((device, cap, pool))
+        Ok((lease, device, cap, pool))
     };
-    let (device, cap, pool) = match prepare() {
+    let (lease, device, cap, pool) = match prepare() {
         Ok(args) => args,
         Err(e) => {
             projection_process::startup_refusal(&mut writer, &e.to_string())?;
             return Err(e);
         }
     };
+    if lease.is_some() {
+        use std::io::Write;
+        writer.write_all(projection_process::DEVICE_LEASE_HELD)?;
+        writer.flush()?;
+    }
     let provider = ProjectionProvider::new(&device, cap);
     let _job = provider.job_guard();
     let wants_info = std::env::var_os(projection_process::INFO_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
@@ -53,9 +66,15 @@ fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn run() {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [flag, amount] = args.as_slice() && flag == "--projection-v1" {
-        if let Err(e) = projections(amount) { eprintln!("{e}"); std::process::exit(1); }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let projection = match args.as_slice() {
+        [flag, amount] if flag == "--projection-v1" => Some((amount, None)),
+        [flag, amount, pool, directory, capacity] if flag == "--projection-v1" && pool == "--shared-device-pool" =>
+            Some((amount, Some((directory.as_os_str(), capacity.as_os_str())))),
+        _ => None,
+    };
+    if let Some((amount, shared)) = projection {
+        if let Err(e) = projections(amount, shared) { eprintln!("{e}"); std::process::exit(1); }
         return;
     }
     if !args.is_empty() { eprintln!("unknown helper arguments"); std::process::exit(2); }

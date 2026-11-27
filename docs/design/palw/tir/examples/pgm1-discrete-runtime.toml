@@ -3,6 +3,8 @@ backend = "wgpu-projections"
 projection_helper = "../../../../../target/pgm1-gpu/debug/palw-tir-gpu-helper"
 projection_tile_bytes = 1048576
 device_budget_mib = 128
+# Set to an existing directory shared by workers on the same device.
+# device_pool_directory = "/var/lib/misaka/gpu0"
 host_budget_mib = 2048
 weight_budget_mib = 64
 kv_ssd_spill = true

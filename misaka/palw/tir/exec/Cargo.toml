@@ -46,7 +46,8 @@ misaka-palw-base0 = { workspace = true, optional = true }
 [features]
 # The fused unit-row kernels on the GPU (macOS): bit-identical to the CPU kernels, behind a node flag.
 metal = []
-node = ["dep:kaspa-consensus-core", "dep:misaka-palw-tir-artifact", "dep:misaka-palw-positive-contract", "dep:libc", "dep:borsh", "dep:blake2b_simd", "dep:tempfile", "dep:rustix"]
+shared-pool = ["dep:libc", "dep:tempfile", "dep:rustix"]
+node = ["shared-pool", "dep:kaspa-consensus-core", "dep:misaka-palw-tir-artifact", "dep:misaka-palw-positive-contract", "dep:borsh", "dep:blake2b_simd"]
 positive-contract = ["node"]
 positive-panel = ["positive-contract"]
 legacy-bench = ["node", "dep:misaka-palw-base0"]

@@ -21,6 +21,7 @@ struct FileConfig {
     host_pool: Option<HostPoolConfig>,
     weight_budget_mib: NonZeroU64,
     device_budget_mib: Option<NonZeroU64>,
+    device_pool_directory: Option<PathBuf>,
     projection_cache_mib: Option<u64>,
     prefill_chunk_positions: Option<NonZeroU32>,
     #[serde(default)]
@@ -58,6 +59,7 @@ pub(super) struct RuntimeConfig {
     host_pool: Option<(PathBuf, [u64; 3])>,
     pub weight: u64,
     pub device: Option<u64>,
+    pub device_pool_directory: Option<PathBuf>,
     pub projection_pool_limit: Option<NonZeroU64>,
     pub cache: Option<u64>,
     pub batch: NonZeroU32,
@@ -75,6 +77,9 @@ impl RuntimeConfig {
             *helper = path.parent().unwrap_or(Path::new(".")).join(&*helper);
             // Command::new treats a bare relative program name as a PATH lookup.
             if helper.is_relative() { *helper = std::env::current_dir()?.join(&*helper); }
+        }
+        if let Some(directory) = &mut config.device_pool_directory {
+            *directory = path.parent().unwrap_or(Path::new(".")).join(&*directory);
         }
         if let Some((directory, _)) = &mut config.host_pool {
             *directory = path.parent().unwrap_or(Path::new(".")).join(&*directory);
@@ -134,6 +139,9 @@ impl RuntimeConfig {
         } else {
             (device_bytes, None)
         };
+        if cfg.device_pool_directory.as_ref().is_some_and(|p| p.as_os_str().is_empty() || projection_pool_limit.is_none()) {
+            return Err("device_pool_directory requires a directory and a capped wgpu-projections backend".into());
+        }
         let host_pool = match cfg.host_pool {
             Some(pool) => {
                 let reserves = [pool.ongoing_reserve_mib, pool.panel_reserve_mib, pool.court_reserve_mib];
@@ -149,6 +157,7 @@ impl RuntimeConfig {
             backend,
             projection,
             host_pool,
+            device_pool_directory: cfg.device_pool_directory,
             gpu_required,
             metal_shared_weights: cfg.metal_shared_weights,
             host: NonZeroU64::new(bytes(host)?).unwrap(),
@@ -201,6 +210,7 @@ impl RuntimeConfig {
         options.metal_shared_weights = self.metal_shared_weights;
         options.gpu_required = self.gpu_required;
         options.projection_helper = self.projection.as_ref().map(|(p, cap)| (p.as_path(), *cap));
+        options.device_pool_directory = self.device_pool_directory.as_deref();
         options.projection_pool_limit = self.projection_pool_limit;
         options.kv = self.kv;
         options.host_bytes = Some(self.host);
@@ -235,6 +245,7 @@ mod tests {
         for extra in [
             "schema = 1",
             "unknown_key = 1",
+            "device_pool_directory = 'gpu0'",
             "metal_shared_weights = true",
             "kv_host_budget_mib = 4",
             "kv_ssd_spill = true",
@@ -253,6 +264,20 @@ mod tests {
         for host in ["0", "-1", "32", "9223372036854775807"] {
             assert!(RuntimeConfig::parse(&CPU.replace("4096", host)).is_err(), "{host}");
         }
+    }
+
+    #[test]
+    fn discrete_pool_directory_follows_operator_config_and_requires_a_capacity() {
+        let source = include_str!("../../../../../docs/design/palw/tir/examples/pgm1-discrete-runtime.toml");
+        let source = format!("{source}\ndevice_pool_directory = 'gpu0'\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.toml");
+        fs::write(&path, &source).unwrap();
+        let config = RuntimeConfig::open(&path).unwrap();
+        let mut options = RunOptions::default();
+        config.configure_run(&mut options).unwrap();
+        assert_eq!(options.device_pool_directory.unwrap(), dir.path().join("gpu0"));
+        assert!(RuntimeConfig::parse(&source.replace("device_budget_mib = 128", "")).is_err());
     }
 
     #[test]
