@@ -180,7 +180,14 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
                 peakVolumeUsedIncreaseBytes=before['volumeFreeBytes'] - min(row['volumeFreeBytes'] for row in window),
                 sampledPrunedPeakAllocatedBytes=max(row['pruned'] for row in window),
                 prunedAllocatedChangeBytes=after['inodeAllocatedBytes']['pruned'] - before['inodeAllocatedBytes']['pruned'])
-        return dict(test=test, exitCode=worker.returncode, fullEconomicInventory=same_ledger, boundaries=boundaries, phases=phases,
+        physical_reclaim = None
+        if 'gc' in phases:
+            def retained_allocation(edge):
+                return boundaries[f'gc-{edge}']['files']['pruned'].get('retainedMaterial', [0, 0])[1]
+            released = retained_allocation('start') - retained_allocation('end')
+            phases['gc']['retainedMaterialAllocationReleasedBytes'] = released
+            physical_reclaim = released > 0 and phases['gc']['volumeFreeChangeBytes'] > 0
+        return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, fullEconomicInventory=same_ledger, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth,
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
@@ -197,19 +204,28 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('scratch_parent', type=Path)
-    parser.add_argument('--fixture', choices=('market', 'retirement'), default='market')
+    parser.add_argument('--fixture', choices=('market', 'retirement', 'all'), default='market')
     parser.add_argument('--require-all-assets', action='store_true',
                         help='require all launch asset classes on the same restored and reapplied ledger')
+    parser.add_argument('--require-physical-reclaim', action='store_true',
+                        help='require both released material allocation and an observed increase in volume free space during GC')
     parser.add_argument('--output', type=Path, help='write complete evidence to a new JSON file')
     args = parser.parse_args()
-    if args.require_all_assets and args.fixture != 'retirement':
+    if args.require_all_assets and args.fixture == 'market':
         parser.error('--require-all-assets requires an economic transition fixture')
-    report = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), fixture=args.fixture)
+    if args.require_physical_reclaim and args.fixture == 'retirement':
+        parser.error('--require-physical-reclaim requires the market retention fixture')
+    runs = {}
+    for name in (('market', 'retirement') if args.fixture == 'all' else (args.fixture,)):
+        runs[name] = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), fixture=name)
+    report = runs if args.fixture == 'all' else runs[args.fixture]
     encoded = json.dumps(report, indent=2)
     if args.output:
         with args.output.open('x') as stream:
             stream.write(encoded + '\n')
     else:
         print(encoded)
-    if args.require_all_assets and not report['fullEconomicInventory']:
+    if args.require_all_assets and not runs['retirement']['fullEconomicInventory']:
         raise SystemExit('incomplete economic inventory; see checkpoint counts')
+    if args.require_physical_reclaim and not runs['market']['physicalReclaimObserved']:
+        raise SystemExit('physical space recovery was not observed in the GC window; see boundary measurements')

@@ -751,6 +751,12 @@ pub trait ConsensusApi: Send + Sync {
         Err("this consensus cannot authorize material GC".into())
     }
 
+    /// GC includes obligations that would return on a permitted branch switch.
+    /// A reader without the reversible history cannot authorize an unlink.
+    fn palw_material_gc_pinned_v1(&self, _claim: Hash64) -> Result<bool, String> {
+        Err("reversible material history unavailable".into())
+    }
+
     /// Coherent signed service terms, recovery state and native payment/tail
     /// authority. An unavailable view cannot discharge a provider obligation.
     fn palw_native_material_provider_authority_v3(

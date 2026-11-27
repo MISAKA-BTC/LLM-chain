@@ -9,6 +9,7 @@ mod evm_replay_market_owned_v2;
 #[cfg(test)]
 mod evm_view_projection_hook_v2;
 mod palw_material_hold;
+mod material_reorg;
 mod utxo_set_override;
 
 use crate::pipeline::virtual_processor::PalwWeighFaultV2;
@@ -153,6 +154,8 @@ pub struct Consensus {
 
     // Notification management
     notification_root: Arc<ConsensusNotificationRoot>,
+
+    reorg_material: parking_lot::Mutex<material_reorg::ReorgCache>,
 
     // Counters
     counters: Arc<ProcessingCounters>,
@@ -431,6 +434,7 @@ impl Consensus {
             services,
             pruning_lock,
             notification_root,
+            reorg_material: Default::default(),
             counters,
             config,
             creation_timestamp,
@@ -1836,6 +1840,10 @@ impl ConsensusApi for Consensus {
         palw_material_hold::material_owed_from_snapshot_v1(stable, after.ghostdag_data.selected_parent, snapshot, |state| {
             kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(state, &self.config.params, claim, now)
         })
+    }
+
+    fn palw_material_gc_pinned_v1(&self, claim: Hash64) -> Result<bool, String> {
+        self.material_reorg_pinned(claim)
     }
 
     fn palw_material_income_hold_until_v1(&self, claim: kaspa_hashes::Hash64) -> Option<u64> {

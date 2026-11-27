@@ -8068,7 +8068,7 @@ impl PalwPanelService {
             self.consensus_manager
                 .consensus()
                 .unguarded_session()
-                .with_consensus_api_v1(|consensus| consensus.palw_material_retention_owed_v1(*claim))
+                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(*claim))
         });
     }
 

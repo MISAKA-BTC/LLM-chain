@@ -749,7 +749,7 @@ impl PalwRetentionJanitor {
             {
                 return Ok(true);
             }
-            session.with_consensus_api_v1(|consensus| consensus.palw_material_retention_owed_v1(row.claim))
+            session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(row.claim))
         };
         let (doomed, _) = retention_prune_plan_with_material_v1(&claims, chain, owed, self.attempt_horizon, free, reserve);
         let (removed, bytes) = prune_retained_claims_v1(&claims, doomed, |row| {
@@ -761,7 +761,7 @@ impl PalwRetentionJanitor {
             self.consensus_manager
                 .consensus()
                 .unguarded_session()
-                .with_consensus_api_v1(|consensus| consensus.palw_material_retention_owed_v1(row.claim))
+                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(row.claim))
         });
         (removed + removed_abandoned, bytes, reserve.saturating_sub(free.saturating_add(bytes)))
     }

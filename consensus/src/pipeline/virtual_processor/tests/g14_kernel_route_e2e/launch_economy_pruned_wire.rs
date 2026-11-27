@@ -31,6 +31,7 @@ fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'
         if let Some(raw) = key.strip_prefix(b"MOE3r").filter(|raw| raw.len() == 64) {
             let claim = Hash64::from_bytes(raw.try_into().unwrap());
             if let Some(receipt) = state.moe3_award_receipt(claim) {
+                receipt.check_conservation().unwrap();
                 assert!(state.moe3_work_consumed(receipt.work));
                 if receipt.lp_cash > 0 && receipt.lp_atoms > 0 && state.moe3_market(receipt.model).is_some() {
                     *rows.get_mut("permanentLp").unwrap() += 1;

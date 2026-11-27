@@ -870,7 +870,8 @@ fn measure_retention_expiry(
     // Allocation probes only. Authentic claim roots and their original
     // retention deadlines are compared independently against the archival node.
     let payload = vec![0x5au8; 1 << 20];
-    for claim in [required, displaced] {
+    let orphan = Hash64::from_u64_word(0x65787069726564);
+    for claim in [required, displaced, orphan] {
         let mut file = std::fs::File::create_new(dir.join(format!("{claim}.material"))).unwrap();
         file.write_all(&payload).unwrap();
         file.set_modified(old).unwrap();
@@ -879,6 +880,8 @@ fn measure_retention_expiry(
     let native = target.factory.retained_fixture_active_consensus_v1();
     assert_eq!(native.palw_material_retention_owed_v1(required), Ok(true));
     assert_eq!(native.palw_material_retention_owed_v1(displaced), Ok(false));
+    assert_eq!(native.palw_material_gc_pinned_v1(displaced), Ok(true));
+    assert_eq!(native.palw_material_gc_pinned_v1(orphan), Ok(false));
     let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::new(
         target.manager.clone(), dir.clone(), horizon, cfg.params.palw_rcore_plus_fence(),
     );
@@ -886,10 +889,11 @@ fn measure_retention_expiry(
     let reclaimed = janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete);
     storage_boundary("gc-end");
     assert!(reclaimed > 0);
-    assert!(!dir.join(format!("{displaced}.material")).try_exists().unwrap());
+    assert!(!dir.join(format!("{orphan}.material")).try_exists().unwrap());
+    assert_eq!(std::fs::read(dir.join(format!("{displaced}.material"))).unwrap(), payload);
     assert_eq!(std::fs::read(dir.join(format!("{required}.material"))).unwrap(), payload);
     assert_eq!(janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete), 0);
-    eprintln!("market retention required={required} displaced={displaced} allocation_removed={reclaimed}");
+    eprintln!("market retention required={required} reorg_pinned={displaced} expired_orphan={orphan} allocation_removed={reclaimed}");
 }
 
 /// Start the receiving Factory with only its genesis allocation. Publish the
@@ -1200,6 +1204,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         .build()
         .unwrap();
     let (tx, _rx) = async_channel::unbounded();
+    let material_file = target_root.join("palw-retention").join(format!("{branch_claim}.material"));
     let cold = Factory::retained_wire_fixture_v1(
         management,
         &cfg,
@@ -1213,6 +1218,10 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     let manager = ConsensusManager::new(cold.clone()).unwrap();
     assert_eq!(cold.retained_fixture_active_directory_v1(), directory);
     compare(&cold, end, end_point, true);
+    if std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").is_some() {
+        assert_eq!(std::fs::read(material_file).unwrap(), vec![0x5a; 1 << 20]);
+        assert_eq!(cold.retained_fixture_active_consensus_v1().palw_material_gc_pinned_v1(branch_claim), Ok(true));
+    }
     drop(manager);
     drop(cold);
     source.stop().await;
