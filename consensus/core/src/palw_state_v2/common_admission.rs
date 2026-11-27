@@ -30,12 +30,13 @@ impl PalwChainStateV2 {
         {
             return Err(PalwStateV2Error::DeltaMismatch("BMR1 opening model or frozen pool changed"));
         }
-        let current_lots = self.bmr1_retirement_lot_scope(terms.model, opening.lots.count)?;
+        let mut lot_debits = Vec::new();
+        let current_lots = self.visit_retirement_lots(terms.model, opening.lots.count, |debit| lot_debits.push(debit))?;
         if current_lots.registrant_sompi > opening.lots.registrant_sompi || current_lots.mining_sompi > opening.lots.mining_sompi {
             return Err(PalwStateV2Error::DeltaMismatch("BMR1 outstanding collateral exceeds opening scope"));
         }
         let receipts = self.bmr1_receipt_scope(terms.model, bmr1::review_hold::PRIVATE_UNWIND_UNITS)?;
-        Ok(Some(crate::palw_bmr1::ReviewCollateral { opening, current_lots, receipts }))
+        Ok(Some(crate::palw_bmr1::ReviewCollateral { opening, current_lots, lot_debits, receipts }))
     }
 
     fn review_context(&self, terms: &review::Terms) -> Option<review::Context> {

@@ -2845,7 +2845,15 @@ mod amendment_1 {
         let panel = b.state.bmr1_lot(worker, 2).unwrap();
         assert_eq!((panel.model, panel.purpose, panel.remaining), (model, Purpose::Panel, 7));
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount + 7);
-        let scope = b.state.bmr1_retirement_lot_scope(model, 2).unwrap();
+        let mut debits = Vec::new();
+        let scope = b.state.visit_retirement_lots(model, 2, |debit| debits.push(debit)).unwrap();
+        assert_eq!(debits.len(), 2);
+        assert!(debits.iter().all(|d| d.lot.purpose == Purpose::Mining && d.lot.model == model));
+        let debit = debits.iter().find(|d| d.lot.funding == worker).unwrap();
+        assert_eq!(debit.lot, miner);
+        assert_eq!(debit.remaining_source_reservation, panel.remaining);
+        assert_eq!(debit.remaining_bond_collateral, b.state.bond(&worker).unwrap().collateral - miner.remaining);
+        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount + panel.remaining);
         assert_eq!((scope.count, scope.mining_sompi, scope.registrant_sompi), (2, 2 * u128::from(amount), 0));
         assert!(b.state.bmr1_retirement_lot_scope(model, 1).is_err());
         assert_eq!(scope, after.bmr1_retirement_lot_scope(model, 2).unwrap());

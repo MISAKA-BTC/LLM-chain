@@ -192,7 +192,16 @@ impl PalwChainStateV2 {
         model: Hash64,
         limit: u32,
     ) -> Result<crate::palw_bmr1::RetirementLotScope, PalwStateV2Error> {
-        use crate::{palw_bmr1::RetirementLotScope, tx::TransactionOutpoint};
+        self.visit_retirement_lots(model, limit, |_| ())
+    }
+
+    pub(super) fn visit_retirement_lots(
+        &self,
+        model: Hash64,
+        limit: u32,
+        mut visit: impl FnMut(crate::palw_bmr1::RetirementDebit),
+    ) -> Result<crate::palw_bmr1::RetirementLotScope, PalwStateV2Error> {
+        use crate::{palw_bmr1::{RetirementDebit, RetirementLotScope}, tx::TransactionOutpoint};
         use sha3::{Digest, Sha3_512};
         let refused = PalwStateV2Error::DeltaMismatch;
         let route = self.kernel_route.as_ref().ok_or(refused("BMR1 scope has no native ledger"))?;
@@ -203,8 +212,7 @@ impl PalwChainStateV2 {
         let mut count = 0u32;
         let mut registrant_sompi = 0u128;
         let mut mining_sompi = 0u128;
-        let mut previous = None;
-        let mut source_subtotal = 0u64;
+        let mut projected: Option<Source> = None;
         for &(_, bond, index) in rows {
             if count == limit {
                 return Err(refused("BMR1 lot scope exceeds authorized count"));
@@ -215,16 +223,10 @@ impl PalwChainStateV2 {
             }
             let source = self.bmr1_source(bond).ok_or(refused("BMR1 indexed lot has no funding source"))?;
             let backing = self.bond(&bond).ok_or(refused("BMR1 indexed lot has no backing bond"))?;
-            if previous != Some(bond) {
-                previous = Some(bond);
-                source_subtotal = 0;
-            }
-            source_subtotal = source_subtotal.checked_add(lot.remaining).ok_or(refused("BMR1 source subtotal overflow"))?;
             if source.owner != lot.owner
                 || source.funding != bond
                 || source.sequence < index
                 || backing.operator_id != lot.owner
-                || source_subtotal > source.reserved
                 || source.reserved > backing.collateral
             {
                 return Err(refused("BMR1 lot scope exceeds authenticated funding"));
@@ -234,6 +236,16 @@ impl PalwChainStateV2 {
                 Purpose::Mining => mining_sompi += u128::from(lot.remaining),
                 _ => return Err(refused("BMR1 verification lot in retirement scope")),
             }
+            let current = projected.filter(|s| s.funding == bond).unwrap_or(source);
+            let (next, _) = current.retire(lot, model, lot.sequence)
+                .map_err(|_| refused("BMR1 lot cannot be debited from its funding source"))?;
+            let burned_from_bond = source.reserved - next.reserved;
+            visit(RetirementDebit {
+                lot,
+                remaining_source_reservation: next.reserved,
+                remaining_bond_collateral: backing.collateral - burned_from_bond,
+            });
+            projected = Some(next);
             hash.update(borsh::to_vec(&lot).expect("fixed BMR1 lot"));
             count += 1;
         }

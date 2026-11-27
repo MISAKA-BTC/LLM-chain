@@ -73,11 +73,20 @@ pub struct ReceiptScope {
     pub unissued_budget_sompi: u128,
 }
 
-/// Selected-parent evidence for the collateral, pool and FreePrompt receipt rights.
+/// One projected whole-lot debit, in execution order within a funding source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetirementDebit {
+    pub lot: Lot,
+    pub remaining_source_reservation: u64,
+    pub remaining_bond_collateral: u64,
+}
+
+/// Selected-parent evidence for the collateral, pool and FreePrompt receipt rights.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReviewCollateral {
     pub opening: OpeningAssets,
     pub current_lots: RetirementLotScope,
+    pub lot_debits: Vec<RetirementDebit>,
     pub receipts: ReceiptScope,
 }
 

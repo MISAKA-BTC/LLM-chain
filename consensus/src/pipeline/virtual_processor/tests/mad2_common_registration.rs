@@ -286,7 +286,15 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         assert!(rig.api().palw_bmr1_review_collateral(parent, terms.case_id).is_err());
         if terms.action == review::Action::Open {
             assert_eq!(assets.review, review::Record { terms, block });
-            let scope = current.unwrap();
+            let scope = current.as_ref().unwrap();
+            if model == identity.class {
+                let lot = before.bmr1_registrant_lot(model).unwrap();
+                assert_eq!(scope.lot_debits.len(), 1);
+                assert_eq!(scope.lot_debits[0].lot, lot);
+                assert_eq!(scope.lot_debits[0].remaining_source_reservation, before.bmr1_source(lot.funding).unwrap().reserved - lot.remaining);
+            } else {
+                assert!(scope.lot_debits.is_empty());
+            }
             assert_eq!(scope.current_lots, assets.lots);
             assert_eq!((scope.receipts.claims, scope.receipts.remaining_quanta, scope.receipts.unissued_budget_sompi), (0, 0, 0));
             assert_eq!(assets.authority, authority);
