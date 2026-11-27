@@ -478,6 +478,8 @@ python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
   --kv-host-bytes 16777216 --kv-disk-bytes 67108864
 ```
 
+同じ採掘入力で CPU・Metal を役割別に比較するには、最適化した worker と同じ model・jobs・decoder digest を固定し、上記コマンドを 2 回実行する。1 回目は `--metal-buffer-bytes` で Panel を Metal にし、2 回目はそのフラグを `--producer-metal-buffer-bytes` に替えて生成側を Metal にする。共有投影ページは Metal 側に応じて `--metal-shared-weights` または `--producer-metal-shared-weights` を指定する。両回で重み・KV・投影キャッシュの予算と開示座標を揃える。出力の `positions_per_second` は役割ごとの prefill と decode、`producer_seconds` と `panel_seconds` はそれぞれの worker 起動から公開・終了までの実時間である。
+
 このコマンドの `--producer-weight-bytes` は CPU の descriptor 取得と採掘の両方に適用する。省略時は従来の重み配置を使う。予算は重み配置分であり、プロセス全体の RSS は別に記録する。審査ツールは tokenizer を分割してハッシュ化し、worker の公開 JSON をレコード順に読み、独立 codec で四 Root と Ticket を検査する。Panel の全レコードについて生成側との一致と Court の End 検査を要求する。先頭の Readout 開示用 Trace、ジョブごとの出力要約、公開 JSON の末尾メタデータは保持する。旧配置の JSON は一括読み込みに対応する。独立検証用の `check_decoder_work.py` も、固定済み digest とともに `--descriptor <describe-decoder の JSON>` を指定すると、同じ経路で検査し、末尾の descriptor まで照合する。
 
 SmolLM2-135M と日本語 Mixtral で CPU と Metal Panel の重み予算を各 100 MiB に設定し、従来の候補試験と同じ回答・四 Root・Ticket・Readout を取得した。96 試行・6,528 位置の fixture では全 96 件の End を局所検査した。同じレポートを読み全レコードをハッシュする単独の Python プロセスの最大 RSS は、一括読み込みで 29.0 MiB、逐次読み込みで 24.8 MiB だった。[試験入力と照合結果](../../../evidence/palw/pgm1-common-runtime/candidate-streamed-weights.json)

@@ -86,6 +86,9 @@ def readout_coordinate(value):
 
 def measure(args, work):
     require(not args.metal_shared_weights or args.metal_buffer_bytes is not None, "shared Panel weights require a Metal buffer budget")
+    if args.producer_metal_shared_weights:
+        require(args.producer_metal_buffer_bytes is not None and args.producer_weight_bytes is not None,
+                "shared producer weights require Metal and weight budgets")
     tokenizer_id, tokenizer_sha256 = tokenizer_hashes(args.tokenizer)
     jobs = work / "jobs.json"
     frame = work / "frame.json"
@@ -118,6 +121,10 @@ def measure(args, work):
         common += ["--deadline-ms", str(args.deadline_ms)]
     producer = work / "producer"
     panel = work / "panel"
+    if args.producer_metal_buffer_bytes is not None:
+        producer_options += ["--metal-buffer-bytes", str(args.producer_metal_buffer_bytes)]
+    if args.producer_metal_shared_weights:
+        producer_options.append("--metal-shared-weights")
     if args.producer_output_bytes is not None:
         producer_options += ["--output-budget-bytes", str(args.producer_output_bytes)]
     selected, decision, lane = args.readout_sample
@@ -141,6 +148,10 @@ def measure(args, work):
     original = check_report(producer / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, capture_producer)
     producer_kv, producer_weights = original["file_kv"], original.get("weights")
     ticket, attempt = attempts[selected]["work"]["ticket"], attempts[selected]["attempt"]
+    if args.producer_metal_buffer_bytes is not None:
+        require(original["metal"]["answered_calls"] > 0, "Metal did not execute any measured producer operations")
+    if args.producer_metal_shared_weights:
+        require(original["metal"].get("shared_weights_requested") is True, "producer did not enable shared weight staging")
     if args.producer_weight_bytes is not None:
         require(producer_weights and producer_weights["budget_bytes"] == args.producer_weight_bytes,
                 "producer did not use the requested weight placement")
@@ -220,7 +231,9 @@ def measure(args, work):
         "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
         "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],
         "readout_sha256": readout_sha256, "core_readout": core_readout, "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
-        "producer_weights": producer_weights, "panel_weights": replay["weights"], "panel_metal": replay.get("metal"),
+        "positions_per_second": {role: {"prefill": metadata["prefill_positions_per_s"], "decode": metadata["decode_positions_per_s"]}
+                                 for role, metadata in (("producer", original), ("panel", replay))},
+        "producer_metal": original.get("metal"), "producer_weights": producer_weights, "panel_weights": replay["weights"], "panel_metal": replay.get("metal"),
         "attempts": attempts,
     }
 
@@ -242,6 +255,8 @@ if __name__ == "__main__":
     parser.add_argument("--retained-pool-directory", type=Path, help="shared ledger for both completed worker outputs")
     parser.add_argument("--retained-pool-bytes", type=int, help="logical retained payload capacity shared with other jobs")
     parser.add_argument("--producer-weight-bytes", type=int, help="limit weight placement for CPU description and production")
+    parser.add_argument("--producer-metal-buffer-bytes", type=int, help="require a Metal producer with at least one GPU operation")
+    parser.add_argument("--producer-metal-shared-weights", action="store_true", help="allow the Metal producer to read eligible paged weights directly")
     parser.add_argument("--metal-buffer-bytes", type=int, help="require a Metal Panel with at least one GPU operation")
     parser.add_argument("--metal-shared-weights", action="store_true", help="allow the Metal Panel to read eligible paged weights directly")
     parser.add_argument("--readout-sample", type=readout_coordinate, default=(0, 0, 0), metavar="RECORD,DECISION,FIRST_LANE",
