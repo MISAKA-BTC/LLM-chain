@@ -1551,7 +1551,7 @@ fn native_fixture_panel_policy() -> (kaspa_consensus_core::palw_tb1::panel_polic
     (
         Tb1PanelPolicy {
             candidates,
-            seats: 2,
+            seats: if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").is_some() { 1 } else { 2 },
             material_provider: provider.verification_key.as_slice().try_into().unwrap(),
             max_originals: 1,
         },
@@ -2635,6 +2635,7 @@ async fn exercise_prepared_exec_certificate(
         if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").is_some() {
             use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::public_end_material_request;
+            assert_eq!(draw.selected.len(), 1, "the public Court fixture uses one G14 replay seat");
             let funding = if std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some() {
                 let payment = material_process::fund_roles(node);
                 let id = payment.id();
@@ -2795,6 +2796,16 @@ async fn exercise_prepared_exec_certificate(
                     let (tip, restored) = cold.virtual_processor().palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
                     assert_eq!((tip, restored.state_root()), (decision.hash(), decided.state_root()));
                     assert_eq!(restored.qf1_first_refutation(original), Some(receipt));
+                    let cold_api = cold.consensus_clone();
+                    assert_eq!(refuted_panel_approval(cold_api.as_ref(), &pending, original, draw.selected[0]).unwrap_err().kind(),
+                        std::io::ErrorKind::WouldBlock);
+                    for signer in &draw.selected {
+                        let (signed, adverse) = refuted_panel_approval(cold_api.as_ref(), &restored, original, *signer).unwrap().unwrap();
+                        assert_eq!((signed.original(), signed.accepting_block(), adverse), (original, approval.hash(), receipt));
+                    }
+                    for actor in actors.iter().map(|key| actor_id(&key.verification_key)).filter(|actor| !draw.selected.contains(actor)) {
+                        assert!(refuted_panel_approval(cold_api.as_ref(), &restored, original, actor).unwrap().is_none());
+                    }
                 } else {
                     assert!(decided.qf1_first_refutation(original).is_none());
                 }
