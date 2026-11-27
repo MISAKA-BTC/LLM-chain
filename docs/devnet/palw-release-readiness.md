@@ -32,6 +32,8 @@ DAA 1,000で同一tipを挟んで3ピアと8検証bondの `getPalwClaims` を照
 
 DAA 1,239で3ピアの同一tipを照合し、決済が最初に待っているblockを各DBの公開RPCで特定した。`getPalwSettlement` の `nativeReadiness.blocking` と `getBlock` のヘッダーは3台とも `755fa5e7…64ceb8`（blue 1、DAA 0）。対象行のopen claim・sessionは各0、anchor・成熟済みfact・保留factも各0。必要深度は1に対し0、必要workは1に対し0、frontierはblue 0。判定対象はこのblockの決済条件で、他のclaimの保持義務と物理GCは別途追跡する。全応答の対象行とヘッダーは同runの `reopen.TjyugHHg/frontier-blocking-header.json` に保存した（終了0）。
 
+容量予算の内訳。各ピアの起動時（05:29 JST）から08:09までの予算ログ各17件で、両端の計上額を比較した。3台合計の増分はactive DB 119,410,688 B、WAL・保守 9,912,320 B、PALW保持領域 76,980,224 B。staging DB・IBD spill・その他の差は0 B。`logs` の増分300,000,000 Bは各ノードのログローテーション用予約を含む。ホスト実使用量の増分には算入しない。DAA 1,253で各ノードの `getMetrics(storageMetrics=true)` が返した直近走査の割当は124,555,264、86,638,592、83,456,000 B。保存先は同runの `reopen.TjyugHHg/node-budget-categories.json`。予算ログとRPCの採取時刻は異なる。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
