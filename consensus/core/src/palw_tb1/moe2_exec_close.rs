@@ -238,6 +238,7 @@ pub fn verify_exec_close_with_rules(
         BTreeMap::new()
     };
     let mut checked_intents = BTreeSet::new();
+    let mut checked_paid_vote = None;
     for (slot, row) in rows {
         if row.policy.as_bytes() != closure.policy_root
             || !(row.open_daa..row.deadline_exclusive_daa).contains(&point.daa_score)
@@ -280,7 +281,10 @@ pub fn verify_exec_close_with_rules(
             ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, .. } => {
                 use crate::palw_qf1::{private_paid, readout_court::ReadoutRegistration};
                 use crate::palw_tb1::mad2_admission::registration::active_kernel;
-                if !config.private_paid_qf1()
+                let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
+                    return Err(invalid("private paid execution requires the native Court"));
+                };
+                if !config.private_paid_qf1() || row.max_leaves > bundle.court.max_step_leaf_count()
                     || row.class_id.to_string() != private_paid::CLASS || row.model_root.to_string() != private_paid::INVENTORY
                     || descriptor.to_string() != private_paid::DESCRIPTOR || row.tokenizer.to_string() != private_paid::TOKENIZER
                     || row.target != private_paid::TARGET || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
@@ -288,21 +292,26 @@ pub fn verify_exec_close_with_rules(
                 {
                     return Err(invalid("paid QF1 genesis, fixed instance, target or funding window differs"));
                 }
-                let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
-                let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
-                for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
-                    let decision = state.common_admission_decision(accepted).ok_or_else(|| invalid("missing signed common vote"))?;
-                    if !decision.yes || state.effective_common_admission(row.class_id) != Some(decision)
-                        || !state.common_model_mining_authorized(row.class_id, daa)
-                        || state.moe3_market(row.class_id).is_none()
-                        || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
-                        || active_kernel(config, daa) != Some(decision.proposal.kernel_contract)
-                    {
-                        return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
+                // The genesis pins one descriptor and the full eligible class. All slots
+                // may share the same two branch openings, while retaining independent budgets.
+                if checked_paid_vote != Some(accepted) {
+                    let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
+                    let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
+                    for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
+                        let decision = state.common_admission_decision(accepted).ok_or_else(|| invalid("missing signed common vote"))?;
+                        if !decision.yes || state.effective_common_admission(row.class_id) != Some(decision)
+                            || !state.common_model_mining_authorized(row.class_id, daa)
+                            || state.moe3_market(row.class_id).is_none()
+                            || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
+                            || active_kernel(config, daa) != Some(decision.proposal.kernel_contract)
+                        {
+                            return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
+                        }
+                        let record = state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing registered QF1 program"))?;
+                        let (_, _, tail) = model.open_program(record, program).map_err(invalid)?;
+                        if !tail.is_empty() { return Err(invalid("trailing paid QF1 checker disclosure")); }
                     }
-                    let record = state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing registered QF1 program"))?;
-                    let (_, _, tail) = model.open_program(record, program).map_err(invalid)?;
-                    if !tail.is_empty() { return Err(invalid("trailing paid QF1 checker disclosure")); }
+                    checked_paid_vote = Some(accepted);
                 }
                 Ok(())
             }
