@@ -52,6 +52,8 @@ P0の残件は既存VM生成経路の予約への接続、保存理由・復元�
 
 ### Step 1（Round 22）進行中
 
+- `d8d91c735` はBase0 claimの署名付きCourt裁定を通常の受付・foldに通した。producerから1,280,384,610,960 sompiを回収し、Panel外の発見者の登録鍵に627,388,459,370 sompiの出力を1件生成した。差引652,996,151,590 sompi。Panelの個別減額984,302,020,940 sompiを発見者配分の分母から除いた。支払直前のDB読戻しとdelta逆適用でroot `ca1023c69e2e4ea7bb9b5cd27273f7c884d65bbc7a3c51716866d4ee680b6175fe68172a4214ff874eb835d03df9caff5b61662ceae6ca36d6b5bab7c09f0c2d` が一致し、次のfoldで追加支払は0件。下記cargoコマンドのfilterを `court_fraud_renders_49` と `t46t_a_proven_court_fraud_still_convicts` に替えて再現する。隔離49%と旧10%が各1件成功、1.51秒と1.46秒、終了コード0。coinbase出力生成までの試験で、採掘済みブロックへの収録と成熟後のUTXO支出は未検証。
+
 - `8fbd54261` では隔離profileの held-dissection Court で、3通りの裁定入力それぞれについて、producer担保の減額と裁定の実回収額が12,208 sompiで一致した。発見者の支払予約は5,981 sompi、差引残額は6,227 sompi。選出署名者の担保は維持され、支払キューは1回だけ消費された。各遷移でdelta逆適用と再適用のrootを照合した。下記cargo設定を `-p kaspa-consensus-core --lib f3b_a_held_dissections_verdict -- --test-threads=1 --nocapture` に置き換え、`--features evm` を外すと再現できる。1件成功、0.24秒、終了コード0。用途別lotからの引落し、burnの供給照合、実UTXO支出は別途検証を要する。
 
 - `e7eb59eb2` では価格式付きescrowを、原claimの記録とlotからclaimへの逆引きの両方で照合する。回収計画に指定できる額を、存続中のclaim義務と予算義務の大きい方までに制限した。通常のattemptからできたlotで、別claim・別index・予算終了後に廃止審査だけで凍結された余剰への指定を拒否した。
