@@ -187,12 +187,14 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 - `3f7c0f62f`。ローカル3ピアの選択tipを固定し、親・state root・carriageの長さとSHA-256を照合する読取コマンドを追加した。Rust側は指定したclaim・attempt・work・model・reservationに対し、市場処理が終端した受賞と、資金元・work・attemptの消費先がすべて同一claimであることを読む。atomsと未配分額を個別に出力する。追補 `184360299` で隔離profileの設定から状態を再構成し、carriageのrootと各ピアのブロックヘッダーのRule E commitmentを照合する。支払UTXO確認は別途必要。
 - 一括ビルド後のコマンドは `python3 scripts/drills/check_moe3_award.py READER CONFIG CLAIM ATTEMPT WORK MODEL RESERVATION --ports PORT1 PORT2 PORT3`。READERは `tb1-ready-fixture`、CONFIGは当該devnetのbootstrapディレクトリ。今回の静的な構文・差分確認は終了コード0、実行結果は未取得。
 - `b3c1b6ec0`。3ピアから採取した受賞記録の `selectedTip` で各ノードを停止し、`tfo3-consumed-receipt --compare-virtual-utxos SELECTED_TIP STOPPED_DB1 STOPPED_DB2 STOPPED_DB3` を実行する読取経路を追加。各DBのvirtualの親集合・DAA・MuHashを確認し、全outpointとUTXO値を順に照合する。全行から再計算したMuHash・照合行数を出力する。DBコピーは不要。今回の確認はRust構文と差分検査までで、3ピア実測値・実行終了コードは未取得。
+- `706c2f653`。同じ受賞照合コマンドで、資金元ブロックと受賞ブロックのヘッダーhashおよび取引Merkle rootを本文から再計算する。claim・attempt・予約IDを受賞取引から読み、genesisと署名対象のclose・slotに対応する専用scriptを再生成。親coinbaseの採掘先と受賞coinbaseの該当出力を照合し、outpoint、出力額、実際の配分額を記録する。受賞と価格決済の間は最大で選択枝の1ブロック。これは配分元で、Panel/BFTへの支払UTXOの照合は残る。通常のgetBlockTemplateのpay_address受付と専用採掘先との接続をStep 3で調査中。構文・差分検査は終了0、実行前。
 - `2d64254b8`。上記3ピアの受賞照合は、再試行終了で全市場原資が未配分となったreceiptを成功から除外する。単一jobの隔離試験では市場決済ブロックの直前・直後のcarriageを3ピアで照合し、親の実準備金・仮想準備金・在庫から購入量とLP配分を再計算する。プール実残高、在庫、holder合計、当該minerのPOSITIONが同じ受賞額だけ動いたことを要求する。子のコミットが必要。コマンドは同節の `check_moe3_award.py` と同じ。構文・差分確認は終了0、実走未実施。
 - Step 4 `83ba35ced` は定期GC・容量GCでfinality以降に再選択可能な枝の資料義務を確認する。全資産が同居した台帳での実行コマンドは `python3 scripts/drills/measure_pruned_market_fixture.py LIBTEST SCRATCH --fixture all --require-all-assets --require-physical-reclaim --output NEW.json`。対象inodeの割当減少とvolume実空きの増加は未計測。
 - Step 2の隔離起動profileは `23ba17aae`、Step 3の署名済み注文の再見積りは `43b13908a`。有償profileを使った同一jobでの決済と、全経済状態を含むStep 4の復元確認は引き続き未完。
 
 ### Step 1（Round 22）進行中
 
+- `813f72907`。下記の元契約識別行をPruned IBDのnative wire読取表にも接続した。再起動・IBD試験は一括検証待ち。
 - `978da6510`。隔離profileで、採掘者の担保lotが原期限で解放された後に同じclaimへのCourt裁定が来た場合、解放済みのlotを旧契約と誤認して自由残高を減額する経路を修正した。新規の元本0のclaimおよび解放時に元lotを確認できたclaimでは、claim・Panel責任・vestingの最後の行がなくなるまで元契約の識別を保持する。解放後の実回収0・root不変を照合するケースを既存fixtureに追加。隔離profileの会計遷移の変更で、以前の版で既に全出所が消えた履歴の逆算は対象外。変更したRust 3ファイルの静的構文確認と差分確認は終了0、ビルド・実行検証は未実施。
 
 
