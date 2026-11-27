@@ -39,6 +39,10 @@
 //! coinbase under a placeholder outpoint. `--palw-register-bond` spends a matured coinbase or an
 //! owned genesis UTXO. Once that ordinary bond is Active, the loop leaves the placeholder.
 
+#[cfg(feature = "private-integration-config")]
+#[path = "palw_producer/private_source.rs"]
+mod private_source;
+
 use std::sync::Arc;
 
 use kaspa_consensus_core::api::ConsensusApi;
@@ -2296,12 +2300,33 @@ impl PalwProducerService {
         rider: Option<(Hash64, u32, u64)>,
         mut riders_out: Option<&mut crate::palw_rider_outbox::RiderBatchV2>,
     ) -> Result<Option<(kaspa_consensus_core::BlockHash, Hash64)>, String> {
+        #[cfg(feature = "private-integration-config")]
+        let source = if self.consensus_config.params.private_paid_qf1() && rider.is_none() {
+            private_source::requested(self.config.genesis_hash, facts.chain_point)?
+        } else {
+            None
+        };
+        #[cfg(feature = "private-integration-config")]
+        let miner_data = match source {
+            Some(job) => MinerData::new(kaspa_consensus_core::palw_state_v2::moe3_award::funding_script(self.config.genesis_hash, job), miner_data.extra_data),
+            None => miner_data,
+        };
         let mut template = self
             .mining_manager
             .clone()
             .get_block_template(session, miner_data)
             .await
             .map_err(|e| format!("no block template: {e}"))?;
+        #[cfg(feature = "private-integration-config")]
+        if let Some(job) = source {
+            let parent = template.selected_parent_hash;
+            if parent != facts.chain_point {
+                return Err("MOE3 source template moved from the requested parent".into());
+            }
+            let daa = template.block.header.daa_score;
+            session.spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
+                .await.map_err(|e| e.to_string())?;
+        }
         // Even isSynced=true can describe a stranded local branch. The
         // existing PartitionWatch participation gate supplies the peer evidence;
         // a single heavy refused candidate is never a new stopping condition.
