@@ -120,7 +120,7 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     let transfers = process.transfers();
     assert_eq!(transfers.requests, 2);
     assert_eq!(transfers.request_bytes, 2 * (8 + 8) + 12);
-    assert_eq!(transfers.reply_bytes, 2 * 8 + 3 * 8);
+    assert_eq!(transfers.reply_bytes, 2 * 16 + 3 * 8);
     let pid = process.observe_worker(Some).unwrap();
     assert!(std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status().unwrap().success());
     let start = std::time::Instant::now();
@@ -151,6 +151,48 @@ mod projection_frames {
     impl ProjectionKernel for Probe {
         fn project(&self, _: &[i8], _: &[i16], _: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
             panic!("invalid input reached the GPU")
+        }
+    }
+
+    #[test]
+    fn negotiated_sampling_preserves_output_and_legacy_reply_width() {
+        use misaka_palw_tir_exec::projection_process::{WorkerDeviceInfo, SAMPLE_INTERVAL, serve_observed};
+        struct Timed;
+        impl ProjectionKernel for Timed {
+            fn project(&self, _: &[i8], _: &[i16], out: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+                out[0] = -731;
+                Ok(1)
+            }
+        }
+        impl GpuProjectionKernel for Timed {
+            fn check_ready(&self) -> Result<(), String> { Ok(()) }
+            fn host_workspace_bytes(&self) -> Result<u64, String> { Ok(0) }
+            fn project_sample(&self, w: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<(u64, Option<u64>)> {
+                Ok((self.project(w, x, out, check)?, Some(537)))
+            }
+        }
+        let info = WorkerDeviceInfo {
+            name: "unit".into(), backend: "test".into(), device_type: String::new(), driver: String::new(),
+            driver_info: String::new(), vendor_id: 0, device_id: 0, separate_pool_bytes: None,
+        };
+        let frame = [1u8, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0];
+        let count = SAMPLE_INTERVAL as usize + 1;
+        for (metadata, timing, magic) in [(None, true, b"PGMPRJ01"), (Some(&info), false, b"PGMPRJI1"), (Some(&info), true, b"PGMPRJT1")] {
+            let mut reply = Vec::new();
+            serve_observed(&Timed, 1.try_into().unwrap(), metadata, timing, &mut frame.repeat(count).as_slice(), &mut reply).unwrap();
+            assert_eq!(&reply[..8], magic);
+            let payload = &reply[if metadata.is_some() { 8 + 10 + 8 + 16 } else { 8 }..];
+            let timed = metadata.is_some() && timing;
+            let width = if timed { 24 } else { 16 };
+            assert_eq!(payload.len(), count * width);
+            for (i, tile) in payload.chunks_exact(width).enumerate() {
+                assert_eq!(tile[..8], 1u64.to_le_bytes());
+                if timed {
+                    let sample = if i.is_multiple_of(SAMPLE_INTERVAL as usize) { 537u64 } else { 0 };
+                    assert_eq!(tile[8..16], sample.to_le_bytes());
+                }
+                assert_eq!(tile[width-8..], (-731i64).to_le_bytes());
+            }
         }
     }
 

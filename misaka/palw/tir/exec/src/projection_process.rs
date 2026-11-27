@@ -18,6 +18,9 @@ const READY: &[u8; 8] = b"PGMPRJ01";
 const START_FAILED: &[u8; 8] = b"PGMPRJER";
 mod device_info;
 pub use device_info::{INFO_ENV, WorkerDeviceInfo};
+pub const TIMING_ENV: &str = "MISAKA_TIR_PROJECTION_TIMING_V1";
+const TIMED_READY: &[u8; 8] = b"PGMPRJT1";
+pub const SAMPLE_INTERVAL: u64 = 64;
 const MAX_TILE: usize = 8 << 20;
 
 fn invalid() -> io::Error {
@@ -69,18 +72,31 @@ pub fn serve_with_info(
     reader: &mut impl Read,
     writer: &mut impl Write,
 ) -> io::Result<()> {
+    serve_observed(kernel, limit, info, false, reader, writer)
+}
+
+pub fn serve_observed(
+    kernel: &dyn GpuProjectionKernel,
+    limit: NonZeroUsize,
+    info: Option<&WorkerDeviceInfo>,
+    timing: bool,
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    let timing = info.is_some() && timing;
     let cap = tile_limit(limit)?;
     if let Err(reason) = kernel.check_ready() {
         startup_refusal(writer, &reason)?;
         return Err(io::Error::other(reason));
     }
     if let Some(info) = info {
-        writer.write_all(device_info::INFO_READY)?;
+        writer.write_all(if timing { TIMED_READY } else { device_info::INFO_READY })?;
         info.write(writer)?;
     } else {
         writer.write_all(READY)?;
     }
     writer.flush()?;
+    let mut requests = 0u64;
     loop {
         let mut header = [0; 8];
         if reader.read(&mut header[..1])? == 0 {
@@ -96,8 +112,17 @@ pub fn serve_with_info(
         reader.read_exact(&mut encoded)?;
         let x: Vec<_> = encoded.chunks_exact(2).map(|v| i16::from_le_bytes(v.try_into().unwrap())).collect();
         let mut output = vec![0; rows];
-        let calls = kernel.project(&weights, &x, &mut output, &|| Ok(())).map_err(io::Error::other)?;
+        let (calls, sample_ns) = if timing && requests.is_multiple_of(SAMPLE_INTERVAL) {
+            kernel.project_sample(&weights, &x, &mut output, &|| Ok(()))
+        } else {
+            kernel.project(&weights, &x, &mut output, &|| Ok(())).map(|calls| (calls, None))
+        }
+        .map_err(io::Error::other)?;
+        requests = requests.wrapping_add(1);
         writer.write_all(&calls.to_le_bytes())?;
+        if timing {
+            writer.write_all(&sample_ns.unwrap_or(0).to_le_bytes())?;
+        }
         if calls != 0 {
             for value in output {
                 writer.write_all(&value.to_le_bytes())?;
@@ -159,6 +184,7 @@ fn transfer_error(error: io::Error) -> TirError {
 struct Connection {
     child: Child,
     socket: UnixStream,
+    timing: bool,
 }
 
 #[cfg(unix)]
@@ -170,12 +196,13 @@ impl Connection {
         socket.set_write_timeout(timeout)?;
         let child = Command::new(path)
             .env(INFO_ENV, "1")
+            .env(TIMING_ENV, "1")
             .args(["--projection-v1", &cap.to_string()])
             .stdin(Stdio::from(OwnedFd::from(remote.try_clone()?)))
             .stdout(Stdio::from(OwnedFd::from(remote)))
             .stderr(Stdio::null())
             .spawn()?;
-        let mut connection = Self { child, socket };
+        let mut connection = Self { child, socket, timing: false };
         let mut channel = ControlledSocket { socket: &mut connection.socket, check };
         let mut ready = [0; 8];
         channel.read_exact(&mut ready)?;
@@ -183,7 +210,8 @@ impl Connection {
             let message = device_info::read_text(&mut channel)?;
             return Err(io::Error::other(format!("projection helper startup: {message}")));
         }
-        if &ready == device_info::INFO_READY {
+        if &ready == device_info::INFO_READY || &ready == TIMED_READY {
+            connection.timing = &ready == TIMED_READY;
             let info = WorkerDeviceInfo::read(&mut channel)?;
             return Ok((connection, Some(info)));
         }
@@ -193,7 +221,7 @@ impl Connection {
         Ok((connection, None))
     }
 
-    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<u64> {
+    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<(u64, u64)> {
         let mut socket = ControlledSocket { socket: &mut self.socket, check };
         socket.write_all(&((x.len() / 2) as u32).to_le_bytes())?;
         socket.write_all(&(out.len() as u32).to_le_bytes())?;
@@ -205,6 +233,10 @@ impl Connection {
         if calls > out.len() as u64 {
             return Err(invalid());
         }
+        let mut sample = [0; 8];
+        if self.timing {
+            socket.read_exact(&mut sample)?;
+        }
         if calls > 0 {
             let mut bytes = vec![0; out.len() * 8];
             socket.read_exact(&mut bytes)?;
@@ -212,7 +244,7 @@ impl Connection {
                 *dst = i64::from_le_bytes(word.try_into().unwrap());
             }
         }
-        Ok(calls)
+        Ok((calls, u64::from_le_bytes(sample)))
     }
 }
 
@@ -232,6 +264,46 @@ pub struct ProjectionTransfers {
     pub reply_bytes: u64,
     pub elapsed_us: u64,
     pub slowest_us: u64,
+    pub kernel_timing: SampledKernelTime,
+}
+
+/// Fixed-size histogram for elapsed GPU time of sampled single-dispatch passes.
+#[derive(Clone, Copy, Debug)]
+pub struct SampledKernelTime {
+    pub samples: u64,
+    pub total_ns: u64,
+    pub max_ns: u64,
+    buckets: [u64; 65],
+}
+
+impl Default for SampledKernelTime {
+    fn default() -> Self {
+        Self { samples: 0, total_ns: 0, max_ns: 0, buckets: [0; 65] }
+    }
+}
+
+impl SampledKernelTime {
+    fn record(&mut self, ns: u64) {
+        self.samples += 1;
+        self.total_ns = self.total_ns.saturating_add(ns);
+        self.max_ns = self.max_ns.max(ns);
+        let bucket = u64::BITS - ns.saturating_sub(1).leading_zeros();
+        self.buckets[bucket as usize] += 1;
+    }
+
+    pub fn p95_upper_ns(&self) -> Option<u64> {
+        if self.samples == 0 {
+            return None;
+        }
+        let mut rank = self.samples - self.samples / 20;
+        for (index, &count) in self.buckets.iter().enumerate() {
+            if count >= rank {
+                return Some(1u64.checked_shl(index as u32).unwrap_or(u64::MAX).min(self.max_ns));
+            }
+            rank -= count;
+        }
+        None
+    }
 }
 
 /// Starts the local helper after QF1 admits the transfer workspace.
@@ -353,12 +425,15 @@ impl ProjectionKernel for ProjectionProcess {
                 check()?;
                 let start = Instant::now();
                 match connection.tile(w, &x_bytes, dst, check) {
-                    Ok(calls) => {
+                    Ok((calls, sample_ns)) => {
                         let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
                         let mut stats = self.transfers.lock().unwrap();
                         stats.requests += 1;
                         stats.request_bytes += (8 + w.len() + x_bytes.len()) as u64;
-                        stats.reply_bytes += 8;
+                        stats.reply_bytes += if connection.timing { 16 } else { 8 };
+                        if calls == 1 && sample_ns > 0 {
+                            stats.kernel_timing.record(sample_ns);
+                        }
                         stats.elapsed_us = stats.elapsed_us.saturating_add(elapsed);
                         stats.slowest_us = stats.slowest_us.max(elapsed);
                         if calls == 0 {

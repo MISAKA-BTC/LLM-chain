@@ -32,8 +32,8 @@ impl<'a> ProjectionProvider<'a> {
     }
 }
 
-impl ProjectionKernel for ProjectionProvider<'_> {
-    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+impl ProjectionProvider<'_> {
+    fn run(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>, sample: bool) -> TirResult<(u64, Option<u64>)> {
         let k = activation.len();
         let binding = self.device.limits.max_storage_buffer_binding_size as usize / 16 * 16;
         if k == 0 || out.len().checked_mul(k) != Some(weights.len()) {
@@ -42,18 +42,30 @@ impl ProjectionKernel for ProjectionProvider<'_> {
         let rows = self.weight_tile_bytes.get().min(binding).min(u32::MAX as usize) / k;
         let rows = rows.min(binding / 8);
         if rows == 0 || k > binding / 4 {
-            return Ok(0);
+            return Ok((0, None));
         }
+        let calls = out.len().div_ceil(rows) as u64;
+        let mut time_ns = None;
         for (w, dst) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
             check()?;
-            self.device.projection_tile(w, activation, dst).map_err(|e| TirError::new(TirErrorKind::Missing, e))?;
+            time_ns = self.device.projection_tile_sample(w, activation, dst, sample && calls == 1).map_err(|e| TirError::new(TirErrorKind::Missing, e))?;
             self.completed_tiles.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(out.len().div_ceil(rows) as u64)
+        Ok((calls, time_ns))
+    }
+}
+
+impl ProjectionKernel for ProjectionProvider<'_> {
+    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+        self.run(weights, activation, out, check, false).map(|(calls, _)| calls)
     }
 }
 
 impl misaka_palw_tir_exec::kernels::matmul::GpuProjectionKernel for ProjectionProvider<'_> {
+    fn project_sample(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<(u64, Option<u64>)> {
+        self.run(weights, activation, out, check, true)
+    }
+
     fn check_ready(&self) -> Result<(), String> { self.device.check_integer_kernels() }
 
     fn host_workspace_bytes(&self) -> Result<u64, String> {
@@ -70,6 +82,11 @@ impl GpuDevice {
     /// Compute complete i8 weight rows times one i16 activation, accumulating in i64.
     /// Publish the caller's output only after the command status and readback succeed.
     pub fn projection_tile(&self, weights: &[i8], activation: &[i16], output: &mut [i64]) -> Result<(), String> {
+        self.projection_tile_sample(weights, activation, output, false).map(|_| ())
+    }
+
+    /// A sampled single-dispatch tile can also return elapsed device nanoseconds.
+    fn projection_tile_sample(&self, weights: &[i8], activation: &[i16], output: &mut [i64], sample: bool) -> Result<Option<u64>, String> {
         let rows = output.len();
         let k = activation.len();
         if rows == 0 || k == 0 || rows.checked_mul(k) != Some(weights.len()) || weights.len() > u32::MAX as usize {
@@ -87,12 +104,18 @@ impl GpuDevice {
         let mut plan = NodePlan::for_kernel(Prim::MatMul, DType::I64, Acc::Fast64);
         plan.in_ivs = vec![Interval::of(DType::I8), Interval::of(DType::I16)];
         let mut recorder = Recorder::new(self, 1);
+        if sample && self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            recorder.timestamp_query = Some(self.device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("projection pass time"), ty: wgpu::QueryType::Timestamp, count: 2,
+            }));
+        }
         let result = recorder.node(&plan, &[&w, &x], &[rows, 1], 0).map_err(|e| format!("wgpu projection tile unavailable: {e:?}"))?;
         // Return status and all rows with the dispatch, in one submission.
         let output_bytes = rows as u64 * 8;
+        let query = recorder.timestamp_query.take().filter(|_| recorder.dispatches == 1);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("projection result and status"),
-            size: output_bytes + 4,
+            size: output_bytes + if query.is_some() { 24 } else { 4 },
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -100,6 +123,14 @@ impl GpuDevice {
         let enc = recorder.encoder();
         enc.copy_buffer_to_buffer(&result.buf, 0, &staging, 0, output_bytes);
         enc.copy_buffer_to_buffer(&status, 0, &staging, output_bytes, 4);
+        if let Some(query) = &query {
+            let resolved = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("projection timestamps"), size: 16,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+            });
+            enc.resolve_query_set(query, 0..2, &resolved, 0);
+            enc.copy_buffer_to_buffer(&resolved, 0, &staging, output_bytes + 8, 16);
+        }
         let submission = self.queue.submit([recorder.enc.finish()]);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         staging.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
@@ -107,13 +138,17 @@ impl GpuDevice {
         rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         let data = staging.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
         let (bytes, status_word) = data.split_at(output_bytes as usize);
-        if status_word != [0; 4] {
+        if status_word[..4] != [0; 4] {
             return Err("wgpu projection tile returned an arithmetic error".into());
         }
         for (dst, word) in output.iter_mut().zip(bytes.chunks_exact(8)) {
             *dst = i64::from_le_bytes(word.try_into().unwrap());
         }
-        Ok(())
+        Ok(query.and_then(|_| {
+            let start = u64::from_le_bytes(status_word[8..16].try_into().unwrap());
+            let end = u64::from_le_bytes(status_word[16..24].try_into().unwrap());
+            end.checked_sub(start).filter(|&ticks| ticks > 0).map(|ticks| (ticks as f64 * f64::from(self.queue.get_timestamp_period())).round() as u64)
+        }))
     }
 }
 

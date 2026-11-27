@@ -413,7 +413,14 @@ fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::Pro
     let t = provider.transfers();
     json!({
         "completed_requests":t.requests, "request_bytes":t.request_bytes, "reply_bytes":t.reply_bytes,
-        "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us
+        "total_round_trip_us":t.elapsed_us, "max_round_trip_us":t.slowest_us,
+        "gpu_pass_time": {
+            "sample_every_requests":misaka_palw_tir_exec::projection_process::SAMPLE_INTERVAL,
+            "samples":t.kernel_timing.samples,
+            "mean_ns":t.kernel_timing.total_ns.checked_div(t.kernel_timing.samples),
+            "p95_upper_ns":t.kernel_timing.p95_upper_ns(),
+            "max_ns":(t.kernel_timing.samples > 0).then_some(t.kernel_timing.max_ns)
+        }
     })
 }
 

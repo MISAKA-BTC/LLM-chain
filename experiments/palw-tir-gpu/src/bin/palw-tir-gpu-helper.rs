@@ -52,7 +52,8 @@ fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
             separate_pool_bytes: pool,
         }
     });
-    projection_process::serve_with_info(&provider, cap, info.as_ref(), &mut std::io::stdin().lock(), &mut writer)?;
+    let timing = std::env::var_os(projection_process::TIMING_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
+    projection_process::serve_observed(&provider, cap, info.as_ref(), timing, &mut std::io::stdin().lock(), &mut writer)?;
     Ok(())
 }
 

@@ -163,6 +163,7 @@ pub struct Recorder<'d> {
     pub status: Arc<wgpu::Buffer>,
     pub slots: u32,
     pub dispatches: usize,
+    pub(crate) timestamp_query: Option<wgpu::QuerySet>,
     /// The kernel of every dispatch, in order (`ew:Add`, `gemv`, `gemm`, `matmul`, …): what ran.
     pub log: Vec<String>,
     /// The open compute pass: consecutive dispatches share one (each dispatch is its own usage
@@ -212,7 +213,7 @@ impl<'d> Recorder<'d> {
         }));
         let mut enc = dev.device.create_command_encoder(&Default::default());
         enc.clear_buffer(&status, 0, None);
-        Recorder { dev, enc, status, slots, dispatches: 0, log: Vec::new(), pass: None, ragged: None }
+        Recorder { dev, enc, status, slots, dispatches: 0, timestamp_query: None, log: Vec::new(), pass: None, ragged: None }
     }
 
     /// Record one dispatch of `src` over `groups` workgroups.
@@ -241,7 +242,10 @@ impl<'d> Recorder<'d> {
             layout: &layout,
             entries: &entries,
         });
-        let mut pass = self.enc.begin_compute_pass(&Default::default());
+        let timestamp_writes = self.timestamp_query.as_ref().filter(|_| self.dispatches == 0).map(|query_set| {
+            wgpu::ComputePassTimestampWrites { query_set, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }
+        });
+        let mut pass = self.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { timestamp_writes, ..Default::default() });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bg, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, groups.2);

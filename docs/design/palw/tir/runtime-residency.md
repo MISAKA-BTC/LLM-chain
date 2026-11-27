@@ -651,3 +651,15 @@ separate-pool size includes the configured cap. A unified-memory adapter
 reports a null separate-pool size. Before startup, or with a helper using
 the original handshake, the whole observation is null. Driver strings can
 be empty when the backend does not supply them.
+
+For compatible helpers, `wgpu_projection_transfers.gpu_pass_time` samples
+the first tile request and every 64th request thereafter. A single-dispatch
+tile on a timestamp-capable adapter resolves the beginning and end of its
+compute pass alongside the result in the existing submission. The report
+gives the number of positive samples, mean nanoseconds, an upper bound for
+the 95th percentile using power-of-two buckets, and the observed maximum.
+Unavailable or non-increasing timestamps contribute no sample. With zero
+samples the duration fields are null. Socket round-trip time also includes
+host work, copies and waiting, and is reported separately.
+
+[8B independent replay with sampled wgpu timestamps](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
