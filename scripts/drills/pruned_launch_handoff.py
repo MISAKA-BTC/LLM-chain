@@ -1,11 +1,12 @@
-"""Prepare a stopped Step 5 consensus DB for the Step 4 TCP restore fixture.
+"""Prepare a stopped v9 paid consensus DB for the Step 4 TCP restore fixture.
 
-The handoff JSON contains version=1, profile="fow1-paid-qf1-v1", salt,
-tb1Directory (public bootstrap files), archiveDb (active consensus-N directory),
-genesis, consensusParamsId, tip, stateRoot, claim, awardBlock. Paths may be
-relative to the handoff. The full three-peer --paid-handoff report is also accepted. tip/stateRoot are the agreed Step 5 cut. awardBlock
-is the block bearing the MOE3 award transaction. The fixture verifies the
-identities against the copied DB before starting a network or mining a fork.
+Step 3 can produce the raw manifest with the settled local archival peer:
+  tfo3-consumed-receipt --compare-virtual-utxos --paid-archive-handoff \
+      CONFIG SALT CLAIM AWARD TIP STOPPED_ARCHIVAL_DB
+The Step 5 --paid-handoff variant also compares two replicas and emits an
+envelope. Both refer to the selected tip's applied PALW state root. Paths may
+be relative to the manifest. The wire fixture independently reopens the
+isolated copy and verifies the award, native tip, root and pruning data.
 """
 import fcntl
 import json
@@ -31,7 +32,7 @@ def prepare_handoff(path, scratch, resources, minimum_free):
     if not isinstance(manifest, dict) or set(manifest) != fields:
         raise ValueError(f'launch handoff requires exactly {sorted(fields)}')
     if manifest['version'] != 1 or manifest['profile'] != 'fow1-paid-qf1-v1':
-        raise ValueError('expected the Step 5 private paid QF1 launch handoff')
+        raise ValueError('expected a settled v9 private paid QF1 archival handoff')
     def referenced(key):
         return (path.parent / manifest[key]).resolve(strict=True)
     source = referenced('archiveDb')

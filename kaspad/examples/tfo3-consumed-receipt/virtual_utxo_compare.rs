@@ -1,4 +1,4 @@
-//! Compare complete virtual UTXO sets from three stopped local peer databases.
+//! Read a settled archival source or compare complete virtual UTXO sets across three stopped peers.
 use kaspa_consensus::model::stores::{utxo_set::DbUtxoSetStore, virtual_state::VirtualState};
 use kaspa_consensus_core::{Hash64, muhash::MuHashExtensions};
 use kaspa_database::{
@@ -12,8 +12,9 @@ use std::{collections::HashSet, error::Error, ffi::OsString, fs, path::Path, syn
 pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     use kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store;
     use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+    let archive_only = args.first().is_some_and(|flag| flag == "--paid-archive-handoff");
     let (args, paid) = match args {
-        [flag, config, salt, claim, award, rest @ ..] if flag == "--paid-handoff" => {
+        [flag, config, salt, claim, award, rest @ ..] if archive_only || flag == "--paid-handoff" => {
             let config = fs::canonicalize(config)?;
             let salt = salt.to_str().ok_or("invalid salt")?;
             let params = kaspad_lib::private_integration::private_paid_qf1_params(&salt.parse()?, &config)?;
@@ -23,13 +24,19 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         }
         _ => (args, None),
     };
-    let [tip, first, second, third] = args else { return Err("expected SELECTED_TIP STOPPED_DB1 STOPPED_DB2 STOPPED_DB3".into()) };
+    let (tip, paths) = args.split_first().ok_or("missing selected tip")?;
+    if archive_only && (paid.is_none() || paths.len() != 1) {
+        return Err("expected --paid-archive-handoff CONFIG SALT CLAIM AWARD SELECTED_TIP STOPPED_ARCHIVAL_DB".into());
+    }
+    if !archive_only && paths.len() != 3 {
+        return Err("expected SELECTED_TIP STOPPED_DB1 STOPPED_DB2 STOPPED_DB3".into());
+    }
     let tip: Hash64 = tip.to_str().ok_or("invalid tip")?.parse()?;
     let mut seen = HashSet::new();
     let mut stores = Vec::new();
     let mut expected = None;
     let mut applied_root = None;
-    for path in [first, second, third] {
+    for path in paths {
         let path = fs::canonicalize(Path::new(path))?;
         if !seen.insert(path.clone()) {
             return Err("expected three distinct databases".into());
@@ -43,7 +50,10 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing paid state rules".into()) };
             let (block, state) = DbPalwStateV2Store::new(db.clone(), Empty).load_tip(&bundle.state)?.ok_or("missing applied tip")?;
             let receipt = state.moe3_award_receipt(*claim).ok_or("missing paid award")?;
-            if block != tip || receipt.block != *award || receipt.market_terminal.is_none() {
+            receipt.check_conservation()?;
+            if block != tip || receipt.block != *award || receipt.market_terminal.is_none()
+                || receipt.lp_atoms == 0 || receipt.miner_atoms == 0 || !state.moe3_work_consumed(receipt.work)
+            {
                 return Err("peer has another applied tip or paid award".into());
             }
             let root = state.state_root();
@@ -89,11 +99,18 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     if count == 0 || sum.finalize() != multiset {
         return Err("empty UTXO set or stored multiset mismatch".into());
     }
-    let mut report = json!({"selectedTip":tip,"virtualParents":parents,"virtualDaa":daa,"utxoRows":count,"multiset":multiset,"matchingPeers":3});
+    let mut report = json!({"selectedTip":tip,"virtualParents":parents,"virtualDaa":daa,"utxoRows":count,"multiset":multiset,"matchingPeers":paths.len()});
     if let Some((config, salt, params, claim, award)) = paid {
-        report["handoff"] = json!({"version":1,"profile":"fow1-paid-qf1-v1","salt":salt,"tb1Directory":config,
-            "archiveDb":fs::canonicalize(first)?,"genesis":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
+        let handoff = json!({"version":1,"profile":"fow1-paid-qf1-v1","salt":salt,"tb1Directory":config,
+            "archiveDb":fs::canonicalize(&paths[0])?,"genesis":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
             "tip":tip,"stateRoot":applied_root.ok_or("missing applied root")?,"claim":claim,"awardBlock":award});
+        if archive_only {
+            // The restore harness independently authenticates this cut. Only the
+            // three-DB form can produce a matchingPeers or multi-peer evidence envelope.
+            println!("{handoff}");
+            return Ok(());
+        }
+        report["handoff"] = handoff;
     }
     println!("{report}");
     Ok(())

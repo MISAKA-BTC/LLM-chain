@@ -134,7 +134,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
             extra = []
             if fixture == 'stopped':
                 if not handoff:
-                    return dict(observed, error='a stopped Step 5 launch handoff is required')
+                    return dict(observed, error='a stopped paid archival handoff from Step 3 or Step 5 is required')
                 try:
                     observed['handoff'] = prepare_handoff(handoff, root, resources, max(floor, free - growth))
                 except (OSError, ValueError, TypeError) as error:
@@ -260,7 +260,7 @@ if __name__ == '__main__':
     parser.add_argument('binary', type=Path)
     parser.add_argument('scratch_parent', type=Path)
     parser.add_argument('--fixture', choices=('market', 'retirement', 'stopped', 'all'), default='market')
-    parser.add_argument('--handoff', type=Path, help='stopped Step 5 archival input (see pruned_launch_handoff.py)')
+    parser.add_argument('--handoff', type=Path, help='settled Step 3 or Step 5 archival input (see pruned_launch_handoff.py)')
     parser.add_argument('--growth-bytes', type=int, default=256 << 20, help='peak growth allowed on the scratch volume')
     parser.add_argument('--timeout-seconds', type=int, help='wall-clock limit per fixture including normal PoW')
     parser.add_argument('--require-all-assets', action='store_true',

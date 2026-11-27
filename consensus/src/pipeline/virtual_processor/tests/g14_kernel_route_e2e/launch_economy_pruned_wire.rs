@@ -255,7 +255,7 @@ async fn compare_launch_ledger(
     source.stop().await;
 }
 
-/// All identities come from Step 5's stopped archival peer. Only the lab copy
+/// All identities come from a settled v9 archival peer from Step 3 or Step 5. Only the lab copy
 /// prepared under the scratch volume lease can be opened for writing here.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -273,7 +273,7 @@ struct StoppedLaunchLedger {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a stopped Step 5 archival ledger and a scratch volume reservation"]
+#[ignore = "requires a stopped paid archival ledger and a scratch volume reservation"]
 async fn stopped_paid_launch_ledger_pruned_wire() {
     use kaspa_consensus_core::config::drill::{PalwDrillSaltV1, palw_t12_drill_genesis_utxos_v1};
     let probe = PathBuf::from(std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").expect("use the volume sampler"));
@@ -310,7 +310,7 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     let old = prefix.get_header(point).unwrap().direct_parents()[0];
     assert_eq!(prefix.get_block(old).unwrap().hash(), old);
     let read = |state: &PalwChainStateV2, _on_a: bool| {
-        let receipt = state.moe3_award_receipt(handoff.claim).expect("the Step 5 claim must be settled in this ledger");
+        let receipt = state.moe3_award_receipt(handoff.claim).expect("the input claim must be settled in this ledger");
         receipt.check_conservation().unwrap();
         assert_eq!(receipt.block, handoff.award_block);
         assert!(receipt.market_terminal.is_some() && receipt.lp_atoms > 0 && receipt.miner_atoms > 0);
