@@ -29,6 +29,21 @@ fn hash(key: &[u8], parts: &[&[u8]]) -> Hash64 {
     Hash64::from_bytes(*h.finalize().as_array())
 }
 
+/// Reconstruct the local HEX64 Ticket from the ordered Input, Answer, Readout and Trace commitments.
+/// The caller supplies the pinned decoder and attempt. The digest binds the supplied commitments;
+/// opening checks and assigned target evaluation are separate operations.
+pub fn hex64_work_ticket(spec: &[u8; 64], attempt: &[u8; 32], counts: &[u64; 4], roots: &[Hash64; 4]) -> Result<[u8; 32], String> {
+    if counts.contains(&0) || counts[0].checked_add(counts[1]) != Some(counts[3]) {
+        return Err("invalid decoder work counts".into());
+    }
+    let mut h = blake2b_simd::Params::new().hash_length(32).key(b"MISAKA/PALW/TIR/hex64-work/ticket/v1").to_state();
+    h.update(spec).update(attempt);
+    for (count, root) in counts.iter().zip(roots) {
+        h.update(&count.to_le_bytes()).update(&root.as_bytes());
+    }
+    Ok(h.finalize().as_bytes().try_into().expect("32-byte work ticket"))
+}
+
 impl DecoderWork {
     pub fn new(attempt: [u8; 32], spec: [u8; 64], input: &[u32], width: u32) -> Result<Self, String> {
         let input_len = u32::try_from(input.len()).map_err(|_| "decoder input count")?;
@@ -113,12 +128,8 @@ impl DecoderWork {
         self.push(4, &end);
         let roots = [x, y, z, self.root(4)?];
         let counts = self.trees.map(|t| t.leaf_count());
-        let mut h = blake2b_simd::Params::new().hash_length(32).key(b"MISAKA/PALW/TIR/hex64-work/ticket/v1").to_state();
-        h.update(&self.spec).update(&self.attempt);
-        for (n, r) in counts.iter().zip(roots) {
-            h.update(&n.to_le_bytes()).update(&r.as_bytes());
-        }
-        Ok(DecoderWorkResult { roots, counts, ticket: h.finalize().as_bytes().try_into().expect("32-byte work ticket"), eos: stopped })
+        let ticket = hex64_work_ticket(&self.spec, &self.attempt, &counts, &roots)?;
+        Ok(DecoderWorkResult { roots, counts, ticket, eos: stopped })
     }
 }
 
@@ -134,15 +145,11 @@ fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], String> {
 fn headers(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], witness: &mut &[u8]) -> Result<([u64; 4], [Hash64; 4]), String> {
     let mut counts = [0u64; 4];
     let mut roots = [Hash64::from_bytes([0; 64]); 4];
-    let mut h = blake2b_simd::Params::new().hash_length(32).key(b"MISAKA/PALW/TIR/hex64-work/ticket/v1").to_state();
-    h.update(spec).update(attempt);
     for (n, root) in counts.iter_mut().zip(&mut roots) {
-        let bytes = array(witness)?;
-        *n = u64::from_le_bytes(bytes);
+        *n = u64::from_le_bytes(array(witness)?);
         *root = Hash64::from_bytes(array(witness)?);
-        h.update(&bytes).update(&root.as_bytes());
     }
-    if h.finalize().as_bytes() != ticket || counts.contains(&0) || counts[0].checked_add(counts[1]) != Some(counts[3]) {
+    if hex64_work_ticket(spec, attempt, &counts, &roots).as_ref() != Ok(ticket) {
         return Err("work headers differ from fixed ticket or decoder geometry".into());
     }
     Ok((counts, roots))
@@ -450,4 +457,34 @@ pub fn check_ticket_end(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], 
         Some(reason) => TerminalOutcome::Mismatch(reason),
         None => TerminalOutcome::Matches { eos, answer_len, last },
     })
+}
+
+#[cfg(test)]
+mod ticket_vectors {
+    use super::*;
+
+    fn hex<const N: usize>(text: &str) -> [u8; N] {
+        assert_eq!(text.len(), 2 * N);
+        std::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+    }
+
+    #[test]
+    fn trained_hex64_work_tickets() {
+        let data: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../../docs/evidence/palw/pgm1-common-runtime/hex64-ticket-vectors.json"))
+                .unwrap();
+        let vectors = data["vectors"].as_array().unwrap();
+        assert_eq!(vectors.len(), 2);
+        for vector in vectors {
+            let spec = hex(vector["decoder"].as_str().unwrap());
+            let attempt = hex(vector["attempt"].as_str().unwrap());
+            let counts = serde_json::from_value(vector["counts"].clone()).unwrap();
+            let roots = std::array::from_fn(|i| Hash64::from_bytes(hex(vector["roots"][i].as_str().unwrap())));
+            let expected = hex(vector["ticket"].as_str().unwrap());
+            assert_eq!(hex64_work_ticket(&spec, &attempt, &counts, &roots).unwrap(), expected);
+            for invalid in [[0, 1, 1, 1], [1, 1, 0, 2], [1, 1, 1, 3], [u64::MAX, 1, 1, 1]] {
+                assert!(hex64_work_ticket(&spec, &attempt, &invalid, &roots).is_err());
+            }
+        }
+    }
 }
