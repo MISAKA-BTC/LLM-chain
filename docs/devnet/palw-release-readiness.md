@@ -222,6 +222,10 @@ Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 
 
 11月28日、別の物理ボリュームが未接続で、本体の実空きは約9.70 GiB。 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/drills/measure_devnet_snapshot_rotation.py --volume-directory .` で一時領域に各8 MiBの3世代を作成。2世代の署名履歴を保持し、旧1世代の退役で割当とvolume実空きの双方が8,400,896 B改善した。終了0。一時領域は終了時に解放した。S3の起動条件12.25 GiBには約2.55 GiB不足。現行ソースの一括リンク済み3点は未生成。
 
+11月28日、VM退役後に開始実空き33,792,249,856 Bで一括ビルドを再開したが、ユーザーの実装優先指示で中断した。監視終了143、CargoはSIGTERM（−15）、最低空き32,780,496,896 B、最大減少1,011,752,960 B、容量超過なし。対象3本のリンク完了は未確認。指示前に実行したTB1 anchor、paid FOW1観測、receipt支払、復元観測、private bootstrapのPython短時間回帰は68件、終了0。指示受領後のビルド・試験は再開していない。
+
+`c4b9045ee`。Step 1の期限切れ・kernel不一致のcarrierで、通常ブロック適用後に選択台帳の申請・決定・モデル・市場・登録者lotが作られないことを検査するようにした。Step 5の集約では、fresh IBD・コールド再起動・rollback・reapplyの4点を同じ受賞と停止cutに結び付け、初期2点のroot・UTXO件数・全行digestと、切替後のtipを照合する。コード追加分は未ビルド。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
