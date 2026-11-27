@@ -431,6 +431,8 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 
 `quality` は該当系列の `quality-dense.json` または `quality-moe.json`。審査ツールは全件の独立再実行・四 Root・Ticket・End を確認する。監査コマンドは workload とフレームの同一性、既測定 6 件の出力 ID と Ticket、両 worker の観測列に欠けや重複がないことを照合する。メモリの増減と運転時間は測定値として読む。
 
+日本語 tiny Mixtral の 32 件連続試験は、CPU 生成 1,524.217 秒、独立した Metal Panel 再実行 502.053 秒で完走した。2,806 位置・256 判断を処理し、全件の記録・Readout を照合した。四 Root と Ticket は独立 codec と一致し、モデル非保有の検査器で 32 件すべての End を確認した。両 worker の重み予算は各 100 MiB、OS が観測した最大 RSS はそれぞれ 314,015,744 B、346,636,288 B。Panel で Metal の対象演算を 276,936 回実行した。同一マシンで他の試験も並行した測定であり、試験を超える連続運転時間や別機種の速度は未測定。[モデル・入力の識別子、全 Ticket、資源と局所検査結果](../../../evidence/palw/pgm1-common-runtime/soak-32-moe.json)
+
 ### BFT モデル審査担当に渡せる実測値
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。
