@@ -1,6 +1,8 @@
 """Apply one distinct model's authorized BFT retirement on the three live paid peers.
 
-paid job legacy_retirement names model, case_id (Hash64), and max_burn_sompi.
+paid job legacy_retirement names model (a Hash64 or 'genesis-qwen25-a16-8k'),
+case_id (Hash64), and max_burn_sompi. The named genesis choice resolves and
+checks the 8K class and artifact in the actual enrolled source ledger.
 It uses the enrolled v9 fixture roster, the two remaining split fees, the
 existing producer clock and the live signature journal. The paid award and
 BASE0 model are excluded by the native signer.
@@ -17,7 +19,10 @@ from protected_claim_observation import block_read, chain_read, hash64, require
 def apply(paid, peers, reader, config, evidence, advance):
     options = paid.job['legacy_retirement']
     require(isinstance(options, dict) and set(options) == {'model', 'case_id', 'max_burn_sompi'}, 'invalid model retirement inputs')
-    model, case = hash64(options['model']), hash64(options['case_id'])
+    model = options['model']
+    if model != 'genesis-qwen25-a16-8k':
+        model = hash64(model)
+    case = hash64(options['case_id'])
     amount = options['max_burn_sompi']
     require(type(amount) is int or isinstance(amount, str) and amount.isascii() and amount.isdecimal(), 'integer burn cap required')
     cap = int(amount)
@@ -39,6 +44,7 @@ def apply(paid, peers, reader, config, evidence, advance):
 
     first = tip()
     before = measure(first)
+    model = hash64(before['model'])
     require(before['poolLive'] and before['opening'] is None and before['terminal'] is None, 'expected fresh case and live model pool')
     stages = []
     for name, index in [('open', 18), ('close', 19)]:

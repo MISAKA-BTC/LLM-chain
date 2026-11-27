@@ -386,7 +386,21 @@ pub(super) fn retirement(params: &Params, state: &PalwChainStateV2, committed: H
     if !params.private_paid_qf1() {
         return Err("requires isolated paid v9".into());
     }
-    let model: Hash64 = model.parse()?;
+    let model: Hash64 = if model == "genesis-qwen25-a16-8k" {
+        use kaspa_consensus_core::config::params::{PALW_T12_GENESIS_QWEN25_A16_8K_ARTIFACT_ROOT, PALW_T12_NARROW_DENSE_N_CTX};
+        let id = kaspa_consensus_core::palw_context_ladder::palw_a16_context_row_profile_v7(PALW_T12_NARROW_DENSE_N_CTX)
+            .map_err(|e| format!("cannot resolve the genesis 8K class: {e:?}"))?
+            .shape_profile_id();
+        if !state
+            .class(&id)
+            .is_some_and(|x| x.registrant_bond.is_none() && x.artifact_root == PALW_T12_GENESIS_QWEN25_A16_8K_ARTIFACT_ROOT)
+        {
+            return Err("the expected 8K genesis registration is missing from this source".into());
+        }
+        id
+    } else {
+        model.parse()?
+    };
     let case: Hash64 = case.parse()?;
     let active = state.retirement_review(model).filter(|r| r.terms.case_id == case);
     let retired = state.bmr1_retirement(model).filter(|r| r.ballot.case_id == case);
