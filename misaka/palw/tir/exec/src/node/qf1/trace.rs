@@ -265,6 +265,14 @@ pub(super) struct Trace {
 }
 
 impl Trace {
+    pub(super) fn check_original_count(&self, count: u64) -> Result<(), String> {
+        let expected = self.layout.count;
+        if count != expected {
+            return Err(format!("QF1 Original TRACE count {count} differs from expected {expected}"));
+        }
+        Ok(())
+    }
+
     pub(super) fn begin(
         instance: &LocalInstance<'_>,
         prompt: &[u32],

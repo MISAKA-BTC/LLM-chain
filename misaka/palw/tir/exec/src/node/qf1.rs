@@ -32,6 +32,13 @@ pub use trace::{
     body_spool_bytes, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes, verifier_execution_quote,
 };
 
+/// External values checked during a complete non-paying replay.
+#[derive(Clone, Copy, Debug)]
+pub struct OriginalExpectation {
+    pub ticket: [u8; 32],
+    pub trace_count: Option<u64>,
+}
+
 /// Cooperative local execution control. Clones cancel the same bound runs.
 /// A deadline uses the caller's monotonic clock and never enters the Original.
 #[derive(Clone)]
@@ -313,15 +320,27 @@ impl<'a> LocalInstance<'a> {
         request: TraceRequest,
         expected_ticket: Option<[u8; 32]>,
     ) -> Result<LocalTrace, String> {
+        self.replay_trace_with_original(prompt, limit, max_leaves, job, seed, request,
+            expected_ticket.map(|ticket| OriginalExpectation { ticket, trace_count: None }))
+    }
+
+    /// Check the supplied count during preflight and the Ticket after TRACE sealing.
+    pub fn replay_trace_with_original(
+        &self, prompt: &[u32], limit: u32, max_leaves: u64, job: Hash64, seed: [u8; 32],
+        request: TraceRequest, expected: Option<OriginalExpectation>,
+    ) -> Result<LocalTrace, String> {
         self.tracked(job, seed, |p| {
             let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
+            if let Some(count) = expected.and_then(|e| e.trace_count) {
+                trace.check_original_count(count)?;
+            }
             let answer = self.drive(prompt, limit, max_leaves, p, Some(&mut trace), None)?;
             let result = trace.finish(answer, p)?;
             p.state.host_reserved_bytes = 0;
-            if let Some(ticket) = expected_ticket {
+            if let Some(original) = expected {
                 p.record(RunPhase::CompareOriginal);
                 self.control.check()?;
-                if result.ticket != ticket {
+                if result.ticket != original.ticket {
                     return Err("complete replay differs from external Original ticket".into());
                 }
             }

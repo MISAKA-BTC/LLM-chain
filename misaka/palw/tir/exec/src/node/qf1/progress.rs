@@ -143,6 +143,15 @@ mod tests {
         });
         let original = instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None).unwrap();
         let request = TraceRequest { context_digest: id, answer_len: original.answer.tokens.len() as u32, open: None };
+        events.lock().unwrap().clear();
+        let expected = OriginalExpectation { ticket: original.ticket, trace_count: Some(original.roots[3].count() + 1) };
+        let mismatch = instance.replay_trace_with_original(&[9, 2], 3, 400000, id, [3; 32], request, Some(expected));
+        assert!(mismatch.is_err());
+        {
+            let events = events.lock().unwrap();
+            assert!(events.iter().all(|(s, _)| s.phase == RunPhase::Preflight && s.position_committed == 0));
+            assert!(events.last().unwrap().1.as_ref().unwrap().contains("TRACE count"));
+        }
         for matching in [false, true] {
             events.lock().unwrap().clear();
             let mut ticket = original.ticket;

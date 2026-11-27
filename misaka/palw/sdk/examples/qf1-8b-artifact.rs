@@ -324,6 +324,7 @@ struct RunOptions<'a> {
     host_pool: Option<&'a Path>,
     host_admission: Option<misaka_palw_tir_exec::node::memory::SharedHostAdmission>,
     expected: Option<(u32, [u8; 32])>,
+    expected_trace_count: Option<std::num::NonZeroU64>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -399,12 +400,19 @@ impl<'a> RunOptions<'a> {
                     options.timeout_ms = Some(ms.parse()?);
                     rest
                 }
+                [flag, count, rest @ ..] if flag == "--verify-trace-count" && options.expected_trace_count.is_none() => {
+                    options.expected_trace_count = Some(count.parse()?);
+                    rest
+                }
                 [flag, length, ticket, rest @ ..] if flag == "--verify-original" && options.expected.is_none() => {
                     options.expected = Some((length.parse()?, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes()));
                     rest
                 }
                 _ => return Err("invalid or duplicate QF1 run option".into()),
             }
+        }
+        if options.expected_trace_count.is_some() && options.expected.is_none() {
+            return Err("--verify-trace-count requires --verify-original".into());
         }
         if options.expected.is_some() && (options.retention.is_some() || options.body_bytes.is_some()) {
             return Err("producer storage options supplied for complete Original replay".into());
@@ -576,6 +584,12 @@ fn replay(
     if let Some(control) = &open_control { control.check()?; }
     if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some()) {
         return Err("Original material and comparison options require trace execution".into());
+    }
+    if options.expected.is_some_and(|(answer_len, _)| answer_len == 0 || answer_len > limit) {
+        return Err("QF1 Original answer length outside the generation limit".into());
+    }
+    if options.expected_trace_count.is_some_and(|count| count.get() > cap) {
+        return Err("QF1 Original TRACE count exceeds the supplied leaf budget".into());
     }
     if options.prefill_batch.is_some_and(|b| b.get() > 1) && options.kv.is_none() {
         return Err("--prefill-batch requires KV spill budgets".into());
@@ -750,7 +764,10 @@ fn replay(
         let run = match options.expected {
             Some((answer_len, ticket)) => {
                 let request = misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: context, answer_len, open: Some(1) };
-                local.replay_trace_with_ticket(&ids, limit, cap, job, [0; 32], request, Some(ticket))?
+                let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation {
+                    ticket, trace_count: options.expected_trace_count.map(|n| n.get()),
+                };
+                local.replay_trace_with_original(&ids, limit, cap, job, [0; 32], request, Some(expected))?
             }
             None => local.produce_trace(&ids, limit, cap, job, [0; 32], context, Some(1))?,
         };
@@ -1121,7 +1138,7 @@ fn main() -> Result<()> {
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>]] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",
