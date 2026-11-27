@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰448件は成功した。現在はArchival 1台・Pruned 2台を容量監視下で運転している。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
+修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰449件は成功した。現在はArchival 1台・Pruned 2台を容量監視下で運転している。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
@@ -39,6 +39,8 @@ DAA 1,239で3ピアの同一tipを照合し、決済が最初に待っているb
 DAA 1,324の選択ブロックでArchival 1台・Pruned 2台の `getPalwStateCarriage` を全ページ取得した。対象はそのブロックの選択親のPALW状態。全3台で親、canonical state root（`0352cb4a…7433ff`）、全341,847 BのSHA-256（`7be16fdb…882abf`）が一致した。各ピアに `getBlock` で同じブロックの選択鎖所属・親・ヘッダーも再照会した。再現は `scripts/drills/palw_devnet_spent.py` の `pinned_carriage(client, tip)` を同じtipで3回実行。全hashとヘッダーのUTXO commitmentは同runの `reopen.TjyugHHg/three-peer-state-carriage.json`、終了0。fresh pruned IBD後の状態照合と全UTXO行の比較は別試験。
 
 DAA 1,381の同一tipで通常8Kの2 claimを `getPalwDerivedArtifacts` で再読した。各claimについてoutput root、executor公開鍵、受付block、phaseを含む応答が3台で一致。出力rootは順に `19c635f1ddff…` と `94cc8ce1c7a0…`。3台の `palw-retention/<claim>.{material,answer}` を照合すると、両claimともこの保存先に実ファイルがあったのはpeer 1だけ。各claimでmaterial 2,409,135 B、answer 4,172 Bを読み、SHA-256を記録した。この測定の対象外である別形式の保存や他席のメモリ上の資料、後発Panelからの期限内取得は別途検証する。全hashとピア別内訳は同runの `reopen.TjyugHHg/two-claim-retention-and-output.json`、終了0。
+
+devnetのビルド等に使う容量監視 `palw_devnet_volume.py --monitor` は、子プロセス終了後の最終計測も合否に含める。最後の書込みで増加上限に到達した場合、子の終了コード0と観測したピークを記録し、監視コマンドは終了1を返す。最終使用量が枠内・ちょうど上限・上限超過の3境界を回帰で確認。`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は449件成功、11.303秒、終了0。
 
 ## 2026-11-26 改訂後の公開候補設計
 

@@ -412,6 +412,26 @@ class DevnetTests(unittest.TestCase):
                 stop.assert_called_once_with(worker.pid, signal.SIGKILL)
                 self.assertEqual(json.loads(output.getvalue())['peakObservedGrowthBytes'], 11)
 
+    def test_monitored_build_rechecks_growth_after_successful_exit(self):
+        import io
+        from contextlib import redirect_stderr
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from palw_devnet_volume import monitored_command
+
+        for final_free, expected in ((91, 0), (90, 1), (89, 1)):
+            usage = [SimpleNamespace(free=n) for n in (100, 96, final_free)]
+            worker = Mock(returncode=0)
+            worker.poll.return_value = worker.wait.return_value = 0
+            with self.subTest(final_free=final_free), tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as lock:
+                with patch('palw_devnet_volume.shutil.disk_usage', side_effect=usage), patch(
+                    'palw_devnet_volume.subprocess.Popen', return_value=worker
+                ), redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(monitored_command(['cargo'], Path(tmp), 50, 10, lock), expected)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report['commandExitCode'], 0)
+                self.assertEqual(report['budgetExceeded'], bool(expected))
+
     def test_volume_admission_serializes_homes_and_checks_planned_growth(self):
         from palw_devnet_volume import volume_writer
         from types import SimpleNamespace

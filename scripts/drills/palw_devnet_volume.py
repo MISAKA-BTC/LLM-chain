@@ -79,6 +79,7 @@ def monitored_command(command, destination, minimum_free, peak_growth, lock):
                 pass
         status = worker.wait()
         lowest = min(lowest, shutil.disk_usage(volume).free)
+        exceeded = lowest < minimum_free or initial - lowest >= peak_growth
         print(json.dumps(dict(startFreeBytes=initial, minimumObservedFreeBytes=lowest,
                               peakObservedGrowthBytes=initial-lowest, budgetExceeded=exceeded,
                               commandExitCode=status)), file=sys.stderr)
