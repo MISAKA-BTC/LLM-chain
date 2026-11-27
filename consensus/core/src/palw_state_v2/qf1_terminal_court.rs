@@ -76,6 +76,8 @@ impl NativeWireScanV1 for crate::palw_bmr1::Purpose {
     }
 }
 wire_struct!(crate::palw_bmr1::Lot; PalwBondKeyV2, Hash64, u64, Hash64, crate::palw_bmr1::Purpose, u64, Option<u64>, bool, u64);
+wire_struct!(crate::palw_bmr1::RetirementLotScope; Hash64, u32, u128, u128);
+wire_struct!(crate::palw_bmr1::OpeningAssets; review::Record, AdmissionAuthorityReceipt, [u8; 64], crate::palw_bmr1::RetirementLotScope, MarketAmounts);
 wire_struct!(MarketAmounts; u128, u128, u128, u128, u128, u128, u128);
 wire_struct!(ReadoutMetadata; Hash64, u16, [Hash64; ROLES]);
 wire_struct!(AdmissionProposal; Hash64, Hash64, Hash64, Hash64, ReadoutMetadata, Hash64, Hash64, Option<Hash64>, Hash64, u64, u64, u64);
@@ -138,6 +140,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     let (kind, _) = key.split_first().filter(|(_, digest)| digest.len() == 64).ok_or_else(malformed)?;
     match kind {
         b'i' | b'x' => u64::scan_native_wire_v1(frame),
+        b'Z' => crate::palw_bmr1::OpeningAssets::scan_native_wire_v1(frame),
         b'Y' => review::Record::scan_native_wire_v1(frame),
         b'y' => Hash64::scan_native_wire_v1(frame),
         b'u' => <(Hash64, Hash64, u64, bool, Hash64)>::scan_native_wire_v1(frame),

@@ -1610,6 +1610,16 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_bmr1_review_collateral(
+        &self, parent: BlockHash, case_id: BlockHash,
+    ) -> std::io::Result<Option<kaspa_consensus_core::palw_bmr1::ReviewCollateral>> {
+        if !self.config.params.private_common_admission() { return Err(std::io::ErrorKind::Unsupported.into()); }
+        self.read_holder_state(parent, |state, _| {
+            let point = state.last_point().ok_or_else(|| std::io::Error::other("missing BMR1 selected point"))?;
+            state.bmr1_review_collateral(case_id, point.daa_score).map_err(std::io::Error::other)
+        })
+    }
+
     fn palw_common_admission_decision(
         &self, parent: BlockHash, accepted: BlockHash,
     ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::mad2_admission::AdmissionDecision>> {

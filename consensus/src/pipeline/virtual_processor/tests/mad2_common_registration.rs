@@ -222,6 +222,19 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         let block = publish(&mut rig, vec![payload]).await;
         let (_, after) = rig.chain.tip_state();
         assert_eq!(after.retirement_review(model), Some(review::Record { terms, block }));
+        let assets = after.bmr1_opening_assets(terms.case_id).unwrap();
+        let current = rig.api().palw_bmr1_review_collateral(block, terms.case_id).unwrap();
+        assert!(rig.api().palw_bmr1_review_collateral(parent, terms.case_id).is_err());
+        if terms.action == review::Action::Open {
+            assert_eq!(assets.review, review::Record { terms, block });
+            assert_eq!(current.unwrap().current_lots, assets.lots);
+            assert_eq!(assets.authority, authority);
+            assert_eq!(assets.market, before.moe3_market(model).unwrap());
+            assert_eq!(assets.lots, before.bmr1_retirement_lot_scope(model, 512).unwrap());
+        } else {
+            assert!(current.is_none());
+            assert_eq!(before.bmr1_opening_assets(terms.case_id), Some(assets));
+        }
         assert!(after.common_model_authorized(model));
         assert_eq!(after.common_model_mining_authorized(model, after.last_point().unwrap().daa_score), sequence == 2);
         if step == 1 {
@@ -229,6 +242,7 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
             rig.api().checkpoint_database(&path);
             let cold = stable_panel::reopen_checkpoint(&rig.config, &path);
             let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
+            assert_eq!(reopened.bmr1_opening_assets(terms.case_id), Some(assets));
             assert_eq!(reopened.retirement_review(model), after.retirement_review(model));
             assert_eq!(reopened.bmr1_registrant_lot(model), after.bmr1_registrant_lot(model));
             assert_eq!(reopened.state_root(), after.state_root());
@@ -247,6 +261,7 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
     let (_, expired) = rig.chain.tip_state();
     let now = expired.last_point().unwrap().daa_score;
     assert!(now >= deadline && expired.common_model_mining_authorized(genesis_model, now));
+    assert!(expired.bmr1_review_collateral(Hash64::from_u64_word(802), now).unwrap().is_none());
     let checkpoint = dir.path().join("expired-review");
     rig.api().checkpoint_database(&checkpoint);
     let cold = stable_panel::reopen_checkpoint(&rig.config, &checkpoint);

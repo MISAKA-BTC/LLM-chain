@@ -14,6 +14,29 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'Y', &model.as_bytes()))
     }
 
+    pub fn bmr1_opening_assets(&self, case_id: Hash64) -> Option<crate::palw_bmr1::OpeningAssets> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'Z', &case_id.as_bytes()))
+    }
+
+    pub fn bmr1_review_collateral(&self, case_id: Hash64, daa: u64) -> Result<Option<crate::palw_bmr1::ReviewCollateral>, PalwStateV2Error> {
+        let Some(opening) = self.bmr1_opening_assets(case_id) else { return Ok(None) };
+        let record = opening.review;
+        let terms = record.terms;
+        if !record.active(daa) || self.retirement_review(terms.model) != Some(record) {
+            return Ok(None);
+        }
+        if terms.case_id != case_id || self.class(&terms.model).map(|r| r.artifact_root) != Some(terms.artifact)
+            || self.moe3_market(terms.model) != Some(opening.market)
+        {
+            return Err(PalwStateV2Error::DeltaMismatch("BMR1 opening model or frozen pool changed"));
+        }
+        let current_lots = self.bmr1_retirement_lot_scope(terms.model, opening.lots.count)?;
+        if current_lots.registrant_sompi > opening.lots.registrant_sompi || current_lots.mining_sompi > opening.lots.mining_sompi {
+            return Err(PalwStateV2Error::DeltaMismatch("BMR1 outstanding collateral exceeds opening scope"));
+        }
+        Ok(Some(crate::palw_bmr1::ReviewCollateral { opening, current_lots }))
+    }
+
     fn review_context(&self, terms: &review::Terms) -> Option<review::Context> {
         let model = terms.model;
         self.moe3_market(model)?;
@@ -111,7 +134,7 @@ impl PalwChainStateV2 {
         if let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms))
         {
             if let Some(model) = case.opening_model() {
-                self.review_capacity(model, daa)?;
+                self.opening_lot_scope(model, daa)?;
                 if txs.iter().flat_map(|tx| &tx.inputs).any(|input| self.bmr1_review_targets_funding(model, input.previous_outpoint)) {
                     return None;
                 }
@@ -259,6 +282,7 @@ pub(super) fn apply_review(
     let record = case.record(point.block);
     let terms = record.terms;
     if parent != Some(terms.parent)
+        || builder.state.mad2_admission_authority() != Some(case.authority())
         || !builder.state.review_context(&terms).is_some_and(|context| context.admits(terms, point.daa_score))
     {
         return Err(PalwStateV2Error::DeltaMismatch("retirement review predecessor changed"));
@@ -268,7 +292,11 @@ pub(super) fn apply_review(
         bmr1::review_hold::close(builder, opening)?;
     }
     if terms.action == review::Action::Open {
-        bmr1::review_hold::open(builder, record, point.daa_score)?;
+        let market = builder.state.moe3_market(terms.model).ok_or(PalwStateV2Error::DeltaMismatch("missing review market"))?;
+        market.effective_reserve().map_err(|_| PalwStateV2Error::DeltaMismatch("invalid review market"))?;
+        let lots = bmr1::review_hold::open(builder, record, point.daa_score)?;
+        let assets = crate::palw_bmr1::OpeningAssets { review: record, authority: case.authority(), quorum_marker: case.marker(), lots, market };
+        builder.write_kernel_row_encoded_v1(TABLE, &key(b'Z', &terms.case_id.as_bytes()), Some(&assets))?;
         builder.write_kernel_row(
             TABLE,
             key(b'y', &terms.case_id.as_bytes()),

@@ -59,7 +59,7 @@ impl PalwChainStateV2 {
         )
     }
 
-    pub(in crate::palw_state_v2) fn review_capacity(&self, model: Hash64, daa: u64) -> Option<u32> {
+    pub(in crate::palw_state_v2) fn opening_lot_scope(&self, model: Hash64, daa: u64) -> Option<crate::palw_bmr1::RetirementLotScope> {
         let route = self.kernel_route.as_ref()?;
         let start = scheduled(daa.checked_add(1)?, Hash64::default());
         let used = route
@@ -68,7 +68,7 @@ impl PalwChainStateV2 {
             .take_while(|((t, k), _)| *t == TABLE && k.first() == Some(&b'G'))
             .try_fold(0u32, |used, (_, raw)| used.checked_add(borsh::from_slice::<u32>(raw).ok()?))?;
         let room = PRIVATE_UNWIND_UNITS.checked_sub(used)?.checked_sub(1)?;
-        self.bmr1_retirement_lot_scope(model, room).ok()?.count.checked_add(1)
+        self.bmr1_retirement_lot_scope(model, room).ok()
     }
 }
 
@@ -118,10 +118,12 @@ fn each_lot(builder: &mut TransitionBuilder<'_>, r: Record, units: u32, open: bo
     Ok(())
 }
 
-pub(in crate::palw_state_v2) fn open(builder: &mut TransitionBuilder<'_>, r: Record, daa: u64) -> Result<(), PalwStateV2Error> {
-    let units = builder.state.review_capacity(r.terms.model, daa).ok_or(INVALID)?;
+pub(in crate::palw_state_v2) fn open(builder: &mut TransitionBuilder<'_>, r: Record, daa: u64) -> Result<crate::palw_bmr1::RetirementLotScope, PalwStateV2Error> {
+    let scope = builder.state.opening_lot_scope(r.terms.model, daa).ok_or(INVALID)?;
+    let units = scope.count.checked_add(1).ok_or(INVALID)?;
     each_lot(builder, r, units, true)?;
-    builder.write_kernel_row(TABLE, scheduled(r.terms.deadline, r.terms.model), Some(borsh::to_vec(&units).expect("fixed capacity")))
+    builder.write_kernel_row(TABLE, scheduled(r.terms.deadline, r.terms.model), Some(borsh::to_vec(&units).expect("fixed capacity")))?;
+    Ok(scope)
 }
 
 pub(in crate::palw_state_v2) fn close(builder: &mut TransitionBuilder<'_>, r: Record) -> Result<(), PalwStateV2Error> {

@@ -566,6 +566,13 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Opening and current lot scope for an active case at this exact selected parent.
+    fn palw_bmr1_review_collateral(
+        &self, _parent: BlockHash, _case_id: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_bmr1::ReviewCollateral>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_common_admission_decision(
         &self, _parent: BlockHash, _accepted: BlockHash,
     ) -> std::io::Result<Option<crate::palw_tb1::mad2_admission::AdmissionDecision>> {

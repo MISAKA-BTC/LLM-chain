@@ -105,6 +105,7 @@ impl Context {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuthorizedReview {
+    authority: AdmissionAuthorityReceipt,
     terms: Terms,
     marker: [u8; 64],
 }
@@ -112,6 +113,10 @@ pub struct AuthorizedReview {
 impl AuthorizedReview {
     pub fn opening_model(&self) -> Option<Hash64> {
         (self.terms.action == Action::Open).then_some(self.terms.model)
+    }
+
+    pub(crate) fn authority(&self) -> AdmissionAuthorityReceipt {
+        self.authority
     }
 
     pub fn marker(&self) -> [u8; 64] {
@@ -147,7 +152,7 @@ pub fn verify(
         terms.action.domain(),
         b"MISAKA/private/BMR1/review-quorum/v1",
     )?;
-    Some(AuthorizedReview { terms, marker })
+    Some(AuthorizedReview { authority, terms, marker })
 }
 
 #[cfg(test)]

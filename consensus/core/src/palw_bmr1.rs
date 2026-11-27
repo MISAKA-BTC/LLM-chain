@@ -52,6 +52,24 @@ pub struct RetirementLotScope {
     pub mining_sompi: u128,
 }
 
+/// The canonical opening cut. Later Court collection can reduce an outstanding
+/// lot, so a retirement vote must bind its execution cut independently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct OpeningAssets {
+    pub review: crate::palw_tb1::mad2_admission::review::Record,
+    pub authority: crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
+    pub quorum_marker: [u8; 64],
+    pub lots: RetirementLotScope,
+    pub market: crate::palw_model_market_v1::moe3::MarketAmounts,
+}
+
+/// Selected-parent evidence for the collateral and pool portion of a retirement decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReviewCollateral {
+    pub opening: OpeningAssets,
+    pub current_lots: RetirementLotScope,
+}
+
 pub(crate) type RetirementLotKey = (Hash64, PalwBondKeyV2, u64);
 
 pub(crate) fn is_lot_row(table: u8, key: &[u8]) -> bool {
