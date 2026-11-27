@@ -86,6 +86,17 @@ pub(super) fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
     key
 }
 
+impl PalwStateCarriageV2 {
+    /// Observe a completed market leg and the three one-use records in one pinned state.
+    pub fn moe3_terminal_award(&self, claim: Hash64, attempt: &[u8; 32]) -> Option<AwardReceipt> {
+        let route = self.kernel_route.as_ref()?;
+        let receipt: AwardReceipt = route.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))?;
+        receipt.market_terminal?;
+        let uses = [row(b's', receipt.source.as_byte_slice()), row(b'w', receipt.work.as_byte_slice()), row(b'a', attempt)];
+        uses.iter().all(|k| route.aux_row::<Hash64>(TABLE, k) == Some(claim)).then_some(receipt)
+    }
+}
+
 impl PalwChainStateV2 {
     pub fn moe3_service_plan(&self, period: u64) -> Option<(Hash64, crate::palw_tb1::mad2_admission::service::Plan)> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'f', &period.to_be_bytes()))
