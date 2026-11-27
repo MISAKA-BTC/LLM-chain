@@ -17,7 +17,7 @@ use std::{
     collections::BTreeMap,
     error::Error,
     fs,
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -525,7 +525,7 @@ fn claimed_trace(attempt: &str, count: u64, digest: &str) -> Result<kaspa_consen
 
 const OPENING_MEMORY: u64 = 256 << 10;
 // Includes constructing and validating the pinned QF1 graph for source coordinates.
-const READOUT_CHECK_MEMORY: u64 = OPENING_MEMORY + (2 << 20);
+const SOURCE_CHECK_MEMORY: u64 = OPENING_MEMORY + (2 << 20);
 
 fn disclosure_resources(flags: &[String], bytes: u64) -> Result<(
     misaka_palw_tir_exec::node::qf1::RunControl,
@@ -1304,10 +1304,31 @@ pub(crate) fn run() -> Result<()> {
             out.flush()?;
             Ok(())
         }
+        [cmd, dir, attempt, count, root, ticket, context, limit, position, layer, history, tile, candidate, flags @ ..] if cmd == "check-kv-tile" => {
+            let root = claimed_trace(attempt, count.parse()?, root)?;
+            let (control, _lease) = disclosure_resources(flags, SOURCE_CHECK_MEMORY)?;
+            let archive = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
+                Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control,
+            )?;
+            let mut opts = fs::File::options();
+            opts.read(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NONBLOCK);
+            let mut file = opts.open(candidate)?;
+            if !file.metadata()?.is_file() { return Err("expected a 128-byte KV tile file".into()); }
+            let mut bytes = [0; 128];
+            file.read_exact(&mut bytes)?;
+            if file.read(&mut [0])? != 0 { return Err("expected a 128-byte KV tile file".into()); }
+            let actual = misaka_palw_sdk::qf1_local::readout_check::kv_tile(
+                &archive, context.parse()?, limit.parse()?, position.parse()?, layer.parse()?, history, tile.parse()?,
+            )?;
+            println!("{}", json!({"scope":"local_qf1_kv_append_source","tile_matches":actual == bytes}));
+            Ok(())
+        }
         [cmd, dir, attempt, count, root, ticket, context, limit, index, flags @ ..] if cmd == "check-readout-chunk" => {
             let root = claimed_trace(attempt, count.parse()?, root)?;
             let index = index.parse()?;
-            let (control, _lease) = disclosure_resources(flags, READOUT_CHECK_MEMORY)?;
+            let (control, _lease) = disclosure_resources(flags, SOURCE_CHECK_MEMORY)?;
             let archive = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
                 Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control,
             )?;
@@ -1380,6 +1401,7 @@ pub(crate) fn run() -> Result<()> {
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "export-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <stop|end> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
+            "check-kv-tile <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <position> <layer> <key|value> <tile-index> <128-byte-file> [--timeout-ms <ms>] [--runtime-config <file>] | ",
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",

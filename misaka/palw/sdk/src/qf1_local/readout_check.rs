@@ -1,4 +1,4 @@
-//! Local check of one fixed-scale Readout compression from an authenticated retained Original.
+//! Authenticated Readout and history sources in the fixed-scale Original.
 use super::{INVENTORY_ROOT, TOKENIZER, fixed_readout_parameters, layout, program};
 use kaspa_consensus_core::{
     Hash64,
@@ -31,17 +31,17 @@ fn chunk(record: &[u8]) -> Result<HashChunk, String> {
 fn producer_base(
     space: &PalwTirStepSpaceV1,
     job: &PalwTirJobShapeV1,
-    step: u32,
+    position: u32,
     role: usize,
     producer: (u8, u16),
 ) -> Result<u64, String> {
-    let position = job.prefill - 1 + step;
+    let decisions = position.saturating_sub(job.prefill - 1);
     let mut leaf =
-        1 + u64::from(step) + u64::try_from(space.running_commit_tiles(job, position)).map_err(|_| "TRACE position overflow")?;
+        1 + u64::from(decisions) + u64::try_from(space.running_commit_tiles(job, position)).map_err(|_| "TRACE position overflow")?;
     for (occurrence, &(block, _)) in space.occurrences().iter().enumerate() {
         let h = space.info.blocks[block as usize].window.map_or(1, |w| (position + 1).min(w));
         for (node, value) in space.program.blocks[block as usize].nodes.iter().enumerate() {
-            if occurrence == role + 1 && (block, node as u16) == producer {
+            if occurrence == role + 1 && value.commit && (block, node as u16) == producer {
                 return Ok(leaf);
             }
             if value.commit {
@@ -49,7 +49,7 @@ fn producer_base(
             }
         }
     }
-    Err("registered Readout producer is absent".into())
+    Err("registered tile producer is absent".into())
 }
 
 fn source_payload(record: &[u8], position: u32, role: usize, node: u16, tile: usize) -> Result<&[u8], String> {
@@ -64,14 +64,20 @@ fn source_payload(record: &[u8], position: u32, role: usize, node: u16, tile: us
         || record[20..23] != [64, 0, 1]
         || record[23..].chunks_exact(2).any(|v| v == [0, 128])
     {
-        return Err("TirValue differs from the registered Readout source".into());
+        return Err("TirValue differs from the registered source coordinates or lane encoding".into());
     }
     Ok(&record[23..])
 }
 
-/// Return whether this chunk agrees with its preceding chain and its registered source bytes.
-/// The external caller supplies the EXEC context and registered generation limit.
-pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32) -> Result<bool, String> {
+struct OriginalLayout {
+    space: PalwTirStepSpaceV1,
+    binding: ReadoutBinding,
+    job: PalwTirJobShapeV1,
+    steps: u32,
+    first_chunk: u64,
+}
+
+fn original_layout(archive: &RetainedOriginal, context: Hash64, limit: u32) -> Result<OriginalLayout, String> {
     let model = program()?;
     let class = PalwTirClassV1 {
         version: PALW_TIR_CLASS_VERSION_V1,
@@ -91,8 +97,8 @@ pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32
     let [prompt, answer, _, trace] = archive.roots();
     let prompt = u32::try_from(prompt.count()).map_err(|_| "invalid prompt length")?;
     let steps = u32::try_from(answer.count()).map_err(|_| "invalid answer length")?;
-    if steps > limit || index >= record_count(steps)? {
-        return Err("chunk outside admitted answer".into());
+    if steps == 0 || steps > limit {
+        return Err("invalid Original answer length".into());
     }
     let job = PalwTirJobShapeV1 { prefill: prompt, positions: prompt + steps - 1 };
     let tiles = space.running_commit_tiles(&job, job.positions);
@@ -100,6 +106,54 @@ pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32
     if first_chunk + u64::from(record_count(steps)?) + 1 != trace.count() {
         return Err("Original TRACE count differs from the registered program".into());
     }
+    Ok(OriginalLayout { space, binding, job, steps, first_chunk })
+}
+
+/// Return the named 64-lane i16 tile written by the registered HistAppend at this position.
+/// This authenticates the append source, including for prefill positions before the first decision.
+pub fn kv_tile(
+    archive: &RetainedOriginal,
+    context: Hash64,
+    limit: u32,
+    position: u32,
+    layer: usize,
+    history: &str,
+    tile: usize,
+) -> Result<[u8; 128], String> {
+    if !matches!(history, "key" | "value") {
+        return Err("expected key or value history".into());
+    }
+    let OriginalLayout { space, job, .. } = original_layout(archive, context, limit)?;
+    if position >= job.positions || layer >= space.program.schedule.layers.len() {
+        return Err("KV coordinate outside Original".into());
+    }
+    let block = space.program.schedule.layers[layer];
+    let nodes = &space.program.blocks[usize::from(block)].nodes;
+    let mut producers = nodes.iter().filter_map(|node| {
+        let misaka_palw_tir::Prim::HistAppend { state } = node.prim else { return None };
+        let state = &space.program.states[usize::from(state)];
+        let [misaka_palw_tir::Ref::Node(source)] = node.inputs.as_slice() else { return None };
+        (state.name == history && state.per_layer && state.dtype == misaka_palw_tir::DType::I16 && state.shape == [1024])
+            .then_some(*source)
+    });
+    let (Some(node), None) = (producers.next(), producers.next()) else {
+        return Err("expected one registered KV append source".into());
+    };
+    if tile >= 16 {
+        return Err("KV tile outside registered row".into());
+    }
+    let base = producer_base(&space, &job, position, layer, (block, node))?;
+    let opening = archive.opening(TreeKind::Trace, base + tile as u64).map_err(|e| e.to_string())?;
+    source_payload(&opening.record, position, layer, node, tile)?.try_into().map_err(|_| "invalid KV tile width".into())
+}
+
+/// Check one Readout compression against its registered source bytes and preceding chain.
+pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32) -> Result<bool, String> {
+    let OriginalLayout { space, binding, job, steps, first_chunk } = original_layout(archive, context, limit)?;
+    if index >= record_count(steps)? {
+        return Err("chunk outside admitted answer".into());
+    }
+    let prompt = job.prefill;
     let open = |i| archive.opening(TreeKind::Trace, i).map(|o| o.record).map_err(|e| e.to_string());
     let at = first_chunk + u64::from(index);
     let current = chunk(&open(at)?)?;
@@ -131,7 +185,7 @@ pub fn check(archive: &RetainedOriginal, context: Hash64, limit: u32, index: u32
                 let base = match cached_producer {
                     Some((key, leaf)) if key == (step, role) => leaf,
                     _ => {
-                        let leaf = producer_base(&space, &job, step, role, producer)?;
+                        let leaf = producer_base(&space, &job, prompt - 1 + step, role, producer)?;
                         cached_producer = Some(((step, role), leaf));
                         leaf
                     }
