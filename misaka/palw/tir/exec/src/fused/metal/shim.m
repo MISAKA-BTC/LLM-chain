@@ -93,6 +93,21 @@ int tir_metal_environment(char name[256], char os_build[128], uint64_t *registry
 static NSUInteger g_budget, g_peak_reserved, g_peak_allocated;
 static uint64_t g_refusals, g_host_copies_in, g_host_copies_out;
 static uint64_t g_heap_allocations, g_gemv_reuses, g_gemv_weight_copies, g_gemv_activation_copies, g_gemv_aliased_bytes;
+// A QF1 job may keep one registration of a dedicated VM mapping. The host
+// owns its bytes. Commands are synchronous and the lender revokes before munmap.
+static id<MTLBuffer> g_registered_weights;
+static uintptr_t g_registration_job;
+static uint64_t g_registration_hits;
+static void forget_registration(void) {
+    g_registered_weights = nil;
+    g_registration_job = 0;
+}
+void tir_metal_finish_registration(uintptr_t job, const void *mapping) {
+    @synchronized([NSObject class]) {
+        if ((job && g_registration_job == job) || (mapping && g_registered_weights.contents == mapping))
+            forget_registration();
+    }
+}
 static uintptr_t g_gemv_owner;
 static id<MTLHeap> g_gemv_heap;
 static id<MTLBuffer> g_weights, g_activation, g_result;
@@ -153,7 +168,7 @@ int tir_metal_set_budget(uint64_t bytes) {
         if (!bytes || ensure() != 1 || !g_device.hasUnifiedMemory) return -1;
         // Existing host leases may have been quoted against this cap.
         if (g_budget && bytes > g_budget) return -2;
-        if (g_budget != bytes) release_gemv_buffers();
+        if (g_budget != bytes) { release_gemv_buffers(); forget_registration(); }
         g_budget = bytes;
         return 0;
     }
@@ -177,6 +192,8 @@ void tir_metal_memory_stats(uint64_t *out) {
         out[13] = g_gemv_weight_copies;
         out[14] = g_gemv_activation_copies;
         out[15] = g_gemv_aliased_bytes;
+        out[16] = g_registration_hits;
+        out[17] = g_registered_weights.length;
         uint64_t target = g_gpu_samples - g_gpu_samples / 20;
         for (unsigned i = 0; i < 64 && target; ++i) {
             if (g_gpu_histogram[i] >= target) { out[8] = UINT64_C(1) << i; break; }
@@ -205,13 +222,14 @@ static int admit(const NSUInteger *lengths, NSUInteger count, id<MTLHeap> *heap)
     if (g_gemv_owner) release_gemv_buffers();
     NSUInteger size = heap_size(lengths, count);
     if (!size || size > g_budget) { ++g_refusals; return 2; }
+    if (g_registered_weights.length > g_budget - size) forget_registration();
     MTLHeapDescriptor *descriptor = [MTLHeapDescriptor new];
     descriptor.storageMode = MTLStorageModeShared;
     descriptor.size = size;
     *heap = [g_device newHeapWithDescriptor:descriptor];
     if (!*heap) return -2;
     ++g_heap_allocations;
-    g_peak_reserved = MAX(g_peak_reserved, size);
+    g_peak_reserved = MAX(g_peak_reserved, size + g_registered_weights.length);
     return 0;
 }
 
@@ -220,7 +238,7 @@ static id<MTLBuffer> buffer(id<MTLHeap> heap, const void *src, NSUInteger length
     if (heap) {
         result = [heap newBufferWithLength:length options:MTLResourceStorageModeShared];
         if (result && src) memcpy(result.contents, src, length);
-        g_peak_allocated = MAX(g_peak_allocated, heap.currentAllocatedSize);
+        g_peak_allocated = MAX(g_peak_allocated, heap.currentAllocatedSize + g_registered_weights.allocatedSize);
     } else {
         result = src ? [g_device newBufferWithBytes:src length:length options:MTLResourceStorageModeShared]
                      : [g_device newBufferWithLength:length options:MTLResourceStorageModeShared];
@@ -364,15 +382,30 @@ int tir_metal_gdn(const int32_t* s_now, const int32_t* k, const int32_t* v, cons
 
 // The caller owns a dedicated anonymous mapping until the synchronous command returns.
 // Bind only complete pages, reserving their device-visible extent alongside the heap.
-static id<MTLBuffer> mapped_weight_buffer(const int8_t *weights, const NSUInteger lengths[3], NSUInteger bytes) {
+static id<MTLBuffer> mapped_weight_buffer(const int8_t *weights, const NSUInteger lengths[3], NSUInteger bytes,
+                                          uintptr_t job, const void *base, NSUInteger extent, NSUInteger *offset) {
     NSUInteger page = (NSUInteger)getpagesize();
     if (!g_budget || bytes < lengths[0] || bytes > g_budget || (uintptr_t)weights % page || bytes % page) return nil;
     NSUInteger scratch = heap_size(lengths + 1, 2);
     if (!scratch || scratch > g_budget - bytes) return nil;
+    BOOL retain = job && base && extent && extent <= g_budget - scratch && extent <= g_device.maxBufferLength &&
+                  extent % page == 0 && (uintptr_t)base % page == 0 && (uintptr_t)weights >= (uintptr_t)base &&
+                  bytes <= extent && (uintptr_t)weights - (uintptr_t)base <= extent - bytes;
+    if (retain) {
+        *offset = (uintptr_t)weights - (uintptr_t)base;
+        weights = base;
+        bytes = extent;
+    }
     if (g_gemv_heap && g_gemv_heap.size > g_budget - bytes) release_gemv_buffers();
+    if (retain && g_registration_job == job && g_registered_weights.contents == weights && g_registered_weights.length == bytes) {
+        ++g_registration_hits;
+        return g_registered_weights;
+    }
+    forget_registration();
     id<MTLBuffer> w = [g_device newBufferWithBytesNoCopy:(void *)weights length:bytes
                                                options:MTLResourceStorageModeShared deallocator:nil];
     if (!w || w.contents != weights || w.allocatedSize > bytes) return nil;
+    if (retain) { g_registration_job = job; g_registered_weights = w; }
     g_peak_reserved = MAX(g_peak_reserved, g_gemv_heap.size + bytes);
     g_peak_allocated = MAX(g_peak_allocated, g_gemv_heap.currentAllocatedSize + w.allocatedSize);
     return w;
@@ -380,12 +413,13 @@ static id<MTLBuffer> mapped_weight_buffer(const int8_t *weights, const NSUIntege
 
 // Temporary weight storage is capped by the caller's row tile. The command
 // has finished before any shared allocation is read or released.
-int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32_t rows, uint32_t k, uintptr_t owner, size_t mapped_bytes) {
+int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32_t rows, uint32_t k, uintptr_t owner, size_t mapped_bytes, uintptr_t job, const void *base, size_t extent) {
     @synchronized([NSObject class]) {
         if (ensure() != 1 || !g_device.hasUnifiedMemory || !g_gemv || g_gemv.maxTotalThreadsPerThreadgroup < 64) return 1;
         @autoreleasepool {
             NSUInteger lengths[] = {(NSUInteger)rows * k, (NSUInteger)k * sizeof(*x), (NSUInteger)rows * sizeof(*out)};
-            id<MTLBuffer> w = mapped_bytes ? mapped_weight_buffer(weights, lengths, mapped_bytes) : nil;
+            NSUInteger offset = 0;
+            id<MTLBuffer> w = mapped_bytes ? mapped_weight_buffer(weights, lengths, mapped_bytes, job, base, extent, &offset) : nil;
             BOOL alias = w != nil;
             id<MTLBuffer> v, y;
             if (owner && owner == g_gemv_owner && (alias || lengths[0] <= g_weights.length) &&
@@ -421,14 +455,14 @@ int tir_metal_gemv(const int8_t* weights, const int16_t* x, int64_t* out, uint32
             }
             if (alias) {
                 g_gemv_aliased_bytes += lengths[0];
-                g_peak_reserved = MAX(g_peak_reserved, v.heap.size + mapped_bytes);
+                g_peak_reserved = MAX(g_peak_reserved, v.heap.size + w.length);
                 g_peak_allocated = MAX(g_peak_allocated, v.heap.currentAllocatedSize + w.allocatedSize);
             }
             id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (!enc) return -3;
             [enc setComputePipelineState:g_gemv];
-            [enc setBuffer:w offset:0 atIndex:0];
+            [enc setBuffer:w offset:alias ? offset : 0 atIndex:0];
             [enc setBuffer:v offset:0 atIndex:1];
             [enc setBuffer:y offset:0 atIndex:2];
             [enc setBytes:&k length:sizeof(k) atIndex:3];

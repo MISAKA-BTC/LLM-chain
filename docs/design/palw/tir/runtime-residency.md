@@ -393,6 +393,15 @@ The layer cache lends a range only after its fill completes and keeps the
 slab locked until the command finishes. Slabs whose size is not a page
 multiple, static cached prefixes and unaligned slices use the copying path. `gemv_aliased_weight_bytes` counts logical weights read through shared
 pages across dispatches. The device reservation includes any page padding.
+During a QF1 job, Metal can retain one registration for a whole dedicated
+mapping when it fits alongside command scratch. Later commands can bind new
+offsets in that mapping after the previous command finishes. Each refill
+updates the same shared host pages. The runtime counts the full registration
+against the process device cap and releases it on eviction, budget reduction,
+mapping destruction, CPU retry or job exit. `weight_registration_hits`
+counts dispatches reusing the native buffer. `retained_weight_registration_bytes`
+reports the live registered extent. These measure a device-visible mapping;
+the model payload in a streamed tile changes as new weights arrive.
 The option is off by default; transfer savings and elapsed time depend on
 the heap size and workload.
 

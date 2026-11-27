@@ -220,6 +220,7 @@ fn verify_private_8b_retry(shared: bool) {
     if shared {
         assert!(stats.gemv_aliased_weight_bytes > 0);
         assert_eq!(stats.retained_gemv_heap_bytes, 0);
+        assert_eq!(stats.retained_weight_registration_bytes, 0);
         assert!(stats.peak_allocated_bytes <= stats.peak_reserved_bytes && stats.peak_reserved_bytes <= 8 << 20);
     }
     println!(

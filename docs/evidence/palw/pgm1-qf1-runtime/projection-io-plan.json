@@ -206,6 +206,25 @@
           "fallbacks": 0
         }
       ]
+    },
+    "job_registration": {
+      "scope": "Same two short shared-layer-cache Original replays. Registration hits count reuse of an MTLBuffer across fenced submissions, including when new weights refill the same physical pages. Both runs matched the reference roots and Ticket.",
+      "cases": [
+        {
+          "heap_bytes": 1048576,
+          "weight_registration_hits": 0,
+          "peak_device_reserved_bytes": 1048576,
+          "retained_weight_registration_bytes_at_exit": 0,
+          "execution_ms": 23610
+        },
+        {
+          "heap_bytes": 8388608,
+          "weight_registration_hits": 14240,
+          "peak_device_reserved_bytes": 4227072,
+          "retained_weight_registration_bytes_at_exit": 0,
+          "execution_ms": 15046
+        }
+      ]
     }
   }
 }

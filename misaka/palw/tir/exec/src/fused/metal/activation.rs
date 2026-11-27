@@ -1,13 +1,43 @@
 //! Keep a fenced device slot live across weight reads of one immutable activation.
 use std::cell::Cell;
 thread_local! {
+    static JOB: Cell<usize> = const { Cell::new(0) };
     static MAPPED: Cell<Option<(usize, usize, usize)>> = const { Cell::new(None) };
     static CURRENT: Cell<Option<(usize, *const i16, usize)>> = const { Cell::new(None) };
 }
 
+pub(super) fn registration_job() -> usize { JOB.get() }
+
+#[cfg(feature = "node")]
+pub(crate) struct RegistrationJob<'a> {
+    marker: &'a mut u8,
+    previous: usize,
+    thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+#[cfg(feature = "node")]
+impl<'a> RegistrationJob<'a> {
+    pub(crate) fn enter(marker: &'a mut u8) -> Self {
+        let previous = JOB.replace(std::ptr::from_ref(&*marker) as usize);
+        Self { marker, previous, thread_bound: std::marker::PhantomData }
+    }
+}
+#[cfg(feature = "node")]
+impl Drop for RegistrationJob<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the bridge uses the unique job address only for equality.
+        unsafe { super::ffi::tir_metal_finish_registration(std::ptr::from_ref(&*self.marker) as usize, std::ptr::null()) };
+        JOB.set(self.previous);
+    }
+}
+#[cfg(feature = "node")]
+pub(crate) fn forget_mapping(base: *const u8) {
+    // SAFETY: this only revokes a registration under the command lock.
+    unsafe { super::ffi::tir_metal_finish_registration(0, base) };
+}
+
 /// # Safety
 /// The slice must lie within one live, dedicated VM mapping. The caller must
-/// prevent writes or unmapping until the synchronous visitor returns.
+/// prevent writes during a command and revoke the mapping before unmapping.
 #[cfg(feature = "node")]
 pub(crate) unsafe fn with_mapped_weights<T>(weights: &[u8], page: usize, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<(usize, usize, usize)>);
@@ -19,9 +49,9 @@ pub(crate) unsafe fn with_mapped_weights<T>(weights: &[u8], page: usize, run: im
     run()
 }
 
-pub(super) fn mapped_pages(weights: &[i8]) -> Option<(usize, usize)> {
+pub(super) fn mapped_pages(weights: &[i8]) -> Option<(usize, usize, usize)> {
     let ptr = weights.as_ptr() as usize;
-    MAPPED.get().and_then(|(first, end, page)| (first <= ptr && ptr + weights.len() <= end).then_some((page, end)))
+    MAPPED.get().and_then(|(first, end, page)| (first <= ptr && ptr + weights.len() <= end).then_some((page, first, end)))
 }
 
 pub(super) struct Slot<'a>(&'a mut u8);

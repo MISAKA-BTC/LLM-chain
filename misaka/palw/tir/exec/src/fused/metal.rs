@@ -85,7 +85,8 @@ mod ffi {
             positions: u32,
             stride: usize,
         ) -> i32;
-        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32, owner: usize, mapped_bytes: usize) -> i32;
+        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32, owner: usize, mapped_bytes: usize, job: usize, base: *const u8, extent: usize) -> i32;
+        pub fn tir_metal_finish_registration(job: usize, mapping: *const u8);
         pub fn tir_metal_finish_gemv(owner: usize);
         pub fn tir_metal_set_budget(bytes: u64) -> i32;
         pub fn tir_metal_memory_stats(out: *mut u64);
@@ -145,6 +146,8 @@ pub struct MetalBufferStats {
     pub gemv_activation_copy_bytes: u64,
     pub gemv_aliased_weight_bytes: u64,
     pub retained_gemv_heap_bytes: u64,
+    pub weight_registration_hits: u64,
+    pub retained_weight_registration_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -173,8 +176,8 @@ pub fn metal_device_memory() -> Option<MetalDeviceMemory> {
 pub fn metal_buffer_stats() -> MetalBufferStats {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
-        let mut words = [0; 16];
-        // SAFETY: the bridge writes sixteen counters while holding the dispatch lock.
+        let mut words = [0; 18];
+        // SAFETY: the bridge writes eighteen counters while holding the dispatch lock.
         unsafe { ffi::tir_metal_memory_stats(words.as_mut_ptr()) };
         let [
             budget_bytes,
@@ -193,6 +196,8 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_weight_copy_bytes,
             gemv_activation_copy_bytes,
             gemv_aliased_weight_bytes,
+            weight_registration_hits,
+            retained_weight_registration_bytes,
         ] = words;
         MetalBufferStats {
             budget_bytes,
@@ -211,6 +216,8 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_weight_copy_bytes,
             gemv_activation_copy_bytes,
             gemv_aliased_weight_bytes,
+            weight_registration_hits,
+            retained_weight_registration_bytes,
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -339,6 +346,9 @@ impl AttemptDevice {
         let AttemptMode::Interrupted(reason) = ATTEMPT.get() else {
             return None;
         };
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        // SAFETY: the bridge releases only this thread's active job registration.
+        unsafe { ffi::tir_metal_finish_registration(activation::registration_job(), std::ptr::null()) };
         ATTEMPT.set(AttemptMode::Cpu);
         Some(reason)
     }
@@ -522,7 +532,7 @@ fn projection_available() -> TirResult<bool> {
         w[K - 1] = 1;
         let mut sums = [0i64; 2];
         // SAFETY: two complete rows, K activation values and two output lanes.
-        let rc = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), sums.as_mut_ptr(), 2, K as u32, 0, 0) };
+        let rc = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), sums.as_mut_ptr(), 2, K as u32, 0, 0, 0, std::ptr::null(), 0) };
         match rc {
             0 => (),
             1 => return Ok(*PASSED.get_or_init(|| false)),
@@ -569,7 +579,7 @@ mod activation;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub(crate) use activation::with_streamed_activation;
 #[cfg(all(feature = "node", feature = "metal", target_os = "macos"))]
-pub(crate) use activation::with_mapped_weights;
+pub(crate) use activation::{RegistrationJob, forget_mapping, with_mapped_weights};
 
 /// Dispatch only contiguous weight rows. The caller owns the Fast64 range
 /// facts and performs the normal narrowing and observation after this returns.
@@ -599,7 +609,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
     }
     let mapped = activation::mapped_pages(weights);
     let mut rows = rows;
-    if let Some((page, _)) = mapped
+    if let Some((page, _, _)) = mapped
         && rows < out.len() && page.is_power_of_two() && (weights.as_ptr() as usize).is_multiple_of(page)
     {
         // Align successive slices at both row and page boundaries. For a
@@ -615,7 +625,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         check()?;
         // A short final tile can share its last page if the exclusive mapping covers it.
         let mapped_bytes = mapped
-            .and_then(|(page, end)| {
+            .and_then(|(page, _, end)| {
                 let start = w.as_ptr() as usize;
                 let span = w.len().checked_next_multiple_of(page)?;
                 (start.is_multiple_of(page) && span <= end - start).then_some(span)
@@ -623,7 +633,11 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
             .unwrap_or(0);
         // SAFETY: the synchronous kernel reads exactly k weights per output row.
         // Any additional bytes registered with the device belong to the same borrowed mapping.
-        let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32, owner, mapped_bytes) };
+        let (base, extent) = mapped.map_or((std::ptr::null(), 0), |(_, start, end)| (start as *const u8, end - start));
+        let status = unsafe {
+            ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32,
+                                owner, mapped_bytes, activation::registration_job(), base, extent)
+        };
         #[cfg(test)]
         if status == 0 && command_fault::fired() {
             return Err(device_error(-3));

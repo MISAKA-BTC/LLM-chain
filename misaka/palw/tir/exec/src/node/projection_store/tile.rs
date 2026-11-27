@@ -21,6 +21,7 @@ unsafe impl Send for Pages {}
 #[cfg(all(feature = "metal", target_os = "macos"))]
 impl Drop for Pages {
     fn drop(&mut self) {
+        crate::fused::metal::forget_mapping(self.mapping.as_ptr().cast());
         // SAFETY: this is the complete original mapping. Device borrowers are synchronous.
         unsafe { libc::munmap(self.mapping.as_ptr().cast(), self.mapping.len()) };
     }
@@ -149,6 +150,42 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
         assert!(after.peak_allocated_bytes <= after.peak_reserved_bytes && after.peak_reserved_bytes <= budget);
         assert_eq!(after.retained_gemv_heap_bytes, 0);
     }
+    // Rebind different logical subranges of one VM extent across fenced steps.
+    let mut pages = ProjectionTile::new(64 << 10).unwrap();
+    let run = |pages: &ProjectionTile, start, value: i64| {
+        pages.visit(start..start + 8 * K, |buf| {
+            // SAFETY: i8 and u8 have identical layout.
+            let weights = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), buf.len()) };
+            let mut out = [0; 8];
+            assert!(gemv(weights, &x, &mut out, &|| Ok(())).unwrap());
+            assert_eq!(out, [3 * value * K as i64; 8]);
+        });
+    };
+    let hits = metal_buffer_stats().weight_registration_hits;
+    let mut marker = 0;
+    {
+        let _job = crate::fused::metal::RegistrationJob::enter(&mut marker);
+        pages[..8 * K].fill(1);
+        pages[8 * K..].fill(5);
+        run(&pages, 0, 1);
+        assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 64 << 10);
+        run(&pages, 8 * K, 5);
+        pages.fill(7);
+        run(&pages, 0, 7);
+        assert_eq!(metal_buffer_stats().weight_registration_hits - hits, 2);
+    }
+    assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 0);
+    {
+        let _job = crate::fused::metal::RegistrationJob::enter(&mut marker);
+        run(&pages, 0, 7);
+        set_metal_buffer_budget(96 << 10).unwrap();
+        assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 0);
+        run(&pages, 0, 7);
+        assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 64 << 10);
+        drop(pages);
+        assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 0);
+    }
+
     // Reconfigure between two fenced commands that share the same host mapping.
     tile.visit(0..K * ROWS, |buf| {
         // SAFETY: i8 and u8 have identical layout.

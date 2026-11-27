@@ -457,6 +457,10 @@ impl<'a> LocalInstance<'a> {
         }
         progress.state.position_committed = exec.pos();
         // Drop the worker guard on every return before releasing the execution lease.
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        let mut registration_marker = 0;
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        let weight_registration = crate::fused::metal::RegistrationJob::enter(&mut registration_marker);
         let projection_job = self.projection.as_ref().and_then(|p| p.0.job_guard());
         let metal_kernel_checks = if let Some(provider) = &self.projection {
             match provider.0.check_ready_controlled(&|| self.control.check_execution()) {
@@ -598,6 +602,8 @@ impl<'a> LocalInstance<'a> {
         progress.record(RunPhase::StopReadout);
         // All projection replies are complete. Body indexing and sealing only need the CPU.
         drop(projection_job);
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        drop(weight_registration);
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
         let answer = LocalAnswer {
