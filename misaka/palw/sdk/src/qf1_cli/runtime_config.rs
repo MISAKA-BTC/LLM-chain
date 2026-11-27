@@ -198,7 +198,7 @@ impl RuntimeConfig {
         self.host.get() - protected
     }
 
-    pub fn reserve_disclosure(&self, control: &misaka_palw_tir_exec::node::qf1::RunControl)
+    pub fn reserve_disclosure(&self, control: &misaka_palw_tir_exec::node::qf1::RunControl, bytes: u64)
         -> Result<misaka_palw_tir_exec::node::memory::TirMemoryLeaseV1>
     {
         use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
@@ -212,7 +212,7 @@ impl RuntimeConfig {
         };
         // At most 16 authentication paths of 63 hashes, records <= 297 bytes,
         // one JSON row at a time, or a token vector of <= 8192 u32 values.
-        Ok(pool.reserve("qf1-court-material", 256 << 10)?)
+        Ok(pool.reserve("qf1-court-material", bytes)?)
     }
 
     pub fn configure_run<'a>(&'a self, options: &mut RunOptions<'a>) -> Result<()> {

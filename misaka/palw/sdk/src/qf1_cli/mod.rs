@@ -523,7 +523,11 @@ fn claimed_trace(attempt: &str, count: u64, digest: &str) -> Result<kaspa_consen
     )?)
 }
 
-fn disclosure_resources(flags: &[String]) -> Result<(
+const OPENING_MEMORY: u64 = 256 << 10;
+// Includes constructing and validating the pinned QF1 graph for source coordinates.
+const READOUT_CHECK_MEMORY: u64 = OPENING_MEMORY + (2 << 20);
+
+fn disclosure_resources(flags: &[String], bytes: u64) -> Result<(
     misaka_palw_tir_exec::node::qf1::RunControl,
     Option<misaka_palw_tir_exec::node::memory::TirMemoryLeaseV1>,
 )> {
@@ -546,7 +550,7 @@ fn disclosure_resources(flags: &[String]) -> Result<(
     }
     let control = misaka_palw_tir_exec::node::qf1::RunControl::new(deadline);
     control.check()?;
-    let lease = config.map(|path| RuntimeConfig::open(path)?.reserve_disclosure(&control)).transpose()?;
+    let lease = config.map(|path| RuntimeConfig::open(path)?.reserve_disclosure(&control, bytes)).transpose()?;
     Ok((control, lease))
 }
 
@@ -559,7 +563,7 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
     }
     let mut indices = vec![index];
     for s in extra_indices { indices.push(s.parse()?); }
-    let (control, _lease) = disclosure_resources(flags)?;
+    let (control, _lease) = disclosure_resources(flags, OPENING_MEMORY)?;
     let root = claimed_trace(attempt, count, digest)?;
     let open = match original {
         Some((ticket, kind)) => {
@@ -1270,7 +1274,7 @@ pub(crate) fn run() -> Result<()> {
                 "answer" => TreeKind::Answer,
                 _ => return Err("expected input or answer".into()),
             };
-            let (control, _lease) = disclosure_resources(flags)?;
+            let (control, _lease) = disclosure_resources(flags, OPENING_MEMORY)?;
             let material = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
                 Path::new(dir), claimed_trace(attempt, count.parse()?, root)?, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(),
                 control,
@@ -1290,7 +1294,7 @@ pub(crate) fn run() -> Result<()> {
                 _ => return Err("expected terminal relation stop or end".into()),
             };
             let root = claimed_trace(attempt, count.parse()?, root)?;
-            let (control, _lease) = disclosure_resources(flags)?;
+            let (control, _lease) = disclosure_resources(flags, OPENING_MEMORY)?;
             let material = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
                 Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control,
             )?;
@@ -1300,9 +1304,20 @@ pub(crate) fn run() -> Result<()> {
             out.flush()?;
             Ok(())
         }
+        [cmd, dir, attempt, count, root, ticket, context, limit, index, flags @ ..] if cmd == "check-readout-chunk" => {
+            let root = claimed_trace(attempt, count.parse()?, root)?;
+            let index = index.parse()?;
+            let (control, _lease) = disclosure_resources(flags, READOUT_CHECK_MEMORY)?;
+            let archive = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
+                Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control,
+            )?;
+            let matches = misaka_palw_sdk::qf1_local::readout_check::check(&archive, context.parse()?, limit.parse()?, index)?;
+            println!("{}", json!({"scope":"local_qf1_readout_chunk","index":index,"compression_matches":matches}));
+            Ok(())
+        }
         [cmd, dir, attempt, count, root, ticket, limit, flags @ ..] if cmd == "check-terminal" => {
             let root = claimed_trace(attempt, count.parse()?, root)?;
-            let (control, _lease) = disclosure_resources(flags)?;
+            let (control, _lease) = disclosure_resources(flags, OPENING_MEMORY)?;
             let material = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
                 Path::new(dir), root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control,
             )?;
@@ -1365,6 +1380,7 @@ pub(crate) fn run() -> Result<()> {
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "export-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <stop|end> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
+            "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [--timeout-ms <milliseconds>] | ",

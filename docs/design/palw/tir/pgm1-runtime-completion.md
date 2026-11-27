@@ -34,6 +34,13 @@ target/debug/palw-qf1-runtime trace "$model" "$generation" "$limit" "$leaf_budge
 
 Court の Stop と End の資料は同じ世代と claim から個別に取り出せる。`export-terminal` の標準出力はバイナリで、`check-terminal` はローカル裁定結果を JSON で返す。チェーン側が担う検証者の選定・承認、裁定結果の受理、報酬決済は別工程になる。
 
+保存済み Original の Readout 圧縮を一箇所調べるには、次のコマンドを使う。チャンク番号は 0 始まり。登録済み QF1 の演算グラフから元タイルの TRACE 位置を導き、認証した値と直前のチェーン値から最大 4,096 バイトを再計算する。JSON の `compression_matches` はこの一回の圧縮の一致を表す。外部 context、Root、Ticket、タイルの座標などが違う場合はエラー終了する。実 QF1 の 3 世代で計 21 箇所を検査し、異常系では変更した記録を別の有効な Root と Ticket に封印し直してから不一致を確認した。[局所検査の実測](../../../evidence/palw/pgm1-qf1-runtime/readout-chunk-check.json)
+
+```sh
+target/debug/palw-qf1-runtime check-readout-chunk "$generation" "$attempt" "$trace_count" \
+  "$trace_root" "$ticket" "$context_digest" "$limit" "$chunk_index" --runtime-config "$court_config"
+```
+
 上記のコマンドに `--fixed-target "$target_be"` を渡すと、封印された Ticket が指定した閾値を厳密に下回るかを `trace.ticket_meets_target` に返す。入力は登録時に固定した 33 バイトの big-endian 値を表す 66 桁の hex。ローカル CLI での比較結果は実行者が指定した値に対するもの。native 側では owner の署名済み EXEC 登録から target を取得し、同じ比較関数を使う。
 
 通常の private Panel 再実行では、公開済み Original の署名と receipt を照合してから、回答長・TRACE 件数・Ticket を数値ランタイムへ渡す。件数は preflight、Ticket は封印直後に照合する。その後で全件数・四 Root・Ticket と owner 署名を照合し、native の受付期限と選択中の履歴を再確認して承認署名用のメッセージを返す。
@@ -81,6 +88,6 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
 | CPU・GPU・低 RAM で同じ Original を得る | QF1 8B の 33 入力・2 判断で Metal が生成した Original を独立 CPU プロセスが全面再実行した。[入力・出力と照合結果](../../../evidence/palw/pgm1-qf1-runtime/33-token-original.json) | 上限入力・合計位置上限でも TRACE Root の一致を確認する。 |
 | position の中断・再実行、資料の保持 | Metal コマンド失敗後の同一位置からの再試行と、保存途中でプロセスを終了した後の確定済み資料の開示を確認した。[Metal 再試行](../../../evidence/palw/pgm1-qf1-runtime/metal-position-retry.json)・[保存世代の復旧](../../../evidence/palw/pgm1-qf1-runtime/restart-recovery.json) | 上限実走の結果と短時間の障害注入試験を個別に評価する。 |
 | 最大生成と最大入力 | 1 入力・1,024 判断は独立再実行済み。8,192 入力・1 判断は生成側と参照 codec の照合済み。[最大生成](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)・[最大入力](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json) | 8,192 入力の全面再実行、および 7,169 入力・1,024 判断の生成と全面再実行。 |
-| 元 claim に結び付く Court 資料 | Stop と End は独立プロセスで開示・検査し、改変した資料、異なる Ticket、期限切れを拒否した。[開示結果](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json) | 別試行・異なる D・異なる位置の opening 拒否も確認した。次に、正規にコミットされた記録自体が誤っている場合の StateMap・KV・ReadoutChunk の局所判定を対応付ける。[試行間の検査](../../../evidence/palw/pgm1-qf1-runtime/cross-attempt-openings.json) |
+| 元 claim に結び付く Court 資料 | Stop と End は独立プロセスで開示・検査し、改変した資料、異なる Ticket、期限切れを拒否した。[開示結果](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json) | 別試行・異なる D・異なる位置の opening 拒否も確認した。Readout 元タイルの座標・値と圧縮結果の誤りは個別に検出した。残るのは KV と Readout 以外の StateMap の対応検査。[試行間の検査](../../../evidence/palw/pgm1-qf1-runtime/cross-attempt-openings.json) |
 | 選出された Panel が元の EXEC と Original を再実行 | 三ピア試験で選出された 2 ピアがそれぞれ外部 worker を起動し、111 入力・3 判断の同じ Original を再実行。両ピアとも CPU と署名対象が一致し、応答の受付は DAA 27。[照合結果](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.json)・[実行ログ](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.txt.zst) | 生成側も外部 worker に切り替えた三ピア試験で、保存世代と Stop・End 開示を確認する。 |
 | 実用速度と自動 GPU 選択 | M1 Max の producer と Panel で、常駐・低 RAM の初回・再使用を測定した。[常駐](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)・[低 RAM](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json) | 同時負荷のある短時間測定から用途別期限への適合や他の機材の性能を確定しない。 |
