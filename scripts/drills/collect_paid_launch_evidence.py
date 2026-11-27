@@ -18,6 +18,11 @@ def collect(args):
 
     final = read(args.trial / 'result.json')
     packet = read(args.trial / 'final-submitted.json')['packet']
+    original = read(args.trial / 'original-submitted.json')['packet']
+    replay = read(args.trial / 'replay-submitted.json')['packet']
+    replay_cut = read(args.trial / 'final-before.json')
+    service = read(args.trial / 'service-plan.json')
+    funding = read(args.trial / 'funding-block.json')
     relay = read(args.relay)
     observation = read(args.settlement)
     ledger = read(args.stopped)
@@ -28,6 +33,22 @@ def collect(args):
             and award['reservation'] == packet['reservation'] and award['genesisHash'] == final['genesis']
             and final['state']['workOwner'] == final['state']['attemptOwner'] == final['claim'],
             'Final rights or original reservation differs from the settled award')
+    for stage in (original, replay, packet):
+        require(stage['attempt'] == final['attempt'] and stage['result']['claim'] == final['claim']
+                and stage['close'] == final['close'] and stage['reservation'] == award['reservation'],
+                'original, replay or Final belongs to a different trial')
+    winner, checked = original['result'], replay['result']
+    require(winner['won'] is True and winner['z'] == checked['z'] and winner['answer'] == checked['answer']
+            and replay_cut['replayVerified'] is True and replay_cut['daa'] >= replay_cut['drawDeadline'],
+            'missing the winning ticket, matching readout or replay verdict at the Final cut')
+    bft = observation['servicePayments']['plan']
+    require(service['plan']['authority'] == award['bftAuthority']
+            and service['period'] == service['plan']['period'] == bft['period']
+            and service['plan']['payees'] == [row['payload'] for row in bft['bft']]
+            and funding['header']['hash'] == award['source']
+            and service['firstDaa'] <= funding['header']['daaScore'] <= service['lastDaa']
+            and service['selectedParent'] == funding['verboseData']['selectedParentHash'],
+            'BFT payment differs from the service authorization for the actual funding block')
     require(relay['report']['type'] == 'success' and len(set(relay['nodeIds'])) == 3
             and set(map(int, relay['selectedAfterMs'])) == set(observation['ports'])
             and dict(zip(relay['ports'], relay['nodeIds'])) == dict(zip(observation['ports'], observation['nodeIds']))
@@ -54,6 +75,7 @@ def collect(args):
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
                 physicalReclaim=market['phases']['gc'], restoration=[row['stage'] for row in restored['checkpoints']],
+                ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)
 
 
