@@ -137,6 +137,8 @@ python3 scripts/drills/compare_s3_retained_material.py "$s/df2ead9da6da4b5e9004f
 - 既存のcold pruning fixture（上記 `s3_cold_pruning_frames_preserve_awarded_and_covering_claims`）は19.33秒、1件成功、終了コード0。停止DBの旧世代 `df2ead9d` と後続 `eb54edd4` の各3ピアで同一世代内のtipとPALW rootが一致。旧DAA 5834の状態carriageは6,449,465 B、後続DAA 6445は6,456,536 B。2点の論理差は+7,071 B。DBの物理増加率はこの差から算出できない。
 - 旧世代の `current` が指すrunの2,463ファイルと、ピアDBを持つ先行runは別。manifestの同一路径・同一ハッシュは3ピア合計でmeta 10/32、utxoindex 10/32、consensus 128/310ファイル。署名履歴・UTXO・DAG全体の復元検証と世代退役の判断は引き続き未了。
 
+11月28日のS3世代間照合。旧世代の最終運転の時計記録2,439件（DAA 4,615〜5,834）は後続世代にも全件残っていた。両世代の実ファイルをそれぞれのmanifestのSHA-256と照合し、全件で内容も一致した。時計応答の確認は2,439件、同じ記録の `chainAgreementVerified` が真のものは0件。旧DAG全体の復元確認は残る。8席の手数料用outpoint候補は各世代・各席16件で、同じ席の両世代間の共通候補は全席0件。これは手数料候補の交代を示す。署名履歴の復元は別途照合する。終了0。集計は `~/.local/share/misaka-devnet-maintenance/s3-5834-6445-clock-and-fee-records.json`。
+
 11月28日追試。S3停止世代ごとに最終時計記録の `after.sink` を独立入力として、既存バイナリ `target/debug/examples/tfo3-consumed-receipt --compare-virtual-utxos "$sink" "$db0" "$db1" "$db2"` を実行した。各DBは下記 `rel` と同じ各ピアの `consensus-001`。世代内の3ピアでvirtual親・DAA・UTXO全行のoutpointと値が一致し、全行から再計算したMuHashも保存値と一致した。
 
 | S3世代 | virtual DAA | 全UTXO行数 | 3ピア照合時間 | 終了 |
