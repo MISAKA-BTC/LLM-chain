@@ -33,6 +33,12 @@ impl RunPhase {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct BodyIndexProgress {
+    pub records_indexed: u64,
+    pub records_total: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct RunProgress {
     pub job: Hash64,
     pub attempt: [u8; 32],
@@ -44,6 +50,8 @@ pub struct RunProgress {
     pub host_quote_bytes: u64,
     pub host_reserved_bytes: u64,
     pub trace_spool_bytes: u64,
+    /// Producer indexing of numerical records after Stop fixes the tree geometry.
+    pub body_index: Option<BodyIndexProgress>,
     /// Cumulative pager operations, including work performed by failed attempts.
     pub kv_spill: Option<KvSpillUsage>,
     pub cpu_retry: Option<CpuRetry>,
@@ -94,6 +102,7 @@ impl<'a> LocalInstance<'a> {
                 host_quote_bytes: 0,
                 host_reserved_bytes: 0,
                 trace_spool_bytes: 0,
+                body_index: None,
                 kv_spill: None,
                 cpu_retry: None,
                 root_sealed: false,

@@ -353,6 +353,24 @@
     "cpu_retry": null,
     "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
     "trace_count": 19862,
-    "result_ready_host_execution_lease_bytes": 0
+    "result_ready_host_execution_lease_bytes": 0,
+    "release_before_indexing": {
+      "stop_readout": {
+        "live_worker_sample": true,
+        "host_reserved_bytes": 1597720420
+      },
+      "trace_records": {
+        "live_worker_sample": false,
+        "host_reserved_bytes": 1597720420
+      },
+      "merkle_seal": {
+        "live_worker_sample": false,
+        "host_reserved_bytes": 1597720420
+      },
+      "result_ready": {
+        "live_worker_sample": false,
+        "host_reserved_bytes": 0
+      }
+    }
   }
 }

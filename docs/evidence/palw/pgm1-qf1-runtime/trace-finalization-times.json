@@ -27,5 +27,39 @@
     "complete_replay": true,
     "execution_ms": 6031
   },
-  "measurement": "Single local runs on Apple M1 Max. Monotonic wall times, OS-managed cache. Each compared with the pinned CPU roots, output and ticket. No throughput comparison."
+  "measurement": "Single local runs on Apple M1 Max. Monotonic wall times, OS-managed cache. Each compared with the pinned CPU roots, output and ticket. No throughput comparison.",
+  "producer_body_index": {
+    "scope": "Four-token, one-input, root-only real 8B Metal Original, with 1ms progress interval. Independently compared full CPU replay to all four producer roots, ticket, outputs, stop and Readout.",
+    "events": [
+      {
+        "phase": "trace_records",
+        "records_indexed": 0,
+        "records_total": 79137
+      },
+      {
+        "phase": "trace_records",
+        "records_indexed": 65536,
+        "records_total": 79137
+      },
+      {
+        "phase": "merkle_seal",
+        "records_indexed": 79137,
+        "records_total": 79137
+      },
+      {
+        "phase": "result_ready",
+        "records_indexed": 79137,
+        "records_total": 79137
+      }
+    ],
+    "trace_count": 79436,
+    "body_replay_us": 102780,
+    "output_ids": [
+      101902,
+      100003,
+      3952,
+      124940
+    ],
+    "ticket_hex": "59edf0f3af80e7c9acc76485f9b2572c7491bce04f2060a40fe2fec4100d4d1e"
+  }
 }

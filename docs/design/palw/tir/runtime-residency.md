@@ -708,3 +708,11 @@ against the external roots and Ticket. Both local terminal checks returned
 `ChallengeNotEstablished`.
 
 [Maximum-generation archive and local openings](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
+
+When a producer replays its buffered body to build the trace index, progress
+reports `trace_body_index` with the total and indexed record counts. It
+updates at entry, at 65,536-record checkpoints and at the next phase after
+replay. Direct trace construction and independent ticket replay have no
+buffered-body index and report null. The counts exclude the terminal
+records added after the buffered body.
+[Four-token producer and independent CPU replay](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)

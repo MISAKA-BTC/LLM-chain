@@ -18,7 +18,7 @@ use kaspa_consensus_core::{
 };
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use progress::Progress;
-pub use progress::{RunPhase, RunProgress};
+pub use progress::{BodyIndexProgress, RunPhase, RunProgress};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -436,7 +436,7 @@ impl<'a> LocalInstance<'a> {
         }
         progress.state.position_committed = exec.pos();
         // Drop the worker guard on every return before releasing the execution lease.
-        let _projection_job = self.projection.as_ref().and_then(|p| p.0.job_guard());
+        let projection_job = self.projection.as_ref().and_then(|p| p.0.job_guard());
         let metal_kernel_checks = if let Some(provider) = &self.projection {
             match provider.0.check_ready_controlled(&|| self.control.check_execution()) {
                 Ok(()) => exec.set_projection_kernel(provider),
@@ -574,6 +574,8 @@ impl<'a> LocalInstance<'a> {
             return Err("QF1 required GPU completed no kernel in a committed position".into());
         }
         progress.record(RunPhase::StopReadout);
+        // All projection replies are complete. Body indexing and sealing only need the CPU.
+        drop(projection_job);
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
         let answer = LocalAnswer {
@@ -594,8 +596,7 @@ impl<'a> LocalInstance<'a> {
             z,
         };
         if let Some(trace) = trace {
-            progress.record(RunPhase::TraceRecords);
-            trace.resolve_length(self, answer.tokens.len() as u32, max_leaves)?;
+            trace.resolve_length(self, answer.tokens.len() as u32, max_leaves, progress)?;
             trace.end(&answer, &chunks)?;
             trace.seal_lease = lease;
         }

@@ -557,6 +557,7 @@ fn replay(
                 "execution_process_storage_io": storage_delta(io_open, process_storage_io()),
                 "process_memory":process_memory::sample(),
                 "process_host_to_shared_copy_bytes": heap.as_ref().map(|s|s.host_to_shared_copy_bytes),
+                "trace_body_index": state.body_index.map(|i|json!({"records_indexed":i.records_indexed,"records_total":i.records_total})),
                 "trace_spool_bytes": state.trace_spool_bytes, "root_sealed": state.root_sealed,
                 "material_durable": state.material_durable, "mining_eligible": false,
                 "cpu_retry_position": state.cpu_retry.map(|r| r.position),

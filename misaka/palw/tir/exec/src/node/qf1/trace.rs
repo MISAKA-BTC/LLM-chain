@@ -360,11 +360,16 @@ impl Trace {
         Ok(())
     }
 
-    pub(super) fn resolve_length(&mut self, instance: &LocalInstance<'_>, steps: u32, cap: u64) -> Result<(), String> {
+    pub(super) fn resolve_length(
+        &mut self, instance: &LocalInstance<'_>, steps: u32, cap: u64, progress: &mut super::Progress<'_>,
+    ) -> Result<(), String> {
         if self.direct_body_remaining.take().is_some_and(|n| n != 0) {
             return Err("QF1 direct body length differs from the executed geometry".into());
         }
-        let Some(records) = self.buffered.take() else { return Ok(()) };
+        let Some(records) = self.buffered.take() else {
+            progress.record(super::RunPhase::TraceRecords);
+            return Ok(());
+        };
         let usage = records.usage();
         if usage.written_bytes != body_spool_bytes(&instance.space, self.len, steps)? {
             return Err("QF1 recorded body length differs from the executed geometry".into());
@@ -383,19 +388,27 @@ impl Trace {
                 Some(layout.count - 1),
             ],
         )?;
-        let mut index = 0u64;
+        let mut index = super::BodyIndexProgress { records_indexed: 0, records_total: self.next };
+        progress.state.body_index = Some(index);
+        progress.record(super::RunPhase::TraceRecords);
         let start = std::time::Instant::now();
         records.replay(self.next, |record| {
-            if index % 1024 == 0 {
+            if index.records_indexed % 1024 == 0 {
                 self.control.check()?;
             }
-            index += 1;
             match &mut self.archive {
                 Some(archive) if usage.shares_retained_records => archive.index_existing(&mut tree, record),
                 Some(archive) => archive.push(&mut tree, record),
                 None => tree.push(record),
+            }?;
+            index.records_indexed += 1;
+            if index.records_indexed.is_multiple_of(65536) {
+                progress.state.body_index = Some(index);
+                progress.record(super::RunPhase::TraceRecords);
             }
+            Ok(())
         })?;
+        progress.state.body_index = Some(index);
         if usage.shares_retained_records {
             self.archive.as_mut().ok_or("missing retained records")?.finish_body_replay(usage.written_bytes).map_err(|e| e.to_string())?;
         }
