@@ -899,6 +899,24 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     with rows.open("rb") as stream:
         verify_work(products, fixed_jobs, stream, framed_spec["digest"])
     assert check_report(producer, None, fixed_jobs, rows, framed_spec["digest"])["decoder_spec"] == framed_spec
+    for field, value in (("slot", framed_spec["slot"] + 1), ("rows", float(products["readout"]["rows"]))):
+        wrong = dict(products, readout=dict(products["readout"], **{field: value}))
+        wrong_path = work / "mislabelled-readout.json"
+        wrong_path.write_text(json.dumps(wrong))
+        try:
+            check_report(wrong_path, framed_spec, fixed_jobs, rows, framed_spec["digest"])
+        except ValueError as error:
+            assert str(error) == f"Readout metadata mismatch at {field}"
+        else:
+            raise AssertionError("accepted mislabelled Readout")
+    damaged = bytearray(rows.read_bytes())
+    damaged[-1] ^= 1
+    try:
+        verify_work(products, fixed_jobs, io.BytesIO(damaged), framed_spec["digest"])
+    except ValueError as error:
+        assert str(error) == f"Readout root mismatch at record 1, attempt {attempts[1]}"
+    else:
+        raise AssertionError("accepted damaged Readout")
     framed_replay = [*pinned_frame, "--prompts", producer, "--replay-readout", rows, "--replay-inputs", jobs]
     assert generate(*framed_replay)["records"] == products["records"]
     # The publication directory appears only after both the report and Readout are ready.

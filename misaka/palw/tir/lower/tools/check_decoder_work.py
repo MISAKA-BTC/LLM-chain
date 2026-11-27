@@ -111,6 +111,26 @@ def check_descriptor(desc, expected_spec):
     return spec
 
 
+def check_readout_metadata(actual, desc, rows):
+    expected = {name: desc[name] for name in ("program_blake2b512", "tokenizer_id", "block", "layer", "node", "slot", "width")}
+    expected.update(profile="final-layer-carry0-per-decision-i32le-v1", rows=rows)
+    require(isinstance(actual, dict) and actual.keys() == expected.keys(), "Readout metadata fields mismatch")
+    for name, value in expected.items():
+        require(same_json(actual[name], value), f"Readout metadata mismatch at {name}")
+
+
+def check_work_fields(actual, expected, record, attempt):
+    location = f"record {record}, attempt {attempt}"
+    require(isinstance(actual, dict) and actual.keys() == expected.keys(), f"work fields mismatch at {location}")
+    for key, value in expected.items():
+        if key in ("counts", "roots"):
+            require(isinstance(actual[key], list) and len(actual[key]) == 4, f"invalid work {key} at {location}")
+            for name, observed, wanted in zip(("Input", "Answer", "Readout", "Trace"), actual[key], value):
+                require(same_json(observed, wanted), f"{name} {key[:-1]} mismatch at {location}")
+        else:
+            require(same_json(actual[key], value), f"work {key} mismatch at {location}")
+
+
 def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=None):
     threshold = None
     if fixed_target is not None:
@@ -123,7 +143,8 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
     frame, eos = desc["attempt_frame"], desc["eos"]
     seen = set()
     require(jobs["records"], "empty job batch")
-    for rec, job in zip(report["records"], jobs["records"], strict=True):
+    decision_rows = 0
+    for index, (rec, job) in enumerate(zip(report["records"], jobs["records"], strict=True)):
         text = job["attempt"]
         attempt = bytes.fromhex(text)
         require(len(attempt) == 32 and attempt.hex() == text and rec["attempt"] == text, "attempt mismatch")
@@ -138,7 +159,7 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
                 for lane in range(0, width, 64):
                     size = 4 * min(64, width - lane)
                     raw = stream.read(size)
-                    require(len(raw) == size, "truncated Readout")
+                    require(len(raw) == size, f"truncated Readout at record {index}, decision {decision}, lane {lane}")
                     if readout_hash is not None:
                         readout_hash.update(raw)
                     yield struct.pack("<II", decision, lane) + raw
@@ -153,10 +174,13 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
                          "ticket": ticket.hex(), "stop": "EOS" if stopped else "LIMIT"}
         if threshold is not None:
             winner = int.from_bytes(ticket, "big") < threshold
-            require(rec["work"].get("ticket_meets_target") is winner, "incorrect ticket comparison")
             expected_work.update(fixed_target_decimal=str(threshold), ticket_meets_target=winner)
-        require(same_json(rec["work"], expected_work), "work roots, ticket or fixed target mismatch")
+        check_work_fields(rec["work"], expected_work, index, text)
+        decision_rows += len(y)
     require(not stream.read(1), "trailing Readout")
+    if "readout" in report:
+        check_readout_metadata(report["readout"], desc, decision_rows)
+    return decision_rows
 
 
 def measure_readout(path, attempts, width):
@@ -225,8 +249,9 @@ def check_report(path, description, jobs, rows, spec, fixed_target=None, observe
                 observe(index, record)
 
     with rows.open("rb") as stream:
-        check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target, readout_hash)
+        decision_rows = check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target, readout_hash)
     require(same_json(reader.metadata["decoder_spec"], description), "reported decoder descriptor mismatch")
+    check_readout_metadata(reader.metadata.get("readout"), description, decision_rows)
     return reader.metadata
 
 

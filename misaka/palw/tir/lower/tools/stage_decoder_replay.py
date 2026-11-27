@@ -8,7 +8,7 @@ import struct
 import tempfile
 from pathlib import Path
 
-from check_decoder_work import check, check_descriptor, require, same_json
+from check_decoder_work import check, check_descriptor, check_readout_metadata, require
 from decoder_report import DecoderReport
 
 
@@ -34,7 +34,7 @@ def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_targe
     width = desc["width"]
     require(width > 0, "empty Readout width")
     metadata = reader.metadata["readout"]
-    require(same_json(metadata["rows"], rows) and same_json(metadata["width"], width), "batch Readout dimensions mismatch")
+    check_readout_metadata(metadata, desc, rows)
     count = len(record["generated"])
     single = {"decoder_spec": desc, "records": [record], "readout": dict(metadata, rows=count)}
     require(count <= desc["max_new_tokens"], "assigned answer exceeds decoder limit")
@@ -53,7 +53,10 @@ def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_targe
                 dst.write(block)
                 remaining -= len(block)
             dst.seek(0)
-            check(single, fixed_job, dst, spec, fixed_target)
+            try:
+                check(single, fixed_job, dst, spec, fixed_target)
+            except ValueError as error:
+                raise ValueError(f"source record {index}: {error}") from error
         (bundle / "report.json").write_text(json.dumps(single))
         (bundle / "jobs.json").write_text(json.dumps(fixed_job))
         bundle.rename(destination)
