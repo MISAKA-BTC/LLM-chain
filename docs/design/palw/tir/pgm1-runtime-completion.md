@@ -179,6 +179,19 @@ target/debug/palw-check-ticket-tile check-projection params.bin "$digest" "$atte
 
 SmolLM2 は 576 lane から語 504 の logit 533365432、Mixtral は 640 lane と 16 列の補正項から語 1174 の logit −83250127 を再計算し、Metal の記録と一致した。各系列で出力の 1 ビットを変えたケース、活性の 1 ビットを変えて元の出力を残したケースを作り、位置 Root・Trace Root・Ticket と関係する全開示を更新した。4 ケースすべてで終了コード 2 を得た。[計算値・記録値・資料サイズと測定条件](../../../evidence/palw/pgm1-common-runtime/output-projection-court.json)
 
+### 最終層の carry から投影直前の正規化を再計算する
+
+`activation-indices` は post block の入力 carry 0 を実際に書いた直前の block occurrence・ノードを解決する。層番号とスロットを含めて、同じ Ticket・同じ位置の carry 全体と、投影に渡す正規化済みベクトルの指定 lane を認証する。SmolLM2・Mixtral の整数プログラムでは carry の二乗和、平均と epsilon、固定小数点の逆平方根、lane ごとの乗算・丸め・clamp を参照評価する。他の入力を要求する計算は資料不足として終了する。
+
+```sh
+target/debug/palw-check-ticket-tile activation-indices program.bin "$digest" "$position" "$lane"
+# Panel の再実行で各 index を開き、最後の出力を norm.bin、それ以外を順に配列 carry に入れる。
+target/debug/palw-check-ticket-tile prepare-activation "$model" "$limit" "$eos" frame.bin "$digest" "$attempt" "$ticket" "$position" "$lane" norm-params.bin "${carry[@]}"
+target/debug/palw-check-ticket-tile check-activation norm-params.bin "$digest" "$attempt" "$ticket" "$position" "$lane" norm.bin "${carry[@]}"
+```
+
+最初の生成位置の lane 0 は SmolLM2 が −578、Mixtral が 563 で、Metal の記録に一致した。carry 側を 1 ビット変更して元の出力を残すと計算値はそれぞれ −646、559 になった。出力側だけの 1 ビット変更も両系列で検出した。変更したケースでは位置 Root、Trace Root、Ticket、各タイルの経路をすべて再構成した。検査資料は重み片・program・全タイルを合わせて 39,737／44,351 バイトだった。[正規化の実測値と各 Ticket](../../../evidence/palw/pgm1-common-runtime/final-activation-court.json)
+
 ### 入力埋め込みの局所算術検査
 
 `check-pre` は、pre block の第 1 carry を生成する TIR ノードを固定済みプログラムから選び、指定位置の最大 64 lane を参照評価器で再計算する。SmolLM2 と Mixtral の対象プログラムでは、入力 token で embedding とスケール値を引き、整数乗算、丸め付き除算、i32 範囲への clamp を行う。入力中の位置では Input Root、生成中の位置では直前の生成 token を Answer Root へ照合する。モデル重みを保有する側は、評価器が実際に参照したパラメータ片と inventory の経路を提出する。検査側は同じ decoder digest に固定された program・inventory と、Ticket に固定された Trace タイルを使う。

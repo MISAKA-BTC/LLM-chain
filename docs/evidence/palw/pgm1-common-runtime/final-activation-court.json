@@ -1,0 +1,108 @@
+{
+  "environment": "Apple M1 Max. Debug builds. One full Metal replay per model, 8 MiB device buffer budget, three Rayon threads alongside QF1 jobs. Checker timings are medians of five fresh model-free processes including file loading and path verification.",
+  "models": [
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "position": 101,
+      "tile_indices": [
+        5040,
+        5041,
+        5042,
+        5043,
+        5044,
+        5045,
+        5046,
+        5047,
+        5048,
+        5049
+      ],
+      "replay_seconds": 32.776,
+      "parameter_preparation_seconds": 0.882,
+      "parameter_material_bytes": 21795,
+      "tile_material_bytes": 17942,
+      "lane": 0,
+      "cases": [
+        {
+          "case": "original",
+          "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+          "result": "lane 0 computed -578 recorded -578",
+          "exit": 0,
+          "checker_median_ms": 10.698,
+          "ordered_openings_sha256": "983accaa957fadcf12a3e6497c40f8ab6cfcd2724c6c587b3af2e25c96ace1ce"
+        },
+        {
+          "case": "changed normalized activation",
+          "ticket": "6e913ad481c233ce714441698f6761a1c889f03f9dd81f5a1109fb5ef03d2e0d",
+          "result": "lane 0 computed -578 recorded -577",
+          "exit": 2,
+          "checker_median_ms": 10.984,
+          "ordered_openings_sha256": "9d99b35b5ccb217b638a1e0633d66bf1b8dab00f7c4133de0abd4628d5f47f7c"
+        },
+        {
+          "case": "changed final carry",
+          "ticket": "7377409c30cefb2b54046edfb445245189e9036f3a87dd8cca292d804fa8818f",
+          "result": "lane 0 computed -646 recorded -578",
+          "exit": 2,
+          "checker_median_ms": 10.46,
+          "ordered_openings_sha256": "5d5f5bc858dd3c3f8ed5280be2fb6060d388012b2b407be1a94e629d60458157"
+        }
+      ],
+      "parameter_material_sha256": "30d63d63478bb63bab98e2cfa0eb90bf859f5099280267afb96a570143e916c8"
+    },
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "position": 80,
+      "tile_indices": [
+        3256,
+        3257,
+        3258,
+        3259,
+        3260,
+        3261,
+        3262,
+        3263,
+        3264,
+        3265,
+        3266
+      ],
+      "replay_seconds": 9.608,
+      "parameter_preparation_seconds": 0.863,
+      "parameter_material_bytes": 24602,
+      "tile_material_bytes": 19749,
+      "lane": 0,
+      "cases": [
+        {
+          "case": "original",
+          "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+          "result": "lane 0 computed 563 recorded 563",
+          "exit": 0,
+          "checker_median_ms": 10.96,
+          "ordered_openings_sha256": "6b84f8ee62db4a979dea4ab4eade2cc5d5d6e339ee66d0d5c49f1c24068516a0"
+        },
+        {
+          "case": "changed normalized activation",
+          "ticket": "d4bd5bfdf33acf1ec0ce7562f76cb68165c8f940d1cd5f3f4c7c35a9c40a8739",
+          "result": "lane 0 computed 563 recorded 562",
+          "exit": 2,
+          "checker_median_ms": 11.084,
+          "ordered_openings_sha256": "a894a3a6f6933540e412a39167c14e46741ba4a77bd269a086a6b981c4f6b6ca"
+        },
+        {
+          "case": "changed final carry",
+          "ticket": "4f77a99278b1aa3f982e3446e26d1a01e51bd29db09653f5dc0b9292293c5866",
+          "result": "lane 0 computed 559 recorded 563",
+          "exit": 2,
+          "checker_median_ms": 10.714,
+          "ordered_openings_sha256": "40e505ef25b04208150fd5550798104033ff222f09424e1e9ac39ba4eec3ca86"
+        }
+      ],
+      "parameter_material_sha256": "a58f187f8c5bb159a2ac93f84afdd649cc698afd646fd692164e3d79e70c3aef"
+    }
+  ]
+}

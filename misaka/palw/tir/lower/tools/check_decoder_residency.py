@@ -187,6 +187,11 @@ def change_projection_lane(report, index, position, lane, byte=0):
     width = (len(raw)-24)//raw[23]
     assert 0 <= byte < width and 0 <= lane % 64 < raw[23]
     raw[24 + width*(lane % 64) + byte] ^= 1
+    return reseal_projection_openings(last, raw)
+
+
+def reseal_projection_openings(last, raw):
+    index = last["trace_opening"]["index"]
     nodes = {}
     altered = reseal_changed_tile(last, raw, changed_nodes=nodes)
     for proof in altered["trace_openings"]:
@@ -204,28 +209,34 @@ def change_projection_lane(report, index, position, lane, byte=0):
     return altered
 
 
-def check_projection_fixture(work, artifact, products, generate, replay_args, run):
+def check_post_fixture(work, artifact, products, generate, replay_args, run, stage):
     from export_ticket_tile import export, export_logit_program, select_opening
     checker = "palw-check-ticket-tile"
     desc = products["decoder_spec"]
     rec = products["records"][0]
     spec, attempt = desc["digest"], rec["attempt"]
-    position, token = len(rec["input_ids"])-1, rec["generated"][0]
-    program, frame, params = (work / ("projection." + name) for name in ["program", "frame", "params"])
+    position = len(rec["input_ids"])-1
+    lane = rec["generated"][0] if stage == "projection" else 0
+    program, frame, params = (work / (stage + "." + name) for name in ["program", "frame", "params"])
     program.write_bytes(export_logit_program(products, artifact))
     frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
-    indices = list(map(int, run(checker, "projection-indices", program, spec, position, token).stdout.split()))
+    indices = list(map(int, run(checker, f"{stage}-indices", program, spec, position, lane).stdout.split()))
     coords = [f"0,{position},{i}" for i in indices]
     multi = generate(*replay_args, *(arg for coord in coords for arg in ("--open-trace-tile", coord)))
-    files = [work / f"projection-{i}.bin" for i in indices]
-    for bad, report in [(False, multi), (True, change_projection_lane(multi, indices[-1], position, token))]:
+    files = [work / f"{stage}-{i}.bin" for i in indices]
+    first = select_opening(multi, coords[0])
+    wrong_layer = bytearray.fromhex(first["trace_opening"]["tile_hex"])
+    wrong_layer[9] ^= 1  # layer field in the authenticated TIR tile
+    cases = [(0, multi), (1, reseal_projection_openings(first, wrong_layer)),
+             (2, change_projection_lane(multi, indices[-1], position, lane))]
+    for status, report in cases:
         for path, coord in zip(files, coords, strict=True):
             path.write_bytes(export(select_opening(report, coord)))
-        q = [spec, attempt, report["records"][0]["work"]["ticket"], position, token]
-        if not bad:
-            run(checker, "prepare-projection", artifact, desc["max_new_tokens"], "none", frame, *q, params, *files[:-1])
-        cmd = [checker, "check-projection", params, *q, files[-1], *files[:-1]]
-        assert run(*cmd, should_pass=not bad).returncode == (2 if bad else 0)
+        q = [spec, attempt, report["records"][0]["work"]["ticket"], position, lane]
+        if status == 0:
+            run(checker, f"prepare-{stage}", artifact, desc["max_new_tokens"], "none", frame, *q, params, *files[:-1])
+        cmd = [checker, f"check-{stage}", params, *q, files[-1], *files[:-1]]
+        assert run(*cmd, should_pass=status == 0).returncode == status
         assert run(*cmd[:-1], should_pass=False).returncode == 1
     original = params.read_bytes()
     params.write_bytes(original[:-1])
@@ -582,7 +593,8 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     if ticket_tiles:
         from export_ticket_tile import export
         check_greedy_fixture(work, artifact, products, generate, framed_replay, run)
-        check_projection_fixture(work, artifact, products, generate, framed_replay, run)
+        for stage in ["projection", "activation"]:
+            check_post_fixture(work, artifact, products, generate, framed_replay, run, stage)
         path = work / "ticket-tile.bin"
         positions = second["trace_positions"]
         for position, index in [(0, 0), (len(positions)-1, positions[-1]["readout_first_tile"])]:
