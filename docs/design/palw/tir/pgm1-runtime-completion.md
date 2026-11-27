@@ -59,6 +59,8 @@ M1 Max・Metal heap 8 MiB で 2 入力・計 8 位置の全語彙 logits を照�
 
 `--metal-shared-weights` を指定すると、同じ入力列の中で Metal が専用ホストページの登録を再利用する。登録は GPU の既存予算に計上し、入力列の処理を抜けると解放する。M1 Max・8 MiB の Metal 予算で、各 2 入力・8 位置の全語彙 logits が CPU と一致した。ページ登録の再利用は SmolLM2-135M で 1,678 回、日本語 Mixtral で 342 回。終了時の登録と GPU 履歴の保持量は両方とも 0 B だった。[GPU の予約・コピー・再利用と logits の照合](../../../evidence/palw/pgm1-common-runtime/metal-record-registrations.json)
 
+入力列内で登録を再利用する Metal Panel で、SmolLM2 と日本語 Mixtral の固定採掘入力各 1 件を再実行した。CPU 原本の全位置・生成列・Readout・四 Root・Ticket と一致し、別プロセスのモデル非保有検査器で両件の End を照合した。[GPU 予算・保持量と claim ごとの照合結果](../../../evidence/palw/pgm1-common-runtime/registered-framed-panel.json)
+
 共有ページを使う Metal Panel で、固定済みの CPU 原本から両系列 1 件ずつの HEX64 採掘入力を独立再実行した。どちらも全位置の Trace、生成列、Readout、四 Root・Ticket が一致し、別プロセスがモデル重みなしで End を検査した。[モデル別の Ticket・開示サイズ・転送量](../../../evidence/palw/pgm1-common-runtime/metal-shared-framed-panel.json)
 
 SSD から繰り返し読む投影行は `--projection-cache-bytes` で重み予算内に保持できる。モデルを開いて各重みを認証する走査中に、保持可能な完全な行をコピーする。固定の常駐重み、選択 expert の領域、読み込み中の領域、ステージングを先に確保するため、指定したキャッシュ上限に対して実際の割当がゼロになる場合もある。候補試験は CPU 生成側と Panel にそれぞれ `--producer-projection-cache-bytes`・`--panel-projection-cache-bytes` を指定できる。
