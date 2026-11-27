@@ -50,6 +50,8 @@ pub struct RunProgress {
     pub host_quote_bytes: u64,
     pub host_reserved_bytes: u64,
     pub trace_spool_bytes: u64,
+    /// Last observed body spool, including physical allocation at reservation.
+    pub trace_spool: Option<super::trace::TraceSpoolUsage>,
     /// Producer indexing of numerical records after Stop fixes the tree geometry.
     pub body_index: Option<BodyIndexProgress>,
     /// Cumulative pager operations, including work performed by failed attempts.
@@ -68,6 +70,11 @@ pub(super) struct Progress<'a> {
 }
 
 impl Progress<'_> {
+    pub(super) fn observe_spool(&mut self, trace: &super::Trace) {
+        self.state.trace_spool = trace.spool_usage();
+        self.state.trace_spool_bytes = self.state.trace_spool.map_or(0, |s| s.written_bytes);
+    }
+
     pub(super) fn record(&mut self, phase: RunPhase) {
         self.state.phase = phase;
         if let Some(observer) = self.observer {
@@ -102,6 +109,7 @@ impl<'a> LocalInstance<'a> {
                 host_quote_bytes: 0,
                 host_reserved_bytes: 0,
                 trace_spool_bytes: 0,
+                trace_spool: None,
                 body_index: None,
                 kv_spill: None,
                 cpu_retry: None,
@@ -142,6 +150,15 @@ mod tests {
             events.lock().unwrap().push((*state, reason.map(ToOwned::to_owned)));
         });
         let original = instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None).unwrap();
+        {
+            let events = events.lock().unwrap();
+            let first = events.iter().find_map(|(s, _)| s.trace_spool).unwrap();
+            let last = events.last().unwrap().0.trace_spool.unwrap();
+            assert_eq!(first.reserved_bytes, last.reserved_bytes);
+            assert!(first.written_bytes < last.written_bytes && last.written_bytes <= last.reserved_bytes);
+            assert_eq!(last.written_bytes, original.spool.unwrap().written_bytes);
+            assert!(events.iter().all(|(s, _)| s.trace_spool_bytes == s.trace_spool.map_or(0, |v| v.written_bytes)));
+        }
         let request = TraceRequest { context_digest: id, answer_len: original.answer.tokens.len() as u32, open: None };
         events.lock().unwrap().clear();
         let expected = OriginalExpectation { ticket: original.ticket, trace_count: Some(original.roots[3].count() + 1) };
@@ -162,6 +179,7 @@ mod tests {
             assert_eq!(result.is_ok(), matching);
             let events = events.lock().unwrap();
             let (state, reason) = events.last().unwrap();
+            assert!(events.iter().all(|(s, _)| s.trace_spool.is_none()));
             assert!(state.root_sealed && !state.material_durable);
             assert_eq!(state.host_reserved_bytes, 0);
             if matching {

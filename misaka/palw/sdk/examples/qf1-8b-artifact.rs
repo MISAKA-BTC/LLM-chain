@@ -775,6 +775,11 @@ fn replay(
                 "cpu_retry_position": state.cpu_retry.map(|r| r.position),
                 "cpu_retry_reason": state.cpu_retry.map(|r| format!("{:?}", r.reason)), "reason": error,
             });
+            row["trace_spool"] = json!(state.trace_spool.map(|s| json!({
+                "reserved_bytes": s.reserved_bytes, "written_bytes": s.written_bytes,
+                "file_backed": s.file_backed, "shares_retained_records": s.shares_retained_records,
+                "allocated_file_bytes_at_reservation": s.allocated_file_bytes
+            })));
             row["process_gemv_aliased_weight_bytes"] = json!(heap.as_ref().map(|s|s.gemv_aliased_weight_bytes));
             if let Some(p) = projection {
                 row["wgpu_projection_transfers"] = projection_transfers(p);

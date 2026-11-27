@@ -421,7 +421,11 @@ For longer generations on Linux and macOS, a file-backed spool uses the
 prefix of the preallocated retained `records` file. After Stop, the producer
 rereads the written prefix, checks its digest, builds the tree and writes its
 offsets and index levels. It appends the terminal records at the verified end
-of the body. The result reports `spool_shares_retained_records` and charges
+of the body. Progress events report the most recently observed spool under
+`trace_spool`, including its logical reservation, committed writes, storage
+type and additional filesystem allocation observed at reservation. The final
+event keeps this snapshot after the temporary handle closes. Direct trace
+construction has no spool and reports null. The result reports `spool_shares_retained_records` and charges
 the file's allocation once under retention. An incomplete generation is
 discarded if the checksum fails. [Retained body storage comparison](../../../evidence/palw/pgm1-qf1-runtime/retained-body-spool.json)
 

@@ -378,8 +378,8 @@ impl Trace {
         Ok(trace)
     }
 
-    pub(super) fn written_spool_bytes(&self) -> u64 {
-        self.buffered.as_ref().map_or(0, |s| s.usage().written_bytes)
+    pub(super) fn spool_usage(&self) -> Option<TraceSpoolUsage> {
+        self.buffered.as_ref().map(BodySpool::usage).or(self.spool_usage)
     }
 
     pub(super) fn buffer_reservation(&self, can_retry: bool) -> u64 {

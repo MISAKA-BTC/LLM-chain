@@ -489,6 +489,7 @@ impl<'a> LocalInstance<'a> {
         self.control.check()?;
         if let Some(trace) = trace.as_deref_mut() {
             trace.open_spool(prompt)?;
+            progress.observe_spool(trace);
         }
         let pager = self
             .kv_spill
@@ -522,7 +523,7 @@ impl<'a> LocalInstance<'a> {
                 if result.is_ok() {
                     if let (Some(records), Some(t)) = (records, trace.as_deref_mut()) {
                         records.publish(t)?;
-                        progress.state.trace_spool_bytes = t.written_spool_bytes();
+                        progress.observe_spool(t);
                     }
                     progress.state.position_committed = exec.pos();
                     progress.record(RunPhase::Prefill);
@@ -539,7 +540,7 @@ impl<'a> LocalInstance<'a> {
             for &id in ids {
                 trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device, &self.control, progress)?;
                 progress.state.position_committed = exec.pos();
-                progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
+                if let Some(t) = trace.as_deref() { progress.observe_spool(t); }
                 progress.record(RunPhase::Prefill);
             }
         }
@@ -584,7 +585,7 @@ impl<'a> LocalInstance<'a> {
             let first = *first_commit.get_or_insert(committed);
             progress.state.output_tokens_committed = tokens.len() as u32;
             progress.state.position_committed = exec.pos();
-            progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
+            if let Some(t) = trace.as_deref() { progress.observe_spool(t); }
             progress.record(RunPhase::Decision);
             if palw_qf1::is_eos(token) || tokens.len() == limit as usize {
                 break (first, committed);

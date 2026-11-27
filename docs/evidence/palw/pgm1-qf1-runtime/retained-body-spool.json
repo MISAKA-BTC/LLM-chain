@@ -65,5 +65,50 @@
     43323,
     104666,
     44982
-  ]
+  ],
+  "live_progress": {
+    "scope": "Independent QF1 8B producers using the same four input IDs and two decisions as projection-io-plan.json. Both matched the four reference roots and Ticket. Allocated bytes count only the additional spool file.",
+    "cases": [
+      {
+        "retained": false,
+        "first_phase": "prefill",
+        "first": {
+          "allocated_file_bytes_at_reservation": 14442496,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": false,
+          "written_bytes": 235
+        },
+        "last": {
+          "allocated_file_bytes_at_reservation": 14442496,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": false,
+          "written_bytes": 14439079
+        },
+        "trace_count": 91752,
+        "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210"
+      },
+      {
+        "retained": true,
+        "first_phase": "prefill",
+        "first": {
+          "allocated_file_bytes_at_reservation": 0,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": true,
+          "written_bytes": 235
+        },
+        "last": {
+          "allocated_file_bytes_at_reservation": 0,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": true,
+          "written_bytes": 14439079
+        },
+        "trace_count": 91752,
+        "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210"
+      }
+    ]
+  }
 }
