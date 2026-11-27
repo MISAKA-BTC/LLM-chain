@@ -298,7 +298,7 @@ class DevnetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_snapshot.stopped', return_value={'profile': 'tfo3'}):
             home = Path(tmp) / 'home'
             home.mkdir()
-            for name in ('validator-state.json', 'validator-state.precommits.json', 'slot.tb1-exposure'):
+            for name in ('validator-state.json', 'validator-state.precommits.json', 'palw-round-last-signed', 'slot.tb1-exposure'):
                 with self.subTest(name=name):
                     journal = home / name
                     journal.write_bytes(b'original')

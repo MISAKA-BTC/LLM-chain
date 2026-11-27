@@ -477,7 +477,7 @@ def check_signing_history(home, files):
 
     for directory, _, names in os.walk(home, followlinks=False, onerror=fail):
         for name in names:
-            if name not in ('validator-state.json', 'validator-state.precommits.json') and not name.endswith('.tb1-exposure'):
+            if name not in ('validator-state.json', 'validator-state.precommits.json', 'palw-round-last-signed') and not name.endswith('.tb1-exposure'):
                 continue
             path = Path(directory) / name
             key = str(path.relative_to(home))
