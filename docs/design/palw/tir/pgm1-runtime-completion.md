@@ -278,6 +278,10 @@ CLI の終了コードは一致が 0、資料不足・別試行・別 token 等�
 M1 Max で実重みの SmolLM2 と Mixtral を各一回ずつ、CPU で生成し Metal で再実行した。両役割で 2 位置処理後に SIGINT を送ると、3.42～9.87 ms で終了し、公開先と一時ディレクトリは残らなかった。同じ公開先で先頭から再試行し、常駐 KV で記録した四 Root・Ticket・Readout と照合した。KV ファイルの実割当は Dense が 2,514,944 バイト、MoE が 901,120 バイト。CPU 生成と Panel 再実行の所要時間はそれぞれ Dense が 46.07 秒と 33.95 秒、MoE が 23.78 秒と 32.44 秒だった。同じ実機で QF1 も実行中の測定である。[ジョブ別の計測値と条件](../../../evidence/palw/pgm1-common-runtime/managed-file-kv.json)
 
 
+一時 KV ファイルを使う worker に `--scratch-pool-directory DIR --scratch-pool-bytes TOTAL` を指定すると、QF1 と同じ台帳で一時ファイルの論理バイト数を制限できる。各レコードは実入力長・生成上限・モデルの KV 形状から必要量を求め、ファイル作成前に予約する。レコードの終了で予約を解放し、完了済みレコードの復元では新規予約を消費しない。ファイルシステムでの実割当はブロックサイズに依存するため別に測定する。
+
+SmolLM2 生成の 2,511,360 バイトと Mixtral Panel の 901,120 バイトで合計 3,412,480 バイトの枠を使い切り、3 番目のジョブを空き 0 で拒否した。生成側の強制終了後に再予約でき、両ジョブの全レコードが CPU の記録に一致した。台帳ロックを保持した試験では 5 秒の期限で未公開のまま終了した。[論理量・実割当・期限と Ticket](../../../evidence/palw/pgm1-common-runtime/scratch-pool-jobs.json)
+
 同じ GPU を使う複数の worker は、各ジョブの `--metal-buffer-bytes N` と共に、同じ管理ディレクトリと合計容量を `--device-pool-directory DIR --device-pool-bytes TOTAL` で指定できる。モデルを開く前に N バイトを予約する。容量を超えるジョブには要求量・空き・合計を返す。この枠が扱うのは参加プロセスが管理するデバイスバッファであり、GPU 全体の実測使用量は別に記録する。
 
 M1 Max の 16 MiB 枠で SmolLM2 の生成と日本語 Mixtral の Panel が各 8 MiB を同時に予約した。3 番目の 8 MiB は空き 0 で拒否された。生成側を強制終了し、同じ出力先で再実行すると未使用になった予約は回収され、両ジョブの全レコードが CPU の記録と一致した。台帳を別プロセスがロックしている場合も 300 ms の期限で終了し、途中の結果は公開されなかった。[各ジョブの Ticket・Metal 使用量・期限の実測](../../../evidence/palw/pgm1-common-runtime/device-pool-jobs.json)

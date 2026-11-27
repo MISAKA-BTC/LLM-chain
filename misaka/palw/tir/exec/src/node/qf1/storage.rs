@@ -11,21 +11,11 @@ pub(super) fn reserve_disk(
     bytes: u64,
     control: &super::RunControl,
 ) -> std::io::Result<tempfile::NamedTempFile> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use crate::shared_pool::ledger::SharedBudget;
-        let control = control.clone();
-        SharedBudget::open_named(directory, ledger, capacity.get(), Some(std::sync::Arc::new(move || control.check())), None)?
-            .reserve(bytes)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (directory, ledger, capacity, bytes, control);
-        Err(std::io::Error::other("shared disk reservations require Linux or macOS"))
-    }
+    let control = control.clone();
+    crate::shared_pool::reserve_named(directory, ledger, capacity, bytes, Some(std::sync::Arc::new(move || control.check())))
 }
 
-pub(super) const SCRATCH_POOL: &str = "pgm1-scratch-pool-v1";
+pub(super) use crate::shared_pool::SCRATCH_POOL;
 pub(super) const RETAINED_POOL: &str = "pgm1-retained-pool-v1";
 pub(super) const RETAINED_LEASE: &str = ".qf1-retained-quota-v1";
 

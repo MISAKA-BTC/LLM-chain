@@ -97,6 +97,12 @@ struct Args {
     /// Reserve an individual temporary KV file for each record within this disk budget.
     #[arg(long,requires_all=["publish_job","kv_host_bytes"])]
     kv_disk_bytes: Option<u64>,
+    /// Directory for workers sharing a scratch-file quota (also used by QF1).
+    #[arg(long, requires_all = ["kv_disk_bytes", "scratch_pool_bytes"])]
+    scratch_pool_directory: Option<PathBuf>,
+    /// Total logical bytes that participating workers may reserve for temporary files.
+    #[arg(long, requires = "scratch_pool_directory")]
+    scratch_pool_bytes: Option<std::num::NonZeroU64>,
     /// Budget for the pager's live history windows and checksums.
     #[arg(long, requires = "kv_disk_bytes")]
     kv_host_bytes: Option<u64>,
@@ -635,6 +641,9 @@ fn run_loaded(
         let exists = cached.as_ref().map(|(path, _)| path.try_exists()).transpose().map_err(|e| e.to_string())?.unwrap_or(false);
         #[cfg(feature = "node-runtime")]
         let reuse = exists && !selected && !a.open_trace_tile.iter().any(|&[r, _, _]| r as usize == record);
+        // Drop the scratch lease after the executor closes its private KV file.
+        #[cfg(feature = "node-runtime")]
+        let _scratch_lease;
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let mut exec = DecoderSession::new(exec);
@@ -647,6 +656,17 @@ fn run_loaded(
                 .checked_add(a.new_tokens.saturating_sub(1))
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or("KV position count overflow")?;
+            if let (Some(directory), Some(capacity)) = (&a.scratch_pool_directory, a.scratch_pool_bytes) {
+                let kv = misaka_palw_tir_exec::node::qf1::kv_spill_capacity(plan, positions).map_err(|e| e.to_string())?;
+                let signal = control.clone();
+                _scratch_lease = misaka_palw_tir_exec::shared_pool::reserve_scratch(
+                    directory,
+                    capacity,
+                    kv.disk_bytes,
+                    std::sync::Arc::new(move || signal.check()),
+                )
+                .map_err(|e| format!("KV scratch reservation: {e}"))?;
+            }
             exec = exec
                 .with_file_kv(positions, host, disk, &|| {
                     control.check().map_err(|e| misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Operand, e))
@@ -928,6 +948,9 @@ fn run_loaded(
     #[cfg(feature = "node-runtime")]
     if a.kv_disk_bytes.is_some() {
         report["file_kv"] = serde_json::json!(kv_usage);
+        if let Some(capacity) = a.scratch_pool_bytes {
+            report["scratch_pool_capacity_bytes"] = capacity.get().into();
+        }
     }
     if opened.len() != a.open_trace_tile.len() {
         return Err("selected trace position outside replay".into());

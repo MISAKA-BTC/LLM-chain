@@ -42,13 +42,35 @@ pub fn reserve_device_checked(
     bytes: u64,
     check: Option<AdmissionCheck>,
 ) -> std::io::Result<impl Send + Sync + use<>> {
+    reserve_named(directory, "pgm1-device-pool-v1", capacity, bytes, check)
+}
+
+pub(crate) const SCRATCH_POOL: &str = "pgm1-scratch-pool-v1";
+
+/// Reserve logical scratch-file bytes in the same ledger used by QF1 jobs.
+pub fn reserve_scratch(
+    directory: &std::path::Path,
+    capacity: std::num::NonZeroU64,
+    bytes: u64,
+    check: AdmissionCheck,
+) -> std::io::Result<impl Send + Sync + use<>> {
+    reserve_named(directory, SCRATCH_POOL, capacity, bytes, Some(check))
+}
+
+pub(crate) fn reserve_named(
+    directory: &std::path::Path,
+    name: &str,
+    capacity: std::num::NonZeroU64,
+    bytes: u64,
+    check: Option<AdmissionCheck>,
+) -> std::io::Result<tempfile::NamedTempFile> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        ledger::SharedBudget::open_named(directory, "pgm1-device-pool-v1", capacity.get(), check, None)?.reserve(bytes)
+        ledger::SharedBudget::open_named(directory, name, capacity.get(), check, None)?.reserve(bytes)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (directory, capacity, bytes, check);
-        Err::<(), _>(std::io::Error::other("shared GPU reservations require Linux or macOS"))
+        let _ = (directory, name, capacity, bytes, check);
+        Err(std::io::Error::other("shared reservations require Linux or macOS"))
     }
 }

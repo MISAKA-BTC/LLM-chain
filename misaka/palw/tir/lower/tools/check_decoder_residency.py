@@ -387,7 +387,9 @@ def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, 
         finally:
             os.close(fd)
         cached = work / f"reused-{role}"
-        success = run(worker, *batch, "--batch-checkpoint-bytes", budget, "--publish-job", cached)
+        # Cache-only replay needs no scratch allocation, even for multiple records.
+        success = run(worker, *batch, "--batch-checkpoint-bytes", budget, "--publish-job", cached,
+                      "--scratch-pool-directory", work, "--scratch-pool-bytes", 1)
         assert success.stderr.count("restored batch record=") == 2
         report = json.loads((cached / "report.json").read_bytes())
         assert report["records"] == expected and report["file_kv"] == [{"restored_complete_record": True}]*2
@@ -599,7 +601,16 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
                   "--replay-readout", published / "readout.i32le", "--publish-job", panel]
     assert "output byte budget exceeded" in run(worker, *replay_job, "--output-budget-bytes", 1, should_pass=False).stderr
     assert not panel.exists()
-    run(worker, *replay_job)
+    # Sequential records reuse a scratch quota sized for the largest file.
+    scratch = work / "scratch-pool"
+    scratch.mkdir()
+    largest = max(kv["file_bytes"] for kv in sealed["file_kv"])
+    small = run(worker, *replay_job, "--scratch-pool-directory", scratch, "--scratch-pool-bytes", largest - 1, should_pass=False)
+    assert "scratch pool requested" in small.stderr and not panel.exists()
+    scratch = work / "scratch-exact"
+    scratch.mkdir()
+    run(worker, *replay_job, "--scratch-pool-directory", scratch, "--scratch-pool-bytes", largest)
+    assert json.loads((panel / "report.json").read_bytes())["scratch_pool_capacity_bytes"] == largest
     assert sorted(p.name for p in panel.iterdir()) == ["report.json"]
     assert json.loads((panel / "report.json").read_bytes())["records"] == products["records"]
     for host, disk in [(0, 1 << 20), (1 << 20, 0)]:
