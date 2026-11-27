@@ -82,6 +82,7 @@ P0の残件は既存VM生成経路の予約への接続、保存理由・復元�
 ### Step 1（Round 22）進行中
 
 - `73cd62cf6` で、選択親における廃止審査の読取り結果に、取消対象の採掘権をclaimごとに追加した。元の資金outpoint、quantum総数、使用済みindex、未発行予算残額を同じ台帳行から照合する。モデル別予算がある場合は対象モデルの一致も要求する。2個のquantumのうち枝Aでは0、枝Bでは1を実際のreceipt遷移で消費し、残数と未発行額が等しくても取消対象が入れ替わることを確認した。下記のcargo設定で `-p kaspa-consensus-core --lib bmr1 -- --test-threads=1`（evm指定なし）を実行。11件成功、0.48秒、終了コード0。これは未発行権利の特定までで、発行済み現金またはPOSITIONの消却額へは算入しない。終端での取消・実escrowの消却・巻戻しは残る。
+- `1fb1582d2` は廃止審査中のreceiptをindexごとに判定する。2個のうち0は支払済み、1は未使用の親状態で、通常受付と状態遷移の双方が0を `QuantumAlreadySpent`、1を審査保留、2を `QuantumOutOfRange` と判定した。上記と同じcoreのBMR1試験11件、0.48秒、終了コード0。S3の追加起動は0件。reorgの容量不足を保存原本の読取前に拒否する回帰試験も追加（`f792e675c`、登録・reorg関連26件、終了コード0）。
 
 - `3c268dcf5` で隔離profileの恒久廃止専用票 `BMR1RT01` の組立と検証を接続した。署名はnetwork・genesis・権限roster、開始case・期限、モデルとartifact、選択親とstate root、次のsequence、lot残高、市場残高、未使用receiptの集合と上限、全額burn・BFT報酬0の方針に結合する。登録モデルとgenesisモデルのcase開始後、選択状態から票を再構成し、4席中3席のYESを確認した。2席、開始用署名、期限到達、異なる親・root・lot額、別の制御carrierとの同居を拒否した。下記cargo設定のfilterは `common_model_registration_creates_one_market`。測定参照あり・なしの2件が9.22秒で成功、終了コード0。廃止票を収録したブロックでの原資別escrow照合、原子burn、RETIREDへの遷移・巻戻しは未接続。
 
