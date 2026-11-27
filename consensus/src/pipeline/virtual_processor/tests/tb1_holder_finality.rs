@@ -2635,6 +2635,14 @@ async fn exercise_prepared_exec_certificate(
         if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").is_some() {
             use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::public_end_material_request;
+            let funding = if std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some() {
+                let payment = material_process::fund_roles(node);
+                let id = payment.id();
+                let template = stable_panel::heartbeat_with_transactions(node, new_miner_data(), vec![payment]);
+                let block = node.take(template, "fund public material requester").await;
+                await_certificate_fixture_checkpoint(node, &block.header).await;
+                Some(id)
+            } else { None };
             let tip = node.api().get_sink();
             let record = PublicEndRecord::End;
             let key = record.request_key(original);
@@ -2666,8 +2674,29 @@ async fn exercise_prepared_exec_certificate(
             *invalid[0].last_mut().unwrap() ^= 1;
             let txs = stable_panel::evidence_transactions(node, invalid);
             assert!(read_marker(&stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)).is_none());
-            let txs = stable_panel::evidence_transactions(node, packets.clone());
-            let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+            let mut resident_answer = None;
+            let template = if let Some(id) = funding {
+                use kaspa_consensus_core::tx::TransactionOutpoint;
+                let assignment = material_process::Assignment { points: [0, 1].map(|index| TransactionOutpoint::new(id, index)), disclosure: None };
+                let block = if std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_ANSWER").is_some() {
+                    let responder = material_process::Assignment { points: [2, 3].map(|index| TransactionOutpoint::new(id, index)),
+                        disclosure: Some((original, &retained, false)) };
+                    let [request, answer] = material_process::deliver(node, key, [assignment, responder]).await;
+                    resident_answer = Some(answer);
+                    request
+                } else {
+                    let [request] = material_process::deliver(node, key, [assignment]).await;
+                    request
+                };
+                let txs = material_process::verified_pair(node, &block, material_process::REQUEST_PAYER);
+                assert_eq!([&txs[0].payload, &txs[1].payload], [&packets[0], &packets[1]]);
+                node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(block.header.timestamp);
+                stable_panel::arm(node);
+                block
+            } else {
+                let txs = stable_panel::evidence_transactions(node, packets.clone());
+                stable_panel::heartbeat_from_pool(node, &pool, txs)
+            };
             assert!(read_marker(&template).is_some());
             let opened = node.take(template, "shared public End request without a seat").await;
             let (_, pending) = node.chain.tip_state();
@@ -2678,6 +2707,36 @@ async fn exercise_prepared_exec_certificate(
             assert!(public_end_material_request(node.api().as_ref(), opened.hash(), original, record).unwrap().is_none());
             let retry = stable_panel::evidence_transactions(node, packets);
             assert!(read_marker(&stable_panel::heartbeat_with_transactions(node, new_miner_data(), retry)).is_none());
+            if let Some(answer) = resident_answer {
+                let txs = material_process::verified_pair(node, &answer, material_process::ANSWER_PAYER);
+                let expected = kaspa_consensus_core::palw_tb1::panel_material::encode_material_reply(key, &end, &end_path).unwrap();
+                assert_eq!(txs[0].payload, expected);
+                node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(answer.header.timestamp);
+                stable_panel::arm(node);
+                let answered = node.take(answer, "resident provider answers public End request").await;
+                let (_, supplied_state) = node.chain.tip_state();
+                assert_eq!(supplied_state.qf1_answered_trace_opening(original, &answered, 1), Some((end.as_slice(), end_path.as_flattened())));
+                let api = node.api().as_ref();
+                let branch = inputs.derive_native_at_parent(api, &supplied_state, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+                let filings = branch.public_end_refutation_from_history(api, &supplied_state, original, 4).unwrap();
+                let txs = stable_panel::evidence_transactions(node, filings);
+                let pool = stable_panel::panel_mempool(node);
+                let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+                assert!(read_marker(&template).is_some());
+                let case = node.take(template, "file refutation from the two public answers").await;
+                pool.handle_new_block_transactions(node.api().as_ref(), case.header.daa_score, &case.transactions).unwrap();
+                let (_, pending) = node.chain.tip_state();
+                assert!(pending.qf1_terminal_blocks_award(original));
+                let api = node.api().as_ref();
+                let branch = inputs.derive_native_at_parent(api, &pending, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+                let request = branch.public_terminal_verdict_request(api, &pending, original, case.hash()).unwrap();
+                let txs = stable_panel::evidence_transactions(node, [request]);
+                let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+                let decision = node.take(template, "rule on public End material from resident provider").await;
+                assert_eq!(node.chain.tip_state().1.qf1_court_outcome(original), Some(Qf1CourtOutcome::Refuted));
+                peer_log!("QF1 Court refuted Original from resident material delivery: {}", decision.hash());
+                return;
+            }
             accept_court_deadline(node, original, Qf1CourtOutcome::Unverified, None).await;
             return;
         }

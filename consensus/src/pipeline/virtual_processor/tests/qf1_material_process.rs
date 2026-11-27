@@ -79,6 +79,9 @@ fn configure(node: &Rig, root: &Path, actor: Hash64, assignment: &Assignment<'_>
             "retry_from_change": retry, "discover_original": !retry
         }]);
         ANSWER_PAYER
+    } else if node.config.params.private_qf1_public_material() {
+        fees["panel_material"] = serde_json::json!({"outpoints": outpoints, "end_record": true, "public_request": true});
+        REQUEST_PAYER
     } else {
         let seed = [[91; 32], [92; 32], [93; 32]]
             .into_iter()

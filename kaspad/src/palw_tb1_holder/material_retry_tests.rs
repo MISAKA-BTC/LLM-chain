@@ -156,7 +156,7 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
         0,
         false,
     );
-    let actor = actor_id(&fees.panel_material.as_ref().unwrap().seat.verification_key);
+    let actor = actor_id(&fees.panel_material.as_ref().unwrap().seat.as_ref().unwrap().verification_key);
     let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
     body[24..32].copy_from_slice(&5u64.to_le_bytes());
     let original = Qf1OriginalCarrier { body: &body, signature: &[0; 3309] }.encode();

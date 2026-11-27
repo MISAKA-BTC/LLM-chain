@@ -26,6 +26,8 @@ struct Funding {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PanelMaterialFunding {
+    #[serde(default)]
+    public_request: bool,
     original: Option<kaspa_consensus_core::Hash64>,
     outpoints: [String; 2],
     end_record: bool,
@@ -60,7 +62,7 @@ pub(super) enum MaterialTask {
 struct PanelMaterial {
     spec: PanelMaterialFunding,
     points: [TransactionOutpoint; 2],
-    seat: MLDSA65KeyPair,
+    seat: Option<MLDSA65KeyPair>,
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     deferred_draw: bool,
     scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
@@ -187,7 +189,7 @@ impl ReadyFees {
                     return Err(invalid("PANEL retry funding requires a named Original"));
                 }
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
-                let seat = ml_dsa_65::generate_key_pair(read_key(&root.join("panel-material.seed"))?);
+                let seat = if spec.public_request { None } else { Some(ml_dsa_65::generate_key_pair(read_key(&root.join("panel-material.seed"))?)) };
                 Ok(PanelMaterial { spec, points, seat, retry_inputs: None, scan: None, deferred_draw: false })
             })
             .transpose()?;
@@ -369,7 +371,6 @@ impl ReadyFees {
             _ if plan.spec.retry_from_change => None,
             _ => return Ok(None),
         };
-        let actor = actor_id(&plan.seat.verification_key);
         // A completed scan stays idle until a new selected tip. A partial scan
         // resumes on the same tip; every signed draw is also checked by slot.
         let after = match plan.scan {
@@ -380,32 +381,55 @@ impl ReadyFees {
                 None
             }
         };
-        let page = native.palw_qf1_material_duties(tip, actor, after, 64)?;
-        let Some(draw) = page.draws.iter().find(|draw| plan.spec.original.is_none_or(|id| id == draw.original)) else {
-            // A peer may resupply a missing body without advancing the sink.
-            // Finish this pass before revisiting skipped draws on the next tick.
-            plan.scan = if plan.deferred_draw && page.next_after.is_none() { None } else { Some((tip, page.next_after)) };
-            return Ok(None);
-        };
-        let opening = if plan.spec.end_record { EndOpening::End } else { EndOpening::LastReadoutChunk };
-        // Deterministic ML-DSA signing lets a restarted seat recognize the
-        // same pending transaction while its paired input is still available.
-        let (packet, reference) = match end_material_request_for_draw(native, tip, draw, opening, &plan.seat, [0; 32]) {
-            Ok(pair) => pair,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
-                // A pruned Original must not starve other eligible seats on this tip.
-                plan.deferred_draw = true;
-                plan.scan = Some((tip, Some(draw.original)));
+        let (original_block, [packet, reference]) = if let Some(seat) = &plan.seat {
+            let actor = actor_id(&seat.verification_key);
+            let page = native.palw_qf1_material_duties(tip, actor, after, 64)?;
+            let Some(draw) = page.draws.iter().find(|draw| plan.spec.original.is_none_or(|id| id == draw.original)) else {
+                // A peer may resupply a missing body without advancing the sink.
+                // Finish this pass before revisiting skipped draws on the next tick.
+                plan.scan = if plan.deferred_draw && page.next_after.is_none() { None } else { Some((tip, page.next_after)) };
                 return Ok(None);
+            };
+            let opening = if plan.spec.end_record { EndOpening::End } else { EndOpening::LastReadoutChunk };
+            // Deterministic ML-DSA signing lets a restarted seat recognize the
+            // same pending transaction while its paired input is still available.
+            let (packet, reference) = match end_material_request_for_draw(native, tip, draw, opening, seat, [0; 32]) {
+                Ok(pair) => pair,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
+                    // A pruned Original must not starve other eligible seats on this tip.
+                    plan.deferred_draw = true;
+                    plan.scan = Some((tip, Some(draw.original)));
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            };
+            (draw.original_block, [packet, reference.encode().to_vec()])
+        } else {
+            use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
+            use misaka_palw_remote::tb1_exposure::exec_input::material_request::public_end_material_request;
+            let record = if plan.spec.end_record { PublicEndRecord::End } else { PublicEndRecord::LastChunk };
+            let (claims, next) = native.palw_qf1_live_original_page(tip, after)?;
+            let mut request = None;
+            for (claim, block) in claims {
+                if plan.spec.original.is_some_and(|id| id != claim) { continue; }
+                match public_end_material_request(native, tip, claim, record) {
+                    Ok(Some(pair)) => { request = Some((block, pair)); break; }
+                    Ok(None) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => plan.deferred_draw = true,
+                    Err(error) => return Err(error),
+                }
             }
-            Err(e) => return Err(e),
+            let Some(request) = request else {
+                plan.scan = if plan.deferred_draw && next.is_none() { None } else { Some((tip, next)) };
+                return Ok(None);
+            };
+            request
         };
-        let reference = reference.encode();
         let [(a, input), (b, reference_input)] = if let Some(funding) = funding {
             funding
         } else {
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs;
-            let Some(change) = material_pair_retry_inputs(native, tip, draw.original_block, plan.points, [&packet, &reference])? else {
+            let Some(change) = material_pair_retry_inputs(native, tip, original_block, plan.points, [&packet, &reference])? else {
                 plan.scan = Some((tip, None));
                 return Ok(None);
             };
@@ -414,7 +438,7 @@ impl ReadyFees {
         };
         Ok(Some([
             self.fund_unbonded(native, config, a, &input, packet)?,
-            self.fund_unbonded(native, config, b, &reference_input, reference.to_vec())?,
+            self.fund_unbonded(native, config, b, &reference_input, reference)?,
         ]))
     }
 
