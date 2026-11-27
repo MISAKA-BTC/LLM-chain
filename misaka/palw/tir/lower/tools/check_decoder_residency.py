@@ -1375,6 +1375,35 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             assert digest(path) == logits[0]
             device[name] = observed["metal"]
 
+    if Path("/dev/stdin").exists():
+        # Nonseekable sequence inputs use the same byte budget as submitted jobs.
+        wire = sequences.read_bytes()
+        pipe = [binaries / "palw-tir-generate", artifact, "--sequences", "/dev/stdin", "--logits-out", path, "--integer-logits"]
+        for budget in (len(wire), len(wire) - 1):
+            result = subprocess.run([*pipe, "--input-spool-bytes", str(budget)], input=wire, capture_output=True,
+                                    env=dict(os.environ, RAYON_NUM_THREADS="2"))
+            if budget == len(wire):
+                assert result.returncode == 0
+            else:
+                assert result.returncode == 1 and b"input spool byte budget exceeded" in result.stderr
+            assert digest(path) == logits[0]
+
+    for encoding in ([], ["--integer-logits"]):
+        options = ["--sequences", sequences, "--logits-out", path, *encoding]
+        generate(*options)
+        amount = path.stat().st_size
+        expected = digest(path)
+        generate(*options, "--output-budget-bytes", amount)
+        assert digest(path) == expected
+        error = generate(*options, "--output-budget-bytes", amount - 1, should_pass=False)
+        assert "logits output byte budget exceeded" in error and digest(path) == expected
+
+    # The diagnostic must never publish logits over its input model or token file.
+    for source in (artifact, sequences):
+        original_hash = digest(source)
+        error = generate("--sequences", sequences, "--logits-out", source, "--integer-logits", should_pass=False)
+        assert "logits must have a separate output path" in error and digest(source) == original_hash
+
     # A malformed second sequence must preserve the previous complete output.
     sequences.write_text(json.dumps({"sequences": [[1], [2 ** 32 + 3]]}))
     error = generate("--sequences", sequences, "--logits-out", path, "--integer-logits", should_pass=False)

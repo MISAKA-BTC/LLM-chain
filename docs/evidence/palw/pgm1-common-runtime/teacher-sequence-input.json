@@ -1,0 +1,64 @@
+{
+  "scope": "M1 Max, two CPU threads, small fixed decoder fixture. Seven valid teacher-forced positions. For input memory only, scan 4097 sequences then reject token 4294967296 in the first sequence before inference. Both failures preserve the preceding logits.",
+  "artifact_sha256": "ae1407047d060f678a6d4f343af4bc4db2e5c6d795f73f9a503284500e5cfda6",
+  "valid_batch_sha256": "591c712bab2f4c94c8314bddc34cbbcf4896c7af5a86b4a7f472a19e7bc5550f",
+  "large_batch_sha256": "03f82b2ae1bfe0fa5e15ca833243676c7099be283c4014898c1450cb9b6c3236",
+  "large_batch_bytes": 2498588,
+  "before": {
+    "valid": {
+      "peak_rss_bytes": 14368768,
+      "exit_code": 0,
+      "output_sha256": "8e5303bacb00399236332382ce259fc9580ab72562e2aeaf94802b2cc15b5df1"
+    },
+    "large": {
+      "peak_rss_bytes": 49594368,
+      "exit_code": 1,
+      "output_sha256": "8e5303bacb00399236332382ce259fc9580ab72562e2aeaf94802b2cc15b5df1"
+    },
+    "worker_sha256": "b15984647e94e347d3f2f921ebae3c9449ecfe0aa89a3235a61572277097cd7d"
+  },
+  "after": {
+    "valid": {
+      "peak_rss_bytes": 14303232,
+      "exit_code": 0,
+      "output_sha256": "8e5303bacb00399236332382ce259fc9580ab72562e2aeaf94802b2cc15b5df1"
+    },
+    "large": {
+      "peak_rss_bytes": 13516800,
+      "exit_code": 1,
+      "output_sha256": "8e5303bacb00399236332382ce259fc9580ab72562e2aeaf94802b2cc15b5df1"
+    },
+    "worker_sha256": "73d109051dd548567dce2ac8043f16f9394ccefef955d65a00e4b0bb7335d5fe"
+  },
+  "output_quota_binary_sha256": "32bc73ddf965429863b3afdeb60dd0301fcc489aaf5766ae9a4525016cae21c7",
+  "output_quota": {
+    "i64le": {
+      "logits_sha256": "8e5303bacb00399236332382ce259fc9580ab72562e2aeaf94802b2cc15b5df1",
+      "bytes": 3584,
+      "cases": [
+        {
+          "budget": 3584,
+          "exit_code": 0
+        },
+        {
+          "budget": 3583,
+          "exit_code": 1
+        }
+      ]
+    },
+    "f32le": {
+      "logits_sha256": "e3c3260d40a7d8d137bd6152b0d8feec4550fefaff2a0e335f8e2cd155722d5b",
+      "bytes": 1792,
+      "cases": [
+        {
+          "budget": 1792,
+          "exit_code": 0
+        },
+        {
+          "budget": 1791,
+          "exit_code": 1
+        }
+      ]
+    }
+  }
+}

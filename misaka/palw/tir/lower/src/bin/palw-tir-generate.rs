@@ -181,11 +181,11 @@ struct Args {
     #[cfg(feature = "node-runtime")]
     #[arg(long, requires = "retained_pool_directory")]
     retained_pool_bytes: Option<std::num::NonZeroU64>,
-    /// Maximum combined temporary bytes for nonseekable prompts and independent replay jobs.
+    /// Maximum temporary bytes for nonseekable sequences, prompts and independent replay jobs.
     #[arg(long)]
     input_spool_bytes: Option<u64>,
-    /// Maximum combined logical bytes of the managed report and generated Readout.
-    #[arg(long, requires = "publish_job")]
+    /// Limit the managed report plus Readout, or the teacher-forced logits file, in logical bytes.
+    #[arg(long)]
     output_budget_bytes: Option<u64>,
     /// Teacher-forced instead: run these token sequences (JSON `{"sequences": [[id, …], …]}`) and
     /// write every position's logits, dequantized by the artifact's `logits_scale`, to
@@ -422,16 +422,20 @@ fn output_location(path: &Path) -> Result<PathBuf, String> {
     Ok(dir.canonicalize().map_err(|e| e.to_string())?.join(path.file_name().ok_or("missing filename")?))
 }
 
+fn separate_output<'a>(dest: &Path, inputs: impl IntoIterator<Item = &'a Path>, label: &str) -> Result<PathBuf, String> {
+    let output = output_location(dest)?;
+    for input in inputs {
+        if output_location(input)? == output || input.canonicalize().is_ok_and(|p| p == output) {
+            return Err(format!("{label} must have a separate output path"));
+        }
+    }
+    Ok(output)
+}
+
 impl<'a> ReadoutFile<'a> {
     fn open(dest: &'a Path, plan: &TirPlan, args: &Args, prompts: &Path) -> Result<Self, String> {
-        let output = output_location(dest)?;
-        for other in
-            [Some(args.artifact.as_path()), Some(prompts), args.out.as_deref(), args.attempt_frame.as_deref()].into_iter().flatten()
-        {
-            if output_location(other)? == output || other.canonicalize().is_ok_and(|p| p == output) {
-                return Err("Readout must have a separate output path".into());
-            }
-        }
+        let others = [Some(args.artifact.as_path()), Some(prompts), args.out.as_deref(), args.attempt_frame.as_deref()];
+        let output = separate_output(dest, others.into_iter().flatten(), "Readout")?;
         let source = misaka_palw_tir_exec::readout::DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
         let file = tempfile::NamedTempFile::new_in(output.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -618,19 +622,23 @@ fn run_loaded(
         if !a.integer_logits && scale.is_none() {
             return Err("the artifact's provenance carries no logits_scale".into());
         }
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(sp).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let seqs = v["sequences"].as_array().ok_or("sequences: no `sequences`")?;
+        let mut spool_remaining = a.input_spool_bytes.unwrap_or(u64::MAX);
+        let mut seqs = record_index::open(sp, a, control, &mut spool_remaining)?.records;
         let parent = lp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
         let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         let mut output = BufWriter::new(file.as_file_mut());
+        let mut remaining_bytes = a.output_budget_bytes.unwrap_or(u64::MAX);
         let (mut n, t1) = (0usize, Instant::now());
-        for s in seqs {
+        for index in 0..seqs.len() {
+            let sequence = seqs.parse(index, control)?;
             let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
             exec.set_fused(a.metal_buffer_bytes.is_some());
-            for t in token_ids(s, vocab)? {
+            for t in token_ids(&sequence, vocab)? {
                 exec.step(t, &mut NoSink).map_err(|e| e.to_string())?;
                 let (_, l) = exec.logits();
+                let lane_bytes = if a.integer_logits { 8 } else { 4 };
+                let row_bytes = (l.len() as u64).checked_mul(lane_bytes).ok_or("logits row byte count overflow")?;
+                remaining_bytes = remaining_bytes.checked_sub(row_bytes).ok_or("logits output byte budget exceeded")?;
                 for lane in 0..l.len() {
                     let x = l.get(lane);
                     if a.integer_logits {
@@ -1143,6 +1151,9 @@ fn main() {
     #[cfg(feature = "node-runtime")]
     let mut device_lease = None;
     let result = (|| -> Result<(), String> {
+        if a.output_budget_bytes.is_some() && a.publish_job.is_none() && a.sequences.is_none() {
+            return Err("output byte budget requires --publish-job or --sequences with --logits-out".into());
+        }
         #[cfg(not(feature = "node-runtime"))]
         if a.publish_job.is_some() {
             return Err("job publication requires the node-runtime build feature".into());
@@ -1185,23 +1196,19 @@ fn main() {
             None
         };
         if let Some(path) = &a.out {
-            let output = output_location(path)?;
-            for input in [
-                Some(&a.artifact),
-                a.prompts.as_ref(),
-                a.sequences.as_ref(),
-                a.logits_out.as_ref(),
-                a.replay_readout.as_ref(),
-                a.replay_inputs.as_ref(),
-                a.attempt_frame.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if output_location(input)? == output || input.canonicalize().is_ok_and(|p| p == output) {
-                    return Err("report must have a separate output path".into());
-                }
-            }
+            let inputs = [
+                Some(a.artifact.as_path()),
+                a.prompts.as_deref(),
+                a.sequences.as_deref(),
+                a.logits_out.as_deref(),
+                a.replay_readout.as_deref(),
+                a.replay_inputs.as_deref(),
+                a.attempt_frame.as_deref(),
+            ];
+            separate_output(path, inputs.into_iter().flatten(), "report")?;
+        }
+        if let (Some(sequences), Some(logits)) = (&a.sequences, &a.logits_out) {
+            separate_output(logits, [a.artifact.as_path(), sequences.as_path()], "logits")?;
         }
         #[cfg(feature = "node-runtime")]
         if let (Some(dir), Some(capacity), Some(budget)) = (&a.device_pool_directory, a.device_pool_bytes, a.metal_buffer_bytes) {

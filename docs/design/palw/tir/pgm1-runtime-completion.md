@@ -126,6 +126,8 @@ python3 -B misaka/palw/tir/lower/tools/measure_decoder_quality.py \
   --metal-buffer-bytes 8388608 --out "$result_json"
 ```
 
+品質検査で全語彙の logits を出す `palw-tir-generate --sequences` は、入力 JSON にある各系列の位置とハッシュを記録し、使う系列だけを読み直す。パイプ入力は `--input-spool-bytes`、logits ファイルは `--output-budget-bytes` で制限できる。モデル・入力と同じ出力先は拒否する。小型 fixture の正常な 7 位置で従来の整数 logits がバイト単位で一致した。メモリ測定では 4,097 系列を読み、先頭の語彙外 ID を拒否するまでの最大 RSS が 49,594,368 B から 13,516,800 B に減った。これは入力処理の測定であり、4,097 系列の推論時間を含まない。[入力、logits、実行ファイルのハッシュと最大 RSS](../../../evidence/palw/pgm1-common-runtime/teacher-sequence-input.json)
+
 ### Dense・MoE の生成判断と Readout
 
 ローカルの実行規則 `final-layer-carry0-per-decision-i32le-v1` は、最終層の第 0 carry 出力が commit 済みの固定幅 i32 ベクトルであることを検査する。`palw-tir-generate --prompts INPUT --new-tokens N --readout-out ROWS --out REPORT` は生成判断ごとにそのベクトルを一度取り出す。行の順序は入力 record 順・生成 token 順、各行は lane 順の i32 little-endian。最初の行は最後の入力位置で得る。EOS と上限に達した判断を含み、生成数ゼロの record は行を持たない。実行または資料生成が失敗した場合は前回完成した ROWS を保持する。REPORT から program digest、tokenizer ID、producer の層・block・node・slot、幅・行数を取得できる。

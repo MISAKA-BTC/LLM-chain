@@ -99,7 +99,10 @@ impl<R: Read> Read for Counted<'_, R> {
     }
 }
 
-struct Array<'a>(&'a Cell<u64>);
+struct Array<'a> {
+    end: &'a Cell<u64>,
+    sequences: bool,
+}
 
 impl<'de> DeserializeSeed<'de> for Array<'_> {
     type Value = Vec<Span>;
@@ -111,24 +114,30 @@ impl<'de> DeserializeSeed<'de> for Array<'_> {
 impl<'de> Visitor<'de> for Array<'_> {
     type Value = Vec<Span>;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("an array of job objects")
+        f.write_str(if self.sequences { "an array of token sequences" } else { "an array of job objects" })
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut spans = Vec::new();
         while let Some(raw) = seq.next_element::<Box<RawValue>>()? {
             let bytes = raw.get().as_bytes();
-            if bytes.first() != Some(&b'{') {
+            if self.sequences && bytes.first() != Some(&b'[') {
+                return Err(de::Error::custom("expected an array of token ids"));
+            }
+            if !self.sequences && bytes.first() != Some(&b'{') {
                 return Err(de::Error::custom("job record must be an object"));
             }
-            // JSON objects are self-delimiting: their closing brace is the last consumed byte.
-            let start = self.0.get().checked_sub(bytes.len() as u64).ok_or_else(|| de::Error::custom("invalid record offset"))?;
+            // JSON objects and arrays end at the last consumed delimiter.
+            let start = self.end.get().checked_sub(bytes.len() as u64).ok_or_else(|| de::Error::custom("invalid record offset"))?;
             spans.push(Span { start, len: bytes.len(), digest: digest(bytes) });
         }
         Ok(spans)
     }
 }
 
-struct Envelope<'a>(&'a Cell<u64>);
+struct Envelope<'a> {
+    end: &'a Cell<u64>,
+    field: &'static str,
+}
 
 impl<'de> Visitor<'de> for Envelope<'_> {
     type Value = JobBatch<Vec<Span>>;
@@ -139,17 +148,24 @@ impl<'de> Visitor<'de> for Envelope<'_> {
         let (mut records, mut spec, mut readout) = (None, None, None);
         while let Some(name) = map.next_key::<String>()? {
             match name.as_str() {
-                "records" if records.is_none() => records = Some(map.next_value_seed(Array(self.0))?),
-                "decoder_spec" if spec.is_none() => spec = Some(map.next_value::<Option<Value>>()?),
-                "readout" if readout.is_none() => readout = Some(map.next_value()?),
-                "records" | "decoder_spec" | "readout" => return Err(de::Error::custom(format!("duplicate field {name}"))),
+                field if field == self.field => {
+                    if records.is_some() {
+                        return Err(de::Error::custom(format!("duplicate field {name}")));
+                    }
+                    records = Some(map.next_value_seed(Array { end: self.end, sequences: field == "sequences" })?);
+                }
+                "decoder_spec" if self.field == "records" && spec.is_none() => spec = Some(map.next_value::<Option<Value>>()?),
+                "readout" if self.field == "records" && readout.is_none() => readout = Some(map.next_value()?),
+                "decoder_spec" | "readout" if self.field == "records" => {
+                    return Err(de::Error::custom(format!("duplicate field {name}")));
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
         }
         Ok(JobBatch {
-            records: records.ok_or_else(|| de::Error::missing_field("records"))?,
+            records: records.ok_or_else(|| de::Error::missing_field(self.field))?,
             decoder_spec: spec.flatten(),
             readout: readout.unwrap_or_default(),
         })
@@ -160,8 +176,6 @@ pub(super) fn open(path: &Path, args: &Args, control: &ExecutionControl, remaini
     let context = |err: &dyn fmt::Display| format!("{}: {err}", path.display());
     let input = InputFile::open(path, control).map_err(|e| context(&e))?;
     let spool = if input.regular().is_none() { Some(tempfile::tempfile().map_err(|e| context(&e))?) } else { None };
-    #[cfg(not(feature = "node-runtime"))]
-    let _ = args;
     #[cfg(feature = "node-runtime")]
     let scratch = match (&spool, &args.scratch_pool_directory, args.scratch_pool_bytes) {
         (Some(_), Some(directory), Some(capacity)) => {
@@ -182,7 +196,8 @@ pub(super) fn open(path: &Path, args: &Args, control: &ExecutionControl, remaini
     );
     let end = Cell::new(0);
     let mut de = serde_json::Deserializer::from_reader(Counted { inner: &mut reader, end: &end });
-    let batch = de.deserialize_map(Envelope(&end)).map_err(|e| context(&e))?;
+    let field = if args.sequences.is_some() { "sequences" } else { "records" };
+    let batch = de.deserialize_map(Envelope { end: &end, field }).map_err(|e| context(&e))?;
     de.end().map_err(|e| context(&e))?;
     let source = reader.into_inner();
     let file = source.spool.or_else(|| source.input.into_regular()).expect("seekable batch backing");
