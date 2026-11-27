@@ -26,7 +26,8 @@ class PaidBootstrap:
         self.growth = int(self.job.get('max_growth_bytes', 256 * 1024**2))
         require(min(self.floor, self.growth, self.job['timeout'], self.job['max_blocks'], self.job['node_cap_bytes']) > 0,
                 'paid bootstrap requires positive storage and execution budgets')
-        self.work = work
+        self.work = self.data_root = work
+        self.checkpoint = None
         self.free = shutil.disk_usage(work.parent).free
         self.deadline = monotonic() + self.job['timeout']
         require(self.free >= self.floor + self.growth, 'insufficient disk reserve for fresh three-peer trial')
@@ -37,6 +38,11 @@ class PaidBootstrap:
         close_blue, release_daa, _ = panel
         self.minimum_blue = close_blue + self.plan['pruningDepth']
         self.max_total_blue = self.job.get('max_total_blocks', self.job['max_blocks'])
+        if self.checkpoint:
+            require(type(self.max_total_blue) is int and self.max_total_blue > 0, 'positive resume block budget required')
+            self.max_total_blue += self.checkpoint['state']['blueScore']
+            require(self.plan == self.checkpoint['bootstrap']['schedule'], 'reopened job uses another genesis or schedule')
+            return
         require(type(self.max_total_blue) is int and self.max_total_blue >= self.minimum_blue,
                 f"fresh native-maturity run needs blue score >= {self.minimum_blue} for PANEL close {close_blue} "
                 f"and pruning depth {self.plan['pruningDepth']}; budget {self.max_total_blue}. "
@@ -156,5 +162,24 @@ class PaidBootstrap:
                        preparationChild=prepared_child, feeSplit=paid['split']['id'], splitAcceptingDaa=self.split_daa)
         with (self.work / 'paid-bootstrap.json').open('x') as out:
             json.dump(receipt,out)
-        main(argv, advance)
+        cut = main(argv, advance, stop_at_mature=self.job.get('stop_at_mature', False))
+        if cut:
+            return dict(bootstrap=receipt, matureState=cut, nodeMeta=meta)
         return dict(**receipt, result=json.loads((result/'result.json').read_text()))
+
+    def resume(self, generator, config, ports, advance):
+        from paid_qf1_run import main
+        cut = self.checkpoint
+        receipt = cut['bootstrap']
+        result = self.work / 'paid-final'
+        argv = ['--fixture', str(generator), '--config', str(config), '--ports', *map(str,ports),
+                '--preparation-child', receipt['preparationChild'], '--output',str(result),
+                '--min-free-bytes',str(self.floor),'--max-growth-bytes',str(self.growth),
+                '--timeout',str(max(1, int(self.deadline-monotonic()))),'--max-blocks',str(self.job['max_blocks'])]
+        for stage in ('close','original','replay','final'):
+            argv.extend(['--'+stage,str(config/'paid'/(stage+'.json'))])
+        self.split_daa = receipt['splitAcceptingDaa']
+        main(argv, advance, resume=(self.data_root/'paid-final', cut['state']))
+        return dict(**{**receipt, 'testKind':'retained-native-maturity', 'rpcPorts':ports,
+                       'resumeTip':cut['initialTip'], 'maxTotalBlue':self.max_total_blue},
+                    result=json.loads((result/'result.json').read_text()))

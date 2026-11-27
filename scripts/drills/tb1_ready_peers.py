@@ -50,20 +50,29 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         from palw_devnet_volume import volume_writer
         from paid_qf1_bootstrap import PaidBootstrap
         paid = PaidBootstrap(paid_job, work)
-        paid.plan_run(generator)
         with volume_writer(work, paid.floor, paid.growth):
+            if resume is not None:
+                from paid_mature_checkpoint import open_checkpoint
+                paid.checkpoint = open_checkpoint(paid, resume)
+                paid.data_root = resume
+            paid.plan_run(generator)
             compare_reader = None
             if paid.job.get('launch_award'):
                 compare_reader = Path(paid.job['stopped_reader']).resolve(strict=True)
             result = run(binary, generator, work, metal, profile, quorum, resume, producer, maturity_schedule,
                          require_claim, producer_prefix, panels, paid)
+            if 'matureState' in result:
+                from paid_mature_checkpoint import seal
+                seal(paid, result)
+                return dict(testKind='retained-native-maturity-input', tip=result['matureState']['tip'],
+                            checkpoint=str(work/'paid-mature-checkpoint.json'), nodeExitCodes=result['exitCodes'])
             if compare_reader is not None:
                 from paid_live_launch import stopped_handoff
                 stopped_handoff(paid, result, compare_reader)
             return result
     paid = paid_job
     if paid:
-        require(profile == 'fow1-paid-qf1-v1' and quorum and not any((resume, producer, panels, maturity_schedule)),
+        require(profile == 'fow1-paid-qf1-v1' and quorum and not any((producer, panels, maturity_schedule)),
                 'paid preparation requires a fresh isolated paid quorum')
     require((profile == 'fow1-paid-qf1-v1') == bool(paid), 'paid profile requires --paid-job')
     node_count = 3 if paid else 4
@@ -78,7 +87,14 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         require(not resume and quorum and profile == 'tb1-short-v1', 'maturity schedule requires fresh short-profile quorum')
     work.mkdir(mode=0o700)
     config = (resume or work) / 'config'
-    if resume:
+    data_root = paid.data_root if paid else work
+    if paid and paid.checkpoint:
+        cut = paid.checkpoint
+        meta, initial_ms = cut['meta'], cut['clockMs']
+        saved = {'terminalSink':cut['initialTip']}
+        reopened = json.loads(subprocess.check_output([generator, '--describe', config, profile], timeout=45))
+        require(reopened == paid.plan and all(meta.get(k) == v for k,v in reopened.items()), 'reopened genesis or role schedule changed')
+    elif resume:
         from tb1_exec_window import restore
         require(quorum and profile == 'tb1-short-v1', 'window audit requires short quorum fixture')
         meta = json.loads(subprocess.check_output([generator, '--describe', config, profile], timeout=45))
@@ -139,7 +155,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         for i, directory in enumerate(dirs[:node_count]):
             for sock in sockets[i::4]:
                 sock.close()
-            args = [*node_args, '--appdir=' + str(work / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
+            args = [*node_args, '--appdir=' + str(data_root / f'db-{i}'), '--palw-tb1-holder-dir=' + str(directory),
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
             if paid:
@@ -182,7 +198,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         if not resume:
             wait_until(time.monotonic()+45, lambda: all(f'slot {i} completed 60 authenticated VSS transfers'
                         in (clock.directory / f'peer-{holder_nodes[i]}.log').read_text() for i in range(4)) or None)
-        manifests = [json.loads((work / f'db-{i}/rfc12-private-probe-v1.json').read_bytes()) for i in range(node_count)]
+        manifests = [json.loads((data_root / f'db-{i}/rfc12-private-probe-v1.json').read_bytes()) for i in range(node_count)]
         require(all(m == manifests[0] and m['genesis'] == meta['genesis'] and m['skipProofOfWork'] is False
                     and m['consensusParamsId'] == meta['consensusParamsId'] for m in manifests), 'private policy mismatch')
         require((manifests[0]['retirement'] is not None) == (profile != 'tb1-v1'), 'unexpected settlement policy')
@@ -192,7 +208,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     'producer peers disagree on saved close')
         else:
             require(before and before['sink'] == (saved['terminalSink'] if resume else meta['genesis']), 'wrong starting sink')
-        for split in meta.get('splits', []) + ([meta['paid']['split']] if paid else []):
+        for split in ([] if paid and paid.checkpoint else meta.get('splits', []) + ([meta['paid']['split']] if paid else [])):
             reply = clients[0].call('submitTransaction', dict(transaction=split['transaction'], allowOrphan=False))
             require(reply['transactionId'] == split['id'], 'unexpected fee split transaction ID')
         if metal:
@@ -213,6 +229,33 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             if paid:
                 paid.check_head(clients[0], view)
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
+        def finish_paid(prepared_child=None):
+            def advance(txid):
+                view = agreed(clients, expected)
+                paid.check_head(clients[0], view)
+                if txid is None:
+                    moved = paid.floor_turn(clock, clients, expected, view)
+                    if moved:
+                        return moved
+                return step(view, txid)
+            if paid.checkpoint:
+                final_receipt = paid.resume(generator, config, ports[12:15], advance)
+            else:
+                final_receipt = paid.execute(generator, config, meta, ports[12:15], prepared_child, advance)
+            if 'matureState' in final_receipt:
+                require(agreed(clients,expected)['sink'] == final_receipt['matureState']['tip'], 'mature cut moved before stopping')
+                for peer in clock.peers.values():
+                    peer['child'].send_signal(signal.SIGINT)
+                exits = [peer['child'].wait(timeout=30) for peer in clock.peers.values()]
+                require(exits == [0]*3, 'mature checkpoint needs three clean node exits')
+                return dict(**final_receipt, clockMs=clock.current, exitCodes=exits)
+            if paid.job.get('launch_award'):
+                from paid_live_launch import finish
+                final_receipt['launch'] = finish(paid, clients, generator, config, clock.directory, ports[12:15],
+                                                 expected, advance, final_receipt['result'])
+            return final_receipt
+        if paid and paid.checkpoint:
+            return finish_paid()
         if producer:
             from tb1_exec_window import observe_producer, replay_producer_prefix
             if producer_prefix:
@@ -366,20 +409,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             close_parent = step(final)
             require(block_read(clients[0], close_parent['sink'])['header']['blueScore'] == prefix+16, 'missed EXEC close parent')
             if paid:
-                def advance(txid):
-                    view = agreed(clients, expected)
-                    paid.check_head(clients[0], view)
-                    if txid is None:
-                        moved = paid.floor_turn(clock, clients, expected, view)
-                        if moved:
-                            return moved
-                    return step(view, txid)
-                final_receipt = paid.execute(generator, config, meta, ports[12:15], final['sink'], advance)
-                if paid.job.get('launch_award'):
-                    from paid_live_launch import finish
-                    final_receipt['launch'] = finish(paid, clients, generator, config, clock.directory, ports[12:15],
-                                                     expected, advance, final_receipt['result'])
-                return final_receipt
+                return finish_paid(final['sink'])
             signed = json.loads(subprocess.check_output([generator, '--build-close', config, profile, state_path,
                 carrying['sink'], states[0]['root'], close_parent['sink'], preparation['transactionId'],
                 json.dumps(change), str(accepting_daa)], timeout=45))
@@ -504,10 +534,13 @@ if __name__ == '__main__':
     parser.add_argument('--producer-prefix', type=Path, help='replay retained heartbeat bodies before a producer claim regression')
     parser.add_argument('--independent-panels', action='store_true', help='run the three other peers as independently funded panel seats')
     resume_group = parser.add_mutually_exclusive_group()
+    resume_group.add_argument('--resume-paid', type=Path, help='reopen the original three stopped DBs and TB1 custody from stop_at_mature')
     resume_group.add_argument('--resume-producer', type=Path, help='observe ordinary bonded production from a saved EXEC close')
     resume_group.add_argument('--resume-exec-window', type=Path, help='copy closed peer DBs and reuse enrolled holders to test EXEC expiry')
     args = parser.parse_args()
-    source = args.resume_producer or args.resume_exec_window
+    source = args.resume_paid or args.resume_producer or args.resume_exec_window
+    require(not args.resume_paid or args.paid_job, '--resume-paid requires --paid-job')
+    require(not args.paid_job or not (args.resume_producer or args.resume_exec_window), 'use --resume-paid for a paid checkpoint')
     result = run(args.node.resolve(strict=True), args.generator.resolve(strict=True), args.work.resolve(), args.metal, args.profile, args.quorum,
                  source.resolve(strict=True) if source else None, bool(args.resume_producer), args.maturity_schedule, args.require_producer_claim, args.producer_prefix, args.independent_panels, args.paid_job)
     (args.work / 'result.json').write_text(json.dumps(result, indent=2)+'\n')

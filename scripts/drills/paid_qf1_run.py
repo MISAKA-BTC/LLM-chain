@@ -36,7 +36,7 @@ from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, hash64, require
 
 
-def main(argv=None, advance=None):
+def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--fixture', type=Path, required=True)
     parser.add_argument('--config', type=Path, required=True)
@@ -160,20 +160,40 @@ def main(argv=None, advance=None):
                         cursor = carrying
                 time.sleep(0.25)
 
-        close_request = json.loads(args.close.read_text())
-        close_request['parent'] = common_tip()
-        if isinstance(close_request.get('quote'), dict):
-            child = block_read(clients[0], args.preparation_child)
-            preparation = child['verboseData']['selectedParentHash']
-            quote_anchor = block_read(clients[0], preparation)['verboseData']['selectedParentHash']
-            declared = close_request['quote'].setdefault('quote_anchor', quote_anchor)
-            require(declared == quote_anchor, 'quote anchor differs from the preparation parent')
-        close_plan = save('close-request.json', close_request)
-        built = from_state(clients[0], args.preparation_child, '--build-paid-qf1-close', close_plan)
-        close, close_file = submit('close', clients[0], built)
-        slot = built['slot']
-        claim = original_block = work = attempt = None
+        from tb1_resume_claim import accepted_certificates
+        if resume:
+            prior, checkpoint = resume
+            tip = common_tip()
+            require(tip == checkpoint['tip'] and genesis == checkpoint['genesis'], 'mature checkpoint chain changed')
+            require(len({c.call('getInfo')['p2pId'] for c in clients}) == 3, 'expected three separate reopened peers')
+            close, slot, claim, attempt = (checkpoint[k] for k in ('close','slot','claim','attempt'))
+            certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
+            require(certificates == checkpoint['certificates'] and certificates['certificates'], 'mature certificate pair changed')
+            audit = from_state(clients[0], tip, '--read-paid-qf1', close, claim)
+            require(audit == checkpoint['audit'] and audit['original'][0] == checkpoint['original']
+                    and audit['approval'] is None and audit['daa'] < audit['drawDeadline'], 'Original or open replay duty changed')
+            from paid_mature_checkpoint import RETAINED
+            for name in RETAINED:
+                shutil.copyfile(prior/name, args.output/name)
+            close_file, original_block = args.output/'close-block.json', args.output/'original-block.json'
+            work = None
+        else:
+            close_request = json.loads(args.close.read_text())
+            close_request['parent'] = common_tip()
+            if isinstance(close_request.get('quote'), dict):
+                child = block_read(clients[0], args.preparation_child)
+                preparation = child['verboseData']['selectedParentHash']
+                quote_anchor = block_read(clients[0], preparation)['verboseData']['selectedParentHash']
+                declared = close_request['quote'].setdefault('quote_anchor', quote_anchor)
+                require(declared == quote_anchor, 'quote anchor differs from the preparation parent')
+            close_plan = save('close-request.json', close_request)
+            built = from_state(clients[0], args.preparation_child, '--build-paid-qf1-close', close_plan)
+            close, close_file = submit('close', clients[0], built)
+            slot = built['slot']
+            claim = original_block = work = attempt = None
         for stage, client, template in [('original',clients[0],args.original),('replay',clients[1],args.replay),('final',clients[0],args.final)]:
+            if resume and stage == 'original':
+                continue
             spec = json.loads(template.read_text())
             require(spec['operation']['stage'] == stage, 'request selects another paid stage')
             spec.update(close_block=str(close_file.resolve()),slot=slot)
@@ -183,6 +203,12 @@ def main(argv=None, advance=None):
                 spec['operation']['original_block'] = str(original_block.resolve())
                 condition = (lambda row: row['draw'] and len(row['draw']) == 1) if stage == 'replay' else (lambda row: row['replayVerified'] and row['daa'] >= row['drawDeadline'])
                 tip, audit = wait_state(client, condition, close, claim)
+            if stop_at_mature and stage == 'replay':
+                certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
+                require(certificates['certificates'] and audit['original'][0] == json.loads(original_block.read_text())['header']['hash']
+                        and audit['approval'] is None and audit['daa'] < audit['drawDeadline'], 'no mature open replay duty')
+                return dict(tip=tip, blueScore=block_read(client,tip)['header']['blueScore'], genesis=genesis, close=close, slot=slot, claim=claim, attempt=attempt, audit=audit,
+                            original=audit['original'][0], certificates=certificates, peers=[c.call('getInfo')['p2pId'] for c in clients])
             if stage == 'replay' and 'panel_seeds' in spec['operation']:
                 seeds = spec['operation'].pop('panel_seeds')
                 spec['operation']['panel_seed'] = seeds[audit['draw'][0]]
@@ -204,7 +230,6 @@ def main(argv=None, advance=None):
         tip, _ = wait_state(clients[2], lambda row: row.get('workOwner') == row.get('attemptOwner') == claim, close, claim, work, attempt)
         rows = [from_state(c, tip, '--read-paid-qf1', close, claim, work, attempt) for c in clients]
         require(all(r == rows[0] for r in rows), 'peer Final state differs')
-        from tb1_resume_claim import accepted_certificates
         certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile='fow1-paid-qf1-v1')
         require(certificates['certificates'] is not None
                 and certificates['certificates']['execCertificate'] == built['certificate'],
