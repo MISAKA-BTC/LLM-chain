@@ -215,6 +215,7 @@ enum Operation {
     Original { owner_seed: PathBuf, producer_seed: PathBuf, producer_bond: TransactionOutpoint, fees: [Funding; 3] },
     Replay { original_block: PathBuf, panel_seed: PathBuf, fee: Funding },
     Final { original_block: PathBuf, fees: [Funding; 3] },
+    Award { original_block: PathBuf, source_block: PathBuf, fees: [Funding; 3] },
 }
 
 fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
@@ -326,6 +327,11 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
         .map_err(|_| "Original owner signature differs")?;
         Ok((reference, *wire.body, accepted))
     };
+    let disclosure = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let (layout, metadata): (Vec<u8>, qf1::ReadoutMetadata) = borsh::from_slice(&instance.program_disclosure()?)?;
+        let opening = artifact.param_opening(0).ok_or("missing full inventory opening")?;
+        Ok(qf1_work_carrier::disclosure_payload(&borsh::from_slice(&layout)?, &metadata, prompt.job_tokens(), &opening)?)
+    };
     let packet = match request.operation {
         Operation::Original { owner_seed, producer_seed, producer_bond, fees } => {
             if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score) {
@@ -388,6 +394,37 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
             let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);
             serde_json::json!({"marker":marker,"claim":reference.claim,"z":hex(&answer.z),"answer":answer.tokens,"transactions":[fund(&config,fee,encode_panel_replies(&replies))?]})
         }
+        Operation::Award { original_block, source_block, fees: [a, b, c] } => {
+            use kaspa_consensus::processes::coinbase::CoinbaseManager;
+            use kaspa_consensus_core::palw_state_v2::moe3_award::{TAG, funding_script};
+            let (reference, _, accepted) = read_original(&original_block)?;
+            let source = accepted_body(&source_block, 64 << 20)?;
+            // Rule E's selected source header commits the preceding state. The caller
+            // pins that carriage before staging; the node rechecks at the child DAA.
+            let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
+                .ok_or("missing source state opening")?.committed_root();
+            if committed != source.header.palw_state_root || !source.header.direct_parents().contains(&point.block)
+                || state.moe3_template_original(reference, source.header.daa_score)? != accepted
+                || quote.plan != Moe2WorkerPlan::Moe3Atoms
+                || a.point == b.point || a.point == c.point || b.point == c.point
+            {
+                return Err("MOE3 source, selected Original, signed plan or fee inputs differ".into());
+            }
+            let coinbase = source.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing source coinbase")?;
+            let data = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
+                params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
+                .deserialize_coinbase_payload(&coinbase.payload)?;
+            if data.subsidy == 0 || data.miner_data.script_public_key != funding_script(params.genesis.hash, reference) {
+                return Err("source coinbase lacks a subsidy dedicated to this job".into());
+            }
+            let txs = [fund(&config, a, TAG.to_vec())?,
+                fund(&config, b, reference.encode_with_registration(context).map_err(|_| "award reference")?)?,
+                fund(&config, c, disclosure()?)?];
+            let ids = txs.iter().cloned().map(kaspa_consensus_core::tx::Transaction::try_from)
+                .collect::<Result<Vec<_>, _>>()?.iter().map(|tx| tx.id()).collect::<Vec<_>>();
+            serde_json::json!({"source":source.hash(),"sourceParent":point.block,"claim":reference.claim,
+                "work":instance.computational_work_key(&tokens,registration.decode_tokens)?,"transactionIds":ids,"transactions":txs})
+        }
         Operation::Final { original_block, fees } => {
             let (reference, _, _) = read_original(&original_block)?;
             let draw = state.qf1_panel_draw(reference.claim).ok_or("missing PANEL duty")?;
@@ -397,15 +434,11 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
             {
                 return Err("Final awaits post-window verified replay".into());
             }
-            let (layout, metadata): (Vec<u8>, qf1::ReadoutMetadata) = borsh::from_slice(&instance.program_disclosure()?)?;
-            let opening = artifact.param_opening(0).ok_or("missing full inventory opening")?;
-            let disclosure =
-                qf1_work_carrier::disclosure_payload(&borsh::from_slice(&layout)?, &metadata, prompt.job_tokens(), &opening)?;
             let [a, b, c] = fees;
             let txs = [
                 fund(&config, a, qf1_work_carrier::FINAL_TAG.to_vec())?,
                 fund(&config, b, reference.encode().to_vec())?,
-                fund(&config, c, disclosure)?,
+                fund(&config, c, disclosure()?)?,
             ];
             serde_json::json!({"claim":reference.claim,"work":instance.computational_work_key(&tokens,registration.decode_tokens)?,"transactions":txs})
         }
