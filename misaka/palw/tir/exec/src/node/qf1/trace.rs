@@ -166,6 +166,20 @@ pub fn retained_original_capacity(
     })
 }
 
+/// Host reservation for a complete verifier replay of an externally sized
+/// Original. The working set includes batched trace staging at the original
+/// registration limit. Only the disclosure tree uses the claimed answer size.
+pub fn verifier_execution_quote(
+    space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64,
+) -> Result<u64, String> {
+    palw_qf1::check_capacity(prompt, limit)?;
+    if answer_len > limit {
+        return Err("QF1 trace answer exceeds original limit".into());
+    }
+    let leaves = Geometry::new(space, prompt, answer_len, u64::MAX)?.count;
+    super::execution_reservation(working_with_staging, limit, Some(buffer_bytes(leaves, None, 0)))
+}
+
 fn buffer_bytes(leaves: u64, spool: Option<SpoolPlan>, archive_buffers: u64) -> u64 {
     // Five Merkle paths at most (frontier and four openings) for Metal retry.
     let mark = if crate::fused::metal::metal_enabled() {

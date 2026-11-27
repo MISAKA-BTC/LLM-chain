@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use trace::Trace;
 pub use trace::{
     LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, TraceTimings,
-    body_spool_bytes, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes,
+    body_spool_bytes, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes, verifier_execution_quote,
 };
 
 /// Cooperative local execution control. Clones cancel the same bound runs.
@@ -707,6 +707,15 @@ mod control_tests {
         assert!(run.answer.timings.time_to_first_token >= run.answer.timings.prefill);
         assert_eq!(run.answer.timings.decode_after_first.is_some(), run.answer.tokens.len() > 1);
         assert!(run.roots[3].count() < plan.trace_leaves);
+        let count = run.answer.tokens.len() as u32;
+        let verifier = verifier_execution_quote(&instance.space, 2, limit, count, working).unwrap();
+        assert!(count < limit && verifier < plan.execution_host_bytes);
+        assert!(verifier_execution_quote(&instance.space, 2, limit, 0, working).is_err());
+        assert!(verifier_execution_quote(&instance.space, 2, limit, limit + 1, working).is_err());
+        let request = TraceRequest { context_digest: id, answer_len: count, open: Some(1) };
+        let checked = instance.replay_trace_with_ticket(&prompt, limit, 400000, id, [3; 32], request, Some(run.ticket)).unwrap();
+        assert_eq!(checked.roots, run.roots);
+        assert_eq!(*host_observed.lock().unwrap(), verifier);
         use std::os::unix::fs::MetadataExt;
         let metas =
             std::fs::read_dir(run.retained_generation.unwrap()).unwrap().map(|e| e.unwrap().metadata().unwrap()).collect::<Vec<_>>();

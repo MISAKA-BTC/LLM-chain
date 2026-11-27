@@ -2,6 +2,8 @@
 //! A replay uses the node reader and local QF1 instance, with a private memory attribution.
 #[path = "qf1-8b-artifact/prompt.rs"]
 mod prompt;
+#[path = "qf1-8b-artifact/process_memory.rs"]
+mod process_memory;
 #[path = "qf1-8b-artifact/runtime_config.rs"]
 mod runtime_config;
 use runtime_config::RuntimeConfig;
@@ -74,10 +76,35 @@ fn weight_policy(budget: Option<u64>, cache: Option<u64>, batch: u32) -> Result<
     })
 }
 
+#[derive(Default)]
+struct PlanOptions<'a> {
+    archive: Option<&'a Path>,
+    verification_length: Option<u32>,
+    cache_limit: Option<u64>,
+    batch: Option<std::num::NonZeroU32>,
+}
+
+impl<'a> PlanOptions<'a> {
+    fn parse(mut args: &'a [String]) -> Result<Self> {
+        let mut options = Self::default();
+        while let [flag, value, rest @ ..] = args {
+            match flag.as_str() {
+                "--storage" if options.archive.is_none() => options.archive = Some(Path::new(value)),
+                "--verify-answer-length" if options.verification_length.is_none() => options.verification_length = Some(value.parse()?),
+                "--projection-cache-bytes" if options.cache_limit.is_none() => options.cache_limit = Some(value.parse()?),
+                "--prefill-batch" if options.batch.is_none() => options.batch = Some(value.parse()?),
+                _ => return Err("invalid or duplicate QF1 plan option".into()),
+            }
+            args = rest;
+        }
+        if !args.is_empty() { return Err("expected a QF1 plan option value".into()); }
+        Ok(options)
+    }
+}
+
 /// Size an Original from the validated fixed-scale header without reading payload bytes.
 fn plan(
-    path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: Option<u64>, batch: u32,
-    archive: Option<&Path>, config: Option<&RuntimeConfig>,
+    path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<'_>, config: Option<&RuntimeConfig>,
 ) -> Result<()> {
     use kaspa_consensus_core::{
         palw_qf1::{self, ReadoutBinding},
@@ -87,6 +114,11 @@ fn plan(
     };
     use misaka_palw_tir_exec::node::{TirWeightStoreV1, qf1::retained_original_capacity, tir_executor_storage_need_v1};
     palw_qf1::check_capacity(prompt, limit)?;
+    if config.is_some() && (options.cache_limit.is_some() || options.batch.is_some()) {
+        return Err("resource options overlap --runtime-config".into());
+    }
+    let cache_limit = config.map_or(options.cache_limit, |c| c.cache);
+    let batch = config.map(|c| c.batch).or(options.batch).map_or(1, |b| b.get());
     let file = misaka_palw_tir_artifact::PalwTirContainerV1::open(path)?;
     let expected = misaka_palw_sdk::qf1_local::program()?;
     let class = PalwTirClassV1 {
@@ -119,17 +151,31 @@ fn plan(
     let retained =
         retained_original_capacity(&space, prompt, limit, streamed.checked_add(batch_trace).ok_or("trace batch quote overflow")?)?;
     let total_host = budget.checked_add(retained.execution_host_bytes).ok_or("standalone host reservation overflow")?;
-    let scratch_kv = if config.is_some_and(|c| c.kv.is_none()) { 0 } else { kv_placement.disk_bytes };
+    let (working, scratch_kv) = if config.is_some_and(|c| c.kv.is_none()) {
+        (tir_executor_storage_need_v1(&space, &exec, &ctx)?, 0)
+    } else {
+        (streamed, kv_placement.disk_bytes)
+    };
+    let kv_limits = config.and_then(|c| c.kv);
+    let kv_host_shortfall = kv_limits.map(|(host, _)| kv_placement.host_payload_bytes.saturating_sub(host));
+    let kv_disk_shortfall = kv_limits.map(|(_, disk)| kv_placement.disk_bytes.saturating_sub(disk));
+    let working_with_staging = working.checked_add(batch_trace).ok_or("trace batch quote overflow")?;
+    let verifier = if let Some(answer_len) = options.verification_length {
+        let quote = misaka_palw_tir_exec::node::qf1::verifier_execution_quote(&space, prompt, limit, answer_len, working_with_staging)?;
+        let required = budget.checked_add(quote).ok_or("verifier host reservation overflow")?;
+        Some(json!({
+            "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
+            "scratch_file_bytes":scratch_kv, "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host.get())),
+            "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
+        }))
+    } else { None };
     let configured = if let Some(c) = config {
         let required = if c.kv.is_some() {
             total_host
         } else {
-            let working = tir_executor_storage_need_v1(&space, &exec, &ctx)?;
-            let original = retained_original_capacity(&space, prompt, limit, working)?;
+            let original = retained_original_capacity(&space, prompt, limit, working_with_staging)?;
             budget.checked_add(original.execution_host_bytes).ok_or("configured host reservation overflow")?
         };
-        let kv_host_shortfall = c.kv.map(|(host, _)| kv_placement.host_payload_bytes.saturating_sub(host));
-        let kv_disk_shortfall = c.kv.map(|(_, disk)| kv_placement.disk_bytes.saturating_sub(disk));
         Some(json!({
             "fits_configured_budgets":required <= c.host.get() && kv_host_shortfall.unwrap_or(0) == 0 && kv_disk_shortfall.unwrap_or(0) == 0,
             "host_budget_bytes":c.host.get(), "retained_process_host_bytes":required, "host_shortfall_bytes":required.saturating_sub(c.host.get()),
@@ -141,7 +187,7 @@ fn plan(
         .checked_add(retained.retained_original_bytes)
         .and_then(|n| n.checked_add(scratch_kv))
         .ok_or("QF1 scratch and Original extent overflow")?;
-    let volumes = archive
+    let volumes = options.archive
         .map(|dir| {
             let scratch = disk - retained.retained_original_bytes;
             misaka_palw_tir_exec::node::qf1::storage_capacity(scratch, Some((dir, retained.retained_original_bytes)))
@@ -175,7 +221,7 @@ fn plan(
     println!(
         "{}",
         json!({
-            "scope":"qf1_original_capacity","configured_retention":configured,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
+            "scope":"qf1_original_capacity","configured_retention":configured,"verification":verifier,"payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
@@ -385,6 +431,7 @@ fn replay(
     let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice());
     let open_millis = start.elapsed().as_millis();
     let io_open = process_storage_io();
+    let memory_open = process_memory::sample();
     let opened_weights = a.residency_stats();
     let exec_start = std::time::Instant::now();
     if let Some(ms) = options.timeout_ms {
@@ -428,6 +475,7 @@ fn replay(
                 "projection_served_from_cache_bytes": weights.map(|s|s.projection_served_from_cache_bytes),
                 "projection_read_bytes": weights.map(|s|s.projection_read_bytes),
                 "execution_process_storage_io": storage_delta(io_open, process_storage_io()),
+                "process_memory":process_memory::sample(),
                 "process_host_to_shared_copy_bytes": heap.as_ref().map(|s|s.host_to_shared_copy_bytes),
                 "trace_spool_bytes": state.trace_spool_bytes, "root_sealed": state.root_sealed,
                 "material_durable": state.material_durable, "mining_eligible": false,
@@ -475,6 +523,7 @@ fn replay(
     };
     let exec_millis = exec_start.elapsed().as_millis();
     let io_end = process_storage_io();
+    let memory_end = process_memory::sample();
     let metal = misaka_palw_tir_exec::fused::metal::metal_buffer_stats();
     let (metal_launches, metal_fallbacks) = misaka_palw_tir_exec::fused::metal::metal_counts();
     let weights = a.residency_stats().map(|s| {
@@ -506,6 +555,7 @@ fn replay(
         serde_json::to_string_pretty(&json!({
             "purpose":purpose, "process_host_budget_bytes":options.host_bytes, "process_host_peak_reserved_bytes":host.as_ref().map(|p|p.usage().peak_reserved_bytes),
             "process_storage_io":{"open":storage_delta(io_start,io_open),"execution":storage_delta(io_open,io_end)},
+            "process_memory":{"after_open":memory_open,"after_execution":memory_end},
             "open_ms":open_millis,"execution_ms":exec_millis,"generation_timing":generation_timing,"weight_store":weights,
             "metal_buffer_heap":heap_budget.map(|_|json!({
                 "budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,
@@ -682,16 +732,12 @@ fn main() -> Result<()> {
         }
         [cmd, file, length, limit, flag, path, rest @ ..] if cmd == "plan" && flag == "--runtime-config" => {
             let c = RuntimeConfig::open(Path::new(path))?;
-            let archive = match rest {
-                [] => None,
-                [flag, dir] if flag == "--storage" => Some(Path::new(dir)),
-                _ => return Err("configured plan accepts --storage <archive-parent>".into()),
-            };
+            let options = PlanOptions::parse(rest)?;
             misaka_palw_sdk::lineages::tir::select_standalone_backend(c.backend)?;
             if let Some(bytes) = c.device {
                 misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
             }
-            plan(Path::new(file), length.parse()?, limit.parse()?, c.weight, c.cache, c.batch.get(), archive, Some(&c))
+            plan(Path::new(file), length.parse()?, limit.parse()?, c.weight, options, Some(&c))
         }
         [cmd, file, ids, limit, cap, flag, path, args @ ..] if (cmd == "trace" || cmd == "replay") && flag == "--runtime-config" => {
             let c = RuntimeConfig::open(Path::new(path))?;
@@ -702,22 +748,8 @@ fn main() -> Result<()> {
         }
         [cmd, file, prompt, limit, budget, backend @ ..] if cmd == "plan" => {
             let split = backend.iter().position(|s| s.starts_with("--")).unwrap_or(backend.len());
-            let (backend, mut options) = backend.split_at(split);
-            let (mut archive, mut cache_limit, mut batch) = (None, None, None);
-            while !options.is_empty() {
-                options = match options {
-                    [flag, dir, rest @ ..] if flag == "--storage" && archive.is_none() => {
-                        archive = Some(Path::new(dir)); rest
-                    }
-                    [flag, bytes, rest @ ..] if flag == "--projection-cache-bytes" && cache_limit.is_none() => {
-                        cache_limit = Some(bytes.parse::<u64>()?); rest
-                    }
-                    [flag, size, rest @ ..] if flag == "--prefill-batch" && batch.is_none() => {
-                        batch = Some(size.parse::<std::num::NonZeroU32>()?.get()); rest
-                    }
-                    _ => return Err("invalid or duplicate QF1 plan option".into()),
-                };
-            }
+            let (backend, args) = backend.split_at(split);
+            let options = PlanOptions::parse(args)?;
             match backend {
                 [] => (),
                 [name] if name == "cpu" => (),
@@ -727,7 +759,7 @@ fn main() -> Result<()> {
                 }
                 _ => return Err("plan backend must be cpu, metal <heap-budget-bytes> or metal-gqa <heap-budget-bytes>".into()),
             }
-            plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, cache_limit, batch.unwrap_or(1), archive, None)
+            plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, options, None)
         }
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, RunOptions::default())
@@ -738,10 +770,10 @@ fn main() -> Result<()> {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, cmd == "trace", RunOptions::parse(kv_args)?)
         }
         _ => Err(concat!(
-            "usage: qf1-8b-artifact plan <model> <input-length> <decode-limit> --runtime-config <file> [--storage <dir>] | ",
+            "usage: qf1-8b-artifact plan <model> <input-length> <decode-limit> --runtime-config <file> [--storage <dir>] [--verify-answer-length <positions>] | ",
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
-            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",

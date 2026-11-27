@@ -411,3 +411,19 @@ resource flags produce an error.
 For the nine-token sample, both the retained plan and the running host pool
 reported 1,576,992,548 bytes reserved at peak.
 [Configuration and replay measurements](../../../evidence/palw/pgm1-qf1-runtime/runtime-config.json)
+
+To size a verifier, pass `--verify-answer-length N` to `plan`, using the
+answer count from the external Original. The `verification` object gives the
+execution reservation, total host reservation including weight placement, and
+scratch-file bytes. KV placement and Readout capacity still use the original
+generation limit. The claimed length sets the TRACE tree geometry. A complete
+replay streams that tree without producing an archive or temporary body spool.
+[Verifier reservation boundary](../../../evidence/palw/pgm1-qf1-runtime/verifier-capacity.json)
+
+Progress events sample OS memory after interval filtering. The result also
+reports `process_memory.after_open` and `process_memory.after_execution`.
+macOS supplies resident size, current physical footprint and lifetime peak
+physical footprint in bytes. Linux supplies resident size and its lifetime
+high-water mark from procfs. The OS measurements include process overhead.
+The host pool reports runtime reservations independently.
+[Measured process footprint](../../../evidence/palw/pgm1-qf1-runtime/process-memory.json)
