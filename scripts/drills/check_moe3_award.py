@@ -5,8 +5,10 @@ from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
+from tempfile import NamedTemporaryFile
 
 from misaka_wrpc_json import WsRpc
+from rfc12_acceptance_observe import rfc12_state_value
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, chain_read, hash64, require
 
@@ -44,6 +46,69 @@ def funding_output(args, peers, award):
         require(block_read(peer, block)['verboseData']['selectedParentHash'] == source,
                 'peer disagrees on award funding parent')
     return json.loads(raw)
+
+
+def service_outputs(args, peers, award, funding, tip):
+    require(award['bftPaid'] and min(award['panelSompi'], award['bftSompi']) > 0,
+            'the integrated fixture needs funded Panel and BFT service legs')
+    close = block_read(peers[0], funding['close'], transactions=True)
+    with NamedTemporaryFile(mode='w', suffix='.json') as stream:
+        json.dump(close, stream, separators=(',', ':'))
+        stream.flush()
+        cut, plan = read_state(args, peers, award['awardBlock'], '--read-moe3-service', [
+            args.claim, award['minerTx'], str(award['minerIndex']), funding['close'], stream.name,
+            str(award['panelSompi']), str(award['bftSompi']), award['bftAuthority']
+        ])
+    require(cut['parent'] == award['source'], 'service plan read at a different source')
+    expected, scripts = {}, {}
+    for role in ('panel', 'bft'):
+        rows = plan[role]
+        require(rows and sum(row['amount'] for row in rows) == award[role + 'Sompi'], 'incomplete service allocation')
+        for row in rows:
+            if row['amount']:
+                payee = row['payload']
+                scripts[payee] = row['script']
+                expected[payee] = expected.get(payee, 0) + row['amount']
+
+    path = chain_read(peers[0], award['awardBlock'], 4096, tip=tip)
+    children = path['addedChainBlockHashes']
+    remaining = expected.copy()
+    points, batches = {}, []
+    parent = award['awardBlock']
+    for payment, accepting in zip(children, children[1:]):
+        cut_queue, queue = read_state(args, peers, payment, '--read-moe3-queue', list(remaining))
+        require(cut_queue['parent'] == parent and {r['payload']: r['amount'] for r in queue['rows']} == remaining,
+                'isolated award service amounts differ from the pending queue')
+        due = [r['payload'] for r in queue['rows'] if r['scheduled']]
+        if due:
+            body = block_read(peers[0], payment, transactions=True)
+            coinbase = body['transactions'][0]
+            txid = hash64(coinbase['verboseData']['transactionId'])
+            records = [r for r in path['acceptedTransactionIds'] if r['acceptingBlockHash'] == accepting]
+            require(len(records) == 1 and records[0]['acceptedTransactionIds'].count(txid) == 1,
+                    'payment coinbase acceptance missing')
+            accepted = block_read(peers[0], accepting)
+            require(accepted['verboseData']['selectedParentHash'] == payment, 'payment acceptance parent differs')
+            daa = accepted['header']['daaScore']
+            for payee in due:
+                script, amount = scripts[payee], remaining.pop(payee)
+                indices = [i for i, out in enumerate(coinbase['outputs'])
+                           if out['scriptPublicKey'] == script and out['value'] == amount]
+                require(len(indices) == 1, 'expected one identifiable service output per funded payee')
+                points[f'{txid}:{indices[0]}'] = dict(isCoinbase=True, amount=amount, scriptPublicKey=script, blockDaaScore=daa)
+            batches.append(dict(queue=cut_queue, paymentBlock=payment, acceptingBlock=accepting, payees=due))
+        if not remaining:
+            break
+        parent = payment
+    require(not remaining, 'selected chain does not yet include all accepted service payments')
+    keys = list(points)
+    for peer in peers:
+        for start in range(0, len(keys), 64):
+            chunk = keys[start:start+64]
+            view = rfc12_state_value(peer, chunk)
+            require(view['virtualSelectedParent'] == tip and view['pointStates'] == {k: points[k] for k in chunk},
+                    'a service UTXO differs at the selected tip')
+    return dict(plan=plan, sourceCarriage=cut, batches=batches, outputs=points)
 
 
 def check_trade(before, after, award):
@@ -91,8 +156,9 @@ def observe(args):
                 'market fill is outside the original award or its single retry block')
         check_trade(before, after, award)
         funding = funding_output(args, peers, award)
+        services = service_outputs(args, peers, award, funding, tip)
         require(sinks() == selected, 'selected tip moved during capture')
-        return dict(ports=args.ports, selectedTip=tip, carriage=capture, award=award, funding=funding,
+        return dict(ports=args.ports, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services,
                     marketTransition=dict(block=terminal, child=path[0], beforeCarriage=before_cut, before=before,
                                           afterCarriage=after_cut, after=after))
 

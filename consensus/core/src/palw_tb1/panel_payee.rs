@@ -145,3 +145,18 @@ pub(crate) fn payments(bonds: Vec<PalwBondKeyV2>, panel_now: u64) -> Result<Vec<
     }
     Ok(bonds.into_iter().map(|bond| (bond, panel_now / seats)).collect())
 }
+
+/// Resolve the MOE3 Panel service leg from the parent's approved draw and the
+/// archived EXEC close. Uses the same signed destinations as award acceptance.
+pub fn moe3_service_outputs(
+    state: &PalwChainStateV2, claim: Hash64, miner: PalwBondKeyV2, close_id: Hash64, close: &crate::block::Block, amount: u64,
+) -> Result<Vec<(Hash64, u64)>, crate::palw_native_resource_v1::NativeDecodeErrorV1<PayeeError>> {
+    use crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode;
+    let draw = state.qf1_panel_draw(claim).ok_or(Decode(PayeeError::History))?;
+    let receipt = state.tb1_exec_close_receipt(close_id).ok_or(Decode(PayeeError::History))?;
+    let rows = read_committed_close(state, &draw.chain, close_id, &receipt.freeze_id, close)?;
+    let seats = selected_bonds(state, &draw.chain, claim, Some(miner), &rows).map_err(|e| Decode(PayeeError::Encoding(e)))?;
+    crate::palw_model_market_v1::moe3::service_payments(&seats, amount)
+        .map(|(seat, value)| state.bond(&seat).map(|b| (b.payout_payload, value)).ok_or(Decode(PayeeError::History)))
+        .collect()
+}

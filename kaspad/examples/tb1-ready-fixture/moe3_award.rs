@@ -74,14 +74,23 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
     };
     let params = super::fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), "fow1-public-final-v1")?;
     let mut attempt_id = [0; 32];
-    if attempt.len() != 64 { return Err("expected 32-byte attempt".into()); }
+    if attempt.len() != 64 {
+        return Err("expected 32-byte attempt".into());
+    }
     faster_hex::hex_decode(attempt.as_bytes(), &mut attempt_id)?;
     let reference = Moe2AwardReference {
-        claim: claim.parse()?, attempt: attempt_id, close: close.parse()?, slot: slot.parse()?, reservation: reservation.parse()?,
+        claim: claim.parse()?,
+        attempt: attempt_id,
+        close: close.parse()?,
+        slot: slot.parse()?,
+        reservation: reservation.parse()?,
     };
     let genesis = params.genesis.hash;
-    println!("{}", json!({"genesis":genesis,"extraDataHex":faster_hex::hex_string(&source_template_request(genesis, reference)),
-        "expectedMinerScript":faster_hex::hex_string(funding_script(genesis, reference).script())}));
+    println!(
+        "{}",
+        json!({"genesis":genesis,"extraDataHex":faster_hex::hex_string(&source_template_request(genesis, reference)),
+        "expectedMinerScript":faster_hex::hex_string(funding_script(genesis, reference).script())})
+    );
     Ok(())
 }
 
@@ -159,28 +168,58 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
 }
 
 pub(super) fn service(state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, palw_tb1::{mad2_admission::service::PERIOD_DAA, panel_payee}, tx::TransactionOutpoint};
+    use kaspa_consensus_core::{
+        palw_state_v2::PalwBondKeyV2,
+        palw_tb1::{mad2_admission::service::PERIOD_DAA, panel_payee},
+        tx::TransactionOutpoint,
+    };
     use std::io::Read;
     let [claim, tx, index, close, file, panel, bft, authority] = args else {
         return Err("expected CLAIM MINER_TX INDEX CLOSE BLOCK_JSON PANEL BFT AUTHORITY".into());
     };
     let mut bytes = Vec::new();
     const LIMIT: u64 = 64 << 20;
-    std::fs::File::open(file)?.take(LIMIT+1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT { return Err("oversize EXEC close".into()); }
+    std::fs::File::open(file)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("oversize EXEC close".into());
+    }
     let close_body: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&bytes)?;
     let miner = PalwBondKeyV2(TransactionOutpoint::new(tx.parse()?, index.parse()?));
-    let panel = panel_payee::moe3_service_outputs(state, claim.parse()?, miner, close.parse()?, &close_body.try_into()?, panel.parse()?)
-        .map_err(|why| format!("cannot open signed Panel payment directions: {why:?}"))?;
+    let panel =
+        panel_payee::moe3_service_outputs(state, claim.parse()?, miner, close.parse()?, &close_body.try_into()?, panel.parse()?)
+            .map_err(|why| format!("cannot open signed Panel payment directions: {why:?}"))?;
     let period = state.last_point().ok_or("missing source point")?.daa_score / PERIOD_DAA;
     let (owner, plan) = state.moe3_service_plan(period).ok_or("missing source BFT service plan")?;
     if owner != authority.parse::<Hash64>()? || plan.period != period || plan.payees.is_empty() {
         return Err("source BFT plan differs from award".into());
     }
-    let entries = |rows: Vec<(Hash64,u64)>| rows.into_iter().map(|(payload,amount)| {
-        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
-        json!({"payload":payload,"script":script,"amount":amount})
-    }).collect::<Vec<_>>();
-    println!("{}", json!({"committedRoot":committed,"panel":entries(panel),"bft":entries(plan.payments(bft.parse()?).collect()),"period":period}));
+    let entries = |rows: Vec<(Hash64, u64)>| {
+        rows.into_iter()
+            .map(|(payload, amount)| {
+                let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
+                json!({"payload":payload,"script":script,"amount":amount})
+            })
+            .collect::<Vec<_>>()
+    };
+    println!(
+        "{}",
+        json!({"committedRoot":committed,"panel":entries(panel),"bft":entries(plan.payments(bft.parse()?).collect()),"period":period})
+    );
+    Ok(())
+}
+
+pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, palw_panel_payout_key_v1};
+    let scheduled: std::collections::BTreeSet<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).map(|(k,_)| *k).collect();
+    let mut rows = Vec::new();
+    for payee in payees {
+        let payload = payee.parse::<Hash64>()?;
+        let key = palw_panel_payout_key_v1(&payload);
+        if let Some(row) = state.pending_payout(&key) {
+            if row.payload != payload { return Err("payout queue key does not match recipient".into()); }
+            rows.push(json!({"payload":payload,"amount":row.amount,"scheduled":scheduled.contains(&key)}));
+        }
+    }
+    println!("{}", json!({"committedRoot":committed,"rows":rows}));
     Ok(())
 }
