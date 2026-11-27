@@ -201,6 +201,29 @@ target/debug/palw-check-ticket-tile check-end end.bin "$digest" "$attempt" "$tic
 
 ### 生成トークンを上回る候補の局所検査
 
+共通 worker は各判断で提出 token と再実行した token を比較する。回答の不足・余分な token・早い EOS を区別でき、最初に異なる判断の番号と両値を返す。保存済みの判断も復帰時に照合し、不一致の判断を含む新しい Panel checkpoint の保存を拒否する。Trace では位置と相違フィールド、Readout では不一致 lane の両整数値、四 Root・件数では該当する木の名前を表示する。
+
+`check_decoder_decision_dispute.py` は、独立して固定した descriptor・attempt・Ticket、元 claim と Panel のレポートから、最初に選択 token が異なる位置を特定する。まず `--coordinates` で必要なタイルを取得し、Panel の独立レポートに対する opening 再実行にそれぞれ `--open-trace-tile` を渡す。元 claim の数値位置 commitment が一致する場合は、提出された Answer と二つの logit を同一 Ticket へ結び直し、モデル非保有検査器で反証が成立した場合に資料を保存する。位置 commitment が違う場合はその位置の資料、長さだけが違う場合は terminal の資料を要する。
+
+```sh
+python3 -B misaka/palw/tir/lower/tools/check_decoder_decision_dispute.py prepare \
+  claim.json panel.json model.palwtir target/debug/palw-check-ticket-tile \
+  "$digest" "$attempt" "$ticket" --record 0 --coordinates
+
+python3 -B misaka/palw/tir/lower/tools/check_decoder_decision_dispute.py prepare \
+  claim.json panel-openings.json model.palwtir target/debug/palw-check-ticket-tile \
+  "$digest" "$attempt" "$ticket" --record 0 --evidence decision.zip
+```
+
+通常 Node は自分が固定した descriptor・attempt・Ticket を指定し、モデル重みを持たずに同じ検査を行える。
+
+```sh
+python3 -B misaka/palw/tir/lower/tools/check_decoder_decision_dispute.py verify \
+  decision.zip target/debug/palw-check-ticket-tile "$digest" "$attempt" "$ticket"
+```
+
+採掘モデルの実行結果から選択 token を変更し再封印した試験では、Dense は 19,329 B、MoE は 20,408 B の資料で矛盾を再現した。検査器は元の Ticket と照合した上で終了値 2 を返した。[入力・診断・各資料のハッシュ](../../../evidence/palw/pgm1-common-runtime/first-decision-divergence.json)・[Dense の Court 資料](../../../evidence/palw/pgm1-common-runtime/dense-decision-dispute.zip)・[MoE の Court 資料](../../../evidence/palw/pgm1-common-runtime/moe-decision-dispute.zip)
+
 Panel は独立再実行で見つけた候補 token を指定できる。通常 Node の `check-decision` は、同じ Ticket の Answer Root から生成 token を、Trace Root から生成 token と候補の二つの logit を開く。固定済み TIR program の post block、語彙幅、データ型、位置ごとのタイル配置から両 lane を特定する。候補の整数 logit が高い場合、または同値で候補の token ID が小さい場合は、greedy 選択への反証が成立する。
 
 ```sh

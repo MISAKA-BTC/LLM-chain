@@ -428,10 +428,13 @@ impl<'a> ReadoutFile<'a> {
                 expected.resize(self.row.len(), 0);
                 reader.read_exact(expected).map_err(|e| format!("Readout record {record}, position {pos}: {e}"))?;
                 if let Some(byte) = self.row.iter().zip(expected.iter()).position(|(a, b)| a != b) {
+                    let lane = byte / 4;
+                    let value = |row: &[u8]| i32::from_le_bytes(row[4 * lane..4 * lane + 4].try_into().expect("complete i32 lane"));
                     return Err(format!(
-                        "Readout mismatch at record {record}, position {pos}, slot {}, lane {}",
+                        "Readout mismatch at record {record}, position {pos}, slot {}, lane {lane}: submitted {}, replay {}",
                         self.source.slot,
-                        byte / 4
+                        value(expected),
+                        value(&self.row)
                     ));
                 }
             }
@@ -460,6 +463,56 @@ impl<'a> ReadoutFile<'a> {
             "width": src.width, "rows": self.rows
         }))
     }
+}
+
+#[cfg(feature = "node-runtime")]
+fn compare_trace(record: usize, position: u32, submitted: Option<&serde_json::Value>, replay: &serde_json::Value) -> Result<(), String> {
+    if submitted == Some(replay) {
+        return Ok(());
+    }
+    let field = match submitted {
+        None => "missing position",
+        Some(entry) => ["position", "tiles", "root", "readout_first_tile"]
+            .into_iter()
+            .find(|field| entry.get(*field) != replay.get(*field))
+            .unwrap_or("unexpected fields"),
+    };
+    Err(format!("Trace mismatch at record {record}, position {position}: {field}"))
+}
+
+#[cfg(feature = "node-runtime")]
+fn compare_work(record: usize, submitted: &serde_json::Value, replay: &serde_json::Value) -> Result<(), String> {
+    if submitted == replay {
+        return Ok(());
+    }
+    for (index, tree) in ["Input", "Answer", "Readout", "Trace"].iter().enumerate() {
+        for (field, label) in [("counts", "count"), ("roots", "root")] {
+            if submitted[field].get(index) != replay[field].get(index) {
+                return Err(format!("{tree} {label} mismatch at record {record}, replay {}", replay[field][index]));
+            }
+        }
+    }
+    for field in ["codec", "stop", "ticket", "fixed_target_decimal", "ticket_meets_target"] {
+        if submitted.get(field) != replay.get(field) {
+            return Err(format!("{field} mismatch at record {record}, replay {}", replay[field]));
+        }
+    }
+    Err(format!("unexpected work fields or array length at record {record}"))
+}
+
+fn check_decision(expected: Option<&[u32]>, record: usize, decision: usize, observed: Option<u32>) -> Result<(), String> {
+    if let Some(tokens) = expected {
+        let submitted = tokens.get(decision).copied();
+        if submitted != observed {
+            let label = |token: Option<u32>| token.map_or_else(|| "end".to_owned(), |id| id.to_string());
+            return Err(format!(
+                "generated token mismatch at record {record}, decision {decision}: submitted {}, replay {}",
+                label(submitted),
+                label(observed)
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn greedy(exec: &DecoderSession<'_>) -> u32 {
@@ -606,7 +659,9 @@ fn run_loaded(
             minimum += u128::from(input + decisions - 1) * 128 + u128::from(decisions) * u128::from(row_bytes);
         }
         if minimum > u128::from(budget) {
-            return Err(format!("job output byte budget exceeded before execution: Trace roots and Readout require at least {minimum} bytes, budget {budget}"));
+            return Err(format!(
+                "job output byte budget exceeded before execution: Trace roots and Readout require at least {minimum} bytes, budget {budget}"
+            ));
         }
     }
     let mut opened: Vec<serde_json::Value> = Vec::new();
@@ -706,6 +761,14 @@ fn run_loaded(
         if a.replay_readout.is_some() && a.trace_positions != r.get("trace_positions").is_some() {
             return Err(format!("trace mode differs from producer at record {record}"));
         }
+        let expected_answer = a.replay_readout.as_ref().map(|_| token_ids(&r["generated"], vocab)).transpose()?;
+        let checked_token = |token, decision| -> Result<u32, String> {
+            check_decision(expected_answer.as_deref(), record, decision, Some(token))?;
+            if Some(token) == a.eos || decision + 1 == a.new_tokens {
+                check_decision(expected_answer.as_deref(), record, decision + 1, None)?;
+            }
+            Ok(token)
+        };
         let mut out_ids = Vec::new();
         #[cfg(feature = "node-runtime")]
         let mut capture = selected.then(|| checkpoint::Capture::new(a, r, ids, start_row)).flatten();
@@ -741,14 +804,14 @@ fn run_loaded(
             let writer = readout.as_mut().ok_or("checkpoint requires Readout")?;
             let width = writer.source.width;
             let mut restore = |pos: u32, entry: serde_json::Value, decision: Option<(u32, &[u8])>| -> Result<(), String> {
-                if a.replay_readout.is_some() && expected_trace.and_then(|t| t.get(pos as usize)) != Some(&entry) {
-                    return Err(format!("restored Trace mismatch at position {pos}"));
+                if a.replay_readout.is_some() {
+                    compare_trace(record, pos, expected_trace.and_then(|t| t.get(pos as usize)), &entry)?;
                 }
                 let row = if let Some((id, bytes)) = decision {
                     if id >= vocab || out_ids.last().is_some_and(|last| Some(*last) == a.eos) {
                         return Err("invalid restored decision sequence".into());
                     }
-                    out_ids.push(id);
+                    out_ids.push(checked_token(id, out_ids.len())?);
                     writer.row.clear();
                     writer.row.extend_from_slice(bytes);
                     writer.commit_row(record, pos)?;
@@ -844,8 +907,8 @@ fn run_loaded(
                     let row = trace.readout_first_tile().zip(readout.as_ref().map(|r| r.row.as_slice()));
                     job.position(pos, tiles, root, row)?;
                 }
-                if a.replay_readout.is_some() && expected_trace.and_then(|list| list.get(positions.len())) != Some(&entry) {
-                    return Err(format!("Trace mismatch at record {record}, position {pos}"));
+                if a.replay_readout.is_some() {
+                    compare_trace(record, pos, expected_trace.and_then(|list| list.get(positions.len())), &entry)?;
                 }
                 let first_readout = trace.readout_first_tile();
                 for result in trace.into_openings() {
@@ -870,7 +933,15 @@ fn run_loaded(
                 positions.push(entry);
                 for snapshot in [&mut capture, &mut completed].into_iter().flatten() {
                     snapshot
-                        .observe(exec, &positions, generated, decision, readout.as_ref().ok_or("missing Readout")?, control)
+                        .observe(
+                            exec,
+                            &positions,
+                            generated,
+                            decision,
+                            |token| checked_token(token, generated.len()),
+                            readout.as_ref().ok_or("missing Readout")?,
+                            control,
+                        )
                         .map_err(|e| e.to_string())?;
                 }
                 if a.progress_every.is_some_and(|every| exec.pos().is_multiple_of(every.get())) {
@@ -894,8 +965,9 @@ fn run_loaded(
                 step(&mut exec, last, true, &out_ids)?;
                 decode_n += 1;
             }
-            out_ids.push(greedy(&exec));
+            out_ids.push(checked_token(greedy(&exec), out_ids.len())?);
         }
+        check_decision(expected_answer.as_deref(), record, out_ids.len(), None)?;
         decode_s += td.elapsed().as_secs_f64();
         let mut line = format!("{} prompt ids -> {out_ids:?}", ids.len());
         let mut rec = serde_json::json!({ "input_ids": ids, "generated": out_ids });
@@ -908,8 +980,8 @@ fn run_loaded(
                 rec["work"]["fixed_target_decimal"] = serde_json::json!(target.to_decimal_string());
                 rec["work"]["ticket_meets_target"] = serde_json::json!(target.admits_ticket_be(&w.ticket));
             }
-            if a.replay_readout.is_some() && r["work"] != rec["work"] {
-                return Err(format!("work roots, stop or ticket differ at record {record}"));
+            if a.replay_readout.is_some() {
+                compare_work(record, &r["work"], &rec["work"])?;
             }
         }
         if frame.is_some() {
@@ -921,13 +993,6 @@ fn run_loaded(
                 return Err(format!("Trace length mismatch at record {record}"));
             }
             rec["trace_positions"] = serde_json::Value::Array(positions);
-        }
-        if a.replay_readout.is_some() {
-            let expected = token_ids(&r["generated"], vocab)?;
-            if expected != out_ids {
-                let decision = out_ids.iter().zip(&expected).take_while(|(a, b)| a == b).count();
-                return Err(format!("generated token mismatch at record {record}, decision {decision}"));
-            }
         }
         if a.compare {
             let want = token_ids(&r["generated"], vocab)?;

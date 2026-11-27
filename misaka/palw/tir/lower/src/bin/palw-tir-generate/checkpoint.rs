@@ -127,6 +127,7 @@ impl<'a> Capture<'a> {
         positions: &[serde_json::Value],
         generated: &[u32],
         decision: bool,
+        checked_token: impl FnOnce(u32) -> std::result::Result<u32, String>,
         writer: &ReadoutFile<'_>,
         control: &ExecutionControl,
     ) -> Result<()> {
@@ -151,7 +152,7 @@ impl<'a> Capture<'a> {
         self.observed_rows.update(&writer.row);
         if count == target as usize {
             let mut decisions = generated.to_vec();
-            decisions.push(greedy(exec));
+            decisions.push(checked_token(greedy(exec))?);
             self.seal(positions, &decisions, writer, exec, control)?;
             eprintln!("saved decoder decisions={count}");
         }

@@ -104,7 +104,7 @@ def change_selection(replay, token):
     return changed
 
 
-def check_greedy_fixture(work, artifact, products, generate, replay_args, run):
+def check_greedy_fixture(binaries, work, artifact, products, generate, replay_args, run):
     from export_ticket_tile import export, export_logit_program, export_position_token
     checker = "palw-check-ticket-tile"
     program = work / "decision.program"
@@ -146,6 +146,23 @@ def check_greedy_fixture(work, artifact, products, generate, replay_args, run):
     del disputed["trace_opening"]
     reanchored = opening_for_claim(select_opening(multi, coords[1]), disputed)
     compare(reanchored, other, selected, 2)
+    import sys
+    disputed_path, replay_path = work / "disputed.json", work / "multi.json"
+    disputed_path.write_text(json.dumps(disputed))
+    replay_path.write_text(json.dumps(multi))
+    tool = Path(__file__).with_name("check_decoder_decision_dispute.py")
+    args = [sys.executable, "-B", tool, "prepare", disputed_path, replay_path, artifact, binaries / checker, spec,
+            rec["attempt"], disputed["records"][0]["work"]["ticket"]]
+    assert json.loads(subprocess.check_output([*args, "--coordinates"]))["coordinates"] == [coords[1]]
+    bundle = work / "decision.zip"
+    assert json.loads(subprocess.check_output([*args, "--evidence", bundle]))["court_exit"] == 2
+    offline = [sys.executable, "-B", tool, "verify", bundle, binaries / checker, *args[-3:]]
+    assert subprocess.run(offline, capture_output=True).returncode == 2
+    assert subprocess.run([*offline[:-1], "00" * 32], capture_output=True).returncode == 1
+    unchanged = bundle.read_bytes()
+    assert subprocess.run([*args, "--evidence", bundle], capture_output=True).returncode == 1 and bundle.read_bytes() == unchanged
+    wrong_ticket = [*args[:-1], "00" * 32, "--evidence", work / "wrong.zip"]
+    assert subprocess.run(wrong_ticket, capture_output=True).returncode == 1 and not (work / "wrong.zip").exists()
     for field in ("attempt", "input_ids", "trace_positions"):
         invalid = deepcopy(disputed)
         item = invalid["records"][0]
@@ -505,10 +522,16 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         rows.write_bytes(damaged)
         assert error in generate(*replay, should_pass=False)
     rows.write_bytes(original)
-    record["records"][0]["generated"][0] ^= 1
-    producer.write_text(json.dumps(record))
-    assert "generated token mismatch" in generate(*replay, should_pass=False)
-    record["records"][0]["generated"][0] ^= 1
+    correct = record["records"][0]["generated"]
+    for bad, index, submitted, computed in [
+        ([correct[0] ^ 1, *correct[1:]], 0, correct[0] ^ 1, correct[0]),
+        (correct[:-1], len(correct) - 1, "end", correct[-1]),
+        ([*correct, 0], len(correct), 0, "end"),
+    ]:
+        record["records"][0]["generated"] = bad
+        producer.write_text(json.dumps(record))
+        assert f"decision {index}: submitted {submitted}, replay {computed}" in generate(*replay, should_pass=False)
+    record["records"][0]["generated"] = correct
     record["readout"]["slot"] += 1
     producer.write_text(json.dumps(record))
     assert "Readout coordinates" in generate(*replay, should_pass=False)
@@ -537,7 +560,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             raise AssertionError(f"accepted altered {field}")
     traced["records"][0]["trace_positions"][0]["root"] = "00" * 64
     producer.write_text(json.dumps(traced))
-    assert "Trace mismatch at record 0, position 0" in generate(*traced_replay, should_pass=False)
+    assert "Trace mismatch at record 0, position 0: root" in generate(*traced_replay, should_pass=False)
     assert "trace mode differs" in generate(*replay, should_pass=False)
     # The local HEX64 profile takes the verifier's attempt into the numerical input.
     frame = work / "attempt-frame.json"
@@ -694,6 +717,17 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         replay_rows = generated / "readout.i32le"
         run(worker, *panel_args, "--replay-readout", replay_rows, "--save-decode", panel_checkpoint,
             "--decode-decision", 1, "--publish-job", work / f"replay-{stop}")
+        wrong = deepcopy(report)
+        wrong["records"][0]["generated"][0] ^= 1
+        wrong_file = work / f"wrong-{stop}.json"
+        wrong_file.write_text(json.dumps(wrong))
+        bad_args = [artifact, *snapshot_opts, "--prompts", wrong_file, "--replay-inputs", single, "--replay-readout", replay_rows]
+        rejected_ckpt = work / f"invalid-{stop}.ckpt"
+        for flags in [["--save-decode", rejected_ckpt, "--decode-decision", 1], ["--resume-decode", panel_checkpoint]]:
+            bad_dest = work / f"invalid-{stop}"
+            error = run(worker, *bad_args, *flags, "--publish-job", bad_dest, should_pass=False)
+            assert "generated token mismatch at record 0, decision 0" in error.stderr
+            assert not bad_dest.exists() and not rejected_ckpt.exists()
         damaged = work / f"changed-{stop}.rows"
         data = replay_rows.read_bytes()
         damaged.write_bytes(bytes([data[0] ^ 1]) + data[1:])
@@ -738,7 +772,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert "another job or role" in run(worker, *origin, "--publish-job", bad, "--resume-prefill", save, should_pass=False).stderr
     if ticket_tiles:
         from export_ticket_tile import export
-        check_greedy_fixture(work, artifact, products, generate, framed_replay, run)
+        check_greedy_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_history_fixture(work, artifact, products, generate, framed_replay, run)
         if model.name == "mixtral":
             check_expert_fixture(work, artifact, products, generate, framed_replay, run)
@@ -827,9 +861,15 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     rejected(products, {"records":list(reversed(fixed_jobs["records"]))}, raw)
     rejected(dict(products, records=[first, first]), {"records":[fixed_jobs["records"][0]] * 2}, raw)
     rejected(dict(products, records=[]), {"records":[]}, b"")
+    for index, tree in enumerate(["Input", "Answer", "Readout", "Trace"]):
+        for field, label in [("roots", "root"), ("counts", "count")]:
+            altered = deepcopy(products)
+            altered["records"][0]["work"][field][index] = None
+            producer.write_text(json.dumps(altered))
+            assert f"{tree} {label} mismatch at record 0" in generate(*framed_replay, should_pass=False)
     first["work"]["ticket"] = "00" * 32
     producer.write_text(json.dumps(products))
-    assert "work roots, stop or ticket" in generate(*framed_replay, should_pass=False)
+    assert "ticket mismatch at record 0" in generate(*framed_replay, should_pass=False)
     eos = first["generated"][0]
     eos_spec = generate(*opts, "--eos", eos, "--describe-decoder")
     stopped = generate(*opts, "--eos", eos, "--expect-decoder", eos_spec["digest"], "--trace-positions",

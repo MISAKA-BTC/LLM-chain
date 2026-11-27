@@ -1,0 +1,101 @@
+{
+  "scope": "Independent Metal replay of real Dense and MoE models. For the early-stop runs the submitted first answer and the next Readout row were changed. The Court bundles separately use re-sealed wrong choices against the genuine numerical position commitments.",
+  "early_stop": {
+    "dense": {
+      "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "submitted": 505,
+      "computed": 504,
+      "runs": {
+        "live": {
+          "elapsed_seconds": 30.276,
+          "diagnostic": "generated token mismatch at record 0, decision 0: submitted 505, replay 504",
+          "exit": 1
+        },
+        "restored": {
+          "elapsed_seconds": 1.607,
+          "diagnostic": "generated token mismatch at record 0, decision 0: submitted 505, replay 504",
+          "exit": 1
+        }
+      }
+    },
+    "moe": {
+      "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "submitted": 1175,
+      "computed": 1174,
+      "runs": {
+        "live": {
+          "elapsed_seconds": 9.628,
+          "diagnostic": "generated token mismatch at record 0, decision 0: submitted 1175, replay 1174",
+          "exit": 1
+        },
+        "restored": {
+          "elapsed_seconds": 1.446,
+          "diagnostic": "generated token mismatch at record 0, decision 0: submitted 1175, replay 1174",
+          "exit": 1
+        }
+      }
+    }
+  },
+  "offline_disputes": {
+    "moe": {
+      "record": 0,
+      "decision": 0,
+      "position": 80,
+      "selected": 0,
+      "challenger": 1174,
+      "coordinates": [
+        "0,80,3276",
+        "0,80,3294"
+      ],
+      "checker_args": [
+        "check-decision",
+        "program.bin",
+        "selected.bin",
+        "challenger.bin",
+        "answer.path",
+        "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "abac267fe04194cd21de8dd030d8616ea88e67c0cbf5571e43021525a1fa3ebe",
+        "80",
+        "0",
+        "1174"
+      ],
+      "court_exit": 2,
+      "court_result": "greedy decision contradicted: selected 0 logit -426475814, challenger 1174 logit -83250127",
+      "bundle_bytes": 20408,
+      "bundle_sha256": "8d31566edec5538dabed5e54887f7c14417755286a92c772fe77bf4a4bde5f1f",
+      "offline_exit": 2
+    },
+    "dense": {
+      "record": 0,
+      "decision": 0,
+      "position": 101,
+      "selected": 0,
+      "challenger": 504,
+      "coordinates": [
+        "0,101,5058",
+        "0,101,5065"
+      ],
+      "checker_args": [
+        "check-decision",
+        "program.bin",
+        "selected.bin",
+        "challenger.bin",
+        "answer.path",
+        "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "9f038a29c59f3fb6187c10c1fe1653aebe7f3665f49d7da2274a7d8ef924af8a",
+        "101",
+        "0",
+        "504"
+      ],
+      "court_exit": 2,
+      "court_result": "greedy decision contradicted: selected 0 logit 279533298, challenger 504 logit 533365432",
+      "bundle_bytes": 19329,
+      "bundle_sha256": "6204cbe521d38081234c3f5f4b238d952e948a6cb05fbc3da79faa9c0e88dd71",
+      "offline_exit": 2
+    }
+  }
+}
