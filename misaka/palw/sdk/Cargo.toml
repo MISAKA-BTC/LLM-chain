@@ -51,6 +51,8 @@ rand_chacha.workspace = true
 kaspa-pq-validator-core.workspace = true
 kaspa-txscript.workspace = true
 serde_json.workspace = true
+toml.workspace = true
+rayon.workspace = true
 # Runtime packs (`runtime_pack`): the source files' SHA-256 (the hub's git-lfs object ids) and the
 # independent second implementation of the IR, one of the executors a pack's conformance runs.
 sha2.workspace = true
@@ -79,14 +81,11 @@ name = "palw-tir-equiv"
 path = "src/bin/palw-tir-equiv.rs"
 
 [dev-dependencies]
-toml.workspace = true
 # `census::onboarding`'s tokens are the lifecycle's `OnboardingFailureV1::code()` (a test compares them).
 misaka-palw-challenge.workspace = true
 misaka-palw-tir-sketch = { path = "../tir/sketch" }
 # The IR registration test signs and verifies under a bond's ML-DSA-87 key, as the node does.
 libcrux-ml-dsa.workspace = true
-# The streamed-root test converts on pools of one and of seven threads.
-rayon.workspace = true
 
 [[bin]]
 name = "palw-native-audit-fetch"

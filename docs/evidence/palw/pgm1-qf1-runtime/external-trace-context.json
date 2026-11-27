@@ -41,5 +41,33 @@
       "stop": "ChallengeNotEstablished"
     },
     "scope": "Retained Metal producer followed by independent CPU replay. The verifier supplied the job ID and external claim identity, opened TRACE leaf 0 for the context and limit, and exported the Input and Answer trees from the generation. All output IDs, Stop, Readout, four roots and Ticket matched."
+  },
+  "installed_binary_handoff": {
+    "binary": "palw-qf1-runtime",
+    "input_positions": 1,
+    "generation_limit": 1,
+    "producer_gpu_kernels": 1841,
+    "cpu_replay_gpu_kernels": 0,
+    "terminal_relations": {
+      "end": "ChallengeNotEstablished",
+      "scope": "local_qf1_terminal_relations",
+      "stop": "ChallengeNotEstablished"
+    },
+    "refusals": {
+      "ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }",
+      "count": "Error: Custom { kind: Other, error: \"QF1 retained generation identity mismatch\" }",
+      "root": "Error: Custom { kind: Other, error: \"QF1 retained generation identity mismatch\" }",
+      "attempt": "Error: Custom { kind: Other, error: \"QF1 retained generation identity mismatch\" }",
+      "deadline": "Error: \"QF1 execution deadline exceeded\""
+    },
+    "trace_count": 19862,
+    "ticket": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "compared": [
+      "output_ids",
+      "stop",
+      "readout_z",
+      "roots",
+      "ticket"
+    ]
   }
 }

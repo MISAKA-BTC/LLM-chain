@@ -17,3 +17,17 @@
 **第 2 段階の進捗**　M1 Max で QF1 8B の全投影重み 7,568,097,280 バイトを登録し、連続した 2 回の生成判断で保持を確認した。投影重みの実行中ファイル読込はゼロ。この試験の KV はファイル配置。[全投影重みの実測](../../../evidence/palw/pgm1-qf1-runtime/resident-projection-weights.json)
 
 33 トークン入力と 2 回の生成判断で、全投影重みと packed i16 KV を Metal に保持する経路を検証した。各判断で KV の予約は 5,898,240 バイト、明示的な結果読み戻しの最大は 1 コマンド 32 KiB。8 MiB のデバイス予算と KV スピルでも同じ四 Root と Ticket を確認した。[KV 常駐・スピルの比較](../../../evidence/palw/pgm1-qf1-runtime/resident-metal-kv.json)
+
+**第 3 段階の進捗**　SDK の実行ファイル `palw-qf1-runtime` は、実行者が保存した Original から入力を読み、外部から渡された claim と照合して再実行できる。従来の Cargo example も同じ実装を呼ぶ。ビルドは `cargo build --locked -p misaka-palw-sdk --bin palw-qf1-runtime --features metal`。CPU のみの場合は Metal feature を省略できる。
+
+Panel 側では受領した job、attempt、context digest、生成上限、回答件数、TRACE 件数・Root、Ticket を指定する。入力ファイルを別途生成する必要はない。次の例では、保存世代の四 Root が外部 Ticket に結び付くことを確認し、Input 全件を認証してから推論を再実行する。`--job-timeout-ms` の期限には保存世代の読み取りも含まれる。
+
+```sh
+target/debug/palw-qf1-runtime trace "$model" "$generation" "$limit" "$leaf_budget" \
+  --runtime-config "$panel_config" --job-timeout-ms "$job_timeout_ms" \
+  --trace-context "$job" "$attempt" "$context_digest" \
+  --verify-original "$answer_count" "$ticket" --verify-trace-count "$trace_count" \
+  --retained-input-root "$trace_root"
+```
+
+Court の Stop と End の資料は同じ世代と claim から個別に取り出せる。`export-terminal` の標準出力はバイナリで、`check-terminal` はローカル裁定結果を JSON で返す。チェーン側が担う検証者の選定・承認、裁定結果の受理、報酬決済は別工程になる。
