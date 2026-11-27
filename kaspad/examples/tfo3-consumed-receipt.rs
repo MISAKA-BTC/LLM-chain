@@ -5,6 +5,8 @@ mod award_settlement;
 mod frontier_path;
 #[path = "tfo3-consumed-receipt/storage_window.rs"]
 mod storage_window;
+#[path = "tfo3-consumed-receipt/virtual_utxo_compare.rs"]
+mod virtual_utxo_compare;
 
 use kaspa_consensus_core::{
     Hash64,
@@ -663,6 +665,9 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--compare-virtual-utxos") {
+        return virtual_utxo_compare::compare(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--cold-lead-room") {
         let [_, db, policy, salt, class, artifact, daa] = args.as_slice() else {
             return Err("expected DB POLICY SALT CLASS ARTIFACT CANDIDATE_DAA".into());
