@@ -9,7 +9,7 @@ import socket
 import subprocess
 import sys
 
-from palw_devnet_volume import S3_FREE_FLOOR, live_free_floor, volume_writer
+from palw_devnet_volume import S3_DEFAULT_RUN_GROWTH, S3_FREE_FLOOR, live_free_floor, live_growth_budget, volume_writer
 from protected_private_registration_run import RegistrationWorkflow, registration_peer, studio_peer_plan, write_new
 from rfc12_acceptance_observe import sha256_file
 
@@ -223,7 +223,11 @@ def main():
         if args.command in ('up', 'init') and args.short_award:
             args.min_free_bytes = max(args.min_free_bytes, S3_FREE_FLOOR)
         if args.command == 'up' and (home / 'run.json').is_file():
-            args.min_free_bytes = live_free_floor(read(home / 'run.json'), args.min_free_bytes)
+            saved_cfg = read(home / 'run.json')
+            args.min_free_bytes = live_free_floor(saved_cfg, args.min_free_bytes)
+            args.max_volume_growth_bytes = live_growth_budget(saved_cfg, args.max_volume_growth_bytes)
+        elif args.command == 'up' and args.short_award and args.max_volume_growth_bytes is None:
+            args.max_volume_growth_bytes = S3_DEFAULT_RUN_GROWTH
         if (args.command in ('test','restore')) != bool(args.scenario):
             parser.error('test requires a scenario and restore requires a snapshot ID')
         if args.command == 'storage':
@@ -256,7 +260,7 @@ def main():
                 from palw_devnet_snapshot import lifecycle_lock
                 if args.settlement_budget and not (home / 'run.json').is_file():
                     raise ValueError('bounded settlement requires an existing devnet home')
-                with volume_writer(home.parent, args.min_free_bytes), lifecycle_lock(home):
+                with volume_writer(home.parent, args.min_free_bytes, args.max_volume_growth_bytes or 0), lifecycle_lock(home):
                     if not (home / 'run.json').is_file():
                         report = preflight(args)
                         if report['errors']:

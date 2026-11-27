@@ -17,6 +17,10 @@ def is_s3_config(config):
     return salt.startswith(b'MISAKA/TFO3/S3/')
 
 
+def live_growth_budget(config, requested):
+    return S3_DEFAULT_RUN_GROWTH if requested is None and is_s3_config(config) else requested
+
+
 def live_free_floor(config, requested):
     return max(S3_FREE_FLOOR, requested) if is_s3_config(config) else requested
 
