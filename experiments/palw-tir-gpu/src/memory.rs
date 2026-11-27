@@ -2,6 +2,15 @@
 use crate::GpuDevice;
 
 impl GpuDevice {
+    /// Available separate pool after applying the operator's configured limit.
+    pub fn limited_pool_bytes(&self, limit: Option<std::num::NonZeroU64>) -> Result<Option<u64>, String> {
+        match (self.separate_pool_bytes()?, limit) {
+            (Some(bytes), Some(limit)) => Ok(Some(bytes.min(limit.get()))),
+            (None, Some(_)) => Err("a separate device pool requires a discrete adapter".into()),
+            (capacity, None) => Ok(capacity),
+        }
+    }
+
     pub(crate) fn separate_pool_bytes(&self) -> Result<Option<u64>, String> {
         #[cfg(target_os = "macos")]
         if self.info.backend == wgpu::Backend::Metal {

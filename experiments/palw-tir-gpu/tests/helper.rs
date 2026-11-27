@@ -155,3 +155,23 @@ mod projection_frames {
         assert!(serve(&Probe, cap, &mut io::empty(), &mut Vec::new()).is_ok());
     }
 }
+
+#[test]
+fn projection_startup_reports_an_invalid_pool_through_the_socket_protocol() {
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_palw-tir-gpu-helper"))
+        .args(["--projection-v1", "128"])
+        .env("MISAKA_TIR_GPU_POOL_BYTES", "0")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(&result.stdout[..8], b"PGMPRJER");
+    let length = u16::from_le_bytes(result.stdout[8..10].try_into().unwrap()) as usize;
+    assert_eq!(result.stdout.len(), 10 + length);
+    assert!(std::str::from_utf8(&result.stdout[10..]).unwrap().contains("MISAKA_TIR_GPU_POOL_BYTES"));
+
+    let mut reply = Vec::new();
+    let message = format!("{}不", "x".repeat(1023));
+    misaka_palw_tir_exec::projection_process::startup_refusal(&mut reply, &message).unwrap();
+    assert_eq!(reply.len(), 10 + 1023);
+    assert!(std::str::from_utf8(&reply[10..]).is_ok());
+}

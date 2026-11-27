@@ -15,6 +15,8 @@ use std::{
 };
 
 const READY: &[u8; 8] = b"PGMPRJ01";
+const START_FAILED: &[u8; 8] = b"PGMPRJER";
+const MAX_ERROR: usize = 1024;
 const MAX_TILE: usize = 8 << 20;
 
 fn invalid() -> io::Error {
@@ -23,7 +25,7 @@ fn invalid() -> io::Error {
 
 fn tile_limit(n: NonZeroUsize) -> io::Result<usize> {
     if n.get() > MAX_TILE {
-        return Err(invalid());
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "projection weight tile exceeds 8388608 bytes"));
     }
     Ok(n.get())
 }
@@ -43,6 +45,18 @@ fn signed_bytes_mut(data: &mut [i8]) -> &mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast(), data.len()) }
 }
 
+/// Report device initialization or budget refusal on the same bounded startup channel.
+pub fn startup_refusal(writer: &mut impl Write, reason: &str) -> io::Result<()> {
+    let mut end = reason.len().min(MAX_ERROR);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    writer.write_all(START_FAILED)?;
+    writer.write_all(&(end as u16).to_le_bytes())?;
+    writer.write_all(&reason.as_bytes()[..end])?;
+    writer.flush()
+}
+
 pub fn serve(
     kernel: &dyn GpuProjectionKernel,
     limit: NonZeroUsize,
@@ -50,7 +64,10 @@ pub fn serve(
     writer: &mut impl Write,
 ) -> io::Result<()> {
     let cap = tile_limit(limit)?;
-    kernel.check_ready().map_err(io::Error::other)?;
+    if let Err(reason) = kernel.check_ready() {
+        startup_refusal(writer, &reason)?;
+        return Err(io::Error::other(reason));
+    }
     writer.write_all(READY)?;
     writer.flush()?;
     loop {
@@ -101,6 +118,18 @@ impl Connection {
         let mut connection = Self { child, socket };
         let mut ready = [0; 8];
         connection.socket.read_exact(&mut ready)?;
+        if &ready == START_FAILED {
+            let mut length = [0; 2];
+            connection.socket.read_exact(&mut length)?;
+            let n = u16::from_le_bytes(length) as usize;
+            if n > MAX_ERROR {
+                return Err(invalid());
+            }
+            let mut bytes = [0; MAX_ERROR];
+            connection.socket.read_exact(&mut bytes[..n])?;
+            let message = std::str::from_utf8(&bytes[..n]).map_err(|_| invalid())?;
+            return Err(io::Error::other(format!("projection helper startup: {message}")));
+        }
         if &ready != READY {
             return Err(invalid());
         }

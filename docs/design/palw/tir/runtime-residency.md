@@ -598,3 +598,10 @@ and weight budgets as usual. The header-only plan computes the worker
 workspace without starting the helper and includes it in the retained
 producer, numerical replay and independent verifier host requirements.
 The positional planner also accepts `cpu --wgpu-projection-tile-bytes N`.
+
+At projection worker startup, a discrete adapter must have space in its
+observed separate pool for the provider quote (64 times the weight tile
+plus 1 MiB). `MISAKA_TIR_GPU_POOL_BYTES` can reduce that pool. A separate
+pool option on a unified adapter is refused. Startup errors reach the
+caller over a bounded diagnostic frame. The discrete check samples capacity
+at startup and does not reserve device memory across processes.

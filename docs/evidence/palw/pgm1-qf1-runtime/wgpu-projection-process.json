@@ -145,5 +145,56 @@
     "trace"
   ],
   "trace_opening_verified_each_run": 1,
-  "timing_conditions": "Three other long QF1 jobs active; elapsed values are observations under contention."
+  "timing_conditions": "Three other long QF1 jobs active; elapsed values are observations under contention.",
+  "transfer_and_capacity_validation": {
+    "producer_commit": "a9c7cca05",
+    "verifier_commit": "3de9ed4fa",
+    "producer_command": "qf1-8b-artifact trace <artifact> <input.json> 1 32000000 67108864 cpu 6400 147456 --wgpu-projection-helper <palw-tir-gpu-helper> 1048576 --require-gpu --host-budget-bytes 2147483648 --progress-ms 60000",
+    "verifier_command": "qf1-8b-artifact trace <artifact> <input.json> 1 32000000 --runtime-config runtime.toml --verify-original 1 9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "config_toml": [
+      "schema = 1",
+      "backend = \"wgpu-projections\"",
+      "host_budget_mib = 2048",
+      "weight_budget_mib = 64",
+      "kv_ssd_spill = true",
+      "kv_host_budget_mib = 1",
+      "kv_disk_budget_mib = 1",
+      "projection_helper = \"worker\"",
+      "projection_tile_bytes = 1048576"
+    ],
+    "plan_command": "qf1-8b-artifact plan <artifact> 1 1 --runtime-config runtime.toml --verify-answer-length 1",
+    "wgpu_projection_workspace_bytes": 101711872,
+    "verifier_planned_process_host_bytes": 1664829284,
+    "verifier_peak_reserved_bytes": 1664829284,
+    "producer_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 91811,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 72318392
+    },
+    "verifier_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 80250,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 71981901
+    },
+    "checked_reference_fields": [
+      "artifact_bytes",
+      "artifact_root",
+      "class",
+      "graph_ir_root",
+      "inventory_leaves",
+      "layout_digest",
+      "local_descriptor",
+      "output_ids",
+      "processed_positions",
+      "readout_z",
+      "stop",
+      "tokenizer",
+      "trace"
+    ],
+    "transfer_scope": "Completed socket frames; round-trip includes transfer, worker execution and scheduling."
+  }
 }

@@ -94,11 +94,7 @@ impl GpuDeviceV1 {
     /// Restrict the pool advertised to the host broker on a discrete adapter.
     pub fn open_with_pool_limit(limit: Option<std::num::NonZeroU64>) -> Result<Self, String> {
         let dev = GpuDevice::new().map_err(|e| e.to_string())?;
-        let capacity = match (dev.separate_pool_bytes()?, limit) {
-            (Some(bytes), Some(limit)) => Some(bytes.min(limit.get())),
-            (None, Some(_)) => return Err("a separate device pool requires a discrete adapter".into()),
-            (capacity, None) => capacity,
-        };
+        let capacity = dev.limited_pool_bytes(limit)?;
         dev.check_integer_kernels()?;
         let name = format!("wgpu/{}", dev.describe());
         Ok(Self { dev, name, capacity })

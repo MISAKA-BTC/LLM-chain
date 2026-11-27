@@ -6,37 +6,49 @@
 //! the node runs its cells on the CPU.
 
 #![allow(warnings)]
-fn main() {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [flag, amount] = args.as_slice() {
-        if flag == "--projection-v1" {
-            let run = || -> Result<(), Box<dyn std::error::Error>> {
-                let cap = amount.parse()?;
-                let dev = misaka_palw_tir_gpu::GpuDevice::new()?;
-                let provider = misaka_palw_tir_gpu::device::ProjectionProvider::new(&dev, cap);
-                eprintln!("projection helper: {}", dev.describe());
-                misaka_palw_tir_exec::projection_process::serve(&provider, cap, &mut std::io::stdin().lock(), &mut std::io::BufWriter::new(std::io::stdout().lock()))?;
-                Ok(())
-            };
-            if let Err(error) = run() { eprintln!("{error}"); std::process::exit(1); }
-            return;
-        }
-    }
-    if !args.is_empty() { eprintln!("unknown helper arguments"); std::process::exit(2); }
-    let limit = match std::env::var("MISAKA_TIR_GPU_POOL_BYTES") {
-        Ok(raw) => match raw.parse::<std::num::NonZeroU64>() {
-            Ok(bytes) => Some(bytes),
-            Err(_) => {
-                eprintln!("MISAKA_TIR_GPU_POOL_BYTES requires a positive integer in bytes");
-                std::process::exit(2);
+fn pool_limit() -> Result<Option<std::num::NonZeroU64>, String> {
+    std::env::var_os("MISAKA_TIR_GPU_POOL_BYTES").map(|raw| {
+        raw.to_str().and_then(|s| s.parse().ok()).ok_or_else(|| "MISAKA_TIR_GPU_POOL_BYTES requires a positive integer in bytes".into())
+    }).transpose()
+}
+
+fn projections(amount: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use misaka_palw_tir_exec::{kernels::matmul::GpuProjectionKernel, projection_process};
+    use misaka_palw_tir_gpu::{GpuDevice, device::ProjectionProvider};
+    let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
+    let prepare = || -> Result<_, Box<dyn std::error::Error>> {
+        let cap = amount.parse()?;
+        projection_process::workspace_bytes(cap)?;
+        let limit = pool_limit()?;
+        let device = GpuDevice::new()?;
+        if let Some(capacity) = device.limited_pool_bytes(limit)? {
+            let required = ProjectionProvider::new(&device, cap).host_workspace_bytes()?;
+            if required > capacity {
+                return Err(format!("projection workspace requires {required} bytes, separate GPU pool has {capacity}").into());
             }
-        },
-        Err(std::env::VarError::NotPresent) => None,
-        Err(_) => {
-            eprintln!("MISAKA_TIR_GPU_POOL_BYTES is not valid UTF-8");
-            std::process::exit(2);
+        }
+        Ok((device, cap))
+    };
+    let (device, cap) = match prepare() {
+        Ok(args) => args,
+        Err(e) => {
+            projection_process::startup_refusal(&mut writer, &e.to_string())?;
+            return Err(e);
         }
     };
+    let provider = ProjectionProvider::new(&device, cap);
+    projection_process::serve(&provider, cap, &mut std::io::stdin().lock(), &mut writer)?;
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, amount] = args.as_slice() && flag == "--projection-v1" {
+        if let Err(e) = projections(amount) { eprintln!("{e}"); std::process::exit(1); }
+        return;
+    }
+    if !args.is_empty() { eprintln!("unknown helper arguments"); std::process::exit(2); }
+    let limit = pool_limit().unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2); });
     let device = match misaka_palw_tir_gpu::GpuDeviceV1::open_with_pool_limit(limit) {
         Ok(d) => d,
         Err(why) => {
