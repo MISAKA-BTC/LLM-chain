@@ -44,12 +44,19 @@ def quorum_support(rows, dirs, rounds, end_cut, prefix=0):
 
 
 def run(binary, generator, work, metal, profile, quorum=False, resume=None, producer=False, maturity_schedule=False, require_claim=False, producer_prefix=None, panels=False, paid_job=None):
-    paid = None
-    if paid_job:
+    # Serialize the entire paid run, including genesis generation and opening all
+    # three DBs, with snapshot, build and maintenance writers on this volume.
+    if isinstance(paid_job, Path):
+        from palw_devnet_volume import volume_writer
         from paid_qf1_bootstrap import PaidBootstrap
+        paid = PaidBootstrap(paid_job, work)
+        with volume_writer(work, paid.floor, paid.growth):
+            return run(binary, generator, work, metal, profile, quorum, resume, producer, maturity_schedule,
+                       require_claim, producer_prefix, panels, paid)
+    paid = paid_job
+    if paid:
         require(profile == 'fow1-paid-qf1-v1' and quorum and not any((resume, producer, panels, maturity_schedule)),
                 'paid preparation requires a fresh isolated paid quorum')
-        paid = PaidBootstrap(paid_job, work)
     require((profile == 'fow1-paid-qf1-v1') == bool(paid), 'paid profile requires --paid-job')
     node_count = 3 if paid else 4
     holder_nodes = [0, 1, 2, 0] if paid else list(range(4))
