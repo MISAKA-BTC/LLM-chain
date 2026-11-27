@@ -239,6 +239,9 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 
 
 
+- T12中間VM退役（11月27日 22時台）。11月22日の作成記録で、Panel承認前の `panel-approval-carrier.raw` と、同じCourt試験でRAM・ディスク拡張直前の `court-retained-before-resize.raw`、`court-first-release-carrier.raw` を特定。Lima 2台の停止、open fileの不存在、後続の承認済み・引出し受理済みの保存点を確認して3件を削除。volume実空きは3,889,598,464 Bから19,848,118,272 B（+14.86 GiB）。これは同時刻のvolume差分。S3・両Limaの起動ディスク・Qwen入力・初回起動・共通受付・承認済み・引出し受理済みの各保存点を保全した。削除した個々の中間VMそのものの再現試験は行っていない。個別inode・割当と前後の空きはホスト上の `~/.local/share/misaka-devnet-maintenance/t12-retirement-1795786237249268000.json`。
+- Step 2 `e8d79b350` と `b8d579bf6`。有償Qwenの3ピアに4独立TB1署名鍵を準備し、close後のfloor producerと検証席を起動するコードを追加。`python3 scripts/drills/tb1_ready_peers.py --node "$NODE" --generator "$FIXTURE" --work "$FRESH" --metal --profile fow1-paid-qf1-v1 --quorum --paid-job "$JOB_JSON"` の実行、成熟と実受賞の成立は未確認。
+- Step 3・4の完了判定を再確認。Step 3は同一受賞からPOSITION・永久LP・Panel/BFT配分・供給保存を確認する短時間結合試験が未実行。Step 4は同一台帳での旧Gate Cと有罪Courtの実資産を伴う接続が実装中。全UTXO・root一致、IBD/compactionピーク、回収量の合否は未判定。両Stepとも計画書の完了条件に達していない。
 - 11月27日の容量回収。停止中のT12で削除許可のあった `mature-sibling-trial.raw` 1件を退役。論理54 GiB、削除直前の実空き8.66 GiB、APFS解放後のビルド前実空き23.37 GiB（差14.71 GiB、同一volumeの他作業を含む）。S3台帳と復元世代の削除0件。旧devnetバイナリ3件の透過圧縮はSHA-256一致、合計割当1,262,735,360 Bから423,964,672 B。別の停止VM `three-peer-court-withdrawals-accepted.raw` は `3d9813034` のゼロ領域回収で論理長70,866,960,384 Bを保持し、割当106,954,752 Bを解放。回収前後にイメージ全体のSHA-256 `20bb647e5773e6b0a34a63f2bef7990439e3179bf42d5133336f0d232637875d` が一致（終了コード0）。この割当減とvolume実空きの変化は別に計測した。
 
 - `4e629c480`。TB1の保存アーカイブ `attempt-c713a284082afdac.tar.gz` から短時間復元を実施。初回はpeer 0にUTXO indexが存在せず失敗。indexを保存しているのはpeer 3のみで、通常再開では4台とも `--utxoindex` を指定する。修正後は既存indexを検査・コピーし、欠落分は起動時の再構築対象とする。4台の停止DBを全てコピーしてからノード起動へ進む。復元中も作業volumeの排他と、各ファイルのコピーに同じhostなら12 GiB、別deviceなら512 MiBの下限を適用。あるpeerのコピーに失敗した場合、今回途中まで準備したDBを回収する。
