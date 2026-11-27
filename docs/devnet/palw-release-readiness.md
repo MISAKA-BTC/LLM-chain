@@ -28,6 +28,8 @@ DAA 1,000で同一tipを挟んで3ピアと8検証bondの `getPalwClaims` を照
 
 同じcontroller起動中、peer 0の定期GCが06:42:54、06:59:54、07:19:54 JSTに各1群を回収。各回のunlink済み割当は1,605,632 B（計4,816,896 B）、回収直前直後のvolume実空き増加は順に1,585,152、1,593,344、1,593,344 B。3回目の後、DAA 494で記録した提出済み5 claimの全10ファイル（producerの `.material` と `.answer`）を読み直し、SHA-256が全件一致した。証跡は `reopen.TjyugHHg/retention-across-gc-events.json`。同時刻の別測定ではrun全体の割当も1,605,632 B減少。提出資料の責任期間は継続中で、公開profileの義務終了後の回収量は別途計測する。
 
+第2の通常8K仕事。07:33:54 JSTにpeer 1がblock `3167f0e4…bbdccd` を生成し、同じgenesisで2件目の非base claim `1311d3dc…51a553` がDAA 1,000で受理された。DAA 1,019の同一tipで3ピアに両claimと仕事ヘッダーを再問い合わせした。先行claimは2回目のpanel_bound、新claimはprovisional。両方ともGate C pending、quanta付与・使用は各0、支払待ち額の行はnull。ヘッダーの選択親と仕事方式6も3台一致。これは通常8Kの未認証状態の観測であり、FOW1のReplayVerifiedや有償受賞の合格判定は引き続き必要。証跡は `reopen.TjyugHHg/two-ordinary-claims.json` と `work/ordinary-8k.jsonl`。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
