@@ -816,6 +816,78 @@ fn round16_build_validate_pruning_history_with_storage_cap() {
     eprintln!("Round 16: sampled peak scratch allocation {peak} bytes");
 }
 
+fn market_journal_usage(native: &crate::consensus::Consensus) -> serde_json::Value {
+    use kaspa_consensus_core::palw_state_v2::PalwDeltaEntryV2;
+    use kaspa_database::registry::DatabaseStorePrefixes;
+    use rocksdb::{Direction, IteratorMode};
+    let prefix = DatabaseStorePrefixes::PalwStateV2Deltas.as_ref();
+    let store = native.storage.palw_state_v2_store.read();
+    let mut rows = 0u64;
+    let mut stored_bytes = 0u64;
+    let mut court_bytes = 0u64;
+    for record in native.virtual_processor.db.iterator(IteratorMode::From(prefix, Direction::Forward)) {
+        let (key, value) = record.unwrap();
+        let Some(id) = key.strip_prefix(prefix) else { break };
+        let block = Hash64::from_bytes(id.try_into().expect("delta block key"));
+        rows += 1;
+        stored_bytes += value.len() as u64;
+        let (_, delta) = store.delta_of_retained_v1(block).unwrap();
+        for entry in &delta.entries {
+            if matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { .. }) {
+                court_bytes += borsh::object_length(entry).unwrap() as u64;
+            }
+        }
+    }
+    serde_json::json!({"deltaRows": rows, "storedDeltaValueBytes": stored_bytes, "stagedCourtDeltaBorshBytes": court_bytes})
+}
+
+/// Synchronize physical samples with the operation under measurement. The
+/// scratch wrapper owns the rendezvous, direct libtest runs skip it.
+fn storage_boundary(name: &str) {
+    let Some(root) = std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE") else { return };
+    let root = std::path::PathBuf::from(root);
+    let pending = root.join(format!("{name}.ready"));
+    std::fs::File::create_new(&pending).unwrap();
+    let started = Instant::now();
+    while !root.join(format!("{name}.sampled")).is_file() {
+        assert!(started.elapsed() < Duration::from_secs(15), "media sampler missed {name}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn measure_retention_expiry(
+    target: &WireNode, root: &std::path::Path, required: Hash64, displaced: Hash64, cfg: &Config,
+) {
+    use std::io::Write;
+    let dir = root.join("palw-retention");
+    std::fs::create_dir(&dir).unwrap();
+    let horizon = Duration::from_secs(2);
+    let old = std::time::SystemTime::now() - 2 * horizon;
+    // Allocation probes only. Authentic claim roots and their original
+    // retention deadlines are compared independently against the archival node.
+    let payload = vec![0x5au8; 1 << 20];
+    for claim in [required, displaced] {
+        let mut file = std::fs::File::create_new(dir.join(format!("{claim}.material"))).unwrap();
+        file.write_all(&payload).unwrap();
+        file.set_modified(old).unwrap();
+        file.sync_all().unwrap();
+    }
+    let native = target.factory.retained_fixture_active_consensus_v1();
+    assert_eq!(native.palw_material_retention_owed_v1(required), Ok(true));
+    assert_eq!(native.palw_material_retention_owed_v1(displaced), Ok(false));
+    let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::new(
+        target.manager.clone(), dir.clone(), horizon, cfg.params.palw_rcore_plus_fence(),
+    );
+    storage_boundary("gc-start");
+    let reclaimed = janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete);
+    storage_boundary("gc-end");
+    assert!(reclaimed > 0);
+    assert!(!dir.join(format!("{displaced}.material")).try_exists().unwrap());
+    assert_eq!(std::fs::read(dir.join(format!("{required}.material"))).unwrap(), payload);
+    assert_eq!(janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete), 0);
+    eprintln!("market retention required={required} displaced={displaced} allocation_removed={reclaimed}");
+}
+
 /// Start the receiving Factory with only its genesis allocation. Publish the
 /// source tip over TCP and read both databases independently after convergence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -889,6 +961,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         clock.clone(),
     );
     let target = WireNode::start(target_factory.clone(), &cfg, target_notifications, dir.path().join("dst-addresses"), false);
+    storage_boundary("ibd-start");
     let address = source.address.unwrap().to_string();
     tokio::time::timeout(Duration::from_secs(60), async {
         while target.adaptor.connect_peer(address.clone()).await.is_err() {
@@ -915,6 +988,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     .await
     .expect("fresh node must reach the advertised tip over TCP");
     assert!(clock.staging_created() > 0 && target.reset.0.load(Ordering::Relaxed) > 0, "the receiver must adopt a staging consensus");
+    storage_boundary("ibd-end");
     let compare = |peer: &Factory, tip, point, branch_claim_selected: bool| {
         let a = source_factory.retained_fixture_active_consensus_v1();
         let b = peer.retained_fixture_active_consensus_v1();
@@ -977,6 +1051,18 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         let rows = wire_rows(&a);
         assert!(!rows.is_empty());
         assert_eq!(rows, wire_rows(&b));
+        if std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").is_some() {
+            use sha3::{Digest, Sha3_512};
+            let encoded = borsh::to_vec(&rows).unwrap();
+            let digest = Hash64::from_bytes(Sha3_512::digest(&encoded).into());
+            eprintln!("market comparison {}", serde_json::json!({
+                "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(), "utxoRows": rows.len(),
+                "allUtxoRowsSha3_512": digest, "retainedClaim": claim, "acceptedBlock": active_claim.accepted_block,
+                "traceRetentionDaa": active_claim.trace_retention_daa, "traceRoot": active_claim.trace_root,
+                "executionRoot": active_claim.execution_root, "branchClaimSelected": branch_claim_selected,
+                "archiveJournal": market_journal_usage(&a), "prunedJournal": market_journal_usage(&b),
+            }));
+        }
         eprintln!(
             "market TCP tip={tip} daa={} point={point} pp_daa={} root={} utxos={} staging={}",
             a.get_header(tip).unwrap().daa_score,
@@ -1089,6 +1175,16 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         assert!(peer.get_virtual_utxo_entry(branch.change).is_some());
         assert!(peer.get_virtual_utxo_entry(branch.displaced).is_none());
         assert_eq!(compare(&target_factory, end, end_point, phase != 1), branch.root);
+        if phase == 1 && std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").is_some() {
+            measure_retention_expiry(&target, &target_root, claim, branch_claim, &cfg);
+        }
+    }
+    if std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").is_some() {
+        storage_boundary("compaction-start");
+        let native = target_factory.retained_fixture_active_consensus_v1();
+        native.virtual_processor.db.flush().unwrap();
+        native.virtual_processor.db.compact_range::<&[u8], &[u8]>(None, None);
+        storage_boundary("compaction-end");
     }
     let directory = target_factory.retained_fixture_active_directory_v1();
     target.stop().await;

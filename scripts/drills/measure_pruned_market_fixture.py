@@ -11,13 +11,17 @@ import tempfile
 import time
 
 
+from palw_devnet_storage import private_extent_reader
+
 TEST = 'registered_market_pruned_node_catches_up_over_tcp'
+BOUNDARIES = ('ibd-start', 'ibd-end', 'gc-start', 'gc-end', 'compaction-start', 'compaction-end')
 
 
-def sample(root):
+def sample(root, private_bytes):
     by_role = {'archive': 0, 'pruned': 0, 'other': 0}
     logical = dict.fromkeys(by_role, 0)
     breakdown = {role: {} for role in by_role}
+    private = dict.fromkeys(by_role, 0)
     seen = set()
     pruned_generations = {}
     generation_inodes = set()
@@ -53,10 +57,19 @@ def sample(root):
                     unique_generation_bytes += info.st_blocks * 512
                     generation_inodes.add(inode)
             if inode not in seen:
+                if private[role] is not None:
+                    exclusive = private_bytes(Path(folder) / name)
+                    private[role] = None if exclusive is None else private[role] + exclusive
                 allocated = info.st_blocks * 512
                 by_role[role] += allocated
                 logical[role] += info.st_size
-                if name.endswith('.log') and name[:-4].isdigit():
+                if 'palw-retention' in parts:
+                    kind = 'retainedMaterial'
+                elif name.endswith('.blob'):
+                    kind = 'rocksdbBlob'
+                elif name in ('LOG', 'LOG.old') or name.startswith('LOG.old.') or name == 'fixture.log':
+                    kind = 'logs'
+                elif name.endswith('.log') and name[:-4].isdigit():
                     kind = 'rocksdbWal'
                 elif name.endswith(('.sst', '.ldb')):
                     kind = 'rocksdbTable'
@@ -67,30 +80,45 @@ def sample(root):
                 totals[1] += allocated
                 seen.add(inode)
     generations = {name: sum(files.values()) for name, files in pruned_generations.items()}
-    return by_role, logical, breakdown, generations, unique_generation_bytes
+    return by_role, logical, breakdown, generations, unique_generation_bytes, private
 
 
-def measure(binary, parent):
+def measure(binary, parent, floor=12 << 30, growth=256 << 20):
     with binary.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     with tempfile.TemporaryDirectory(dir=parent) as temp:
         root = Path(temp)
         log = root / 'fixture.log'
+        probe = root / 'probe'
+        probe.mkdir()
         samples = []
+        boundaries = {}
+        private_bytes = private_extent_reader()
         at_peak = {}
         overlap_peak = None
         with log.open('xb') as stream:
             start = time.monotonic()
             free = shutil.disk_usage(root).free
+            if free < floor + growth:
+                raise RuntimeError(f'media run requires {floor + growth} free bytes, observed {free}')
             worker = subprocess.Popen([binary, TEST, '--nocapture', '--test-threads=1'],
                                       stdout=stream, stderr=subprocess.STDOUT,
-                                      env=dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864'))
+                                      env=dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864',
+                                               MISAKA_PRIVATE_MARKET_PROBE=str(probe), MISAKA_PRIVATE_MARKET_STORAGE_CAP='1'))
             try:
                 while worker.poll() is None:
                     elapsed = time.monotonic() - start
                     if elapsed > 90:
                         raise TimeoutError(TEST)
-                    allocated, logical, breakdown, generations, unique_bytes = sample(root)
+                    # Check for a waiting fixture before scanning. A boundary published
+                    # during the scan gets a fresh, stationary sample on the next pass.
+                    index = len(boundaries)
+                    pending = BOUNDARIES[index] if index < len(BOUNDARIES) else None
+                    waiting = pending is not None and (probe / f'{pending}.ready').is_file()
+                    allocated, logical, breakdown, generations, unique_bytes, private = sample(root, private_bytes)
+                    volume_free = shutil.disk_usage(root).free
+                    if volume_free < floor or free - volume_free >= growth:
+                        raise RuntimeError(f'media run exceeded its disk budget at {volume_free} free bytes')
                     if sum(size > 0 for size in generations.values()) >= 2 and (
                         overlap_peak is None or unique_bytes > overlap_peak['uniqueAllocatedBytes']
                     ):
@@ -100,7 +128,14 @@ def measure(binary, parent):
                         if role not in at_peak or size > at_peak[role]['allocatedBytes']:
                             at_peak[role] = dict(seconds=round(elapsed, 3), allocatedBytes=size,
                                                  logicalBytes=logical[role], files=breakdown[role])
-                    samples.append(dict(seconds=round(elapsed, 3), **allocated))
+                    row = dict(seconds=round(elapsed, 3), volumeFreeBytes=volume_free, **allocated)
+                    samples.append(row)
+                    if waiting:
+                        boundaries[pending] = dict(sampleIndex=len(samples) - 1, volumeFreeBytes=volume_free,
+                                                   logicalBytes=logical, inodeAllocatedBytes=allocated,
+                                                   filePrivateBytes=private, files=breakdown,
+                                                   prunedGenerations=generations)
+                        (probe / f'{pending}.sampled').touch(exist_ok=False)
                     time.sleep(0.05)
             finally:
                 if worker.poll() is None:
@@ -110,20 +145,48 @@ def measure(binary, parent):
         comparisons = [line for line in output.splitlines() if line.startswith('market TCP tip=')]
         if worker.returncode or '1 passed; 0 failed' not in output or len(comparisons) < 5:
             raise RuntimeError(output[-4000:])
+        checkpoints = [json.loads(line.removeprefix('market comparison ')) for line in output.splitlines()
+                       if line.startswith('market comparison ')]
+        if len(checkpoints) != 5:
+            raise RuntimeError('expected exactly five full-row checkpoint comparisons')
+        for checkpoint, stage in zip(checkpoints, ('ibd', 'branch-a', 'branch-b', 'branch-a-reapplied', 'cold-reopen'), strict=True):
+            checkpoint['stage'] = stage
         peaks = {role: max(row[role] for row in samples) for role in ('archive', 'pruned', 'other')}
         if not peaks['archive'] or not peaks['pruned']:
             raise RuntimeError('missed node directories during sampling')
-        return dict(test=TEST, binarySha256=digest, freeBytesAtStart=free,
+        if tuple(boundaries) != BOUNDARIES:
+            raise RuntimeError(f'missing media observation boundaries: {set(BOUNDARIES) - boundaries.keys()}')
+        phases = {}
+        for phase in ('ibd', 'gc', 'compaction'):
+            before, after = (boundaries[f'{phase}-{edge}'] for edge in ('start', 'end'))
+            window = samples[before['sampleIndex']:after['sampleIndex'] + 1]
+            phases[phase] = dict(
+                volumeFreeChangeBytes=after['volumeFreeBytes'] - before['volumeFreeBytes'],
+                peakVolumeUsedIncreaseBytes=before['volumeFreeBytes'] - min(row['volumeFreeBytes'] for row in window),
+                sampledPrunedPeakAllocatedBytes=max(row['pruned'] for row in window),
+                prunedAllocatedChangeBytes=after['inodeAllocatedBytes']['pruned'] - before['inodeAllocatedBytes']['pruned'])
+        return dict(test=TEST, exitCode=worker.returncode, boundaries=boundaries, phases=phases,
+                    minimumFreeBytes=floor, growthBudgetBytes=growth,
+                    peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
+                    allocationProbe='1 MiB per material file; physical allocations sampled by inode; volume free includes concurrent activity',
+                    binarySha256=digest, freeBytesAtStart=free,
                     sampledPeakAllocatedBytes=peaks,
                     sampledCombinedPeakBytes=max(sum(row[r] for r in peaks) for row in samples),
                     categoryByteOrder=['logical', 'allocated'], atRoleAllocationPeak=at_peak,
                     sampledPrunedGenerationOverlapPeak=overlap_peak,
-                    comparisons=comparisons, samples=samples)
+                    comparisons=comparisons, checkpoints=checkpoints, samples=samples)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('scratch_parent', type=Path)
+    parser.add_argument('--output', type=Path, help='write complete evidence to a new JSON file')
     args = parser.parse_args()
-    print(json.dumps(measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True)), indent=2))
+    report = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True))
+    encoded = json.dumps(report, indent=2)
+    if args.output:
+        with args.output.open('x') as stream:
+            stream.write(encoded + '\n')
+    else:
+        print(encoded)
