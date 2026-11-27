@@ -300,6 +300,45 @@ def check_history_fixture(work, artifact, products, generate, replay_args, run):
         assert paths[0].name in run(*cmd, should_pass=False).stderr
 
 
+def check_expert_fixture(work, artifact, products, generate, replay_args, run):
+    from export_ticket_tile import export_record_tiles, select_opening
+    checker = "palw-check-ticket-tile"
+    desc, record = products["decoder_spec"], products["records"][0]
+    spec = desc["digest"]
+    position = len(record["input_ids"]) - 1
+    # check_history_fixture prepared the authenticated program and frame for this job.
+    program, frame = work / "history.program", work / "history.frame"
+    layer = 1
+    tensors = run(checker, "layer-tensors", program, spec, layer).stdout.splitlines()
+    node = next(int(line.split()[0]) for line in tensors if line.endswith(" [2, 64]"))
+    lane = 64 + 13
+    selector = [position, layer, node, lane]
+    plan = run(checker, "history-indices", program, spec, *selector)
+    coords = [tuple(map(int, row.split())) for row in plan.stdout.splitlines()]
+    flags = [arg for pos, index in coords for arg in ("--open-trace-tile", f"0,{pos},{index}")]
+    multi = generate(*replay_args, *flags)
+    out_index = coords[-1][1]
+    opened = select_opening(multi, f"0,{position},{out_index}")
+    wrong_shape = bytearray.fromhex(opened["trace_opening"]["tile_hex"])
+    assert struct.unpack_from("<II", wrong_shape, 15) == (2, 64)
+    struct.pack_into("<II", wrong_shape, 15, 4, 32)
+    params, packed = work / "expert.params", work / "expert.set"
+    for status, report in [(0, multi), (2, change_projection_lane(multi, out_index, position, lane)),
+                           (1, reseal_projection_openings(opened, wrong_shape))]:
+        packed.write_bytes(export_record_tiles(report, 0))
+        args = [spec, record["attempt"], report["records"][0]["work"]["ticket"], *selector]
+        if status == 0:
+            run(checker, "prepare-history", artifact, desc["max_new_tokens"], "none", frame, *args, packed, params)
+        outcome = run(checker, "check-history", params, *args, packed, should_pass=status == 0)
+        assert outcome.returncode == status
+        if status == 1:
+            assert "shape" in outcome.stderr
+    duplicate = ["--open-trace-tile", f"0,{position},0"] * 2
+    assert "duplicate" in generate(*replay_args, *duplicate, should_pass=False)
+    too_many = [arg for i in range(514) for arg in ("--open-trace-tile", f"0,{position},{i}")]
+    assert "513" in generate(*replay_args, *too_many, should_pass=False)
+
+
 def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, run):
     from fcntl import LOCK_EX, flock
     import signal
@@ -651,6 +690,8 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         from export_ticket_tile import export
         check_greedy_fixture(work, artifact, products, generate, framed_replay, run)
         check_history_fixture(work, artifact, products, generate, framed_replay, run)
+        if model.name == "mixtral":
+            check_expert_fixture(work, artifact, products, generate, framed_replay, run)
         for stage in ["projection", "activation", "layer"]:
             check_vector_fixture(work, artifact, products, generate, framed_replay, run, stage)
         path = work / "ticket-tile.bin"
