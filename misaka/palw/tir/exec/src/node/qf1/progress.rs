@@ -51,6 +51,7 @@ type Observer<'a> = dyn Fn(&RunProgress, Option<&str>) + Send + Sync + 'a;
 
 pub(super) struct Progress<'a> {
     observer: Option<&'a Observer<'a>>,
+    pub(super) started: std::time::Instant,
     pub(super) state: RunProgress,
 }
 
@@ -79,6 +80,7 @@ impl<'a> LocalInstance<'a> {
     ) -> Result<T, String> {
         let mut progress = Progress {
             observer: self.observer.as_deref(),
+            started: std::time::Instant::now(),
             state: RunProgress {
                 job,
                 attempt,

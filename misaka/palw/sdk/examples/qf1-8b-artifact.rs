@@ -462,13 +462,25 @@ fn replay(
             "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"whole_reads":s.whole_reads
         })
     });
+    let timing = answer.timings;
+    let rate = |count: usize, elapsed: std::time::Duration| {
+        (count > 0 && !elapsed.is_zero()).then(|| count as f64 / elapsed.as_secs_f64())
+    };
+    let generation_timing = json!({
+        "time_to_first_token_us":timing.time_to_first_token.as_micros(),
+        "prefill_positions":timing.prefill_positions,"prefill_us":timing.prefill.as_micros(),
+        "prefill_positions_per_s":rate(timing.prefill_positions as usize, timing.prefill),
+        "decode_positions_after_first":answer.tokens.len() - 1,
+        "decode_after_first_us":timing.decode_after_first.map(|d|d.as_micros()),
+        "decode_tokens_per_s":timing.decode_after_first.and_then(|d|rate(answer.tokens.len()-1,d)),
+    });
     let (_, leaves) = a.inventory_root()?;
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
             "purpose":purpose, "process_host_budget_bytes":options.host_bytes, "process_host_peak_reserved_bytes":host.as_ref().map(|p|p.usage().peak_reserved_bytes),
             "process_storage_io":{"open":storage_delta(io_start,io_open),"execution":storage_delta(io_open,io_end)},
-            "open_ms":open_millis,"execution_ms":exec_millis,"weight_store":weights,
+            "open_ms":open_millis,"execution_ms":exec_millis,"generation_timing":generation_timing,"weight_store":weights,
             "metal_buffer_heap":heap_budget.map(|_|json!({
                 "budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,
                 "peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused,

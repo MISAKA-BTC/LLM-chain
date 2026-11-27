@@ -360,3 +360,14 @@ result. They can be collected with progress logging disabled.
 | `trace.publish_us` | Seal the retained files and publish the durable manifest. Runs without retention return null. |
 
 The values describe one local execution and use microseconds. [QF1 8B producer and verifier measurements](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
+
+Both `trace` and `replay` report `generation_timing` using the monotonic
+clock. Time to first token starts at invocation preflight and ends when the
+first selection and its decision record (when requested) have committed.
+`open_ms` separately measures opening and binding the artifact. Prefill rate
+counts only newly evaluated prefix positions, excluding any imported prefix
+and the final prompt token used for prediction. Decode rate divides the
+remaining output count by elapsed time from the first to the last commitment.
+A one-token answer has null decode duration and rate. Retries are included in
+the elapsed intervals. Progress logging is optional.
+[QF1 8B CPU replay timing](../../../evidence/palw/pgm1-qf1-runtime/generation-timing.json)

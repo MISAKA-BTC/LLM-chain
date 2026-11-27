@@ -22,7 +22,7 @@ use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use trace::Trace;
 pub use trace::{
@@ -92,7 +92,20 @@ pub struct CpuRetry {
     pub reason: crate::fused::metal::MetalFailure,
 }
 
+/// Monotonic elapsed times for a successful local invocation, including retries.
+#[derive(Clone, Copy, Debug)]
+pub struct GenerationTimings {
+    /// Preflight through commitment of the first selected token; excludes artifact binding.
+    pub time_to_first_token: Duration,
+    /// Prefix positions actually evaluated, excluding an imported checkpoint and the first prediction.
+    pub prefill_positions: u32,
+    pub prefill: Duration,
+    /// Time between the first and last committed token. A single decision has no decode interval.
+    pub decode_after_first: Option<Duration>,
+}
+
 pub struct LocalAnswer {
+    pub timings: GenerationTimings,
     /// KV spill file usage for this run, including any retried work.
     pub kv_spill: Option<KvSpillUsage>,
     pub tokens: Vec<u32>,
@@ -388,7 +401,9 @@ impl<'a> LocalInstance<'a> {
         let mut pager = pager.map_err(|e| e.to_string())?;
         let mut token = last;
         progress.state.position_committed = exec.pos();
-        if exec.pos() < len - 1 {
+        let prefill_start = Instant::now();
+        let prefill_positions = (len - 1).checked_sub(exec.pos()).ok_or("QF1 checkpoint beyond prefill")?;
+        if prefill_positions > 0 {
             progress.record(RunPhase::Prefill);
         }
         for ids in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")?.chunks(batch) {
@@ -428,6 +443,7 @@ impl<'a> LocalInstance<'a> {
                 progress.record(RunPhase::Prefill);
             }
         }
+        let prefill = prefill_start.elapsed();
         progress.record(RunPhase::Decision);
         let mut sink = Prediction {
             argmax: self.readout.argmax(),
@@ -438,7 +454,8 @@ impl<'a> LocalInstance<'a> {
         };
         let mut readout = if trace.is_some() { Readout::default() } else { Readout::digest_only() };
         let mut tokens = Vec::with_capacity(limit as usize);
-        loop {
+        let mut first_commit = None;
+        let (first_commit, last_commit) = loop {
             trace::step(&mut exec, pager.as_mut(), token, Some(&mut sink), trace.as_deref_mut(), &device, &self.control, progress)?;
             if sink.next != ROLES {
                 return Err("QF1 incomplete producer sequence".into());
@@ -463,17 +480,25 @@ impl<'a> LocalInstance<'a> {
                 trace.decision(tokens.len() as u32, exec.pos() - 1, token, max, self.readout.argmax().1)?;
             }
             tokens.push(token);
+            let committed = Instant::now();
+            let first = *first_commit.get_or_insert(committed);
             progress.state.position_committed = exec.pos();
             progress.state.trace_spool_bytes = trace.as_deref().map_or(0, Trace::written_spool_bytes);
             progress.record(RunPhase::Decision);
             if palw_qf1::is_eos(token) || tokens.len() == limit as usize {
-                break;
+                break (first, committed);
             }
-        }
+        };
         progress.record(RunPhase::StopReadout);
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
         let answer = LocalAnswer {
+            timings: GenerationTimings {
+                time_to_first_token: first_commit.duration_since(progress.started),
+                prefill_positions,
+                prefill,
+                decode_after_first: (tokens.len() > 1).then(|| last_commit.duration_since(first_commit)),
+            },
             kv_spill: pager.map(|p| p.usage),
             tokens,
             stop,
@@ -676,6 +701,9 @@ mod control_tests {
         assert_eq!(plan.spool_file_bytes, 0);
         assert_eq!(plan.unretained_spool_file_bytes, plan.body_bytes);
         assert_eq!(run.answer.stop, Stop::Eos);
+        assert_eq!(run.answer.timings.prefill_positions, 1);
+        assert!(run.answer.timings.time_to_first_token >= run.answer.timings.prefill);
+        assert_eq!(run.answer.timings.decode_after_first.is_some(), run.answer.tokens.len() > 1);
         assert!(run.roots[3].count() < plan.trace_leaves);
         use std::os::unix::fs::MetadataExt;
         let metas =
@@ -736,6 +764,8 @@ mod control_tests {
         let serial = produce(1);
         let batched = produce(4);
         assert_eq!(batched.kv_spill.unwrap().batched_positions, 6);
+        assert_eq!(batched.answer.timings.prefill_positions, 6);
+        assert!(batched.answer.timings.decode_after_first.is_none());
         assert_eq!(batched.roots, serial.roots);
         assert_eq!(batched.ticket, serial.ticket);
         let opening = serial.opening.unwrap();

@@ -1,0 +1,36 @@
+{
+  "scope": "CPU replay with progress logging disabled. Concurrent 8192-position Metal job on the same host; these times validate accounting, not isolated throughput.",
+  "reference": "three-decisions.json",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "3",
+    "32000000",
+    "67108864",
+    "cpu",
+    "25600",
+    "589824",
+    "--verify-original",
+    "3",
+    "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e"
+  ],
+  "exit_code": 0,
+  "ticket_hex": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+  "generation_timing": {
+    "decode_after_first_us": 12688786,
+    "decode_positions_after_first": 2,
+    "decode_tokens_per_s": 0.1576194912090078,
+    "prefill_positions": 1,
+    "prefill_positions_per_s": 0.11169162834945741,
+    "prefill_us": 8953222,
+    "time_to_first_token_us": 17881017
+  },
+  "open_ms": 33200,
+  "execution_ms": 30607,
+  "output_ids": [
+    43323,
+    104666,
+    44982
+  ]
+}
