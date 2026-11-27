@@ -28,19 +28,25 @@ def verify_bundle(args, work):
     limits = {**MATERIAL, "decision.json": 4096}
     require(args.bundle.stat().st_size <= sum(limits.values()) + 4096, "oversized decision bundle")
     with zipfile.ZipFile(args.bundle) as bundle:
+        readout = "readout.json" in bundle.namelist()
+        if readout:
+            limits = {"tile.bin": 6519, "row.bin": 1 << 20, "readout.json": 4096}
         require(sorted(bundle.namelist()) == sorted(limits), "unexpected decision bundle contents")
         for name, limit in limits.items():
             entry = bundle.getinfo(name)
             require(entry.flag_bits & 1 == 0 and entry.compress_type == zipfile.ZIP_STORED and entry.file_size <= limit, "invalid decision material size or encoding")
             data = bundle.read(entry)
-            if name == "decision.json":
+            if name.endswith(".json"):
                 description = json.loads(data)
             else:
                 (work / name).write_bytes(data)
-    values = [description[k] for k in ("position", "selected", "challenger")]
+    fields = ("position", "first_lane") if readout else ("position", "selected", "challenger")
+    values = [description[k] for k in fields]
     require(all(type(v) is int and 0 <= v < 2**32 for v in values), "invalid decision coordinate or token")
     # Only the pinned identities provided by the verifier enter the native Court command.
-    checked = subprocess.run([args.checker.resolve(strict=True), *court_command(args, *values)], cwd=work)
+    command = (["check-readout", "tile.bin", "row.bin", args.spec, args.attempt, args.ticket, *map(str, values)]
+               if readout else court_command(args, *values))
+    checked = subprocess.run([args.checker.resolve(strict=True), *command], cwd=work)
     return checked.returncode
 
 
@@ -80,7 +86,7 @@ def inspect(args, work):
     position = len(original["input_ids"]) - 1 + decision
     left, right = original["trace_positions"], local["trace_positions"]
     require(position < min(len(left), len(right)) and left[position] == right[position],
-            "different numerical commitment at the decision: open the disputed position separately")
+            "different numerical commitment at the decision: locate the disputed tile with localize_decoder_trace.py")
     program = work / "program.bin"
     program.write_bytes(export_logit_program(claim, args.artifact))
     checker = args.checker.resolve(strict=True)

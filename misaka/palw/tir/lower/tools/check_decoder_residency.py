@@ -230,6 +230,40 @@ def reseal_projection_openings(last, raw):
     return altered
 
 
+def check_trace_localization(binaries, work, generate, replay_args):
+    from export_ticket_tile import select_opening
+    from localize_decoder_trace import localize
+    indices = (0, 4, 6, 7, 11)
+    args = [part for index in indices for part in ("--open-trace-tile", f"0,1,{index}")]
+    panel = generate(*replay_args, *args)
+    claim = panel
+    for index in (11, 7):
+        chosen = select_opening(claim, f"0,1,{index}")
+        raw = bytearray.fromhex(chosen["trace_opening"]["tile_hex"])
+        raw[-1] ^= 1
+        claim = reseal_projection_openings(chosen, raw)
+    spec = panel["decoder_spec"]["digest"]
+    rec = panel["records"][0]
+    tickets = [report["records"][0]["work"]["ticket"] for report in (claim, panel)]
+    def locate(left, right, pins=tickets):
+        return localize(left, right, 0, spec, rec["attempt"], pins, binaries / "palw-check-ticket-tile", work)
+    assert locate(panel, panel, [tickets[1]] * 2)["status"] == "matching-position-prefix"
+    result = locate(claim, panel)
+    assert result["coordinate"] == "0,1,7" and result["inspected"] == [0, 4, 6, 7]
+    assert result["claim_tile_hex"] != result["panel_tile_hex"] and result["status"] == "different-tile"
+    partial = dict(claim, trace_openings=claim["trace_openings"][:2])
+    need = locate(partial, panel)
+    assert need["coordinate"] == "0,1,6" and need["needed_from"] == ["claim"]
+    tampered = deepcopy(claim)
+    tampered["trace_openings"][0]["siblings"][0] = "00" * 64
+    for left, pins in [(tampered, tickets), (claim, tickets[::-1])]:
+        try:
+            locate(left, panel, pins)
+        except ValueError:
+            continue
+        raise AssertionError("localized inconsistent or unpinned trace")
+
+
 def check_vector_fixture(work, artifact, products, generate, replay_args, run, stage):
     from export_ticket_tile import export, export_logit_program, select_opening
     checker = "palw-check-ticket-tile"
@@ -774,6 +808,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         from export_ticket_tile import export
         check_greedy_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_history_fixture(work, artifact, products, generate, framed_replay, run)
+        check_trace_localization(binaries, work, generate, framed_replay)
         if model.name == "mixtral":
             check_expert_fixture(work, artifact, products, generate, framed_replay, run)
         for stage in ["projection", "activation", "layer"]:
@@ -812,6 +847,24 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             cmd = ["check-readout", path, row_file, framed_spec["digest"], attempts[1],
                    report["records"][1]["work"]["ticket"], pos, 0]
             assert run(checker, *cmd, should_pass=expected_exit == 0).returncode == expected_exit
+            from localize_decoder_trace import save_readout_dispute
+            evidence = work / "readout-dispute.zip"
+            pinned = report["records"][1]["work"]["ticket"]
+            selected = dict(status="different-tile", coordinate=f"1,{pos},{report['trace_opening']['index']}")
+            stream_file = work / "claim-readout.i32le"
+            stream_file.write_bytes(values)
+            try:
+                save_readout_dispute(report, selected, stream_file, binaries / checker, framed_spec["digest"],
+                                     attempts[1], pinned, evidence, work)
+            except ValueError as error:
+                assert expected_exit == 0 and "contradiction unconfirmed" in str(error) and not evidence.exists()
+            else:
+                import sys
+                verify = Path(__file__).with_name("check_decoder_decision_dispute.py")
+                args = [sys.executable, "-B", verify, "verify", evidence, binaries / checker, framed_spec["digest"], attempts[1]]
+                assert expected_exit == 2 and subprocess.run([*args, pinned], capture_output=True).returncode == 2
+                assert subprocess.run([*args, "00" * 32], capture_output=True).returncode == 1
+                evidence.unlink()
             row_file.write_bytes(row_bytes[:-1])
             assert run(checker, *cmd, should_pass=False).returncode == 1
         from export_ticket_tile import export_position_token

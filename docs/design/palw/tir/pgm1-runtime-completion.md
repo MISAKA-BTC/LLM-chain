@@ -205,6 +205,10 @@ target/debug/palw-check-ticket-tile check-end end.bin "$digest" "$attempt" "$tic
 
 `check_decoder_decision_dispute.py` は、独立して固定した descriptor・attempt・Ticket、元 claim と Panel のレポートから、最初に選択 token が異なる位置を特定する。まず `--coordinates` で必要なタイルを取得し、Panel の独立レポートに対する opening 再実行にそれぞれ `--open-trace-tile` を渡す。元 claim の数値位置 commitment が一致する場合は、提出された Answer と二つの logit を同一 Ticket へ結び直し、モデル非保有検査器で反証が成立した場合に資料を保存する。位置 commitment が違う場合はその位置の資料を要する。回答が共通の接頭辞を持ち長さだけが違う場合、または停止理由が違う場合は、元 claim の End を検査する。回答途中の EOS は、その token の Answer 開示ひとつで検査できる。どちらもモデル重みやタイル再実行を必要とせず、元 claim に矛盾を確認したときに限り同じコマンドで資料を保存する。SmolLM2 と日本語 Mixtral の実行記録に途中 EOS・早すぎる LIMIT・停止理由の反転を個別に注入し、各 Ticket の反証を検査した。[6 件の固定 Ticket と開示ファイル](../../../evidence/palw/pgm1-common-runtime/terminal-disputes.json)
 
+数値位置の Root が異なる場合は、`localize_decoder_trace.py CLAIM PANEL CHECKER SPEC ATTEMPT CLAIM_TICKET PANEL_TICKET` で、先頭から最初に異なる位置を求める。両者の Trace をそれぞれの固定 Ticket と照合する。位置のタイル構成が同じなら、タイル 0 の開示から開始し、認証済みの兄弟ハッシュを同じ順序で比較して、最も早く食い違う部分木に絞る。資料不足の場合は `needed_from` と次の `coordinate` を返す。指定側のレポートに、そこまでに要求された全座標の開示を含めて再実行する。位置のタイル数や Readout 開始位置が違う場合は、その相違を返す。
+
+特定したタイルが Readout なら、同じコマンドに `--claim-readout readout.i32le --evidence dispute.zip` を渡すと、元 claim の Trace と Readout の間に矛盾がある場合に限り反証を保存する。通常 Node は `check_decoder_decision_dispute.py verify dispute.zip CHECKER SPEC ATTEMPT CLAIM_TICKET` で再検査できる。二者の不一致だけではどちらに誤りがあるかは決まらない。SmolLM2 の 5,826 タイルと日本語 Mixtral の 3,823 タイルで連続した 2 タイルを改変・再封印した試験では、各 8 座標で先頭の相違を特定し、両モデルで元 claim の Readout との矛盾を検出した。[固定 Ticket・開示順・オフライン検査資料](../../../evidence/palw/pgm1-common-runtime/trace-localization.json)
+
 ```sh
 python3 -B misaka/palw/tir/lower/tools/check_decoder_decision_dispute.py prepare \
   claim.json panel.json model.palwtir target/debug/palw-check-ticket-tile \
