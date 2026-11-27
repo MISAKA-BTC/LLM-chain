@@ -37,3 +37,10 @@ Court の Stop と End の資料は同じ世代と claim から個別に取り�
 通常の private Panel 再実行では、公開済み Original の署名と receipt を照合してから、回答長・TRACE 件数・Ticket を数値ランタイムへ渡す。件数は preflight、Ticket は封印直後に照合する。その後で全件数・四 Root・Ticket と owner 署名を照合し、native の受付期限と選択中の履歴を再確認して承認署名用のメッセージを返す。
 
 別プロセスを使う場合の Panel 入口は `LocalReplayDraw::replay_published_worker_message`。呼び出し元は native view、導出済み EXEC、選出検証者の公開鍵、`Qf1WorkerPaths`（自分が管理する実行ファイル・モデル・設定）、単調時計の期限を渡す。親が EXEC からフレーム済みトークン・Input Root・登録 identity・固定 target を取得し、選出された Original の回答長・TRACE 件数・Ticket を付けて子を起動する。子は入力をモデル読込前に、descriptor・inventory・class・tokenizer を推論開始前に照合する。正常完了した子からは四件数・四 Root・Ticket だけを受け取る。親は公開済み Original とその署名、選択中の履歴、期限を再確認する。時間超過・異常終了・応答サイズ超過・不一致は署名用メッセージを生成する前にエラーとなる。子が正しく再実行することは、検証者が自ら選んだ実行ファイルへの信頼を前提とする。
+
+選出と署名を含む照合には、既存の三ピア隔離試験 `private_tb1_stable_panel` を使う。`MISAKA_PRIVATE_QF1_FULL` に fixed-scale QF1 8B、`MISAKA_PRIVATE_QF1_TOKENIZER` に登録 tokenizer、`MISAKA_PRIVATE_QF1_PANEL_WORKER` にビルド済みの worker、`MISAKA_PRIVATE_QF1_WORKER_CONFIG` にその TOML の絶対パスを渡す。`MISAKA_PRIVATE_QF1_NO_DISPUTE=1` で、同じ抽選・同じ Original に対する親プロセスの再実行と別プロセスの再実行の署名対象を比較する。既存 fixture を含むビルドには `--features evm` が必要。
+
+```sh
+RUST_MIN_STACK=67108864 RAYON_NUM_THREADS=3 cargo test --offline --locked -p kaspa-consensus --lib --features evm \
+  private_tb1_stable_panel -- --ignored --nocapture --test-threads=1
+```

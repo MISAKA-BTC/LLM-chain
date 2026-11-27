@@ -697,10 +697,27 @@ pub(super) async fn release<'t>(
     let unavailable = missing_trial && draw.selected()[0] == actor;
     let replay = |model: &LocalInstance<'_>| draw.replay_published_message(api, input, model, key);
     let message = if missing_trial && selected { replay_from_store(dir, !unavailable, replay) } else { replay(instance) };
+    if !unavailable && let Some(executable) = std::env::var_os("MISAKA_PRIVATE_QF1_PANEL_WORKER") {
+        use misaka_palw_remote::tb1_exposure::exec_input::Qf1WorkerPaths;
+        let model = std::env::var_os("MISAKA_PRIVATE_QF1_FULL").expect("worker model");
+        let config = std::env::var_os("MISAKA_PRIVATE_QF1_WORKER_CONFIG").expect("worker configuration");
+        let paths = Qf1WorkerPaths { executable: Path::new(&executable), model: Path::new(&model), runtime_config: Path::new(&config) };
+        let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+        let external = draw.replay_published_worker_message(api, input, key, &paths, deadline);
+        if selected && !inconsistent_readout_fixture() {
+            assert_eq!(external.unwrap(), *message.as_ref().unwrap());
+            peer_log!("QF1 supervised worker pid={} actor={} original={} message matched", std::process::id(), actor, original);
+        } else {
+            assert!(external.is_err() && message.is_err());
+        }
+    }
     let before_stop = if inconsistent_readout_fixture() {
         let reason = message.unwrap_err().to_string();
         if selected {
-            assert!(reason.contains("different replayed local QF1 Original"), "{reason}");
+            assert!(
+                reason.contains("different replayed local QF1 Original") || reason.contains("complete replay differs from external Original ticket"),
+                "{reason}"
+            );
         } else {
             assert!(reason.contains("not selected"), "{reason}");
         }

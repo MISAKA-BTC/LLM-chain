@@ -899,7 +899,15 @@ async fn run(stable: bool, registered: bool) {
     let tokenizer = std::env::var_os("MISAKA_PRIVATE_QF1_TOKENIZER");
     assert!(full.is_none() || (stable && tokenizer.is_some()), "the full class uses the stable round and pinned tokenizer");
     assert!(!inconsistent_readout_fixture() || (stable && !registered && tokenizer.is_some()));
-    let held = full.as_ref().map(|p| misaka_palw_tir_exec::node::TirArtifactV1::open(Path::new(p)).unwrap());
+    let compare_worker = std::env::var_os("MISAKA_PRIVATE_QF1_PANEL_WORKER").is_some();
+    let held = full.as_ref().map(|p| {
+        use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
+        if compare_worker {
+            TirArtifactV1::open_with_residency(Path::new(p), TirResidencyPolicyV1::StreamedBytes(64 << 20)).unwrap()
+        } else {
+            TirArtifactV1::open(Path::new(p)).unwrap()
+        }
+    });
     let tiles = std::env::var_os("MISAKA_PRIVATE_QF1_TILES").map(|path| {
         let parent = held.as_ref().expect("QF1 tile scales require their registered parent");
         let recipe = misaka_palw_sdk::qf1_local::residual_tiles::Candidate::over(parent).unwrap();
@@ -922,6 +930,8 @@ async fn run(stable: bool, registered: bool) {
         (_, Some(_)) => misaka_palw_sdk::qf1_local::bind(a).unwrap(),
         _ => prediction::bind(a, *norm),
     });
+    // Bound the independent in-process reference while all three native peers are live.
+    let instance = instance.map(|model| if compare_worker { model.with_kv_spill(4 << 20, 128 << 20).unwrap() } else { model });
     let parts = if registered {
         let (mut config, _, premine, floats) = parts_custom(Some(FENCE), false, |p| arm_private_registration(p, true));
         if native_certificate_fixture() {
