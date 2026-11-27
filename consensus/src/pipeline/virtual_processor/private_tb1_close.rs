@@ -115,8 +115,10 @@ impl VirtualStateProcessor {
         if matches!(
             &tag,
             PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
+                | kaspa_consensus_core::palw_tb1::qf1_work_carrier::FINAL_TAG
                 | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
                 | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::retirement::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::review::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::control::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::PROPOSAL_TAG
@@ -165,6 +167,26 @@ impl VirtualStateProcessor {
         let parent = template.selected_parent_hash;
         let parent_state = || self.tb1_template_parent_state(parent);
         use kaspa_consensus_core::palw_tb1::{mad2_admission, mad2_quorum, mad2_proposal};
+        if self.private_common_admission && tag == mad2_admission::retirement::TAG {
+            use crate::model::stores::virtual_state::VirtualStateStoreReader;
+            use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+            let state = parent_state()?;
+            let stores = self.virtual_stores.read();
+            let snapshot = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
+            let parents = template.block.header.direct_parents();
+            if snapshot.ghostdag_data.selected_parent != parent || snapshot.parents.len() != parents.len()
+                || !parents.iter().all(|hash| snapshot.parents.contains(hash))
+            {
+                return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
+            }
+            if let Some((_, marker)) = mad2_admission::retirement::verify_selected(
+                &state, &self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score,
+                &template.block.transactions, |point| stores.utxo_set.get(point).map(|entry| entry.amount),
+            ) {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         if self.private_common_admission && matches!(tag, mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
             let state = parent_state()?;
             if let Some((marker, update)) = state.common_admission_update(

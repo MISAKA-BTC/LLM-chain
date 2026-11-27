@@ -32,6 +32,16 @@ pub struct Ballot {
     pub receipts: ReceiptScope,
 }
 
+/// Authenticated terminal record. The ballot retains the former pool, including
+/// its seed and frozen POSITION inventory. There is no live reserve after this cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct Record {
+    pub ballot: Ballot,
+    pub quorum: [u8; 64],
+    pub block: Hash64,
+    pub daa: u64,
+}
+
 impl Ballot {
     /// Build from the case currently active at the native selected parent.
     pub fn from_review(genesis: Hash64, review: &ReviewCollateral) -> Option<Self> {

@@ -425,6 +425,7 @@ fn replay_accepted_prefix_v3<'parent: 'pass, 'pass, E>(
             budget.rules.da_court,
             extras,
             None,
+            None,
         )
         .map_err(|error| PalwOrderedCandidateFailureV2::Native(PalwOrderedReplayFailureV1 { location: At::Preparation, error }))?;
         let mut location = At::Order;
@@ -458,6 +459,7 @@ pub(super) fn prepare_ordered_prefix_v1<'a>(
     da_court: bool,
     extras: &'a PalwTransitionExtrasV1,
     review: Option<crate::palw_tb1::mad2_admission::review::AuthorizedReview>,
+    retirement: Option<(crate::palw_tb1::mad2_admission::retirement::Ballot, [u8; 64])>,
 ) -> Result<PalwOrderedPrefixV1<'a>, PalwStateV2Error> {
     // 1. Context monotonicity: blue score strictly increases along a chain, DAA never decreases.
     if let Some(last) = &parent.last_point {
@@ -564,6 +566,9 @@ pub(super) fn prepare_ordered_prefix_v1<'a>(
     //     so is every carrier refund (P-B1) — and market keys are minted in the top 1/256 of the key
     //     space, so this prefix still belongs to the claims it was sized for.
     if extras.private_common_admission {
+        if let Some((ballot, quorum)) = retirement {
+            common_admission::apply_retirement(&mut builder, parent, ctx, ballot, quorum)?;
+        }
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
         if let Some(review) = review {

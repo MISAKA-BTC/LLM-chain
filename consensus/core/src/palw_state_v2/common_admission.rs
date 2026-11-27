@@ -4,12 +4,24 @@ use super::*;
 use crate::palw_model_market_v1::moe3::MarketAmounts;
 use crate::palw_tb1::mad2_admission::{self, AdmissionDecision, AdmissionProposal};
 
-use crate::palw_tb1::mad2_admission::review;
+use crate::palw_tb1::mad2_admission::{retirement, review};
 
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
 
+fn retirement_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
+    [prefix, id.as_byte_slice()].concat()
+}
+
 impl PalwChainStateV2 {
+    pub fn bmr1_retirement(&self, model: Hash64) -> Option<retirement::Record> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(b"BMR1/retired-model/", model))
+    }
+
+    fn retired_artifact(&self, root: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, retirement_key(b"BMR1/retired-root/", root))))
+    }
+
     pub fn retirement_review(&self, model: Hash64) -> Option<review::Record> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'Y', &model.as_bytes()))
     }
@@ -22,7 +34,7 @@ impl PalwChainStateV2 {
         let Some(opening) = self.bmr1_opening_assets(case_id) else { return Ok(None) };
         let record = opening.review;
         let terms = record.terms;
-        if !record.active(daa) || self.retirement_review(terms.model) != Some(record) {
+        if self.bmr1_retirement(terms.model).is_some() || !record.active(daa) || self.retirement_review(terms.model) != Some(record) {
             return Ok(None);
         }
         if terms.case_id != case_id || self.class(&terms.model).map(|r| r.artifact_root) != Some(terms.artifact)
@@ -84,7 +96,9 @@ impl PalwChainStateV2 {
     pub fn common_model_stopped(&self, model: Hash64) -> bool {
         let safety: Option<(Hash64, u64, u64)> =
             self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
-        safety.is_some_and(|(_, _, count)| count > 0)
+        self.bmr1_retirement(model).is_some()
+            || self.class(&model).is_some_and(|r| self.retired_artifact(r.artifact_root))
+            || safety.is_some_and(|(_, _, count)| count > 0)
             || self.model_burn_receipt(model).is_some_and(|r| r.paused())
             || self.class(&model).is_some_and(|r| matches!(r.status, PalwClassStatusV2::Frozen { .. }))
             || self.model_line(&model).is_some_and(|r| r.retired_daa.is_some())
@@ -156,7 +170,7 @@ impl PalwChainStateV2 {
         if let Some(p) = mad2_admission::opening(txs, authority, daa) {
             let seen: Option<Hash64> = route.aux_row(TABLE, &key(b'l', &p.proposal_id.as_bytes()));
             let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &p.model.as_bytes()));
-            if seen.is_some() {
+            if seen.is_some() || self.retired_artifact(p.artifact_root) || self.bmr1_retirement(p.model).is_some() {
                 return None;
             }
             let next = match head {
@@ -216,6 +230,7 @@ pub(super) fn apply_registration(
     if !vote.yes
         || point.daa_score >= vote.proposal.deadline_exclusive
         || head != Some((vote.anchor, vote.proposal.generation))
+        || builder.state.retired_artifact(vote.proposal.artifact_root)
         || !vote.proposal.matches_registration(object, kernel)
     {
         return Err(refused("registration differs from the current approved execution contract"));
@@ -262,7 +277,7 @@ pub(super) fn record_decision(
         return Err(PalwStateV2Error::DeltaMismatch("common ballot opening changed"));
     }
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
-    if vote.yes && !builder.state.common_model_stopped(vote.proposal.model) {
+    if vote.yes && !builder.state.retired_artifact(vote.proposal.artifact_root) && !builder.state.common_model_stopped(vote.proposal.model) {
         let model = vote.proposal.model;
         // Reapproval on an already initialized market leaves inventory, balances,
         // and the original registration intact. A NO never consumes a live approval.
@@ -310,6 +325,30 @@ pub(super) fn apply_review(
         )?;
     }
     builder.write_kernel_row(TABLE, key(b'Y', &terms.model.as_bytes()), Some(borsh::to_vec(&record).expect("bounded review")))
+}
+
+pub(super) fn apply_retirement(
+    builder: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    ballot: retirement::Ballot,
+    quorum: [u8; 64],
+) -> Result<(), PalwStateV2Error> {
+    let invalid = || PalwStateV2Error::DeltaMismatch("BMR1 signed retirement cut changed");
+    let review = parent.bmr1_review_collateral(ballot.case_id, point.daa_score)?.ok_or_else(invalid)?;
+    if retirement::Ballot::from_review(ballot.genesis, &review) != Some(ballot)
+        || builder.state.moe3_market(ballot.model) != Some(ballot.market)
+        || builder.state.retired_artifact(ballot.artifact)
+    {
+        return Err(invalid());
+    }
+    let opening = review.opening.review;
+    bmr1::cancel_receipts(builder, opening, ballot.receipts, point.daa_score)?;
+    bmr1::review_hold::burn_lots(builder, opening, ballot.lots)?;
+    let record = retirement::Record { ballot, quorum, block: point.block, daa: point.daa_score };
+    builder.write_kernel_row(TABLE, key(b'n', &ballot.model.as_bytes()), None)?;
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-model/", ballot.model), Some(&record))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-root/", ballot.artifact), Some(&ballot.model))
 }
 
 pub(super) fn apply_safety(

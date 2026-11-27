@@ -2608,6 +2608,12 @@ impl VirtualStateProcessor {
             return Ok(Some(Qf1TerminalUpdate::AdmissionAuthority(receipt)));
         }
         if self.private_common_admission {
+            if let Some((ballot, quorum)) = kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
+                state, &self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(),
+                header.daa_score, &candidate.transactions, |point| funding_view.get(point).map(|entry| entry.amount),
+            ) {
+                return Ok((marker == quorum).then(|| Qf1TerminalUpdate::ModelRetirement(Box::new((ballot, quorum)))));
+            }
             if let Some((expected, update)) = state.common_admission_update(&candidate.transactions, self.palw_network_domain_v2().as_bytes(), header.daa_score, &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok())
                 && marker == expected
             {

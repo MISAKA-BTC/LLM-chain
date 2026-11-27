@@ -185,6 +185,7 @@ pub enum Qf1TerminalUpdate {
     CommonAuthority { receipt: AdmissionAuthorityReceipt, genesis_models: Vec<(Hash64, Hash64)> },
     AdmissionOpening(Proposal),
     RetirementReview(Box<review::AuthorizedReview>),
+    ModelRetirement(Box<(crate::palw_tb1::mad2_admission::retirement::Ballot, [u8; 64])>),
     ModelSafety(crate::palw_tb1::mad2_admission::control::Control),
     CommonOpening(Box<AdmissionProposal>),
     CommonDecision(Box<AdmissionDecision>),

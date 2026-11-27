@@ -16139,9 +16139,10 @@ fn apply_palw_transition_v7_inner(
     ),
     PalwStateV2Error,
 > {
-    let (review, private_qf1_court) = match private_qf1_court {
-        Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => (Some(*case), None),
-        other => (None, other),
+    let (review, retirement, private_qf1_court) = match private_qf1_court {
+        Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => (Some(*case), None, None),
+        Some(Qf1TerminalUpdate::ModelRetirement(vote)) if extras.private_common_admission => (None, Some(*vote), None),
+        other => (None, None, other),
     };
     let ordered_prefix::PalwOrderedPrefixV1 { mut builder, ncp_at_draw, thin_at_draw } = ordered_prefix::prepare_ordered_prefix_v1(
         parent,
@@ -16157,6 +16158,7 @@ fn apply_palw_transition_v7_inner(
         da_court,
         extras,
         review,
+        retirement,
     )?;
     let private_qf1_court = match private_qf1_court {
         Some(Qf1TerminalUpdate::ModelSafety(control)) if extras.private_common_admission => {
