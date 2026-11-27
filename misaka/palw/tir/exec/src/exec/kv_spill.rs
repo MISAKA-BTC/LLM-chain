@@ -3,6 +3,7 @@
 use super::{StepSink, TirExecutor};
 use crate::{Buf, TirPlan, layout::numel, with_buf_mut};
 use misaka_palw_tir::{Prim, TirError, TirErrorKind, TirResult, program::StateKind};
+use rayon::prelude::*;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -44,6 +45,20 @@ pub(crate) struct KvSpill {
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
     blake2b_simd::Params::new().hash_length(32).hash(bytes).as_bytes().try_into().expect("32-byte digest")
+}
+
+// Return the canonical first mismatch, including when rows finish out of order.
+// Both paths borrow the page directly and use the same per-row checksum.
+fn verified_prefix(page: &[u8], row_bytes: usize, tags: &[[u8; 32]]) -> usize {
+    debug_assert_eq!(page.len(), row_bytes * tags.len());
+    let mismatch = |(row, tag): (&[u8], &[u8; 32])| digest(row) != *tag;
+    let first = if page.len() >= 64 * 1024 && tags.len() >= 8 && rayon::current_num_threads() > 1 {
+        page.par_chunks_exact(row_bytes).zip(tags.par_iter())
+            .with_min_len(8192usize.div_ceil(row_bytes)).position_first(mismatch)
+    } else {
+        page.chunks_exact(row_bytes).zip(tags).position(mismatch)
+    };
+    first.unwrap_or(tags.len())
 }
 
 // Only the private temporary file uses native endian. Buf consists exclusively
@@ -302,13 +317,13 @@ impl KvSpill {
                 self.file.read_exact(page).map_err(error)?;
                 self.usage.read_pages += 1;
                 self.usage.read_bytes += page.len() as u64;
-                for row in page.chunks_exact(e.row_bytes) {
-                    if digest(row) != e.digests[index] {
-                        return Err(error("history checksum mismatch"));
-                    }
-                    index += 1;
-                    self.usage.verified_rows += 1;
+                let rows = page.len() / e.row_bytes;
+                let verified = verified_prefix(page, e.row_bytes, &e.digests[index..index + rows]);
+                self.usage.verified_rows += verified as u64;
+                if verified != rows {
+                    return Err(error("history checksum mismatch"));
                 }
+                index += rows;
             }
         }
         Ok(())
@@ -398,6 +413,24 @@ mod tests {
             Ok(())
         }
         fn node(&mut self, _: &NodeValue<'_>) {}
+    }
+
+    #[test]
+    fn large_pages_count_only_rows_before_the_first_damaged_row() {
+        let row_bytes = 2048;
+        let mut page: Vec<u8> = (0..row_bytes * 128).map(|i| (i * 7 + 3) as u8).collect();
+        let tags: Vec<_> = page.chunks_exact(row_bytes).map(digest).collect();
+        for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                assert_eq!(verified_prefix(&page, row_bytes, &tags), 128);
+                for row in [127, 32, 1, 0] {
+                    page[row * row_bytes] ^= 1;
+                    assert_eq!(verified_prefix(&page, row_bytes, &tags), row);
+                }
+            });
+            for row in [127, 32, 1, 0] { page[row * row_bytes] ^= 1; }
+        }
     }
 
     #[test]

@@ -300,6 +300,13 @@ position flushes a partial page. Each row keeps its own checksum. The
 `written_pages` counter counts these logical file writes.
 [QF1 8B page-write measurements](../../../evidence/palw/pgm1-qf1-runtime/batched-kv-writes.json)
 
+The pager checks BLAKE2b-256 row tags concurrently on read pages of at least
+64 KiB with eight or more rows when its Rayon pool has multiple threads.
+Workers borrow the loaded page and expected tags. Corruption counts only
+the valid prefix before the first mismatching row. Page-level deadline
+checks run on the executor thread.
+[KV page checksum timings and 8B replay](../../../evidence/palw/pgm1-qf1-runtime/kv-page-checks.json)
+
 The progress stream includes `kv_io` from pager initialization through the
 terminal event. Byte and page counts include tentative operations performed
 before a retry. The committed position advances only after successful

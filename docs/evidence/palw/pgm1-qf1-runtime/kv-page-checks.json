@@ -1,0 +1,136 @@
+{
+  "scope": "Isolated row checksum comparison on Apple M1 Max. Independent live QF1 jobs were running. Elapsed times cover 200 validations of a warm in-memory page, excluding disk reads and GPU execution.",
+  "row_bytes": 2048,
+  "hash": "blake2b_simd BLAKE2b-256 per row",
+  "rustc_optimization": "-O, linked against the locked debug profile dependencies",
+  "schedule": "serial, parallel grain four rows, parallel grain sixteen rows, then reverse order; reported samples use the serial and four-row grain",
+  "samples": [
+    {
+      "threads": 4,
+      "page_bytes": 16384,
+      "serial_microseconds": [
+        3486,
+        3342
+      ],
+      "parallel_microseconds": [
+        4537,
+        5375
+      ]
+    },
+    {
+      "threads": 4,
+      "page_bytes": 65536,
+      "serial_microseconds": [
+        13634,
+        13240
+      ],
+      "parallel_microseconds": [
+        7194,
+        6752
+      ]
+    },
+    {
+      "threads": 4,
+      "page_bytes": 131072,
+      "serial_microseconds": [
+        26837,
+        26704
+      ],
+      "parallel_microseconds": [
+        10926,
+        12064
+      ]
+    },
+    {
+      "threads": 4,
+      "page_bytes": 262144,
+      "serial_microseconds": [
+        53850,
+        54371
+      ],
+      "parallel_microseconds": [
+        21613,
+        18636
+      ]
+    },
+    {
+      "threads": 10,
+      "page_bytes": 16384,
+      "serial_microseconds": [
+        3437,
+        3314
+      ],
+      "parallel_microseconds": [
+        8259,
+        7097
+      ]
+    },
+    {
+      "threads": 10,
+      "page_bytes": 65536,
+      "serial_microseconds": [
+        13392,
+        13580
+      ],
+      "parallel_microseconds": [
+        9156,
+        9378
+      ]
+    },
+    {
+      "threads": 10,
+      "page_bytes": 131072,
+      "serial_microseconds": [
+        26784,
+        27194
+      ],
+      "parallel_microseconds": [
+        15037,
+        11816
+      ]
+    },
+    {
+      "threads": 10,
+      "page_bytes": 262144,
+      "serial_microseconds": [
+        53691,
+        53956
+      ],
+      "parallel_microseconds": [
+        17827,
+        20919
+      ]
+    }
+  ],
+  "host": {
+    "chip": "Apple M1 Max",
+    "macos": "26.7.1",
+    "rustc": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "blake2b_simd": "1.0.2",
+    "rayon": "1.10.0"
+  },
+  "complete_replay": {
+    "ticket_hex": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+    "verified_rows": 8136,
+    "committed_gpu_kernels": 59772,
+    "reference": "33-token-original.json",
+    "input_positions": 33,
+    "decisions": 2,
+    "prefill_batch": 8,
+    "rayon_threads": 4,
+    "peak_host_reservation_bytes": 1794218088,
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 5013504,
+      "batched_positions": 32,
+      "disk_reserved_bytes": 5013504,
+      "host_payload_quote_bytes": 217600,
+      "prefill_batches": 4,
+      "read_bytes": 16662528,
+      "read_pages": 360,
+      "verified_rows": 8136,
+      "written_bytes": 5013504,
+      "written_pages": 432
+    },
+    "matches_output_readout_four_roots_ticket": true
+  }
+}
