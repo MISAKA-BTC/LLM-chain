@@ -776,9 +776,9 @@ The standalone `replay` and `trace` commands accept `--job-timeout-ms N`
 to start one monotonic deadline at job entry, after CLI backend selection
 and before opening the prompt and model. Budgeted
 weight loading polls during pinned reads, between inventory chunks and
-before returning the authenticated artifact. Mapped loading polls between
-parameter instances while binding and hashing. A read, hash or parameter
-scan already in progress can finish after the deadline. The same absolute
+before returning the authenticated artifact. Mapped loading checks each
+parameter binding and polls after at most 4 MiB of hashing within one tensor.
+A page fault or read already in progress can finish after the deadline. The same absolute
 deadline bounds subsequent numerical execution and Original publication.
 The existing `--timeout-ms` starts after model binding. When both are
 supplied, execution uses whichever deadline expires first.

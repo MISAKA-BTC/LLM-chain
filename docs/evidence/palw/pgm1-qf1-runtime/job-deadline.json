@@ -55,5 +55,17 @@
     "execution_timeout_ms": 120000,
     "weight_budget_bytes": 67108864,
     "root_and_readout_match_cpu_reference": true
+  },
+  "mapped_chunk_polling": {
+    "mapped_400ms_wall_ms": [
+      2483,
+      413,
+      409
+    ],
+    "successful_mapped_open_ms": 12398,
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "matching_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "complete_replay": true,
+    "observation": "Three fresh CLI processes in order. Wall times include startup before the job deadline. Each exited with deadline exceeded and emitted no result. A fourth process with a 240000 ms deadline completed and reproduced the reference output IDs, Stop, Readout and four roots."
   }
 }

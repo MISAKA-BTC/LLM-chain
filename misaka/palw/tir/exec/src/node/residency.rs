@@ -395,38 +395,44 @@ pub fn tir_stream_leaves_v1(
     Ok(())
 }
 
-/// Hash canonical leaves in order, independent of the physical read size.
-fn authenticate_streamed(
+pub(super) enum InstanceBytes<'a> {
+    Borrowed(&'a [u8]),
+    Paged { tile: &'a mut [u8], read: &'a TirInstanceReaderV1<'a> },
+}
+
+/// Hash one declared instance in canonical order, polling even when all its bytes
+/// are already addressable in memory. Physical chunks may split a leaf.
+pub(super) fn authenticate_instance(
     program: &TirProgramV1,
-    instances: &[(u16, Option<u16>)],
-    pinned: &BTreeMap<(u16, Option<u16>), TirHeldBytesV1>,
-    tile: &mut [u8],
-    prefixes: &mut BTreeMap<(u16, Option<u16>), Vec<u8>>,
-    read: &TirInstanceReaderV1<'_>,
+    j: u16,
+    layer: Option<u16>,
+    mut source: InstanceBytes<'_>,
     check: &(dyn Fn() -> Result<(), String> + Sync),
     on_leaf: &mut dyn FnMut(Hash64),
-    observe: &mut dyn FnMut(u16, Option<u16>, &[u8]),
+    observe: &mut dyn FnMut(u64, &[u8]),
 ) -> Result<(), String> {
     use kaspa_consensus_core::palw_artifact::PalwArtifactLeafHasherV1;
-    for &(j, layer) in instances {
-        let param = &program.params[j as usize];
-        let size = instance_bytes(program, j);
-        if size == 0 {
-            continue;
-        }
-        let row = row_bytes(program, j);
-        let held = pinned.get(&(j, layer));
-        let mut prefix = prefixes.get_mut(&(j, layer));
-        let mut pos = 0;
-        let mut leaf_start = 0;
-        let leaf_len = |at: u64| (row - at % row).min(PALW_TIR_ROW_PIECE_BYTES_V1);
-        let new_hash = |at: u64| PalwArtifactLeafHasherV1::new(&param.name, layer, at as u32, leaf_len(at) as u32);
-        let mut hash = new_hash(0);
-        'chunks: while pos < size {
-            check()?;
-            let data = if let Some(held) = held {
-                &held.as_bytes()[pos as usize..(pos + (size - pos).min(4 << 20)) as usize]
-            } else {
+    let param = &program.params[j as usize];
+    let size = instance_bytes(program, j);
+    if let InstanceBytes::Borrowed(bytes) = &source
+        && bytes.len() as u64 != size
+    {
+        return Err(format!("incorrect inventory length for {} at {layer:?}", param.name));
+    }
+    if size == 0 {
+        return Ok(());
+    }
+    let row = row_bytes(program, j);
+    let mut pos = 0;
+    let mut leaf_start = 0;
+    let leaf_len = |at: u64| (row - at % row).min(PALW_TIR_ROW_PIECE_BYTES_V1);
+    let new_hash = |at: u64| PalwArtifactLeafHasherV1::new(&param.name, layer, at as u32, leaf_len(at) as u32);
+    let mut hash = new_hash(0);
+    'chunks: while pos < size {
+        check()?;
+        let data = match &mut source {
+            InstanceBytes::Borrowed(bytes) => &bytes[pos as usize..(pos + (size - pos).min(4 << 20)) as usize],
+            InstanceBytes::Paged { tile, read } => {
                 let width = param.dtype.width();
                 let capacity = tile.len() / width * width;
                 if capacity == 0 {
@@ -435,27 +441,23 @@ fn authenticate_streamed(
                 let n = (size - pos).min(capacity as u64) as usize;
                 read(j, layer, pos, &mut tile[..n])?;
                 &tile[..n]
-            };
-            if let Some(dst) = prefix.as_deref_mut().and_then(|bytes| bytes.get_mut(pos as usize..)) {
-                let n = data.len().min(dst.len());
-                dst[..n].copy_from_slice(&data[..n]);
             }
-            observe(j, layer, data);
-            let mut rest = data;
-            while !rest.is_empty() {
-                let end = leaf_start + leaf_len(leaf_start);
-                let n = (end - pos).min(rest.len() as u64) as usize;
-                hash.update(&rest[..n]);
-                rest = &rest[n..];
-                pos += n as u64;
-                if pos == end {
-                    on_leaf(hash.finish().map_err(|_| "incomplete inventory leaf")?);
-                    if pos == size {
-                        break 'chunks;
-                    }
-                    leaf_start = pos;
-                    hash = new_hash(pos);
+        };
+        observe(pos, data);
+        let mut rest = data;
+        while !rest.is_empty() {
+            let end = leaf_start + leaf_len(leaf_start);
+            let n = (end - pos).min(rest.len() as u64) as usize;
+            hash.update(&rest[..n]);
+            rest = &rest[n..];
+            pos += n as u64;
+            if pos == end {
+                on_leaf(hash.finish().map_err(|_| "incomplete inventory leaf")?);
+                if pos == size {
+                    break 'chunks;
                 }
+                leaf_start = pos;
+                hash = new_hash(pos);
             }
         }
     }
@@ -721,9 +723,20 @@ impl TirWeightStoreV1 {
         };
         if policy.projection_cache_limit().is_some() {
             let tile = projections.tile.get_mut().map_err(|_| "projection staging poisoned")?;
-            authenticate_streamed(
-                program, &instances, &pinned, tile, &mut projections.prefixes, &read, check, &mut |leaf| frontier.push(leaf), &mut observe,
-            )?;
+            for &(j, layer) in &instances {
+                let source = match pinned.get(&(j, layer)) {
+                    Some(held) => InstanceBytes::Borrowed(held.as_bytes()),
+                    None => InstanceBytes::Paged { tile, read: &read },
+                };
+                let mut prefix = projections.prefixes.get_mut(&(j, layer));
+                authenticate_instance(program, j, layer, source, check, &mut |leaf| frontier.push(leaf), &mut |pos, data| {
+                    if let Some(dst) = prefix.as_deref_mut().and_then(|bytes| bytes.get_mut(pos as usize..)) {
+                        let n = data.len().min(dst.len());
+                        dst[..n].copy_from_slice(&data[..n]);
+                    }
+                    observe(j, layer, data);
+                })?;
+            }
         } else {
             tir_stream_leaves_v1(program, &instances, &read, &mut |leaf| frontier.push(leaf), &mut observe)?;
         }

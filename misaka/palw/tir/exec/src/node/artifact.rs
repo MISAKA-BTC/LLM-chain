@@ -200,18 +200,30 @@ impl TirArtifactV1 {
         let check = || control.check().map_err(str::to_owned);
         let mut artifact = Self::open_with_rules_checked(path, policy, TirTierRulesV1::default(), &check)?;
         if matches!(artifact.weights, TirWeightsV1::Mapped(_)) {
-            struct Source<'a>(&'a TirArtifactV1, &'a super::qf1::RunControl);
-            impl PalwTirTensorSourceV1 for Source<'_> {
-                fn tensor_bytes(&self, j: u16, layer: Option<u16>) -> Option<Cow<'_, [u8]>> {
-                    self.1.check().ok()?;
-                    self.0.tensor_bytes(j, layer)
-                }
+            use super::residency::{InstanceBytes, authenticate_instance};
+            use kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1;
+            let program = &artifact.plan.program;
+            let count = palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
+            let mut frontier = PalwArtifactMerkleFrontierV1::new();
+            for (j, layer) in artifact.plan.param_instances_in_order() {
+                let bytes = artifact.tensor_bytes(j, layer).ok_or_else(|| format!("missing inventory param {j} at {layer:?}"))?;
+                authenticate_instance(
+                    program,
+                    j,
+                    layer,
+                    InstanceBytes::Borrowed(&bytes),
+                    &check,
+                    &mut |leaf| frontier.push(leaf),
+                    &mut |_, _| {},
+                )?;
             }
-            let root = palw_tir_inventory_root_v1(&artifact.plan.program, &Source(&artifact, control));
-            // A stopped tensor source returns None. Preserve its cancellation
-            // reason before resolving the inventory's missing-instance error.
+            if frontier.leaf_count() != u64::from(count) {
+                return Err("incorrect mapped inventory leaf count".into());
+            }
+            let root = frontier.root().ok_or("empty mapped inventory")?;
+            artifact.check_weights_unmodified()?;
             check()?;
-            artifact.root = OnceLock::from(Ok(root.map_err(|e| e.to_string())?));
+            artifact.root = OnceLock::from(Ok((root, count)));
         }
         check()?;
         Ok(artifact)

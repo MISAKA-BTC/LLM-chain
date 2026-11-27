@@ -695,6 +695,37 @@ mod control_tests {
     }
 
     #[test]
+    fn borrowed_inventory_checks_control_inside_one_tensor_and_preserves_split_rows() {
+        use crate::node::residency::{InstanceBytes, authenticate_instance};
+        use kaspa_consensus_core::palw_artifact::artifact_leaf_parts_v1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controlled.palwtir");
+        prediction_fixture::write(&path, true, true, [8; 64]);
+        let mut program = TirArtifactV1::open(&path).unwrap().plan().program.clone();
+        let param = &mut program.params[0];
+        param.dtype = misaka_palw_tir::DType::I8;
+        param.shape = vec![1500, 3000];
+        let bytes: Vec<u8> = (0..4_500_000).map(|i| (i % 251) as u8).collect();
+        let control = RunControl::new(None);
+        let mut hashed = Vec::new();
+        let mut observed = 0;
+        let result = authenticate_instance(
+            &program, 0, None, InstanceBytes::Borrowed(&bytes), &|| control.check().map_err(str::to_owned),
+            &mut |leaf| hashed.push(leaf), &mut |_, chunk| { observed += chunk.len(); control.cancel(); },
+        );
+        assert_eq!(result.unwrap_err(), "QF1 execution cancelled");
+        assert_eq!(observed, 4 << 20);
+        let expected: Vec<_> = bytes.chunks_exact(3000).enumerate().map(|(i, row)| {
+            artifact_leaf_parts_v1(&program.params[0].name, None, (i * 3000) as u32, row)
+        }).collect();
+        assert_eq!(hashed, expected[..observed / 3000]);
+        hashed.clear();
+        authenticate_instance(&program, 0, None, InstanceBytes::Borrowed(&bytes), &|| Ok(()), &mut |leaf| hashed.push(leaf), &mut |_, _| {}).unwrap();
+        assert_eq!(hashed, expected);
+    }
+
+    #[test]
     fn selected_projection_counts_only_committed_calls_and_retries_original() {
         use std::sync::atomic::AtomicUsize;
         struct Provider { calls: AtomicUsize, fail_at: usize }
