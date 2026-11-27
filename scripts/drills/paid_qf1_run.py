@@ -92,9 +92,12 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
 
     with ExitStack() as stack:
         clients = [stack.enter_context(closing(WsRpc('127.0.0.1', p))) for p in args.ports]
-        genesis = run('--describe')['genesis']
-        require(all(c.call('getBlock', {'hash':genesis,'includeTransactions':False})['block']['header']['hash'] == genesis
-                    for c in clients), 'different private genesis')
+        plan = run('--describe')
+        genesis = plan['genesis']
+        for c in clients:
+            status = c.call('getPalwNodeStatus')
+            require(status['genesisHash'] == genesis and status['consensusParamsId'] == plan['consensusParamsId']
+                    and status['pruningImportStable'], 'peer has a different genesis, rules, or an active import')
         def common_tip():
             while True:
                 remaining()

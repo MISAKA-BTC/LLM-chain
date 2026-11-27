@@ -35,6 +35,8 @@ def journal_cut(root):
             require(not path.is_symlink(), 'unexpected link in retained custody')
             if path.is_file():
                 files[str(path.relative_to(root))] = digest(path)
+    for name in ('clock/clock.json','paid-bootstrap.json'):
+        files[name] = digest(root/name)
     for name in RETAINED:
         path = root/'paid-final'/name
         files[str(path.relative_to(root))] = digest(path)
@@ -61,6 +63,10 @@ def open_checkpoint(paid, source):
     require(manifest['version'] == 1 and manifest['root'] == str(root) and root != paid.work,
             'resume needs the original sealed DB and custody directories with a fresh report directory')
     require(root.stat().st_dev == paid.work.parent.stat().st_dev, 'checkpoint and report must share the reserved host volume')
+    recorded_clock = json.loads((root/'clock/clock.json').read_text())
+    require(recorded_clock['genesis'] == manifest['state']['genesis'] and recorded_clock['timestampMs'] == manifest['clockMs'],
+            'retained clock differs from stopped ledger')
+    require(manifest['bootstrap'] == json.loads((root/'paid-bootstrap.json').read_text()), 'retained paid bootstrap receipt changed')
     require(manifest['terms'] == job_terms(paid.job), 'signed paid job terms, tokenizer, or input differ')
     require(not paid.job.get('stop_at_mature'), 'resume must continue past the sealed boundary')
     require(manifest['journals'] == journal_cut(root), 'retained evidence or signing journals changed since the clean stop')
