@@ -252,6 +252,8 @@ target/debug/palw-check-ticket-tile tile.bin "$digest" "$attempt" "$ticket" "$po
 
 検査器は四組の件数・Root から Ticket を照合し、指定位置のレコードから TRACE Root までの経路と、数値タイルから位置別 Root までの経路を順に検査する。これで元の試行が記録した値を取り出せる。算術裁定にはさらに、登録済み演算と、その入力タイルと出力タイルを同じ試行に結び付けた再計算が必要になる。[実モデル二系列の開示資料](../../../evidence/palw/pgm1-common-runtime/ticket-position-tiles.json)
 
+Court 資料の作成では現行の公開 report と、フィールド順や改行が異なる旧 JSON のどちらでも、バッチを 1 件ずつ読む。SmolLM2 の実 32 件について、最終レコードの End 開示が両形式と従来の exporter でバイト単位で一致し、モデル非保有の検査器で元 Ticket を照合した。logit program 抽出のメモリ試験では、この 32 件を 32 回並べた 26,207,154 バイトの旧形式 JSON を入力した。ピーク RSS は 129,646,592 から 27,181,056 バイトに減り、出力は同一だった。この 1,024 レコードはメモリ測定用の反復である。[開示・出力 digest と RSS の実測](../../../evidence/palw/pgm1-common-runtime/legacy-court-export.json)
+
 ### 同一 Ticket の Readout と停止理由を局所照合する
 
 `check-readout` は、決定位置・先頭 lane を指定して、Readout Root が保持する最大 64 個の i32 と、Trace Root が保持する最終層の同じ lane を比較する。デコーダ digest から出力元の block・layer・node・slot・幅を確認し、位置レコードから先頭タイルを取得する。両方の経路が元の Ticket に一致した場合に限り、不一致の先頭 lane と両側の値を返す。資料作成は対象ジョブの Readout を 1 回順に読み、選んだ断片と木の深さに比例するハッシュを保持する。

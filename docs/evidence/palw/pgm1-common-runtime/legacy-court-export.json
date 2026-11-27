@@ -1,0 +1,22 @@
+{
+  "scope": "Legacy metadata-first JSON and managed report with the same 32 real Dense attempts. Logit-program memory workload repeats those records 32 times, without creating additional mining attempts.",
+  "report_sha256": "7c1986a9a74d1525d819ed102053c3724c874dda22bf2a0d17b7b77a15a7bad7",
+  "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+  "ticket": "1feb534279165ce1b0466e4a2e0cc30170188c8a8167b419865e3c65d1f37655",
+  "end_opening_sha256": "eb646f41313dd486d845da304e6c69d5862332cb243bd49793b4af732005d048",
+  "legacy_bytes": 874883,
+  "logit_workload_bytes": 26207154,
+  "logit_workload_records": 1024,
+  "logit_program": {
+    "prior": {
+      "seconds": 0.356,
+      "peak_rss_bytes": 129646592,
+      "material_sha256": "0e7c1ad1662761e5deaed90f40961005248c3f51f5deb1a56fb4b4add0e100ce"
+    },
+    "current": {
+      "seconds": 0.503,
+      "peak_rss_bytes": 27181056,
+      "material_sha256": "0e7c1ad1662761e5deaed90f40961005248c3f51f5deb1a56fb4b4add0e100ce"
+    }
+  }
+}

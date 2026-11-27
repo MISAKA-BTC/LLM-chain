@@ -2,13 +2,12 @@
 """Export a bounded opening for a selected numerical tile from a local HEX64 replay."""
 import argparse
 from bisect import bisect_left
-import json
 import struct
 import os
 import tempfile
 from pathlib import Path
 
-from decoder_report import selected_report
+from decoder_report import DecoderReport, selected_report
 from check_decoder_work import digest, require, trace_records, decoder_bytes
 
 
@@ -311,7 +310,7 @@ if __name__ == "__main__":
         if args.coordinate is not None and record is None:
             record = int(args.coordinate.split(",", 1)[0])
         if args.logit_program and record is None:
-            replay = json.loads(args.replay.read_bytes())
+            replay = DecoderReport(args.replay).read_metadata()
         else:
             replay, answer_lengths = load_opening_report(args.replay, record, args.readout)
         if args.record_tiles is not None:

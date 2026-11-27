@@ -45,6 +45,29 @@ class DecoderReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 selected_report(path, 0)
 
+    def test_legacy_metadata_numbers_cross_chunk_boundaries(self):
+        for number in ("-120", "12.34", "1.25e-12"):
+            for offset in range(1, len(number) + 1):
+                prefix, middle = '{"pad":"', '","value":'
+                pad = "x" * ((64 << 10) - offset - len(prefix) - len(middle))
+                wire = prefix + pad + middle + number + ', "records" : [{}]}'
+                records, metadata = self.read(wire)
+                self.assertEqual(records, [{}])
+                self.assertEqual(metadata["value"], json.loads(number))
+
+    def test_metadata_only_logit_program_input_and_tail(self):
+        with TemporaryDirectory() as directory:
+            file = Path(directory) / "report.json"
+            file.write_text('  { "decoder_spec": {"x":3} }')
+            self.assertEqual(DecoderReport(file).read_metadata(), {"decoder_spec": {"x": 3}})
+            with self.assertRaises(ValueError):
+                list(DecoderReport(file).records())
+            for text in ('{ "records": [], "x":12e }', '{ "x": 2, "records":[{},] }',
+                         '{ "records": [], "records":[] }', '{ "records":[] } trailing'):
+                file.write_text(text)
+                with self.assertRaises(ValueError):
+                    DecoderReport(file).read_metadata()
+
     def test_empty_and_malformed(self):
         self.assertEqual(self.read('{"records":[]}'), ([], {}))
         for suffix in ('{},]}', '{} {}]}', '{}', '{}],}', '{}]} trailing', '{}],"records":[]}'):
