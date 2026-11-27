@@ -748,6 +748,8 @@ up to 8388608. This backend requires committed GPU work. Set the host
 and weight budgets as usual. The header-only plan computes the worker
 workspace without starting the helper and includes it in the retained
 producer, numerical replay and independent verifier host requirements.
+With `plan --authenticate` (after the plan arguments), the runtime opens the weights under the selected placement policy and binds the inventory to the fixed-scale QF1 instance. A successful plan includes the descriptor, class, tokenizer, inventory root and leaf count under `authenticated_instance`. A modified payload is rejected even when its header and capacity quote match. A header-only plan sets `payload_authenticated` to false. Both modes report local planning eligibility as `mining_eligible: false`. [QF1 8B inventory and altered-payload checks](../../../evidence/palw/pgm1-qf1-runtime/capacity.json)
+
 The positional planner also accepts `cpu --wgpu-projection-tile-bytes N`.
 
 At projection worker startup, a discrete adapter must have space in its

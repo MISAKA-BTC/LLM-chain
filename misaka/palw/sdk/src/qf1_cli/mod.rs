@@ -68,6 +68,7 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
 struct PlanOptions<'a> {
     archive: Option<&'a Path>,
     check_scratch: bool,
+    authenticate: bool,
     verification_length: Option<u32>,
     projection_tile: Option<std::num::NonZeroUsize>,
     cache_limit: Option<u64>,
@@ -78,6 +79,11 @@ impl<'a> PlanOptions<'a> {
     fn parse(mut args: &'a [String]) -> Result<Self> {
         let mut options = Self::default();
         while let [flag, tail @ ..] = args {
+            if flag == "--authenticate" && !options.authenticate {
+                options.authenticate = true;
+                args = tail;
+                continue;
+            }
             if flag == "--check-scratch" && !options.check_scratch {
                 options.check_scratch = true;
                 args = tail;
@@ -123,7 +129,7 @@ fn projection_read_estimate(
     })
 }
 
-/// Size an Original from the validated fixed-scale header without reading payload bytes.
+/// Size an Original from the fixed-scale header, optionally binding the full weight inventory.
 fn plan(
     path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<'_>, config: Option<&RuntimeConfig>,
 ) -> Result<()> {
@@ -307,6 +313,30 @@ fn plan(
         "process_host_bytes":replay_total,"host_shortfall_bytes":config.map(|c|replay_total.saturating_sub(c.host_ceiling(HostPriority::New))),
         "scratch_file_bytes":scratch_kv,"scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv)
     });
+    report["mining_eligible"] = json!(false);
+    report["logical_profile"] = json!("QF1");
+    if options.authenticate {
+        if let Some(cfg) = config {
+            let mut run = RunOptions::default();
+            cfg.configure_run(&mut run)?;
+            misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_admission(
+                run.host_bytes, false, None, run.host_pool, None, run.host_admission,
+            )?;
+        }
+        let artifact = TirArtifactV1::open_with_residency(path, policy)?;
+        if artifact.header() != &file.header {
+            return Err("QF1 artifact header changed during planning".into());
+        }
+        let model = bind(&artifact)?;
+        let identity = model.identity();
+        let (_, leaves) = artifact.inventory_root()?;
+        artifact.check_weights_unmodified()?;
+        report["authenticated_instance"] = json!({
+            "artifact_root":identity.inventory.to_string(), "local_descriptor":identity.descriptor.to_string(),
+            "class":identity.class.to_string(), "tokenizer":identity.tokenizer.to_string(), "inventory_leaves":leaves,
+        });
+        report["payload_authenticated"] = json!(true);
+    }
     println!("{}", report);
     Ok(())
 }
@@ -1305,7 +1335,7 @@ pub(crate) fn run() -> Result<()> {
         }
         _ => Err(concat!(
             "usage: ", env!("CARGO_BIN_NAME"), " check-backend <metal|metal-gqa> <heap-budget-bytes> | ",
-            "plan <model> <input-length> <decode-limit> --runtime-config <file> [--check-scratch] [--storage <dir>] [--verify-answer-length <positions>] | ",
+            "plan <model> <input-length> <decode-limit> --runtime-config <file> [--authenticate] [--check-scratch] [--storage <dir>] [--verify-answer-length <positions>] | ",
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
