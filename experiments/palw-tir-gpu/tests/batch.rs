@@ -326,3 +326,21 @@ fn a_qwen2_shaped_program_replays_batched_with_folded_projections_and_batched_at
         }
     }
 }
+
+#[test]
+fn replay_with_small_device_buffers_keeps_large_parameters_on_the_host() {
+    let Some(mut dev) = device() else { return };
+    dev.limits.max_buffer_size = 4096;
+    let g = Geo { layers: 1, d: 64, heads: 4, kv: 2, hd: 16, ff: 96, vocab: 384 };
+    let (program, fills) = qwen2_program(&g);
+    let plan = TirPlan::compile(&program).unwrap();
+    let params = TirParams::from_map(&plan, &map_params(&program, &fills, 7)).unwrap();
+    let tokens = [0, 12, 128];
+    for every in [false, true] {
+        let expected = cpu_run(&plan, &params, &tokens, every);
+        assert_eq!(expected.positions.len(), tokens.len());
+        let mut replay = BatchReplay::new(&dev, &plan, &params).unwrap();
+        compare("4096-byte device buffer", &expected, &gpu_run(&mut replay, &tokens, every));
+        assert_eq!(replay.stats.sequential.values().sum::<u64>(), 1);
+    }
+}

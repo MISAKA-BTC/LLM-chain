@@ -173,7 +173,7 @@ impl<'a> GpuExecutor<'a> {
             }
         }
         let occ_plans = plan.refine(&|j, l| params.range(j, l));
-        let max = dev.limits.max_storage_buffer_binding_size as usize;
+        let max = dev.storage_binding_limit();
         let mut dparams = BTreeMap::new();
         for &(j, layer) in &plan.param_instances {
             if cell_scope.is_some() && !cell_params.contains(&(j, layer)) {
@@ -183,7 +183,7 @@ impl<'a> GpuExecutor<'a> {
             let decl = &plan.program.params[j as usize];
             let shape: Vec<usize> = decl.shape.iter().map(|d| *d as usize).collect();
             let form = Form::param(decl.dtype).expect("params are never i128");
-            let v = if form.bytes(s.len()) as usize <= max && s.len() < u32::MAX as usize {
+            let v = if form.bytes(s.len()) <= max && s.len() < u32::MAX as usize {
                 Val::Dev(dev.upload(s, form, &shape))
             } else {
                 Val::Host(Arc::new(s.to_buf()), Layout::contiguous(&shape))
@@ -199,8 +199,8 @@ impl<'a> GpuExecutor<'a> {
                 if cell_scope.is_some() && !cell_consts.contains(&i) { return None; }
                 let shape: Vec<usize> = c.shape.iter().map(|d| *d as usize).collect();
                 Some(match Form::computed(b.dtype()) {
-                    Some(f) => Val::Dev(dev.upload(b.slice(), f, &shape)),
-                    None => Val::Host(Arc::new(b.clone()), Layout::contiguous(&shape)),
+                    Some(f) if f.bytes(b.len()) <= max => Val::Dev(dev.upload(b.slice(), f, &shape)),
+                    _ => Val::Host(Arc::new(b.clone()), Layout::contiguous(&shape)),
                 })
             })
             .collect();
@@ -333,8 +333,8 @@ impl<'a> GpuExecutor<'a> {
                 }
                 let buf = Buf::from_i128s(t.dtype, lanes);
                 initial.push(match Form::computed(t.dtype) {
-                    Some(f) => Val::Dev(self.dev.upload(buf.slice(), f, &shape)),
-                    None => Val::Host(Arc::new(buf), Layout::contiguous(&shape)),
+                    Some(f) if f.bytes(buf.len()) <= self.dev.storage_binding_limit() => Val::Dev(self.dev.upload(buf.slice(), f, &shape)),
+                    _ => Val::Host(Arc::new(buf), Layout::contiguous(&shape)),
                 });
             }
         }
@@ -460,7 +460,7 @@ impl<'a> GpuExecutor<'a> {
                 }
             }
         }
-        let staging = (lanes_total > 0).then(|| dev.alloc(Form::S32, lanes_total));
+        let staging = (lanes_total > 0 && lanes_total <= u32::MAX as usize && Form::S32.bytes(lanes_total) <= dev.storage_binding_limit()).then(|| dev.alloc(Form::S32, lanes_total));
         let mut lanes_at = 0usize;
         let logits_slot = plan.slot_bases.last().unwrap() + u32::from(plan.program.logits);
         let mut pending: Vec<Pending> = Vec::new();
@@ -822,8 +822,8 @@ impl<'a> GpuExecutor<'a> {
             return Ok(Val::Dev(t));
         }
         Ok(match Form::computed(out.dtype()) {
-            Some(f) => Val::Dev(dev.upload(out.slice(), f, out_shape)),
-            None => Val::Host(Arc::new(out), Layout::contiguous(out_shape)),
+            Some(f) if f.bytes(out.len()) <= dev.storage_binding_limit() => Val::Dev(dev.upload(out.slice(), f, out_shape)),
+            _ => Val::Host(Arc::new(out), Layout::contiguous(out_shape)),
         })
     }
 }

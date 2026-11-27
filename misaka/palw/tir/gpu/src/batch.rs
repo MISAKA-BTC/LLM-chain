@@ -476,7 +476,7 @@ impl Rings {
     /// Zero-initialised (wgpu zeroes every buffer): the initial state. `None` when a store is past
     /// one binding.
     fn new(dev: &GpuDevice, plan: &TirPlan, positions: usize) -> Option<Rings> {
-        let max = dev.limits.max_storage_buffer_binding_size;
+        let max = dev.storage_binding_limit();
         let rows = positions.max(1);
         let (mut fixed, mut hist) = (Vec::new(), Vec::new());
         for inst in &plan.instances {
@@ -570,7 +570,7 @@ impl<'a> BatchReplay<'a> {
     pub fn new(dev: &'a GpuDevice, plan: &'a TirPlan, params: &'a TirParams<'a>) -> TirResult<Self> {
         params.check_complete(plan)?;
         let occ_plans = plan.refine(&|j, l| params.range(j, l));
-        let max = dev.limits.max_storage_buffer_binding_size as usize;
+        let max = dev.storage_binding_limit() as usize;
         let mut whole = None;
         let mut dparams = BTreeMap::new();
         for &(j, layer) in &plan.param_instances {
@@ -590,9 +590,14 @@ impl<'a> BatchReplay<'a> {
             .zip(&plan.program.consts)
             .map(|(b, c)| {
                 let shape: Vec<usize> = c.shape.iter().map(|d| *d as usize).collect();
-                dev.upload(b.slice(), Form::computed(b.dtype()).expect("every dtype has a form"), &shape)
+                let form = Form::computed(b.dtype())?;
+                (form.bytes(b.len()) <= dev.storage_binding_limit()).then(|| dev.upload(b.slice(), form, &shape))
             })
-            .collect();
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_else(|| {
+                whole = Some("a constant is past one binding".into());
+                Vec::new()
+            });
         if plan.info.carry.iter().any(|t| t.rank() >= MAX_RANK) {
             whole = Some("a carry of rank 4".into());
         }
@@ -665,7 +670,7 @@ impl<'a> BatchReplay<'a> {
     /// whose status words can name each element (`e < 2^30`); `None` if not even one position fits.
     fn chunk_for(&self, limit: usize) -> Option<usize> {
         let s = &self.s;
-        let max = s.dev.limits.max_storage_buffer_binding_size as usize;
+        let max = s.dev.storage_binding_limit() as usize;
         let mut need_elems = 1usize;
         let mut need_bytes = 1usize;
         for (occ, bp) in s.occ_plans.iter().enumerate() {
@@ -683,12 +688,20 @@ impl<'a> BatchReplay<'a> {
         }
         let by_status = ((1usize << 30) - 1) / need_elems;
         let by_bytes = max / need_bytes;
-        let lanes_ok = |c: usize| s.lanes(0, c).max(s.lanes(limit.saturating_sub(c), c)) * 4 <= max;
+        let per_position = s.modes.contains(&Mode::PerPosition);
+        let slots = s.plan.slots_per_position() as usize;
+        let chunk_fits = |c: usize| {
+            let positions = if per_position { 1 + c } else { 1 };
+            let status_words = slots.saturating_mul(positions);
+            let lanes = s.lanes(0, c).max(s.lanes(limit.saturating_sub(c), c));
+            let available_words = (max / 16) * 4;
+            lanes.max(status_words) <= available_words.min(u32::MAX as usize)
+        };
         let mut c = self.chunk.max(1).min(by_status).min(by_bytes).min(limit.max(1));
-        while c > 1 && !lanes_ok(c) {
+        while c > 1 && !chunk_fits(c) {
             c /= 2;
         }
-        (c >= 1 && need_elems < (1 << 30) && need_bytes <= max && lanes_ok(c)).then_some(c)
+        (c >= 1 && need_elems < (1 << 30) && need_bytes <= max && chunk_fits(c)).then_some(c)
     }
 
     /// The replay by [`GpuExecutor`], position by position.

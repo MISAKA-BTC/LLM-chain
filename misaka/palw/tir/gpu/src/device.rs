@@ -76,6 +76,10 @@ fn check_compute_limits(limits: &wgpu::Limits) -> Result<(), DeviceError> {
 }
 
 impl GpuDevice {
+    pub(crate) fn storage_binding_limit(&self) -> u64 {
+        self.limits.max_storage_buffer_binding_size.min(self.limits.max_buffer_size)
+    }
+
     /// The high-performance adapter, if it is a TIR device.
     pub fn new() -> Result<Self, DeviceError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
