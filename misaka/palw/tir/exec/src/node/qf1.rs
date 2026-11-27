@@ -896,6 +896,15 @@ mod control_tests {
         let checked = instance.replay_trace_with_ticket(&prompt, limit, 400000, id, [3; 32], request, Some(run.ticket)).unwrap();
         assert_eq!(checked.roots, run.roots);
         assert_eq!(*host_observed.lock().unwrap(), verifier);
+        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation;
+        let material = RetainedOriginal::open(run.retained_generation.as_ref().unwrap(), run.roots[3], run.ticket).unwrap();
+        let stop_wire = material.terminal_disclosure(Qf1TerminalRelation::Stop).unwrap();
+        let [answer, stop] = material.stop_openings().unwrap();
+        assert_eq!(&stop_wire[..4], answer.record);
+        assert_eq!(&stop_wire[4..22], stop.record);
+        let expected_paths: Vec<_> = answer.siblings.into_iter().chain(stop.siblings).flatten().collect();
+        assert_eq!(stop_wire[22..], expected_paths);
+        assert_eq!(material.check_terminal(limit).unwrap(), [palw_qf1::terminal::TerminalOutcome::ChallengeNotEstablished; 2]);
         use std::os::unix::fs::MetadataExt;
         let metas =
             std::fs::read_dir(run.retained_generation.unwrap()).unwrap().map(|e| e.unwrap().metadata().unwrap()).collect::<Vec<_>>();

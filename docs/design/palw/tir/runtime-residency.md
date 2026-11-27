@@ -665,6 +665,16 @@ runs the existing Stop and End checkers without loading weights. It
 reports each relation's outcome separately. An archive or opening that
 fails authentication produces an error before any outcome is printed.
 
+To pass one authenticated disclosure to a separate checker, run
+`qf1-8b-artifact export-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <stop|end>`.
+Stdout carries the binary disclosure bytes and can be redirected to a file.
+Stop emits the last token, Stop record, Answer siblings and TRACE siblings.
+End emits the last ReadoutChunk and End record, each followed by its TRACE
+siblings. The consumer supplies the Original counts, roots and registered
+generation limit. Archive authentication and the optional `--timeout-ms`
+check complete before the command writes the payload.
+[Single-decision, retried and 1,024-decision exports checked in another process](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json)
+
 The projection worker reports its adapter name, backend, device type, IDs,
 driver strings and memory topology at startup. The runtime exposes that
 snapshot as `wgpu_worker_device` in progress and final reports. The

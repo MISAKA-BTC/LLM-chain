@@ -477,10 +477,42 @@ impl RetainedOriginal {
         self.0.openings(&[chunk, chunk + 1])?.try_into().map_err(|_| io::Error::other("missing QF1 End openings"))
     }
 
+    /// Canonical disclosure payload for a single terminal relation, authenticated
+    /// against this Original. The native caller binds it to the admitted claim.
+    pub fn terminal_disclosure(
+        &self, relation: kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation,
+    ) -> io::Result<Vec<u8>> {
+        use kaspa_consensus_core::{
+            palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES},
+            palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation,
+        };
+        let mut wire = Vec::new();
+        match relation {
+            Qf1TerminalRelation::Stop => {
+                let [answer, stop] = self.stop_openings()?;
+                if answer.record.len() != 4 || stop.record.len() != 18 {
+                    return Err(io::Error::other("invalid Stop disclosure width"));
+                }
+                wire.extend_from_slice(&answer.record);
+                wire.extend_from_slice(&stop.record);
+                for hash in answer.siblings.iter().chain(&stop.siblings) { wire.extend_from_slice(hash); }
+            }
+            Qf1TerminalRelation::End => {
+                for (opening, width) in self.end_openings()?.into_iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {
+                    if opening.record.len() != width { return Err(io::Error::other("invalid End disclosure width")); }
+                    wire.extend_from_slice(&opening.record);
+                    for hash in opening.siblings { wire.extend_from_slice(&hash); }
+                }
+            }
+        }
+        self.0.control.check().map_err(io::Error::other)?;
+        Ok(wire)
+    }
+
     /// Check the two local terminal relations. The caller supplies the generation
     /// limit from the external job, just as it supplies the ticket when opening.
     pub fn check_terminal(&self, decode_limit: u32) -> io::Result<[palw_qf1::terminal::TerminalOutcome; 2]> {
-        use kaspa_consensus_core::{Hash64, palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES, Qf1TerminalContext}};
+        use kaspa_consensus_core::{Hash64, palw_qf1::terminal::Qf1TerminalContext, palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation};
         let roots = self.roots();
         let digests = roots.map(|r| Hash64::from_bytes(r.digest));
         let ctx = Qf1TerminalContext {
@@ -493,13 +525,7 @@ impl RetainedOriginal {
             token, stop.record.as_slice().try_into().map_err(|_| io::Error::other("invalid Stop width"))?,
             &paths(&last_answer), &paths(&stop),
         )?;
-        let mut wire = Vec::new();
-        for (opening, width) in self.end_openings()?.into_iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {
-            if opening.record.len() != width { return Err(io::Error::other("invalid End disclosure width")); }
-            wire.extend_from_slice(&opening.record);
-            for hash in opening.siblings { wire.extend_from_slice(&hash); }
-        }
-        let end_outcome = ctx.judge_end(&wire)?;
+        let end_outcome = ctx.judge_end(&self.terminal_disclosure(Qf1TerminalRelation::End)?)?;
         self.0.control.check().map_err(io::Error::other)?;
         Ok([stop_outcome, end_outcome])
     }
