@@ -85,7 +85,15 @@ impl PalwChainStateV2 {
                 hash.update([0]);
             }
             visit(crate::palw_bmr1::ReceiptCancellation {
-                claim: id, funding, quanta: *quanta, spent: spent.iter().copied().collect(), unissued_budget_sompi: unissued,
+                claim: id,
+                accepted_block: claim.accepted_block,
+                accepted_daa: claim.accepted_daa,
+                execution_root: claim.execution_root,
+                trace_retention_daa: claim.trace_retention_daa,
+                funding,
+                quanta: *quanta,
+                spent: spent.iter().copied().collect(),
+                unissued_budget_sompi: unissued,
             });
             scope.unissued_budget_sompi += u128::from(unissued);
             scope.claims += 1;

@@ -2221,6 +2221,9 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
         let scope = branch.visit_bmr1_receipts(model, 2, |row| cancellations.push(row)).unwrap();
         assert_eq!(cancellations, vec![crate::palw_bmr1::ReceiptCancellation {
             claim: id, funding: bond, quanta: 2, spent: vec![expected_spent],
+            accepted_block: point.block, accepted_daa: point.daa_score,
+            execution_root: accepted.claim(&id).unwrap().execution_root,
+            trace_retention_daa: accepted.claim(&id).unwrap().trace_retention_daa,
             unissued_budget_sompi: scope.unissued_budget_sompi.try_into().unwrap(),
         }]);
         assert_eq!(scope.remaining_quanta, 1);
@@ -2264,6 +2267,13 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let expired = fold(&reviewing.state, ctx(7, 150, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
     assert_eq!(expired.bmr1_receipt_scope(model, 0).unwrap().claims, 0);
     assert!(!expired.bmr1_receipt_held(id, 131)); // Final consumption removed the right.
+    // The review expired before this branch consumed its last right. The same
+    // original liability is still held until its native release boundary.
+    let held_after_review = fold(&expired, ctx(8, 200, 8), &[], PalwBlockWorkV3::None);
+    assert_eq!(held_after_review.bmr1_producer_tail(bond, 200).unwrap(), original);
+    let released_after_review = fold(&held_after_review, ctx(9, 201, 9), &[], PalwBlockWorkV3::None);
+    assert_eq!(released_after_review.bmr1_source(bond).unwrap().reserved, 0);
+    assert_eq!(released_after_review.bond_budget().unwrap().kept_liability_v1(&bond), 0);
     let last = fold(&first, ctx(7, 131, 7), &[], PalwBlockWorkV3::ReceiptSpend(&fp_spend(0xfc, 1)));
     assert_eq!(last.bond_budget().unwrap().kept_liability_v1(&bond), original);
     let held = fold(&last, ctx(8, 200, 8), &[], PalwBlockWorkV3::None);

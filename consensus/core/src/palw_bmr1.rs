@@ -78,6 +78,10 @@ pub struct ReceiptScope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReceiptCancellation {
     pub claim: Hash64,
+    pub accepted_block: Hash64,
+    pub accepted_daa: u64,
+    pub execution_root: Hash64,
+    pub trace_retention_daa: u64,
     pub funding: PalwBondKeyV2,
     pub quanta: u32,
     pub spent: Vec<u32>,
