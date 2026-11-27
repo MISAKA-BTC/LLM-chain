@@ -27,6 +27,36 @@ class DevnetTests(unittest.TestCase):
             self.assertIn('time budget', settlement_stop_reason(home, 0, 1))
             self.assertIn('cannot measure', settlement_stop_reason(home / 'missing', float('inf'), 1))
 
+    def test_bounded_settlement_growth_reserves_room_and_stops_at_boundary(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from palw_devnet_run import serve, settlement_stop_reason
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_run.verify_inputs'), patch('palw_devnet_run.run') as runner:
+            home = Path(tmp)
+            with patch('palw_devnet_run.resume_options', return_value={'resume_settlement': home}), patch(
+                    'palw_devnet_run.shutil.disk_usage', return_value=SimpleNamespace(free=99)):
+                with self.assertRaisesRegex(ValueError, 'above reserve'):
+                    serve(home, {'node': 'unused'}, settlement_budget=(30, 90), max_volume_growth=10)
+                runner.assert_not_called()
+                self.assertIsNone(settlement_stop_reason(home, float('inf'), 90, 98))
+                self.assertIn('growth budget', settlement_stop_reason(home, float('inf'), 90, 99))
+
+    def test_settled_run_is_terminal_before_creating_a_successor(self):
+        from unittest.mock import patch
+        from palw_devnet_run import serve
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_run.verify_inputs'), patch('palw_devnet_run.run') as runner:
+            home = Path(tmp)
+            previous = home / 'run-1'
+            previous.mkdir()
+            (home / 'current').write_text(previous.name)
+            (previous / 'exit.json').write_text(json.dumps(dict(status='receipt-settled', exitCode=0)))
+            for budget in (None, (30, 1)):
+                with self.assertRaisesRegex(ValueError, 'already settled'):
+                    serve(home, {}, settlement_budget=budget)
+            self.assertEqual(list(home.glob('run-*')), [previous])
+            self.assertEqual((home / 'current').read_text(), previous.name)
+            runner.assert_not_called()
+
     def test_bounded_settlement_stops_the_owned_run_and_records_the_reason(self):
         import time
         from unittest.mock import patch

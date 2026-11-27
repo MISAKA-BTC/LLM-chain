@@ -133,19 +133,24 @@ def resume_options(previous, cfg, *, after_ticket_loss=False):
     return {'resume_' + stage: previous}
 
 
-def settlement_stop_reason(home, deadline, minimum_free):
+def settlement_stop_reason(home, deadline, minimum_free, growth_floor=None):
     if time.monotonic() >= deadline:
         return 'settlement time budget reached'
     try:
         free = shutil.disk_usage(home).free
     except OSError as error:
         return f'cannot measure settlement volume: {error}'
+    if growth_floor is not None and free <= growth_floor:
+        return f'settlement volume growth budget reached: {free} bytes free, stop threshold {growth_floor}'
     if free < minimum_free:
         return f'settlement volume has {free} bytes free, requires {minimum_free}'
     return None
 
 
-def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss=False, settlement_budget=None):
+def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss=False, settlement_budget=None, max_volume_growth=None):
+    growth_floor = None
+    if max_volume_growth is not None and (not settlement_budget or max_volume_growth <= 0):
+        raise ValueError('a positive volume growth budget requires bounded settlement')
     if settlement_budget:
         seconds, minimum_free = settlement_budget
         if min(seconds, minimum_free) <= 0 or after_ticket_loss:
@@ -155,6 +160,10 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)
         previous = latest(home) if (home / 'current').exists() else None
+        if previous is not None and (previous / 'exit.json').is_file():
+            outcome = json.loads((previous / 'exit.json').read_bytes())
+            if outcome.get('status') == 'receipt-settled':
+                raise ValueError(f'saved run already settled its receipt: {previous}')
         resume = resume_options(previous, cfg, after_ticket_loss=after_ticket_loss)
         if settlement_budget and 'resume_settlement' not in resume:
             raise ValueError('bounded settlement requires a validated award payout checkpoint')
@@ -190,7 +199,7 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             nonlocal stop_reason
             while not stopped.wait(.5):
                 if settlement_budget:
-                    stop_reason = settlement_stop_reason(home, deadline, minimum_free)
+                    stop_reason = settlement_stop_reason(home, deadline, minimum_free, growth_floor)
                 if stop_reason or (out / 'down.request').exists():
                     os.kill(os.getpid(), signal.SIGINT)
                     return
@@ -231,6 +240,11 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
                 raise ValueError('next Studio inference requires a new prompt')
             return run_queue(cfg, out, registration, clients, step, logs, executor, prompt, gateway_build=gateway_build)
 
+        if max_volume_growth is not None:
+            initial_free = shutil.disk_usage(home).free
+            growth_floor = initial_free - max_volume_growth
+            if growth_floor < minimum_free:
+                raise ValueError(f'settlement volume has {initial_free} bytes free, needs {max_volume_growth} above reserve {minimum_free}')
         if settlement_budget:
             reason = settlement_stop_reason(home, deadline, minimum_free)
             if reason:
