@@ -46,6 +46,8 @@ MoE の行単位変換では、各層・各パラメータの全 expert の形�
 
 別の 24 層・268 MB の BF16 checkpoint を用いた割当計測では、校正と変換にそれぞれ 32 MiB の予算を設定した。校正の追加 heap は常駐読みの 97.5 MiB から行読みの 11.7 MiB になり、変換・組立は最大 16.7 MiB だった。両段階の予算を `streaming_budget` テストで検査する。数値はプロセスの RSS とは別に計測した追加 heap である。
 
+SmolLM2-360M の質問 3 件を challenge なしで 1 回ずつ、別の 64 桁 challenge で 2 回ずつ実行した。整数と HF FP32 は challenge 付き全 6 件で EOS を含む出力列が一致した。採点規則での正答は両方とも 4/6、challenge なしでは 2/3。これは指定した短い質問と 8 token 上限の測定値である。[問い・採点・モデル設定](../../../evidence/palw/pgm1-common-runtime/quality-suite-360m.json)・[全入力と両モデルの回答](../../../evidence/palw/pgm1-common-runtime/quality-dense-360m.json)
+
 135M と同じ 102 トークンの HEX64 入力に対して、360M の CPU 生成と Metal Panel の全面再実行が四 Root・Ticket を含めて一致した。重み予算 240 MiB の Panel は重み全体読み込み 0 回、Metal 対象演算 36,192 回。回答は `The capital of France is Paris.` と EOS で、元の HF 重みによる CPU FP32 と全 8 token ID が一致した。通常 Node の検査器は最初の Readout 開示を照合し、異なる Ticket を拒否した。採用・発効・受賞はこの試験の対象外。[取得元と固定 revision](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/a10cc1512eabd3dde888204e902eca88bddb4951)・[変換ハッシュ・実行費用・局所検査](../../../evidence/palw/pgm1-common-runtime/smollm2-360m-instruct.json)
 
 ### 採掘 challenge 下の回答品質
@@ -143,6 +145,8 @@ python3 -B misaka/palw/tir/lower/tools/check_decoder_work.py producer.json "$pan
 ```
 
 ローカル形式 `hex64-work-v1` は入力 token、生成 token、判断ごとの Readout、位置別 Trace と終端レコードを順序付きの四つの木へ格納する。終端レコードは停止理由、実長、生成上限、最終 token と先頭三つの Root を結ぶ。各 Root に仕様と試行値を結び、四つの件数・Root から 32 バイトの Ticket を一つ導く。Python 検査器は固定したジョブ、生成報告、Readout の実バイトから同じ値を再構成する。整数演算自体の全面再検査は別プロセスのランタイムが担う。
+
+共通の `palw-tir-generate --publish-job` と候補試験は、呼出側が固定した 33 バイト big-endian の閾値を `--fixed-target HEX` で受け取る。各試行について QF1 と同じパーサーと閾値型を使い、`ticket < target` と十進の閾値を報告する。Panel は自分に渡された閾値と提出値を照合し、違えば再実行前に拒否する。Python 参照 codec も独立に同じ厳密不等号を評価する。実 Dense・MoE の保存済みバッチで、各 2 件の一方を等値による落選、もう一方を閾値内と判定した。これらは外部指定の閾値によるローカル判定で、登録 EXEC からの導出とチェーンの受賞は次節で扱う。[閾値と各 Ticket](../../../evidence/palw/pgm1-common-runtime/fixed-target-replay.json)
 
 学習済みモデルの試験では同一の外部試行値を与え、CPU 生成・重み予算付き Metal 全面再実行・Python による四 Root と Ticket の照合を行った。試行値は試験で固定したもの。署名済み EXEC からの導出、native での claim 受付、受賞は次節の接続条件に従う。[モデル別の実入力・出力・所要時間](../../../evidence/palw/pgm1-common-runtime/hex64-work.json)
 
@@ -349,6 +353,8 @@ python3 -B misaka/palw/tir/lower/tools/check_decoder_candidate.py \
   --panel-weight-bytes 104857600 --metal-buffer-bytes 8388608 \
   --kv-host-bytes 16777216 --kv-disk-bytes 67108864
 ```
+
+技術試験は Linux・macOS 上で worker ごとの実時間と OS が観測した最大 RSS を記録する。CPU 生成・Metal Panel の最大 RSS は SmolLM2-135M で 228,098,048 B・134,119,424 B、日本語 Mixtral で 376,995,840 B・226,574,336 B。Panel 内の重み予算と GPU バッファの予約量はそれぞれ別項目に収録する。統合メモリ上の RSS と GPU 予約を単純に足した値を物理使用量として扱わない。
 
 候補試験は、バッチの各回答について、最終 token と停止の開示を Panel の出力から生成し、モデル非保有の検査器で Ticket・停止理由・実長・最終 token を照合する。再起動試験の実記録 4 件では Dense の EOS・LIMIT は各 1,520 B、日本語 Mixtral の LIMIT は各 1,308 B の資料で検査できた。[各回答の開示サイズと検査時間](../../../evidence/palw/pgm1-common-runtime/batch-terminal-court.json)
 

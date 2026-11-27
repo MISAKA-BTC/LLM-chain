@@ -88,6 +88,10 @@ struct Args {
     /// Publish the checked report and producer Readout together in a new directory. SIGINT cancels this job.
     #[arg(long, requires_all=["expect_decoder","attempt_frame","trace_positions"], conflicts_with_all=["out","readout_out"])]
     publish_job: Option<PathBuf>,
+    /// Compare every local Ticket against this independently supplied 33-byte big-endian EXEC threshold (hex).
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires = "publish_job", value_parser = misaka_palw_tir_exec::node::work_target::parse)]
+    fixed_target: Option<misaka_palw_tir_exec::node::work_target::Threshold>,
     /// Local monotonic deadline in milliseconds from worker startup, including model authentication.
     #[arg(long, requires = "publish_job")]
     deadline_ms: Option<u64>,
@@ -566,7 +570,13 @@ fn run_loaded(
         if expected.len() != recs.len() {
             return Err("replay input record count mismatch".into());
         }
+        #[cfg(feature = "node-runtime")]
+        let target = a.fixed_target.map(|t| serde_json::Value::String(t.to_decimal_string()));
         for (record, (original, fixed)) in recs.iter().zip(expected).enumerate() {
+            #[cfg(feature = "node-runtime")]
+            if original["work"].get("fixed_target_decimal") != target.as_ref() {
+                return Err(format!("fixed target differs from producer at record {record}"));
+            }
             let job = token_ids(&fixed["input_ids"], vocab)?;
             let ids = if let Some(f) = frame {
                 if original["attempt"] != fixed["attempt"] || token_ids(&original["job_input_ids"], vocab)? != job {
@@ -877,6 +887,10 @@ fn run_loaded(
             let w = work.finish(&out_ids, a.eos, u32::try_from(a.new_tokens).map_err(|_| "work limit exceeds u32")?)?;
             rec["work"] = serde_json::json!({"codec":"hex64-work-v1", "roots": w.roots.map(|r|r.to_string()), "counts":w.counts,
                 "ticket":w.ticket.iter().map(|b|format!("{b:02x}")).collect::<String>(),"stop":if w.eos { "EOS" } else { "LIMIT" }});
+            if let Some(target) = a.fixed_target {
+                rec["work"]["fixed_target_decimal"] = serde_json::json!(target.to_decimal_string());
+                rec["work"]["ticket_meets_target"] = serde_json::json!(target.admits_ticket_be(&w.ticket));
+            }
             if a.replay_readout.is_some() && r["work"] != rec["work"] {
                 return Err(format!("work roots, stop or ticket differ at record {record}"));
             }

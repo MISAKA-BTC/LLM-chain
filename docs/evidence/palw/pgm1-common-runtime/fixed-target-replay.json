@@ -1,0 +1,37 @@
+{
+  "scope": "Local comparisons against independently supplied thresholds. Both roles reconstructed the work roots from their previously completed batch records.",
+  "runs": {
+    "dense": {
+      "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "threshold_be": "00d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "comparison": [
+        {
+          "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+          "below": false
+        },
+        {
+          "ticket": "4b0fbaa820554b6b9e3bc3a93414bef790ac4f70d9e8191ef446b4c9df6a2a06",
+          "below": true
+        }
+      ],
+      "replayed_records": 2,
+      "different_target_rejected": true
+    },
+    "moe": {
+      "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "threshold_be": "0082b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "comparison": [
+        {
+          "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+          "below": false
+        },
+        {
+          "ticket": "471601ad429bc1e22f4bb9b205cc0fd25bce16b97b81ac68a02a6baf205a5999",
+          "below": true
+        }
+      ],
+      "replayed_records": 2,
+      "different_target_rejected": true
+    }
+  }
+}

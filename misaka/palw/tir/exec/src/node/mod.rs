@@ -39,6 +39,7 @@ pub mod decoder_court;
 pub mod decoder_spec;
 pub mod decoder_trace;
 pub mod decoder_work;
+pub mod work_target;
 pub mod qf1;
 pub mod residency;
 pub mod run;

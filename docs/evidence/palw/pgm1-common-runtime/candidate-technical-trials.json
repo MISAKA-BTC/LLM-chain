@@ -2,7 +2,7 @@
   "HuggingFaceTB/SmolLM2-135M-Instruct": {
     "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
     "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
-    "runtime_sha256": "5a2865b6cb86cb1a28a2e8656f3e717c4835682ee1319e7b9b25b4189817e584",
+    "runtime_sha256": "c5949ba1f4a615415fa62e420700a157232be9849f1a3d0a7642b3f3afcbca8c",
     "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
     "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
     "frame_sha256": "d1d0903620a882de757e39b2eed7321528f9af2a30c553a757446360c5416442",
@@ -81,6 +81,15 @@
       "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
       "width": 576
     },
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "material_and_check_seconds": 0.007
+      }
+    ],
     "sampled_readout": {
       "record": 0,
       "position": 101,
@@ -92,8 +101,10 @@
       "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
       "material_and_check_seconds": 0.018
     },
-    "producer_seconds": 47.032,
-    "panel_seconds": 34.585,
+    "producer_seconds": 56.373,
+    "panel_seconds": 39.023,
+    "producer_peak_rss_bytes": 228098048,
+    "panel_peak_rss_bytes": 134119424,
     "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
     "producer_file_kv": [
       {
@@ -136,7 +147,7 @@
       "batched_projections": 0,
       "buffer_budget_bytes": 8388608,
       "cpu_handoffs": 0,
-      "gpu_time_ns": 496172745,
+      "gpu_time_ns": 502558404,
       "peak_allocated_bytes": 901120,
       "peak_reserved_bytes": 901120,
       "timed_commands": 26074,
@@ -179,7 +190,7 @@
   "if001/tiny_mixtral_ja_instruction": {
     "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
     "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
-    "runtime_sha256": "5a2865b6cb86cb1a28a2e8656f3e717c4835682ee1319e7b9b25b4189817e584",
+    "runtime_sha256": "c5949ba1f4a615415fa62e420700a157232be9849f1a3d0a7642b3f3afcbca8c",
     "tokenizer_sha256": "525fac6c78288d1334ece7e0300bb6554e71aaa818e71993da5fe86a35ee0717",
     "jobs_sha256": "603f03cd8dcca71066f1d8cf75f7f6775e37adf658623f13219bf7869711bc8d",
     "frame_sha256": "5b0ff7aead3f34879a3f0593430e75ee567bcb7d8f38909ce93437ac85b2eb93",
@@ -237,6 +248,15 @@
       "tokenizer_id": "3dfbe403e1613fc58b65b73cc41e54542469d524b43a6cf6824913bece91810a4cabf71a17870d85c88c0294ac051060fd8d56c2005859f0534cd2a1f62446de",
       "width": 640
     },
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "LIMIT",
+        "answer_length": 8,
+        "opening_bytes": 1308,
+        "material_and_check_seconds": 0.008
+      }
+    ],
     "sampled_readout": {
       "record": 0,
       "position": 80,
@@ -246,10 +266,12 @@
       "row_evidence_bytes": 1126,
       "wrong_ticket_exit": 1,
       "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
-      "material_and_check_seconds": 0.018
+      "material_and_check_seconds": 0.025
     },
-    "producer_seconds": 22.971,
-    "panel_seconds": 10.868,
+    "producer_seconds": 26.908,
+    "panel_seconds": 13.486,
+    "producer_peak_rss_bytes": 376995840,
+    "panel_peak_rss_bytes": 226574336,
     "readout_sha256": "b0b004c30f65d1fafbeccfada687d98dacc162a7daa99f0829785dbcb429f93e",
     "producer_file_kv": [
       {
@@ -292,7 +314,7 @@
       "batched_projections": 4224,
       "buffer_budget_bytes": 8388608,
       "cpu_handoffs": 0,
-      "gpu_time_ns": 292975748,
+      "gpu_time_ns": 294403412,
       "peak_allocated_bytes": 4194304,
       "peak_reserved_bytes": 4194304,
       "timed_commands": 8692,

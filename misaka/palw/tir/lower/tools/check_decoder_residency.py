@@ -621,6 +621,20 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert not list(work.glob(".palw-job-*"))
     first, second = products["records"]
     assert first["input_ids"] != second["input_ids"] and first["work"]["ticket"] != second["work"]["ticket"]
+    target = "00" + max(first["work"]["ticket"], second["work"]["ticket"])
+    scored, scored_panel = work / "target-producer", work / "target-panel"
+    run(worker, *common, "--prompts", jobs, "--publish-job", scored, "--fixed-target", target)
+    report = json.loads((scored / "report.json").read_bytes())
+    with (scored / "readout.i32le").open("rb") as stream:
+        verify_work(report, fixed_jobs, stream, framed_spec["digest"], target)
+    assert sorted(rec["work"]["ticket_meets_target"] for rec in report["records"]) == [False, True]
+    target_replay = [*common, "--prompts", scored / "report.json", "--replay-inputs", jobs,
+                     "--replay-readout", scored / "readout.i32le", "--publish-job", scored_panel]
+    for wrong in [[], ["--fixed-target", "01" + "00" * 32]]:
+        assert "fixed target differs" in run(worker, *target_replay, *wrong, should_pass=False).stderr
+        assert not scored_panel.exists()
+    run(worker, *target_replay, "--fixed-target", target)
+    assert json.loads((scored_panel / "report.json").read_bytes())["records"] == report["records"]
     check_batch_restart(binaries, work, common, jobs, producer, products["records"], rows, run)
     single = work / "single.json"
     single.write_text(json.dumps({"records": fixed_jobs["records"][:1]}))

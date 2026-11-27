@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from check_decoder_work import check, require
+from measure_worker import measure_worker
 from export_ticket_tile import export, export_end, export_readout
 
 
@@ -54,32 +55,30 @@ def measure(args, work):
     require(description["tokenizer_id"] == tokenizer_id, "candidate tokenizer differs from artifact")
     common += ["--trace-positions", "--expect-decoder", args.spec, "--kv-host-bytes", str(args.kv_host_bytes),
                "--kv-disk-bytes", str(args.kv_disk_bytes)]
+    if args.fixed_target is not None:
+        common += ["--fixed-target", args.fixed_target]
     if args.deadline_ms is not None:
         common += ["--deadline-ms", str(args.deadline_ms)]
     producer = work / "producer"
     panel = work / "panel"
-    start = time.monotonic()
-    subprocess.run([*common, "--prompts", jobs, "--publish-job", producer], check=True)
-    producer_seconds = time.monotonic() - start
+    producer_usage = measure_worker([*common, "--prompts", jobs, "--publish-job", producer])
     original = json.loads((producer / "report.json").read_bytes())
     rows = producer / "readout.i32le"
     require(original["decoder_spec"] == description, "producer descriptor mismatch")
     with rows.open("rb") as stream:
-        check(original, fixed_jobs, stream, args.spec)
+        check(original, fixed_jobs, stream, args.spec, args.fixed_target)
     first = original["records"][0]
     position = len(first["input_ids"]) - 1
     tile = first["trace_positions"][position]["readout_first_tile"]
     options = ["--weight-budget-bytes", str(args.panel_weight_bytes), "--open-trace-tile", f"0,{position},{tile}"]
     if args.metal_buffer_bytes is not None:
         options += ["--metal-buffer-bytes", str(args.metal_buffer_bytes)]
-    start = time.monotonic()
-    subprocess.run([*common, *options, "--prompts", producer / "report.json", "--replay-inputs", jobs,
-                    "--replay-readout", rows, "--publish-job", panel], check=True)
-    panel_seconds = time.monotonic() - start
+    panel_usage = measure_worker([*common, *options, "--prompts", producer / "report.json", "--replay-inputs", jobs,
+                                  "--replay-readout", rows, "--publish-job", panel])
     replay = json.loads((panel / "report.json").read_bytes())
     require(replay["decoder_spec"] == description and replay["records"] == original["records"], "Panel replay mismatch")
     with rows.open("rb") as stream:
-        check(replay, fixed_jobs, stream, args.spec)
+        check(replay, fixed_jobs, stream, args.spec, args.fixed_target)
     if args.metal_buffer_bytes is not None:
         require(replay["metal"]["answered_calls"] > 0, "Metal did not execute any measured operations")
     start = time.monotonic()
@@ -108,7 +107,8 @@ def measure(args, work):
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
                             "wrong_ticket_exit": refusal.returncode, "checker_sha256": checker_hash,
                             "material_and_check_seconds": round(court_seconds, 3)},
-        "producer_seconds": round(producer_seconds, 3), "panel_seconds": round(panel_seconds, 3),
+        "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
+        "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],
         "readout_sha256": file_hash(rows), "producer_file_kv": original["file_kv"], "panel_file_kv": replay["file_kv"],
         "panel_weights": replay["weights"], "panel_metal": replay.get("metal"),
         "attempts": [{"attempt": r["attempt"], "input_tokens": len(r["input_ids"]), "output_ids": r["generated"],
@@ -125,6 +125,7 @@ if __name__ == "__main__":
     for flag in ("limit", "panel-weight-bytes", "kv-host-bytes", "kv-disk-bytes"):
         parser.add_argument("--" + flag, required=True, type=int)
     parser.add_argument("--eos", type=int)
+    parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC target in hex")
     parser.add_argument("--deadline-ms", type=int, help="apply this deadline separately to each publication worker")
     parser.add_argument("--metal-buffer-bytes", type=int, help="require a Metal Panel with at least one GPU operation")
     args = parser.parse_args()

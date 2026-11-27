@@ -5,12 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
-import time
 import unicodedata
 
 from check_decoder_work import check
+from measure_worker import measure_worker
 
 
 def sha256(path):
@@ -70,14 +69,16 @@ def measure(a):
         (work / "frame").write_text(json.dumps(frame))
         (work / "jobs").write_text(json.dumps(jobs))
         (work / "controls").write_text(json.dumps({"records": [{"input_ids": ids} for ids in baseline_inputs]}))
-        subprocess.run([*common, "--prompts", work / "controls", "--out", work / "baseline"], env=env, check=True)
+        control_usage = measure_worker([*common, "--prompts", work / "controls", "--out", work / "baseline"], env=env)
         baseline = json.loads((work / "baseline").read_bytes())["records"]
-        start = time.monotonic()
-        subprocess.run([*common, "--attempt-frame", work / "frame", "--trace-positions", "--expect-decoder", m["spec"],
-                        "--publish-job", work / "result", "--prompts", work / "jobs",
-                        "--kv-host-bytes", str(16 << 20), "--kv-disk-bytes", str(64 << 20)], env=env, check=True)
-        seconds = time.monotonic() - start
+        framed_usage = measure_worker([
+            *common, "--attempt-frame", work / "frame", "--trace-positions", "--expect-decoder", m["spec"],
+            "--publish-job", work / "result", "--prompts", work / "jobs",
+            "--kv-host-bytes", str(16 << 20), "--kv-disk-bytes", str(64 << 20),
+        ], env=env)
         product = json.loads((work / "result/report.json").read_bytes())
+        if a.metal_buffer_bytes and not product.get("metal", {}).get("answered_calls", 0):
+            raise ValueError("Metal was requested but no measured operations ran on the GPU")
         with (work / "result/readout.i32le").open("rb") as rows:
             check(product, jobs, rows, m["spec"])
     torch.set_num_threads(a.threads)
@@ -117,7 +118,8 @@ def measure(a):
               for kind, group in [("no_digits", controls), ("with_digits", results)]}
     return {"model": a.model, "suite_sha256": sha256(a.suite), "decoder_spec": m["spec"],
             "torch": str(torch.__version__), "transformers": transformers.__version__, "tokenizers": tokenizers.__version__,
-            "threads": a.threads, "metal_buffer_bytes": a.metal_buffer_bytes, "framed_batch_seconds": round(seconds, 3),
+            "threads": a.threads, "metal_buffer_bytes": a.metal_buffer_bytes, "framed_batch_seconds": framed_usage["seconds"],
+            "framed_peak_rss_bytes": framed_usage["peak_rss_bytes"], "control_worker": control_usage,
             "gpu_answered_calls": product.get("metal", {}).get("answered_calls", 0), "accepted_counts": counts,
             "controls_without_64_digits": controls, "framed": results, "case_comparisons": comparisons(controls, results)}
 

@@ -64,7 +64,13 @@ def decoder_bytes(desc):
             struct.pack("<BHHII", desc["block"], desc["layer"], desc["node"], desc["slot"], desc["width"]))
 
 
-def check(report, jobs, stream, expected_spec):
+def check(report, jobs, stream, expected_spec, fixed_target=None):
+    threshold = None
+    if fixed_target is not None:
+        raw = bytes.fromhex(fixed_target)
+        require(len(raw) == 33 and raw.hex() == fixed_target.lower(), "expected a 33-byte EXEC target")
+        threshold = int.from_bytes(raw, "big")
+        require(threshold <= 1 << 256, "EXEC target exceeds 2^256")
     desc = report["decoder_spec"]
     spec = bytes.fromhex(expected_spec)
     require(len(spec) == 64 and desc["digest"] == expected_spec, "decoder digest")
@@ -103,8 +109,13 @@ def check(report, jobs, stream, expected_spec):
         stopped = y[-1] == eos
         roots.append(tree(4, trace_records(positions, ids, y, limit, width, stopped, roots), spec, attempt))
         ticket = digest("MISAKA/PALW/TIR/hex64-work/ticket/v1",spec+attempt+b"".join(struct.pack("<Q",n)+r for n,r in roots),32)
-        require(rec["work"] == {"codec":"hex64-work-v1","counts":[n for n,_ in roots],"roots":[r.hex() for _,r in roots],
-                                "ticket":ticket.hex(),"stop":"EOS" if stopped else "LIMIT"}, "work roots or ticket mismatch")
+        expected_work = {"codec": "hex64-work-v1", "counts": [n for n, _ in roots], "roots": [r.hex() for _, r in roots],
+                         "ticket": ticket.hex(), "stop": "EOS" if stopped else "LIMIT"}
+        if threshold is not None:
+            winner = int.from_bytes(ticket, "big") < threshold
+            require(rec["work"].get("ticket_meets_target") is winner, "incorrect ticket comparison")
+            expected_work.update(fixed_target_decimal=str(threshold), ticket_meets_target=winner)
+        require(rec["work"] == expected_work, "work roots, ticket or fixed target mismatch")
     require(not stream.read(1), "trailing Readout")
 
 
@@ -113,10 +124,11 @@ if __name__ == "__main__":
     for name in ("report", "jobs", "readout"):
         parser.add_argument(name, type=Path)
     parser.add_argument("expected_spec")
+    parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
     a = parser.parse_args()
     try:
         with a.readout.open("rb") as rows:
-            check(json.loads(a.report.read_bytes()), json.loads(a.jobs.read_bytes()), rows, a.expected_spec)
+            check(json.loads(a.report.read_bytes()), json.loads(a.jobs.read_bytes()), rows, a.expected_spec, a.fixed_target)
     except (ValueError, KeyError, IndexError, TypeError, OSError, struct.error) as error:
         parser.exit(1, f"{error}\n")
     print("Four local work roots and ticket matched")
