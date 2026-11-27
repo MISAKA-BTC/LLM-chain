@@ -254,7 +254,7 @@ impl TirArtifactV1 {
         policy: TirResidencyPolicyV1,
     ) -> Result<Self, String> {
         if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root)
-            && (!matches!(policy, TirResidencyPolicyV1::StreamedBytes(_)) || store.policy() == policy)
+            && (policy.projection_cache_limit().is_none() || store.policy() == policy)
         {
             let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             return Self::composite_resident(store, container, section, r);

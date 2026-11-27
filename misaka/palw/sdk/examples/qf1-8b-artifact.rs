@@ -57,7 +57,7 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Size an Original from the validated fixed-scale header without reading payload bytes.
-fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, archive: Option<&Path>) -> Result<()> {
+fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, cache_limit: u64, archive: Option<&Path>) -> Result<()> {
     use kaspa_consensus_core::{
         palw_qf1::{self, ReadoutBinding},
         palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
@@ -81,7 +81,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, archive: Option<&Path
     {
         return Err("unexpected fixed-scale QF1 header".into());
     }
-    let placement = TirWeightStoreV1::streamed_weight_quote(&file, budget, Default::default())?;
+    let placement = TirWeightStoreV1::hybrid_weight_quote(&file, budget, cache_limit, Default::default())?;
     let space = PalwTirStepSpaceV1::new(&class)?;
     ReadoutBinding::from_step_space(&space, expected.final_norm)?;
     let facts = PalwTirJobFactsV1::of(&class, &file.program, Hash64::default());
@@ -133,7 +133,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, archive: Option<&Path
         json!({
             "scope":"qf1_original_capacity","payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
-            "weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
+            "projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
             "backend": if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
             "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
@@ -157,6 +157,7 @@ struct RunOptions<'a> {
     timeout_ms: Option<u64>,
     progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
+    projection_cache: Option<std::num::NonZeroU64>,
     host_bytes: Option<std::num::NonZeroU64>,
     expected: Option<(u32, [u8; 32])>,
 }
@@ -182,6 +183,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, bytes, rest @ ..] if flag == "--host-budget-bytes" && options.host_bytes.is_none() => {
                     options.host_bytes = Some(bytes.parse()?);
+                    rest
+                }
+                [flag, bytes, rest @ ..] if flag == "--projection-cache-bytes" && options.projection_cache.is_none() => {
+                    options.projection_cache = Some(bytes.parse()?);
                     rest
                 }
                 [flag, bytes, rest @ ..] if flag == "--metal-buffer-bytes" && options.metal_bytes.is_none() => {
@@ -287,7 +292,11 @@ fn replay(
     let purpose = if trace { "fow1-conformance" } else { "local-inference" };
     let policy = match weight_budget {
         Some(0) => return Err("weight budget must be positive".into()),
-        Some(n) => TirResidencyPolicyV1::StreamedBytes(n),
+        Some(n) => match options.projection_cache {
+            Some(cache) => TirResidencyPolicyV1::HybridBytes { budget_bytes: n, cache_bytes: cache.get() },
+            None => TirResidencyPolicyV1::StreamedBytes(n),
+        },
+        None if options.projection_cache.is_some() => return Err("projection cache requires a weight budget".into()),
         None => TirResidencyPolicyV1::PageCache,
     };
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
@@ -345,7 +354,7 @@ fn replay(
                 "elapsed_ms": now.duration_since(exec_start).as_millis(),
                 "phase": state.phase.as_str(), "position_committed": state.position_committed,
                 "backend": if !configured_metal || state.cpu_retry.is_some() { "cpu" } else if metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" },
-                "memory_mode": if weight_budget.is_some() { "streamed" } else { "mapped" },
+                "memory_mode": if options.projection_cache.is_some() { "hybrid" } else if weight_budget.is_some() { "streamed" } else { "mapped" },
                 "host_quote_bytes": state.host_quote_bytes, "host_reserved_bytes": state.host_reserved_bytes,
                 "process_host_budget_bytes": host_capacity, "process_host_reserved_bytes": host_usage.map(|u|u.reserved_bytes),
                 "process_host_peak_reserved_bytes": host_usage.map(|u|u.peak_reserved_bytes),
@@ -353,6 +362,7 @@ fn replay(
                 "process_metal_heap_peak_reserved_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_reserved_bytes),
                 "process_metal_heap_peak_allocated_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_allocated_bytes),
                 "artifact_logical_read_bytes": weights.map(|s|s.bytes_read),
+                "projection_served_from_cache_bytes": weights.map(|s|s.projection_served_from_cache_bytes),
                 "projection_read_bytes": weights.map(|s|s.projection_read_bytes),
                 "execution_process_storage_io": storage_delta(io_open, process_storage_io()),
                 "process_host_to_shared_copy_bytes": heap.as_ref().map(|s|s.host_to_shared_copy_bytes),
@@ -411,6 +421,7 @@ fn replay(
             "pinned_bytes":s.pinned_bytes,"projection_tile_bytes":s.projection_tile_bytes,
             "open_logical_read_bytes":opened_weights.map(|w|w.bytes_read),
             "execution_logical_read_bytes":opened_weights.and_then(|w|s.bytes_read.checked_sub(w.bytes_read)),
+            "projection_cache_bytes":s.projection_cache_bytes,"projection_served_from_cache_bytes":s.projection_served_from_cache_bytes,
             "projection_read_bytes":s.projection_read_bytes,"routed_read_bytes":s.routed_bytes_read,
             "routed_cache_hits":s.hits,"routed_cache_misses":s.misses,"routed_cache_evictions":s.evictions,
             "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"whole_reads":s.whole_reads
@@ -603,6 +614,10 @@ fn main() -> Result<()> {
                 [rest @ .., flag, dir] if flag=="--storage" => (rest, Some(Path::new(dir))),
                 other => (other,None),
             };
+            let (backend, cache_limit) = match backend {
+                [rest @ .., flag, bytes] if flag == "--projection-cache-bytes" => (rest, bytes.parse::<std::num::NonZeroU64>()?.get()),
+                other => (other, 0),
+            };
             match backend {
                 [] => (),
                 [name] if name == "cpu" => (),
@@ -612,7 +627,7 @@ fn main() -> Result<()> {
                 }
                 _ => return Err("plan backend must be cpu, metal <heap-budget-bytes> or metal-gqa <heap-budget-bytes>".into()),
             }
-            plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, archive)
+            plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?, cache_limit, archive)
         }
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, RunOptions::default())
@@ -624,9 +639,9 @@ fn main() -> Result<()> {
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
-            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--storage <archive-parent>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--storage <archive-parent>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes>] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",

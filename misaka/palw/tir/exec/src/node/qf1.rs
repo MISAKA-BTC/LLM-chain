@@ -316,7 +316,7 @@ impl<'a> LocalInstance<'a> {
             (Some(_), None) => match self.artifact.weight_store() {
                 Some(store)
                     if self.artifact.composite_ref().is_none()
-                        && matches!(store.policy(), super::TirResidencyPolicyV1::StreamedBytes(_)) =>
+                        && store.policy().projection_cache_limit().is_some() =>
                 {
                     memory::qf1_streamed_executor_storage_need(&self.space, plan, &ctx, &store.arithmetic())?
                 }
@@ -494,6 +494,47 @@ mod prediction_fixture;
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    #[test]
+    fn hybrid_projection_prefixes_match_canonical_rows_within_one_budget() {
+        use crate::{
+            node::{TirResidencyPolicyV1, TirWeightStoreV1},
+            rows::TirRowSourceV1,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hybrid.palwtir");
+        prediction_fixture::write(&path, true, true, [8; 64]);
+        let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(&path).unwrap();
+        let floor = TirWeightStoreV1::streamed_weight_quote(&container, 8 << 20, Default::default()).unwrap().floor_bytes;
+        let expected: Vec<_> = (0..8 * WIDTH).map(|i| u8::from(i / WIDTH == i % WIDTH)).collect();
+        let mut reference = None;
+        for (budget, limit, cached) in
+            [(floor, u64::MAX, 0), (8 << 20, 1, 0), (8 << 20, 3 * WIDTH as u64 + 1, 3 * WIDTH), (8 << 20, u64::MAX, 8 * WIDTH)]
+        {
+            let policy = TirResidencyPolicyV1::HybridBytes { budget_bytes: budget, cache_bytes: limit };
+            let artifact = TirArtifactV1::open_with_residency(&path, policy).unwrap();
+            let store = artifact.weight_store().unwrap();
+            let quote = TirWeightStoreV1::hybrid_weight_quote(&container, budget, limit, Default::default()).unwrap();
+            assert_eq!(store.arithmetic(), quote);
+            assert_eq!(quote.projection_cache_bytes, cached as u64);
+            assert!(quote.projection_tile_bytes + quote.pinned_bytes + quote.projection_cache_bytes + quote.in_flight_bytes <= budget);
+            assert_eq!(*reference.get_or_insert(store.root()), store.root());
+            let before = store.stats();
+            let mut got = Vec::new();
+            assert!(
+                store
+                    .visit_projection(2, None, &mut |bytes| {
+                        got.extend_from_slice(bytes);
+                        Ok(())
+                    })
+                    .unwrap()
+            );
+            assert_eq!(got, expected);
+            let after = store.stats();
+            assert_eq!(after.projection_served_from_cache_bytes, cached as u64);
+            assert_eq!(after.bytes_read - before.bytes_read, (expected.len() - cached) as u64);
+        }
+    }
 
     #[cfg(unix)]
     #[test]

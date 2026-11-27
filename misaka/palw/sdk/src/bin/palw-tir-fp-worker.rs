@@ -42,16 +42,28 @@ fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclaratio
     let form = fp_worker::fp_worker_prompt_ids_form_v1(&network)?;
     let rules = fp_worker::fp_worker_attempt_rules_v1(&network)?;
     let artifact = env_path("MISAKA_PALW_ARTIFACT")?;
+    use misaka_palw_tir_exec::node::TirResidencyPolicyV1;
+    let positive_bytes = |key| {
+        std::env::var_os(key)
+            .map(|v| {
+                v.to_str()
+                    .and_then(|s| s.parse::<std::num::NonZeroU64>().ok())
+                    .map(|n| n.get())
+                    .ok_or_else(|| format!("{key} must be a positive byte count"))
+            })
+            .transpose()
+    };
+    let budget = positive_bytes("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES")?;
+    let cache = positive_bytes("MISAKA_PALW_TIR_PROJECTION_CACHE_BYTES")?;
+    let policy = match (budget, cache) {
+        (Some(budget_bytes), Some(cache_bytes)) => Some(TirResidencyPolicyV1::HybridBytes { budget_bytes, cache_bytes }),
+        (Some(bytes), None) => Some(TirResidencyPolicyV1::StreamedBytes(bytes)),
+        (None, Some(_)) => return Err("projection cache requires MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES".into()),
+        (None, None) => None,
+    };
     let guard = MappedArtifactV1::verify_by_reading(&artifact)?;
-    let entry = match std::env::var_os("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES") {
-        Some(value) => {
-            let bytes = value
-                .to_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .filter(|n| *n > 0)
-                .ok_or("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES must be a positive byte count")?;
-            TirLineageV1::open_entry_with(&artifact, misaka_palw_tir_exec::node::TirResidencyPolicyV1::StreamedBytes(bytes))?
-        }
+    let entry = match policy {
+        Some(policy) => TirLineageV1::open_entry_with(&artifact, policy)?,
         None => TirLineageV1::open_entry(&artifact)?,
     };
     let class_id = entry.class_id();

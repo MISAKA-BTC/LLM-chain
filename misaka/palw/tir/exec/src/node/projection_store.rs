@@ -2,12 +2,21 @@
 //! a parameter must be able to use complete canonical rows.
 use crate::tiers::{TirResidencyArithmeticV1, TirTiersV1};
 use misaka_palw_tir::{DType, Dim, Prim, Ref, TirProgramV1};
-use std::{collections::BTreeSet, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
 
 #[derive(Default)]
 pub(super) struct ProjectionStore {
     pub params: BTreeSet<u16>,
     pub tile: Mutex<Vec<u8>>,
+    pub prefixes: BTreeMap<(u16, Option<u16>), Vec<u8>>,
+}
+
+pub(super) struct ProjectionPlacement {
+    params: BTreeSet<u16>,
+    prefixes: BTreeMap<(u16, Option<u16>), usize>,
 }
 
 impl ProjectionStore {
@@ -16,7 +25,8 @@ impl ProjectionStore {
         tiers: &TirTiersV1,
         a: &mut TirResidencyArithmeticV1,
         budget: u64,
-    ) -> Result<BTreeSet<u16>, String> {
+        cache_limit: u64,
+    ) -> Result<ProjectionPlacement, String> {
         let selected = Self::eligible(p);
         let mut largest_row = 0;
         let mut largest_tensor = 0;
@@ -48,15 +58,46 @@ impl ProjectionStore {
         let tile_bytes = largest_tensor.min(budget - a.floor_bytes).min(min_tile.max(4 << 20));
         a.floor_bytes = minimum;
         a.projection_tile_bytes = tile_bytes;
-        Ok(selected)
+        // Keep the existing routed working set and staging tile. Repeated layer
+        // projections have priority over projections used only at readout.
+        let mut remaining = cache_limit.min(a.routed_capacity(budget).saturating_sub(a.routed_bytes));
+        let mut prefixes = BTreeMap::new();
+        for layered in [true, false] {
+            for &j in &selected {
+                if remaining == 0 {
+                    break;
+                }
+                let t = &tiers.params[j as usize];
+                let width = u64::from(p.params[j as usize].shape[1]);
+                for &layer in &t.instances {
+                    if remaining < width || layer.is_some() != layered || width == 0 {
+                        continue;
+                    }
+                    let bytes = remaining.min(t.instance_bytes) / width * width;
+                    if bytes > 0 {
+                        prefixes.insert((j, layer), usize::try_from(bytes).map_err(|_| "projection cache exceeds address space")?);
+                        remaining -= bytes;
+                        a.projection_cache_bytes += bytes;
+                    }
+                }
+            }
+        }
+        Ok(ProjectionPlacement { params: selected, prefixes })
     }
 
-    pub fn allocate(selected: BTreeSet<u16>, tile_bytes: u64) -> Result<Self, String> {
+    pub fn allocate(placement: ProjectionPlacement, tile_bytes: u64) -> Result<Self, String> {
         let mut tile = Vec::new();
         let len = usize::try_from(tile_bytes).map_err(|_| "projection tile exceeds address space")?;
         tile.try_reserve_exact(len).map_err(|_| "cannot allocate projection tile")?;
         tile.resize(len, 0);
-        Ok(Self { params: selected, tile: Mutex::new(tile) })
+        let mut prefixes = BTreeMap::new();
+        for (key, bytes) in placement.prefixes {
+            let mut data = Vec::new();
+            data.try_reserve_exact(bytes).map_err(|_| "cannot allocate projection cache")?;
+            data.resize(bytes, 0);
+            prefixes.insert(key, data);
+        }
+        Ok(Self { params: placement.params, tile: Mutex::new(tile), prefixes })
     }
 
     pub fn eligible(p: &TirProgramV1) -> BTreeSet<u16> {

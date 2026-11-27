@@ -63,6 +63,8 @@ pub enum TirResidencyPolicyV1 {
     Bytes(u64),
     /// Explicit weight budget with file-backed tiles for supported dense projections.
     StreamedBytes(u64),
+    /// Stream projections with up to cache_bytes of reusable rows inside budget_bytes.
+    HybridBytes { budget_bytes: u64, cache_bytes: u64 },
     /// A fifth of the weights — the default where the host's spare memory cannot be read.
     FifthOfTheWeights,
     /// **The default where it can** (ADR-0112 Decision 2, amended 2026-09-11): a fifth of the
@@ -76,16 +78,25 @@ impl TirResidencyPolicyV1 {
         let fifth = weight_bytes.div_ceil(TIR_RESIDENT_FRACTION_DENOMINATOR_V1);
         match self {
             Self::PageCache => None,
+            Self::HybridBytes { budget_bytes, .. } => Some(budget_bytes),
             Self::Bytes(b) | Self::StreamedBytes(b) => Some(b),
             Self::FifthOfTheWeights => Some(fifth),
             Self::FifthWithin(spare) => Some(fifth.min(spare)),
         }
     }
 
+    pub(super) fn projection_cache_limit(self) -> Option<u64> {
+        match self {
+            Self::StreamedBytes(_) => Some(0),
+            Self::HybridBytes { cache_bytes, .. } => Some(cache_bytes),
+            _ => None,
+        }
+    }
+
     /// Did the operator state the number? A stated budget below the floor is refused; a default
     /// below it declines to the page cache — nobody asked for a number that cannot run.
     pub fn is_stated(self) -> bool {
-        matches!(self, Self::Bytes(_) | Self::StreamedBytes(_))
+        matches!(self, Self::Bytes(_)) || self.projection_cache_limit().is_some()
     }
 }
 
@@ -108,6 +119,8 @@ pub struct TirResidencyStatsV1 {
     pub projection_bytes: u64,
     /// Canonical projection bytes fetched by execution, including tiles whose consumer later failed.
     pub projection_read_bytes: u64,
+    pub projection_cache_bytes: u64,
+    pub projection_served_from_cache_bytes: u64,
     pub projection_tile_bytes: u64,
     pub budget_bytes: u64,
     pub pinned_bytes: u64,
@@ -372,6 +385,7 @@ fn authenticate_streamed(
     instances: &[(u16, Option<u16>)],
     pinned: &BTreeMap<(u16, Option<u16>), TirHeldBytesV1>,
     tile: &mut [u8],
+    prefixes: &mut BTreeMap<(u16, Option<u16>), Vec<u8>>,
     read: &TirInstanceReaderV1<'_>,
     on_leaf: &mut dyn FnMut(Hash64),
     observe: &mut dyn FnMut(u16, Option<u16>, &[u8]),
@@ -385,6 +399,7 @@ fn authenticate_streamed(
         }
         let row = row_bytes(program, j);
         let held = pinned.get(&(j, layer));
+        let mut prefix = prefixes.get_mut(&(j, layer));
         let mut pos = 0;
         let mut leaf_start = 0;
         let leaf_len = |at: u64| (row - at % row).min(PALW_TIR_ROW_PIECE_BYTES_V1);
@@ -403,6 +418,10 @@ fn authenticate_streamed(
                 read(j, layer, pos, &mut tile[..n])?;
                 &tile[..n]
             };
+            if let Some(dst) = prefix.as_deref_mut().and_then(|bytes| bytes.get_mut(pos as usize..)) {
+                let n = data.len().min(dst.len());
+                dst[..n].copy_from_slice(&data[..n]);
+            }
             observe(j, layer, data);
             let mut rest = data;
             while !rest.is_empty() {
@@ -522,6 +541,7 @@ pub struct TirWeightStoreV1 {
     root: (Hash64, u32),
     cache: Mutex<TirRowCacheV1>,
     projection_read_bytes: AtomicU64,
+    projection_served_from_cache_bytes: AtomicU64,
     rows_gathered: AtomicU64,
     admissions: AtomicU64,
     gathered_rows: AtomicU64,
@@ -552,9 +572,19 @@ impl TirWeightStoreV1 {
         budget: u64,
         rules: TirTierRulesV1,
     ) -> Result<TirResidencyArithmeticV1, String> {
+        Self::hybrid_weight_quote(container, budget, 0, rules)
+    }
+
+    /// Plan a projection cache under the stated total budget, rounded down to complete rows.
+    pub fn hybrid_weight_quote(
+        container: &PalwTirContainerV1,
+        budget: u64,
+        cache_limit: u64,
+        rules: TirTierRulesV1,
+    ) -> Result<TirResidencyArithmeticV1, String> {
         let tiers = TirTiersV1::of(&container.program, rules);
         let mut a = tiers.arithmetic();
-        super::projection_store::ProjectionStore::placement(&container.program, &tiers, &mut a, budget)?;
+        super::projection_store::ProjectionStore::placement(&container.program, &tiers, &mut a, budget, cache_limit)?;
         Ok(a)
     }
 
@@ -570,8 +600,8 @@ impl TirWeightStoreV1 {
         let tiers = TirTiersV1::of(program, rules);
         let mut a = tiers.arithmetic();
         let Some(budget) = policy.budget_for(a.weight_bytes) else { return Ok(TirStoreOpenV1::PageCache) };
-        let selected = if matches!(policy, TirResidencyPolicyV1::StreamedBytes(_)) {
-            Some(super::projection_store::ProjectionStore::placement(program, &tiers, &mut a, budget)?)
+        let selected = if let Some(cache_limit) = policy.projection_cache_limit() {
+            Some(super::projection_store::ProjectionStore::placement(program, &tiers, &mut a, budget, cache_limit)?)
         } else {
             None
         };
@@ -646,9 +676,11 @@ impl TirWeightStoreV1 {
                 ranges.entry((j, layer)).and_modify(|r| *r = r.union(iv)).or_insert(iv);
             }
         };
-        if matches!(policy, TirResidencyPolicyV1::StreamedBytes(_)) {
+        if policy.projection_cache_limit().is_some() {
             let tile = projections.tile.get_mut().map_err(|_| "projection staging poisoned")?;
-            authenticate_streamed(program, &instances, &pinned, tile, &read, &mut |leaf| frontier.push(leaf), &mut observe)?;
+            authenticate_streamed(
+                program, &instances, &pinned, tile, &mut projections.prefixes, &read, &mut |leaf| frontier.push(leaf), &mut observe,
+            )?;
         } else {
             tir_stream_leaves_v1(program, &instances, &read, &mut |leaf| frontier.push(leaf), &mut observe)?;
         }
@@ -673,6 +705,7 @@ impl TirWeightStoreV1 {
             root: (root, count),
             cache: Mutex::new(TirRowCacheV1::default()),
             projection_read_bytes: AtomicU64::new(0),
+            projection_served_from_cache_bytes: AtomicU64::new(0),
             rows_gathered: AtomicU64::new(0),
             admissions: AtomicU64::new(0),
             gathered_rows: AtomicU64::new(0),
@@ -723,9 +756,10 @@ impl TirWeightStoreV1 {
 
     /// Headroom for additional weight instances owned by one composite.
     pub(super) fn composite_headroom(&self) -> Option<u64> {
-        let TirResidencyPolicyV1::StreamedBytes(budget) = self.policy else { return None };
+        self.policy.projection_cache_limit()?;
+        let budget = self.budget;
         let a = &self.arithmetic;
-        Some(budget - a.pinned_bytes - a.projection_tile_bytes - a.in_flight_bytes - self.capacity.min(a.routed_bytes))
+        Some(budget - a.pinned_bytes - a.projection_tile_bytes - a.projection_cache_bytes - a.in_flight_bytes - self.capacity.min(a.routed_bytes))
     }
 
     pub(super) fn streams_projection(&self, j: u16) -> bool {
@@ -796,6 +830,8 @@ impl TirWeightStoreV1 {
         TirResidencyStatsV1 {
             projection_bytes: self.arithmetic.projection_bytes,
             projection_read_bytes: self.projection_read_bytes.load(Ordering::Relaxed),
+            projection_cache_bytes: self.arithmetic.projection_cache_bytes,
+            projection_served_from_cache_bytes: self.projection_served_from_cache_bytes.load(Ordering::Relaxed),
             projection_tile_bytes: self.arithmetic.projection_tile_bytes,
             budget_bytes: self.budget,
             pinned_bytes: self.arithmetic.pinned_bytes,
@@ -852,7 +888,12 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
         let mut tile = self.projections.tile.lock().unwrap_or_else(|e| e.into_inner());
         let batch = tile.len() / k as usize;
         self.check_unmodified().map_err(missing)?;
-        for first in (0..rows as usize).step_by(batch) {
+        let prefix = self.projections.prefixes.get(&(j, layer)).map_or(&[][..], Vec::as_slice);
+        for chunk in prefix.chunks(batch * k as usize) {
+            self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            visit(chunk)?;
+        }
+        for first in (prefix.len() / k as usize..rows as usize).step_by(batch) {
             let count = batch.min(rows as usize - first);
             let chunk = &mut tile[..count * k as usize];
             self.read_bytes(j, layer, first as u64 * k, chunk).map_err(missing)?;
@@ -952,7 +993,7 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
     }
 
     fn read_whole(&self, j: u16, layer: Option<u16>) -> Result<ParamData<'static>, String> {
-        if matches!(self.policy, TirResidencyPolicyV1::StreamedBytes(_)) {
+        if self.policy.projection_cache_limit().is_some() {
             return Err("streamed executor operands require their row or tile reader".into());
         }
         let held = self.read_instance(j, layer)?;
