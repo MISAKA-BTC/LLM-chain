@@ -176,7 +176,8 @@ impl PruningProcessor {
         // On start-up, check if any pruning workflows require recovery. We wait for the first processing message to arrive
         // in order to make sure the node is already connected and receiving blocks before we start background recovery operations
         let mut recovered = false;
-        let gc_ticks = if self.config.is_archival { crossbeam_channel::never() } else { crossbeam_channel::tick(Duration::from_secs(60)) };
+        let idle_gc_interval = Duration::from_secs(60);
+        let mut gc_ticks = if self.config.is_archival { crossbeam_channel::never() } else { crossbeam_channel::after(idle_gc_interval) };
         loop {
             let sink_ghostdag_data = crossbeam_channel::select! {
                 recv(self.receiver) -> message => match message {
@@ -184,13 +185,19 @@ impl PruningProcessor {
                     Ok(PruningProcessingMessage::Exit) | Err(_) => break,
                 },
                 recv(gc_ticks) -> _ => {
+                    let mut interval = idle_gc_interval;
                     if recovered && !self.is_consensus_exiting.load(Ordering::Relaxed) {
                         match self.virtual_processor.gc_expired_prefix_history() {
-                            Ok(0) => {}
-                            Ok(rows) => debug!("Periodic PALW pruning reclaimed {rows} expired prefix history records"),
+                            Ok(rows) if rows == VirtualStateProcessor::PREFIX_GC_BATCH => {
+                                // Yield to block processing between bounded commits. Recheck the
+                                // checkpoint and import guards on every pass through the backlog.
+                                interval = Duration::from_secs(1);
+                            }
+                            Ok(_) => {}
                             Err(error) => warn!("Periodic PALW pruning deferred: {error}"),
                         }
                     }
+                    gc_ticks = crossbeam_channel::after(interval);
                     continue;
                 }
             };

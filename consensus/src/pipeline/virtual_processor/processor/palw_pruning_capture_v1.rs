@@ -61,6 +61,8 @@ impl VirtualStateProcessor {
             .map_err(PalwPruningCaptureFaultV1::store)
     }
 
+    pub(crate) const PREFIX_GC_BATCH: usize = 64;
+
     /// Drain one bounded expiry batch even when the pruning point stays fixed.
     /// Use the completed retention checkpoint and hold the import/point generation
     /// through the DB write. A busy transition leaves the batch for the next tick.
@@ -73,19 +75,25 @@ impl VirtualStateProcessor {
         let Some(meta) = self.pruning_meta_stores.try_read() else { return Ok(0) };
         let point = pruning.pruning_point()?;
         let checkpoint = pruning.retention_checkpoint()?;
-        if checkpoint == self.genesis.hash || checkpoint != pruning.retention_period_root()? || meta.utxoset_position()? != point
-            || meta.import_session()?.active.is_some() || !meta.try_pruning_utxoset_stable_flag()? {
+        if meta.import_session()?.active.is_some() || !meta.try_pruning_utxoset_stable_flag()? {
+            debug!("PALW prefix GC held: reason=IBD_IN_PROGRESS point={point} checkpoint={checkpoint}");
+            return Ok(0);
+        }
+        if checkpoint == self.genesis.hash || checkpoint != pruning.retention_period_root()? || meta.utxoset_position()? != point {
+            debug!("PALW prefix GC held: reason=RETENTION_CHECKPOINT_NOT_READY point={point} checkpoint={checkpoint}");
             return Ok(0);
         }
         let Some(palw) = self.palw_state_v2_store.try_write() else { return Ok(0) };
         if palw.pruning_snapshot_key()?.is_none_or(|(captured, _)| captured != point) {
+            debug!("PALW prefix GC held: reason=PRUNING_SNAPSHOT_NOT_READY point={point} checkpoint={checkpoint}");
             return Ok(0);
         }
         let daa = self.headers_store.get_daa_score(checkpoint)?;
         let mut batch = WriteBatch::default();
-        let count = palw.gc_prefix_history_batch_v1(&mut batch, daa, 64)?;
+        let count = palw.gc_prefix_history_batch_v1(&mut batch, daa, Self::PREFIX_GC_BATCH)?;
         if count != 0 {
             self.db.write(batch)?;
+            debug!("PALW prefix GC committed: point={point} checkpoint={checkpoint} checkpoint_daa={daa} rows={count}");
         }
         Ok(count)
     }
