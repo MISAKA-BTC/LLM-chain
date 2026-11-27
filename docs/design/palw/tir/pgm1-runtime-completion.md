@@ -54,6 +54,14 @@ palw-tir-generate "$artifact" --expect-decoder "$digest" --eos 2 --new-tokens 2 
 
 再実行者はあらかじめ固定した digest と手元の artifact を照合し、検証者が用意した入力の件数・順序・全 token ID と生成側の report を照合してから再計算する。全生成 token、Readout の全 lane・座標・行数、データの終端を照合する。SmolLM2 と Mixtral で、それぞれ CPU が生成した 4 行を重み予算付き Metal で再実行した。2 件目の入力の最後の判断で lane 5 を変更すると、両系列とも record・position・slot・lane を特定して拒否した。この試験で検証者が照合した入力は固定したローカルの token ID 列である。採掘には署名済み EXEC・attempt・元 claim との結合が残る。[固定仕様・再実行・改変結果](../../../evidence/palw/pgm1-common-runtime/decoder-spec-replay.json)
 
+### 位置別 Trace と Readout の局所照合
+
+固定デコーダの生成と再実行の双方に `--trace-positions` を指定すると、全 prefill・decode 位置の committed TIR 値を slot・lane 順に 64 要素ずつ木へ追加する。葉には位置、producer、dtype、shape、先頭 lane、要素数、規範値を含む。位置別 Root は固定した decoder digest と位置・葉数に結合する。Readout を取った位置では最初の Readout タイルの index も照合する。ローカルの位置別 Root を FOW1 の最終 TRACE Root へ結合する工程は残っている。
+
+再実行時に `--open-trace-tile RECORD,POSITION,INDEX` を追加すると、選択した 1 タイルと兄弟ハッシュを report の `trace_opening` に出す。検証者は固定した生成側 report と元の Readout に対し、重みを取得せず `python3 misaka/palw/tir/lower/tools/check_decoder_trace_opening.py producer.json replay.json producer.rows RECORD POSITION FIRST_LANE` でその部分を照合できる。FIRST_LANE は 64 の倍数で、最後のタイルは行幅に合わせて短くなる。この照合が扱うのは Readout と Trace の結び付きである。中間演算そのものの正しさは対応する演算 checker で判定する。
+
+学習済み SmolLM2 と日本語 Mixtral をそれぞれ 2 入力・各 5 位置で実行した。CPU と重みストリーム付き Metal で、SmolLM2 の合計 58,260 タイルと Mixtral の合計 38,230 タイルに対する位置別 Root が一致した。各モデルとも 2 件目の position 4、lane 64–127 を選び、12 個の兄弟ハッシュを使って独立した Python checker が照合した。元 Readout の 1 バイト差と兄弟ハッシュの差を個別に拒否した。[各位置の Root と開示資料](../../../evidence/palw/pgm1-common-runtime/decoder-position-trace.json)
+
 ### チェーン担当への接続条件
 
 この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)

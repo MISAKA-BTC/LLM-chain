@@ -1,0 +1,268 @@
+[
+  {
+    "model": "dense",
+    "decoder_spec": "c7794f72de9fde556f0f7f8cb852ef7b5df93e185db99a00315db3fd1e3d2397c617e547a442c468e0c9db6674789d6408e1785bd3b0514d85f7bb4c10451941",
+    "records": [
+      {
+        "generated": [
+          314,
+          260
+        ],
+        "input_ids": [
+          1,
+          4093,
+          198,
+          1780
+        ],
+        "trace_positions": [
+          {
+            "position": 0,
+            "root": "1c1aba594bb438f078a17009e593b4af6eddb0c15c95eabd7eb0029443dc9319ca50fe8c4123edc095888a8bc8735580868749425fabbf6549cd9a673dedffb1",
+            "tiles": 5826
+          },
+          {
+            "position": 1,
+            "root": "99183e67624a7eaf2eb2ba03e397fa3ad44dd367c22f09c611a0b2edf5df55a736ce33d87bd03e950210aa63bcad3a930fd0861680eb10f9ce163ba8e7254841",
+            "tiles": 5826
+          },
+          {
+            "position": 2,
+            "root": "b648876fb3071f11944838f4cf87f2dc823cc737205a78633548654ef8ab5591e0f06608ddcbc10105f673ef7ac7ac849933546d6ccaf17c5121275b744b3c47",
+            "tiles": 5826
+          },
+          {
+            "position": 3,
+            "readout_first_tile": 5040,
+            "root": "8ff5ed694c687d6ab5676a9336c471df48b26a1f7b9603d644c4cd62ab2403c132ff0c7afc83b31f626f1e890a7664672d29e1db4c3cd737485695f689198553",
+            "tiles": 5826
+          },
+          {
+            "position": 4,
+            "readout_first_tile": 5040,
+            "root": "cdc89484706684f2e6c7da2986d8953031d1ad4398b220df44e9e74528062a7239df556151807b5e6129f8c783dab3775f9c885c2e3979236fcd1c0eddae041b",
+            "tiles": 5826
+          }
+        ]
+      },
+      {
+        "generated": [
+          42,
+          216
+        ],
+        "input_ids": [
+          1,
+          4093,
+          198,
+          5820
+        ],
+        "trace_positions": [
+          {
+            "position": 0,
+            "root": "1c1aba594bb438f078a17009e593b4af6eddb0c15c95eabd7eb0029443dc9319ca50fe8c4123edc095888a8bc8735580868749425fabbf6549cd9a673dedffb1",
+            "tiles": 5826
+          },
+          {
+            "position": 1,
+            "root": "99183e67624a7eaf2eb2ba03e397fa3ad44dd367c22f09c611a0b2edf5df55a736ce33d87bd03e950210aa63bcad3a930fd0861680eb10f9ce163ba8e7254841",
+            "tiles": 5826
+          },
+          {
+            "position": 2,
+            "root": "b648876fb3071f11944838f4cf87f2dc823cc737205a78633548654ef8ab5591e0f06608ddcbc10105f673ef7ac7ac849933546d6ccaf17c5121275b744b3c47",
+            "tiles": 5826
+          },
+          {
+            "position": 3,
+            "readout_first_tile": 5040,
+            "root": "4906ed1a5723382083794a50271fe112b0e9bdaf894738afb9b721aab9e8d54803bbe45dea8137eb89768d582f73b447dde7433e52adcfec7f5e187f056ed25d",
+            "tiles": 5826
+          },
+          {
+            "position": 4,
+            "readout_first_tile": 5040,
+            "root": "ad877bf99ec7e4aa9960cef538e35aab461520c9413e7511c82fef5f709fd4835600aee948f6ae32e6e7a881aad5e6badb15dffd7cc02dadd1ab7d10534afdbc",
+            "tiles": 5826
+          }
+        ]
+      }
+    ],
+    "opening": {
+      "index": 5041,
+      "position": 4,
+      "record": 1,
+      "siblings": [
+        "ac477919b6a917a52142fb1fd2be2f87b7e6a413cca329f0c235e3a36f8fb89b5dac7e1656765836bae8458e5936b3ccbeb2138e861064fa87e81bbc19144fb3",
+        "a528c1fd88b32bbc5bb329df04436383e71b35d242a894d97148d771bf19dd116597665fe4696233d57b78a7e5d0fca5f34be31a5e93e7b05679e5d80382ef6e",
+        "72a21f0c5ddc234fa0fa63ca645ed0230285228cc7a1f5d96d261dca13463ec3923d1cf1a64766df25b5ae4052446af34e85b88e7d8c38e9acd83d952a40f76e",
+        "7c25751e9f63e11fb51b76f6ac30ec4fd89fb137a727aabe1f3b7268762b19d284c07c55eb99f33c5071661677ef8638d87d685e4730592c8596f44ce49162ec",
+        "ad9013321378e70cd0055dad6673f1e7375da032482abba8692cb5dfb142c5b2de86adea85f731172c30314cffd4f2b4794a933eacc38df9dd302d8f03537f17",
+        "78a6b501f92ccf0e19ca782c58b679a9ffc6a2f44032755012268466cb5d416ce1044e7cc8f8d2969e61a1e9d02c8dd554f5342b82307af87075e2c26ec60ed7",
+        "d810e5b713003bd6a75ed7d836759f0f6dd7fc49e83c19f3645fc5adf7c89150d56345dc52239e9fb9fc66a04bb03cecb3cf67fc0758882fe0c0cea9cc2fcd38",
+        "92e16aa56e2701d3b5143e67b0ee9746287250cd4ed66e66a9eab1797a8861867b1baab0ab08dd9bdf7b8e0f7fed1ef5b278162e4fd8579b8ac37385f089d76e",
+        "4eeab1b1e646c2d1c27365fca3eb294cac4220d5f9c90254da8452dff6a9a9414be54ea0a5013e6a23bbb892b31b983d15188f90ebed967838f0d4725984a42c",
+        "62f08630aaa8234ddb80c32686af60c4c542f017d6fe4f35775bccaf8860101913a2612511d2e71e388e512ff096fa56e678b7d1440de877d64fce59b014ab46",
+        "6f5ad10c3dc135bcd0ac2940e1297ab3c1bbdeba6f5cdb30dd5fd365d3f86c8e0a7368d1d1298d61c615902b98401032e7c6ed82e728c679a1bf8b11a7a69c37",
+        "86fb2ce72d607f2557b70cb9e320c5ffb17647774c01b6a5a6c52e1af7aea9c0e3ff7679991423b8437351f7169889a70201bb0f637aca3a4a7527493cf1c1ba"
+      ],
+      "tile_hex": "04000000331f0000011d000901020140020000400000004069c00400aa08fdff4c000b0026cff8ffd018feff039af9ffb329f9ffd4dd04001a120c008c7afdff535df2ffb762f7ff5763f0ff33700000030a0300efe0040034baf7ff85070200dbf713004dd1feff60ddfbff00d8feffb4ff0f0051fc04002c5b0100d4b8000067380700a08f060095cee9ff0be0030047abfdffa5bbfdff5d2a0400c1c4ffff2ff70100469bfaff56a60600c504010074a60700656d01003038000079830900ba960b007877ffff8fcdffffa591f5ffc1ec0300127b03008047fbff4bc0ffff9ec4050035080600ea6e00007a5e0600d73d0500fb7508003ac0000049a9f5ff07a7f9ff28cff5ff89670700df640500c428f9ffe4d90400",
+      "tiles": 5826
+    },
+    "readout": {
+      "block": 1,
+      "layer": 29,
+      "node": 265,
+      "profile": "final-layer-carry0-per-decision-i32le-v1",
+      "program_blake2b512": "e175d8c60a746747a23e99c998a3d405f0d83cd0928b2755e574a58ad53c9e65dff81989a53d311ad40672e0c029f4f7b8c7df5777b289025e3c885fe3bad7a4",
+      "rows": 4,
+      "slot": 7987,
+      "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+      "width": 576
+    },
+    "metal_commands": 2101,
+    "readout_sha256": "57e23b6cf189cd041341d2737bb0b403055116855a7b8bd4132a908246435a10",
+    "tamper": "palw-tir-generate: Trace mismatch at record 0, position 1",
+    "model_free_check": {
+      "position": 4,
+      "lane": 64,
+      "pass": true,
+      "tampering_refused": {
+        "Readout lane": "Readout fragment mismatch",
+        "sibling": "opening disagrees with pinned position root"
+      }
+    },
+    "total_tiles": 58260
+  },
+  {
+    "model": "moe",
+    "decoder_spec": "642b947a5fc6bec0b2cb0f09be0dc5079f1e4a66d4c2933b598daae7d9ed48f6b1b30d98f653ec308e130621336d6b7de628a3904bd0e83c6968b0830a4e2576",
+    "records": [
+      {
+        "generated": [
+          4121,
+          26
+        ],
+        "input_ids": [
+          1,
+          8700,
+          370,
+          1224
+        ],
+        "trace_positions": [
+          {
+            "position": 0,
+            "root": "aa164d12418787e68c3538d3d245d232e193862ac0c7e56ada98b583a94f392e3bfe222ce79bfef87dcacaa050a115aba6956889046ab3cf0efd183db60ccb09",
+            "tiles": 3823
+          },
+          {
+            "position": 1,
+            "root": "6a80e2c5abb5b2b65f75453db60052605d2e1216e4d8a85400b3e4ca9abdc79a9e2613e44dc1a066e570c235f30c5a528faab834f00ce0914461f6ae90e5f0c1",
+            "tiles": 3823
+          },
+          {
+            "position": 2,
+            "root": "aa8097346a112e7302e49fcbcb6cfbf9cf373c3b6cc82cef1ab5df85befe684c61a45abdff5939a43d5c8c21be461903c61585fb42095ec935aa2c152bc44e97",
+            "tiles": 3823
+          },
+          {
+            "position": 3,
+            "readout_first_tile": 3256,
+            "root": "f0e6b373144f8a339b3973cc652f21e2f3e96152294266761c2499690f69229cad764be658d1d37db3627627e7b03596a5281d69e515055289df741e1e02905c",
+            "tiles": 3823
+          },
+          {
+            "position": 4,
+            "readout_first_tile": 3256,
+            "root": "c6020d5e727f7ff22cc50efbe4c1a01adcbf1d12b0b063a2b1ac7a52fe94fa1365852164d8d96a94c39a0751b11f2d476e3f83bda230b3244ca9286855c55df4",
+            "tiles": 3823
+          }
+        ]
+      },
+      {
+        "generated": [
+          12975,
+          971
+        ],
+        "input_ids": [
+          1,
+          8700,
+          370,
+          171
+        ],
+        "trace_positions": [
+          {
+            "position": 0,
+            "root": "aa164d12418787e68c3538d3d245d232e193862ac0c7e56ada98b583a94f392e3bfe222ce79bfef87dcacaa050a115aba6956889046ab3cf0efd183db60ccb09",
+            "tiles": 3823
+          },
+          {
+            "position": 1,
+            "root": "6a80e2c5abb5b2b65f75453db60052605d2e1216e4d8a85400b3e4ca9abdc79a9e2613e44dc1a066e570c235f30c5a528faab834f00ce0914461f6ae90e5f0c1",
+            "tiles": 3823
+          },
+          {
+            "position": 2,
+            "root": "aa8097346a112e7302e49fcbcb6cfbf9cf373c3b6cc82cef1ab5df85befe684c61a45abdff5939a43d5c8c21be461903c61585fb42095ec935aa2c152bc44e97",
+            "tiles": 3823
+          },
+          {
+            "position": 3,
+            "readout_first_tile": 3256,
+            "root": "d1379445503e6f3cc0c7233b021fb43eeafbaf453aa3ded1bebac56a87c90e910a76ec0fe47ba4c0d7b1af8c9804d4e265fcdfc630c247f07cd365ae95317007",
+            "tiles": 3823
+          },
+          {
+            "position": 4,
+            "readout_first_tile": 3256,
+            "root": "6a1571c8d8c67a09e7b1ecc3c867e486113e979a1ec7e33fdd5059c4835b9ea282373049109db4e00a2703ab2f873a6de2ff6dccd230273cbd19a8d45e558f78",
+            "tiles": 3823
+          }
+        ]
+      }
+    ],
+    "opening": {
+      "index": 3257,
+      "position": 4,
+      "record": 1,
+      "siblings": [
+        "a35860468bd0e6090b5e3837ba3c55735f50fcc64115ef051d4c7daba4a450035b4630e4bb97f519ef57efd3e291111527a9d4649106d0dff4a223b23499c10b",
+        "a14add2d616580c388eeb9c1e4d47f895f005c9a9d86fc156dd0524f89a48e517e63ba19b173431e9efd616b655e96955882380cf9b9415661b0009e02bc2052",
+        "e2fed8bfcd9afdd11d6a6ab652d30390949b9f3180fb77d6fa334206d5e72afffefbedbbf69e3332f6f9de7ef9d083a4fbb08f21c59051ac0716390c5f1a2c73",
+        "d0fa30bb588e44b17aa87641ed86bb2f64fc1f6259784fdc5ee25cfca5cc0a601edacfb26bf6095f33b2e494c0ee0e93790cfae6388a56734162ecb946949760",
+        "e5ba9029989a07d1879bd2a2a3aad96e01985288de8b216de79c9a2b2ee9e22e84ca96aa7eab97fb8172f04686f0bb970e8eb591da3b067a1287c6bb204a0456",
+        "bfcbc17147d5226ae4ee33f7096417aa6794037b12ad1d7e3d5d18cb229251a9577f588b2be049e7bcf32b73a2a1b040e89ec3479abaebace6f8cb3a60885dbe",
+        "06cd65cd85b3732e38d0d20e178f7b5532feed29dde9917db3fddb9d17055181592bfe842977c94889d1296b8d662587e32bf67aba47b87ff59d9378ba5bda60",
+        "a34a646a2ea25a7701bb30ea5bc4a2c5169f86d1095874b342919a28f86e82192d166fe1b67fc0b3546e5d748bc503564c5a4d12127c10a1809607a9dd57ba53",
+        "ffd0c0c2211a61f2dc2ddf471bf82e2312b1513db623b5ab4cfc2b1feef3f7637a30e2cf80c7599a86aad31b6775dd24da1adf259f7918fc4b4da2597b4c6623",
+        "fb48833e7d78ad767295d673357ed40f58501f3ca1210b7848626c0b42ada4a7f56a02ea210f422e8003f2663115e840f4812da75f2a0f7cba5747c94ebc8a86",
+        "3e5289f6e6118a47c6d135cae7b01142037c623869b5bb74acee49e17157a58687dfe6a8595eb6b27e5a14056a0fcd1d07f3c79e72f09df21b20b02d959e4ef0",
+        "cea1414817ae532a80a7167ff55894f3faab62c4156b8aef56d280db4055dba1ffbc735bed8285a1456a6c85706222e4d29f66d08f229c173aaba07e88485916"
+      ],
+      "tile_hex": "040000002f0900000107002401020180020000400000004051ab8b0061c14601a8186dfec651b0009a7b8d00c422c30057a78a0057815bfe79d4bbffa37c63fed204a604a94fe1000cfecbff12c44dff7a1c5400b61e4c000debddff87a613fe42484cff73114c0052c9160280527b00c33961ffe5fe210032eb02004505bdff5dc91f010f91aafe03a39d0116899f01322a01fd0eb7d6fdee0b17ff2b91d7002d8b1f0070efa9ff37d15e00658a81ffb096c400acb53b016e0bdb00cb856fff1cdfa201256e340069b64b00eb1fceff11f0ef01fd3d8400c7f65a0005d64b012815230194d33cfefa131efede781c00d5ac1b01fcd5fbffa7c78100704b1100138383fe421d9aff0562df0080ca7d00d27e3601b09d5100",
+      "tiles": 3823
+    },
+    "readout": {
+      "block": 1,
+      "layer": 7,
+      "node": 292,
+      "profile": "final-layer-carry0-per-decision-i32le-v1",
+      "program_blake2b512": "56e17bd1ec1d6310c5b9934b583ae97f3877e578c6b98fee2d6e55e316356ef47a5860ef729367deefc96634f9d9b0c17b8357b09bf04ed7b3fc68e7f069e71c",
+      "rows": 4,
+      "slot": 2351,
+      "tokenizer_id": "3dfbe403e1613fc58b65b73cc41e54542469d524b43a6cf6824913bece91810a4cabf71a17870d85c88c0294ac051060fd8d56c2005859f0534cd2a1f62446de",
+      "width": 640
+    },
+    "metal_commands": 923,
+    "readout_sha256": "2439e7461334a76fd360e60642fc36b3a6bfc72f502a06c2c6b8cb5c550d6fa2",
+    "tamper": "palw-tir-generate: Trace mismatch at record 0, position 1",
+    "model_free_check": {
+      "position": 4,
+      "lane": 64,
+      "pass": true,
+      "tampering_refused": {
+        "Readout lane": "Readout fragment mismatch",
+        "sibling": "opening disagrees with pinned position root"
+      }
+    },
+    "total_tiles": 38230
+  }
+]

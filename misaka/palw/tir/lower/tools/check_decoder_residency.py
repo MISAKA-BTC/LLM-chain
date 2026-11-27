@@ -107,6 +107,29 @@ def check_family(binaries, work, model, metal_budget):
     producer.write_text(json.dumps(record))
     assert "producer report" in generate(*replay, should_pass=False)
 
+    traced = generate(*pinned, "--readout-out", rows, "--trace-positions")
+    producer.write_text(json.dumps(traced))
+    pos = len(traced["records"][0]["input_ids"]) - 1
+    entry = traced["records"][0]["trace_positions"][pos]
+    tile = entry["readout_first_tile"]
+    traced_replay = [*replay, "--trace-positions", "--open-trace-tile", f"0,{pos},{tile}"]
+    verified = generate(*traced_replay, "--weight-budget-bytes", floor, *tiers)
+    assert verified["records"] == traced["records"]
+    from check_decoder_trace_opening import check
+    proof = verified["trace_opening"]
+    check(traced, proof, rows, 0, pos, 0)
+    for field, replacement in [("index", tile + 1), ("siblings", ["00" * 64] + proof["siblings"]),
+                               ("tile_hex", proof["tile_hex"][:-2]), ("position", pos + 1)]:
+        try:
+            check(traced, dict(proof, **{field: replacement}), rows, 0, pos, 0)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted altered {field}")
+    traced["records"][0]["trace_positions"][0]["root"] = "00" * 64
+    producer.write_text(json.dumps(traced))
+    assert "Trace mismatch at record 0, position 0" in generate(*traced_replay, should_pass=False)
+    assert "trace mode differs" in generate(*replay, should_pass=False)
     runs, logits = [], []
     for mode, flags in [("resident", []), ("streamed", ["--weight-budget-bytes", floor, *tiers])]:
         runs.append(generate("--prompts", prompts, "--new-tokens", 3, *flags))

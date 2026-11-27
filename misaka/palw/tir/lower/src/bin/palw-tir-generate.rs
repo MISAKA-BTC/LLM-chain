@@ -49,6 +49,12 @@ struct Args {
     /// Token-ID records prepared by the verifier for the original job, in submitted order.
     #[arg(long, requires = "replay_readout")]
     replay_inputs: Option<PathBuf>,
+    /// Commit every prefill and decode position's TIR values and compare them during replay.
+    #[arg(long, requires = "expect_decoder")]
+    trace_positions: bool,
+    /// Export the authenticated tile at RECORD,POSITION,INDEX from a traced replay.
+    #[arg(long, requires_all = ["trace_positions", "replay_readout"], value_parser = trace_coordinate)]
+    open_trace_tile: Option<[u32; 3]>,
     /// Ids to generate per prompt at most.
     #[arg(long, default_value_t = 24)]
     new_tokens: usize,
@@ -71,6 +77,18 @@ struct Args {
     /// Emit exact integer logits as little-endian i64 per lane, in position/vocabulary order.
     #[arg(long, requires = "sequences")]
     integer_logits: bool,
+}
+
+fn trace_coordinate(s: &str) -> Result<[u32; 3], String> {
+    let mut parts = s.split(',');
+    let mut coords = [0; 3];
+    for c in &mut coords {
+        *c = parts.next().and_then(|v| v.parse().ok()).ok_or("expected RECORD,POSITION,INDEX")?;
+    }
+    if parts.next().is_some() {
+        return Err("expected RECORD,POSITION,INDEX".into());
+    }
+    Ok(coords)
 }
 
 fn decoder_digest(value: &str) -> Result<String, String> {
@@ -238,9 +256,15 @@ impl<'a> ReadoutFile<'a> {
         Ok(Self { source, io: ReadoutIo::Replay(BufReader::new(file), Vec::new()), row: Vec::new(), rows: 0 })
     }
 
-    fn step(&mut self, exec: &mut TirExecutor<'_>, token: u32, record: usize) -> Result<(), String> {
+    fn step(
+        &mut self,
+        exec: &mut TirExecutor<'_>,
+        token: u32,
+        record: usize,
+        trace: &mut dyn misaka_palw_tir_exec::StepSink,
+    ) -> Result<(), String> {
         let pos = exec.pos();
-        self.source.step(exec, token, &mut self.row).map_err(|e| e.to_string())?;
+        self.source.step_with_trace(exec, token, &mut self.row, trace).map_err(|e| e.to_string())?;
         match &mut self.io {
             ReadoutIo::Write(file, _) => file.write_all(&self.row).map_err(|e| e.to_string())?,
             ReadoutIo::Replay(reader, expected) => {
@@ -367,6 +391,18 @@ fn run_loaded(
         }
         readout = Some(ReadoutFile::replay(path, plan)?);
     }
+    let mut opened: Option<serde_json::Value> = None;
+    #[cfg(feature = "node-runtime")]
+    let trace_key = if a.trace_positions {
+        let hex = a.expect_decoder.as_ref().ok_or("tracing requires a fixed decoder")?;
+        let mut bytes = [0; 64];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| "invalid decoder digest")?;
+        }
+        Some(bytes)
+    } else {
+        None
+    };
     for (record, r) in recs.iter().enumerate() {
         let ids = token_ids(&r["input_ids"], vocab)?;
         if ids.is_empty() {
@@ -375,11 +411,71 @@ fn run_loaded(
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let tp = Instant::now();
+        let mut positions = Vec::<serde_json::Value>::new();
+        let expected_trace = r.get("trace_positions").and_then(|v| v.as_array());
+        if a.replay_readout.is_some() && a.trace_positions != r.get("trace_positions").is_some() {
+            return Err(format!("trace mode differs from producer at record {record}"));
+        }
         let mut step = |exec: &mut TirExecutor<'_>, token, decision| -> Result<(), String> {
-            if decision && let Some(writer) = &mut readout {
-                return writer.step(exec, token, record);
+            let run =
+                |exec: &mut TirExecutor<'_>, readout: &mut Option<ReadoutFile<'_>>, trace: &mut dyn misaka_palw_tir_exec::StepSink| {
+                    if decision && let Some(writer) = readout {
+                        return writer.step(exec, token, record, trace);
+                    }
+                    exec.step(token, trace).map_err(|e| e.to_string())
+                };
+            #[cfg(feature = "node-runtime")]
+            if let Some(key) = &trace_key {
+                let pos = exec.pos();
+                use misaka_palw_tir_exec::node::decoder_trace::{DecoderPositionTrace, verify_readout_tile, verify_tile};
+                let request = a.open_trace_tile.filter(|[r, p, _]| *r as usize == record && *p == pos);
+                let mut trace = if let Some([_, _, index]) = request {
+                    let count = expected_trace
+                        .and_then(|v| v.get(positions.len()))
+                        .and_then(|entry| entry["tiles"].as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or("invalid producer tile count")?;
+                    DecoderPositionTrace::with_opening(pos, count, index).map_err(|e| e.to_string())?
+                } else {
+                    DecoderPositionTrace::new(pos)
+                };
+                if decision {
+                    trace.observe_readout(
+                        misaka_palw_tir_exec::readout::DecoderReadout::resolve(exec.plan()).map_err(|e| e.to_string())?.slot,
+                    );
+                }
+                run(exec, &mut readout, &mut trace)?;
+                let (tiles, root) = trace.commitment(key).map_err(|e| e.to_string())?;
+                let mut entry = serde_json::json!({"position": pos, "tiles": tiles, "root": root.to_string()});
+                if decision {
+                    entry["readout_first_tile"] = trace.readout_first_tile().ok_or("missing decoder Readout in Trace")?.into();
+                }
+                if a.replay_readout.is_some() && expected_trace.and_then(|list| list.get(positions.len())) != Some(&entry) {
+                    return Err(format!("Trace mismatch at record {record}, position {pos}"));
+                }
+                if let Some([_, _, index]) = request {
+                    let readout_tile = trace.readout_first_tile().and_then(|first| u64::from(index).checked_sub(first));
+                    let proof = trace.into_opening().map_err(|e| e.to_string())?;
+                    let bytes = verify_tile(key, pos, index, root, &proof).map_err(|e| e.to_string())?;
+                    if let (Some(offset), Some(rows)) = (readout_tile, &readout)
+                        && offset < u64::from(rows.source.width).div_ceil(64)
+                    {
+                        let lane = offset as u32 * 64;
+                        let from = lane as usize * 4;
+                        let to = rows.row.len().min(from + 256);
+                        verify_readout_tile(key, pos, index, root, &proof, &rows.source, lane, &rows.row[from..to])
+                            .map_err(|e| e.to_string())?;
+                    }
+                    opened = Some(serde_json::json!({
+                        "record": record, "position": pos, "index": index, "tiles": tiles,
+                        "tile_hex": bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                        "siblings": proof.siblings.iter().map(ToString::to_string).collect::<Vec<_>>()
+                    }));
+                }
+                positions.push(entry);
+                return Ok(());
             }
-            exec.step(token, &mut NoSink).map_err(|e| e.to_string())
+            run(exec, &mut readout, &mut NoSink)
         };
         for (i, &t) in ids.iter().enumerate() {
             step(&mut exec, t, i + 1 == ids.len() && a.new_tokens > 0)?;
@@ -407,6 +503,12 @@ fn run_loaded(
         decode_s += td.elapsed().as_secs_f64();
         let mut line = format!("{} prompt ids -> {out_ids:?}", ids.len());
         let mut rec = serde_json::json!({ "input_ids": ids, "generated": out_ids });
+        if a.trace_positions {
+            if a.replay_readout.is_some() && expected_trace.map(Vec::len) != Some(positions.len()) {
+                return Err(format!("Trace length mismatch at record {record}"));
+            }
+            rec["trace_positions"] = serde_json::Value::Array(positions);
+        }
         if a.replay_readout.is_some() {
             let expected = token_ids(&r["generated"], vocab)?;
             if expected != out_ids {
@@ -438,6 +540,9 @@ fn run_loaded(
         "prefill_positions_per_s": pf,
         "decode_positions_per_s": dc,
     });
+    if a.open_trace_tile.is_some() {
+        report["trace_opening"] = opened.ok_or("selected trace position outside replay")?;
+    }
     if let Some(writer) = readout {
         report["readout"] = writer.finish(plan, &header.tokenizer_id)?;
         if a.replay_readout.is_some() && report["readout"] != v["readout"] {
