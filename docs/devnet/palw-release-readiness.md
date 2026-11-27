@@ -40,7 +40,7 @@ BMR1のBFT恒久廃止では対象モデルに拘束された該当資産を規�
 
 **QF1の仕事量と保存予算の実測（第22〜23回）**　既に完了したApple M1 MaxのFOW1適合性実行で、入力1位置、生成上限1024、処理1024位置、終了理由Limitの1件を照合した。実行時間5,021,115 ms（83分41秒）、traceは20,334,597葉。保存世代30ファイルを再集計し、論理6,141,867,874 B、割当6,141,956,096 Bが出力記録と一致した。割当量からボリューム全体の空き増減は推定しない。[実行前見積もり](../evidence/palw/qf1-retention-1024-2026-11-27/plan.json)・[実測記録](../evidence/palw/qf1-retention-1024-2026-11-27/result.json)
 
-保存世代のoffsets・recordsと各階層の兄弟hashから、元traceの末尾2位置（20,334,595と20,334,596、0始まり）を読み出した。各25段のMerkle経路から独立に算出したrootが実測記録に一致し、recordの1バイトを変更すると照合に失敗した。[開示資料（3,581 B）](../../consensus/core/tests/fixtures/qf1-1024-end-opening.bin)のSHA-256は `b4a2012738627d9ef7f1e216ee3290a578bb6133f97b54ba2d39940d20c002a0`。[Nodeと同じEnd checkerの回帰試験](../../consensus/core/tests/qf1_retained_end.rs)は容量回復後に実行する。照合先は適合性実行のrootであり、選択履歴の署名済みOriginalとの対応は別途検証する。
+保存世代のoffsets・recordsと各階層の兄弟hashから、元traceの末尾2位置（20,334,595と20,334,596、0始まり）を読み出した。各25段のMerkle経路から独立に算出したrootが実測記録に一致し、recordの1バイトを変更すると照合に失敗した。[開示資料（3,581 B）](../../consensus/core/tests/fixtures/qf1-1024-end-opening.bin)のSHA-256は `b4a2012738627d9ef7f1e216ee3290a578bb6133f97b54ba2d39940d20c002a0`。[Nodeと同じEnd checkerの回帰試験](../../consensus/core/tests/qf1_retained_end.rs)は当該checkerの既存coreライブラリにリンクして1件成功し、元資料でChallengeNotEstablished、改変でInvalidDataを確認した。照合先は適合性実行のrootであり、選択履歴の署名済みOriginalとの対応は別途検証する。
 
 この実行の `trace.complete_replay` はfalse。公開資料の搬送、後発者の独立再実行、Court搬送・包含の時間は未計測で、RFC-0009の期限式を満たすとの判定には使えない。最大許可仕事では同じprofileの時計でこれらを個別に計測する。
 
