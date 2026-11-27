@@ -137,7 +137,46 @@ for i in 0 1 2; do
 done
 ```
 
+### 11月27日　ビルド生成物の物理回収とS3再開判定
+
+Cargoのtargetマーカーを確認し、対象profileの `.cargo-lock` を排他取得した。増分キャッシュの回収では個別セッションのロックも取得し、完了済みの生成物だけを対象とした。各行は同じAPFSボリュームで直前・直後に測った実空き（B）。他ジョブも同じボリュームに書くため、増分を合計して恒久的な回収量とは扱えない。
+
+| 回収対象 | 件数 | 直前 | 直後 | 観測増分 |
+|---|---:|---:|---:|---:|
+| この作業ツリーの古いRust中間オブジェクト | 2,466 | 6,653,984,768 | 7,656,157,184 | 1,002,172,416 |
+| 一時PGM1 fixtureの再生成可能なrlib・rmeta | 748 | 6,254,415,872 | 7,902,543,872 | 1,648,128,000 |
+| PGM1作業ツリーの完了済み増分コンパイルセッション（第1回） | 48 | 7,720,116,224 | 8,330,571,776 | 610,455,552 |
+| 同セッション（第2回） | 89 | 7,772,667,904 | 11,354,812,416 | 3,582,144,512 |
+| 同作業ツリーの6時間以上経過したRust中間オブジェクト | 23,810 | 10,866,282,496 | 16,497,717,248 | 5,631,434,752 |
+| 続行中の他ビルド後、同じ排他下で1時間以上経過した中間オブジェクト | 16,340 | 9,179,123,712 | 12,711,383,040 | 3,532,259,328 |
+| 同じ排他下で15分以上経過した中間オブジェクト（実空き16 GiBで停止） | 15,744 | 12,711,829,504 | 17,249,468,416 | 4,537,638,912 |
+
+S3の再開確認直前は16,496,386,048 B。`scripts/palw-devnet up --home "$HOME/.local/share/misaka-tfo3-award/network-s3" --settlement-budget 15 12884901888` は容量審査を通過し、既存runの `receipt-settled` を理由に終了コード1で停止。追加ノード起動・実保存世代の削除・復元は各0件。削除したCargo生成物は次の対象ビルドで再生成され得る。
+
+ホスト定期回収は `a6282036e`。このMacのユーザーLaunchAgent `local.misaka.devnet-build-gc` はログイン時と3,600秒ごとに、上記2作業ツリーのCargo targetを明示指定して実行する。実空き16 GiB未満のとき、debug/depsの通常ファイルのうち6時間以上経過した `*.rcgu.o` を対象とし、稼働ビルドとの排他を取れないtargetは次回へ送る。増分ディレクトリ・rlib・rmetaの削除は今回の一回限り。どちらのtargetもキャッシュ署名・ディレクトリ・ロックを確認する。最新結果は `~/.local/share/misaka-devnet-maintenance/last-gc.json` を原子的に置き換える。初回のlaunchd実行は終了コード0。空き14,702,985,216 Bで1個目は該当0件、2個目はビルド使用中。隔離fixtureは低容量時の回収・年齢境界の前後・リンク除外・ロック・再実行を検証した。
+
+```sh
+python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet_build_gc.py
+launchctl print "gui/$(id -u)/local.misaka.devnet-build-gc"
+cat "$HOME/.local/share/misaka-devnet-maintenance/last-gc.json"
+```
+
+ノードの定期pruningは `d891caa5d`。非archivalのpruning workerが通常の復旧・開始深度を満たすと、無通信時も60秒ごとに期限切れのPALW公開prefix履歴を最大64件回収する。完了済みのretention checkpointのDAAを基準にし、期限ちょうどは保持する。import・pruning point・PALWの更新との排他、UTXO位置・安定性、retention root、同じpointの保存snapshotを確認し、索引と本文を同じDBバッチで削除する。実媒体でSSTを解放する時刻はRocksDBのcompactionと外部checkpointの保持に依存する。
+
+短縮fixtureではpruning深度6・finality深度3を設定し、65件の期限切れと期限当日の1件を保存した。未完了checkpoint・使用中のimportロックでは削除0件。境界を固定したまま64件を回収し、最後の1件は新規ブロックを加えず実際のworkerタイマーで消えた。期限当日の本文は認証付きで読み戻せ、PALW tipのstate rootは不変。手動呼出しと実タイマーの2件が61.20秒、終了コード0。snapshot関連の通常試験は14件、3.03秒、終了コード0。最初の実タイマー試験は深度に届かずタイムアウトした。S3保存DBへの適用、公開profileでの継続負荷・物理回収量は未測定。
+
+```sh
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
+  --config profile.test.debug=0 --config profile.test.opt-level=0 \
+  --config profile.test.incremental=false \
+  --config profile.test.package.kaspa-consensus-core.opt-level=0 \
+  --config profile.test.package.kaspa-consensus.opt-level=0 \
+  -p kaspa-consensus --features evm --lib periodic_prefix_gc -- --include-ignored --test-threads=1
+```
+
 ### Step 1（Round 22）進行中
+
+- `2994d51bb` はnative mining Courtで、隔離profileの無回答裁定時の発見者宛先を元の資料要求の受付記録に束縛する。旧profileは従来の支払先選択を維持する。fixtureでは第三者のbondが期限後に通常の無回答actionを提出し、元の申立bondの宛先変更後も、実減額4,000 sompiのうち1,960と申立担保の返金50が元宛先に入った。期限当日と決済後の再提出は拒否され、前後のrootは一致。下記Cargo設定で `-p kaspa-consensus-core --lib palw_native_job_fold_v39::mining_court::tests:: -- --test-threads=1`（evm指定なし）。11件、0.03秒、終了コード0。検査対象は通常ハンドラーの支払キューまで。
 
 - `73cd62cf6` で、選択親における廃止審査の読取り結果に、取消対象の採掘権をclaimごとに追加した。元の資金outpoint、quantum総数、使用済みindex、未発行予算残額を同じ台帳行から照合する。モデル別予算がある場合は対象モデルの一致も要求する。2個のquantumのうち枝Aでは0、枝Bでは1を実際のreceipt遷移で消費し、残数と未発行額が等しくても取消対象が入れ替わることを確認した。下記のcargo設定で `-p kaspa-consensus-core --lib bmr1 -- --test-threads=1`（evm指定なし）を実行。11件成功、0.48秒、終了コード0。これは未発行権利の特定までで、発行済み現金またはPOSITIONの消却額へは算入しない。終端での取消・実escrowの消却・巻戻しは残る。
 - `1fb1582d2` は廃止審査中のreceiptをindexごとに判定する。2個のうち0は支払済み、1は未使用の親状態で、通常受付と状態遷移の双方が0を `QuantumAlreadySpent`、1を審査保留、2を `QuantumOutOfRange` と判定した。上記と同じcoreのBMR1試験11件、0.48秒、終了コード0。S3の追加起動は0件。reorgの容量不足を保存原本の読取前に拒否する回帰試験も追加（`f792e675c`、登録・reorg関連26件、終了コード0）。
