@@ -25173,7 +25173,8 @@ pub(crate) mod aheld_held_dissection {
             palw_check_panel_false_valid_v2,
         };
         use crate::palw_offence_v1::{PalwOffenceVerifyError, PalwPanelContradictionV1};
-        let p = drill_params().with_fp_exposure_ceiling(500).expect("a ceiling").with_rcore_plus_mirrors(Some(0), 0, Vec::new());
+        let p = drill_params().with_fp_exposure_ceiling(500).expect("a ceiling").with_rcore_plus_mirrors(Some(0), 0, Vec::new())
+            .with_reporter_share_v2_from_daa(Some(0));
         let door = PalwTransitionExtrasV1 {
             objective_offence_daa: Some(0),
             verification_v2_active: true,
@@ -25296,11 +25297,27 @@ pub(crate) mod aheld_held_dissection {
             );
             assert!(collateral(&end, PRODUCER) < collateral(&before, PRODUCER), "{name}: the producer is charged");
             let key = palw_court_conviction_offence_id_v1(&bond_key(PRODUCER).0, &claim_id);
-            assert!(end.consumed_offence(&key).is_some(), "{name}: S-4's CourtConviction record");
-            assert!(
-                end.reward_pending(&key).and_then(|reward| reward.best.as_ref()).is_some_and(|winner| winner.reporter == challenger),
-                "{name}: the challenger's reporter reward is opened"
-            );
+            let collected = collateral(&before, PRODUCER) - collateral(&end, PRODUCER);
+            let conviction = end.consumed_offence(&key).expect("Court conviction");
+            assert_eq!(conviction.collected, collected);
+            let award = (u128::from(collected) * 49 / 100) as u64;
+            let pending = end.reward_pending(&key).expect("reporter window");
+            assert_eq!(pending.amount, award);
+            assert_eq!(pending.best.unwrap().reporter, challenger);
+            let row = crate::palw_vesting_v1::palw_reporter_payout_key_v1(&key);
+            let sweep = pending.reveal_until + 1;
+            let queued = step(&end, &p, sweep, &[], None, &door).unwrap();
+            assert_eq!(queued.pending_payout(&row), Some(&PalwPayoutV2 {
+                amount: award, payload: before.bond(&challenger).unwrap().payout_payload,
+            }));
+            assert_eq!(queued.reporter_counters().awarded_sompi - before.reporter_counters().awarded_sompi, u128::from(award));
+            let drained = step(&queued, &p, sweep + 1, &[], None, &door).unwrap();
+            assert!(drained.pending_payout(&row).is_none());
+            let after = step(&drained, &p, sweep + 2, &[], None, &door).unwrap();
+            assert!(after.pending_payout(&row).is_none() && after.reward_pending(&key).is_none());
+            assert_eq!(after.reporter_counters(), queued.reporter_counters());
+            eprintln!("held Court {name}: collected={collected}, finder={award}, residual={}, payout_root={}",
+                      collected - award, queued.state_root());
             for signer in [full, auditor] {
                 assert_eq!(end.bond(&signer).unwrap().collateral, before.bond(&signer).unwrap().collateral, "{name}: {signer:?}");
             }
