@@ -757,6 +757,12 @@ pub trait ConsensusApi: Send + Sync {
         Err("reversible material history unavailable".into())
     }
 
+    /// Final file-unlink check under the publisher lock. Defer to the next
+    /// planning pass if the expensive native reversible view must be rebuilt.
+    fn palw_material_gc_recheck_v1(&self, claim: Hash64) -> Result<bool, String> {
+        self.palw_material_gc_pinned_v1(claim)
+    }
+
     /// Coherent signed service terms, recovery state and native payment/tail
     /// authority. An unavailable view cannot discharge a provider obligation.
     fn palw_native_material_provider_authority_v3(

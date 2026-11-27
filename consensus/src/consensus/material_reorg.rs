@@ -121,7 +121,7 @@ impl Consensus {
         })
     }
 
-    pub(super) fn material_reorg_pinned(&self, claim: Hash64) -> Result<bool, String> {
+    pub(super) fn material_reorg_pinned(&self, claim: Hash64, recheck: bool) -> Result<bool, String> {
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode
         else {
             return Ok(false);
@@ -132,6 +132,9 @@ impl Consensus {
         let _pruning = self.pruning_lock.blocking_read();
         let cut = self.material_reorg_cut()?;
         let mut cached = self.reorg_material.try_lock().ok_or("material GC history reader busy")?;
+        if recheck && cached.complete.as_ref().is_none_or(|(previous, _, _)| *previous != cut) {
+            return Err("material GC needs a new planning pass".into());
+        }
         if cached.epoch != Some(cut.epoch) {
             *cached = ReorgCache { epoch: Some(cut.epoch), ..Default::default() };
         }
@@ -163,10 +166,18 @@ impl Consensus {
                         inventory.unscoped_income |= pins.unscoped_income;
                         continue;
                     }
-                    let store = self.storage.palw_state_v2_store.read();
-                    if store.has_delta(child).map_err(|e| e.to_string())? {
-                        let (delta, bytes, _) =
-                            store.delta_of_retained_bounded_v2(child, wire, 128 << 20).map_err(|e| e.to_string())?;
+                    let delta = {
+                        let store = self.storage.palw_state_v2_store.read();
+                        if store.has_delta(child).map_err(|e| e.to_string())? {
+                            if recheck {
+                                return Err("material GC found a newly accepted journal; retry planning".into());
+                            }
+                            Some(store.delta_of_retained_bounded_v2(child, wire, 128 << 20).map_err(|e| e.to_string())?)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((delta, bytes, _)) = delta {
                         wire = wire.checked_sub(bytes).ok_or("material GC reversible history exceeds byte budget")?;
                         let mut pins = Pins::default();
                         for entry in &delta.entries {

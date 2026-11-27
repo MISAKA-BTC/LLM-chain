@@ -1843,7 +1843,11 @@ impl ConsensusApi for Consensus {
     }
 
     fn palw_material_gc_pinned_v1(&self, claim: Hash64) -> Result<bool, String> {
-        self.material_reorg_pinned(claim)
+        self.material_reorg_pinned(claim, false)
+    }
+
+    fn palw_material_gc_recheck_v1(&self, claim: Hash64) -> Result<bool, String> {
+        self.material_reorg_pinned(claim, true)
     }
 
     fn palw_material_income_hold_until_v1(&self, claim: kaspa_hashes::Hash64) -> Option<u64> {

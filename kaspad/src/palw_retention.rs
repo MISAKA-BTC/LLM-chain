@@ -761,7 +761,7 @@ impl PalwRetentionJanitor {
             self.consensus_manager
                 .consensus()
                 .unguarded_session()
-                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(row.claim))
+                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_recheck_v1(row.claim))
         });
         (removed + removed_abandoned, bytes, reserve.saturating_sub(free.saturating_add(bytes)))
     }
