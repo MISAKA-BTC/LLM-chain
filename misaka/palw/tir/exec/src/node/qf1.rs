@@ -181,9 +181,10 @@ impl<'a> LocalInstance<'a> {
     }
 
     /// Bind a shared cancellation handle and optional local execution deadline.
-    /// Observation is cooperative between committed node values and batches of
-    /// trace records. Pending device commands and filesystem calls can outlast
-    /// the deadline. The final cancellation check precedes manifest publication.
+    /// Observation is cooperative between committed node values, streamed projection tiles,
+    /// Fast64 CPU batches, Metal projection dispatches and batches of trace records. Pending
+    /// device commands and filesystem calls can outlast the deadline. The final cancellation
+    /// check precedes manifest publication.
     pub fn with_run_control(mut self, control: RunControl) -> Self {
         self.control = control;
         self

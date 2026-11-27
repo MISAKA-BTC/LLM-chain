@@ -112,6 +112,19 @@ fn for_chunks<T: Send>(res: &mut [T], work_per_output: usize, body: impl Fn(usiz
 }
 
 pub fn matmul(node: &NodePlan, a: &Opd<'_>, b: &Opd<'_>, out_shape: &[usize], out: &mut Buf, scratch: &mut Scratch) -> TirResult<()> {
+    matmul_controlled(node, a, b, out_shape, out, scratch, &|| Ok(()))
+}
+
+pub(crate) fn matmul_controlled(
+    node: &NodePlan,
+    a: &Opd<'_>,
+    b: &Opd<'_>,
+    out_shape: &[usize],
+    out: &mut Buf,
+    scratch: &mut Scratch,
+    check: &dyn Fn() -> TirResult<()>,
+) -> TirResult<()> {
+    check()?;
     let g = Geo::new(a, b, out_shape);
     let (dt, store) = (node.out.dtype, node.store);
     match node.acc {
@@ -119,7 +132,7 @@ pub fn matmul(node: &NodePlan, a: &Opd<'_>, b: &Opd<'_>, out_shape: &[usize], ou
             let res = &mut scratch.r64;
             res.clear();
             res.resize(g.outputs(), 0);
-            fast64(a.data, b.data, &g, res)?;
+            fast64(a.data, b.data, &g, res, check)?;
             narrow(res, out, store, None)
         }
         Acc::Fast128 => {
@@ -199,7 +212,7 @@ macro_rules! mm_dispatch {
     };
 }
 
-fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64]) -> TirResult<()> {
+fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<()> {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     if crate::fused::metal::metal_enabled()
         && g.n == 1
@@ -210,21 +223,27 @@ fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64]) -> TirResult<()>
         && let (Slice::I8(weights), Slice::I16(x)) = (a, b)
         && let Some(weights) = weights.get(*ao..).and_then(|rest| rest.get(..g.m.checked_mul(g.k)?))
         && let Some(x) = x.get(*bo..).and_then(|rest| rest.get(..g.k))
-        && crate::fused::metal::gemv(weights, x, res)?
+        && crate::fused::metal::gemv(weights, x, res, check)?
     {
         return Ok(());
     }
-    mm_dispatch!(a, b, |x, y| fast64_typed(x, y, g, res));
+    // Join a bounded batch of CPU dot products before admitting the next one.
+    // A single dot stays intact when the contraction itself exceeds the batch.
+    let batch_outputs = ((4 << 20) / g.k.max(1)).max(1);
+    for (batch, values) in res.chunks_mut(batch_outputs).enumerate() {
+        check()?;
+        mm_dispatch!(a, b, |x, y| fast64_typed(x, y, g, batch * batch_outputs, values));
+    }
     Ok(())
 }
 
-fn fast64_typed<A: Dot<B>, B: Elem>(a: &[A], b: &[B], g: &Geo, res: &mut [i64]) {
+fn fast64_typed<A: Dot<B>, B: Elem>(a: &[A], b: &[B], g: &Geo, first_output: usize, res: &mut [i64]) {
     let contiguous_k = g.k == 1 || (g.a_k == 1 && g.b_k == 1);
     if contiguous_k {
         // One dot product per output.
         for_chunks(res, g.k, |first, chunk| {
             for (i, r) in chunk.iter_mut().enumerate() {
-                let (bi, row, c) = g.unravel(first + i);
+                let (bi, row, c) = g.unravel(first_output + first + i);
                 let (ao, bo) = g.batch[bi];
                 let ar = ao + row * g.a_m;
                 let bc = bo + c * g.b_n;
@@ -236,7 +255,7 @@ fn fast64_typed<A: Dot<B>, B: Elem>(a: &[A], b: &[B], g: &Geo, res: &mut [i64]) 
         for_chunks(res, g.k, |first, chunk| {
             let mut i = 0;
             while i < chunk.len() {
-                let (bi, row, c0) = g.unravel(first + i);
+                let (bi, row, c0) = g.unravel(first_output + first + i);
                 let seg = (g.n - c0).min(chunk.len() - i);
                 let (ao, bo) = g.batch[bi];
                 let acc = &mut chunk[i..i + seg];
@@ -254,7 +273,7 @@ fn fast64_typed<A: Dot<B>, B: Elem>(a: &[A], b: &[B], g: &Geo, res: &mut [i64]) 
     } else {
         for_chunks(res, g.k, |first, chunk| {
             for (i, r) in chunk.iter_mut().enumerate() {
-                let (bi, row, c) = g.unravel(first + i);
+                let (bi, row, c) = g.unravel(first_output + first + i);
                 let (ao, bo) = g.batch[bi];
                 let mut s = 0i64;
                 for t in 0..g.k {
@@ -417,6 +436,27 @@ pub fn overflow_err<T>() -> TirResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_tiles_keep_absolute_offsets_across_rows_and_batches() {
+        let a: Vec<i16> = (-32..32).collect();
+        let b: Vec<i16> = (0..64).rev().collect();
+        for (a_k, b_k, b_n) in [(1, 1, 4), (2, 3, 1), (2, 6, 2)] {
+            let g = Geo { m: 3, k: 4, n: 3, a_m: 8, a_k, b_k, b_n, batch: vec![(0, 0), (24, 24)] };
+            let mut outputs = vec![0; g.outputs()];
+            for (i, tile) in outputs.chunks_mut(5).enumerate() {
+                fast64_typed(&a, &b, &g, i * 5, tile);
+            }
+            for (i, value) in outputs.into_iter().enumerate() {
+                let (batch, row, col) = g.unravel(i);
+                let (ao, bo) = g.batch[batch];
+                let expected: i64 = (0..g.k)
+                    .map(|t| i64::from(a[ao + row * g.a_m + t * a_k]) * i64::from(b[bo + t * b_k + col * b_n]))
+                    .sum();
+                assert_eq!(value, expected);
+            }
+        }
+    }
 
     #[test]
     fn the_neon_dots_equal_the_scalar_fold_at_the_rails() {

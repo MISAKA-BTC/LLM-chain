@@ -74,6 +74,11 @@ impl NodeValue<'_> {
 /// A step that fails has delivered some values before the failure; they are not part of any
 /// result and the receiver discards them.
 pub trait StepSink {
+    /// Poll cooperative execution control between physical tiles of one logical projection.
+    /// An error aborts the pending position before its effects commit.
+    fn check_execution(&self) -> TirResult<()> {
+        Ok(())
+    }
     /// Also deliver the value of every uncommitted node.
     fn every_node(&self) -> bool {
         false
@@ -280,6 +285,7 @@ pub(crate) fn eval_compute(
     out_shape: &[usize],
     out: &mut Buf,
     scratch: &mut Scratch,
+    check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<Option<Val>> {
     let layer = rd.layer;
     let v = |i: usize| ref_val(plan, bp, node.inputs[i], vals, layer);
@@ -382,11 +388,12 @@ pub(crate) fn eval_compute(
                     out_shape,
                     out,
                     scratch,
+                    check,
                 )? {
                     return Ok(None);
                 }
             }
-            matmul::matmul(node, &o(0)?, &o(1)?, out_shape, out, scratch)?;
+            matmul::matmul_controlled(node, &o(0)?, &o(1)?, out_shape, out, scratch, check)?;
             Ok(None)
         }
         Prim::ReduceSum { .. } | Prim::ReduceMax { .. } => {
@@ -920,6 +927,9 @@ impl<'a> TirExecutor<'a> {
             lie: &'s dyn Fn(&mut [i128]),
         }
         impl StepSink for LyingSink<'_> {
+            fn check_execution(&self) -> TirResult<()> {
+                self.inner.check_execution()
+            }
             fn every_node(&self) -> bool {
                 self.inner.every_node()
             }
@@ -1181,7 +1191,18 @@ impl<'a> TirExecutor<'a> {
                                 slots: &slots,
                                 inputs: &work.inputs,
                             };
-                            eval_compute(plan, bp, node, (block, ni as u16), &rd, &vals, out_shape, &mut out, &mut work.scratch)
+                            eval_compute(
+                                plan,
+                                bp,
+                                node,
+                                (block, ni as u16),
+                                &rd,
+                                &vals,
+                                out_shape,
+                                &mut out,
+                                &mut work.scratch,
+                                &|| sink.check_execution(),
+                            )
                         };
                         slots[ni] = out;
                         match r? {

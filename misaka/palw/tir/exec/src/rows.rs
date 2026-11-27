@@ -73,9 +73,11 @@ pub(crate) fn project(
     out_shape: &[usize],
     out: &mut Buf,
     scratch: &mut Scratch,
+    check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<bool> {
     let mut first = 0;
     let mut result = Buf::default();
+    check()?;
     let streamed = source.visit_projection(j, layer, &mut |bytes| {
         if k == 0 || !bytes.len().is_multiple_of(k) || out_shape.len() != 2 || out_shape[1] != 1 {
             return Err(TirError::new(TirErrorKind::Shape, "invalid projection tile geometry"));
@@ -83,7 +85,7 @@ pub(crate) fn project(
         let rows = bytes.len() / k;
         let weights = ParamData::from_le_bytes(misaka_palw_tir::DType::I8, bytes)?;
         let lhs = Opd { data: weights.slice(), layout: Layout::contiguous(&[rows, k]) };
-        crate::kernels::matmul::matmul(node, &lhs, rhs, &[rows, 1], &mut result, scratch)?;
+        crate::kernels::matmul::matmul_controlled(node, &lhs, rhs, &[rows, 1], &mut result, scratch, check)?;
         let Buf::I64(values) = &result else {
             return Err(TirError::new(TirErrorKind::Shape, "projection result type"));
         };
@@ -96,7 +98,7 @@ pub(crate) fn project(
         }
         output.extend_from_slice(values);
         first += values.len();
-        Ok(())
+        check()
     })?;
     if streamed {
         if first != out_shape[0] {

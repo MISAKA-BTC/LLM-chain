@@ -388,7 +388,7 @@ pub(crate) mod command_fault {
 /// Dispatch only contiguous weight rows. The caller owns the Fast64 range
 /// facts and performs the normal narrowing and observation after this returns.
 #[cfg(all(feature = "metal", target_os = "macos"))]
-pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64]) -> misaka_palw_tir::TirResult<bool> {
+pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> misaka_palw_tir::TirResult<bool> {
     let k = x.len();
     if !metal_enabled()
         || k == 0
@@ -412,6 +412,7 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64]) -> misaka_palw_ti
         return Ok(false);
     }
     for (w, result) in weights.chunks(rows * k).zip(out.chunks_mut(rows)) {
+        check()?;
         // SAFETY: each complete row has exactly k i8 values, x has k i16
         // values, and the synchronous command writes one i64 per row.
         let status = unsafe { ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32) };

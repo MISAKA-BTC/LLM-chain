@@ -543,11 +543,15 @@ struct Observed<'a> {
 }
 
 impl StepSink for Observed<'_> {
+    fn check_execution(&self) -> TirResult<()> {
+        self.control.check().map_err(|e| TirError::new(TirErrorKind::Operand, e))?;
+        self.inner.check_execution()
+    }
     fn node(&mut self, _: &NodeValue<'_>) {
         unreachable!("executor calls the fallible observer")
     }
     fn try_node(&mut self, v: &NodeValue<'_>) -> TirResult<()> {
-        self.control.check().map_err(|e| TirError::new(TirErrorKind::Operand, e))?;
+        self.check_execution()?;
         if let Some(trace) = &mut self.trace {
             trace.node_value(self.pos, v).map_err(|e| TirError::new(TirErrorKind::Operand, e))?;
         }
@@ -598,7 +602,11 @@ pub(super) fn step(
             progress.state.cpu_retry = Some(super::CpuRetry { position: pos, reason });
             progress.record(super::RunPhase::RetryCpu);
             control.check()?;
-            run(trace).map_err(|e| e.to_string())
+            if let Err(error) = run(trace) {
+                control.check()?;
+                return Err(error.to_string());
+            }
+            Ok(())
         }
     }
 }

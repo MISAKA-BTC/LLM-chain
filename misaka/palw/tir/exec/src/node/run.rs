@@ -906,6 +906,9 @@ impl<'a, 'o> ObservedSink<'a, 'o> {
     }
 }
 impl StepSink for ObservedSink<'_, '_> {
+    fn check_execution(&self) -> misaka_palw_tir::TirResult<()> {
+        self.inner.check_execution()
+    }
     fn every_node(&self) -> bool {
         true
     }
