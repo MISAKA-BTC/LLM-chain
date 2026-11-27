@@ -16,6 +16,25 @@
 
 BMR1のBFT恒久廃止では対象モデルに拘束された該当資産を規定どおりburnする。Courtの個別slashは別の回収であり、新規則では実回収MISAKAの49%が選出内外の適格な発見・立証者、残余51%がburnとなる。各移行の発効条件と旧権利の扱いは[MOE3移行契約](../governance/fractional-position-economics-transition.md)・[BMR1移行契約](../governance/model-retirement-transition.md)に従う。日程は到達目標であり、改訂仕様のnative接続・実媒体検証は未達。
 
+## 11月27日 公開準備実行計画の進捗
+
+### Step 1（Round 22）進行中
+
+- `3859d0c34` は `consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs` を更新。隔離genesisの通常ブロックテンプレートと選択状態のfoldで、測定参照あり・なしの両方について、同一モデルの初回登録、MOE3市場の原子作成、登録者担保lotを照合した。2票のcarrierと3票のNOでは登録・市場が成立せず、期限切れ・kernel不一致の提案は開かれなかった。genesisモデルの停止・解除、登録差分の逆適用、DBのcheckpointからのコールド再起動、再承認時の市場の一意性も確認した。
+- 再現コマンドは下記。終了コード0、2件成功、試験7.31秒、ビルド込み98.08秒。検証終了時のボリューム空きは約10.16 GiB。単一プロセスの隔離fixtureのため、3ピアの状態root照合はStep 5で行う。選択枝の切替を伴うBFT登録のreorg検証は残る。
+
+```sh
+RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
+  --config profile.test.debug=0 --config profile.test.opt-level=0 \
+  --config profile.test.incremental=false \
+  --config profile.test.package.kaspa-consensus-core.opt-level=0 \
+  --config profile.test.package.kaspa-consensus.opt-level=0 \
+  -p kaspa-consensus --features evm --lib common_model_registration -- --test-threads=1
+```
+
+- 既存のBMR1試験バイナリを `target/debug/deps/kaspa_consensus_core-367f1b22de91cccf bmr1 --test-threads=1` で実行。終了コード0、10件成功、試験0.75秒。責任lotの照合、分割回収の算術、廃止審査・保持を確認した。通常の裁定による実元本減額・発見者支払・残差burnと、BFT恒久廃止による実資産の一回消費は残っている。
+- 保存した4ピアTB1の短縮profileでは、旧記録の最大DAAは43、元の検証bond年齢条件は5040 DAA。保存アーカイブ `attempt-c713a284082afdac.tar.gz` のclaim観測も最大DAA 11だった。自然成熟後のEXEC／PANEL share配送とcertificate受理の証跡は未取得。空き容量は実走開始下限の12 GiBを下回る。
+
 ## 11月27日改定　独立Gate C廃止後の実装計画
 
 ### 後発検証者Hの公開判定（11月27日追記）
