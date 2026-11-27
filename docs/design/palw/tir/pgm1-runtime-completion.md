@@ -110,6 +110,8 @@ SmolLM2-135M も 102 入力・8 判断の同一試行で CPU と wgpu の役割�
 
 日本語 Mixtral の実採掘入力（81 入力・8 判断）でも、生成側の下限を 1 MiB にすると転送は 9,336,780,288 から 8,467,171,328 バイト、GPU dispatch は 20,416 から 16,896 回になった。独立 CPU Panel と全記録・Readout が一致し、End と Readout の局所検査資料は下限なしの試行と同一だった。同時負荷下の生成は 253.916 秒、Panel は 170.557 秒。[同一採掘入力の測定結果](../../../evidence/palw/pgm1-common-runtime/wgpu-projection-threshold.json)
 
+SmolLM2-135M の同一採掘入力（102 入力・8 判断）では、Panel の下限を 512 KiB にすると GPU dispatch は 32,809 回から 19,620 回、要求の転送量は 11,593,955,912 バイトから 8,693,229,600 バイトになった。同時負荷下での Panel 再実行は 488.817 秒と 375.442 秒。全記録、Readout、Ticket、End・Readout の開示バイト列が一致した。1 MiB ではこの入力の Panel は全投影を CPU で処理し、GPU 実行を要求する候補試験はその構成を拒否した。[Panel の転送量・helper プロセスのメモリ・開示結果](../../../evidence/palw/pgm1-common-runtime/wgpu-projection-threshold.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。

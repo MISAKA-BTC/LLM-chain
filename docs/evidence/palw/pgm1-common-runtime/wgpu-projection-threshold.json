@@ -224,5 +224,72 @@
       }
     ],
     "ticket": "4f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d"
+  },
+  "framed_dense": {
+    "runtime_sha256": "219416ed74a64e60dce07d18e49acf7d0c57a8b1c0511c14abbd88c4fb3ff8e4",
+    "records_sha256": "3e0e810b3b6eec0730ea76112d2bd9a1647829f46c662933ea29089ec34904c5",
+    "readout_sha256": "e72d3259735553af96cff429ae71eff53c75c7f6ffbaa01a649e379a5bd9ffb1",
+    "jobs_sha256": "646dd2a1bcff0359e54ee6018a2fb9de0ea0e44f99e4925315acbf116be97be3",
+    "producer_seconds": 435.353,
+    "panel_seconds": 375.442,
+    "panel_projection_worker": {
+      "acknowledged_dispatches": 19620,
+      "activation_bytes_omitted": 21346560,
+      "adapter": {
+        "backend": "Metal",
+        "device_type": "IntegratedGpu",
+        "driver": "",
+        "name": "Apple M1 Max"
+      },
+      "below_minimum_projections": 13189,
+      "below_minimum_weight_bytes": 2893086720,
+      "elapsed_us": 142915729,
+      "host_workspace_bytes": 51380224,
+      "kernel_timing": {
+        "p95_upper_ns": 524288,
+        "samples": 307,
+        "total_ns": 21971705
+      },
+      "min_weight_bytes": 524288,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 15975048,
+        "physical_footprint_bytes": 13402760,
+        "resident_bytes": 24264704,
+        "storage_read_bytes": 450560,
+        "storage_write_bytes": 131072,
+        "system_memory_pressure_level": 1
+      },
+      "reply_bytes": 95745600,
+      "request_bytes": 8693229600,
+      "requests": 19620,
+      "shared_pool_capacity_bytes": null,
+      "tile_bytes": 524288
+    },
+    "sampled_readout": {
+      "record": 0,
+      "decision": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 5040,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "opening_sha256": "304ffed56c7c17382fb157f309af2418ad5497b7f584d5996fab24256d1b0fe2",
+      "row_evidence_sha256": "65351c36d0ad9ca3cbaae303e417641316751c7da444448d83f56580d5450c0c",
+      "wrong_ticket_exit": 1,
+      "other_job_exit": null,
+      "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
+      "material_and_check_seconds": 0.014
+    },
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "opening_sha256": "b93f4aacd6e45f64667600ee638b58f20c1022a43695de10105ad3566f647bb2",
+        "material_and_check_seconds": 0.01
+      }
+    ],
+    "ticket": "26d06b9e23f7edd2c7f454947183e557218a735c236520b961c1bac6c59047ed"
   }
 }

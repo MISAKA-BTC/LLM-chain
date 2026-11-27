@@ -179,7 +179,11 @@ def measure(args, work):
         stats = metadata["projection_worker"]
         minimum = getattr(args, role + "_projection_min_weight_bytes") or 0
         require(stats.get("min_weight_bytes", 0) == minimum, f"{role} helper projection threshold differs")
-        require(stats["acknowledged_dispatches"] > 0, f"{role} helper did not execute a projection")
+        if stats["acknowledged_dispatches"] <= 0:
+            skipped = stats.get("below_minimum_projections", 0)
+            detail = (f"{skipped} projections ({stats['below_minimum_weight_bytes']} weight bytes) "
+                      f"ran on CPU below the {minimum}-byte minimum" if skipped else "no eligible projections were dispatched")
+            raise ValueError(f"{role} helper did not execute a projection: {detail}")
 
     check_helper("producer", original)
     producer_kv, producer_weights = original["file_kv"], original.get("weights")
