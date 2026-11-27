@@ -488,7 +488,7 @@ SmolLM2-135M の異なる採掘入力 2 件で、レコード開始から最初�
 
 同じ採掘入力で CPU・Metal を役割別に比較するには、最適化した worker と同じ model・jobs・decoder digest を固定し、上記コマンドを 2 回実行する。1 回目は `--metal-buffer-bytes` で Panel を Metal にし、2 回目はそのフラグを `--producer-metal-buffer-bytes` に替えて生成側を Metal にする。共有投影ページは Metal 側に応じて `--metal-shared-weights` または `--producer-metal-shared-weights` を指定する。両回で重み・KV・投影キャッシュの予算と開示座標を揃える。出力の `positions_per_second` は役割ごとの prefill と decode、`producer_seconds` と `panel_seconds` はそれぞれの worker 起動から公開・終了までの実時間である。
 
-両方の JSON が揃ったら、同じ tools ディレクトリの `python3 compare_decoder_backends.py cpu-producer.json metal-producer.json` で比較する。入力・全 attempt・Court の対象・worker 予算を照合してから、同じ役割における CPU 所要秒数 ÷ Metal 所要秒数、および prefill・decode の速度比を出力する。decode の観測値がゼロなら速度比は未測定になる。
+両方の JSON が揃ったら、同じ tools ディレクトリの `python3 compare_decoder_backends.py cpu-producer.json metal-producer.json` で比較する。入力・全 attempt・各位置を含む全 record のダイジェスト、End と Readout の開示資料のダイジェスト、worker 予算を照合してから、同じ役割における CPU 所要秒数 ÷ Metal 所要秒数、および prefill・decode の速度比を出力する。decode の観測値がゼロなら速度比は未測定になる。
 
 このコマンドの `--producer-weight-bytes` は CPU の descriptor 取得と採掘の両方に適用する。省略時は従来の重み配置を使う。予算は重み配置分であり、プロセス全体の RSS は別に記録する。審査ツールは tokenizer を分割してハッシュ化し、worker の公開 JSON をレコード順に読み、独立 codec で四 Root と Ticket を検査する。Panel の全レコードについて生成側との一致と Court の End 検査を要求する。先頭の Readout 開示用 Trace、ジョブごとの出力要約、公開 JSON の末尾メタデータは保持する。旧配置の JSON は一括読み込みに対応する。独立検証用の `check_decoder_work.py` も、固定済み digest とともに `--descriptor <describe-decoder の JSON>` を指定すると、同じ経路で検査し、末尾の descriptor まで照合する。
 

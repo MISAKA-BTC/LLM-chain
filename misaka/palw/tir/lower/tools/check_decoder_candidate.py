@@ -71,7 +71,8 @@ def check_terminal(checker, description, record, index, spec, work):
     require(result.split() == [record["work"]["stop"], str(len(generated)), str(generated[-1])],
             f"record {index}: Court terminal differs from replay")
     return {"record": index, "stop": record["work"]["stop"], "answer_length": len(generated),
-            "opening_bytes": path.stat().st_size, "material_and_check_seconds": round(time.monotonic() - start, 3)}
+            "opening_bytes": path.stat().st_size, "opening_sha256": file_hash(path),
+            "material_and_check_seconds": round(time.monotonic() - start, 3)}
 
 
 def readout_coordinate(value):
@@ -135,6 +136,8 @@ def measure(args, work):
     attempts, record_hashes = [], []
     position = tile = None
 
+    batch_records_hash = hashlib.sha256()
+
     def capture_producer(index, record):
         nonlocal position, tile
         if index == selected:
@@ -144,6 +147,7 @@ def measure(args, work):
         attempts.append({"attempt": record["attempt"], "input_tokens": len(record["input_ids"]),
                          "output_ids": record["generated"], "work": record["work"]})
         record_hashes.append(record_digest(record))
+        batch_records_hash.update(record_hashes[-1])
 
     original = check_report(producer / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, capture_producer)
     producer_kv, producer_weights = original["file_kv"], original.get("weights")
@@ -229,11 +233,12 @@ def measure(args, work):
         "published_storage": storage,
         "sampled_readout": {"record": selected, "decision": decision, "position": position, "first_lane": lane, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
+                            "opening_sha256": file_hash(opening), "row_evidence_sha256": file_hash(row),
                             "wrong_ticket_exit": refusal.returncode, "other_job_exit": other_job_exit, "checker_sha256": checker_hash,
                             "material_and_check_seconds": round(court_seconds, 3)},
         "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
         "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],
-        "readout_sha256": readout_sha256, "core_readout": core_readout, "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
+        "records_sha256": batch_records_hash.hexdigest(), "readout_sha256": readout_sha256, "core_readout": core_readout, "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
         "positions_per_second": {role: {"prefill": metadata["prefill_positions_per_s"], "decode": metadata["decode_positions_per_s"]}
                                  for role, metadata in (("producer", original), ("panel", replay))},
         "producer_metal": original.get("metal"), "producer_weights": producer_weights, "panel_weights": replay["weights"], "panel_metal": replay.get("metal"),

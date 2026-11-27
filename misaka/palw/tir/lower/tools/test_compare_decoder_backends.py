@@ -5,7 +5,7 @@ from compare_decoder_backends import compare
 
 def trial(metal_role):
     data = {k: "fixed" for k in ("artifact_sha256", "runtime_sha256", "tokenizer_sha256",
-                                 "jobs_sha256", "frame_sha256", "readout_sha256")}
+                                 "jobs_sha256", "frame_sha256", "records_sha256", "readout_sha256")}
     data.update(decoder_spec={"digest": "fixed"}, worker_limits={"kv_disk_bytes": 1024},
                 attempts=[{"ticket": "ticket"}], published_storage={}, positions_per_second={},
                 sampled_readout={"position": 1, "material_and_check_seconds": 1},
@@ -43,3 +43,16 @@ class CompareBackends(unittest.TestCase):
         metal["attempts"][0]["ticket"] = "different"
         with self.assertRaisesRegex(ValueError, "attempts"):
             compare(trial("panel"), metal)
+
+    def test_changed_complete_trace_or_local_evidence(self):
+        for field in ("records_sha256", "end", "readout"):
+            with self.subTest(field=field):
+                metal = trial("producer")
+                if field == "records_sha256":
+                    metal[field] = "different"
+                elif field == "end":
+                    metal["terminal_checks"][0]["opening_sha256"] = "different"
+                else:
+                    metal["sampled_readout"]["row_evidence_sha256"] = "different"
+                with self.assertRaises(ValueError):
+                    compare(trial("panel"), metal)

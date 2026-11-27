@@ -15,7 +15,7 @@ def check_scope(trial, key):
 
 def compare(cpu_producer, metal_producer):
     for key in ("decoder_spec", "artifact_sha256", "runtime_sha256", "tokenizer_sha256", "jobs_sha256", "frame_sha256",
-                "readout_sha256", "attempts", "worker_limits"):
+                "readout_sha256", "records_sha256", "attempts", "worker_limits"):
         require(same_json(cpu_producer[key], metal_producer[key]), f"different {key}")
     require(cpu_producer["attempts"], "empty trial")
     # Compare the scope of the local checks. Execution times naturally vary.
@@ -48,7 +48,7 @@ def compare(cpu_producer, metal_producer):
                        "metal_buffer_budget_bytes": metal["buffer_budget_bytes"]}
     return {"decoder": cpu_producer["decoder_spec"]["digest"], "jobs_sha256": cpu_producer["jobs_sha256"],
             "runtime_sha256": cpu_producer["runtime_sha256"], "readout_sha256": cpu_producer["readout_sha256"],
-            "records": len(cpu_producer["attempts"]), "roles": roles}
+            "records_sha256": cpu_producer["records_sha256"], "records": len(cpu_producer["attempts"]), "roles": roles}
 
 
 if __name__ == "__main__":
