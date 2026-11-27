@@ -390,6 +390,13 @@ impl PalwChainStateV2 {
         RecoveryPlan::open(judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
 
+    /// The exact BMR1 lot pledged by this verifier to this claim.
+    pub fn bmr1_gate_c_lot(&self, claim: Hash64, verifier: PalwBondKeyV2) -> Option<Lot> {
+        let (bond, index) = self.kernel_route.as_ref()?.aux_row(TABLE, &Duty::GateCAttestor.key(claim, verifier))?;
+        let lot = self.bmr1_lot(bond, index)?;
+        (bond == verifier && lot.funding == bond && lot.index == index && lot.purpose == Purpose::GateC).then_some(lot)
+    }
+
     pub fn bmr1_registrant_lot(&self, model: Hash64) -> Option<Lot> {
         let (bond, index) = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'J', &model.as_bytes()))?;
         self.bmr1_lot(bond, index)
