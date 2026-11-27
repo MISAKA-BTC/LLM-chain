@@ -344,6 +344,12 @@ of the body. The result reports `spool_shares_retained_records` and charges
 the file's allocation once under retention. An incomplete generation is
 discarded if the checksum fails. [Retained body storage comparison](../../../evidence/palw/pgm1-qf1-runtime/retained-body-spool.json)
 
+Each retained digest level stores the prefix covering real leaves and the final
+right sibling when needed. The root is retained as well. The tree builder hashes
+all canonical padding to derive the same root. Level names and digest offsets
+stay readable by existing model-free opening tools.
+[Padding storage and reader compatibility](../../../evidence/palw/pgm1-qf1-runtime/retained-padding.json)
+
 The `trace` command reports three monotonic wall-clock measurements in its
 result. They can be collected with progress logging disabled.
 

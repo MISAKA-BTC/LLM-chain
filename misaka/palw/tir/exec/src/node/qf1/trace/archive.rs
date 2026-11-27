@@ -37,6 +37,18 @@ struct Shape {
     total: u64,
 }
 
+// Openings are only requested for real leaves. At a given height they can
+// reference the prefix covering those leaves plus its final right sibling.
+// Keep the original level offsets so previously shipped readers still work.
+fn retained_nodes(count: u64, height: u32) -> u64 {
+    let width = 1u64 << height;
+    if width >= count {
+        1
+    } else {
+        count.div_ceil(width).next_multiple_of(2)
+    }
+}
+
 impl Shape {
     fn new(body: u64, chunks: u32, count: u64) -> Result<Self, &'static str> {
         if count == 0 {
@@ -44,7 +56,8 @@ impl Shape {
         }
         let records = body.checked_add(18 + 84 * u64::from(chunks) + END_BYTES).ok_or("TRACE records overflow")?;
         let padded = count.checked_next_power_of_two().ok_or("TRACE index overflow")?;
-        let total = u128::from(records) + 8 * u128::from(count) + (2 * u128::from(padded) - 1) * 64 + u128::from(MANIFEST_BYTES);
+        let nodes: u128 = (0..=padded.ilog2()).map(|h| u128::from(retained_nodes(count, h))).sum();
+        let total = u128::from(records) + 8 * u128::from(count) + nodes * 64 + u128::from(MANIFEST_BYTES);
         Ok(Self { records, padded, total: u64::try_from(total).map_err(|_| "TRACE archive size overflow")? })
     }
 }
@@ -163,7 +176,7 @@ impl Writer {
         let mut levels = Vec::new();
         for h in 0..=plan.padded.ilog2() {
             control.check().map_err(io::Error::other)?;
-            levels.push(Output::new(&dir.path().join(format!("level-{h}")), (plan.padded >> h) * 64)?);
+            levels.push(Output::new(&dir.path().join(format!("level-{h}")), retained_nodes(plan.count, h) * 64)?);
         }
         Ok(Self {
             dir,
@@ -245,7 +258,19 @@ impl Writer {
         tree: TreeBuilder<4>,
         control: &RunControl,
     ) -> Result<(TreeRoot, [Vec<[u8; 64]>; 4]), String> {
-        let result = tree.finish_with_check(|h, i, d| self.node(h, i, d), || control.check())?;
+        let count = self.offsets.used / 8;
+        if count == 0 {
+            return Err("empty retained TRACE".into());
+        }
+        let limits: Vec<_> = (0..=count.next_power_of_two().ilog2()).map(|h| retained_nodes(count, h)).collect();
+        let result = tree.finish_with_check(
+            |h, i, d| {
+                if i < limits[h as usize] {
+                    self.node(h, i, d);
+                }
+            },
+            || control.check(),
+        )?;
         if self.failed {
             return Err("QF1 retained digest write failed".into());
         }
@@ -277,7 +302,7 @@ impl Writer {
         self.offsets.seal(&mut usage)?;
         for (h, level) in self.levels.into_iter().enumerate() {
             control.check().map_err(io::Error::other)?;
-            let expected = (padded >> h) * 64;
+            let expected = if h <= padded.ilog2() as usize { retained_nodes(count, h as u32) * 64 } else { 0 };
             if level.used != expected {
                 return Err(io::Error::other("TRACE level length mismatch"));
             }
@@ -444,5 +469,22 @@ impl RetainedOriginal {
             return Err(io::Error::other("retained value differs from Original"));
         }
         Ok(TraceOpening { index, record, siblings })
+    }
+}
+
+#[cfg(test)]
+mod padding_tests {
+    use super::retained_nodes;
+
+    #[test]
+    fn retained_prefix_covers_exactly_all_addressable_siblings() {
+        for count in 1..=257u64 {
+            let depth = count.next_power_of_two().ilog2();
+            for h in 0..depth {
+                let highest_sibling = (0..count).map(|i| (i >> h) ^ 1).max().unwrap();
+                assert_eq!(retained_nodes(count, h), highest_sibling + 1);
+            }
+            assert_eq!(retained_nodes(count, depth), 1);
+        }
     }
 }

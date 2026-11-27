@@ -1,0 +1,31 @@
+{
+  "reference": "three-decisions.json",
+  "previous_commit": "5cb7dc55a",
+  "trace_count": 76922,
+  "ticket_hex": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+  "retained_files": {
+    "allocated_bytes_after_seal": 23031808,
+    "logical_bytes": 22974040
+  },
+  "previous_retained_files": {
+    "allocated_bytes_after_seal": 29937664,
+    "logical_bytes": 29904216
+  },
+  "verified_trace_indices_with_previous_and_current_reader": [
+    0,
+    1,
+    32768,
+    65535,
+    65536,
+    76920,
+    76921
+  ],
+  "capacity_prompt_8192_limit_1": {
+    "previous_bytes": 58159475740,
+    "current_bytes": 41986563868
+  },
+  "capacity_prompt_7169_limit_1024": {
+    "previous_bytes": 58873928802,
+    "current_bytes": 43030210530
+  }
+}
