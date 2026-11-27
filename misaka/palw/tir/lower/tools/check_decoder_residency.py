@@ -1132,7 +1132,10 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     short = work / "truncated-target-readout"
     short.write_bytes((scored / "readout.i32le").read_bytes()[:-1])
     truncated = [short if v == scored / "readout.i32le" else v for v in export_args]
-    for args in (export_args, [*truncated, "--fixed-target", target]):
+    malformed_jobs = work / "trailing-jobs"
+    malformed_jobs.write_bytes(jobs.read_bytes() + b"!")
+    malformed = [malformed_jobs if v == jobs else v for v in export_args]
+    for args in (export_args, [*truncated, "--fixed-target", target], [*malformed, "--fixed-target", target]):
         failure = subprocess.run(args, capture_output=True)
         assert failure.returncode == 1 and failure.stdout == b""
     for value, hits in ((0, 0), (1 << 256, 2)):

@@ -545,6 +545,8 @@ python3 -B "$tools/check_decoder_work.py" producer/report.json jobs.json produce
   --descriptor descriptor.json --measure-readout
 ```
 
+候補試験と四 Root の独立検査は、固定ジョブファイルを 1 件ずつ読み、同じ順序の提出レコードに対応付ける。合成した 8,192 件（各 512 token）の入力読み取り単体では、全 attempt と全 token ID の digest が一致し、M1 Max で最大 RSS は一括読み込みの 248,840,192 B から 20,692,992 B になった。重複検査用の attempt 集合や候補試験の測定記録は件数に応じて増える。[入力読み取りの測定条件](../../../evidence/palw/pgm1-common-runtime/streamed-job-inputs.json)
+
 固定済みジョブから閾値を満たす試行を取り出すには、Miner の提出物を次のコマンドで検査する。全件の Input・Answer・Readout・Trace の Root、Ticket、停止理由、target 判定と末尾までの Readout を照合した後、`Ticket < target` の試行を元の順序で JSON に返す。各候補の元番号・attempt・work を、指定した decoder・target とともに Panel の割り当てに使える。末尾の破損を検出した場合も途中の候補は出力しない。チェーンの claim 受付と受賞は後続の結合試験で確認する。
 
 ```sh

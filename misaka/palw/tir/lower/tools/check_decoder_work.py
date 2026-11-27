@@ -153,14 +153,13 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
     spec = check_descriptor(desc, expected_spec)
     frame, eos = desc["attempt_frame"], desc["eos"]
     seen = set()
-    require(jobs["records"], "empty job batch")
     decision_rows = 0
     for index, (rec, job) in enumerate(zip(report["records"], jobs["records"], strict=True)):
         text = job["attempt"]
         attempt = bytes.fromhex(text)
         require(len(attempt) == 32 and attempt.hex() == text and rec["attempt"] == text, "attempt mismatch")
-        require(text not in seen, "duplicate attempt")
-        seen.add(text)
+        require(attempt not in seen, "duplicate attempt")
+        seen.add(attempt)
         ids = framed_input(frame, text, job["input_ids"])
         require(same_json(rec["job_input_ids"], job["input_ids"]) and same_json(rec["input_ids"], ids), "framed input mismatch")
         y, limit, width = rec["generated"], desc["max_new_tokens"], desc["width"]
@@ -188,6 +187,7 @@ def check(report, jobs, stream, expected_spec, fixed_target=None, readout_hash=N
             expected_work.update(fixed_target_decimal=str(threshold), ticket_meets_target=winner)
         check_work_fields(rec["work"], expected_work, index, text)
         decision_rows += len(y)
+    require(seen, "empty job batch")
     require(not stream.read(1), "trailing Readout")
     if "readout" in report:
         check_readout_metadata(report["readout"], desc, decision_rows)
@@ -259,6 +259,8 @@ def check_report(path, description, jobs, rows, spec, fixed_target=None, observe
             if observe is not None:
                 observe(index, record)
 
+    if isinstance(jobs, Path):
+        jobs = {"records": DecoderReport(jobs).records()}
     with rows.open("rb") as stream:
         decision_rows = check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target, readout_hash)
     require(same_json(reader.metadata["decoder_spec"], description), "reported decoder descriptor mismatch")
@@ -270,10 +272,11 @@ def write_target_candidates(report, description, jobs, rows, spec, target, outpu
     require(target is not None, "candidate export requires an independent fixed target")
     # Hold the export until the last work record, raw row and metadata have passed verification.
     with tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", max_size=1 << 20) as pending:
-        count = 0
+        count = checked = 0
 
         def capture(index, record):
-            nonlocal count
+            nonlocal count, checked
+            checked += 1
             work = record["work"]
             if work["ticket_meets_target"]:
                 if count:
@@ -283,7 +286,7 @@ def write_target_candidates(report, description, jobs, rows, spec, target, outpu
 
         check_report(report, description, jobs, rows, spec, target, observe=capture)
         output.write('{"decoder": ' + json.dumps(spec) + ', "fixed_target": ' + json.dumps(target.lower()))
-        output.write(f', "checked_records": {len(jobs["records"])}, "candidate_count": {count}, "candidates": [')
+        output.write(f', "checked_records": {checked}, "candidate_count": {count}, "candidates": [')
         pending.seek(0)
         shutil.copyfileobj(pending, output)
         output.write("]}\n")
@@ -301,7 +304,6 @@ if __name__ == "__main__":
     modes.add_argument("--measure-readout", action="store_true", help="report byte-identical complete Readouts across verified attempts as JSON")
     a = parser.parse_args()
     try:
-        jobs = json.loads(a.jobs.read_bytes())
         attempts = []
         verified_hash = hashlib.sha256() if a.measure_readout else None
 
@@ -310,9 +312,9 @@ if __name__ == "__main__":
 
         description = json.loads(a.descriptor.read_bytes()) if a.descriptor is not None else None
         if a.target_candidates:
-            write_target_candidates(a.report, description, jobs, a.readout, a.expected_spec, a.fixed_target, sys.stdout)
+            write_target_candidates(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target, sys.stdout)
             sys.exit(0)
-        metadata = check_report(a.report, description, jobs, a.readout, a.expected_spec, a.fixed_target,
+        metadata = check_report(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target,
                                 capture if a.measure_readout else None, verified_hash)
         if a.measure_readout:
             whole, sample = measure_readout(a.readout, attempts, metadata["decoder_spec"]["width"])

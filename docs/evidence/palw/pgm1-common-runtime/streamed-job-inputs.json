@@ -1,0 +1,19 @@
+{
+  "scope": "Job-list decoding only, synthetic distinct assignments on M1 Max. Same Python interpreter and digest over all attempt bytes and token IDs. Excludes inference, report checking and optional per-attempt summaries.",
+  "records": 8192,
+  "input_tokens_per_record": 512,
+  "job_file_bytes": 24505613,
+  "jobs_sha256": "4c28f95bb9bf62ff1b16ce9d70d0ba3a8f05602419fc5980c89fdd0e2fc7044d",
+  "decoded_digest": "16f39605d584f551d8af7bfbf391a96e546c37353a0d46fa3bf8d5af23b28fc0",
+  "python": "3.14.6",
+  "measurements": {
+    "streamed": {
+      "seconds": 0.366,
+      "peak_rss_bytes": 20692992
+    },
+    "resident": {
+      "seconds": 0.397,
+      "peak_rss_bytes": 248840192
+    }
+  }
+}

@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from check_decoder_work import check_report, measure_readout, require
+from decoder_report import DecoderReport
 from measure_worker import measure_worker
 from export_ticket_tile import export, export_end, export_readout
 
@@ -121,7 +122,8 @@ def measure(args, work, court_directory=None):
     frame = work / "frame.json"
     shutil.copyfile(args.jobs, jobs)
     shutil.copyfile(args.frame, frame)
-    fixed_jobs = json.loads(jobs.read_bytes())
+    jobs_hash = file_hash(jobs)
+    job_count = sum(1 for _ in DecoderReport(jobs).records())
     runtime = args.runtime.resolve(strict=True)
     model = args.artifact.resolve(strict=True)
     model_hash = file_hash(model)
@@ -162,7 +164,7 @@ def measure(args, work, court_directory=None):
     if args.producer_output_bytes is not None:
         producer_options += ["--output-budget-bytes", str(args.producer_output_bytes)]
     selected, decision, lane = args.readout_sample
-    require(selected < len(fixed_jobs["records"]) and decision < args.limit and lane < description["width"],
+    require(selected < job_count and decision < args.limit and lane < description["width"],
             "Readout sample outside the job batch, generation limit or model width")
     producer_options += projection_flags["producer"]
     producer_usage = measure_worker([*common, *producer_options, "--prompts", jobs, "--publish-job", producer])
@@ -183,7 +185,7 @@ def measure(args, work, court_directory=None):
         record_hashes.append(record_digest(record))
         batch_records_hash.update(record_hashes[-1])
 
-    original = check_report(producer / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, capture_producer)
+    original = check_report(producer / "report.json", description, jobs, rows, args.spec, args.fixed_target, capture_producer)
     def check_helper(role, metadata):
         if role not in helper_hashes:
             return
@@ -231,7 +233,7 @@ def measure(args, work, court_directory=None):
 
     # The replay worker compares each row to the submission and publishes its verified report.
     verified_hash = hashlib.sha256()
-    replay = check_report(panel / "report.json", description, fixed_jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
+    replay = check_report(panel / "report.json", description, jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
     for role, metadata in (("producer", original), ("panel", replay)):
         if args.host_pool_bytes is not None:
             host = metadata["host_placement"]
@@ -288,10 +290,11 @@ def measure(args, work, court_directory=None):
         require(None not in charges and sum(charges) <= args.retained_pool_bytes, "retained payload charge missing or over capacity")
     readout_sha256, core_readout = measure_readout(rows, attempts, description["width"])
     require(readout_sha256 == verified_hash.hexdigest(), "Readout changed after Panel verification")
+    require(file_hash(jobs) == jobs_hash, "assigned jobs changed during trial")
     return {
         "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
         "artifact_sha256": model_hash, "runtime_sha256": binary_hash, "tokenizer_sha256": tokenizer_sha256,
-        "jobs_sha256": file_hash(jobs), "frame_sha256": file_hash(frame), "decoder_spec": description,
+        "jobs_sha256": jobs_hash, "frame_sha256": file_hash(frame), "decoder_spec": description,
         "worker_limits": {**placement_limits, "kv_host_bytes": args.kv_host_bytes, "kv_disk_bytes": args.kv_disk_bytes,
                           "deadline_ms": args.deadline_ms, "retained_pool_bytes": args.retained_pool_bytes,
                           "rayon_num_threads": os.environ.get("RAYON_NUM_THREADS"), "record_resources": args.record_resources},
