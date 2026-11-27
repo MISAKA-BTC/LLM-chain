@@ -211,6 +211,8 @@ def check_greedy_fixture(binaries, work, artifact, products, generate, replay_ar
         item = invalid["records"][0]
         if field == "trace_positions":
             item[field][position]["root"] = "00" * 64
+        elif field == "position_type":
+            item["trace_positions"][position]["position"] = float(position)
         elif field == "input_ids":
             item[field][0] ^= 1
         else:
@@ -451,6 +453,15 @@ def check_history_fixture(binaries, work, artifact, products, generate, replay_a
             native = binaries / checker
             checked = history_dispute(report, multi, located, artifact, native, q[:3], bundle, directory)
             assert checked["status"] == "contradiction" and checked["coordinates"]["lane"] == lane
+            # Missing dependencies at a shared earlier position can be requested from the Panel.
+            key = coords[0]
+            def omit(source):
+                return dict(source, trace_openings=[e for e in source["trace_openings"] if (e["position"], e["index"]) != key])
+            with tempfile.TemporaryDirectory(dir=work) as tmp:
+                dest = Path(tmp) / "incomplete.zip"
+                missing = history_dispute(omit(report), omit(multi), located, artifact, native, q[:3], dest, Path(tmp), panel_record=0)
+                assert missing["missing"] == [f"0,{key[0]},{key[1]}"] and not dest.exists()
+                assert missing["panel_open_coordinates"] == (missing["missing"] if key[0] != pos else [])
             verify = [sys.executable, "-B", Path(__file__).with_name("check_decoder_decision_dispute.py"), "verify",
                       bundle, native, spec, q[1]]
             assert subprocess.run([*verify, q[2]], capture_output=True).returncode == 2
@@ -462,6 +473,13 @@ def check_history_fixture(binaries, work, artifact, products, generate, replay_a
         assert run(*cmd, should_pass=False).returncode == 1
         paths[0].unlink()
         assert paths[0].name in run(*cmd, should_pass=False).stderr
+        pending = work / "missing-history.params"
+        prepare = [checker, "prepare-history-used", artifact, desc["max_new_tokens"], "none", frame, *q, tile_dir, pending]
+        refusal = run(*prepare, should_pass=False)
+        assert refusal.returncode == 3 and list(map(int, refusal.stdout.split())) == list(coords[0]) and not pending.exists()
+        paths[0].write_bytes(b"truncated")
+        corrupt = run(*prepare, should_pass=False)
+        assert corrupt.returncode == 1 and not corrupt.stdout and not pending.exists()
 
 
 def check_expert_fixture(work, artifact, products, generate, replay_args, run):

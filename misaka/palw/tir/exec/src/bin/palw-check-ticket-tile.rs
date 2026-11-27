@@ -22,8 +22,12 @@ fn hex<const N: usize>(s: &str) -> Result<[u8; N], String> {
 }
 
 fn read(path: &str, max: usize) -> Result<Vec<u8>, String> {
+    read_bounded(std::fs::File::open(path).map_err(|e| e.to_string())?, max)
+}
+
+fn read_bounded(file: std::fs::File, max: usize) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
-    std::fs::File::open(path).and_then(|f| f.take(max as u64 + 1).read_to_end(&mut data)).map_err(|e| e.to_string())?;
+    file.take(max as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
     if data.len() > max {
         return Err("opening exceeds byte budget".into());
     }
@@ -72,7 +76,7 @@ fn history_request(spec: &str, pos: &str, layer: &str, node: &str, lane: &str) -
         lane: lane.parse().map_err(|_| "lane")?,
     })
 }
-fn tile_loader(path: &str) -> Result<impl FnMut(u32, u32) -> Result<Vec<u8>, String> + '_, String> {
+fn tile_loader(path: &str) -> Result<impl FnMut(u32, u32) -> Result<Option<Vec<u8>>, String> + '_, String> {
     let mut packed = std::collections::BTreeMap::new();
     let directory = Path::new(path).is_dir();
     if !directory {
@@ -102,10 +106,13 @@ fn tile_loader(path: &str) -> Result<impl FnMut(u32, u32) -> Result<Vec<u8>, Str
     Ok(move |pos, index| {
         let name = format!("{pos}-{index}.bin");
         if directory {
-            read(Path::new(path).join(&name).to_str().ok_or("opening path")?, MAX_TICKET_TILE_BYTES)
-                .map_err(|e| format!("{name}: {e}"))
+            match std::fs::File::open(Path::new(path).join(&name)) {
+                Ok(file) => read_bounded(file, MAX_TICKET_TILE_BYTES).map(Some).map_err(|e| format!("{name}: {e}")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("{name}: {e}")),
+            }
         } else {
-            packed.get(&(pos, index)).cloned().ok_or_else(|| format!("missing {name}"))
+            Ok(packed.get(&(pos, index)).cloned())
         }
     })
 }
@@ -157,6 +164,7 @@ fn run() -> Result<std::process::ExitCode, String> {
             q.ticket = hex(ticket)?;
             let mut load = tile_loader(dir)?;
             let mut used = std::collections::BTreeSet::new();
+            let mut missing = None;
             let data = history::prepare(
                 &CourtWeightFile::open(Path::new(model))?,
                 limit.parse().map_err(|_| "limit")?,
@@ -164,12 +172,19 @@ fn run() -> Result<std::process::ExitCode, String> {
                 &read(frame, MAX_COURT_BYTES)?,
                 &q,
                 &mut |p, i| {
-                    let data = load(p, i)?;
+                    let data = load(p, i)?.ok_or_else(|| {
+                        missing = Some((p, i));
+                        format!("missing {p}-{i}.bin")
+                    })?;
                     used.insert((p, i));
                     Ok(data)
                 },
-            )?;
-            write_material(out, &data)?;
+            );
+            if mode == "prepare-history-used" && let Some((p, i)) = missing {
+                println!("{p} {i}");
+                return Ok(std::process::ExitCode::from(3));
+            }
+            write_material(out, &data?)?;
             if mode == "prepare-history-used" {
                 for (p, i) in used {
                     println!("{p} {i}");
@@ -181,7 +196,10 @@ fn run() -> Result<std::process::ExitCode, String> {
             let mut q = history_request(spec, pos, layer, node, lane)?;
             q.attempt = hex(attempt)?;
             q.ticket = hex(ticket)?;
-            let (computed, recorded) = history::check(&read(params, MAX_COURT_BYTES)?, &q, &mut tile_loader(dir)?)?;
+            let mut load = tile_loader(dir)?;
+            let (computed, recorded) = history::check(&read(params, MAX_COURT_BYTES)?, &q, &mut |p, i| {
+                load(p, i)?.ok_or_else(|| format!("missing {p}-{i}.bin"))
+            })?;
             println!("lane {lane} computed {computed} recorded {recorded}");
             return Ok(std::process::ExitCode::from(if computed == recorded { 0 } else { 2 }));
         }
@@ -347,7 +365,7 @@ fn run() -> Result<std::process::ExitCode, String> {
             "  history-targets PROGRAM DIGEST LAYER (target node and vector width)\n",
             "  history-indices PROGRAM DIGEST POSITION LAYER NODE LANE (preview, output last)\n",
             "  prepare-history MODEL LIMIT EOS|none FRAME DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES PARAMS\n",
-            "  prepare-history-used takes the same arguments and lists the input tiles actually read.\n",
+            "  prepare-history-used takes the same arguments and lists the input tiles actually read. Exit 3 reports the missing position and index on stdout.\n",
             "  check-history PARAMS DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES\n",
             "  layer-vectors PROGRAM DIGEST LAYER lists INPUT_NODE OUTPUT_NODE OUTPUT_WIDTH candidates.\n",
             "  layer-indices, prepare-layer, check-layer take LAYER INPUT_NODE OUTPUT_NODE before the corresponding projection arguments. Targets use zero-based lanes.\n",

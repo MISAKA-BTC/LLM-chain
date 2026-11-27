@@ -412,6 +412,8 @@ target/debug/palw-check-ticket-tile check-history params.bin "$digest" "$attempt
 
 座標の事前計画は外部入力にゼロを仮置きする。データ依存のアドレスが変わった場合、準備・検査は必要な位置とタイル番号を返して停止する。両方とも数値を得る経路では実際の重みと認証済みの開示を要求する。上限は入力 512 タイル、出力 1 タイル、評価 131,072 要素・131,072 reduction terms。重み資料は最大 16 片・1 MiB。履歴窓と計算予算に収まる争点を扱う。過去位置の K・V を生成した算術は、その元位置で別途争う。
 
+履歴資料を要求する `prepare-history-used` は、入力タイルが未提出の場合に終了値 3 と不足した位置・index を返す。壊れたタイルや Ticket 不一致は終了値 1 となる。局所化ツールは不足分を列挙し、単独 Panel から取得できる位置は `panel_open_coordinates` にも示す。SmolLM2-135M と日本語 Mixtral で欠落と破損を区別し、正常資料の補充後に元のパラメータ資料と全バイトが一致することを確認した。[実モデルでの再取得試験](../../../evidence/palw/pgm1-common-runtime/history-opening-retry.json)
+
 M1 Max の実重みで第 2 層・最初の生成位置の文脈ベクトルの lane 13 を検査した。SmolLM2 は位置 101 で 206 タイル、Mixtral は位置 80 で 246 タイルを各 1 回の Metal 再実行から開いた。元の整数値は 1440 と 4299。位置 0 の V の指定 lane を変更し、出力を維持して位置 Root・Trace Root・Ticket と全開示を再構成すると、再計算値は 1437 と 4284 になり、両方で矛盾を検出した。出力だけの変更も検出した。16 位置窓の小規模試験では窓を超えた位置の再計算と、別位置の真正な開示・欠落・壊れた一括資料の拒否を確認した。[実モデルの値・Tile 件数・費用・各 Ticket](../../../evidence/palw/pgm1-common-runtime/attention-history-court.json)
 
 履歴資料をまとめて取り出すときは、選択した全位置への Merkle 経路を Trace 1 回の走査で作る。争点の claim を別に指定した場合は対象位置ごとに Panel との commitment の一致を確認する。学習済み Dense の 102 位置・206 タイルで資料生成が 28.2 ms から 1.2 ms、日本語 MoE の 81 位置・246 タイルで 18.9 ms から 1.3 ms になった。レポート読込後の梱包のみの中央値。正常・出力改変・過去位置の値の改変で、両モデルとも従来資料と全バイトが一致し、独立した局所検査器が各改変を検出した。[計測値と局所判定](../../../evidence/palw/pgm1-common-runtime/batched-history-export.json)

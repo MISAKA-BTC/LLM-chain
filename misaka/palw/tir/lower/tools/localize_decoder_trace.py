@@ -4,14 +4,13 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import struct
 import subprocess
 import tempfile
 import zipfile
 
 from decoder_report import panel_report, selected_report
-from check_decoder_work import check_descriptor, require
+from check_decoder_work import check_descriptor, require, same_json
 from export_ticket_tile import export, export_logit_program, export_position_token, export_readout, export_record_tiles, export_prefix, find_opening, position_prefixes, select_opening, tile_suffix
 
 
@@ -257,7 +256,7 @@ def post_dispute(claim, result, artifact, checker, pins, output, directory):
     return dict(status="contradiction", stage=stage, coordinates=coordinates, court_result=checked.stdout.strip())
 
 
-def history_dispute(claim, panel, result, artifact, checker, pins, output, directory):
+def history_dispute(claim, panel, result, artifact, checker, pins, output, directory, *, panel_record=None):
     """Use the first changed numerical lane to plan or check a decoder-layer operation."""
     record, pos, index = map(int, result["coordinate"].split(","))
     layer, node, lane = changed_lane(result)
@@ -283,12 +282,20 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
         keyed = {(e["position"], e["index"]): e for e in entries}
         require(len(keyed) == len(entries), "duplicate numerical opening")
         by_role.append(keyed)
-    available = {key: entry for key, entry in by_role[1].items()
-                 if 0 <= key[0] < min(map(len, traces)) and traces[0][key[0]] == traces[1][key[0]]}
+    def shared_position(p):
+        return 0 <= p < min(map(len, traces)) and same_json(traces[0][p], traces[1][p])
+
+    def missing_coordinates(keys):
+        fields = {"missing": [f"{record},{p},{i}" for p, i in keys]}
+        if panel_record is not None:
+            fields["panel_open_coordinates"] = [f"{panel_record},{p},{i}" for p, i in keys if shared_position(p)]
+        return fields
+
+    available = {key: entry for key, entry in by_role[1].items() if shared_position(key[0])}
     available.update(by_role[0])
     if output is None:
-        missing = [f"{record},{p},{i}" for p, i in needed if (p, i) not in available]
-        return dict(status="preview", coordinates=coordinates, missing=missing, preview_openings=len(needed))
+        missing = [key for key in needed if key not in available]
+        return dict(status="preview", coordinates=coordinates, preview_openings=len(needed), **missing_coordinates(missing))
     desc = claim["decoder_spec"]
     frame, tiles, params = (directory / name for name in ("frame.bin", "tiles.bin", "params.bin"))
     frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
@@ -301,12 +308,12 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     command = [checker, "prepare-history-used", artifact, str(desc["max_new_tokens"]), "none" if desc["eos"] is None else str(desc["eos"]),
                frame, *pins, *selector, tile_dir, params]
     prepared = subprocess.run(command, capture_output=True, text=True)
-    if prepared.returncode:
-        missing = re.search(r"(?<![0-9])([0-9]+)-([0-9]+)\.bin:", prepared.stderr)
-        if missing and tuple(map(int, missing.groups())) not in available:
-            return dict(status="claim-openings-required", coordinates=coordinates,
-                        missing=[f"{record},{missing[1]},{missing[2]}"])
-        raise ValueError(prepared.stderr.strip() or "cannot prepare layer material")
+    if prepared.returncode == 3:
+        p, i = map(int, prepared.stdout.split())
+        require(0 <= p < len(traces[0]) and 0 <= i < traces[0][p]["tiles"] and (p, i) not in available,
+                "invalid missing history opening coordinate")
+        return dict(status="claim-openings-required", coordinates=coordinates, **missing_coordinates([(p, i)]))
+    require(prepared.returncode == 0, prepared.stderr.strip() or "cannot prepare layer material")
     used = {tuple(map(int, row.split())) for row in prepared.stdout.splitlines()}
     used.add((pos, index))
     require(0 < len(used) <= 513 and used <= available.keys(), "invalid prepared dependency list")
@@ -318,14 +325,14 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     return dict(status="contradiction", coordinates=coordinates, opening_count=len(collected), court_result=checked.stdout.strip())
 
 
-def arithmetic_dispute(claim, panel, result, artifact, checker, pins, output, directory):
+def arithmetic_dispute(claim, panel, result, artifact, checker, pins, output, directory, *, panel_record=None):
     # The numerical tile header has already been opened against the caller's Ticket.
     tile = bytes.fromhex(result["claim_tile_hex"])
     require(len(tile) >= 20, "truncated numerical header")
     slot = struct.unpack_from("<I", tile, 4)[0]
     layer, node = struct.unpack_from("<HH", tile, 9)
     if layer != 65535:
-        return history_dispute(claim, panel, result, artifact, checker, pins, output, directory)
+        return history_dispute(claim, panel, result, artifact, checker, pins, output, directory, panel_record=panel_record)
     # The pre-block starts at slot zero. Post slots follow all earlier schedule occurrences.
     if slot == node:
         return pre_carry_dispute(claim, result["coordinate"], artifact, checker, pins, output, directory)
@@ -371,7 +378,8 @@ if __name__ == "__main__":
                 pins = [args.spec, args.attempt, args.claim_ticket]
                 directory = Path(tmp)
                 if args.model:
-                    result["arithmetic"] = arithmetic_dispute(claim, panel, result, args.model, args.checker, pins, args.evidence, directory)
+                    result["arithmetic"] = arithmetic_dispute(claim, panel, result, args.model, args.checker, pins, args.evidence, directory,
+                                                              panel_record=0 if args.assigned_panel else None)
                 elif args.post_model:
                     result["arithmetic"] = post_dispute(claim, result, args.post_model, args.checker, pins, args.evidence, directory)
                 elif args.pre_model:
@@ -379,7 +387,7 @@ if __name__ == "__main__":
                                                              pins, args.evidence, directory)
                 elif args.layer_model:
                     result["arithmetic"] = history_dispute(claim, panel, result, args.layer_model, args.checker,
-                                                           pins, args.evidence, directory)
+                                                           pins, args.evidence, directory, panel_record=0 if args.assigned_panel else None)
                 elif args.evidence:
                     result["court_result"] = save_readout_dispute(claim, result, args.claim_readout, args.checker,
                                                                   *pins, args.evidence, directory, answer_lengths)
