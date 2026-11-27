@@ -196,6 +196,8 @@ Step 4 `226c97ee0`、`1447b9fd5`。新しい有償3ピアの本台帳で、既�
 
 実モデルの入力確認。保全した `qwen3-8b-court.palwtir` と同じディレクトリの `tokenizer.json` は11,422,654 B。元バイト長をlittle-endian u64で先頭に付けた登録規定のkeyed Blake2b-512で `10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5` に一致。モデル推論と受賞は未実行。
 
+Step 4 `57b74a1a5`。同じ有償台帳で `legacy_market_seed_cap_sompi` の上限を照合し、担保とは別のgenesis UTXOを通常のModelSeed支出に使用して2Mモデルの旧市場を生成する入口を接続。3ピアの受理・実seed額を照合してから8Kモデルを廃止する。元台帳上で旧市場と廃止済み市場を対照できる構成。全11分類のうち正のCourt回収には、申立受付DAAと元期限を満たす同一genesisの裁定可能な資料・元本が必要。現時点でその実台帳や回収額の証跡は得ていない。別genesisの署名、期限切れだけのclaim、支払済み旧MOE2を代用しない。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
