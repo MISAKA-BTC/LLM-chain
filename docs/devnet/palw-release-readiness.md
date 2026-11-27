@@ -38,6 +38,8 @@ DAA 1,239で3ピアの同一tipを照合し、決済が最初に待っているb
 
 DAA 1,324の選択ブロックでArchival 1台・Pruned 2台の `getPalwStateCarriage` を全ページ取得した。対象はそのブロックの選択親のPALW状態。全3台で親、canonical state root（`0352cb4a…7433ff`）、全341,847 BのSHA-256（`7be16fdb…882abf`）が一致した。各ピアに `getBlock` で同じブロックの選択鎖所属・親・ヘッダーも再照会した。再現は `scripts/drills/palw_devnet_spent.py` の `pinned_carriage(client, tip)` を同じtipで3回実行。全hashとヘッダーのUTXO commitmentは同runの `reopen.TjyugHHg/three-peer-state-carriage.json`、終了0。fresh pruned IBD後の状態照合と全UTXO行の比較は別試験。
 
+DAA 1,381の同一tipで通常8Kの2 claimを `getPalwDerivedArtifacts` で再読した。各claimについてoutput root、executor公開鍵、受付block、phaseを含む応答が3台で一致。出力rootは順に `19c635f1ddff…` と `94cc8ce1c7a0…`。3台の `palw-retention/<claim>.{material,answer}` を照合すると、両claimともこの保存先に実ファイルがあったのはpeer 1だけ。各claimでmaterial 2,409,135 B、answer 4,172 Bを読み、SHA-256を記録した。この測定の対象外である別形式の保存や他席のメモリ上の資料、後発Panelからの期限内取得は別途検証する。全hashとピア別内訳は同runの `reopen.TjyugHHg/two-claim-retention-and-output.json`、終了0。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
