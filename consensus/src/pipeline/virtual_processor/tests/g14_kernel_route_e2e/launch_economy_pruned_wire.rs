@@ -5,6 +5,8 @@ use kaspa_consensus_core::{block::Block, palw_state_v2::PalwChainStateV2};
 
 #[path = "paid_retirement_extension.rs"]
 mod paid_retirement_extension;
+#[path = "paid_material_gc.rs"]
+mod paid_material_gc;
 
 /// Count live rows at one selected tip. Cross-test unions cannot satisfy this
 /// inventory. Legacy and converted markets can coexist under separate owners.
@@ -250,6 +252,10 @@ async fn compare_launch_ledger(
     assert!(fresh.reset.0.load(Ordering::Relaxed) > 0);
     storage_boundary("ibd-end");
     compare(&fresh, initial_tip, true, "fresh-ibd");
+    if external && let Some(manifest) = std::env::var_os("MISAKA_PRIVATE_PAID_MATERIALS") {
+        assert!(retirement.is_none());
+        paid_material_gc::measure(&fresh, &dir.path().join("pruned"), cfg, manifest.as_ref());
+    }
     storage_boundary("compaction-start");
     let active = fresh.factory.retained_fixture_active_consensus_v1();
     active.virtual_processor.db.flush().unwrap();
