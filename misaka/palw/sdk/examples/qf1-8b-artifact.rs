@@ -996,6 +996,24 @@ fn main() -> Result<()> {
         [cmd, dir, attempt, count, root, index, flags @ ..] if cmd == "open-trace" => {
             open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,None,flags)
         }
+        [cmd, dir, attempt, count, root, ticket, kind, flags @ ..] if cmd == "export-tokens" => {
+            use kaspa_consensus_core::palw_qf1::TreeKind;
+            let kind = match kind.as_str() {
+                "input" => TreeKind::Input,
+                "answer" => TreeKind::Answer,
+                _ => return Err("expected input or answer".into()),
+            };
+            let material = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open_controlled(
+                Path::new(dir), claimed_trace(attempt, count.parse()?, root)?, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(),
+                disclosure_control(flags)?,
+            )?;
+            let tokens = material.token_ids(kind)?;
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            serde_json::to_writer(&mut out, &tokens)?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+            Ok(())
+        }
         [cmd, dir, attempt, count, root, ticket, relation, flags @ ..] if cmd == "export-terminal" => {
             use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation;
             let relation = match relation.as_str() {
@@ -1075,6 +1093,7 @@ fn main() -> Result<()> {
             "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
+            "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",
             "export-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <stop|end> [--timeout-ms <milliseconds>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",

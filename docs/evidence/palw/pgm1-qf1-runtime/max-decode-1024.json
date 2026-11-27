@@ -1512,5 +1512,47 @@
     "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57",
     "trace_count": 20334597,
     "scratch_file_bytes": 150994944
+  },
+  "model_free_token_export": {
+    "cases": [
+      {
+        "original": "terminal-offline",
+        "kind": "input",
+        "count": 1,
+        "sha256_le_u32": "8b37f4f0b6d98b1da3afbf1bb41162ffe288ff887676218403af03ee6ab28ecc"
+      },
+      {
+        "original": "terminal-offline",
+        "kind": "answer",
+        "count": 1,
+        "sha256_le_u32": "e6192d987622608570a50ee2db01d370d5735a035ab92d77445642693588bd74"
+      },
+      {
+        "original": "retained-1024",
+        "kind": "input",
+        "count": 1,
+        "sha256_le_u32": "8b37f4f0b6d98b1da3afbf1bb41162ffe288ff887676218403af03ee6ab28ecc"
+      },
+      {
+        "original": "retained-1024",
+        "kind": "answer",
+        "count": 1024,
+        "sha256_le_u32": "598752a9ea198ba20fd04c1c8b7b4a0f5e075298c59d88828facda267a22b236"
+      }
+    ],
+    "refusals_empty_stdout": {
+      "last_answer_changed": "Error: Custom { kind: Other, error: \"retained value differs from Original\" }",
+      "wrong_ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }",
+      "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }"
+    },
+    "replay_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "replay_complete": true,
+    "max_input_reader_fixture": {
+      "scope": "Independent Python-built value and manifest fixture for the model-free reader; no model execution in this case.",
+      "input_ids": 8192,
+      "values_file_bytes": 32836,
+      "output_sha256_le_u32": "11a798d5b970b80d434a2364476b7c27be067fe0179024b87dd0c8391d9a28b2",
+      "each_id_matched": true
+    }
   }
 }

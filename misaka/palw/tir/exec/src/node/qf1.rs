@@ -973,6 +973,9 @@ mod control_tests {
         assert_eq!(*host_observed.lock().unwrap(), verifier);
         use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation;
         let material = RetainedOriginal::open(run.retained_generation.as_ref().unwrap(), run.roots[3], run.ticket).unwrap();
+        assert_eq!(material.token_ids(palw_qf1::TreeKind::Input).unwrap(), prompt);
+        assert_eq!(material.token_ids(palw_qf1::TreeKind::Answer).unwrap(), run.answer.tokens);
+        assert!(material.token_ids(palw_qf1::TreeKind::Readout).is_err());
         let stop_wire = material.terminal_disclosure(Qf1TerminalRelation::Stop).unwrap();
         let [answer, stop] = material.stop_openings().unwrap();
         assert_eq!(&stop_wire[..4], answer.record);

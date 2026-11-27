@@ -547,7 +547,37 @@ impl RetainedOriginal {
         self.value_openings(kind, std::array::from_fn::<_, MAX_OPENINGS, _>(|i| indices.get(i).copied()))
     }
 
+    /// Return the complete Input or Answer in one authenticated pass. The
+    /// declared QF1 capacity bounds the vector before any token is collected.
+    pub fn token_ids(&self, kind: TreeKind) -> io::Result<Vec<u32>> {
+        if !matches!(kind, TreeKind::Input | TreeKind::Answer) {
+            return Err(io::Error::other("expected an Input or Answer token tree"));
+        }
+        let mut ids = Vec::new();
+        self.scan_values(kind, [], |_, bytes| {
+            let token = u32::from_le_bytes(bytes.try_into().map_err(|_| io::Error::other("invalid token width"))?);
+            ids.push(token);
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
     fn value_openings<const N: usize>(&self, kind: TreeKind, indices: [Option<u64>; N]) -> io::Result<Vec<TraceOpening>> {
+        let mut records: [Vec<u8>; N] = std::array::from_fn(|_| Vec::new());
+        let paths = self.scan_values(kind, indices, |pos, bytes| {
+            for (index, record) in indices.iter().zip(&mut records) {
+                if *index == Some(pos) { record.extend_from_slice(bytes); }
+            }
+            Ok(())
+        })?;
+        Ok(indices.into_iter().zip(records).zip(paths).filter_map(|((index, record), siblings)| {
+            index.map(|index| TraceOpening { index, record, siblings })
+        }).collect())
+    }
+
+    fn scan_values<const N: usize>(
+        &self, kind: TreeKind, indices: [Option<u64>; N], mut visit: impl FnMut(u64, &[u8]) -> io::Result<()>,
+    ) -> io::Result<[Vec<[u8; 64]>; N]> {
         self.0.control.check().map_err(io::Error::other)?;
         let manifest = &self.0.manifest;
         let [x, y, z, _] = manifest.roots;
@@ -558,7 +588,7 @@ impl RetainedOriginal {
             TreeKind::Input => (x, 0, 4),
             TreeKind::Answer => (y, 4 * x.count(), 4),
             TreeKind::Readout => (z, expected_bytes - 64, 64),
-            TreeKind::Trace => unreachable!(),
+            TreeKind::Trace => return Err(io::Error::other("TRACE uses the indexed record file")),
         };
         let mut tree = TreeBuilder::with_openings(manifest.attempt, kind, root.count(), root.count(), indices).map_err(io::Error::other)?;
         let mut file = File::open(self.0.dir.join("values"))?;
@@ -568,24 +598,19 @@ impl RetainedOriginal {
         file.seek(SeekFrom::Start(offset))?;
         let mut reader = io::BufReader::new(file);
         let mut leaf = [0; 64];
-        let mut records: [Vec<u8>; N] = std::array::from_fn(|_| Vec::new());
         for pos in 0..root.count() {
             if pos.is_multiple_of(64) { self.0.control.check().map_err(io::Error::other)?; }
             let bytes = &mut leaf[..width];
             reader.read_exact(bytes)?;
             tree.push(bytes).map_err(io::Error::other)?;
-            for (index, record) in indices.iter().zip(&mut records) {
-                if *index == Some(pos) { record.extend_from_slice(bytes); }
-            }
+            visit(pos, bytes)?;
         }
         let (actual, paths) = tree.finish_with_check(|_, _, _| {}, || self.0.control.check()).map_err(io::Error::other)?;
         if actual != root {
             return Err(io::Error::other("retained value differs from Original"));
         }
         self.0.control.check().map_err(io::Error::other)?;
-        Ok(indices.into_iter().zip(records).zip(paths).filter_map(|((index, record), siblings)| {
-            index.map(|index| TraceOpening { index, record, siblings })
-        }).collect())
+        Ok(paths)
     }
 }
 

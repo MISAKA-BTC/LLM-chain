@@ -779,6 +779,17 @@ buffered-body index and report null. The counts exclude the terminal
 records added after the buffered body.
 [Four-token producer and independent CPU replay](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
 
+For a fresh verifier that needs the full prompt, run
+`qf1-8b-artifact export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> input`.
+The JSON array on stdout can be used directly as the input file for `trace`
+or `replay`. Select `answer` to recover the generated IDs, including any EOS.
+The model-free reader visits the selected value tree once and compares its
+reconstructed root before emitting any ID. It holds the QF1-bounded token
+vector, a buffered file reader and a logarithmic hash frontier. Individual
+Merkle paths are available through `open-original`. An optional
+`--timeout-ms` applies to the authenticated scan.
+[Saved prompts, maximum-length Answer and independent replay](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
+
 When the Metal bridge explicitly hands an operation back to the CPU,
 `metal_fallback_input_bytes` counts the full input slices in their host
 representation once per call. If Metal already computed a tile and then
