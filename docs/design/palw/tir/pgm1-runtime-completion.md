@@ -49,6 +49,14 @@ Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で�
 
 SmolLM2 の整数版は加算に両試行とも `Two plus three is 5.` と正答した。この表記は事前の受理表現に含まれず、自動集計では両方とも失点する。回答を読むと 6 件すべてが正答だった。FP32 版は加算の結論に達する前に生成上限に到達した。整数版・FP32 版とも各問の出力は 2 試行で同一だった。日本語 Mixtral は全 3 問で試行値を変えると生成列が変わり、首都・数値・反対語を答えられなかった。1 件は `f1` で始まる challenge に `f1、f1、f1` と出力した。いずれも 3 問・短い生成上限での観測で、一般的な品質、計算省略への耐性、採用可否はこの測定から確定しない。[SmolLM2 の全回答と ID](../../../evidence/palw/pgm1-common-runtime/quality-dense.json)・[Mixtral の全回答と ID](../../../evidence/palw/pgm1-common-runtime/quality-moe.json)
 
+QF1 8B の native producer でも同じ英語 3 問を実行した。固定済みの 64 桁フレーム・2 試行・生成上限 8 で、事前の受理表現に一致したのは **0/6**。全 6 回で生成上限に達し、出力を読んでも首都・加算・反対語のいずれにも正答していない。それぞれの質問で試行値によって応答が変わった。入力・回答・Readout の各 Root、計画から導く Trace 件数、Ticket を独立した参照コードで確認した。6 件の Trace 全量の独立再実行、元の浮動小数点重みとの比較はこの集計に含まれない。Metal 実行部は 1 件 241～363 秒、モデルを開く時間は各約 49 秒だった。[QF1 の全回答・固定 ID・時間・資源測定](../../../evidence/palw/pgm1-common-runtime/quality-qf1.json)
+
+```sh
+python3 -B misaka/palw/tir/lower/tools/measure_qf1_quality.py "$new_reports" "$tokenizer" --runtime target/debug/palw-qf1-runtime --model "$model"
+# 保存済みの 6 件の入力・実行報告・長さ別計画を監査する
+python3 -B misaka/palw/tir/lower/tools/measure_qf1_quality.py "$new_reports" "$tokenizer"
+```
+
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
@@ -191,6 +199,20 @@ target/debug/palw-check-ticket-tile check-activation norm-params.bin "$digest" "
 ```
 
 最初の生成位置の lane 0 は SmolLM2 が −578、Mixtral が 563 で、Metal の記録に一致した。carry 側を 1 ビット変更して元の出力を残すと計算値はそれぞれ −646、559 になった。出力側だけの 1 ビット変更も両系列で検出した。変更したケースでは位置 Root、Trace Root、Ticket、各タイルの経路をすべて再構成した。検査資料は重み片・program・全タイルを合わせて 39,737／44,351 バイトだった。[正規化の実測値と各 Ticket](../../../evidence/palw/pgm1-common-runtime/final-activation-court.json)
+
+### 各層の Attention 投影と RoPE を再計算する
+
+`layer-vectors PROGRAM DIGEST LAYER` は、固定した TIR の層（0 始まり）を走査し、単一の committed ベクトルとパラメータ・定数・位置から到達できる出力候補を、入力 node・出力 node・出力幅の順に列挙する。候補は有界評価の入口で、演算予算やパラメータ開示の上限は準備側と検査側で実際に評価して確認する。通常 Node は対象の層・入力 node・出力 node・lane を争点に従って指定し、実行仕様の依存関係と、同じ Ticket の各開示を検査する。
+
+```sh
+target/debug/palw-check-ticket-tile layer-vectors program.bin "$digest" "$layer"
+target/debug/palw-check-ticket-tile layer-indices "$layer" "$src" "$dst" program.bin "$digest" "$position" "$lane"
+# 指示されたタイルを Panel が再実行で開き、最後のタイルを output.bin、残りを順に inputs に入れる。
+target/debug/palw-check-ticket-tile prepare-layer "$layer" "$src" "$dst" "$model" "$limit" "$eos" frame.bin "$digest" "$attempt" "$ticket" "$position" "$lane" params.bin "${inputs[@]}"
+target/debug/palw-check-ticket-tile check-layer "$layer" "$src" "$dst" params.bin "$digest" "$attempt" "$ticket" "$position" "$lane" output.bin "${inputs[@]}"
+```
+
+SmolLM2・日本語 Mixtral の第 2 層で、Q・K・V の各整数投影、位置回転後の Q・K を個別に照合した。各モデルの最初の生成位置・lane 13 の計 10 出力が Metal の記録と一致し、同じ 10 出力の 1 ビットを変更して正しい経路・Ticket を作り直すと算術不一致を検出した。正しい Ticket で開いた Q を V 投影の入力に指定した別試験では、規定の正規化済み入力が欠けているため両系列で資料エラーを返した。過去位置の K・V に依存するスコア・文脈ベクトルは別途履歴開示を要する。[開示座標・整数値・再封印結果・費用](../../../evidence/palw/pgm1-common-runtime/attention-layer-vectors.json)
 
 ### 入力埋め込みの局所算術検査
 

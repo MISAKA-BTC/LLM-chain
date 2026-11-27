@@ -22,6 +22,7 @@ pub struct ProjectionRequest {
 pub enum Stage {
     OutputProjection,
     FinalActivation,
+    LayerVector { layer: u16, input: u16, output: u16 },
 }
 
 impl Stage {
@@ -29,8 +30,59 @@ impl Stage {
         match self {
             Self::OutputProjection => b"PALWPRJ1",
             Self::FinalActivation => b"PALWACT1",
+            Self::LayerVector { .. } => b"PALWLAY1",
         }
     }
+}
+
+/// Candidate one-vector cones in a scheduled layer, computed in topological order.
+/// The checker separately authenticates each opening and enforces its operation budget.
+pub fn layer_vectors(program: &[u8], spec: &[u8; 64], layer: u16) -> Result<Vec<(u16, u16, u32)>, String> {
+    use misaka_palw_tir::{Prim, Ref};
+    #[derive(Clone, Copy)]
+    enum Sources {
+        Fixed,
+        Vector(u16),
+        Other,
+    }
+    let p = DecisionLogits::program(spec, program)?;
+    misaka_palw_tir::validate::validate(&p).map_err(|e| e.to_string())?;
+    let block = *p.schedule.layers.get(usize::from(layer)).ok_or("unknown decoder layer")?;
+    let mut sources = Vec::new();
+    let mut pairs = Vec::new();
+    for (i, n) in p.blocks[block as usize].nodes.iter().enumerate() {
+        let mut needed = Sources::Fixed;
+        for input in &n.inputs {
+            let next = match *input {
+                Ref::Param(_) | Ref::Const(_) | Ref::Input(1) => Sources::Fixed,
+                Ref::Node(node) => sources[node as usize],
+                _ => Sources::Other,
+            };
+            needed = match (needed, next) {
+                (Sources::Fixed, s) | (s, Sources::Fixed) => s,
+                (Sources::Vector(a), Sources::Vector(b)) if a == b => Sources::Vector(a),
+                _ => Sources::Other,
+            };
+        }
+        if matches!(n.prim, Prim::StateWrite { .. } | Prim::HistAppend { .. }) {
+            needed = Sources::Other;
+        }
+        if n.commit {
+            if let [Dim::Fixed(width)] = n.out.shape.as_slice()
+                && *width > 0
+                && n.out.dtype.committable()
+            {
+                if let Sources::Vector(input) = needed {
+                    pairs.push((input, i as u16, *width));
+                }
+                needed = if width.div_ceil(64) as usize <= MAX_INPUT_TILES { Sources::Vector(i as u16) } else { Sources::Other };
+            } else {
+                needed = Sources::Other;
+            }
+        }
+        sources.push(needed);
+    }
+    Ok(pairs)
 }
 
 struct Layout {
@@ -48,26 +100,35 @@ impl Layout {
     fn resolve(p: &TirProgramV1, spec: &[u8; 64], position: u32, stage: Stage) -> Result<Self, String> {
         let info = misaka_palw_tir::validate::validate(p).map_err(|e| e.to_string())?;
 
-        let body = &p.blocks[p.schedule.post as usize];
-        let (activation, _) = body.nodes[..p.logits as usize]
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, n)| n.commit)
-            .ok_or("projection has no preceding committed activation")?;
-        let post = DemandContext {
-            pos: position,
-            occurrence: u16::try_from(p.schedule.layers.len() + 1).map_err(|_| "post occurrence overflow")?,
-        };
-        let (input_ctx, input_node, output_node, input_block) = match stage {
-            Stage::OutputProjection => (post, activation as u16, p.logits, p.schedule.post),
-            Stage::FinalActivation => {
-                let (ctx, carry) = carry_in_node_v1(p, post, 0).ok_or("missing final carry")?;
-                (ctx, carry, activation as u16, p.schedule.layers.last().copied().unwrap_or(p.schedule.pre))
+        let (input_ctx, input_node, output_ctx, output_node, input_block) = match stage {
+            Stage::LayerVector { layer, input, output } => {
+                let block = *p.schedule.layers.get(usize::from(layer)).ok_or("unknown decoder layer")?;
+                if input >= output {
+                    return Err("input must precede target in layer block".into());
+                }
+                let ctx = DemandContext { pos: position, occurrence: layer.checked_add(1).ok_or("layer occurrence overflow")? };
+                (ctx, input, ctx, output, block)
+            }
+            Stage::OutputProjection | Stage::FinalActivation => {
+                let body = &p.blocks[p.schedule.post as usize];
+                let activation = body.nodes[..p.logits as usize]
+                    .iter()
+                    .rposition(|n| n.commit)
+                    .ok_or("projection has no preceding committed activation")? as u16;
+                let post = DemandContext {
+                    pos: position,
+                    occurrence: u16::try_from(p.schedule.layers.len() + 1).map_err(|_| "post occurrence overflow")?,
+                };
+                if stage == Stage::FinalActivation {
+                    let (ctx, carry) = carry_in_node_v1(p, post, 0).ok_or("missing final carry")?;
+                    (ctx, carry, post, activation, p.schedule.layers.last().copied().unwrap_or(p.schedule.pre))
+                } else {
+                    (post, activation, post, p.logits, p.schedule.post)
+                }
             }
         };
-        let op = &p.blocks[input_block as usize].nodes[input_node as usize];
-        let output = DecisionLogits::for_node(spec, position, p, &info, post.occurrence as usize, output_node)?;
+        let op = p.blocks[input_block as usize].nodes.get(input_node as usize).ok_or("unknown input node")?;
+        let output = DecisionLogits::for_node(spec, position, p, &info, output_ctx.occurrence as usize, output_node)?;
         let [Dim::Fixed(width)] = op.out.shape.as_slice() else {
             return Err("projection input must be a fixed vector".into());
         };
@@ -75,7 +136,7 @@ impl Layout {
             return Err("projection activation exceeds Court budget".into());
         }
         let input = DecisionLogits::for_node(spec, position, p, &info, input_ctx.occurrence as usize, input_node)?;
-        Ok(Self { info, input, output, input_ctx, output_ctx: post, input_node, output_node, width: *width })
+        Ok(Self { info, input, output, input_ctx, output_ctx, input_node, output_node, width: *width })
     }
 
     fn evaluate(&self, p: &TirProgramV1, q: &ProjectionRequest, inputs: &[Vec<u8>], read: &mut Reader<'_>) -> Result<i128, String> {

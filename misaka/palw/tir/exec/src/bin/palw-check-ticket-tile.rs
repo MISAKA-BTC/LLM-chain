@@ -62,13 +62,33 @@ fn input_tiles(paths: &[String]) -> Result<Vec<Vec<u8>>, String> {
 }
 
 fn run() -> Result<std::process::ExitCode, String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
     let stage = match args.first().map(String::as_str) {
+        Some("layer-indices" | "prepare-layer" | "check-layer") => {
+            let [layer, input, output] = args.get(1..4).ok_or("expected LAYER INPUT_NODE OUTPUT_NODE")? else { unreachable!() };
+            let stage = projection::Stage::LayerVector {
+                layer: layer.parse().map_err(|_| "layer")?,
+                input: input.parse().map_err(|_| "input node")?,
+                output: output.parse().map_err(|_| "output node")?,
+            };
+            args.drain(1..4);
+            stage
+        }
         Some("activation-indices" | "prepare-activation" | "check-activation") => projection::Stage::FinalActivation,
         _ => projection::Stage::OutputProjection,
     };
     match args.as_slice() {
-        [mode, program, spec, pos, token] if matches!(mode.as_str(), "projection-indices" | "activation-indices") => {
+        [mode, program, spec, layer] if mode == "layer-vectors" => {
+            for (input, output, width) in
+                projection::layer_vectors(&read(program, MAX_COURT_BYTES)?, &hex(spec)?, layer.parse().map_err(|_| "layer")?)?
+            {
+                println!("{input} {output} {width}");
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        [mode, program, spec, pos, token]
+            if matches!(mode.as_str(), "projection-indices" | "activation-indices" | "layer-indices") =>
+        {
             for index in stage.indices(
                 &read(program, MAX_COURT_BYTES)?,
                 &hex(spec)?,
@@ -80,7 +100,7 @@ fn run() -> Result<std::process::ExitCode, String> {
             return Ok(std::process::ExitCode::SUCCESS);
         }
         [mode, model, limit, eos, frame, spec, attempt, ticket, pos, token, out, inputs @ ..]
-            if matches!(mode.as_str(), "prepare-projection" | "prepare-activation") =>
+            if matches!(mode.as_str(), "prepare-projection" | "prepare-activation" | "prepare-layer") =>
         {
             let q = projection_request(spec, attempt, ticket, pos, token)?;
             let data = stage.prepare(
@@ -95,12 +115,12 @@ fn run() -> Result<std::process::ExitCode, String> {
             return Ok(std::process::ExitCode::SUCCESS);
         }
         [mode, params, spec, attempt, ticket, pos, token, output, inputs @ ..]
-            if matches!(mode.as_str(), "check-projection" | "check-activation") =>
+            if matches!(mode.as_str(), "check-projection" | "check-activation" | "check-layer") =>
         {
             let q = projection_request(spec, attempt, ticket, pos, token)?;
             let (computed, recorded) =
                 stage.check(&read(params, MAX_COURT_BYTES)?, &q, &input_tiles(inputs)?, &read(output, MAX_TICKET_TILE_BYTES)?)?;
-            let unit = if stage == projection::Stage::FinalActivation { "lane" } else { "token" };
+            let unit = if stage == projection::Stage::OutputProjection { "token" } else { "lane" };
             println!("{unit} {token} computed {computed} recorded {recorded}");
             return Ok(std::process::ExitCode::from(if computed == recorded { 0 } else { 2 }));
         }
@@ -207,6 +227,8 @@ fn run() -> Result<std::process::ExitCode, String> {
     let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
         return Err(concat!(
             "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
+            "  layer-vectors PROGRAM DIGEST LAYER lists INPUT_NODE OUTPUT_NODE OUTPUT_WIDTH candidates.\n",
+            "  layer-indices, prepare-layer, check-layer take LAYER INPUT_NODE OUTPUT_NODE before the corresponding projection arguments. Targets use zero-based lanes.\n",
             "  activation-indices, prepare-activation, check-activation take the same arguments as the projection commands, with a final activation lane in place of TOKEN.\n",
             "  projection-indices PROGRAM DIGEST POSITION TOKEN (input tiles in order, then output)\n",
             "  prepare-projection MODEL LIMIT EOS|none FRAME DIGEST ATTEMPT TICKET POSITION TOKEN PARAMS INPUT_TILES...\n",

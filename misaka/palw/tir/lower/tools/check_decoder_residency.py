@@ -209,7 +209,7 @@ def reseal_projection_openings(last, raw):
     return altered
 
 
-def check_post_fixture(work, artifact, products, generate, replay_args, run, stage):
+def check_vector_fixture(work, artifact, products, generate, replay_args, run, stage):
     from export_ticket_tile import export, export_logit_program, select_opening
     checker = "palw-check-ticket-tile"
     desc = products["decoder_spec"]
@@ -220,7 +220,15 @@ def check_post_fixture(work, artifact, products, generate, replay_args, run, sta
     program, frame, params = (work / (stage + "." + name) for name in ["program", "frame", "params"])
     program.write_bytes(export_logit_program(products, artifact))
     frame.write_bytes(bytes.fromhex(desc["canonical_hex"]))
-    indices = list(map(int, run(checker, f"{stage}-indices", program, spec, position, lane).stdout.split()))
+    selector = []
+    if stage == "layer":
+        candidates = run(checker, "layer-vectors", program, spec, 0).stdout.splitlines()
+        source, target, width = map(int, candidates[0].split())
+        selector = [0, source, target]
+        lane = width-1
+        for invalid in [[65535, source, target], [0, target, source], [0, source, 65535]]:
+            assert run(checker, "layer-indices", *invalid, program, spec, position, lane, should_pass=False).returncode == 1
+    indices = list(map(int, run(checker, f"{stage}-indices", *selector, program, spec, position, lane).stdout.split()))
     coords = [f"0,{position},{i}" for i in indices]
     multi = generate(*replay_args, *(arg for coord in coords for arg in ("--open-trace-tile", coord)))
     files = [work / f"{stage}-{i}.bin" for i in indices]
@@ -234,8 +242,8 @@ def check_post_fixture(work, artifact, products, generate, replay_args, run, sta
             path.write_bytes(export(select_opening(report, coord)))
         q = [spec, attempt, report["records"][0]["work"]["ticket"], position, lane]
         if status == 0:
-            run(checker, f"prepare-{stage}", artifact, desc["max_new_tokens"], "none", frame, *q, params, *files[:-1])
-        cmd = [checker, f"check-{stage}", params, *q, files[-1], *files[:-1]]
+            run(checker, f"prepare-{stage}", *selector, artifact, desc["max_new_tokens"], "none", frame, *q, params, *files[:-1])
+        cmd = [checker, f"check-{stage}", *selector, params, *q, files[-1], *files[:-1]]
         assert run(*cmd, should_pass=status == 0).returncode == status
         assert run(*cmd[:-1], should_pass=False).returncode == 1
     original = params.read_bytes()
@@ -593,8 +601,8 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     if ticket_tiles:
         from export_ticket_tile import export
         check_greedy_fixture(work, artifact, products, generate, framed_replay, run)
-        for stage in ["projection", "activation"]:
-            check_post_fixture(work, artifact, products, generate, framed_replay, run, stage)
+        for stage in ["projection", "activation", "layer"]:
+            check_vector_fixture(work, artifact, products, generate, framed_replay, run, stage)
         path = work / "ticket-tile.bin"
         positions = second["trace_positions"]
         for position, index in [(0, 0), (len(positions)-1, positions[-1]["readout_first_tile"])]:

@@ -1,0 +1,399 @@
+{
+  "environment": "Apple M1 Max, debug builds, two full Metal replays per model with 8 MiB device budget, three Rayon threads, concurrent QF1 jobs. Checker timings include startup and authentication and are medians of five fresh processes.",
+  "models": [
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "layer": 1,
+      "position": 80,
+      "lane": 13,
+      "full_replay_seconds": [
+        9.649,
+        9.613
+      ],
+      "tests": [
+        {
+          "operation": "query",
+          "input_node": 25,
+          "output_node": 42,
+          "indices": [
+            417,
+            418,
+            419,
+            420,
+            421,
+            422,
+            423,
+            424,
+            425,
+            426,
+            427
+          ],
+          "prepare_seconds": 0.852,
+          "parameter_bytes": 29470,
+          "tiles_bytes": 18469,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+              "result": "lane 13 computed 683 recorded 683",
+              "exit": 0,
+              "median_ms": 10.629
+            },
+            {
+              "case": "changed output",
+              "ticket": "1905821057f8c5d439200772ae693ef1384d1d85e8c4ae06021ac3a1ab7fb048",
+              "result": "lane 13 computed 683 recorded 682",
+              "exit": 2,
+              "median_ms": 10.483
+            }
+          ]
+        },
+        {
+          "operation": "key",
+          "input_node": 25,
+          "output_node": 59,
+          "indices": [
+            417,
+            418,
+            419,
+            420,
+            421,
+            422,
+            423,
+            424,
+            425,
+            426,
+            437
+          ],
+          "prepare_seconds": 0.85,
+          "parameter_bytes": 26270,
+          "tiles_bytes": 18469,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+              "result": "lane 13 computed -248 recorded -248",
+              "exit": 0,
+              "median_ms": 10.602
+            },
+            {
+              "case": "changed output",
+              "ticket": "75317e476791db2f89bde2ec9dc47677f286e49fba14295195675dd33232b542",
+              "result": "lane 13 computed -248 recorded -247",
+              "exit": 2,
+              "median_ms": 10.194
+            }
+          ]
+        },
+        {
+          "operation": "value",
+          "input_node": 25,
+          "output_node": 76,
+          "indices": [
+            417,
+            418,
+            419,
+            420,
+            421,
+            422,
+            423,
+            424,
+            425,
+            426,
+            442
+          ],
+          "prepare_seconds": 0.85,
+          "parameter_bytes": 26270,
+          "tiles_bytes": 18469,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+              "result": "lane 13 computed 941 recorded 941",
+              "exit": 0,
+              "median_ms": 10.221
+            },
+            {
+              "case": "changed output",
+              "ticket": "193187ceebcd5b493ef5bc7b2c89e9853d7d601758665b4d2cc4ad60d18fec64",
+              "result": "lane 13 computed 941 recorded 940",
+              "exit": 2,
+              "median_ms": 10.019
+            }
+          ]
+        },
+        {
+          "operation": "rotated_query",
+          "input_node": 42,
+          "output_node": 109,
+          "indices": [
+            427,
+            428,
+            429,
+            430,
+            431,
+            432,
+            433,
+            434,
+            435,
+            436,
+            447
+          ],
+          "prepare_seconds": 0.852,
+          "parameter_bytes": 20630,
+          "tiles_bytes": 18469,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+              "result": "lane 13 computed 782 recorded 782",
+              "exit": 0,
+              "median_ms": 8.05
+            },
+            {
+              "case": "changed output",
+              "ticket": "5a2a997beb54b34b8a5c7bab630d45453adcc876194c2b486c5db6a406ce10ad",
+              "result": "lane 13 computed 782 recorded 783",
+              "exit": 2,
+              "median_ms": 8.124
+            }
+          ]
+        },
+        {
+          "operation": "rotated_key",
+          "input_node": 59,
+          "output_node": 124,
+          "indices": [
+            437,
+            438,
+            439,
+            440,
+            441,
+            457
+          ],
+          "prepare_seconds": 0.863,
+          "parameter_bytes": 20630,
+          "tiles_bytes": 10074,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+              "result": "lane 13 computed 1666 recorded 1666",
+              "exit": 0,
+              "median_ms": 7.627
+            },
+            {
+              "case": "changed output",
+              "ticket": "db4935d7d83f5d25fc086920373910b32174bb029c3ea4fee2ef70f4701049a0",
+              "result": "lane 13 computed 1666 recorded 1667",
+              "exit": 2,
+              "median_ms": 7.477
+            }
+          ]
+        }
+      ],
+      "wrong_authenticated_input": {
+        "input_node": 42,
+        "target_node": 76,
+        "exit": 1,
+        "diagnostic": "Missing: the source refused: missing committed node, token or state in local calculation (Missing)"
+      }
+    },
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "layer": 1,
+      "position": 101,
+      "lane": 13,
+      "full_replay_seconds": [
+        32.985,
+        32.88
+      ],
+      "tests": [
+        {
+          "operation": "query",
+          "input_node": 25,
+          "output_node": 42,
+          "indices": [
+            177,
+            178,
+            179,
+            180,
+            181,
+            182,
+            183,
+            184,
+            185,
+            186
+          ],
+          "prepare_seconds": 0.892,
+          "parameter_bytes": 28071,
+          "tiles_bytes": 17430,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+              "result": "lane 13 computed -2882 recorded -2882",
+              "exit": 0,
+              "median_ms": 10.795
+            },
+            {
+              "case": "changed output",
+              "ticket": "3d4c0172459834a8f863769397bd1ef8bb664f6dfb12cff071c55c102c2ca8c8",
+              "result": "lane 13 computed -2882 recorded -2881",
+              "exit": 2,
+              "median_ms": 9.899
+            }
+          ]
+        },
+        {
+          "operation": "key",
+          "input_node": 25,
+          "output_node": 59,
+          "indices": [
+            177,
+            178,
+            179,
+            180,
+            181,
+            182,
+            183,
+            184,
+            185,
+            195
+          ],
+          "prepare_seconds": 0.883,
+          "parameter_bytes": 24231,
+          "tiles_bytes": 17430,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+              "result": "lane 13 computed -2079 recorded -2079",
+              "exit": 0,
+              "median_ms": 9.914
+            },
+            {
+              "case": "changed output",
+              "ticket": "3c4d90945ef5e7c72bf5debd5b3ec43eb6c07a6e5b6e954df5e076673dd78a6f",
+              "result": "lane 13 computed -2079 recorded -2080",
+              "exit": 2,
+              "median_ms": 10.151
+            }
+          ]
+        },
+        {
+          "operation": "value",
+          "input_node": 25,
+          "output_node": 76,
+          "indices": [
+            177,
+            178,
+            179,
+            180,
+            181,
+            182,
+            183,
+            184,
+            185,
+            198
+          ],
+          "prepare_seconds": 0.882,
+          "parameter_bytes": 24231,
+          "tiles_bytes": 17430,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+              "result": "lane 13 computed 284 recorded 284",
+              "exit": 0,
+              "median_ms": 10.359
+            },
+            {
+              "case": "changed output",
+              "ticket": "e2fac8848a3143fc913433706d72ec9078b4a856cba469adc9e740e46f50567e",
+              "result": "lane 13 computed 284 recorded 285",
+              "exit": 2,
+              "median_ms": 10.022
+            }
+          ]
+        },
+        {
+          "operation": "rotated_query",
+          "input_node": 42,
+          "output_node": 109,
+          "indices": [
+            186,
+            187,
+            188,
+            189,
+            190,
+            191,
+            192,
+            193,
+            194,
+            201
+          ],
+          "prepare_seconds": 0.88,
+          "parameter_bytes": 19679,
+          "tiles_bytes": 17430,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+              "result": "lane 13 computed -1745 recorded -1745",
+              "exit": 0,
+              "median_ms": 7.524
+            },
+            {
+              "case": "changed output",
+              "ticket": "81ae4744adc9d2cc0da14a868eeadeffa82f55d199ea171deab4e3e5ce8ca874",
+              "result": "lane 13 computed -1745 recorded -1746",
+              "exit": 2,
+              "median_ms": 8.179
+            }
+          ]
+        },
+        {
+          "operation": "rotated_key",
+          "input_node": 59,
+          "output_node": 124,
+          "indices": [
+            195,
+            196,
+            197,
+            210
+          ],
+          "prepare_seconds": 0.88,
+          "parameter_bytes": 19679,
+          "tiles_bytes": 6972,
+          "cases": [
+            {
+              "case": "original",
+              "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+              "result": "lane 13 computed -2449 recorded -2449",
+              "exit": 0,
+              "median_ms": 7.173
+            },
+            {
+              "case": "changed output",
+              "ticket": "99a5a8852c551673769f8d963272f01ec4c89173cfc98803d8910fe7d455063f",
+              "result": "lane 13 computed -2449 recorded -2450",
+              "exit": 2,
+              "median_ms": 7.52
+            }
+          ]
+        }
+      ],
+      "wrong_authenticated_input": {
+        "input_node": 42,
+        "target_node": 76,
+        "exit": 1,
+        "diagnostic": "Missing: the source refused: missing committed node, token or state in local calculation (Missing)"
+      }
+    }
+  ]
+}
