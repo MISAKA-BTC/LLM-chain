@@ -3056,8 +3056,10 @@ pub fn palw_bond_committed_checked_v2(
     let legacy = palw_bond_committed_legacy_v1(state, bond, now_daa, escaped_depth, window_court);
     let native = crate::palw_native_budget_binding_v1::native_budget_excess_for_bond_v1(state, bond, now_daa)?;
     let drafts = palw_court_family_material_fold_v1::draft_reservations::reserved_principal(state, bond, now_daa)?;
+    let (_, detached) = state.bmr1_review_balance(*bond, now_daa)?;
     legacy
-        .checked_add(native)
+        .checked_add(u128::from(detached))
+        .and_then(|n| n.checked_add(native))
         .and_then(|n| n.checked_add(drafts))
         .ok_or_else(|| PalwStateV2Error::CarriageInconsistent("shared bond/draft principal sum overflow".into()))
 }
@@ -3728,7 +3730,7 @@ pub fn palw_bond_collateral_is_locked_checked_v7(
     raw_depth: Option<u64>,
     duty_gate: bool,
 ) -> Result<bool, PalwStateV2Error> {
-    if crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
+    if state.bmr1_review_balance(*key, now_daa)?.0 > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
         return Ok(true);
     }
     Ok(palw_bond_collateral_is_locked_legacy_v6(state, params, key, bond, now_daa, withdrawal_delay_daa, raw_depth, duty_gate))
@@ -15121,6 +15123,9 @@ pub fn palw_v2_pre_object_base_retained_v1(
     builder = builder.with_native_original_parent_v19(parent);
     builder.claim_local_lock_point_v6 = params.claim_local_settlement_active_at(ctx.daa_score).then_some(*ctx);
     builder.claim_local_gc_defer_v3 = true;
+    if extras.private_common_admission {
+        bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
+    }
 
     block_preparation::prepare_block_objects_v1(
         &mut builder,
@@ -16130,6 +16135,10 @@ fn apply_palw_transition_v7_inner(
     ),
     PalwStateV2Error,
 > {
+    let (review, private_qf1_court) = match private_qf1_court {
+        Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => (Some(*case), None),
+        other => (None, other),
+    };
     let ordered_prefix::PalwOrderedPrefixV1 { mut builder, ncp_at_draw, thin_at_draw } = ordered_prefix::prepare_ordered_prefix_v1(
         parent,
         params,
@@ -16143,12 +16152,9 @@ fn apply_palw_transition_v7_inner(
         uncertified_weightless,
         da_court,
         extras,
+        review,
     )?;
     let private_qf1_court = match private_qf1_court {
-        Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => {
-            common_admission::apply_review(&mut builder, parent.last_point().map(|p| p.block), ctx, *case)?;
-            None
-        }
         Some(Qf1TerminalUpdate::ModelSafety(control)) if extras.private_common_admission => {
             common_admission::apply_safety(&mut builder, ctx, &control)?;
             None

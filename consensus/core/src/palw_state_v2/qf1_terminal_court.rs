@@ -104,6 +104,8 @@ pub struct Fow1SuccessfulFinalV1 {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.len() == 73 && key[0] == b'G' { return u32::scan_native_wire_v1(frame); }
+    if key.len() == 141 && key[0] == b'H' { return <(u64,u64)>::scan_native_wire_v1(frame); }
     if key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=3) {
         return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame);
     }

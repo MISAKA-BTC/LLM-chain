@@ -1,6 +1,7 @@
 //! Root the model-specific owner of the existing registry reservation in the
 //! same delta as its funding exposure. Untagged genesis reservations retain
 //! their original release contract.
+pub(super) mod review_hold;
 use super::qf1_terminal_court::{TABLE, key};
 use super::*;
 use crate::palw_bmr1::{Lot, Purpose, Source};
@@ -164,6 +165,9 @@ fn move_hold(
     let refused = PalwStateV2Error::DeltaMismatch;
     let active: Option<(PalwBondKeyV2, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &pointer));
     let (source, lot) = if take {
+        if purpose.subject_to_retirement() && review_hold::scheduled_case(&builder.state, model).is_some() {
+            return Err(refused("new mining or registrar lot during retirement review"));
+        }
         if active.is_some() {
             return Err(refused("BMR1 duplicate live lot"));
         }
@@ -185,7 +189,11 @@ fn move_hold(
         }
         let source = builder.state.bmr1_source(bond).ok_or(refused("BMR1 missing lot source"))?;
         // The same lifecycle edge that closes the reservation clears its hold.
-        source.end_native_hold(lot).map_err(|_| refused("BMR1 lot release while liable"))?
+        if lot.purpose.subject_to_retirement() && let Some(case) = review_hold::scheduled_case(&builder.state, model) {
+            (source, review_hold::detach(builder,case,lot)?)
+        } else {
+            source.end_native_hold(lot).map_err(|_| refused("BMR1 lot release while liable"))?
+        }
     };
     builder.write_kernel_row(TABLE, source_key(bond), Some(borsh::to_vec(&source).expect("fixed source")))?;
     builder.write_kernel_row(TABLE, lot_key(bond, lot.index), Some(borsh::to_vec(&lot).expect("fixed lot")))?;

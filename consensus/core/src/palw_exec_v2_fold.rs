@@ -373,8 +373,8 @@ impl PalwChainStateV2 {
         }
         if slice.executor_bond != root.root_bond
             && !self.exec_v2_participants_v1(&slice.root_claim_id, root).contains(&slice.executor_bond)
-            && palw_rcore_gate_room_v1(self, params, &slice.executor_bond, daa_score, raw_depth, PalwRcoreGateV1::Work)
-                < root.executor_exposure
+            && (self.retirement_review(root.class_id).is_some_and(|r| r.active(daa_score)) || palw_rcore_gate_room_v1(self, params, &slice.executor_bond, daa_score, raw_depth, PalwRcoreGateV1::Work)
+                < root.executor_exposure)
         {
             return Err(R::ExecutorUnfunded);
         }

@@ -110,6 +110,10 @@ pub struct AuthorizedReview {
 }
 
 impl AuthorizedReview {
+    pub fn opening_model(&self) -> Option<Hash64> {
+        (self.terms.action == Action::Open).then_some(self.terms.model)
+    }
+
     pub fn marker(&self) -> [u8; 64] {
         self.marker
     }

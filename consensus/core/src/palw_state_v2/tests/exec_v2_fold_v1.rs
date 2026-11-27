@@ -2850,11 +2850,39 @@ mod amendment_1 {
         assert!(b.state.bmr1_retirement_lot_scope(model, 1).is_err());
         assert_eq!(scope, after.bmr1_retirement_lot_scope(model, 2).unwrap());
         assert_eq!(scope, apply_delta_v2(&parent, &delta, &p).unwrap().bmr1_retirement_lot_scope(model, 2).unwrap());
+        use crate::palw_state_v2::{bmr1::review_hold, qf1_terminal_court};
+        use crate::palw_tb1::mad2_admission::review::{Action, Record, Terms};
+        let case = Record {
+            terms: Terms { action: Action::Open, case_id: claim, model, artifact: model, parent: claim, predecessor: None,
+                sequence: 1, deadline: 128 },
+            block: Hash64::from_u64_word(4545),
+        };
+        review_hold::open(&mut b, case, 121).unwrap();
+        b.write_kernel_row(qf1_terminal_court::TABLE, qf1_terminal_court::key(b'Y', &model.as_bytes()), Some(borsh::to_vec(&case).unwrap())).unwrap();
+        assert_eq!(b.state.bmr1_review_balance(worker,121).unwrap(), (amount,0));
+        let locked = palw_bond_committed_checked_v2(&b.state,&worker,121,None,p.window_court()).unwrap();
         b.release_seat_duties(&claim).unwrap();
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount);
         assert_eq!(b.state.bmr1_lot(worker, 2).unwrap().remaining, 0);
         assert_eq!(b.state.bmr1_lot(worker, 1), Some(miner));
         super::super::super::palw_exec_v2_fold::on_claim_voided_v2(&mut b, &claim, 122).unwrap();
+        assert_eq!(b.state.bmr1_review_balance(worker,122).unwrap(), (amount,amount));
+        assert_eq!(palw_bond_committed_checked_v2(&b.state,&worker,122,None,p.window_court()).unwrap(), locked - 7);
+        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount);
+        assert_eq!(b.state.bmr1_retirement_lot_scope(model,2).unwrap().mining_sompi, 2*u128::from(amount));
+        let retiring = PalwBondStateV2 { status: PalwBondStatusV2::Retiring { since_daa: 1, settled_at_since: 0 }, ..b.state.bond(&worker).unwrap().clone() };
+        assert!(palw_bond_collateral_is_locked_checked_v7(&b.state,&p,&worker,&retiring,127,p.withdrawal_delay_daa(),None,false).unwrap());
+        assert_eq!(b.state.bmr1_review_balance(worker,128).unwrap(), (0,0));
+        // A REJECT before the deadline and an expiry have identical financial effects.
+        let mut rejected = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
+        review_hold::close(&mut rejected,case).unwrap();
+        assert_eq!(rejected.state.bmr1_source(worker).unwrap().reserved,0);
+        let released = rejected.state.bmr1_lot(worker,1);
+        drop(rejected);
+        review_hold::expire(&mut b,127).unwrap();
+        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved,amount);
+        review_hold::expire(&mut b,128).unwrap();
+        assert_eq!(b.state.bmr1_lot(worker,1), released);
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, 0);
         assert_eq!(b.state.bmr1_retirement_lot_scope(model, 0).unwrap().count, 0);
     }

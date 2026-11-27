@@ -877,6 +877,16 @@ impl VirtualStateProcessor {
         } else {
             self.prepare_private_qf1_court(header, selected_parent, state)?
         };
+        // The opening signs the parent's still-backed lots. A mergeset spend
+        // accepted before this case leaves no matching funding to freeze.
+        let private_qf1_court = private_qf1_court.filter(|update| {
+            if let kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::RetirementReview(review) = update
+                && let Some(model) = review.opening_model()
+            {
+                return !ctx.mergeset_diff.remove.keys().any(|key| state.bmr1_review_targets_funding(model, *key));
+            }
+            true
+        });
         let live_case_cap = self
             .palw_positive_assignment_params_v2
             .as_ref()

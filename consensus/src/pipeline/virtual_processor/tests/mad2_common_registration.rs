@@ -185,22 +185,24 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
     use kaspa_consensus_core::palw_tb1::mad2_admission::review;
     let mut predecessor = None;
     let mut deadline = 0;
-    for sequence in 1..=3 {
+    for (step, model, artifact, sequence) in
+        [(1, identity.class, identity.inventory, 1), (2, identity.class, identity.inventory, 2), (3, genesis_model, root, 1)]
+    {
         let (parent, before) = rig.chain.tip_state();
         let now = before.last_point().unwrap().daa_score;
         let action = if sequence == 2 {
             review::Action::Reject { opening: predecessor.unwrap() }
         } else {
-            deadline = now + if sequence == 3 { 4 } else { 40 };
+            deadline = now + if step == 3 { 4 } else { 40 };
             review::Action::Open
         };
         let terms = review::Terms {
             action,
-            model: genesis_model,
-            artifact: root,
-            case_id: Hash64::from_u64_word(if sequence == 3 { 802 } else { 801 }),
+            model,
+            artifact,
+            case_id: Hash64::from_u64_word(if step == 3 { 802 } else { 801 }),
             parent,
-            predecessor,
+            predecessor: if sequence == 1 { None } else { predecessor },
             sequence,
             deadline,
         };
@@ -219,9 +221,18 @@ async fn common_model_registration_uses_current_yes_and_creates_one_market() {
         let payload = roster.retirement_review_payload(rig.api().as_ref(), &enrollment, &terms, &rows).unwrap();
         let block = publish(&mut rig, vec![payload]).await;
         let (_, after) = rig.chain.tip_state();
-        assert_eq!(after.retirement_review(genesis_model), Some(review::Record { terms, block }));
-        assert!(after.common_model_authorized(genesis_model));
-        assert_eq!(after.common_model_mining_authorized(genesis_model, after.last_point().unwrap().daa_score), sequence == 2);
+        assert_eq!(after.retirement_review(model), Some(review::Record { terms, block }));
+        assert!(after.common_model_authorized(model));
+        assert_eq!(after.common_model_mining_authorized(model, after.last_point().unwrap().daa_score), sequence == 2);
+        if step == 1 {
+            let path = dir.path().join("open-funded-review");
+            rig.api().checkpoint_database(&path);
+            let cold = stable_panel::reopen_checkpoint(&rig.config, &path);
+            let (_, reopened) = cold.virtual_processor().palw_v2_reader_state(&rig.bundle.state).unwrap().unwrap();
+            assert_eq!(reopened.retirement_review(model), after.retirement_review(model));
+            assert_eq!(reopened.bmr1_registrant_lot(model), after.bmr1_registrant_lot(model));
+            assert_eq!(reopened.state_root(), after.state_root());
+        }
         let (_, delta) = rig.vp().palw_state_v2_store.read().delta_of(block).unwrap();
         let restored = kaspa_consensus_core::palw_state_v2::revert_delta_v2(&after, &delta, &rig.bundle.state).unwrap();
         assert_eq!(restored.state_root(), before.state_root());

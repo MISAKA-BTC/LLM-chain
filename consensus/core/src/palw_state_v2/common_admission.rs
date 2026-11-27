@@ -110,6 +110,12 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref()?;
         if let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms))
         {
+            if let Some(model) = case.opening_model() {
+                self.review_capacity(model, daa)?;
+                if txs.iter().flat_map(|tx| &tx.inputs).any(|input| self.bmr1_review_targets_funding(model, input.previous_outpoint)) {
+                    return None;
+                }
+            }
             return Some((case.marker(), Qf1TerminalUpdate::RetirementReview(Box::new(case))));
         }
         if let Some((control, marker)) =
@@ -254,7 +260,12 @@ pub(super) fn apply_review(
     {
         return Err(PalwStateV2Error::DeltaMismatch("retirement review predecessor changed"));
     }
+    if matches!(terms.action, review::Action::Reject { .. }) {
+        let opening = builder.state.retirement_review(terms.model).ok_or(PalwStateV2Error::DeltaMismatch("missing review"))?;
+        bmr1::review_hold::close(builder, opening)?;
+    }
     if terms.action == review::Action::Open {
+        bmr1::review_hold::open(builder, record, point.daa_score)?;
         builder.write_kernel_row(
             TABLE,
             key(b'y', &terms.case_id.as_bytes()),
