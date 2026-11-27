@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "misaka-palw-tir-wgpu"
+description = "PALW integer GPU runtime and projection worker for Metal and Vulkan"
+publish = false
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88.0"
+license = "ISC"
+
+[dependencies]
+misaka-palw-tir = { path = "../core" }
+misaka-palw-tir-exec = { path = "../exec" }
+# wgpu 30 (MSRV 1.87): Metal on macOS, Vulkan on Linux. No DX12/GLES/WebGPU: a node backend, not a
+# browser one. `SHADER_INT64` is required of the device (see `device.rs`).
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "metal", "vulkan"] }
+pollster = "0.4"
+bytemuck = "1"
+rayon = "1.8.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+ash = { version = "0.38", default-features = false }
+
+[profile.release]
+# As the root workspace: overflow checks stay on in release, so a host-side integer slip panics
+# instead of wrapping silently.
+overflow-checks = true
+lto = false

@@ -274,7 +274,7 @@ compiler are part of the computation's trusted base.
 
 ## 8. The dispatch seam `misaka-palw-tir-exec` would need (specified, not implemented)
 
-`GpuExecutor` (`experiments/palw-tir-gpu/src/exec.rs`) is today a second executor that mirrors
+`GpuExecutor` (`misaka/palw/tir/gpu/src/exec.rs`) is today a second executor that mirrors
 `TirExecutor`. To make the GPU a backend of the ONE executor a node runs, `misaka-palw-tir-exec` would
 grow this seam. It is node software: nothing in it reaches consensus.
 
@@ -378,7 +378,7 @@ and `device_ledger_v1`, "a device's memory when a GPU backend arrives". How a ba
 
 ## 11. Position-batched replay — a job, a layer at a time over all its positions (built)
 
-`BatchReplay` (`experiments/palw-tir-gpu/src/batch.rs`) is §6's bigger lever. A seat replaying a committed
+`BatchReplay` (`misaka/palw/tir/gpu/src/batch.rs`) is §6's bigger lever. A seat replaying a committed
 job — a claim's prefill-and-decode run, a court's step leg, RFC-0006's cell over a position segment —
 holds every token before it starts. So it runs the occurrences in schedule order, and each occurrence
 ONCE over a chunk of positions: 旧ADR-0117's "a draw is one forward", what `forward_prefill_planned`

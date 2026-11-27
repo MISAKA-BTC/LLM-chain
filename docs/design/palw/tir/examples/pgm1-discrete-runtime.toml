@@ -1,6 +1,6 @@
 schema = 1
 backend = "wgpu-projections"
-projection_helper = "../../../../../experiments/palw-tir-gpu/target/debug/palw-tir-gpu-helper"
+projection_helper = "../../../../../target/pgm1-gpu/debug/palw-tir-gpu-helper"
 projection_tile_bytes = 1048576
 device_budget_mib = 128
 host_budget_mib = 2048

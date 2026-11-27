@@ -64,7 +64,7 @@ What each duty runs on top of these: the producer and a full-seat replay step **
 evaluation steps a parent's candidates **occurrence at a time across members** (`src/lockstep.rs:95-101`); the A16 engine walks a
 prefill **a layer at a time over runs of 64 positions** (`misaka/palw/base0/src/qwen25_a16_backend.rs:127-146, 680-700`;
 `engine_a16.rs:2005`); the GPU prototype replays a job **a layer at a time over a chunk of positions** (`BatchReplay`,
-`experiments/palw-tir-gpu/src/batch.rs:184`).
+`misaka/palw/tir/gpu/src/batch.rs:184`).
 
 ### 1.2 What is missing
 
@@ -593,7 +593,7 @@ swap — M4 first if producers are the bottleneck when M2 lands, M3 first if sea
 - **F3 — the executor and the cell verifier are position-major.** `drive` steps one position through every occurrence
   (`run.rs:317-337`) and so does the cell verifier (`cell.rs:274-313`), although RFC-0006 §1.4 specifies a cell "one layer at a time
   over every position of the segment". Only base0 (`engine_a16.rs:2005`, `qwen36_plan.rs:485`) and the GPU prototype
-  (`experiments/palw-tir-gpu/src/batch.rs:184`) run layer-major. With "N resident, N + 1 prefetched, N − 1 evicted" alone, every position
+  (`misaka/palw/tir/gpu/src/batch.rs:184`) run layer-major. With "N resident, N + 1 prefetched, N − 1 evicted" alone, every position
   re-reads every streamed layer — the sketch needs the occurrence-major run (§5.4), an executor change, not only a store. The same
   order is why `runtime-residency.md` §7's replay estimate (every expert read once) does not hold on today's TIR path at a fifth:
   ≈ 363 GiB against ≈ 27 GiB for a 255-position Qwen3-30B-A3B draw under uniform routing (§5.6).

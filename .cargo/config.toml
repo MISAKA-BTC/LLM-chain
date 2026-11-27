@@ -28,3 +28,6 @@ rustflags = [
 # is the right scope: the difference being corrected is the platform's, not one program's.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"]
+
+[alias]
+pgm1-build-gpu = "build --locked --manifest-path misaka/palw/tir/gpu/Cargo.toml --bin palw-tir-gpu-helper --target-dir target/pgm1-gpu"

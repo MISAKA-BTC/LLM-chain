@@ -719,6 +719,14 @@ recorded keep their wgpu references through submission. The limits cover
 cache ownership. Driver allocations, pending commands and compiler scratch
 also contribute to process or device usage.
 
+Build the integer Metal/Vulkan worker from the repository root with
+`cargo pgm1-build-gpu`. The executable is `target/pgm1-gpu/debug/palw-tir-gpu-helper`.
+The kernel sources and worker entry point live in `misaka/palw/tir/gpu`.
+Its separate Cargo lock resolves wgpu 30 and its WebAssembly dependencies.
+The wallet pins an earlier js-sys version in the main workspace. The SDK
+starts the helper as a separate process. The experimental conformance harness
+continues to exercise the same kernel sources.
+
 On Unix, the standalone QF1 trace and replay commands accept
 `cpu --wgpu-projection-helper <executable> <weight-tile-bytes>` after the
 weight budget (place optional positional KV budgets immediately after
