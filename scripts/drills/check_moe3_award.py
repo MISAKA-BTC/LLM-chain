@@ -169,6 +169,16 @@ def settled_payments(peers, tip, payments):
 
 def check_trade(before, after, award):
     purchase, lp_cash = award['purchaseSompi'], award['lpCashSompi']
+    coinbase = award['coinbaseSompi']
+    panel, bft = award['panelSompi'], award['bftSompi']
+    lp_purchase = coinbase // 5
+    miner_budget = purchase - lp_purchase
+    require(coinbase > 0 and panel == bft == coinbase // 20 and lp_cash == lp_purchase
+            and miner_budget == coinbase - panel - bft - 2 * lp_purchase,
+            'market and worker legs do not allocate every source sompi')
+    for cut in (before, after):
+        require(sum(int(cut[k]) for k in ('inventory', 'holders', 'retired')) == int(cut['issued']),
+                'selected market POSITION supply does not close')
     inventory = int(before['inventory'])
     reserve = int(before['virtualCash']) + int(before['realCash'])
     require(purchase > 0 and reserve > 0, 'missing purchase or reserve')
@@ -182,6 +192,9 @@ def check_trade(before, after, award):
                    virtualCash=0, seedFloor=0, issued=0, retired=0)
     for key, change in changes.items():
         require(int(after[key]) - int(before[key]) == change, f'incorrect settlement change in {key}')
+    return dict(atomsPerPosition=100_000_000, sourceSompi=coinbase, minerPurchaseSompi=miner_budget,
+                lpPurchaseSompi=lp_purchase, lpCashSompi=lp_cash, panelSompi=panel, bftSompi=bft,
+                grossAtoms=str(gross), permanentLpAtoms=str(lp), minerAtoms=str(miner))
 
 
 def observe(args):
@@ -212,12 +225,12 @@ def observe(args):
         require(after_cut['parent'] == terminal, 'missing immediate market settlement edge')
         require(terminal == award['awardBlock'] or before_cut['parent'] == award['awardBlock'],
                 'market fill is outside the original award or its single retry block')
-        check_trade(before, after, award)
+        allocation = check_trade(before, after, award)
         funding = funding_output(args, peers, award, tip)
         services = service_outputs(args, peers, award, funding, tip)
         settlement = settled_payments(peers, tip, services)
         require(sinks() == selected, 'selected tip moved during capture')
-        return dict(ports=args.ports, nodeIds=node_ids, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services, settlement=settlement,
+        return dict(allocation=allocation, ports=args.ports, nodeIds=node_ids, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services, settlement=settlement,
                     marketTransition=dict(block=terminal, child=path[0], beforeCarriage=before_cut, before=before,
                                           afterCarriage=after_cut, after=after))
 
