@@ -239,10 +239,23 @@ pub fn qf1_streamed_executor_storage_need(
 ) -> Result<u64, String> {
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
     let kv = super::qf1::kv_spill_capacity(plan, job.positions).map_err(|e| e.to_string())?;
-    // Pinned params are bounded by the entire pinned set. Gather results are
-    // counted as node outputs, projections consume one shared tile.
-    let operand = placement.pinned_bytes.max(placement.projection_tile_bytes);
-    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes), Some(operand))
+    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes), Some(streamed_operand_bound(placement)))
+}
+
+/// Row-served weights with the ordinary in-memory history and window materializations.
+pub fn qf1_resident_kv_streamed_executor_storage_need(
+    space: &PalwTirStepSpaceV1,
+    plan: &TirPlan,
+    ctx: &PalwJobContextV2,
+    placement: &crate::tiers::TirResidencyArithmeticV1,
+) -> Result<u64, String> {
+    let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
+    executor_storage_need(plan, job.positions, space.layout.h_tile, None, Some(streamed_operand_bound(placement)))
+}
+
+fn streamed_operand_bound(placement: &crate::tiers::TirResidencyArithmeticV1) -> u64 {
+    // Gather results are counted as node outputs. Projections share one tile.
+    placement.pinned_bytes.max(placement.projection_tile_bytes)
 }
 
 /// A single append in the spilled occurrence returns a contiguous view. Follow

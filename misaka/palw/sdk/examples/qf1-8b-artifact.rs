@@ -145,17 +145,17 @@ fn plan(
     let exec = misaka_palw_tir_exec::TirPlan::compile(&file.program)?;
     let kv_placement = misaka_palw_tir_exec::node::qf1::kv_spill_capacity(&exec, shape.positions)?;
     let streamed = misaka_palw_tir_exec::node::memory::qf1_streamed_executor_storage_need(&space, &exec, &ctx, &placement)?;
-    let replay_bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(&exec, streamed, limit, batch as usize)?;
-    let replay_total = replay_bytes.checked_add(budget).ok_or("standalone replay host reservation overflow")?;
-    let batch_trace = misaka_palw_tir_exec::node::qf1::trace_prefill_quote(&space, &exec, prompt, batch as usize)?;
-    let retained =
-        retained_original_capacity(&space, prompt, limit, streamed.checked_add(batch_trace).ok_or("trace batch quote overflow")?)?;
-    let total_host = budget.checked_add(retained.execution_host_bytes).ok_or("standalone host reservation overflow")?;
     let (working, scratch_kv) = if config.is_some_and(|c| c.kv.is_none()) {
-        (tir_executor_storage_need_v1(&space, &exec, &ctx)?, 0)
+        (misaka_palw_tir_exec::node::memory::qf1_resident_kv_streamed_executor_storage_need(&space, &exec, &ctx, &placement)?, 0)
     } else {
         (streamed, kv_placement.disk_bytes)
     };
+    let replay_bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(&exec, working, limit, batch as usize)?;
+    let replay_total = replay_bytes.checked_add(budget).ok_or("standalone replay host reservation overflow")?;
+    let batch_trace = misaka_palw_tir_exec::node::qf1::trace_prefill_quote(&space, &exec, prompt, batch as usize)?;
+    let retained =
+        retained_original_capacity(&space, prompt, limit, working.checked_add(batch_trace).ok_or("trace batch quote overflow")?)?;
+    let total_host = budget.checked_add(retained.execution_host_bytes).ok_or("standalone host reservation overflow")?;
     let kv_limits = config.and_then(|c| c.kv);
     let kv_host_shortfall = kv_limits.map(|(host, _)| kv_placement.host_payload_bytes.saturating_sub(host));
     let kv_disk_shortfall = kv_limits.map(|(_, disk)| kv_placement.disk_bytes.saturating_sub(disk));
@@ -170,12 +170,7 @@ fn plan(
         }))
     } else { None };
     let configured = if let Some(c) = config {
-        let required = if c.kv.is_some() {
-            total_host
-        } else {
-            let original = retained_original_capacity(&space, prompt, limit, working_with_staging)?;
-            budget.checked_add(original.execution_host_bytes).ok_or("configured host reservation overflow")?
-        };
+        let required = total_host;
         Some(json!({
             "fits_configured_budgets":required <= c.host.get() && kv_host_shortfall.unwrap_or(0) == 0 && kv_disk_shortfall.unwrap_or(0) == 0,
             "host_budget_bytes":c.host.get(), "retained_process_host_bytes":required, "host_shortfall_bytes":required.saturating_sub(c.host.get()),

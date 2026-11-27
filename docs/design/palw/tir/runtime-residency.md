@@ -463,3 +463,11 @@ reports `committed_gpu_kernels`. Mixed CPU/GPU execution is valid when at
 least one successful numerical position used the GPU. A run with no such
 position refuses the answer before publishing its Original.
 [Required-GPU success and refusal](../../../evidence/palw/pgm1-qf1-runtime/gpu-required.json)
+
+With row-served weights, setting `kv_ssd_spill = false` keeps KV history in
+host RAM. Admission reserves the ordinary history and attention window
+buffers plus the streamed weight operand bound. The standalone planner
+uses this placement for replay, Original production and verification. The
+nine-position verification below compares all roots, the Ticket and output
+IDs with the paged execution and records the planned and acquired leases.
+[Resident KV verification](../../../evidence/palw/pgm1-qf1-runtime/resident-kv-verification.json)

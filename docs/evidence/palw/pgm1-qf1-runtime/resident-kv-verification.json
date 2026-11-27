@@ -1,0 +1,24 @@
+{
+  "reference": "batched-original.json",
+  "configuration": "schema = 1\nbackend = \"metal-gqa\"\nhost_budget_mib = 4096\ndevice_budget_mib = 1\nweight_budget_mib = 64\nprojection_cache_mib = 32\nprefill_chunk_positions = 1\nkv_ssd_spill = false\n",
+  "verification_plan": {
+    "answer_length": 1,
+    "execution_host_bytes": 1942181412,
+    "host_shortfall_bytes": 0,
+    "kv_disk_shortfall_bytes": null,
+    "kv_host_shortfall_bytes": null,
+    "process_host_bytes": 2009290276,
+    "scratch_file_bytes": 0
+  },
+  "process_host_peak_reserved_bytes": 2009290276,
+  "roots": [
+    "31db7c07ca81cbada09b90d3e3ecd5c41d6fe727a53edc6901fa365bc3af95318528d2cf49797203f672d6ec0767b66db996e8d2e85ac4e60cc38b914037bfe9",
+    "0c7a33d63924793297c6adae8ac3d36c98f4c4c1127d20d92acabde84cfdd878a203b862de326256575053f658566d8529e816b5d8a152b2c4742948e817cfc7",
+    "eb4566a8a8f7bb9f15bcb55960a4cf8e55f507387e25371b14225aea59145b1c997bce39784beb83c83c07604c7a4dacf8a2d3c17b4c51db3e5e4fa6fe8c3e94",
+    "89b915882c69a0f6864ac567b105e00fffee5bf5fb116fd9cbe5e1d431563948e2ef91c34356053546da9bc560f33933173140f9c96fafa6ce138e94a85d555c"
+  ],
+  "output_ids": [
+    116037
+  ],
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969"
+}

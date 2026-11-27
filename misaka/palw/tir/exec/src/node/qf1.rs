@@ -347,24 +347,24 @@ impl<'a> LocalInstance<'a> {
             kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_root_v1(prompt).map_err(|e| e.to_string())?;
         self.space.leaf_count_capped(&ctx, max_leaves).map_err(|e| e.to_string())?;
         let plan = self.artifact.plan();
+        let streamed = self.artifact.weight_store().filter(|store| {
+            self.artifact.composite_ref().is_none() && store.policy().projection_cache_limit().is_some()
+        });
+        let resident_need = || match streamed {
+            Some(store) => memory::qf1_resident_kv_streamed_executor_storage_need(&self.space, plan, &ctx, &store.arithmetic()),
+            None => memory::tir_executor_storage_need_v1(&self.space, plan, &ctx),
+        };
         let need = match (self.kv_spill, verified_prefix) {
-            (Some(_), None) => match self.artifact.weight_store() {
-                Some(store)
-                    if self.artifact.composite_ref().is_none()
-                        && store.policy().projection_cache_limit().is_some() =>
-                {
-                    memory::qf1_streamed_executor_storage_need(&self.space, plan, &ctx, &store.arithmetic())?
-                }
-                _ => memory::qf1_spilled_executor_storage_need(&self.space, plan, &ctx)?,
+            (Some(_), None) => match streamed {
+                Some(store) => memory::qf1_streamed_executor_storage_need(&self.space, plan, &ctx, &store.arithmetic())?,
+                None => memory::qf1_spilled_executor_storage_need(&self.space, plan, &ctx)?,
             },
             (Some(_), Some(_)) => {
                 // The imported checkpoint is materialized during migration to the private KV file.
                 let kv = kv_spill_capacity(plan, len + limit - 1).map_err(|e| e.to_string())?;
-                memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?
-                    .checked_add(kv.host_payload_bytes)
-                    .ok_or("QF1 checkpoint import reservation overflow")?
+                resident_need()?.checked_add(kv.host_payload_bytes).ok_or("QF1 checkpoint import reservation overflow")?
             }
-            (None, _) => memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?,
+            (None, _) => resident_need()?,
         };
         if self.prefill_batch > 1 && self.kv_spill.is_none() {
             return Err("batched prefill requires paged KV histories".into());
