@@ -38,6 +38,8 @@ SmolLM2-135M と日本語 Mixtral の候補ごとに、元の HF revision・重�
 
 別サイズの SmolLM2-360M も同じ資料生成経路で処理した。artifact・実行仕様・固定 target 付き試行は 360M 自身のものを照合し、同じ質問の整数版と FP32 版は両方 4/6。32 試行の生成側を独立 codec で照合した。全判断の Readout（983,040 バイト）を比較し、496 組のうち生成 ID 列が等しい組は 156、Readout 全体が等しい組は 0 だった。両役割の連続運転は独立 Panel の全件検証が終わってから判定する。[試行別の Readout](../../../evidence/palw/pgm1-common-runtime/core-readout-dense-360m.json)[SmolLM2-360M の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense-360m.json)
 
+360M の先頭試行を Metal Panel が独立に再実行し、最初の判断で token 504 の logit 272871770 を局所再計算した。重みをファイルから読む資料作成の最大 RSS は 9,256,960 バイト。モデルを持たない Court は、提出値を 1 増やして Ticket を再生成した反証資料から同じ差を検出し、異なる Ticket に対する資料の使用を拒否した。[360M の局所裁定記録](../../../evidence/palw/pgm1-common-runtime/court-projection-360m.json)
+
 候補試験は実行に使った PALW artifact と tokenizer を SHA-256 で再照合し、それぞれのファイル長とファイルシステムの割当バイト数を報告する。生成側・Panel が保存した出力は別計上する。3 候補を同じ方法で測り、SmolLM2-135M は実採掘入力の全記録と Readout を照合して公開時の値も確認した。[モデル別の論理容量・割当容量と公開出力](../../../evidence/palw/pgm1-common-runtime/model-storage.json)
 
 共通 worker の候補試験を実行した後、次のコマンドでローカル測定を対象へ結び付ける。品質、連続運転、Readout 比較の各入力は任意で、省略した測定は UNKNOWN となる。descriptor の正規バイト列・フレーム・生成規則を再構成し、測定資料間の識別子、短答の採点、同じ試行の出力と Ticket、Readout ペア数を照合する。

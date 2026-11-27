@@ -1,0 +1,44 @@
+{
+  "scope": "First trained SmolLM2-360M decision, reproduced by independent Metal Panel; measured file-backed preparation and model-free arithmetic check on M1 Max.",
+  "digest": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+  "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+  "ticket": "cee30834363bf2b9b49d159d9f2c4a06da0b1e7bbb22c7009048ba80bf81bc48",
+  "resealed_ticket": "741334118e7a5981c451f0de4c0e3300930c1e1c9ad17d86922b67ea3937ed9c",
+  "position": 101,
+  "token": 504,
+  "tiles": [
+    8975,
+    8976,
+    8977,
+    8978,
+    8979,
+    8980,
+    8981,
+    8982,
+    8983,
+    8984,
+    8985,
+    8986,
+    8987,
+    8988,
+    8989,
+    8997
+  ],
+  "preparation": {
+    "seconds": 2.628,
+    "peak_rss_bytes": 9256960
+  },
+  "material_bytes": 84701,
+  "comparison": "token 504 computed 272871770 recorded 272871770",
+  "contradiction": {
+    "status": "contradiction",
+    "stage": "projection",
+    "coordinates": {
+      "position": 101,
+      "lane": 504
+    },
+    "court_result": "token 504 computed 272871770 recorded 272871771"
+  },
+  "bundle_bytes": 113523,
+  "checker_sha256": "be22b3b5a455d227484e1173abb14ad6e08491a0f3d9b3d89bcd78aac03ebd94"
+}
