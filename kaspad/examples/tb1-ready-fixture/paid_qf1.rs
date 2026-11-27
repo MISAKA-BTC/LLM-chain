@@ -40,7 +40,8 @@ struct Request {
     artifact: PathBuf,
     tokenizer: PathBuf,
     job: PathBuf,
-    quote_borsh: PathBuf,
+    #[serde(alias = "quote_borsh")]
+    quote: Quote,
     owner_seed: PathBuf,
     funder_seed: PathBuf,
     accepted: Hash64,
@@ -54,6 +55,20 @@ struct Request {
     deadline_exclusive: u64,
     close_funding: Funding,
     program_funding: Funding,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Quote {
+    Encoded(PathBuf),
+    Limits {
+        funding_bond: TransactionOutpoint,
+        quote_anchor: Hash64,
+        valid_from: u64,
+        deadline: u64,
+        limits: kaspa_consensus_core::palw_model_market_v1::moe2::Moe2QuantityLimits,
+        price_limits: kaspa_consensus_core::palw_model_market_v1::moe2::Moe2PriceLimits,
+    },
 }
 
 fn read(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -93,7 +108,16 @@ pub(super) fn build(
     let tokenizer = private_paid::TOKENIZER.parse()?;
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
     let point = state.last_point().ok_or("missing preparation point")?;
-    let quote: Moe2PreDrawQuote = borsh::from_slice(&read(&request.quote_borsh, 4096)?)?;
+    let quote = match request.quote {
+        Quote::Encoded(path) => borsh::from_slice(&read(&path, 4096)?)?,
+        Quote::Limits { funding_bond, quote_anchor, valid_from, deadline, limits, price_limits } => Moe2PreDrawQuote {
+            funding_bond: kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(funding_bond),
+            model: class,
+            artifact_root: inventory,
+            policy: state.bond_budget().ok_or("missing native bond budget")?.header.policy_digest,
+            quote_anchor, valid_from, deadline, limits, price_limits, plan: Moe2WorkerPlan::Moe3Atoms,
+        },
+    };
     if !decision.yes
         || state.effective_common_admission(class) != Some(decision)
         || decision.proposal.descriptor != descriptor
