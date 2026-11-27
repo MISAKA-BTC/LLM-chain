@@ -87,6 +87,8 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
     test = RETIREMENT_TEST if fixture == 'retirement' else TEST
     operations = ('ibd', 'compaction') if fixture == 'retirement' else ('ibd', 'gc', 'compaction')
     expected = tuple(f'{op}-{edge}' for op in operations for edge in ('start', 'end'))
+    observed = dict(test=test, exitCode=None, minimumFreeBytes=floor, growthBudgetBytes=growth,
+                    boundaries={}, samples=[])
     with binary.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     with tempfile.TemporaryDirectory(dir=parent) as temp:
@@ -94,16 +96,17 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
         log = root / 'fixture.log'
         probe = root / 'probe'
         probe.mkdir()
-        samples = []
-        boundaries = {}
+        samples = observed['samples']
+        boundaries = observed['boundaries']
         private_bytes = private_extent_reader()
         at_peak = {}
         overlap_peak = None
         with log.open('xb') as stream:
             start = time.monotonic()
             free = shutil.disk_usage(root).free
+            observed.update(binarySha256=digest, freeBytesAtStart=free)
             if free < floor + growth:
-                raise RuntimeError(f'media run requires {floor + growth} free bytes, observed {free}')
+                return dict(observed, error=f'media run requires {floor + growth} free bytes, observed {free}')
             env = dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864', MISAKA_PRIVATE_MARKET_PROBE=str(probe))
             if fixture == 'retirement':
                 env['MISAKA_PRIVATE_LAUNCH_RETIREMENT_IBD'] = '1'
@@ -112,6 +115,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
             worker = subprocess.Popen([binary, test, '--nocapture', '--test-threads=1'],
                                       stdout=stream, stderr=subprocess.STDOUT,
                                       env=env)
+            failure = None
             try:
                 while worker.poll() is None:
                     elapsed = time.monotonic() - start
@@ -144,28 +148,33 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
                                                    prunedGenerations=generations)
                         (probe / f'{pending}.sampled').touch(exist_ok=False)
                     time.sleep(0.05)
+            except (OSError, ValueError, RuntimeError, TimeoutError) as error:
+                failure = str(error)
             finally:
                 if worker.poll() is None:
                     worker.kill()
                 worker.wait()
-        output = log.read_text()
+        output = log.read_text(errors='replace')
+        observed.update(exitCode=worker.returncode, durationSeconds=round(time.monotonic() - start, 3))
+        if failure:
+            return dict(observed, error=failure, logTail=output[-4000:])
         comparisons = [line for line in output.splitlines() if line.startswith('market TCP tip=')]
         if worker.returncode or '1 passed; 0 failed' not in output or (fixture == 'market' and len(comparisons) != 5):
-            raise RuntimeError(output[-4000:])
+            return dict(observed, error='fixture failed or expected comparisons missing', logTail=output[-4000:])
         prefix = 'launch economy ' if fixture == 'retirement' else 'market comparison '
         checkpoints = [json.loads(line.removeprefix(prefix)) for line in output.splitlines() if line.startswith(prefix)]
         if fixture == 'retirement':
             if [point['stage'] for point in checkpoints] != ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply']:
-                raise RuntimeError('missing accepted economic transition, cold reopen or fork checkpoints')
+                return dict(observed, error='missing accepted economic transition, cold reopen or fork checkpoints', checkpoints=checkpoints)
         else:
             stages = ('ibd', 'branch-a', 'branch-b', 'branch-a-reapplied', 'cold-reopen')
             for checkpoint, stage in zip(checkpoints, stages, strict=True):
                 checkpoint['stage'] = stage
         peaks = {role: max(row[role] for row in samples) for role in ('archive', 'pruned', 'other')}
         if not peaks['archive'] or not peaks['pruned']:
-            raise RuntimeError('missed node directories during sampling')
+            return dict(observed, error='missed node directories during sampling', checkpoints=checkpoints)
         if tuple(boundaries) != expected:
-            raise RuntimeError(f'missing media observation boundaries: {set(expected) - boundaries.keys()}')
+            return dict(observed, error=f'missing media observation boundaries: {set(expected) - boundaries.keys()}', checkpoints=checkpoints)
         # The rollback can legitimately remove the tested record. All positive
         # classes must coexist on A, on cold reopen, and again after reapply.
         same_ledger = fixture == 'retirement' and all(
@@ -187,7 +196,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market'):
             released = retained_allocation('start') - retained_allocation('end')
             phases['gc']['retainedMaterialAllocationReleasedBytes'] = released
             physical_reclaim = released > 0 and phases['gc']['volumeFreeChangeBytes'] > 0
-        return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, fullEconomicInventory=same_ledger, boundaries=boundaries, phases=phases,
+        return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth,
                     peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
@@ -217,7 +226,12 @@ if __name__ == '__main__':
         parser.error('--require-physical-reclaim requires the market retention fixture')
     runs = {}
     for name in (('market', 'retirement') if args.fixture == 'all' else (args.fixture,)):
-        runs[name] = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), fixture=name)
+        try:
+            runs[name] = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), fixture=name)
+        except (OSError, ValueError) as error:
+            runs[name] = dict(test=name, exitCode=None, error=str(error))
+        if 'error' in runs[name]:
+            break
     report = runs if args.fixture == 'all' else runs[args.fixture]
     encoded = json.dumps(report, indent=2)
     if args.output:
@@ -225,6 +239,9 @@ if __name__ == '__main__':
             stream.write(encoded + '\n')
     else:
         print(encoded)
+    for run in runs.values():
+        if 'error' in run:
+            raise SystemExit(run['error'])
     if args.require_all_assets and not runs['retirement']['fullEconomicInventory']:
         raise SystemExit('incomplete economic inventory; see checkpoint counts')
     if args.require_physical_reclaim and not runs['market']['physicalReclaimObserved']:
