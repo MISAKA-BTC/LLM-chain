@@ -216,6 +216,10 @@ Rustの容量予算試験は `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARG
 
 Step 1・3 の現行回帰を実行するため、単独で `cargo +1.93.0 test --locked --offline -p kaspa-consensus-core --features evm,private-integration-config --lib --no-run --message-format=json` を同じ debug 無効・1 worker で試した。停止DB・VMは起動していない。オフラインビルドの監視枠1 GiBに達し、監視終了1、Cargo終了−9。開始実空き9,803,939,840 B、最低8,687,009,792 B、最大減少1,116,930,048 B。同じボリュームで別worktreeもビルド中で、減少量はボリューム全体の観測値。テスト実行0件。Step 3 の新規受賞から決済までの実走と、Step 4 の同一台帳での全11分類の照合は未達。
 
+Step 3 の分離単体試験。作業ツリーのルートで `CARGO="$(rustup which --toolchain 1.93.0 cargo)" CARGO_NET_OFFLINE=true python3 ~/.local/share/misaka-devnet-maintenance/moe3-trade-allocation-e8515e93.py`。現行の moe3.rs から reservation モジュールの宣言だけを除いた一時コピーと現行の trade.rs をコンパイル。市場定数・手数料関数などの依存には保存済みの core rlib（e8515e93a8af647c）を使用した。価格計算と資産保存、seed・数量上限、複数モデルのLP配分、座席順の端数、creator別の売買を対象とする5件が成功、終了0。予約・署名・支払適用を含む通常ビルドと同一台帳決済の確認は残る。
+
+Step 4 の補助試験。 `cd scripts/drills/tests && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_protected_inventory_acceptance test_rfc12_retirement_reconciliation test_rfc12_retirement_drill`。RPC応答fixtureと廃止の照合・試験制御について25件成功、終了0。実台帳での11分類照合は未検証。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
