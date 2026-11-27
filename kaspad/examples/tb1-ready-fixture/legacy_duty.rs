@@ -413,3 +413,90 @@ pub(super) fn retirement(params: &Params, state: &PalwChainStateV2, committed: H
     );
     Ok(())
 }
+
+fn market_line(state: &PalwChainStateV2) -> Result<Hash64> {
+    use kaspa_consensus_core::config::params::{PALW_T12_DENSE_N_CTX, PALW_T12_GENESIS_QWEN25_A16_2M_ARTIFACT_ROOT};
+    let id = kaspa_consensus_core::palw_context_ladder::palw_a16_context_row_profile_v7(PALW_T12_DENSE_N_CTX)
+        .map_err(|e| format!("2M genesis class: {e:?}"))?
+        .shape_profile_id();
+    if !state
+        .class(&id)
+        .is_some_and(|x| x.registrant_bond.is_none() && x.artifact_root == PALW_T12_GENESIS_QWEN25_A16_2M_ARTIFACT_ROOT)
+    {
+        return Err("missing 2M genesis registration".into());
+    }
+    Ok(id)
+}
+
+pub(super) fn market(params: &Params, state: &PalwChainStateV2, committed: Hash64) -> Result<()> {
+    if !params.private_paid_qf1() {
+        return Err("expected isolated v9".into());
+    }
+    let model = market_line(state)?;
+    let row = state.model_market(&model);
+    let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+    let point = kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(
+        &salt,
+        kaspa_consensus_core::config::premine::MAIN_PREMINE_INDEX,
+    );
+    let now = state.last_point().ok_or("missing applied point")?.daa_score;
+    let seed = kaspa_consensus_core::palw_model_market_v1::palw_model_seed_min_sompi(params.palw_model_seed_v2_active_at(now));
+    let coins = kaspa_consensus_core::config::drill::palw_t12_drill_genesis_utxos_v1(&salt);
+    let input = coins.get(&point).ok_or("missing fixture main wallet")?;
+
+    println!(
+        "{}",
+        serde_json::json!({"committedRoot":committed,"model":model,"present":row.is_some(), "main":point,"amount":input.amount,"script":input.script_public_key, "daa":input.block_daa_score,"coinbase":input.is_coinbase,"openingSompi":seed,
+        "seedSompi":row.map(|r|r.seed_sompi),"pledgedSompi":row.map(|r|r.seed_pledged_sompi)})
+    );
+    Ok(())
+}
+
+pub(super) fn seed(params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<()> {
+    use kaspa_consensus_core::{
+        config::{drill::*, premine::MAIN_PREMINE_INDEX},
+        palw_model_market_v1::*,
+        tx::TransactionOutput,
+    };
+    let [cap, fee_cap] = args else { return Err("expected positive seed budget and fee budget".into()) };
+    if !params.private_paid_qf1() {
+        return Err("expected isolated v9".into());
+    }
+    let model = market_line(state)?;
+    let now = state.last_point().ok_or("missing applied point")?.daa_score;
+    let amount = palw_model_seed_min_sompi(params.palw_model_seed_v2_active_at(now));
+    if !params.palw_model_market_active_at(now) || state.model_market(&model).is_some() || amount > cap.parse::<u64>()? {
+        return Err("legacy market requires its active fence, a new line and the funded opening amount".into());
+    }
+    let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+    let payer = palw_t12_drill_main_key_v1(&salt);
+    let point = palw_t12_drill_premine_outpoint_v1(&salt, MAIN_PREMINE_INDEX);
+    let coins = palw_t12_drill_genesis_utxos_v1(&salt);
+    let input = coins.get(&point).ok_or("missing isolated drill treasury")?;
+    if state.bond(&PalwBondKeyV2(point)).is_some() {
+        return Err("seed cannot spend collateral".into());
+    }
+    let object =
+        Object::ModelSeed { line_id: model, seeder: palw_model_holder_of_pubkey_v1(&payer.pubkey), msk_seed: amount, sink_index: 0 };
+    let mut tx = kaspa_pq_validator_core::palw_carrier::finish_signed_carrier_v1(
+        &Config::new(params.clone()),
+        &payer.keypair(),
+        lifecycle(object)?,
+        kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        &[TransactionOutput::new(amount, palw_model_sink_spk_v1(&model))],
+        point,
+        input,
+        None,
+    )?;
+    let fee = input.amount.checked_sub(amount).and_then(|x| x.checked_sub(tx.outputs.last()?.value)).ok_or("fee overflow")?;
+    if fee > fee_cap.parse::<u64>()? {
+        return Err("legacy market seed fee exceeds budget".into());
+    }
+    tx.finalize();
+    println!(
+        "{}",
+        serde_json::json!({"committedRoot":committed,"model":model,"amount":amount,"fee":fee,"id":tx.id(),"transaction":kaspa_rpc_core::RpcTransaction::from(&tx)})
+    );
+    Ok(())
+}
