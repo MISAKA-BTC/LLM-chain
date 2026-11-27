@@ -196,5 +196,36 @@
       "trace"
     ],
     "transfer_scope": "Completed socket frames; round-trip includes transfer, worker execution and scheduling."
+  },
+  "worker_loss": {
+    "runtime_commit": "a9baf80df",
+    "command": "qf1-8b-artifact trace <artifact> <input.json> 1 32000000 67108864 cpu 6400 147456 --wgpu-projection-helper <palw-tir-gpu-helper> 1048576 --host-budget-bytes 2147483648 --progress-ms 60000",
+    "injection": "SIGKILL sent to the projection subprocess during decision at uncommitted position 0, three seconds after the phase was observed.",
+    "cpu_retry": {
+      "position": 0,
+      "reason": "Command"
+    },
+    "discarded_completed_requests": 364,
+    "committed_gpu_kernels": 0,
+    "output_ids": [
+      101902
+    ],
+    "stop": "Limit",
+    "checked_reference_fields": [
+      "artifact_bytes",
+      "artifact_root",
+      "class",
+      "graph_ir_root",
+      "inventory_leaves",
+      "layout_digest",
+      "local_descriptor",
+      "output_ids",
+      "processed_positions",
+      "readout_z",
+      "stop",
+      "tokenizer",
+      "trace"
+    ],
+    "trace_opening_verified": 1
   }
 }

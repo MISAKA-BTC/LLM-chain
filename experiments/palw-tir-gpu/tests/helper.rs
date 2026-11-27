@@ -175,3 +175,31 @@ fn projection_startup_reports_an_invalid_pool_through_the_socket_protocol() {
     assert_eq!(reply.len(), 10 + 1023);
     assert!(std::str::from_utf8(&reply[10..]).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn cancellation_reaps_a_worker_stalled_mid_reply() {
+    use misaka_palw_tir::{TirError, TirErrorKind};
+    use misaka_palw_tir_exec::{kernels::matmul::{GpuProjectionKernel, ProjectionKernel}, projection_process::ProjectionProcess};
+    use std::{fs, os::unix::fs::PermissionsExt, time::{Duration, Instant}};
+    let dir = std::env::temp_dir().join(format!("pgm1-stalled-worker-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let script = dir.join("worker");
+    fs::write(&script, b"#!/bin/sh\nprintf PGMPRJ01\nexec /bin/sleep 30\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let process = ProjectionProcess::new(&script, 8.try_into().unwrap()).unwrap();
+    process.check_ready().unwrap();
+    let start = Instant::now();
+    let check = || {
+        if start.elapsed() > Duration::from_millis(150) { Err(TirError::new(TirErrorKind::Operand, "cancel")) } else { Ok(()) }
+    };
+    let mut dst = [42];
+    let err = process.project(&[1], &[1], &mut dst, &check).unwrap_err();
+    assert_eq!(err, TirError::new(TirErrorKind::Operand, "cancel"));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(dst, [42]);
+    assert_eq!(process.transfers().requests, 0);
+    assert_eq!(process.project(&[1], &[1], &mut dst, &|| Ok(())).unwrap_err().kind, TirErrorKind::Missing);
+    fs::remove_file(script).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

@@ -97,6 +97,46 @@ pub fn serve(
 }
 
 #[cfg(unix)]
+struct TileSocket<'a> {
+    socket: &'a mut UnixStream,
+    check: &'a dyn Fn() -> TirResult<()>,
+}
+
+#[cfg(unix)]
+fn transfer(check: &dyn Fn() -> TirResult<()>, mut operation: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {
+    let start = Instant::now();
+    loop {
+        check().map_err(io::Error::other)?;
+        match operation() {
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {
+                if start.elapsed() >= Duration::from_secs(30) {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "projection helper stopped responding"));
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Read for TileSocket<'_> {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        transfer(self.check, || self.socket.read(data))
+    }
+}
+
+#[cfg(unix)]
+impl Write for TileSocket<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        transfer(self.check, || self.socket.write(data))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+#[cfg(unix)]
 struct Connection {
     child: Child,
     socket: UnixStream,
@@ -133,23 +173,28 @@ impl Connection {
         if &ready != READY {
             return Err(invalid());
         }
+        // Once ready, observe the job control even while a single tile is blocked.
+        let poll = Some(Duration::from_millis(50));
+        connection.socket.set_read_timeout(poll)?;
+        connection.socket.set_write_timeout(poll)?;
         Ok(connection)
     }
 
-    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64]) -> io::Result<u64> {
-        self.socket.write_all(&((x.len() / 2) as u32).to_le_bytes())?;
-        self.socket.write_all(&(out.len() as u32).to_le_bytes())?;
-        self.socket.write_all(signed_bytes(weights))?;
-        self.socket.write_all(x)?;
+    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> io::Result<u64> {
+        let mut socket = TileSocket { socket: &mut self.socket, check };
+        socket.write_all(&((x.len() / 2) as u32).to_le_bytes())?;
+        socket.write_all(&(out.len() as u32).to_le_bytes())?;
+        socket.write_all(signed_bytes(weights))?;
+        socket.write_all(x)?;
         let mut calls = [0; 8];
-        self.socket.read_exact(&mut calls)?;
+        socket.read_exact(&mut calls)?;
         let calls = u64::from_le_bytes(calls);
         if calls > out.len() as u64 {
             return Err(invalid());
         }
         if calls > 0 {
             let mut bytes = vec![0; out.len() * 8];
-            self.socket.read_exact(&mut bytes)?;
+            socket.read_exact(&mut bytes)?;
             for (dst, word) in out.iter_mut().zip(bytes.chunks_exact(8)) {
                 *dst = i64::from_le_bytes(word.try_into().unwrap());
             }
@@ -241,7 +286,7 @@ impl ProjectionKernel for ProjectionProcess {
             for (w, dst) in weights.chunks(rows * x.len()).zip(out.chunks_mut(rows)) {
                 check()?;
                 let start = Instant::now();
-                match connection.tile(w, &x_bytes, dst) {
+                match connection.tile(w, &x_bytes, dst, check) {
                     Ok(calls) => {
                         let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
                         let mut stats = self.transfers.lock().unwrap();
@@ -258,6 +303,9 @@ impl ProjectionKernel for ProjectionProcess {
                     }
                     Err(e) => {
                         *slot = None;
+                        if let Some(cancelled) = e.get_ref().and_then(|e| e.downcast_ref::<TirError>()) {
+                            return Err(cancelled.clone());
+                        }
                         return Err(TirError::new(TirErrorKind::Missing, format!("projection helper: {e}")));
                     }
                 }

@@ -605,3 +605,11 @@ plus 1 MiB). `MISAKA_TIR_GPU_POOL_BYTES` can reduce that pool. A separate
 pool option on a unified adapter is refused. Startup errors reach the
 caller over a bounded diagnostic frame. The discrete check samples capacity
 at startup and does not reserve device memory across processes.
+
+While a tile is being sent or its reply is pending, the parent checks the
+job's cancellation or deadline between socket operations and on 50 ms
+socket timeouts. Cancellation discards the connection, reaps the helper
+and propagates the job-control error. A disconnected helper during active
+computation causes a retry of the pending position under the normal QF1
+retry policy. GPU tiles from that abandoned position remain visible in
+the transfer totals and contribute zero committed kernels.
