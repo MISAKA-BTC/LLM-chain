@@ -280,6 +280,9 @@ pub enum RuleError {
     #[error("private MOE2 award in coinbase has no authenticated winning right")]
     PrivateMoe2AwardUnresolved,
 
+    #[error("private MOE2 award has no original priced worker release and vesting allocation for claim {0} and reservation {1}")]
+    PrivateMoe2WorkerReleaseUnavailable(BlockHash, BlockHash),
+
     #[error("coinbase blue score of {0} is not the expected value of {1}")]
     BadCoinbasePayloadBlueScore(u64, u64),
 

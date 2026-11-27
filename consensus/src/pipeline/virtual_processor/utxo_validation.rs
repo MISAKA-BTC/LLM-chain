@@ -2394,7 +2394,15 @@ impl VirtualStateProcessor {
                         None
                     };
                     let (slot, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
+                    if slot.quote.plan == kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {
+                        return Err(PrivateMoe2AwardMalformed("atom plan cannot settle a legacy MOE2 award"));
+                    }
                     if certified.as_ref().is_some_and(|(_, _, payment)| payment.minimum_liability_until() > slot.quote.deadline) {
+                        return Err(PrivateMoe2AwardMalformed("FOW1 liability exceeds original MOE2 deadline"));
+                    }
+                    if certified.is_none() {
+                        // A standalone archived registration or a bare candidate marker
+                        // cannot authenticate a winner or authorize worker payment.
                         return Err(PrivateMoe2AwardUnresolved);
                     }
                     if let Some((mut work, close, _)) = certified
@@ -2414,8 +2422,9 @@ impl VirtualStateProcessor {
                         }
                     }
                     self.restore_private_moe2_price_state(parent, price)?;
-                    // The priced worker release and its vesting terms must still be derived.
-                    return Err(PrivateMoe2AwardUnresolved);
+                    // Legacy EXEC consent fixes a maximum, not the worker price.
+                    // Its FOW1 certification holds slash exposure, not issuance.
+                    return Err(crate::errors::RuleError::PrivateMoe2WorkerReleaseUnavailable(reference.claim, reference.reservation));
                 }
             }
         }
