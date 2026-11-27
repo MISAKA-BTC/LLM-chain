@@ -253,6 +253,13 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     ] {
         let attempted = publish(&mut rig, vec![wrong.evidence_payload().unwrap(), candidate.clone()]).await;
         assert!(OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &wrong, attempted).is_err());
+        let (_, state) = rig.chain.tip_state();
+        let accepted_daa = state.last_point().unwrap().daa_score;
+        assert!(state.common_admission_pending(attempted, accepted_daa).is_none());
+        assert!(state.common_admission_decision(attempted).is_none());
+        assert!(state.class(&identity.class).is_none());
+        assert!(state.moe3_market(identity.class).is_none());
+        assert!(state.bmr1_registrant_lot(identity.class).is_none());
     }
     for (generation, decision) in [(1, Vote::No), (2, Vote::Yes), (3, Vote::Yes)] {
         let proposal = AdmissionProposal { generation, proposal_id: Hash64::from_u64_word(22 + generation), ..proposal };

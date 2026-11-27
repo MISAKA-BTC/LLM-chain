@@ -90,11 +90,32 @@ def collect(args):
     for key, restored_key in [('tip', 'sourceTip'), ('stateRoot', 'sourceRoot'), ('claim', 'claim'),
                               ('awardBlock', 'awardBlock'), ('genesis', 'genesis'), ('consensusParamsId', 'consensusParamsId')]:
         require(handoff[key] == source[restored_key], 'restore input differs at ' + key)
+    checkpoints = restored['checkpoints']
+    require([row['stage'] for row in checkpoints] == ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply'],
+            'restore evidence is missing IBD, cold reopen or the two reorg cuts')
+    for row in checkpoints:
+        economic = row['economic']
+        require(row['sourceTip'] == tip and economic['claim'] == final['claim']
+                and economic['work'] == final['work'] and economic['awardBlock'] == award['awardBlock']
+                and economic['reservation'] == award['reservation']
+                and row['pruningPoint'] != final['genesis'],
+                'restore observation belongs to a different award or has not pruned')
+        require(type(row['utxoRows']) is int and row['utxoRows'] > 0,
+                'restore observation has no matching UTXO rows')
+        hash64(row['allUtxoRowsSha3_512'])
+    fresh, reopened, rollback, reapplied = checkpoints
+    for row in (fresh, reopened):
+        require(row['tip'] == tip and row['stateRoot'] == handoff['stateRoot'] and row['utxoRows'] == ledger['utxoRows'],
+                'fresh or reopened Pruned peer differs from the settled cut')
+    require(fresh['allUtxoRowsSha3_512'] == reopened['allUtxoRowsSha3_512'],
+            'cold reopen changed the Pruned UTXO rows')
+    require(len({tip, hash64(rollback['tip']), hash64(reapplied['tip'])}) == 3,
+            'rollback and reapply did not record distinct selected tips')
     require(market['binarySha256'] == restored['binarySha256'], 'storage results use different fixture binaries')
     return dict(profile=handoff['profile'], **identity, consensusParamsId=award['consensusParamsId'],
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
-                physicalReclaim=market['phases']['gc'], restoration=[row['stage'] for row in restored['checkpoints']],
+                physicalReclaim=market['phases']['gc'], restoration=checkpoints,
                 storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)
