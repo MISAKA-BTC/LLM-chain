@@ -1,0 +1,480 @@
+{
+  "scope": "local inference, fixed token input",
+  "source": "if001/tiny_mixtral_ja_instruction",
+  "source_revision": "d57642b9391aa39abb1c1100303d34b383da499a",
+  "source_sha256": "3bef257b72cc4861b257eed778f12122ba7d90aa96c39c93c6f83926aa41150e",
+  "tokenizer": "if001/sentencepiece_ja",
+  "tokenizer_revision": "e47ab470bd1670b19a38376fced6bf39a5f523ff",
+  "tokenizer_sha256": "525fac6c78288d1334ece7e0300bb6554e71aaa818e71993da5fe86a35ee0717",
+  "calibration": {
+    "source": "fixed Japanese inputs v1",
+    "sequences": [
+      [
+        1,
+        8700,
+        370,
+        652,
+        3838,
+        845,
+        1611,
+        8,
+        3786,
+        370
+      ],
+      [
+        1,
+        7184,
+        20584,
+        5,
+        9352,
+        26
+      ],
+      [
+        1,
+        2873,
+        494,
+        13,
+        3077,
+        97,
+        47,
+        4034,
+        8
+      ],
+      [
+        1,
+        10246,
+        144,
+        13,
+        622,
+        3452,
+        14250,
+        1611,
+        8
+      ]
+    ]
+  },
+  "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+  "artifact_bytes": 306189176,
+  "prompts": [
+    "質問：日本の首都はどこですか。答え：",
+    "質問：二足す三はいくつですか。答え："
+  ],
+  "output_text": [
+    "「日本は、世界で最も美しい都市」です。",
+    "「なぜあなたはこの質問に答えることができますか?」"
+  ],
+  "runs": [
+    {
+      "mode": "resident",
+      "decode_positions_per_s": 2.2002917584671433,
+      "prefill_positions_per_s": 2.284967400596212,
+      "records": [
+        {
+          "generated": [
+            48,
+            534,
+            11,
+            5,
+            1506,
+            26,
+            1178,
+            1228,
+            15609,
+            40,
+            235,
+            8
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            1224,
+            1080,
+            2083,
+            11,
+            2764,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        },
+        {
+          "generated": [
+            48,
+            1762,
+            1813,
+            49,
+            8700,
+            14,
+            3786,
+            13249,
+            12645,
+            135,
+            40,
+            2
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            171,
+            622,
+            123,
+            13866,
+            14250,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        }
+      ],
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
+    },
+    {
+      "mode": "streamed",
+      "decode_positions_per_s": 0.8761658805832501,
+      "prefill_positions_per_s": 1.3058324210049883,
+      "records": [
+        {
+          "generated": [
+            48,
+            534,
+            11,
+            5,
+            1506,
+            26,
+            1178,
+            1228,
+            15609,
+            40,
+            235,
+            8
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            1224,
+            1080,
+            2083,
+            11,
+            2764,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        },
+        {
+          "generated": [
+            48,
+            1762,
+            1813,
+            49,
+            8700,
+            14,
+            3786,
+            13249,
+            12645,
+            135,
+            40,
+            2
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            171,
+            622,
+            123,
+            13866,
+            14250,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        }
+      ],
+      "weights": {
+        "budget_bytes": 96164864,
+        "floor_bytes": 87776256,
+        "pin_below_bytes": 0,
+        "pinned_bytes": 3873536,
+        "projection_read_bytes": 1484011520,
+        "resident_routed_bytes": 77702934,
+        "routed_capacity_bytes": 78783104,
+        "routed_evictions": 880780,
+        "routed_hits": 491500,
+        "routed_misses": 916239,
+        "routed_read_bytes": 1682988540,
+        "whole_reads": 0
+      },
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
+    },
+    {
+      "mode": "metal",
+      "decode_positions_per_s": 4.099832474210829,
+      "metal": {
+        "answered_calls": 4002,
+        "batched_projections": 2208,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 149292583,
+        "peak_allocated_bytes": 4194304,
+        "peak_reserved_bytes": 4194304,
+        "timed_commands": 4005,
+        "weight_copy_bytes": 4874088450
+      },
+      "prefill_positions_per_s": 4.232919324910166,
+      "records": [
+        {
+          "generated": [
+            48,
+            534,
+            11,
+            5,
+            1506,
+            26,
+            1178,
+            1228,
+            15609,
+            40,
+            235,
+            8
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            1224,
+            1080,
+            2083,
+            11,
+            2764,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        },
+        {
+          "generated": [
+            48,
+            1762,
+            1813,
+            49,
+            8700,
+            14,
+            3786,
+            13249,
+            12645,
+            135,
+            40,
+            2
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            171,
+            622,
+            123,
+            13866,
+            14250,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        }
+      ],
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
+    },
+    {
+      "mode": "metal_stream",
+      "decode_positions_per_s": 0.9883103123900969,
+      "metal": {
+        "answered_calls": 4232,
+        "batched_projections": 2208,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "gpu_time_ns": 154009136,
+        "peak_allocated_bytes": 4194304,
+        "peak_reserved_bytes": 4194304,
+        "timed_commands": 4235,
+        "weight_copy_bytes": 4874088450
+      },
+      "prefill_positions_per_s": 0.9915080792548759,
+      "records": [
+        {
+          "generated": [
+            48,
+            534,
+            11,
+            5,
+            1506,
+            26,
+            1178,
+            1228,
+            15609,
+            40,
+            235,
+            8
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            1224,
+            1080,
+            2083,
+            11,
+            2764,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        },
+        {
+          "generated": [
+            48,
+            1762,
+            1813,
+            49,
+            8700,
+            14,
+            3786,
+            13249,
+            12645,
+            135,
+            40,
+            2
+          ],
+          "input_ids": [
+            1,
+            8700,
+            370,
+            171,
+            622,
+            123,
+            13866,
+            14250,
+            1611,
+            8,
+            3786,
+            370
+          ]
+        }
+      ],
+      "weights": {
+        "budget_bytes": 96164864,
+        "floor_bytes": 87776256,
+        "pin_below_bytes": 0,
+        "pinned_bytes": 3873536,
+        "projection_read_bytes": 1484011520,
+        "resident_routed_bytes": 77702934,
+        "routed_capacity_bytes": 78783104,
+        "routed_evictions": 880780,
+        "routed_hits": 491500,
+        "routed_misses": 916239,
+        "routed_read_bytes": 1682988540,
+        "whole_reads": 0
+      },
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
+    }
+  ],
+  "host": "Apple M1 Max, dev build, 3 Rayon threads, concurrent workloads",
+  "generation": {
+    "max_new_tokens": 12,
+    "eos": 2,
+    "selection": "greedy",
+    "input_adapter": "prepend BOS 1 to pinned tokenizer ids without special tokens"
+  },
+  "quality": {
+    "expected": [
+      "東京",
+      "五、5"
+    ],
+    "correct": [
+      false,
+      false
+    ],
+    "challenge_input": false
+  },
+  "teacher_forced_sequences": [
+    [
+      1,
+      8700,
+      370,
+      1224
+    ],
+    [
+      1,
+      8700,
+      370,
+      171
+    ]
+  ],
+  "conversion": {
+    "linear_weight_bits": 8,
+    "block_mib": 2,
+    "defer_min_mib": 2,
+    "calib_lazy_mib": 1,
+    "calib_lazy_cache_mib": 16,
+    "max_window": 128
+  },
+  "rebuild": {
+    "rayon_threads": 2,
+    "calib_lazy_mib": 8,
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343"
+  },
+  "source_float_reference": {
+    "torch": "2.15.0",
+    "transformers": "4.57.6",
+    "dtype": "float32",
+    "attention": "eager",
+    "samples": [
+      {
+        "generated": [
+          48,
+          534,
+          11,
+          5,
+          1506,
+          26,
+          1178,
+          1228,
+          15609,
+          40,
+          235,
+          8
+        ],
+        "text": "「日本は、世界で最も美しい都市」です。",
+        "matches_integer": true
+      },
+      {
+        "generated": [
+          48,
+          1762,
+          1813,
+          49,
+          8700,
+          14,
+          3786,
+          13249,
+          12645,
+          135,
+          40,
+          2
+        ],
+        "text": "「なぜあなたはこの質問に答えることができますか?」",
+        "matches_integer": true
+      }
+    ],
+    "output_router_logits": false
+  }
+}

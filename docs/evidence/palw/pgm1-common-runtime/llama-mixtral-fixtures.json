@@ -33,6 +33,7 @@
     "metal": {
       "resident": {
         "answered_calls": 0,
+        "batched_projections": 0,
         "buffer_budget_bytes": 8388608,
         "cpu_handoffs": 0,
         "gpu_time_ns": 0,
@@ -43,6 +44,7 @@
       },
       "streamed": {
         "answered_calls": 0,
+        "batched_projections": 0,
         "buffer_budget_bytes": 8388608,
         "cpu_handoffs": 0,
         "gpu_time_ns": 0,
@@ -54,11 +56,17 @@
     },
     "integer_logits_sha256": "509347231406d63f00efeabd526349c0fe9f3f4a5fa47483e6c8118f925a8004",
     "weights": {
-      "budget_bytes": 333754,
-      "floor_bytes": 333754,
-      "pinned_bytes": 333690,
+      "budget_bytes": 34554,
+      "floor_bytes": 34554,
+      "pin_below_bytes": 0,
+      "pinned_bytes": 34106,
       "projection_read_bytes": 184320,
-      "routed_read_bytes": 0,
+      "resident_routed_bytes": 256,
+      "routed_capacity_bytes": 256,
+      "routed_evictions": 1018,
+      "routed_hits": 4,
+      "routed_misses": 1146,
+      "routed_read_bytes": 2292,
       "whole_reads": 0
     }
   },
@@ -96,6 +104,7 @@
     "metal": {
       "resident": {
         "answered_calls": 0,
+        "batched_projections": 0,
         "buffer_budget_bytes": 8388608,
         "cpu_handoffs": 0,
         "gpu_time_ns": 0,
@@ -106,6 +115,7 @@
       },
       "streamed": {
         "answered_calls": 0,
+        "batched_projections": 0,
         "buffer_budget_bytes": 8388608,
         "cpu_handoffs": 0,
         "gpu_time_ns": 0,
@@ -117,11 +127,17 @@
     },
     "integer_logits_sha256": "18aeb2219b14d30625982fcffd01ec854ac8bad815ec90ee7677fa1bff442ae5",
     "weights": {
-      "budget_bytes": 373510,
-      "floor_bytes": 373510,
-      "pinned_bytes": 373478,
+      "budget_bytes": 59270,
+      "floor_bytes": 59270,
+      "pin_below_bytes": 0,
+      "pinned_bytes": 13222,
       "projection_read_bytes": 76032,
-      "routed_read_bytes": 0,
+      "resident_routed_bytes": 30846,
+      "routed_capacity_bytes": 30848,
+      "routed_evictions": 2137,
+      "routed_hits": 193,
+      "routed_misses": 2428,
+      "routed_read_bytes": 118346,
       "whole_reads": 0
     }
   }

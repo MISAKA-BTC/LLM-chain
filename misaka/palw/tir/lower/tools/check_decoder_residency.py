@@ -40,13 +40,14 @@ def check_family(binaries, work, model, metal_budget):
         result = run("palw-tir-generate", artifact, *options, "--out", report, should_pass=should_pass)
         return json.loads(report.read_bytes()) if should_pass else result.stderr
 
-    refused = generate("--prompts", prompts, "--weight-budget-bytes", 1, should_pass=False)
+    tiers = ["--pin-below-bytes", 0]
+    refused = generate("--prompts", prompts, "--weight-budget-bytes", 1, *tiers, should_pass=False)
     match = re.search(r"(?:floor of|require at least) (\d+)", refused)
     if not match:
         raise ValueError(refused)
     floor = int(match[1])
     runs, logits = [], []
-    for mode, flags in [("resident", []), ("streamed", ["--weight-budget-bytes", floor])]:
+    for mode, flags in [("resident", []), ("streamed", ["--weight-budget-bytes", floor, *tiers])]:
         runs.append(generate("--prompts", prompts, "--new-tokens", 3, *flags))
         path = work / (mode + ".logits")
         result = generate("--sequences", sequences, "--logits-out", path, "--integer-logits", *flags)
@@ -54,11 +55,13 @@ def check_family(binaries, work, model, metal_budget):
         logits.append(digest(path))
     assert logits[0] == logits[1] and runs[0]["records"] == runs[1]["records"]
     assert runs[1]["weights"]["whole_reads"] == 0
+    if model.name == "mixtral":
+        assert runs[1]["weights"]["routed_read_bytes"] > 0 and runs[1]["weights"]["routed_evictions"] > 0
     assert generate("--prompts", prompts, "--new-tokens", 0)["records"][0]["generated"] == []
 
     device = {}
     if metal_budget is not None:
-        for name, flags in [("resident", []), ("streamed", ["--weight-budget-bytes", floor])]:
+        for name, flags in [("resident", []), ("streamed", ["--weight-budget-bytes", floor, *tiers])]:
             gpu = ["--metal-buffer-bytes", metal_budget, *flags]
             run_gpu = generate("--prompts", prompts, "--new-tokens", 3, *gpu)
             assert run_gpu["records"] == runs[0]["records"]

@@ -25,6 +25,9 @@ struct Args {
     /// Bound managed weight storage using the node pager (requires feature node-runtime).
     #[arg(long)]
     weight_budget_bytes: Option<std::num::NonZeroU64>,
+    /// Keep row-addressable tensors below this size resident. Zero pages all eligible rows.
+    #[arg(long, requires = "weight_budget_bytes")]
+    pin_below_bytes: Option<u64>,
     /// Run eligible kernels on Metal with this device buffer budget in bytes.
     #[arg(long)]
     metal_buffer_bytes: Option<std::num::NonZeroU64>,
@@ -85,7 +88,7 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
             "buffer_budget_bytes": bytes.get(), "answered_calls": answered, "cpu_handoffs": fallbacks,
             "timed_commands": stats.timed_commands, "gpu_time_ns": stats.gpu_time_ns,
             "peak_reserved_bytes": stats.peak_reserved_bytes, "peak_allocated_bytes": stats.peak_allocated_bytes,
-            "weight_copy_bytes": stats.gemv_weight_copy_bytes
+            "weight_copy_bytes": stats.gemv_weight_copy_bytes, "batched_projections": metal::metal_batched_projections()
         });
     }
     Ok(report)
@@ -97,14 +100,20 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
         #[cfg(feature = "node-runtime")]
         {
             use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
-            let model = TirArtifactV1::open_with_residency(&a.artifact, TirResidencyPolicyV1::StreamedBytes(budget.get()))?;
+            let mut tiers = misaka_palw_tir_exec::tiers::TirTierRulesV1::default();
+            if let Some(bytes) = a.pin_below_bytes {
+                tiers.pin_below_bytes = bytes;
+            }
+            let model = TirArtifactV1::open_with_rules(&a.artifact, TirResidencyPolicyV1::StreamedBytes(budget.get()), tiers)?;
             let mut result =
                 run_loaded(a, model.plan(), model.params(), &model.header().meta, t0, || model.check_weights_unmodified())?;
             let stats = model.residency_stats().ok_or("requested streamed weights were not activated")?;
             result["weights"] = serde_json::json!({
                 "budget_bytes": budget.get(), "pinned_bytes": stats.pinned_bytes, "floor_bytes": stats.floor_bytes,
                 "projection_read_bytes": stats.projection_read_bytes, "routed_read_bytes": stats.routed_bytes_read,
-                "whole_reads": stats.whole_reads
+                "pin_below_bytes": tiers.pin_below_bytes, "routed_hits": stats.hits, "routed_misses": stats.misses,
+                "routed_evictions": stats.evictions, "routed_capacity_bytes": stats.routed_capacity_bytes,
+                "resident_routed_bytes": stats.resident_routed_bytes, "whole_reads": stats.whole_reads
             });
             return Ok(result);
         }

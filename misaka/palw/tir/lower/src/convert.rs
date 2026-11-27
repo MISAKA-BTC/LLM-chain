@@ -340,7 +340,6 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
     log(scope.headline());
     let features = prep.spec.features();
 
-    let loader = Streamed::new(&prep.hl, &prep.binding, ck).with_lazy(req.calib_lazy_mib << 18, req.calib_lazy_cache_mib << 20);
     let progress = |what: &'static str| {
         move |d: usize, n: usize| {
             if d == n || d.is_multiple_of(8) {
@@ -428,7 +427,9 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             }
             log(format!("calibrating on {} sequences, {} positions", seqs.len(), seqs.iter().map(Vec::len).sum::<usize>()));
             crate::ram_account::stage("calibration");
-            let s = crate::fidelity::calibrate(&prep.hl, &loader, &seqs, &progress("calibration"))?;
+            let calibration_loader = Streamed::new(&prep.hl, &prep.binding, ck)
+                .with_lazy(req.calib_lazy_mib << 18, req.calib_lazy_cache_mib << 20);
+            let s = crate::fidelity::calibrate(&prep.hl, &calibration_loader, &seqs, &progress("calibration"))?;
             (s, c.source.clone())
         }
         _ => {
@@ -519,6 +520,9 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
         keep_chunks: req.keep_chunks,
         math,
     };
+    // Conversion uses its own defer set. A parameter below its row-block
+    // threshold must be present even if calibration loaded it on demand.
+    let loader = Streamed::new(&prep.hl, &prep.binding, ck);
     log("converting".into());
     crate::ram_account::stage("conversion");
     let (report, palwart) = match &req.palwart {

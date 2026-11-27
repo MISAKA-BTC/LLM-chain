@@ -28,9 +28,11 @@ cargo build --locked -p misaka-palw-tir-lower --features node-runtime,metal --bi
 python3 misaka/palw/tir/lower/tools/check_decoder_residency.py target/debug --metal-buffer-bytes 8388608
 ```
 
-Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で系列ごとに同一ファイルとなり、常駐・ストリームで生成トークンと全 8 位置の整数 logits が一致した。このサイズでは Metal を選択しても GPU コマンド数は 0。実 MoE の GPU・専門家の読み込みと採掘経路は引き続き受入試験の対象。[両系列の測定](../../../evidence/palw/pgm1-common-runtime/llama-mixtral-fixtures.json)
+Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で系列ごとに同一ファイルとなり、常駐・ストリームで生成トークンと全 8 位置の整数 logits が一致した。Mixtral は小さい重みもページングする設定（`--pin-below-bytes 0`）で、専門家の行を 118,346 バイト読み、キャッシュから 2,137 回追い出した。このサイズでは Metal を選択しても GPU コマンド数は 0。[両系列の測定](../../../evidence/palw/pgm1-common-runtime/llama-mixtral-fixtures.json)
 
 学習済み SmolLM2-135M-Instruct の固定 HF revision を変換し、180,336,256 バイトの artifact を得た。CPU は重み予算 74,112,822 バイトで常駐時と同じ 2 応答を生成した。別の 8 位置の照合では CPU、Metal、重みストリーム＋Metal の全整数 logits が一致。Metal は各 1,681 コマンドを実行した。回答例は 12 トークン上限で首都問題は正答、加算問題は最終数値を出す前に上限に達した。採掘 challenge 入力での品質・実用速度の評価は第 7 段階で行う。[実モデルの入力・出力・実測](../../../evidence/palw/pgm1-common-runtime/smollm2-135m-instruct.json)
+
+学習済みの日本語 Mixtral（8 層、6 専門家から 2 つを選択）でも、CPU・Metal と重み常駐・SSD 読み出しを組み合わせた 4 構成で、2 問の生成列と 8 位置 × 35,000 語の整数 logits が一致した。Metal は各生成実行でバッチ内の行列ベクトル積を 2,208 回処理した。重み予算 96,164,864 バイトの構成では、生成中に選択した専門家などの行を計 1,682,988,540 バイト読み出した。M1 Max での decode は常駐 CPU 2.20、常駐 Metal 4.10、SSD 併用 CPU 0.88、SSD 併用 Metal 0.99 位置/秒（ほかの処理と同時実行）。校正の遅延読み込み閾値とスレッド数を変えた再変換で artifact 全体が一致した。同じ 2 問を元の FP32 checkpoint で greedy 生成すると、首都・加算ともに整数版と同じ誤答を返した。採掘 challenge での品質評価は未実施。[入力・回答・実測値](../../../evidence/palw/pgm1-common-runtime/tiny-mixtral-ja-instruction.json)
 
 ### チェーン担当への接続条件
 

@@ -266,21 +266,41 @@ fn fast64(
         && g.a_k == 1
         && g.b_k == 1
         && g.a_m == g.k
-        && let [(ao, bo)] = g.batch.as_slice()
-        && let (Slice::I8(weights), Slice::I16(x)) = (a, b)
-        && let Some(weights) = weights.get(*ao..).and_then(|rest| rest.get(..g.m.checked_mul(g.k)?))
-        && let Some(x) = x.get(*bo..).and_then(|rest| rest.get(..g.k))
+        && g.m != 0
+        && let (Slice::I8(weights), Slice::I16(activations)) = (a, b)
+        && let Some(matrix_len) = g.m.checked_mul(g.k)
     {
-        if let Some(kernel) = projection {
-            if kernel.project(weights, x, res, check)? > 0 {
-                return check();
+        // A routed expert stack is a batch of separate matrices. Offsets may
+        // broadcast the input or select a distinct activation for each expert.
+        let mut completed = true;
+        for (&(ao, bo), output) in g.batch.iter().zip(res.chunks_exact_mut(g.m)) {
+            let Some(w) = weights.get(ao..).and_then(|rest| rest.get(..matrix_len)) else {
+                return Err(TirError::new(TirErrorKind::Shape, "projection matrix outside operand"));
+            };
+            let Some(x) = activations.get(bo..).and_then(|rest| rest.get(..g.k)) else {
+                return Err(TirError::new(TirErrorKind::Shape, "projection activation outside operand"));
+            };
+            check()?;
+            let answered = if let Some(kernel) = projection {
+                kernel.project(w, x, output, check)? > 0
+            } else {
+                #[cfg(all(feature = "metal", target_os = "macos"))]
+                { crate::fused::metal::gemv(w, x, output, check)? }
+                #[cfg(not(all(feature = "metal", target_os = "macos")))]
+                { false }
+            };
+            if !answered {
+                completed = false;
+                break;
             }
-        } else {
             #[cfg(all(feature = "metal", target_os = "macos"))]
-            if crate::fused::metal::gemv(weights, x, res, check)? {
-                return Ok(());
+            if projection.is_none() && g.batch.len() > 1 {
+                crate::fused::metal::record_batched_projection();
             }
         }
+        if completed { return check(); }
+        // A provider can decline after earlier matrices succeeded. The CPU
+        // path below overwrites every output before the node is observed.
     }
     #[cfg(all(feature = "metal", target_os = "macos"))]
     if crate::fused::metal::metal_enabled()
@@ -537,6 +557,37 @@ pub fn overflow_err<T>() -> TirResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routed_projections_handle_broadcasts_and_late_handoffs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Provider { calls: AtomicUsize, decline_second: bool }
+        impl ProjectionKernel for Provider {
+            fn project(&self, w: &[i8], x: &[i16], out: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+                let i = self.calls.fetch_add(1, Ordering::Relaxed);
+                if i == 1 && self.decline_second {
+                    out.fill(-12345);
+                    return Ok(0);
+                }
+                for (dst, row) in out.iter_mut().zip(w.chunks_exact(x.len())) {
+                    *dst = row.iter().zip(x).map(|(&a, &b)| i64::from(a) * i64::from(b)).sum();
+                }
+                Ok(1)
+            }
+        }
+        let weights = [1, 2, 3, 4, -2, 3, -4, 1];
+        let acts = [4, -3, -1, 5];
+        for (second, expected) in [(0, [-2, 0, -17, -19]), (2, [-2, 0, 17, 9])] {
+            let geo = Geo { m: 2, k: 2, n: 1, a_m: 2, a_k: 1, b_k: 1, b_n: 1, batch: vec![(0, 0), (4, second)] };
+            for decline_second in [false, true] {
+                let kernel = Provider { calls: AtomicUsize::new(0), decline_second };
+                let mut output = [0; 4];
+                fast64(Slice::I8(&weights), Slice::I16(&acts), &geo, &mut output, Some(&kernel), &|| Ok(())).unwrap();
+                assert_eq!(output, expected);
+                assert_eq!(kernel.calls.load(Ordering::Relaxed), 2);
+            }
+        }
+    }
 
     #[test]
     fn wide_contractions_preserve_accumulators_and_can_cancel_inside_a_dot() {

@@ -265,6 +265,18 @@ pub fn metal_counts() -> (usize, usize) {
     (ANSWERED.load(Ordering::Relaxed), HANDED_BACK.load(Ordering::Relaxed))
 }
 
+static BATCHED_PROJECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) fn record_batched_projection() {
+    BATCHED_PROJECTIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Completed contiguous matrix-vector products belonging to multi-matrix calls.
+pub fn metal_batched_projections() -> usize {
+    BATCHED_PROJECTIONS.load(Ordering::Relaxed)
+}
+
 /// Host tensor input bytes of complete calls explicitly handed back to the CPU.
 pub fn metal_fallback_input_bytes() -> u64 {
     HANDED_BACK_INPUT_BYTES.load(Ordering::Relaxed)
