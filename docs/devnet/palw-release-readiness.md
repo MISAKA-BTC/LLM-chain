@@ -20,6 +20,8 @@
 
 第1回・成熟に必要な時計枠の再計測。3ピアが返した同一ヘッダー（DAA 592、blue 1,190）とgenesisの時刻差は143,579.387秒、平均242.53秒/DAA。同じ構成が続くと仮定した場合、PANEL解放までに消費する台帳内時間は約842日。これはgenesis時刻を選定する際の実測ベースの試算で、実際の待機日数は処理速度で決まる。同じ起動中のpeer-0で連続DAAを進めたheartbeat 125区間の実時間中央値は9.64秒、最大72.37秒。8Kの資料保持確認用Merkle opening生成は各ピア20〜32標本で中央値121.8〜124.65秒。この処理はheartbeatと並行するため、各所要時間は加算しない。証跡は `reopen.TjyugHHg/maturity-throughput-sample.json` と `maturity-clock-sample.json`。
 
+第1回・8K claimの初回Panel期限結果。DAA 151受付の `ccb7a348…a2728`（通常の非base 8K仕事）について、DAA 352に割り当てた5席のうち、3台の各1席が独立に105,396,200 leavesを再実行し、元のrootと一致した。各ノードが署名済みValid V3を提出した時刻はJST 06:40:36（peer 1、mask 0x2）、06:54:52（peer 2、0x1）、06:54:55（peer 0、0x8）。peer 0のプールで他席の票も観測した。期限952までに必要なcoverageを載せた台帳上のlicenceは成立せず、DAA 953に `panel_bound → provisional`。DAA 979でも3ピアともprovisional、Gate C pending。再実行結果を有償FOW1 Finalや決済の達成に算入しない。再現資料は同runの `reopen.TjyugHHg/work/clock/peer-{0,1,2}.log`（上記claim IDで検索）、`work/ordinary-8k.jsonl`、`8k-panel-observations.jsonl`。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
