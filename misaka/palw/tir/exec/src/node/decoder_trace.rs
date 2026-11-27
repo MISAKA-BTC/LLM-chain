@@ -5,7 +5,7 @@ use kaspa_consensus_core::{
     Hash64,
     palw_artifact::{
         PalwArtifactMerkleFrontierV1, PalwArtifactMultiproofStreamV1, PalwArtifactMultiproofV1, PalwArtifactOperandV1,
-        artifact_leaf_parts_v1, reconstruct_artifact_multiproof_root_v1,
+        artifact_leaf_parts_v1, artifact_leaf_v1, artifact_node_v1, reconstruct_artifact_multiproof_root_v1,
     },
 };
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
@@ -164,16 +164,75 @@ impl DecoderPositionTrace {
     }
 
     pub fn into_openings(self) -> impl Iterator<Item = TirResult<(u32, PalwArtifactMultiproofV1)>> {
-        let mut stream = self.opening_stream;
-        let count = self.openings.len();
-        self.openings.into_iter().enumerate().map(move |(i, req)| {
-            let operand = req.operand.ok_or_else(|| invalid("decoder tile was not observed"))?;
-            // The streamer retains the siblings for every subset of its draw. finish takes ownership.
-            let proof_stream =
-                if i + 1 == count { stream.take() } else { stream.clone() }.ok_or_else(|| invalid("missing decoder tile stream"))?;
-            let proof = proof_stream.finish(&[(req.index, operand)]).ok_or_else(|| invalid("decoder tile count mismatch"))?;
-            Ok((req.index, proof))
-        })
+        let paths = self.finish_paths();
+        let (paths, error) = match paths {
+            Ok(paths) => (paths, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
+        error.into_iter().map(Err).chain(paths.into_iter().map(Ok))
+    }
+
+    fn finish_paths(self) -> TirResult<Vec<(u32, PalwArtifactMultiproofV1)>> {
+        if self.openings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let operands = self
+            .openings
+            .into_iter()
+            .map(|request| Ok((request.index, request.operand.ok_or_else(|| invalid("decoder tile was not observed"))?)))
+            .collect::<TirResult<Vec<_>>>()?;
+        let stream = self.opening_stream.ok_or_else(|| invalid("missing decoder tile stream"))?;
+        let combined = stream.finish(&operands).ok_or_else(|| invalid("decoder tile count mismatch"))?;
+        if operands.len() == 1 {
+            return Ok(vec![(operands[0].0, combined)]);
+        }
+        drop(operands);
+        // Expand shared branches once. Each exported path keeps its original single-tile wire format.
+        let mut paths: Vec<Vec<Hash64>> = vec![Vec::new(); combined.opened.len()];
+        let mut siblings = combined.siblings.into_iter();
+        let mut width = combined.leaf_count;
+        // A branch covers a contiguous range in the sorted draw, including across odd promotions.
+        let mut branches: Vec<_> =
+            combined.opened.iter().enumerate().map(|(i, (index, operand))| (*index, artifact_leaf_v1(operand), i..i + 1)).collect();
+        while width > 1 {
+            let mut parents = Vec::with_capacity(branches.len());
+            let mut nodes = branches.into_iter().peekable();
+            while let Some((index, hash, mut range)) = nodes.next() {
+                let partner = index ^ 1;
+                let parent = if partner >= width {
+                    hash
+                } else {
+                    let paired = nodes.next_if(|(next, _, _)| *next == partner);
+                    let other = match &paired {
+                        Some((_, other, _)) => *other,
+                        None => siblings.next().ok_or_else(|| invalid("missing shared decoder tile sibling"))?,
+                    };
+                    for path in &mut paths[range.clone()] {
+                        path.push(other);
+                    }
+                    if let Some((_, _, other_range)) = paired {
+                        range.end = other_range.end;
+                        for path in &mut paths[other_range] {
+                            path.push(hash);
+                        }
+                    }
+                    if index.is_multiple_of(2) { artifact_node_v1(&hash, &other) } else { artifact_node_v1(&other, &hash) }
+                };
+                parents.push((index / 2, parent, range));
+            }
+            branches = parents;
+            width = width.div_ceil(2);
+        }
+        let mut openings: Vec<_> = combined
+            .opened
+            .into_iter()
+            .zip(paths)
+            .map(|((index, operand), siblings)| {
+                (index, PalwArtifactMultiproofV1 { leaf_count: combined.leaf_count, opened: vec![(index, operand)], siblings })
+            })
+            .collect();
+        openings.sort_unstable_by_key(|(index, _)| self.requested[index]);
+        Ok(openings)
     }
 
     pub fn into_opening(self) -> TirResult<PalwArtifactMultiproofV1> {
@@ -294,6 +353,37 @@ mod tests {
             verify_tile(&key, 2, index, root, &path).unwrap();
         }
         assert!(paths.next().is_none());
+    }
+
+    #[test]
+    fn large_draw_authenticates_every_tile_in_request_order() {
+        let count = 513;
+        let values = vec![7; 64 * count];
+        let shape = [values.len()];
+        let value = NodeValue {
+            block: 1,
+            layer: None,
+            node: 0,
+            slot: 0,
+            commit: true,
+            dtype: DType::I32,
+            shape: &shape,
+            data: Slice::I32(&values),
+        };
+        let mut trace = DecoderPositionTrace::new(0);
+        let draw: Vec<_> = (0..count as u32).map(|i| (i * 97) % count as u32).collect();
+        for &index in &draw {
+            trace.request_tile(count as u32, index).unwrap();
+        }
+        trace.try_node(&value).unwrap();
+        let key = [19; 64];
+        let (_, root) = trace.commitment(&key).unwrap();
+        let paths = trace.into_openings().collect::<TirResult<Vec<_>>>().unwrap();
+        assert_eq!(paths.len(), draw.len());
+        for ((index, path), expected) in paths.into_iter().zip(draw) {
+            assert_eq!(index, expected);
+            verify_tile(&key, 0, index, root, &path).unwrap();
+        }
     }
 
     #[test]
