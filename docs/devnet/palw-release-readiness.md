@@ -75,6 +75,8 @@ P0の残件は既存VM生成経路の予約への接続、保存理由・復元�
 
 ### Step 1（Round 22）進行中
 
+- `3c268dcf5` で隔離profileの恒久廃止専用票 `BMR1RT01` の組立と検証を接続した。署名はnetwork・genesis・権限roster、開始case・期限、モデルとartifact、選択親とstate root、次のsequence、lot残高、市場残高、未使用receiptの集合と上限、全額burn・BFT報酬0の方針に結合する。登録モデルとgenesisモデルのcase開始後、選択状態から票を再構成し、4席中3席のYESを確認した。2席、開始用署名、期限到達、異なる親・root・lot額、別の制御carrierとの同居を拒否した。下記cargo設定のfilterは `common_model_registration_creates_one_market`。測定参照あり・なしの2件が9.22秒で成功、終了コード0。廃止票を収録したブロックでの原資別escrow照合、原子burn、RETIREDへの遷移・巻戻しは未接続。
+
 - `dce5c4489` で署名付きCourt裁定から発見者のUTXO支出までを隔離fixtureで照合した。通常のcoinbase生成器に支払キューを渡し、生成された取引をUTXO差分へ適用。回収元本1,280,384,610,960 sompiから49%の627,388,459,370 sompiを受取鍵に計上した。同じ署名付き支出はDAA 605で未成熟拒否、606で手数料1 sompiとして受理され、支出差分の適用後は入力消費済みで再使用を拒否した。49%の出力は `3d1ce675d1967c62ce4872d7001aba6c5a7bc066ab8580088be3d6f4dbba8bd5eafee24f0de8cc71623f3efee5c22c552549f843e2fd2c88556a436e97b1bc1e:0`。旧10%でも128,038,461,096 sompiを同じ成熟境界で一回支出できた。下記cargoコマンドのfilterを `court_fraud_renders_49`、次に `t46t_a_proven_court_fraud_still_convicts` に替える。各1件、各1.49秒、終了コード0。成熟幅は試験profileの値。ブロック採掘・複数ノードでの支出受理、用途別lotの実減額とburnの総供給照合は残る。
 
 - TB1の4台再開観測では、claim受理ブロックから257回以上selected parentを遡ると打ち切られ、成熟後の観測結果を書き出せなかった。`cac29883d` は元ブロックのhashとblue score、各親への厳密なscore降下を使う。同一高さの別枝は拒否する。観測器の模擬RPC試験は5,032ブロックの遡及と別枝拒否の2件、0.007秒、終了コード0。
