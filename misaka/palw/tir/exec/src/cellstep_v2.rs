@@ -75,9 +75,7 @@ impl TirCellStepperV2 for CpuCellStepperV2<'_> {
         self.0.logits().1.to_i128s().into_iter().map(i64::try_from).collect::<Result<_, _>>().unwrap_or_default()
     }
     fn fixed_lanes(&self, state: u16, layer: Option<u16>, first: usize, n: usize, out: &mut Vec<u8>) -> Result<(), String> {
-        let v = self.0.fixed_value(state, layer).ok_or_else(|| format!("no Fixed instance {:?}", (state, layer)))?;
-        lanes_le_of_v2(v, first, n, out);
-        Ok(())
+        crate::cellstep::append_fixed_lanes(&self.0, state, layer, first, n, out)
     }
     fn hist_tile_lanes(
         &self,
@@ -88,16 +86,7 @@ impl TirCellStepperV2 for CpuCellStepperV2<'_> {
         row_lanes: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), String> {
-        let tail = self.0.hist_tail(state, layer).ok_or_else(|| format!("no history instance {:?}", (state, layer)))?;
-        if tail.len() < h_tile {
-            return Err(format!("history {:?}: {} rows kept for a tile of {h_tile}", (state, layer), tail.len()));
-        }
-        for row in tail.iter().skip(tail.len() - h_tile) {
-            for x in &row[first_lane..first_lane + row_lanes] {
-                out.extend_from_slice(&x.to_le_bytes());
-            }
-        }
-        Ok(())
+        crate::cellstep::append_history_lanes(&self.0, state, layer, h_tile, first_lane, row_lanes, out)
     }
     fn resume(
         &mut self,

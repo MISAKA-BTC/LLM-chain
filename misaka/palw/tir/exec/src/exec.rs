@@ -823,7 +823,13 @@ impl<'a> TirExecutor<'a> {
     /// The kept tail of the history instance of state `j` at `layer`: the last appended rows,
     /// oldest first, as lanes.
     pub fn hist_tail(&self, j: u16, layer: Option<u16>) -> Option<&std::collections::VecDeque<Vec<i32>>> {
-        self.run.tails.get(self.plan.instance(j, layer)? as usize)
+        self.hist_tail_with_width(j, layer).map(|(tail, _)| tail)
+    }
+
+    pub(crate) fn hist_tail_with_width(&self, j: u16, layer: Option<u16>) -> Option<(&std::collections::VecDeque<Vec<i32>>, usize)> {
+        let k = self.plan.instance(j, layer)? as usize;
+        let hist = &self.run.hist[k];
+        (hist.window > 0).then(|| (&self.run.tails[k], hist.row))
     }
 
     /// The current value of the `Fixed` instance of state `j` at `layer` (after the last

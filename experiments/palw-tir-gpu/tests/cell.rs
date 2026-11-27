@@ -128,6 +128,7 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
                                         gpu.fixed_lanes(inst.state, inst.layer, n - 1, 1, &mut part).unwrap();
                                         assert_eq!(&part[1..], &lc[(n - 1) * 4..]);
                                         assert!(gpu.fixed_lanes(inst.state, inst.layer, usize::MAX, 1, &mut part).is_err());
+                                        assert!(cpu.fixed_lanes(inst.state, inst.layer, usize::MAX, 1, &mut part).is_err());
                                         assert_eq!(part.len(), 5);
                                         assert_eq!(lc, lg, "{name} {occ:?} position {a}: Fixed {:?}", (inst.state, inst.layer));
                                     }
@@ -151,6 +152,7 @@ fn a_device_cell_is_the_cpu_cell_value_for_value() {
                                         assert_eq!(&part[5..], &hc[(2 * n - 1) * 4..]);
                                         gpu.hist_tile_lanes(inst.state, inst.layer, 0, n, 0, &mut part).unwrap();
                                         assert!(gpu.hist_tile_lanes(inst.state, inst.layer, 2, usize::MAX, 1, &mut part).is_err());
+                                        assert!(cpu.hist_tile_lanes(inst.state, inst.layer, 2, usize::MAX, 1, &mut part).is_err());
                                         assert_eq!(part.len(), 9);
                                         tiles += 1;
                                     }
