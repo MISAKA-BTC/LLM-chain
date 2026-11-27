@@ -180,7 +180,7 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 | --- | --- | --- |
 | Step 2・FOW1 | `08288b79d`、`4ebb4b7af`、`145729d7f`、`03a754755`。隔離有償profile、実QwenのOriginal生成、選出Panel席での再実行、期限後Final、3台の仕事・attempt所有者照合。 | 3台での初期BFT登録・TB1準備を接続中。同一jobの実行は一括検証待ち。 |
 | Step 3・MOE3 | `1ad132dcd`。Finalと選択済み資金元を照合し、受賞用取引3件を通常受付に投入。旧MOE2はreader互換、旧配分とvesting境界、二重支払および新plan拒否の回帰コードを追加（`5820d5ba5`、`cc1a04a68`）。 | 実未決済の旧MOE2は0件。旧回帰と新規MOE3の受賞・一回決済・支払UTXOの合否は一括検証待ち。 |
-| Step 4・Pruned / Archival | `62982074e`、`6d5fbb2cf`。停止済みArchivalの同一tipからfresh TCP IBD、再起動、枝切替、全仮想UTXO比較。`970ebfc5b` で短時間fixtureに実入金POSITION、未使用receipt、担保、別モデルの廃止を同居。 | 残る経済分類を短時間台帳へ接続中。実媒体ピークと物理回収量は一括検証待ち。 |
+| Step 4・Pruned / Archival | `62982074e`、`6d5fbb2cf`。停止済みArchivalの同一tipからfresh TCP IBD、再起動、枝切替、全仮想UTXO比較。`970ebfc5b` で短時間fixtureに実入金POSITION、未使用receipt、担保、別モデルの廃止を同居。 | Step 3のv9受賞台帳を使う引渡しは `39efb415e`。全11分類の照合には別claimの旧Gate C担保・有罪Court実回収が必要。実媒体ピークと回収量は未計測。 |
 
 ### Step 5 一括検証の準備（実走前）
 
@@ -226,6 +226,9 @@ RUST_MIN_STACK=67108864 cargo +1.93.0 test --locked --offline \
 - Step 1 `ec4ee41c6`。生存中のclaimをvoidした後も別の用途に拘束されているlotを、名目ペナルティだけで取り崩せないよう残高更新を変更。Step 4 `6d5fbb2cf` は停止DB比較JSONを直接読み、資産欠落・容量エラーを理由とともに記録する。
 - Step 1 `7abcbd8c6`。Final後も元予算が拘束する固定担保と価格付きescrowを同一の裁定・申立人に結び付ける。各lotに対する実回収額、残存予約、実bond引落と49%の累積端数を照合する回帰ケースを追加。二つのlotを回収したときのindex・sequence・金額を固定長で保存し、Pruned復元のwire readerにも接続した。Rust構文・差分確認は終了0、fixture未実行。
 - Step 5 `b4c9a8b9b`、`2940388bb`。 `python3 scripts/drills/collect_paid_launch_evidence.py TRIAL_DIR RELAY.json SETTLEMENT.json STOPPED.json RESTORE.json SUMMARY.json` で独立した各段階の結果を、同一job・受賞block・genesis・P2P ID・tip/rootに照合する。元JSONのSHA-256、UTXO行数、決済frontier、PrunedのIBD・再起動・枝切替、物理回収がそろった場合に要約を書き出す。公開候補の判定には各Stepの実行結果と継続負荷試験が別途必要。
+- Step 4 `39efb415e`。Step 3の有償決済済み停止Archivalを `tfo3-consumed-receipt --compare-virtual-utxos --paid-archive-handoff CONFIG SALT CLAIM AWARD TIP STOPPED_ARCHIVAL_DB` で渡せる。v9の新規受賞は公開1席のreplay receiptを生成する。全用途別lotを同一台帳で比較するには別claimの旧Gate C担保、有罪裁定で実回収した記録の同居が必要。これらの正の件数は未実測。
+- 定期pruning `0e2429db8`、`e55550f9f`。Prunedノードは60秒ごとに期限切れprefix履歴を最大64件回収し、満杯だった時だけ1秒後に次のバッチを試す。各回でIBD・完了済みcheckpoint・PALW snapshotを再確認し、保留理由と実回収件数をdebugログに出す。期限切れ129件と期限当日1件を使う実タイマーfixtureを追加。再現フィルタは `periodic_prefix_gc_runs_while_the_node_is_idle -- --ignored --test-threads=1`。新しい実装の回収速度と実ディスク効果は一括検証待ち。
+
 
 - 一括ビルド前の追加容量回収。作業worktreeのCargoロック下で既存の中間成果物1,172件をAPFS透過圧縮し、SHA-256・長さ・mode・所有者・mtimeを照合した。対象割当減少2,633,768,960 B、同一volumeの実空き6,789,160,960 → 9,069,801,472 B（約6.32 → 8.45 GiB）。この時間帯は別worktreeでもCargoが動作。S3・VM世代の追加削除0。計測明細 `~/.local/share/misaka-devnet-maintenance/prebuild-compression-1795784882121900000.json`。12.25 GiBの運転開始条件は未達。
 
