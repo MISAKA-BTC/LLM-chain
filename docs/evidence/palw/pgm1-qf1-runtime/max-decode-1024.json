@@ -1417,6 +1417,20 @@
       ],
       "deadline_10000_ms": "All results byte-identical to default invocation",
       "deadline_0_ms": "Each request failed with QF1 execution deadline exceeded and empty stdout"
+    },
+    "batched_answer_openings": {
+      "verified_answer_count": 1024,
+      "requests": 64,
+      "indices_per_request": 16,
+      "order": "Descending inside each 16-token range. Repeated indices also compared to individual openings for all four tree kinds.",
+      "independent_comparison": "Python hashlib.blake2b, full binary Answer tree from the separately replayed numerical token IDs. All records, all ten sibling digests for each index, and the final Answer root matched.",
+      "answer_root": "577269cd7cfdbae6b0bdf89ba54e744fed2083e7031f10b1dd2293cc3c4ef4d105a05d8bc1ae3b89b3aa838027e7718516808cfc6312ff846d5f9ef8c7b962b9",
+      "invalid_requests_without_output": [
+        "Answer index 1024 after valid index 0",
+        "17 Answer indices",
+        "TRACE index equal to count after valid index 0",
+        "two Answer indices with zero deadline"
+      ]
     }
   }
 }

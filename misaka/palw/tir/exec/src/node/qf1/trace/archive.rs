@@ -474,12 +474,29 @@ impl RetainedOriginal {
     }
 
     pub fn opening(&self, kind: TreeKind, index: u64) -> io::Result<TraceOpening> {
+        if kind == TreeKind::Trace { return self.0.opening(index); }
+        self.value_openings(kind, [Some(index)])?.pop().ok_or_else(|| io::Error::other("missing QF1 opening"))
+    }
+
+    /// Disclose up to sixteen leaves from one tree, in request order. Value
+    /// trees retain one bounded frontier for all requested paths in the scan.
+    pub fn openings(&self, kind: TreeKind, indices: &[u64]) -> io::Result<Vec<TraceOpening>> {
+        const MAX: usize = 16;
+        self.0.control.check().map_err(io::Error::other)?;
+        if indices.is_empty() || indices.len() > MAX {
+            return Err(io::Error::other("expected 1 to 16 QF1 opening indices"));
+        }
+        if indices.len() == 1 { return self.opening(kind, indices[0]).map(|open| vec![open]); }
+        if kind == TreeKind::Trace {
+            return indices.iter().map(|&i| self.0.opening(i)).collect();
+        }
+        self.value_openings(kind, std::array::from_fn::<_, MAX, _>(|i| indices.get(i).copied()))
+    }
+
+    fn value_openings<const N: usize>(&self, kind: TreeKind, indices: [Option<u64>; N]) -> io::Result<Vec<TraceOpening>> {
         self.0.control.check().map_err(io::Error::other)?;
         let manifest = &self.0.manifest;
         let [x, y, z, _] = manifest.roots;
-        if kind == TreeKind::Trace {
-            return self.0.opening(index);
-        }
         let prompt = u32::try_from(x.count()).map_err(io::Error::other)?;
         let steps = u32::try_from(y.count()).map_err(io::Error::other)?;
         let expected_bytes = retained_value_bytes(prompt, steps).map_err(io::Error::other)?;
@@ -489,7 +506,7 @@ impl RetainedOriginal {
             TreeKind::Readout => (z, expected_bytes - 64, 64),
             TreeKind::Trace => unreachable!(),
         };
-        let mut tree = TreeBuilder::new(manifest.attempt, kind, root.count(), root.count(), Some(index)).map_err(io::Error::other)?;
+        let mut tree = TreeBuilder::with_openings(manifest.attempt, kind, root.count(), root.count(), indices).map_err(io::Error::other)?;
         let mut file = File::open(self.0.dir.join("values"))?;
         if file.metadata()?.len() != expected_bytes {
             return Err(io::Error::other("invalid retained Original leaf file length"));
@@ -497,22 +514,24 @@ impl RetainedOriginal {
         file.seek(SeekFrom::Start(offset))?;
         let mut reader = io::BufReader::new(file);
         let mut leaf = [0; 64];
-        let mut record = Vec::new();
+        let mut records: [Vec<u8>; N] = std::array::from_fn(|_| Vec::new());
         for pos in 0..root.count() {
             if pos.is_multiple_of(64) { self.0.control.check().map_err(io::Error::other)?; }
             let bytes = &mut leaf[..width];
             reader.read_exact(bytes)?;
             tree.push(bytes).map_err(io::Error::other)?;
-            if pos == index {
-                record.extend_from_slice(bytes);
+            for (index, record) in indices.iter().zip(&mut records) {
+                if *index == Some(pos) { record.extend_from_slice(bytes); }
             }
         }
-        let (actual, [siblings]) = tree.finish_with_check(|_, _, _| {}, || self.0.control.check()).map_err(io::Error::other)?;
+        let (actual, paths) = tree.finish_with_check(|_, _, _| {}, || self.0.control.check()).map_err(io::Error::other)?;
         if actual != root {
             return Err(io::Error::other("retained value differs from Original"));
         }
         self.0.control.check().map_err(io::Error::other)?;
-        Ok(TraceOpening { index, record, siblings })
+        Ok(indices.into_iter().zip(records).zip(paths).filter_map(|((index, record), siblings)| {
+            index.map(|index| TraceOpening { index, record, siblings })
+        }).collect())
     }
 }
 

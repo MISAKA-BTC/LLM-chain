@@ -342,6 +342,12 @@ fn disclosure_control(flags: &[String]) -> Result<misaka_palw_tir_exec::node::qf
 fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64, original: Option<(&str, &str)>, flags: &[String]) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::TreeKind;
     use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RetainedTrace};
+    let (extra_indices, flags) = flags.split_at(flags.iter().position(|s| s.starts_with("--")).unwrap_or(flags.len()));
+    if (original.is_none() && !extra_indices.is_empty()) || extra_indices.len() >= 16 {
+        return Err("open-trace accepts one index and open-original accepts up to sixteen".into());
+    }
+    let mut indices = vec![index];
+    for s in extra_indices { indices.push(s.parse()?); }
     let control = disclosure_control(flags)?;
     let root = claimed_trace(attempt, count, digest)?;
     let open = match original {
@@ -353,14 +359,15 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
                 "trace" => TreeKind::Trace,
                 _ => return Err("unknown QF1 tree kind".into()),
             };
-            RetainedOriginal::open_controlled(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control)?.opening(kind, index)?
+            RetainedOriginal::open_controlled(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control)?.openings(kind, &indices)?
         }
-        None => RetainedTrace::open_controlled(dir, root, control)?.opening(index)?,
+        None => vec![RetainedTrace::open_controlled(dir, root, control)?.opening(index)?],
     };
-    println!(
-        "{}",
-        json!({"index":open.index,"record":open.record,"siblings":open.siblings.into_iter().map(|h|Hash64::from_bytes(h).to_string()).collect::<Vec<_>>()})
-    );
+    let mut rows = open.into_iter().map(|o| json!({
+        "index":o.index,"record":o.record,"siblings":o.siblings.into_iter().map(|h|Hash64::from_bytes(h).to_string()).collect::<Vec<_>>()
+    })).collect::<Vec<_>>();
+    let output = if rows.len() == 1 { rows.pop().unwrap() } else { serde_json::Value::Array(rows) };
+    println!("{output}");
     Ok(())
 }
 
@@ -921,7 +928,7 @@ fn main() -> Result<()> {
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [--timeout-ms <milliseconds>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] | ",
-            "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [--timeout-ms <milliseconds>] | ",
+            "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [--timeout-ms <milliseconds>] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )

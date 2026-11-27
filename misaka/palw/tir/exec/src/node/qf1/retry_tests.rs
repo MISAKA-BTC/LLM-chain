@@ -87,6 +87,19 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
             let control = RunControl::new(None);
             let material = RetainedOriginal::open_controlled(&dir, run.roots[3], cpu.ticket, control.clone()).unwrap();
             assert_eq!(material.end_openings().unwrap()[1].record, cpu.end_openings[1].record);
+            for kind in [kaspa_consensus_core::palw_qf1::TreeKind::Input, kaspa_consensus_core::palw_qf1::TreeKind::Answer] {
+                let indices = [1, 0, 1];
+                let group = material.openings(kind, &indices).unwrap();
+                assert_eq!(group.len(), indices.len());
+                for (o, i) in group.iter().zip(indices) {
+                    let reference = material.opening(kind, i).unwrap();
+                    assert_eq!(o.index, i);
+                    assert_eq!(o.record, reference.record);
+                    assert_eq!(o.siblings, reference.siblings);
+                }
+                assert!(material.openings(kind, &[0, 2]).is_err());
+                assert!(material.openings(kind, &[0; 17]).is_err());
+            }
             control.cancel();
             assert_eq!(material.end_openings().err().unwrap().to_string(), "QF1 execution cancelled");
             assert_eq!(material.stop_openings().err().unwrap().to_string(), "QF1 execution cancelled");

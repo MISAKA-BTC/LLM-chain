@@ -725,3 +725,11 @@ reconstruction and before returning an authenticated result. A filesystem
 operation already in progress can finish after the deadline. Expired
 requests emit no opening or adjudication outcome.
 [Maximum-generation disclosure checks](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
+
+For disclosures from the same tree, `open-original` accepts up to 16
+indices in one request. Input, Answer and Readout share one scan of their
+stored leaves across the requested paths. TRACE uses the persisted
+offsets and sibling levels. One index returns the existing JSON object.
+Multiple indices return an array in caller order, including duplicates.
+An invalid index or an expired request produces no partial output.
+[All 1,024 Answer records and paths checked against an independently built tree](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
