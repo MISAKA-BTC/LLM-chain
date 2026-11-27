@@ -12,6 +12,8 @@ from palw_devnet_reorg import agreed
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, require
 from protected_inventory_acceptance import observe_transaction
+from protected_private_registration_run import settlement_at_acceptance
+from protected_registration_workflow import ContextMoved
 
 
 class PaidBootstrap:
@@ -29,6 +31,7 @@ class PaidBootstrap:
         self.work = self.data_root = work
         self.checkpoint = None
         self.free = shutil.disk_usage(work.parent).free
+        self.next_storage_sample = 0
         self.deadline = monotonic() + self.job['timeout']
         require(self.free >= self.floor + self.growth, 'insufficient disk reserve for fresh three-peer trial')
 
@@ -52,8 +55,36 @@ class PaidBootstrap:
 
     def check_head(self, client, view):
         self.check()
-        require(block_read(client,view['sink'])['header']['blueScore'] < self.max_total_blue,
-                'paid job reached the total selected blue-score budget')
+        header = block_read(client, view['sink'])['header']
+        require(header['blueScore'] < self.max_total_blue, 'paid job reached the total selected blue-score budget')
+        if header['daaScore'] and monotonic() >= self.next_storage_sample:
+            self.sample_storage(client, view['sink'], header)
+            self.next_storage_sample = monotonic() + 600
+
+    def sample_storage(self, client, tip, header):
+        try:
+            settlement = settlement_at_acceptance(client, header['daaScore'])
+        except ContextMoved:
+            return
+        ready = settlement.get('nativeReadiness')
+        if not ready or ready['generation'] != tip:
+            return
+        metrics = client.call('getMetrics', dict(processMetrics=False, connectionMetrics=False, bandwidthMetrics=False,
+                                                consensusMetrics=False, storageMetrics=True, customMetrics=False))
+        blocking = ready.get('blocking') or {}
+        report = dict(tip=tip, blue=header['blueScore'], daa=header['daaScore'], freeBytes=shutil.disk_usage(self.work).free,
+                      producerManagedAllocatedBytes=metrics['storageMetrics']['storageSizeBytes'],
+                      safeFrontierDaa=settlement['safeFrontierDaa'], stop=ready['stop'], pruningPoint=ready['finalized']['pruningPoint'],
+                      blockingBlock=blocking.get('block'), waits=[wait['kind'] for wait in blocking.get('waits', [])])
+        # Keep only the latest sample, even for multi-day maturity runs.
+        with tempfile.NamedTemporaryFile(mode='w', dir=self.work, delete=False) as tmp:
+            path = Path(tmp.name)
+            try:
+                json.dump(report, tmp)
+                tmp.flush()
+                os.replace(path, self.work / 'maturity-storage.json')
+            finally:
+                path.unlink(missing_ok=True)
 
     def check(self):
         free = shutil.disk_usage(self.work).free
