@@ -27,12 +27,18 @@ pub fn funding_script(genesis: Hash64, reference: Moe2AwardReference) -> ScriptP
 pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
 
 pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -> Vec<u8> {
-    [SOURCE_REQUEST.as_slice(), genesis.as_byte_slice(), &reference.encode()].concat()
+    // gRPC represents extra_data as a UTF-8 string, whereas wRPC uses bytes.
+    let wire = [genesis.as_byte_slice(), &reference.encode()].concat();
+    [SOURCE_REQUEST.as_slice(), faster_hex::hex_string(&wire).as_bytes()].concat()
 }
 
 pub fn source_template_script(genesis: Hash64, request: &[u8]) -> Result<ScriptPublicKey, &'static str> {
-    let encoded = request.strip_prefix(SOURCE_REQUEST).and_then(|tail| tail.strip_prefix(genesis.as_byte_slice()))
-        .ok_or("MOE3 source request differs from the drill genesis")?;
+    let hex = request.strip_prefix(SOURCE_REQUEST).ok_or("missing MOE3 source request tag")?;
+    let mut wire = [0; 64 + Moe2AwardReference::ENCODED_LEN];
+    if hex.len() != 2 * wire.len() || faster_hex::hex_decode(hex, &mut wire).is_err() {
+        return Err("invalid MOE3 source request encoding");
+    }
+    let encoded = wire.strip_prefix(genesis.as_byte_slice()).ok_or("MOE3 source request differs from the drill genesis")?;
     let reference = Moe2AwardReference::decode(encoded).map_err(|e| e.reason())?;
     Ok(funding_script(genesis, reference))
 }
@@ -336,4 +342,28 @@ pub(super) fn apply(
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
     for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
     Ok(())
+}
+
+#[cfg(test)]
+mod funding_tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_pq_template_destination_is_bound_to_one_network_and_job() {
+        let h = Hash64::from_u64_word;
+        let genesis = h(11);
+        let job = Moe2AwardReference { claim: h(2), attempt: [3; 32], close: h(4), slot: 5, reservation: h(6) };
+        let request = source_template_request(genesis, job);
+        assert!(std::str::from_utf8(&request).is_ok());
+        let script = source_template_script(genesis, &request).unwrap();
+        assert_eq!(script, funding_script(genesis, job));
+        assert!(crate::mldsa87_primitives::p2pkh_mldsa87_payload(&script).is_some());
+        assert_ne!(script, funding_script(genesis, Moe2AwardReference { slot: 6, ..job }));
+        assert_ne!(script, funding_script(h(12), job));
+        assert!(source_template_script(h(12), &request).is_err());
+        assert!(source_template_script(genesis, &request[..request.len() - 1]).is_err());
+        let mut corrupt = request;
+        *corrupt.last_mut().unwrap() = b'!';
+        assert!(source_template_script(genesis, &corrupt).is_err());
+    }
 }

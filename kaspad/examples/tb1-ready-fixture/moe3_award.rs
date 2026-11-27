@@ -88,7 +88,7 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
     let genesis = params.genesis.hash;
     println!(
         "{}",
-        json!({"genesis":genesis,"extraDataHex":faster_hex::hex_string(&source_template_request(genesis, reference)),
+        json!({"genesis":genesis,"extraData":String::from_utf8(source_template_request(genesis, reference))?,
         "expectedMinerScript":faster_hex::hex_string(funding_script(genesis, reference).script())})
     );
     Ok(())

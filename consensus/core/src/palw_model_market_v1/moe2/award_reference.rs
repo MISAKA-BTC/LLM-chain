@@ -44,6 +44,8 @@ impl Moe2AwardReferenceError {
 }
 
 impl Moe2AwardReference {
+    pub const ENCODED_LEN: usize = LENGTH;
+
     pub fn for_slot(claim: Hash64, attempt: [u8; 32], slot: &Moe2ExecSlot) -> Self {
         Self { claim, attempt, close: slot.close, slot: slot.slot, reservation: slot.reservation_key() }
     }
