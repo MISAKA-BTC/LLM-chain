@@ -53,6 +53,10 @@ Llama と Mixtral の小規模 HF fixture は 1・3 スレッドの再変換で�
 
 学習済みの日本語 Mixtral（8 層、6 専門家から 2 つを選択）でも、CPU・Metal と重み常駐・SSD 読み出しを組み合わせた 4 構成で、2 問の生成列と 8 位置 × 35,000 語の整数 logits が一致した。Metal は各生成実行でバッチ内の行列ベクトル積を 2,208 回処理した。重み予算 96,164,864 バイトの構成では、生成中に選択した専門家などの行を計 1,682,988,540 バイト読み出した。M1 Max での decode は常駐 CPU 2.20、常駐 Metal 4.10、SSD 併用 CPU 0.88、SSD 併用 Metal 0.99 位置/秒（ほかの処理と同時実行）。校正の遅延読み込み閾値とスレッド数を変えた再変換で artifact 全体が一致した。同じ 2 問を元の FP32 checkpoint で greedy 生成すると、首都・加算ともに整数版と同じ誤答を返した。採掘 challenge を加えた対照試験の結果は次節に記す。[入力・回答・実測値](../../../evidence/palw/pgm1-common-runtime/tiny-mixtral-ja-instruction.json)
 
+Metal の予算付き decoder は `--metal-shared-weights` で、専用のホストページにある投影重みを GPU が直接参照できる。使用には `--metal-buffer-bytes` と `--weight-budget-bytes` を指定する。候補試験では同じフラグを Panel に渡せる。小さいタイルやページの共有条件を満たさない重みは通常のコピー経路を使う。
+
+M1 Max・Metal heap 8 MiB で 2 入力・計 8 位置の全語彙 logits を照合した。SmolLM2-135M（重み 96 MiB）では、共有を有効にすると重みコピーが 849,348,610 B から 2,050 B になり、849,346,560 B を直接参照した。日本語 tiny Mixtral（重み 96,164,864 B）では 847,669,250 B から 589,826,050 B になり、257,843,200 B を直接参照した。両系列とも常駐・予算付きコピー・予算付き共有の全構成で CPU の全整数 logits と一致した。ここで測った削減量は転送バイト数で、採掘速度や SLA の判定には別に所要時間を使う。[配置ごとの転送量・GPU 処理件数と logits の識別子](../../../evidence/palw/pgm1-common-runtime/metal-transfer-counters.json)
+
 ### 同じ Llama 系列への別サイズの追加
 
 学習済み SmolLM2-360M-Instruct（32 層・hidden 960・KV 5 heads）も、135M と同じ HF 変換器・4 校正列・128 位置窓・tokenizer・入力フレームで取り込んだ。重みとグラフから固有の decoder digest が得られ、135M の digest を指定した実行は推論前に拒否された。変換器は埋め込みの該当行を直接読み、キャッシュに収まらない密行列は出力行を最大 4 MiB ごと（1 行が大きい場合は 1 行）に読み出して積和を計算する。MoE の expert 軸内をスライスする重みも行範囲のまま取得する。
@@ -436,6 +440,8 @@ python3 -B "$tools/check_decoder_soak.py" audit "$quality" "$frame" 32 trial.jso
 `quality` は該当系列の `quality-dense.json` または `quality-moe.json`。審査ツールは全件の独立再実行・四 Root・Ticket・End を確認する。監査コマンドは workload とフレームの同一性、既測定 6 件の出力 ID と Ticket、両 worker の観測列に欠けや重複がないことを照合する。メモリの増減と運転時間は測定値として読む。
 
 日本語 tiny Mixtral の 32 件連続試験は、CPU 生成 1,524.217 秒、独立した Metal Panel 再実行 502.053 秒で完走した。2,806 位置・256 判断を処理し、全件の記録・Readout を照合した。四 Root と Ticket は独立 codec と一致し、モデル非保有の検査器で 32 件すべての End を確認した。両 worker の重み予算は各 100 MiB、OS が観測した最大 RSS はそれぞれ 314,015,744 B、346,636,288 B。Panel で Metal の対象演算を 276,936 回実行した。同一マシンで他の試験も並行した測定であり、試験を超える連続運転時間や別機種の速度は未測定。[モデル・入力の識別子、全 Ticket、資源と局所検査結果](../../../evidence/palw/pgm1-common-runtime/soak-32-moe.json)
+
+`--record-resources` の `first_token` は、直前に完了した record の最初の生成 ID を確定した時刻を、record の解析開始と worker のモデルのオープン開始からそれぞれマイクロ秒で記録する。Panel では提出値との ID 照合後に計時する。復帰で取り戻した ID には `restored`、推論した ID には `generated` を記録し、soak 監査が別々に集計する。初期サンプルと出力 ID がない場合は null。各試行の時刻は診断データに含める。
 
 SmolLM2-135M の 32 件では、CPU 生成が 3,137.941 秒、独立した Metal Panel 再実行が 2,277.355 秒で完了した。3,498 位置・256 判断を処理し、全 32 件で四 Root・Ticket・Readout が一致した。モデル非保有の検査器で各 End と 1 件の Readout 開示を検査した。CPU と Panel の最大 RSS はそれぞれ 140,148,736 B、154,861,568 B、Panel の Metal 対象演算は 836,940 回。これらは他の処理と並行した実測値である。初回 Panel の公開ディレクトリは削除前の容量測定が間に合わず、その値は未計測とした。[全試行・局所検査・メモリ・処理時間](../../../evidence/palw/pgm1-common-runtime/soak-32-dense.json)
 

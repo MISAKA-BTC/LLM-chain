@@ -57,11 +57,28 @@ def boundary_usage(rows):
         measured = [value for value in values if value is not None]
         return {"first": values[0], "last": values[-1], "sampled_max": max(measured, default=None),
                 "available_samples": len(measured)}
-    return {
+    result = {
         "record_intervals_ms": {"sum": sum(durations), "median": statistics.median(durations), "max": max(durations)},
         "resident_bytes": span([(row["process_memory"] or {}).get("resident_bytes") for row in rows]),
         "metal_allocated_bytes": span([row["metal_allocated_bytes"] for row in rows]),
     }
+    if any("first_token" in row for row in rows):
+        require(all("first_token" in row for row in rows) and rows[0]["first_token"] is None,
+                "incomplete first-token observations")
+        times = {"generated": [], "restored": []}
+        for previous, row in zip(rows, rows[1:]):
+            event = row["first_token"]
+            require(isinstance(event, dict) and event.get("source") in times, "missing first-token observation")
+            record, worker = event["record_elapsed_us"], event["worker_elapsed_us"]
+            require(type(record) is int and type(worker) is int and 0 <= record <= worker
+                    and previous["elapsed_ms"] * 1000 <= worker - record
+                    and worker < (row["elapsed_ms"] + 1) * 1000, "first token outside its record interval")
+            times[event["source"]].append(record)
+        result["time_to_first_token_us"] = {
+            source: {"count": len(values), "min": min(values), "median": statistics.median(values), "max": max(values)}
+            for source, values in times.items() if values
+        }
+    return result
 
 
 def check_storage(role, rows, storage):

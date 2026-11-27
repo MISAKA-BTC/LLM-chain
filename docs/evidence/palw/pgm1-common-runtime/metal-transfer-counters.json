@@ -1,0 +1,180 @@
+{
+  "scope": "M1 Max, eight teacher-forced positions per model, 8 MiB Metal heap. All vocabulary logits in each run match the archived CPU output. Counters describe physical transfers and successful device commands in these workers.",
+  "worker_sha256": "8b9ca907945c131184cca477d36929f5a61402e372f7bef4eb0e33532520c550",
+  "models": [
+    {
+      "family": "dense",
+      "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "sequences_sha256": "12d59b751113d8e876f8dd82b954c7c697bcd305caaf54a5964daac68b568955",
+      "integer_logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "positions": 8,
+      "layouts": [
+        {
+          "layout": "resident",
+          "weight_budget_bytes": null,
+          "metal": {
+            "answered_calls": 1680,
+            "batched_projections": 0,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 2398210,
+            "gemv_aliased_weight_bytes": 0,
+            "gpu_time_ns": 86142398,
+            "history_copy_bytes": 0,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 851746820,
+            "peak_allocated_bytes": 901120,
+            "peak_reserved_bytes": 901120,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 9953296,
+            "shared_weights_requested": false,
+            "timed_commands": 1681,
+            "value_dispatches": 0,
+            "weight_copy_bytes": 849348610
+          }
+        },
+        {
+          "layout": "streamed",
+          "weight_budget_bytes": 100663296,
+          "metal": {
+            "answered_calls": 1680,
+            "batched_projections": 0,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 2398210,
+            "gemv_aliased_weight_bytes": 0,
+            "gpu_time_ns": 31066732,
+            "history_copy_bytes": 0,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 851746820,
+            "peak_allocated_bytes": 901120,
+            "peak_reserved_bytes": 901120,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 9953296,
+            "shared_weights_requested": false,
+            "timed_commands": 1681,
+            "value_dispatches": 0,
+            "weight_copy_bytes": 849348610
+          }
+        },
+        {
+          "layout": "shared",
+          "weight_budget_bytes": 100663296,
+          "metal": {
+            "answered_calls": 1680,
+            "batched_projections": 0,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 2398210,
+            "gemv_aliased_weight_bytes": 849346560,
+            "gpu_time_ns": 33046915,
+            "history_copy_bytes": 0,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 2400260,
+            "peak_allocated_bytes": 901120,
+            "peak_reserved_bytes": 901120,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 9953296,
+            "shared_weights_requested": true,
+            "timed_commands": 1681,
+            "value_dispatches": 0,
+            "weight_copy_bytes": 2050
+          }
+        }
+      ]
+    },
+    {
+      "family": "moe",
+      "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "sequences_sha256": "a2fdc26ac7ac8b68a326178dec04cf1b51472eaf9d897f283fd7d2fdf6ec9f1b",
+      "integer_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2",
+      "positions": 8,
+      "layouts": [
+        {
+          "layout": "resident",
+          "weight_budget_bytes": null,
+          "metal": {
+            "answered_calls": 696,
+            "batched_projections": 384,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 1282050,
+            "gemv_aliased_weight_bytes": 0,
+            "gpu_time_ns": 26057649,
+            "history_copy_bytes": 340,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 866871688,
+            "peak_allocated_bytes": 4194304,
+            "peak_reserved_bytes": 4194304,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 11034064,
+            "shared_weights_requested": false,
+            "timed_commands": 699,
+            "value_dispatches": 8,
+            "weight_copy_bytes": 847669250
+          }
+        },
+        {
+          "layout": "streamed",
+          "weight_budget_bytes": 96164864,
+          "metal": {
+            "answered_calls": 736,
+            "batched_projections": 384,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 1282050,
+            "gemv_aliased_weight_bytes": 0,
+            "gpu_time_ns": 24813009,
+            "history_copy_bytes": 340,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 866871688,
+            "peak_allocated_bytes": 4194304,
+            "peak_reserved_bytes": 4194304,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 11034064,
+            "shared_weights_requested": false,
+            "timed_commands": 739,
+            "value_dispatches": 8,
+            "weight_copy_bytes": 847669250
+          }
+        },
+        {
+          "layout": "shared",
+          "weight_budget_bytes": 96164864,
+          "metal": {
+            "answered_calls": 736,
+            "batched_projections": 384,
+            "buffer_budget_bytes": 8388608,
+            "cpu_handoffs": 0,
+            "exp_dispatches": 0,
+            "fallback_input_bytes": 0,
+            "gemv_activation_copy_bytes": 1282050,
+            "gemv_aliased_weight_bytes": 257843200,
+            "gpu_time_ns": 37487405,
+            "history_copy_bytes": 340,
+            "history_reused_bytes": 0,
+            "host_to_shared_copy_bytes": 609028488,
+            "peak_allocated_bytes": 4161536,
+            "peak_reserved_bytes": 4161536,
+            "score_dispatches": 0,
+            "shared_to_host_copy_bytes": 11034064,
+            "shared_weights_requested": true,
+            "timed_commands": 739,
+            "value_dispatches": 8,
+            "weight_copy_bytes": 589826050
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -60,6 +60,10 @@ struct Args {
     /// Run eligible kernels on Metal with this device buffer budget in bytes.
     #[arg(long)]
     metal_buffer_bytes: Option<std::num::NonZeroU64>,
+    /// Let eligible projection tiles lend their dedicated host pages to synchronous Metal commands.
+    #[cfg(feature = "node-runtime")]
+    #[arg(long, requires_all = ["metal_buffer_bytes", "weight_budget_bytes"], conflicts_with = "describe_decoder")]
+    metal_shared_weights: bool,
     /// Share host placement reservations with workers using this directory (including QF1).
     #[cfg(feature = "node-runtime")]
     #[arg(long, requires_all = ["host_pool_bytes", "kv_disk_bytes"])]
@@ -240,6 +244,8 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
         metal::set_metal_buffer_budget(bytes.get())?;
         metal::set_metal_backend(true)?;
         metal::set_metal_scores_enabled(true);
+        #[cfg(feature = "node-runtime")]
+        metal::set_metal_shared_weight_staging(a.metal_shared_weights);
     }
     let mut report = run_artifact(a, control)?;
     if let Some(bytes) = a.metal_buffer_bytes.filter(|_| !a.describe_decoder) {
@@ -249,8 +255,18 @@ fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String
             "buffer_budget_bytes": bytes.get(), "answered_calls": answered, "cpu_handoffs": fallbacks,
             "timed_commands": stats.timed_commands, "gpu_time_ns": stats.gpu_time_ns,
             "peak_reserved_bytes": stats.peak_reserved_bytes, "peak_allocated_bytes": stats.peak_allocated_bytes,
-            "weight_copy_bytes": stats.gemv_weight_copy_bytes, "batched_projections": metal::metal_batched_projections()
+            "weight_copy_bytes": stats.gemv_weight_copy_bytes, "batched_projections": metal::metal_batched_projections(),
+            "host_to_shared_copy_bytes": stats.host_to_shared_copy_bytes, "shared_to_host_copy_bytes": stats.shared_to_host_copy_bytes,
+            "gemv_activation_copy_bytes": stats.gemv_activation_copy_bytes, "gemv_aliased_weight_bytes": stats.gemv_aliased_weight_bytes,
+            "history_copy_bytes": stats.history_copy_bytes, "history_reused_bytes": stats.history_reused_bytes,
+            "fallback_input_bytes": metal::metal_fallback_input_bytes(),
+            "score_dispatches": metal::metal_score_dispatches(), "value_dispatches": metal::metal_value_dispatches(),
+            "exp_dispatches": metal::metal_exp_dispatches()
         });
+        #[cfg(feature = "node-runtime")]
+        {
+            report["metal"]["shared_weights_requested"] = a.metal_shared_weights.into();
+        }
     }
     Ok(report)
 }
@@ -578,7 +594,8 @@ fn greedy(exec: &DecoderSession<'_>) -> u32 {
 
 #[cfg(feature = "node-runtime")]
 fn report_record_resources(
-    a: &Args, completed: usize, total: usize, start: Instant, records: Option<&job_output::Records>, readout: Option<&ReadoutFile<'_>>,
+    a: &Args, completed: usize, total: usize, start: Instant, first_token: Option<(Instant, Instant, &str)>,
+    records: Option<&job_output::Records>, readout: Option<&ReadoutFile<'_>>,
 ) {
     if !a.record_resources {
         return;
@@ -586,6 +603,10 @@ fn report_record_resources(
     let gpu = a.metal_buffer_bytes.and_then(|_| misaka_palw_tir_exec::fused::metal::metal_device_memory());
     let sample = serde_json::json!({
         "completed_records": completed, "total_records": total, "elapsed_ms": start.elapsed().as_millis(),
+        "first_token": first_token.map(|(record_start, at, source)| serde_json::json!({
+            "record_elapsed_us": at.duration_since(record_start).as_micros(),
+            "worker_elapsed_us": at.duration_since(start).as_micros(), "source": source
+        })),
         "role": if a.replay_readout.is_some() { "panel" } else { "producer" },
         "process_memory": misaka_palw_tir_exec::node::process_memory::sample(),
         "metal_allocated_bytes": gpu.map(|m| m.allocated_bytes),
@@ -721,9 +742,13 @@ fn run_loaded(
         return Err("select one checkpoint record in the batch".into());
     }
     let record_count = recs.len();
+    #[cfg(feature = "node-runtime")]
+    let mut first_token = None;
     for record in 0..record_count {
         #[cfg(feature = "node-runtime")]
-        report_record_resources(a, record, record_count, t0, staged_records.as_ref(), readout.as_ref());
+        report_record_resources(a, record, record_count, t0, first_token.take(), staged_records.as_ref(), readout.as_ref());
+        #[cfg(feature = "node-runtime")]
+        let record_start = Instant::now();
         let parsed: serde_json::Value = recs.parse(record, control)?;
         let r = &parsed;
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
@@ -862,6 +887,9 @@ fn run_loaded(
                         return Err("invalid restored decision sequence".into());
                     }
                     out_ids.push(checked_token(id, out_ids.len())?);
+                    if a.record_resources && out_ids.len() == 1 {
+                        first_token = Some((record_start, Instant::now(), "restored"));
+                    }
                     writer.row.clear();
                     writer.row.extend_from_slice(bytes);
                     writer.commit_row(record, pos)?;
@@ -1016,6 +1044,10 @@ fn run_loaded(
                 decode_n += 1;
             }
             out_ids.push(checked_token(greedy(&exec), out_ids.len())?);
+            #[cfg(feature = "node-runtime")]
+            if a.record_resources && out_ids.len() == 1 {
+                first_token = Some((record_start, Instant::now(), "generated"));
+            }
         }
         check_decision(expected_answer.as_deref(), record, out_ids.len(), None)?;
         decode_s += td.elapsed().as_secs_f64();
@@ -1084,7 +1116,7 @@ fn run_loaded(
         }
     }
     #[cfg(feature = "node-runtime")]
-    report_record_resources(a, record_count, record_count, t0, staged_records.as_ref(), readout.as_ref());
+    report_record_resources(a, record_count, record_count, t0, first_token, staged_records.as_ref(), readout.as_ref());
     check_weights()?;
     let pf = prefill_n as f64 / prefill_s.max(1e-9);
     let dc = decode_n as f64 / decode_s.max(1e-9);

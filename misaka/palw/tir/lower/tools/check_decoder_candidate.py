@@ -85,6 +85,7 @@ def readout_coordinate(value):
 
 
 def measure(args, work):
+    require(not args.metal_shared_weights or args.metal_buffer_bytes is not None, "shared Panel weights require a Metal buffer budget")
     tokenizer_id, tokenizer_sha256 = tokenizer_hashes(args.tokenizer)
     jobs = work / "jobs.json"
     frame = work / "frame.json"
@@ -143,6 +144,8 @@ def measure(args, work):
     options = ["--weight-budget-bytes", str(args.panel_weight_bytes), "--open-trace-tile", f"{selected},{position},{tile}"]
     if args.metal_buffer_bytes is not None:
         options += ["--metal-buffer-bytes", str(args.metal_buffer_bytes)]
+    if args.metal_shared_weights:
+        options.append("--metal-shared-weights")
     if args.panel_output_bytes is not None:
         options += ["--output-budget-bytes", str(args.panel_output_bytes)]
     panel_usage = measure_worker([*common, *options, "--prompts", producer / "report.json", "--replay-inputs", jobs,
@@ -162,6 +165,8 @@ def measure(args, work):
     replay["records"] = opening_records
     if args.metal_buffer_bytes is not None:
         require(replay["metal"]["answered_calls"] > 0, "Metal did not execute any measured operations")
+    if args.metal_shared_weights:
+        require(replay["metal"].get("shared_weights_requested") is True, "Panel did not enable shared weight staging")
     start = time.monotonic()
     opening, row = work / "tile.bin", work / "row.bin"
     opened = replay["trace_opening"]
@@ -227,6 +232,7 @@ if __name__ == "__main__":
     parser.add_argument("--retained-pool-bytes", type=int, help="logical retained payload capacity shared with other jobs")
     parser.add_argument("--producer-weight-bytes", type=int, help="limit weight placement for CPU description and production")
     parser.add_argument("--metal-buffer-bytes", type=int, help="require a Metal Panel with at least one GPU operation")
+    parser.add_argument("--metal-shared-weights", action="store_true", help="allow the Metal Panel to read eligible paged weights directly")
     parser.add_argument("--readout-sample", type=readout_coordinate, default=(0, 0, 0), metavar="RECORD,DECISION,FIRST_LANE",
                         help="check the 64-lane Readout tile at this zero-based batch coordinate")
     parser.add_argument("--record-resources", action="store_true", help="log producer and Panel memory and staged output sizes at record boundaries to stderr")

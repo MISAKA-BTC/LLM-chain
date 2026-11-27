@@ -582,7 +582,14 @@ def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, 
                     break
             assert child.wait(timeout=30) == -signal.SIGKILL
         assert not target.exists() and len(list(cache.glob("*.record"))) == 1
-        restored = run(worker, *batch, "--checkpoint-record", 1, "--resume-prefill", partial, "--publish-job", target)
+        restored = run(worker, *batch, "--checkpoint-record", 1, "--resume-prefill", partial, "--publish-job", target,
+                       "--record-resources")
+        from check_decoder_soak import boundary_usage
+        observations = [json.loads(line.removeprefix("decoder resources ")) for line in restored.stderr.splitlines()
+                        if line.startswith("decoder resources ")]
+        timing = boundary_usage(observations)["time_to_first_token_us"]
+        assert timing["generated"]["count"] == timing["restored"]["count"] == 1
+        assert [r["first_token"]["source"] for r in observations[1:]] == ["restored", "generated"]
         assert "restored batch record=0" in restored.stderr and "resumed decoder prefill positions=2" in restored.stderr
         assert json.loads((target / "report.json").read_bytes())["records"] == expected
         if role == "producer":
