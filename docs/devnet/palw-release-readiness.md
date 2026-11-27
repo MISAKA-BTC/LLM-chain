@@ -98,6 +98,45 @@ python3 scripts/drills/compare_s3_retained_material.py "$s/df2ead9da6da4b5e9004f
   "$s/eb54edd4f11d485594811d5e45b58a66" "$s/a836285ca70141d2aa35d7505f3cbcef"
 ```
 
+### S3再開時の増加枠と旧世代の照合（11月27日）
+
+`34f4bf6ab`・`e2cb6875d`・`a2f66decb`。ローカルS3の通常の `up` と決済再開は、既定で実空き12 GiBを維持し、その上に1回256 MiBの増加枠を事前予約する。256 MiBは短時間の再開用に選んだ既定値。起動後は0.5秒ごとに同一volumeの実空きを読み、増加枠に達すると停止する。終了記録の `volume` に開始時の空き、観測最小空き、観測最大増加量、増加枠を保存する。観測値には同じvolume上の他プロセスの書込みも含み、サンプル間や停止中の超過があり得る。繰返し起動時はその都度新たな枠となる。
+
+- 再現は `python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py`。38件成功、3.539秒、終了コード0。既定256 MiBと明示10 Bの増加を各fixtureで与え、停止コード130、保持した終了記録のピークと増加枠が一致した。
+- 現物の `scripts/palw-devnet up --home "$HOME/.local/share/misaka-tfo3-award/network-s3"` は実空き2,953,445,376 B、増加枠268,435,456 B、維持下限12,884,901,888 Bで起動前に終了コード1。S3実走、実世代の作成・削除・復元は各0、世代回収は0 B。
+- 既存のcold pruning fixture（上記 `s3_cold_pruning_frames_preserve_awarded_and_covering_claims`）は19.33秒、1件成功、終了コード0。停止DBの旧世代 `df2ead9d` と後続 `eb54edd4` の各3ピアで同一世代内のtipとPALW rootが一致。旧DAA 5834の状態carriageは6,449,465 B、後続DAA 6445は6,456,536 B。2点の論理差は+7,071 B。DBの物理増加率はこの差から算出できない。
+- 旧世代の `current` が指すrunの2,463ファイルと、ピアDBを持つ先行runは別。manifestの同一路径・同一ハッシュは3ピア合計でmeta 10/32、utxoindex 10/32、consensus 128/310ファイル。署名履歴・UTXO・DAG全体の復元検証と世代退役の判断は引き続き未了。
+
+manifestに載る通常ファイルの割当（B）。各世代内で同一inodeを1回数えた。APFS共有extentを含むため、世代間の差から退役時の回収量は求められない。
+
+| 保存対象 | DAA 5834 | DAA 6445 | 差（B） |
+|---|---:|---:|---:|
+| consensus DB | 23,840,100,352 | 24,457,949,184 | +617,848,832 |
+| utxoindex | 2,445,312 | 1,671,168 | -774,144 |
+| meta | 1,122,304 | 892,928 | -229,376 |
+| palw-retention | 84,557,824 | 87,769,088 | +3,211,264 |
+| 上記以外の .log | 65,298,432 | 72,605,696 | +7,307,264 |
+| その他 | 2,287,730,688 | 2,475,446,272 | +187,715,584 |
+
+consensus DBのうちSSTの割当は7,946,694,656→8,739,110,912 B（+792,416,256 B）、blobは15,431,081,984 Bで同量、DB内の .log は458,416,128→280,584,192 B。2点間の割当増加は主にSSTに現れた。期限切れ行の滞留量とcompaction中の最大量は、この2点からは特定できない。
+
+停止DB3ピアそれぞれでDAA 6445から実selected-parentのjournalを1,223ブロック逆適用し、途中のrootを照合した。DAA 5834で旧世代と同じblock・PALW state root `0ba4185737fa73b4eb46ea1964984d8078ebb7080b2b8c6e1f021d64b584b4e9a22659ffb9fc02faf2396299f12098f0018a688f5e25617bda989c413150e36d` に到達し、carriage全6,449,465 Bが一致。3件とも終了コード0（peer 0は247.89秒）。各DB直下のファイル名・長さ・mtimeは照合前後で一致。同じDBを両端に指定した負の対照は差分0件で終了コード1。初回の180秒枠ではpeer 0が時間切れとなったため、完走した結果を上記に記録した。
+
+`e5b998e19` の再現コマンド（十分なビルド領域がある場合）。今回の現物照合にはCargoの既存rlibと同じprivate clock用factoryソースを用いてRust 1.93.0でリンクした読取exampleを使用した。フルビルドは未実施。
+
+```sh
+cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --example tfo3-consumed-receipt
+reader=target/debug/examples/tfo3-consumed-receipt
+s="$HOME/.local/share/misaka-tfo3-award/.network-s3.snapshots"
+old="$s/df2ead9da6da4b5e9004f72a80d97bf2/data"
+new="$s/eb54edd4f11d485594811d5e45b58a66/data"
+salt=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["registration"]["salt"])' "$new/run.json")
+for i in 0 1 2; do
+  rel="run-1795508221092963000/peer-$i/misaka-testnet-12/datadir/consensus/consensus-001"
+  "$reader" --cold-recover-ancestor "$new/$rel" "$new/bootstrap/protected-policy.json" "$salt" "$old/$rel" || exit 1
+done
+```
+
 ### Step 1（Round 22）進行中
 
 - `73cd62cf6` で、選択親における廃止審査の読取り結果に、取消対象の採掘権をclaimごとに追加した。元の資金outpoint、quantum総数、使用済みindex、未発行予算残額を同じ台帳行から照合する。モデル別予算がある場合は対象モデルの一致も要求する。2個のquantumのうち枝Aでは0、枝Bでは1を実際のreceipt遷移で消費し、残数と未発行額が等しくても取消対象が入れ替わることを確認した。下記のcargo設定で `-p kaspa-consensus-core --lib bmr1 -- --test-threads=1`（evm指定なし）を実行。11件成功、0.48秒、終了コード0。これは未発行権利の特定までで、発行済み現金またはPOSITIONの消却額へは算入しない。終端での取消・実escrowの消却・巻戻しは残る。
