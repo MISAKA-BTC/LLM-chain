@@ -1,0 +1,59 @@
+{
+  "scope": "Private QF1 8B CLI on Apple M1 Max. Job deadline starts at replay/trace entry after CLI option and backend selection. External wall times include process startup. Polling is cooperative.",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "open_refusals": [
+    {
+      "policy": "67108864",
+      "timeout_ms": 0,
+      "elapsed_wall_ms": 2094,
+      "exit_code": 1,
+      "error": "Error: \"QF1 execution deadline exceeded\"",
+      "archive_generations": 0
+    },
+    {
+      "policy": "67108864",
+      "timeout_ms": 400,
+      "elapsed_wall_ms": 418,
+      "exit_code": 1,
+      "error": "Error: \"<model>: QF1 execution deadline exceeded\"",
+      "archive_generations": 0
+    },
+    {
+      "policy": "mapped",
+      "timeout_ms": 400,
+      "elapsed_wall_ms": 1553,
+      "exit_code": 1,
+      "error": "Error: \"QF1 execution deadline exceeded\"",
+      "archive_generations": 0
+    }
+  ],
+  "mixed_deadlines_same_host_pool": [
+    {
+      "job_timeout_ms": 400,
+      "execution_timeout_ms": 60000,
+      "elapsed_wall_ms": 2523,
+      "error": "Error: \"<model>: QF1 execution deadline exceeded\"",
+      "progress_events": 0
+    },
+    {
+      "job_timeout_ms": 240000,
+      "execution_timeout_ms": 0,
+      "elapsed_wall_ms": 32692,
+      "error": "Error: \"QF1 execution deadline exceeded\"",
+      "progress_events": 2,
+      "phase": "preflight",
+      "position": 0,
+      "process_host_peak_reserved_bytes": 67108864
+    }
+  ],
+  "success": {
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "complete_replay": true,
+    "open_ms": 31856,
+    "execution_ms": 6919,
+    "job_timeout_ms": 240000,
+    "execution_timeout_ms": 120000,
+    "weight_budget_bytes": 67108864,
+    "root_and_readout_match_cpu_reference": true
+  }
+}

@@ -265,13 +265,18 @@ impl TirWeightFileV1 {
 
     /// [`Self::read_at`], split into parallel reads for a large buffer.
     pub fn read_at_par(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        self.read_at_par_checked(offset, buf, &|| Ok(()))
+    }
+
+    fn read_at_par_checked(&self, offset: u64, buf: &mut [u8], check: &(dyn Fn() -> Result<(), String> + Sync)) -> Result<(), String> {
         use rayon::prelude::*;
+        check()?;
         if buf.len() <= PARALLEL_READ_BYTES {
             return self.read_at(offset, buf);
         }
         buf.par_chunks_mut(PARALLEL_READ_BYTES)
             .enumerate()
-            .try_for_each(|(i, chunk)| self.read_at(offset + (i * PARALLEL_READ_BYTES) as u64, chunk))
+            .try_for_each(|(i, chunk)| { check()?; self.read_at(offset + (i * PARALLEL_READ_BYTES) as u64, chunk) })
     }
 }
 
@@ -398,6 +403,7 @@ fn authenticate_streamed(
     tile: &mut [u8],
     prefixes: &mut BTreeMap<(u16, Option<u16>), Vec<u8>>,
     read: &TirInstanceReaderV1<'_>,
+    check: &(dyn Fn() -> Result<(), String> + Sync),
     on_leaf: &mut dyn FnMut(Hash64),
     observe: &mut dyn FnMut(u16, Option<u16>, &[u8]),
 ) -> Result<(), String> {
@@ -417,6 +423,7 @@ fn authenticate_streamed(
         let new_hash = |at: u64| PalwArtifactLeafHasherV1::new(&param.name, layer, at as u32, leaf_len(at) as u32);
         let mut hash = new_hash(0);
         'chunks: while pos < size {
+            check()?;
             let data = if let Some(held) = held {
                 &held.as_bytes()[pos as usize..(pos + (size - pos).min(4 << 20)) as usize]
             } else {
@@ -619,6 +626,16 @@ impl TirWeightStoreV1 {
         policy: TirResidencyPolicyV1,
         rules: TirTierRulesV1,
     ) -> Result<TirStoreOpenV1, String> {
+        Self::open_checked(container, policy, rules, &|| Ok(()))
+    }
+
+    pub(super) fn open_checked(
+        container: &PalwTirContainerV1,
+        policy: TirResidencyPolicyV1,
+        rules: TirTierRulesV1,
+        check: &(dyn Fn() -> Result<(), String> + Sync),
+    ) -> Result<TirStoreOpenV1, String> {
+        check()?;
         let program = &container.program;
         let tiers = TirTiersV1::of(program, rules);
         let mut a = tiers.arithmetic();
@@ -645,6 +662,7 @@ impl TirWeightStoreV1 {
                 a.floor_bytes, a.pinned_bytes, a.routed_token_bytes, a.in_flight_bytes, a.floor_bytes
             ));
         }
+        check()?;
         let placement = super::memory::standalone_weight_lease(budget)?;
         let mut projections = match selected {
             Some(selected) => super::projection_store::ProjectionStore::allocate(selected, a.projection_tile_bytes)?,
@@ -672,14 +690,16 @@ impl TirWeightStoreV1 {
             .filter(|(j, _)| matches!(tiers.params[*j as usize].tier, TirTierV1::Pinned(_)) && !projections.params.contains(j))
             .map(|&(j, layer)| {
                 let (off, len) = extents[&(j, layer)];
+                check()?;
                 let mut held = TirHeldBytesV1::zeroed(len as usize);
-                file.read_at_par(off, held.as_mut_bytes())?;
+                file.read_at_par_checked(off, held.as_mut_bytes(), check)?;
                 Ok(((j, layer), held))
             })
             .collect::<Result<_, String>>()?;
         // The one pass: every leaf, in inventory order — the pinned instances from memory, the rest
         // through the descriptor.
         let read = |j: u16, layer: Option<u16>, at: u64, buf: &mut [u8]| -> Result<(), String> {
+            check()?;
             match pinned.get(&(j, layer)) {
                 Some(held) => {
                     let at = at as usize;
@@ -688,7 +708,7 @@ impl TirWeightStoreV1 {
                 }
                 None => {
                     let (off, _) = extents[&(j, layer)];
-                    file.read_at_par(off + at, buf)
+                    file.read_at_par_checked(off + at, buf, check)
                 }
             }
         };
@@ -702,7 +722,7 @@ impl TirWeightStoreV1 {
         if policy.projection_cache_limit().is_some() {
             let tile = projections.tile.get_mut().map_err(|_| "projection staging poisoned")?;
             authenticate_streamed(
-                program, &instances, &pinned, tile, &mut projections.prefixes, &read, &mut |leaf| frontier.push(leaf), &mut observe,
+                program, &instances, &pinned, tile, &mut projections.prefixes, &read, check, &mut |leaf| frontier.push(leaf), &mut observe,
             )?;
         } else {
             tir_stream_leaves_v1(program, &instances, &read, &mut |leaf| frontier.push(leaf), &mut observe)?;
@@ -713,6 +733,7 @@ impl TirWeightStoreV1 {
         }
         let root = frontier.root().ok_or("the program's inventory has no leaf")?;
         file.check_unmodified()?;
+        check()?;
         let store = Arc::new(TirWeightStoreV1 {
             projections,
             policy,

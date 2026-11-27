@@ -772,6 +772,18 @@ buffered-body index and report null. The counts exclude the terminal
 records added after the buffered body.
 [Four-token producer and independent CPU replay](../../../evidence/palw/pgm1-qf1-runtime/trace-finalization-times.json)
 
+The standalone `replay` and `trace` commands accept `--job-timeout-ms N`
+to start one monotonic deadline at job entry, after CLI backend selection
+and before opening the prompt and model. Budgeted
+weight loading polls during pinned reads, between inventory chunks and
+before returning the authenticated artifact. Mapped loading polls between
+parameter instances while binding and hashing. A read, hash or parameter
+scan already in progress can finish after the deadline. The same absolute
+deadline bounds subsequent numerical execution and Original publication.
+The existing `--timeout-ms` starts after model binding. When both are
+supplied, execution uses whichever deadline expires first.
+[8B deadline checks during loading and after binding](../../../evidence/palw/pgm1-qf1-runtime/job-deadline.json)
+
 The model-free commands `open-trace`, `open-original` and `check-terminal`
 accept an optional `--timeout-ms`. A caller can also open a retained reader
 with a shared `RunControl` and cancel subsequent requests on that reader.

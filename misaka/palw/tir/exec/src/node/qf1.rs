@@ -53,7 +53,8 @@ impl RunControl {
         self.check().map_err(|e| TirError::new(TirErrorKind::Operand, e))
     }
 
-    fn check(&self) -> Result<(), &'static str> {
+    /// Poll the caller's local cancellation and monotonic deadline.
+    pub fn check(&self) -> Result<(), &'static str> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("QF1 execution cancelled");
         }
@@ -676,6 +677,22 @@ mod prediction_fixture;
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    #[test]
+    fn controlled_artifact_open_preserves_identity_and_accepts_a_fresh_job_after_cancellation() {
+        use crate::node::TirResidencyPolicyV1;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controlled.palwtir");
+        prediction_fixture::write(&path, true, true, [8; 64]);
+        let expected = TirArtifactV1::open(&path).unwrap().inventory_root().unwrap();
+        for policy in [TirResidencyPolicyV1::PageCache, TirResidencyPolicyV1::StreamedBytes(64 << 20)] {
+            let stopped = RunControl::new(None);
+            stopped.cancel();
+            assert_eq!(TirArtifactV1::open_authenticated_with_control(&path, policy, &stopped).err().unwrap(), "QF1 execution cancelled");
+            let artifact = TirArtifactV1::open_authenticated_with_control(&path, policy, &RunControl::new(None)).unwrap();
+            assert_eq!(artifact.inventory_root().unwrap(), expected);
+        }
+    }
 
     #[test]
     fn selected_projection_counts_only_committed_calls_and_retries_original() {

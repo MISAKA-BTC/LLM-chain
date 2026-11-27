@@ -124,10 +124,12 @@ unsafe fn held_forever(bytes: &[u8]) -> &'static [u8] {
 fn bind<'m>(
     plan: &TirPlan,
     what: &str,
+    check: &dyn Fn() -> Result<(), String>,
     locate: &dyn Fn(u16, Option<u16>) -> Option<(&'m MappedFile, u64, u64)>,
 ) -> Result<TirParams<'static>, String> {
     let mut params = TirParams::new(plan);
     for &(j, layer) in &plan.param_instances {
+        check()?;
         let (map, off, len) = locate(j, layer).ok_or_else(|| format!("{what}: no tensor for param {j} at {layer:?}"))?;
         let bytes = map.bytes().get(off as usize..(off + len) as usize).ok_or_else(|| format!("{what}: a tensor past the end"))?;
         // SAFETY: see `held_forever` — the mapping is the artifact's and outlives `params`.
@@ -146,11 +148,13 @@ fn bind_resident<'h>(
     plan: &TirPlan,
     what: &str,
     store: &Arc<TirWeightStoreV1>,
+    check: &dyn Fn() -> Result<(), String>,
     held: &dyn Fn(u16, Option<u16>) -> Option<&'h TirHeldBytesV1>,
 ) -> Result<TirParams<'static>, String> {
     let mut params = TirParams::new(plan);
     let mut served = BTreeSet::new();
     for &(j, layer) in &plan.param_instances {
+        check()?;
         let d = &plan.program.params[j as usize];
         if let Some(h) = held(j, layer) {
             // SAFETY: see `held_forever` — every holder outlives `params`.
@@ -185,12 +189,44 @@ impl TirArtifactV1 {
     /// [`Self::open_with_residency`] under explicit tier rules (tests hold the identity with every
     /// row-addressed param served).
     pub fn open_with_rules(path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1) -> Result<Self, String> {
+        Self::open_with_rules_checked(path, policy, rules, &|| Ok(()))
+    }
+
+    /// Open and authenticate a flat artifact before its job deadline. Interrupted
+    /// inventory scans return no artifact and never populate its cached root.
+    pub fn open_authenticated_with_control(
+        path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl,
+    ) -> Result<Self, String> {
+        let check = || control.check().map_err(str::to_owned);
+        let mut artifact = Self::open_with_rules_checked(path, policy, TirTierRulesV1::default(), &check)?;
+        if matches!(artifact.weights, TirWeightsV1::Mapped(_)) {
+            struct Source<'a>(&'a TirArtifactV1, &'a super::qf1::RunControl);
+            impl PalwTirTensorSourceV1 for Source<'_> {
+                fn tensor_bytes(&self, j: u16, layer: Option<u16>) -> Option<Cow<'_, [u8]>> {
+                    self.1.check().ok()?;
+                    self.0.tensor_bytes(j, layer)
+                }
+            }
+            let root = palw_tir_inventory_root_v1(&artifact.plan.program, &Source(&artifact, control));
+            // A stopped tensor source returns None. Preserve its cancellation
+            // reason before resolving the inventory's missing-instance error.
+            check()?;
+            artifact.root = OnceLock::from(Ok(root.map_err(|e| e.to_string())?));
+        }
+        check()?;
+        Ok(artifact)
+    }
+
+    fn open_with_rules_checked(
+        path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
+    ) -> Result<Self, String> {
+        check()?;
         let container = PalwTirContainerV1::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let plan = TirPlan::compile(&container.program).map_err(|e| format!("{}: {e}", path.display()))?;
         let what = path.display().to_string();
-        let declined = match TirWeightStoreV1::open(&container, policy, rules).map_err(|e| format!("{what}: {e}"))? {
+        let declined = match TirWeightStoreV1::open_checked(&container, policy, rules, check).map_err(|e| format!("{what}: {e}"))? {
             TirStoreOpenV1::Resident(store) => {
-                let params = bind_resident(&plan, &what, &store, &|j, layer| store.pinned(j, layer))?;
+                let params = bind_resident(&plan, &what, &store, check, &|j, layer| store.pinned(j, layer))?;
                 return Ok(TirArtifactV1 {
                     params,
                     plan,
@@ -208,7 +244,7 @@ impl TirArtifactV1 {
             TirStoreOpenV1::PageCache => None,
         };
         let map = MappedFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let params = bind(&plan, &what, &|j, layer| container.locate(j, layer).map(|(off, len)| (&map, off, len)))?;
+        let params = bind(&plan, &what, check, &|j, layer| container.locate(j, layer).map(|(off, len)| (&map, off, len)))?;
         Ok(TirArtifactV1 {
             params,
             plan,
@@ -324,7 +360,7 @@ impl TirArtifactV1 {
         }
         let plan = TirPlan::compile(&opened.program).map_err(|e| format!("{}: {e}", section.display()))?;
         let what = format!("{} over {}", section.display(), parent.display());
-        let params = bind(&plan, &what, &|j, layer| {
+        let params = bind(&plan, &what, &|| Ok(()), &|j, layer| {
             if u32::from(j) < r.p {
                 container.locate(j, layer).map(|(off, len)| (&map, off, len))
             } else {
@@ -426,7 +462,7 @@ impl TirArtifactV1 {
             private.insert((j, layer), store.read_instance(j, layer)?);
         }
         let TirAdapterV1::Held(adapters) = &adapter else { unreachable!("held above") };
-        let params = bind_resident(&plan, &what, &store, &|j, layer| {
+        let params = bind_resident(&plan, &what, &store, &|| Ok(()), &|j, layer| {
             if u32::from(j) >= r.p { adapters.get(&(j, layer)) } else { private.get(&(j, layer)).or_else(|| store.pinned(j, layer)) }
         })?;
         let composite = Some(Box::new(TirCompositePartsV1 { r: *r, section: opened, split, adapter }));

@@ -302,6 +302,7 @@ struct RunOptions<'a> {
     retention: Option<(&'a Path, u64)>,
     body_bytes: Option<usize>,
     timeout_ms: Option<u64>,
+    job_timeout_ms: Option<u64>,
     progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
     projection_pool_limit: Option<std::num::NonZeroU64>,
@@ -362,6 +363,10 @@ impl<'a> RunOptions<'a> {
                 }
                 [flag, rest @ ..] if flag == "--require-gpu" && !options.gpu_required => {
                     options.gpu_required = true;
+                    rest
+                }
+                [flag, ms, rest @ ..] if flag == "--job-timeout-ms" && options.job_timeout_ms.is_none() => {
+                    options.job_timeout_ms = Some(ms.parse()?);
                     rest
                 }
                 [flag, ms, rest @ ..] if flag == "--timeout-ms" && options.timeout_ms.is_none() => {
@@ -538,6 +543,10 @@ fn replay(
     trace: bool,
     options: RunOptions<'_>,
 ) -> Result<()> {
+    let job_deadline = options.job_timeout_ms.map(|ms| std::time::Instant::now()
+        .checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 job timeout out of range")).transpose()?;
+    let open_control = job_deadline.map(|end| misaka_palw_tir_exec::node::qf1::RunControl::new(Some(end)));
+    if let Some(control) = &open_control { control.check()?; }
     if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some()) {
         return Err("Original material and comparison options require trace execution".into());
     }
@@ -563,9 +572,13 @@ fn replay(
     let thermal_start = misaka_palw_tir_exec::fused::metal::host_thermal_state();
     let io_start = process_storage_io();
     let start = std::time::Instant::now();
-    let a = TirArtifactV1::open_with_residency(path, policy)?;
+    let a = match &open_control {
+        Some(control) => TirArtifactV1::open_authenticated_with_control(path, policy, control)?,
+        None => TirArtifactV1::open_with_residency(path, policy)?,
+    };
     let worker_before_seal = std::sync::Mutex::new(None);
     let mut local = bind(&a)?.with_gpu_required(options.gpu_required);
+    if let Some(control) = &open_control { control.check()?; }
     if let Some(p) = &provider { local = local.with_gpu_projection(p); }
     let kv = options.kv;
     if let Some(batch) = options.prefill_batch { local = local.with_prefill_batch(batch); }
@@ -586,8 +599,9 @@ fn replay(
     let memory_open = process_memory::sample();
     let opened_weights = a.residency_stats();
     let exec_start = std::time::Instant::now();
-    if let Some(ms) = options.timeout_ms {
-        let deadline = exec_start.checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")?;
+    let execution_deadline = options.timeout_ms.map(|ms| exec_start
+        .checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")).transpose()?;
+    if let Some(deadline) = job_deadline.into_iter().chain(execution_deadline).min() {
         local = local.with_run_control(misaka_palw_tir_exec::node::qf1::RunControl::new(Some(deadline)));
     }
     if options.progress_ms.is_some() || provider.is_some() {
@@ -1003,8 +1017,8 @@ fn main() -> Result<()> {
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
-            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>]] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory>]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--prefill-batch <positions>] [--verify-original <answer-count> <ticket-hex>] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <stop|end> [--timeout-ms <milliseconds>] | ",
