@@ -1,0 +1,185 @@
+{
+  "nine_position_replay": {
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "processed_positions": 9,
+    "weight_store": {
+      "execution_logical_read_bytes": 63134476360,
+      "gathered_read_bytes": 239688,
+      "logical_read_bytes": 71968002888,
+      "open_logical_read_bytes": 8833526528,
+      "pinned_bytes": 15359744,
+      "projection_read_bytes": 63134236672,
+      "projection_tile_bytes": 4194304,
+      "routed_cache_evictions": 0,
+      "routed_cache_hits": 0,
+      "routed_cache_misses": 0,
+      "routed_read_bytes": 0,
+      "whole_reads": 0
+    },
+    "process_storage_io": {
+      "execution": {
+        "read_bytes": 0,
+        "write_bytes": 1327104
+      },
+      "open": {
+        "read_bytes": 5882425344,
+        "write_bytes": 0
+      }
+    },
+    "open_ms": 34916,
+    "execution_ms": 41768,
+    "output_ids": [
+      116037
+    ],
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "163143",
+      "67108864",
+      "metal-gqa",
+      "57600",
+      "1327104",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--verify-original",
+      "1",
+      "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969"
+    ],
+    "exit_code": 0,
+    "reference": "metal-gqa-scores.json#cpu",
+    "input_ids": [
+      151644,
+      8948,
+      198,
+      40,
+      1097,
+      374,
+      264,
+      13,
+      151645
+    ],
+    "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "matched": [
+      "output_ids",
+      "readout_z",
+      "roots",
+      "ticket"
+    ],
+    "os": "macOS",
+    "cache_state": "uncontrolled OS page cache"
+  },
+  "deadline_limited_8k_input": {
+    "scope": "Deadline-limited local prefill, actual QF1 8B artifact with an 8192-token input",
+    "arguments": [
+      "replay",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "146803079",
+      "67108864",
+      "metal-gqa",
+      "52428800",
+      "1207959552",
+      "--progress-ms",
+      "100",
+      "--timeout-ms",
+      "20000",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--host-budget-bytes",
+      "4294967296"
+    ],
+    "input_ids_recipe": "repeat metal-gqa-scores.json input_ids cyclically, truncate to 8192",
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "progress": [
+      {
+        "phase": "preflight",
+        "position_committed": 0,
+        "elapsed_ms": 0,
+        "projection_read_bytes": 0,
+        "artifact_logical_read_bytes": 8833526528,
+        "execution_process_storage_io": {
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 0,
+        "elapsed_ms": 108,
+        "projection_read_bytes": 0,
+        "artifact_logical_read_bytes": 8833526528,
+        "execution_process_storage_io": {
+          "read_bytes": 2560000,
+          "write_bytes": 0
+        },
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 1,
+        "elapsed_ms": 4361,
+        "projection_read_bytes": 6945767424,
+        "artifact_logical_read_bytes": 15779320584,
+        "execution_process_storage_io": {
+          "read_bytes": 2560000,
+          "write_bytes": 0
+        },
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 2,
+        "elapsed_ms": 8665,
+        "projection_read_bytes": 13891534848,
+        "artifact_logical_read_bytes": 22725114640,
+        "execution_process_storage_io": {
+          "read_bytes": 2560000,
+          "write_bytes": 0
+        },
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 3,
+        "elapsed_ms": 12914,
+        "projection_read_bytes": 20837302272,
+        "artifact_logical_read_bytes": 29670908696,
+        "execution_process_storage_io": {
+          "read_bytes": 2560000,
+          "write_bytes": 0
+        },
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 4,
+        "elapsed_ms": 17091,
+        "projection_read_bytes": 27783069696,
+        "artifact_logical_read_bytes": 36616702752,
+        "execution_process_storage_io": {
+          "read_bytes": 2560000,
+          "write_bytes": 0
+        },
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 4,
+        "elapsed_ms": 20006,
+        "projection_read_bytes": 32686211072,
+        "artifact_logical_read_bytes": 41519865640,
+        "execution_process_storage_io": {
+          "read_bytes": 2560000,
+          "write_bytes": 34734080
+        },
+        "reason": "QF1 execution deadline exceeded"
+      }
+    ],
+    "exit_code": 1
+  },
+  "measurement": "Artifact counters measure successful logical reads. Process I/O measures storage bytes attributed by macOS to this process in each interval, including sources other than the artifact. OS cache state and deferred writeback affect these values."
+}

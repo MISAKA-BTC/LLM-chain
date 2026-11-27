@@ -106,6 +106,8 @@ pub struct TirResidencyDeclinedV1 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TirResidencyStatsV1 {
     pub projection_bytes: u64,
+    /// Canonical projection bytes fetched by execution, including tiles whose consumer later failed.
+    pub projection_read_bytes: u64,
     pub projection_tile_bytes: u64,
     pub budget_bytes: u64,
     pub pinned_bytes: u64,
@@ -519,6 +521,7 @@ pub struct TirWeightStoreV1 {
     ranges: BTreeMap<(u16, Option<u16>), Interval>,
     root: (Hash64, u32),
     cache: Mutex<TirRowCacheV1>,
+    projection_read_bytes: AtomicU64,
     rows_gathered: AtomicU64,
     admissions: AtomicU64,
     gathered_rows: AtomicU64,
@@ -669,6 +672,7 @@ impl TirWeightStoreV1 {
             ranges,
             root: (root, count),
             cache: Mutex::new(TirRowCacheV1::default()),
+            projection_read_bytes: AtomicU64::new(0),
             rows_gathered: AtomicU64::new(0),
             admissions: AtomicU64::new(0),
             gathered_rows: AtomicU64::new(0),
@@ -791,6 +795,7 @@ impl TirWeightStoreV1 {
         let cache = self.cache.lock().expect("the row cache is never poisoned");
         TirResidencyStatsV1 {
             projection_bytes: self.arithmetic.projection_bytes,
+            projection_read_bytes: self.projection_read_bytes.load(Ordering::Relaxed),
             projection_tile_bytes: self.arithmetic.projection_tile_bytes,
             budget_bytes: self.budget,
             pinned_bytes: self.arithmetic.pinned_bytes,
@@ -851,6 +856,7 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
             let count = batch.min(rows as usize - first);
             let chunk = &mut tile[..count * k as usize];
             self.read_bytes(j, layer, first as u64 * k, chunk).map_err(missing)?;
+            self.projection_read_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             visit(chunk)?;
         }
         self.check_unmodified().map_err(missing)?;

@@ -239,6 +239,38 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
     Ok(())
 }
 
+/// Bytes the OS charged to this process for storage I/O. Buffered writeback
+/// can be charged after the phase that issued the write.
+fn process_storage_io() -> Option<(u64, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
+        // SAFETY: the requested flavor matches the destination's size and alignment.
+        unsafe {
+            if libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) != 0 {
+                return None;
+            }
+            let usage = usage.assume_init();
+            Some((usage.ri_diskio_bytesread, usage.ri_diskio_byteswritten))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let io = fs::read_to_string("/proc/self/io").ok()?;
+        let field = |name: &str| io.lines().find_map(|line| line.strip_prefix(name))?.trim().parse().ok();
+        Some((field("read_bytes:")?, field("write_bytes:")?))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+fn storage_delta(start: Option<(u64, u64)>, end: Option<(u64, u64)>) -> Option<serde_json::Value> {
+    let ((r0, w0), (r1, w1)) = start.zip(end)?;
+    Some(json!({"read_bytes": r1.checked_sub(r0)?, "write_bytes": w1.checked_sub(w0)?}))
+}
+
 fn replay(
     path: &Path,
     input: &Path,
@@ -261,6 +293,7 @@ fn replay(
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
     let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits(options.host_bytes, metal_enabled, options.metal_bytes)?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
+    let io_start = process_storage_io();
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
     let mut local = bind(&a)?;
@@ -279,6 +312,8 @@ fn replay(
     let id = local.identity();
     let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice());
     let open_millis = start.elapsed().as_millis();
+    let io_open = process_storage_io();
+    let opened_weights = a.residency_stats();
     let exec_start = std::time::Instant::now();
     if let Some(ms) = options.timeout_ms {
         let deadline = exec_start.checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")?;
@@ -302,6 +337,7 @@ fn replay(
             *last = Some((key, now));
             let heap = configured_metal.then(metal::metal_buffer_stats);
             let host_usage = host_pool.as_ref().map(|pool|pool.usage());
+            let weights = artifact.residency_stats();
             let row = json!({
                 "schema_version": 1, "purpose": purpose, "logical_profile": "QF1",
                 "contract_identity": id.descriptor.to_string(), "job": state.job.to_string(),
@@ -316,7 +352,9 @@ fn replay(
                 "process_metal_heap_budget_bytes": heap_budget,
                 "process_metal_heap_peak_reserved_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_reserved_bytes),
                 "process_metal_heap_peak_allocated_bytes": heap.as_ref().filter(|_| heap_budget.is_some()).map(|s|s.peak_allocated_bytes),
-                "artifact_logical_read_bytes": artifact.residency_stats().map(|s|s.bytes_read),
+                "artifact_logical_read_bytes": weights.map(|s|s.bytes_read),
+                "projection_read_bytes": weights.map(|s|s.projection_read_bytes),
+                "execution_process_storage_io": storage_delta(io_open, process_storage_io()),
                 "process_host_to_shared_copy_bytes": heap.as_ref().map(|s|s.host_to_shared_copy_bytes),
                 "trace_spool_bytes": state.trace_spool_bytes, "root_sealed": state.root_sealed,
                 "material_durable": state.material_durable, "mining_eligible": false,
@@ -365,11 +403,16 @@ fn replay(
         (local.replay(&ids, limit, cap, job, [0; 32])?, None)
     };
     let exec_millis = exec_start.elapsed().as_millis();
+    let io_end = process_storage_io();
     let metal = misaka_palw_tir_exec::fused::metal::metal_buffer_stats();
     let (metal_launches, metal_fallbacks) = misaka_palw_tir_exec::fused::metal::metal_counts();
     let weights = a.residency_stats().map(|s| {
         json!({
             "pinned_bytes":s.pinned_bytes,"projection_tile_bytes":s.projection_tile_bytes,
+            "open_logical_read_bytes":opened_weights.map(|w|w.bytes_read),
+            "execution_logical_read_bytes":opened_weights.and_then(|w|s.bytes_read.checked_sub(w.bytes_read)),
+            "projection_read_bytes":s.projection_read_bytes,"routed_read_bytes":s.routed_bytes_read,
+            "routed_cache_hits":s.hits,"routed_cache_misses":s.misses,"routed_cache_evictions":s.evictions,
             "logical_read_bytes":s.bytes_read,"gathered_read_bytes":s.gathered_bytes,"whole_reads":s.whole_reads
         })
     });
@@ -378,6 +421,7 @@ fn replay(
         "{}",
         serde_json::to_string_pretty(&json!({
             "purpose":purpose, "process_host_budget_bytes":options.host_bytes, "process_host_peak_reserved_bytes":host.as_ref().map(|p|p.usage().peak_reserved_bytes),
+            "process_storage_io":{"open":storage_delta(io_start,io_open),"execution":storage_delta(io_open,io_end)},
             "open_ms":open_millis,"execution_ms":exec_millis,"weight_store":weights,
             "metal_buffer_heap":heap_budget.map(|_|json!({"budget_bytes":metal.budget_bytes,"peak_reserved_bytes":metal.peak_reserved_bytes,"peak_allocated_bytes":metal.peak_allocated_bytes,"refused":metal.refused})),
             "metal_command_metrics": (metal_launches > 0).then(||json!({
