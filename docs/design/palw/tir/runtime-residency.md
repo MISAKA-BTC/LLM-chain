@@ -382,7 +382,7 @@ Progress also reports shared-to-host readback. These process counters include
 the startup kernel checks. [Streamed projection measurements](../../../evidence/palw/pgm1-qf1-runtime/metal-streamed-activation.json)
 
 On unified-memory Metal, `--metal-shared-weights` opts into shared staging
-for streamed projection tiles and the reusable layer cache. With a runtime configuration, use
+for streamed projection tiles, the reusable layer cache and fixed projection prefixes authenticated during model open. With a runtime configuration, use
 `metal_shared_weights = true` and select `metal`, `metal-gqa` or
 `gpu-required`. The host weight budget covers the staging mapping.
 The device cap covers the pages visible to the current command and its
@@ -391,12 +391,14 @@ finishes. A tail starting at a page boundary can borrow its final partial
 page when the full page fits both the staging mapping and the device cap.
 The layer cache lends a range only after its fill completes and keeps the
 slab locked until the command finishes. Slabs whose size is not a page
-multiple, static cached prefixes and unaligned slices use the copying path. `gemv_aliased_weight_bytes` counts logical weights read through shared
+multiple and unaligned slices use the copying path. `gemv_aliased_weight_bytes` counts logical weights read through shared
 pages across dispatches. The device reservation includes any page padding.
-During a QF1 job, Metal can retain one registration for a whole dedicated
-mapping when it fits alongside command scratch. Later commands can bind new
-offsets in that mapping after the previous command finishes. Each refill
-updates the same shared host pages. The runtime counts the full registration
+During a QF1 job, Metal retains whole dedicated mappings under a shared
+budget. Later commands can bind offsets into any retained mapping after the
+previous command finishes. Fixed projection prefixes keep their authenticated
+contents across positions. An incoming command that needs more space evicts
+the retained registrations before allocating its buffers. Each refill
+updates the same shared host pages. The runtime counts the combined registered extents
 against the process device cap and releases it on eviction, budget reduction,
 mapping destruction, CPU retry or job exit. `weight_registration_hits`
 counts dispatches reusing the native buffer. `retained_weight_registration_bytes`

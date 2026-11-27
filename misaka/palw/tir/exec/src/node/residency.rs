@@ -980,13 +980,16 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
                     visit(chunk)
                 },
             )?
-        } else {
-            let prefix = self.projections.prefixes.get(&(j, layer)).map_or(&[][..], Vec::as_slice);
-            for chunk in prefix.chunks(batch * k as usize) {
-                self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                visit(chunk)?;
+        } else if let Some(prefix) = self.projections.prefixes.get(&(j, layer)) {
+            let chunk_bytes = prefix.chunk_bytes(k as usize, batch);
+            for start in (0..prefix.len()).step_by(chunk_bytes) {
+                let end = start.saturating_add(chunk_bytes).min(prefix.len());
+                self.projection_served_from_cache_bytes.fetch_add((end - start) as u64, Ordering::Relaxed);
+                prefix.visit(start..end, &mut *visit)?;
             }
             prefix.len() / k as usize
+        } else {
+            0
         };
         for first in (cached_rows..rows as usize).step_by(batch) {
             let count = batch.min(rows as usize - first);

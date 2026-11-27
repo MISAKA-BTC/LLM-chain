@@ -14,7 +14,7 @@ use tile::ProjectionTile;
 pub(super) struct ProjectionStore {
     pub params: BTreeSet<u16>,
     pub tile: Mutex<ProjectionTile>,
-    pub prefixes: BTreeMap<(u16, Option<u16>), Vec<u8>>,
+    pub prefixes: BTreeMap<(u16, Option<u16>), ProjectionTile>,
     pub layer_cache: Option<Mutex<LayerCache>>,
 }
 
@@ -173,10 +173,7 @@ impl ProjectionStore {
             return Ok(Self { params: placement.params, tile: Mutex::new(tile), prefixes, layer_cache: Some(Mutex::new(cache)) });
         }
         for (key, bytes) in placement.prefixes {
-            let mut data = Vec::new();
-            data.try_reserve_exact(bytes).map_err(|_| "cannot allocate projection cache")?;
-            data.resize(bytes, 0);
-            prefixes.insert(key, data);
+            prefixes.insert(key, ProjectionTile::new(bytes)?);
         }
         Ok(Self { params: placement.params, tile: Mutex::new(tile), prefixes, layer_cache: None })
     }

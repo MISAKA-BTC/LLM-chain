@@ -1,0 +1,90 @@
+{
+  "scope": "Apple M1 Max unified-memory QF1 8B verifier with all dense projection weights held in authenticated host mappings registered on Metal. KV uses the file pager. Startup probe reads 2050 weight bytes. Logical gather reads, enumerated below, remain on the host. Elapsed times include concurrent jobs.",
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40
+  ],
+  "generation_limit": 2,
+  "prefill_batch": 1,
+  "weight_budget_bytes": 10737418240,
+  "projection_cache_limit_bytes": 8589934592,
+  "metal_budget_bytes": 8589934592,
+  "shared_weights": true,
+  "process_host_budget_bytes": 20824442879,
+  "kv_spill_budgets": {
+    "disk_bytes": 737280,
+    "host_payload_bytes": 32000
+  },
+  "output_ids": [
+    220,
+    66546
+  ],
+  "stop": "Limit",
+  "trace_count": 91752,
+  "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+  "reference": "Matched output, Stop, Readout, four roots and external Ticket from the streamed verifier in projection-io-plan.json.",
+  "weight_store": {
+    "execution_logical_read_bytes": 43560,
+    "gathered_cache_capacity_bytes": 3149766912,
+    "gathered_cache_charge_bytes": 46056,
+    "gathered_cache_hit_bytes": 89600,
+    "gathered_read_bytes": 43560,
+    "logical_read_bytes": 8833570088,
+    "open_logical_read_bytes": 8833526528,
+    "pinned_bytes": 15359744,
+    "projection_cache_bytes": 7568097280,
+    "projection_read_bytes": 0,
+    "projection_served_from_cache_bytes": 35973496832,
+    "projection_tile_bytes": 4194304,
+    "routed_cache_evictions": 0,
+    "routed_cache_hits": 0,
+    "routed_cache_misses": 0,
+    "routed_read_bytes": 0,
+    "whole_reads": 0
+  },
+  "decision_samples": [
+    {
+      "position_committed": 4,
+      "output_tokens_committed": 1,
+      "registered_bytes": 7568097280,
+      "registration_hits": 13436
+    },
+    {
+      "position_committed": 5,
+      "output_tokens_committed": 2,
+      "registered_bytes": 7568097280,
+      "registration_hits": 17081
+    }
+  ],
+  "metal_buffer_heap": {
+    "allocations": 1270,
+    "budget_bytes": 8589934592,
+    "gemv_buffer_reuses": 16072,
+    "peak_allocated_bytes": 7568130048,
+    "peak_reserved_bytes": 7568130048,
+    "refused": 0,
+    "retained_gemv_heap_bytes": 0
+  },
+  "metal_command_metrics": {
+    "gemv_activation_copy_bytes": 13289474,
+    "gemv_aliased_weight_bytes": 35973496832,
+    "gemv_weight_copy_bytes": 2050,
+    "gpu_time_ns": 1281886731,
+    "host_to_shared_copy_bytes": 13295016,
+    "max_gpu_command_ns": 255000,
+    "mean_gpu_command_ns": 73918,
+    "p95_gpu_time_upper_ns": 131072,
+    "retained_weight_registration_bytes": 0,
+    "shared_to_host_copy_bytes": 58467952,
+    "timed_commands": 17342,
+    "weight_registration_hits": 17081
+  },
+  "execution_ms": 10396,
+  "cpu_retry": null,
+  "metal_fallbacks": 0,
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+  "artifact_bytes": 8833559232
+}

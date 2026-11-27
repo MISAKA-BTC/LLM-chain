@@ -18,6 +18,11 @@ struct Pages {
 #[cfg(all(feature = "metal", target_os = "macos"))]
 unsafe impl Send for Pages {}
 
+// SAFETY: shared borrows only expose immutable bytes. A mutable refill needs an
+// exclusive borrow, and every command using the contents completes before visit returns.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+unsafe impl Sync for Pages {}
+
 #[cfg(all(feature = "metal", target_os = "macos"))]
 impl Drop for Pages {
     fn drop(&mut self) {
@@ -56,6 +61,19 @@ impl ProjectionTile {
         tile.bytes.try_reserve_exact(len).map_err(|_| "cannot allocate projection tile")?;
         tile.bytes.resize(len, 0);
         Ok(tile)
+    }
+
+    /// Keep successive weight chunks aligned to both VM pages and complete rows.
+    pub(crate) fn chunk_bytes(&self, width: usize, rows: usize) -> usize {
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        if let Some(pages) = &self.pages {
+            let page = pages.page_size;
+            let quantum = page >> page.trailing_zeros().min(width.trailing_zeros());
+            if rows >= quantum {
+                return (rows - rows % quantum) * width;
+            }
+        }
+        rows * width
     }
 
     pub(crate) fn visit<T>(&self, range: std::ops::Range<usize>, visitor: impl FnOnce(&[u8]) -> T) -> T {
@@ -161,6 +179,10 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
             assert_eq!(out, [3 * value * K as i64; 8]);
         });
     };
+    let width = 12_288;
+    let chunk = pages.chunk_bytes(width, (4 << 20) / width);
+    assert!(chunk <= 4 << 20 && chunk.is_multiple_of(width));
+    assert!(chunk.is_multiple_of(pages.pages.as_ref().unwrap().page_size));
     let hits = metal_buffer_stats().weight_registration_hits;
     let mut marker = 0;
     {
@@ -173,6 +195,21 @@ fn shared_projection_pages_follow_the_borrow_and_heap_cap() {
         pages.fill(7);
         run(&pages, 0, 7);
         assert_eq!(metal_buffer_stats().weight_registration_hits - hits, 2);
+        let mut other = ProjectionTile::new(32 << 10).unwrap();
+        other.fill(9);
+        run(&other, 0, 9);
+        assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 96 << 10);
+        run(&pages, 0, 7);
+        run(&other, 0, 9);
+        assert_eq!(metal_buffer_stats().weight_registration_hits - hits, 4);
+        let mut replacement = ProjectionTile::new(64 << 10).unwrap();
+        replacement.fill(11);
+        run(&replacement, 0, 11);
+        assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 64 << 10);
+        drop(other); // previously evicted; releasing it leaves the replacement intact
+        assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 64 << 10);
+        run(&replacement, 0, 11);
+        assert_eq!(metal_buffer_stats().weight_registration_hits - hits, 5);
     }
     assert_eq!(metal_buffer_stats().retained_weight_registration_bytes, 0);
     {
