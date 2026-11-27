@@ -38,7 +38,7 @@ SmolLM2-135M と日本語 Mixtral の候補ごとに、元の HF revision・重�
 
 別サイズの SmolLM2-360M も同じ資料生成経路で処理した。artifact・実行仕様・固定 target 付き試行は 360M 自身のものを照合し、同じ質問の整数版と FP32 版は両方 4/6。32 試行の生成側を独立 codec で照合した。全判断の Readout（983,040 バイト）を比較し、496 組のうち生成 ID 列が等しい組は 156、Readout 全体が等しい組は 0 だった。CPU 生成は 2,360.509 秒、独立 Metal Panel の全件再実行は 1,287.371 秒で完走した。3,498 位置・256 判断の提出記録を照合し、最大 RSS は順に 207,863,808 B と 228,753,408 B。独立したジョブから 32 件すべての Input Root を再構成し、モデルなしの検査器で全件の End と位置 101 の Readout 1 タイルを照合した。[連続運転・資源計測と再検査](../../../evidence/palw/pgm1-common-runtime/soak-32-dense-360m.json)[試行別の Readout](../../../evidence/palw/pgm1-common-runtime/core-readout-dense-360m.json)[SmolLM2-360M の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense-360m.json)
 
-連続試験の審査資料を再生成する際には、`decoder_review_material.py` の `--soak-panel` に保存した Panel 報告、`--soak-jobs` に割当ジョブ、`--soak-readout` に元の Readout を渡せる。360M の 32 件について、審査側の codec が各 claim の四 Root と Ticket を再構成し、試験集計の試行 ID・生成 ID・停止理由・入力長・Ticket と照合した。
+連続試験の審査資料を再生成する際には、`decoder_review_material.py` の `--soak-panel` に保存した Panel 報告、`--soak-jobs` に割当ジョブ、`--soak-readout` に元の Readout を渡せる。閾値付きの連続試験では `--soak-fixed-target` にそのバッチの割当閾値を渡す。各 Ticket を閾値と比較して再検査し、厳密に下回った件数を記録する。360M の 32 件について、審査側の codec が各 claim の四 Root と Ticket を再構成し、試験集計の試行 ID・生成 ID・停止理由・入力長・Ticket と照合した。
 
 360M の先頭試行を Metal Panel が独立に再実行し、最初の判断で token 504 の logit 272871770 を局所再計算した。重みをファイルから読む資料作成の最大 RSS は 9,256,960 バイト。モデルを持たない Court は、提出値を 1 増やして Ticket を再生成した反証資料から同じ差を検出し、異なる Ticket に対する資料の使用を拒否した。[360M の局所裁定記録](../../../evidence/palw/pgm1-common-runtime/court-projection-360m.json)
 

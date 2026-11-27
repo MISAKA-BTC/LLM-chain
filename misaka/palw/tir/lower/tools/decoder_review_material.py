@@ -115,16 +115,17 @@ def recheck_court(trial, directory, checker):
             "sampled_ticket": record["work"]["ticket"], "position": sample["position"], "first_lane": sample["first_lane"]}
 
 
-def recheck_soak_panel(soak, desc, report, jobs, readout):
+def recheck_soak_panel(soak, desc, report, jobs, readout, *, fixed_target=None):
     def sha256(path):
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
     attempts = soak["attempts"]
     checked = 0
+    winning = 0
 
     def compare(index, record):
-        nonlocal checked
+        nonlocal checked, winning
         require(index < len(attempts), "extra Panel record")
         actual = {"attempt": record["attempt"], "ticket": record["work"]["ticket"],
                   "stop": record["work"]["stop"], "output_ids": record["generated"],
@@ -132,20 +133,25 @@ def recheck_soak_panel(soak, desc, report, jobs, readout):
         require(all(same_json(value, attempts[index][key]) for key, value in actual.items()),
                 f"soak claim differs from Panel at record {index}")
         checked += 1
+        if fixed_target is not None and record["work"]["ticket_meets_target"]:
+            winning += 1
 
     require(sha256(jobs) == soak["jobs_sha256"], "soak assignment file differs")
     panel_digest = sha256(report)
     raw_digest = hashlib.sha256()
-    check_report(report, desc, jobs, readout, desc["digest"], observe=compare, readout_hash=raw_digest)
+    check_report(report, desc, jobs, readout, desc["digest"], fixed_target=fixed_target, observe=compare, readout_hash=raw_digest)
     require(checked == len(attempts), "missing Panel records")
     require(raw_digest.hexdigest() == soak["readout_sha256"], "soak Readout file differs")
     require(panel_digest == sha256(report) and sha256(jobs) == soak["jobs_sha256"],
             "Panel report or assignments changed during review")
-    return {"records": checked, "panel_report_sha256": panel_digest,
-            "jobs_sha256": soak["jobs_sha256"], "readout_sha256": raw_digest.hexdigest()}
+    result = {"records": checked, "panel_report_sha256": panel_digest,
+              "jobs_sha256": soak["jobs_sha256"], "readout_sha256": raw_digest.hexdigest()}
+    if fixed_target is not None:
+        result.update(assigned_fixed_target=fixed_target.lower(), tickets_below_target=winning)
+    return result
 
 
-def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None, *, soak_panel=None, soak_jobs=None, soak_readout=None):
+def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None, *, soak_panel=None, soak_jobs=None, soak_readout=None, soak_fixed_target=None):
     sources = {}
 
     def load(role, path):
@@ -215,7 +221,7 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
             quality[label] = {"responses": len(rows), "accepted": scores}
         result["quality"] = quality
     panel_inputs = (soak_panel, soak_jobs, soak_readout)
-    if any(path is not None for path in panel_inputs):
+    if soak_fixed_target is not None or any(path is not None for path in panel_inputs):
         require(soak_path is not None and all(path is not None for path in panel_inputs),
                 "Panel recheck requires soak summary, Panel report, jobs and Readout")
     if soak_path:
@@ -241,7 +247,7 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
         result["sustained_execution"] = {key: soak[key] for key in
             ("scope", "records", "positions", "decisions", "runtime_sha256", "jobs_sha256", "usage", "readout_check")}
         if soak_panel is not None:
-            result["sustained_execution"]["panel_claim_recheck"] = recheck_soak_panel(soak, desc, *panel_inputs)
+            result["sustained_execution"]["panel_claim_recheck"] = recheck_soak_panel(soak, desc, *panel_inputs, fixed_target=soak_fixed_target)
         if "separate_panel_storage_replay" in soak:
             replay = soak["separate_panel_storage_replay"]
             for key in ("jobs_sha256", "readout_sha256", "artifact_sha256", "producer_report_sha256"):
@@ -284,10 +290,12 @@ if __name__ == "__main__":
     parser.add_argument("--court-checker", type=Path, help="model-free checker used to recheck the retained openings")
     parser.add_argument("--jobs", type=Path, help="independent fixed jobs for recomputation of every trial Input root")
     parser.add_argument("--fixed-target", help="independently assigned 33-byte big-endian EXEC target in hex")
+    parser.add_argument("--soak-fixed-target", help="independently assigned 33-byte threshold for the sustained run")
     args = parser.parse_args()
     try:
         result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout, args.court_directory, args.court_checker,
-                       args.jobs, args.fixed_target, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout)
+                       args.jobs, args.fixed_target, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout,
+                       soak_fixed_target=args.soak_fixed_target)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
     except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
         parser.exit(1, f"runtime review material: {error}\n")
