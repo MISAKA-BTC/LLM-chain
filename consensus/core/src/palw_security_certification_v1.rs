@@ -488,7 +488,7 @@ impl Fow1CertificationSubjectV1 {
         &self.id
     }
 
-    fn matches_original_receipt(&self, state: &PalwChainStateV2) -> bool {
+    pub(crate) fn matches_original_receipt(&self, state: &PalwChainStateV2) -> bool {
         state.qf1_original_receipt(self.source.claim) == Some((self.original_block, self.original_deadline))
     }
 
@@ -525,7 +525,7 @@ impl Fow1CertificationSubjectV1 {
     ) -> Option<Fow1CertifiedPaymentV1> {
         let producer = self.producer?;
         let payout = state.bond(&producer)?.payout_payload;
-        let final_daa = if state.fow1_public_original(self.source.claim).is_some() {
+        let (final_daa, liability_start) = if state.fow1_public_original(self.source.claim).is_some() {
             let receipt = state.fow1_public_final_receipt(self.id())?;
             let mut current = state.fow1_public_final_cut(self, now)?;
             current.final_daa = receipt.final_daa;
@@ -536,7 +536,8 @@ impl Fow1CertificationSubjectV1 {
             {
                 return None;
             }
-            receipt.final_daa
+            // Inclusion can follow the original notice boundary; keep its signed liability clock.
+            (receipt.final_daa, self.original_deadline)
         } else {
             let row = self.certified_row(state, params, now)?;
             if row.producer_bond != crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&producer)
@@ -545,14 +546,14 @@ impl Fow1CertificationSubjectV1 {
             {
                 return None;
             }
-            row.final_daa
+            (row.final_daa, row.final_daa)
         };
         Some(Fow1CertifiedPaymentV1 {
             miner: producer,
             settled_at_final: state.qf1_settled_at_final(self.work),
-            evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(final_daa, params.window_court()),
+            evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(liability_start, params.window_court()),
             workers_vest: params.rcore_plus_active_at(final_daa),
-            reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, self.accepted_daa, final_daa),
+            reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, self.accepted_daa, liability_start),
         })
     }
 

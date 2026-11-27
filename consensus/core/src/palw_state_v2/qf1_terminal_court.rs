@@ -156,7 +156,7 @@ impl PalwChainStateV2 {
         let [actor] = draw.selected.as_slice() else { return None };
         if self.fow1_public_original(claim) != Some(original)
             || (draw.original, draw.original_block, draw.deadline) != (claim, original, deadline)
-            || subject.original_deadline != deadline
+            || !subject.matches_original_receipt(self)
             || self.qf1_court_outcome_at(claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
         {
             return None;
@@ -194,7 +194,7 @@ impl Qf1TerminalUpdate {
     ) -> Option<[u8; 64]> {
         let subject = work.certification_subject();
         let (work_parent, _, _) = work.registered_readout();
-        if work_parent != parent || !subject.closes_replayed_original(state, parent, daa)
+        if work_parent != parent || !state.last_point().is_some_and(|point| point.block == parent && point.daa_score <= daa)
             || !state.common_model_mining_authorized(subject.class, daa)
             || state.fow1_public_final_cut(&subject, daa).is_none()
             || state.qf1_final_work_owner(subject.work).is_some()
@@ -945,9 +945,6 @@ pub(super) fn fold_terminal_court(
             {
                 return Err(mismatch("FOW1 Final targets a stopped model"));
             }
-            if !subject.closes_replayed_original(&builder.state, finality.parent, point.daa_score) {
-                return Err(mismatch("FOW1 Final lacks timely authenticated Court closure"));
-            }
             let trial = attempt_key(&subject.source.attempt);
             let work = key(b'W', &subject.work.as_bytes());
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("FOW1 Final lacks the native Court"))?;
@@ -970,6 +967,10 @@ pub(super) fn fold_terminal_court(
                 }
                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(PUBLIC_FINAL, Hash64::from_bytes(*subject.id())), Some(&receipt))?;
             } else {
+                // Carried Gate C claims keep the original first-crossing rule.
+                if !subject.closes_replayed_original(&builder.state, finality.parent, point.daa_score) {
+                    return Err(mismatch("FOW1 Final lacks timely authenticated Court closure"));
+                }
                 super::palw_security_certification_fold_v1::commit_fow1_final_v1(builder, point, &finality)?;
             }
             let owner = borsh::to_vec(&Hash64::from_bytes(*subject.id())).expect("fixed FOW1 subject");

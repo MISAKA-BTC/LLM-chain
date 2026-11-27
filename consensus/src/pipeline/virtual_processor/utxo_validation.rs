@@ -2826,7 +2826,7 @@ impl VirtualStateProcessor {
         let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
         let daa = candidate.header.daa_score;
         let Some((_, deadline)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
-        if !state.last_point().is_some_and(|p| p.block == parent && p.daa_score < deadline)
+        if !state.last_point().is_some_and(|p| p.block == parent && p.daa_score <= daa)
             || daa < deadline || source.reference.check_parent_reservation(state, daa).is_err()
             || state.tb1_exec_certificate(source.reference.close).is_none()
         {

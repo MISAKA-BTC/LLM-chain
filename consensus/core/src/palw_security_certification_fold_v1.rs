@@ -1819,7 +1819,19 @@ mod gc_duty_tests {
             public.write_kernel_row_encoded_v1(court_table, &court_key(b'D'), Some(&draw)).unwrap();
             let before = public.state.state_root();
             let start = public.entries.len();
+            // More than one Original can share a deadline. The second Final
+            // can be included on the following block while its reservation lives.
+            let mut waiting = public.state.clone();
+            waiting.last_point = Some(at(final_daa));
+            let mut late = TransitionBuilder::new(&waiting, &params, false, false, false, false, &extras);
+            let later = at(final_daa + 1);
+            fold_terminal_court(&mut late, Some(at(final_daa).block), &later,
+                Qf1TerminalUpdate::SuccessFinal(Fow1SuccessfulFinalV1 { parent: at(final_daa).block, point: later, subject })).unwrap();
+            let late_payee = subject.certified_payment(&late.state, &params, later.daa_score).unwrap();
+            assert!(subject.certified_payment(&late.state, &params, final_daa).is_none());
             close_final(&mut public).unwrap();
+            assert_eq!(late_payee.minimum_liability_until(),
+                subject.certified_payment(&public.state, &params, final_daa).unwrap().minimum_liability_until());
             assert!(row_of::<PalwClaimCertificationRowV1>(&public.state, &key).is_none());
             assert!(!subject.is_security_certified(&public.state, &params, final_daa));
             assert_eq!(subject.certified_payment(&public.state, &params, final_daa).unwrap().miner, bond(1));
