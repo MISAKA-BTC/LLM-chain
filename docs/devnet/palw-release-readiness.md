@@ -202,6 +202,10 @@ Step 4 `57b74a1a5`。同じ有償台帳で `legacy_market_seed_cap_sompi` の上
 
 `7d8d304b6`。有償v9の自然成熟にはEXECで最短blue 74,985、PANELで最短314,968が要る。PANEL release DAAは300,048。期限・native safe frontier・pruning point執行も別に必要。短い予算で台帳を作って待ち続ける前に `--describe-paid-plan` で実planを取得して下限を検査する。模擬深度のfixtureと、同一genesis・同一jobの成熟済み実checkpointの結果は区別する。
 
+一括ビルド2回目（11月27日）。型修正後、同じ3ターゲットを上記の既存cache・2ジョブで再開し、consensus-coreとRPC等をコンパイル。volume開始16,478,547,968 B、観測最低13,787,701,248 B、最大増加2,690,846,720 B。2.5 GiB枠を超えた時点でmonitor終了1、CargoはSIGKILL（-9）。対象volumeでは独立worktreeのCargoも動いており、増加全量を当ビルドへ帰属させられない。停止後、この作業のtargetロックを取得し、中間生成物26件をSHA-256・長さ・mtime・権限を照合して再圧縮。割当382,857,216 B減、処理中の実空き11,779,674,112→11,952,971,776 B。S3とVMの追加退役0件。3本の新バイナリの生成完了と実3ピアの合格は未確認。
+
+軽量回帰。 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests -p test_palw_devnet.py` は39件成功、3.821秒、終了0。対象は容量ガード、保存世代、停止再開等の管理経路。新しいbuild monitorの増加枠到達時のプロセスグループ停止も含む。10本のPython検証入口で `--help` 終了0を確認した。実際のRust状態遷移・GCや受賞の試験とは別の結果。
+
 ### Step 5 一括検証の準備（実走前）
 
 `eff11b493`。有償試験のFinal直後から同じ3ピアを稼働させたまま、BFT役務計画の事前署名と次期間の採用を照合する。対象期間に選択された資金元、通常の手数料取引3件、署名済み受賞の初回submitBlock、3ピア伝播、決済frontierを順に確認し、全ピア停止後に同一tipの全UTXOを比較するコードを接続。起動はStep 2の `tb1_ready_peers.py --quorum --metal --profile fow1-paid-qf1-v1 --paid-job "$JOB_JSON"` に既記のnode/generator/work引数を付ける。総合試験時のjob JSONには `"launch_award": true` と `stopped_reader`（tfo3-consumed-receiptバイナリの絶対パス）を指定する。1台目がArchival、残りがPruned。成功時に `paid-final/service-plan.json`、`relay.json`、`settlement.json`、`stopped.json` を保存する。コードの構文・差分確認のみ。各ファイルの実生成、所有権の一回消費、strict pruned復元の合否は一括試験待ち。
