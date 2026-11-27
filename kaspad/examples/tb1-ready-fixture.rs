@@ -336,7 +336,11 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--material-holder") {
         let args = std::env::args().skip(2).collect::<Vec<_>>();
-        let [config, role, directory] = args.as_slice() else { return Err("expected CONFIG request|answer NEW_DIRECTORY".into()) };
+        let (config, profile, role, directory) = match args.as_slice() {
+            [config, role, directory] => (config, "tb1-short-v1", role, directory),
+            [config, profile, role, directory] => (config, profile.as_str(), role, directory),
+            _ => return Err("expected CONFIG [PROFILE] request|answer NEW_DIRECTORY".into()),
+        };
         let slot = match role.as_str() {
             "request" => 0,
             "answer" => 1,
@@ -344,7 +348,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
         let config = Path::new(config);
-        let params = private_tb1_short_params(&salt, config)?;
+        let params = fixture_params(&salt, config, profile)?;
         let policy: Tb1PanelPolicy = borsh::from_slice(&fs::read(config.join("panel.borsh"))?)?;
         let seed = [5; 32]; // First candidate in the fixture's key schedule.
         let actor = actor_id(&libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed).verification_key);
