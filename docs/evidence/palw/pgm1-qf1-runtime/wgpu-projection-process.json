@@ -227,5 +227,63 @@
       "trace"
     ],
     "trace_opening_verified": 1
+  },
+  "single_submission_readback": {
+    "worker_commit": "06cbd605d",
+    "host": "Apple M1 Max, wgpu Metal, debug build; three long QF1 runs active",
+    "producer_before_execution_ms": 74812,
+    "producer_after_execution_ms": 24866,
+    "producer_after_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 88986,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 22489759
+    },
+    "one_position_verifier_after_execution_ms": 24951,
+    "one_position_verifier_worker_memory_after_execution": {
+      "lifetime_peak_physical_footprint_bytes": 20922992,
+      "physical_footprint_bytes": 16335472,
+      "resident_bytes": 31588352,
+      "system_memory_pressure_level": 1
+    },
+    "one_position_verifier_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 16037,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 22524037
+    },
+    "two_position_verifier_reference": "retained-original.json",
+    "two_position_verifier_execution_ms": 48981,
+    "two_position_verifier_output_ids": [
+      43323
+    ],
+    "two_position_verifier_transfers": {
+      "completed_requests": 14778,
+      "max_round_trip_us": 102997,
+      "reply_bytes": 23747024,
+      "request_bytes": 14707002832,
+      "total_round_trip_us": 44512247
+    },
+    "matched": [
+      "output_ids",
+      "stop",
+      "readout_z",
+      "four_roots",
+      "ticket",
+      "trace_count (two-position verifier)"
+    ]
+  },
+  "startup_deadline": {
+    "runtime_commit": "a07070775",
+    "fixture": "Real one-position 8B job. The helper wrote the first three handshake bytes and slept for 30 seconds.",
+    "timeout_ms": 1500,
+    "execution_elapsed_ms": 1513,
+    "reason": "QF1 execution deadline exceeded",
+    "phase": "preflight",
+    "position_committed": 0,
+    "execution_lease_bytes_after_return": 0,
+    "root_sealed": false
   }
 }
