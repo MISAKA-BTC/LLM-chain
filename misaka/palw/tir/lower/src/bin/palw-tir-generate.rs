@@ -64,7 +64,7 @@ struct Args {
     /// Commit every prefill and decode position's TIR values and compare them during replay.
     #[arg(long, requires = "expect_decoder")]
     trace_positions: bool,
-    /// Export a tile at RECORD,POSITION,INDEX. Repeat for up to 16 tiles per position and 513 per replay.
+    /// Export a tile at RECORD,POSITION,INDEX. Repeat for up to 513 distinct tiles per replay.
     #[arg(long, requires_all = ["trace_positions", "replay_readout"], value_parser = trace_coordinate)]
     open_trace_tile: Vec<[u32; 3]>,
     /// Ids to generate per prompt at most.
@@ -197,15 +197,8 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
     if a.open_trace_tile.len() > 513 {
         return Err("a replay supports up to 513 tile requests".into());
     }
-    for group in a.open_trace_tile.chunk_by(|a, b| a[..2] == b[..2]) {
-        if group.len() > 16 {
-            return Err("at most 16 trace tiles per position".into());
-        }
-        for (i, coord) in group.iter().enumerate() {
-            if group[..i].contains(coord) {
-                return Err("duplicate trace tile request".into());
-            }
-        }
+    if a.open_trace_tile.iter().collect::<std::collections::BTreeSet<_>>().len() != a.open_trace_tile.len() {
+        return Err("duplicate trace tile request".into());
     }
     let t0 = Instant::now();
     if a.attempt_frame.is_some()

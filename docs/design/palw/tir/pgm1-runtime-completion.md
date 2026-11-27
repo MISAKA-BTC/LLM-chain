@@ -67,6 +67,8 @@ python3 -B misaka/palw/tir/lower/tools/compare_qf1_residual_quality.py "$model" 
 
 64 成分ごとの残差スケールを持つ QF1 候補の単一ファイル（8,835,229,568 bytes、class `b1da96d1…`）を通常の `plan`・`replay`・`trace` で扱える。worker は固定した変換 recipe・program・layout・tokenizer・重みの全 inventory を照合する。既存の固定スケール QF1 とこの候補は別の descriptor を持つ。1 入力・1 判断で CPU が保存した Original を Metal が独立再実行し、19,862 件の Trace を含む四 Root と Ticket が一致した。Readout と KV の局所 checker は `--portable-tiles` でこの候補の descriptor を選ぶ。保存した資料だけで Readout chunk と先頭層の K・V の開示を照合し、ゼロに置き換えた K と、別 descriptor の Init を拒否した。ファイル配置はランタイムの選択で、公開のモデル採用・発効はチェーン担当の範囲となる。[CPU・Metal の四 Root とモデル非保有での局所検査](../../../evidence/palw/pgm1-common-runtime/qf1-portable-tile-court.json)・[固定された portable artifact](../../../evidence/palw/mas1-qf1-native-2026-11-21/qf1-native-tile-artifacts.json)
 
+同じ portable 候補に首都を尋ねた 64 桁ありの第 1 試行は、112 入力から `The capital of France is Paris.` と EOS を生成した。独立プロセスで 2,084,052 件の Trace と四 Root・Ticket を照合した。重み 256 MiB、Metal heap 8 MiB、SSD KV で、モデルを開いた後の生成は 266.355 秒、Panel 再実行は 256.070 秒、GPU から CPU への再試行は両方とも 0 回だった。[入力・回答 ID・四 Root・実行時間](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replay.json)
+
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
@@ -178,7 +180,7 @@ target/debug/palw-check-ticket-tile check-decision program.bin selected.bin cand
 
 SmolLM2・Mixtral の各実モデルで、最初の生成 token と別タイルの候補を比較した。両モデルで最初の選択は比較を通過し、同じ logits を保持したまま回答を候補に差し替え、四 Root から Ticket を作り直した事例には終了コード 2 を返した。判断ごとの開示は両系列とも合計 3,806 バイトだった。[四事例の開示バイト列・Ticket・測定値](../../../evidence/palw/pgm1-common-runtime/greedy-decision-court.json)
 
-Panel は一度の再実行で、各レコードの同一位置につき最大 16 個、ジョブ全体で最大 513 個の異なる座標を指定できる。単一指定は従来の報告形式を維持する。複数指定では各タイルの開示を個別に取り出せる。提出物と Panel の回答が異なる場合、Panel は固定した入力と試行から自分で作った報告を再実行に使う。`--claim-report` は decoder・試行・入力と対象位置の Trace レコードが一致することを確認し、その位置の数値開示を提出物側の Answer・Trace 経路へ結び付ける。通常 Node は提出物側の Ticket で最終照合する。対象位置の Trace Root 自体が異なる場合は提出物側の数値開示が必要になる。
+Panel は一度の再実行で、同じ位置への指定を含め、ジョブ全体で最大 513 個の異なる座標を指定できる。単一指定は従来の報告形式を維持する。複数指定では各タイルの開示を個別に取り出せる。提出物と Panel の回答が異なる場合、Panel は固定した入力と試行から自分で作った報告を再実行に使う。`--claim-report` は decoder・試行・入力と対象位置の Trace レコードが一致することを確認し、その位置の数値開示を提出物側の Answer・Trace 経路へ結び付ける。通常 Node は提出物側の Ticket で最終照合する。対象位置の Trace Root 自体が異なる場合は提出物側の数値開示が必要になる。
 
 2 タイルを取得する全量再実行は SmolLM2 が 32.70 秒、Mixtral が 10.45 秒だった。同じ環境で個別に取得した際の合計はそれぞれ 65.27 秒、19.70 秒。両系列で開示のバイト列が一致し、回答を差し替えた提出物の Ticket に対しても局所検査器が反証を受理した。[測定条件と照合した Ticket](../../../evidence/palw/pgm1-common-runtime/paired-tile-replay.json)
 
@@ -241,6 +243,12 @@ target/debug/palw-check-ticket-tile check-history params.bin "$digest" "$attempt
 
 M1 Max の実重みで第 2 層・最初の生成位置の文脈ベクトルの lane 13 を検査した。SmolLM2 は位置 101 で 206 タイル、Mixtral は位置 80 で 246 タイルを各 1 回の Metal 再実行から開いた。元の整数値は 1440 と 4299。位置 0 の V の指定 lane を変更し、出力を維持して位置 Root・Trace Root・Ticket と全開示を再構成すると、再計算値は 1437 と 4284 になり、両方で矛盾を検出した。出力だけの変更も検出した。16 位置窓の小規模試験では窓を超えた位置の再計算と、別位置の真正な開示・欠落・壊れた一括資料の拒否を確認した。[実モデルの値・Tile 件数・費用・各 Ticket](../../../evidence/palw/pgm1-common-runtime/attention-history-court.json)
 
+### MoE の expert 選択と中間演算を検査する
+
+`layer-tensors program.bin "$digest" "$layer"` で固定形状を持つ committed tensor を列挙できる。争点の lane は行優先の平坦な index で指定する。上記の `history-indices`、`prepare-history`、`check-history` が各次元も照合する。日本語 Mixtral の第 2 層・位置 80 で、選択された二つの expert ID、route weight、gate、up、activation、product、down をそれぞれ独立再計算した。8 件とも値が一致し、各出力の 1 ビットを変更して Ticket を再封印した 8 件すべてで矛盾を検出した。gate の形状を同じ要素数の `[2,2400]` から `[3,1600]` に変えると資料エラーになった。
+
+この 8 件に必要な同一位置の 54 タイルは 1 回の全面再実行（13.466 秒）で開示できた。以前の 4 回の再実行（計 39.339 秒）と全開示がバイト単位で一致した。同一位置に上限の 513 タイルを指定した別実行でも 513 件すべてを取得し、重複する 54 件が一致した。時間は他ジョブも動く M1 Max での実測。[タイル座標・再計算値・改変後の Ticket と判定](../../../evidence/palw/pgm1-common-runtime/routed-expert-court.json)
+
 ### 入力埋め込みの局所算術検査
 
 `check-pre` は、pre block の第 1 carry を生成する TIR ノードを固定済みプログラムから選び、指定位置の最大 64 lane を参照評価器で再計算する。SmolLM2 と Mixtral の対象プログラムでは、入力 token で embedding とスケール値を引き、整数乗算、丸め付き除算、i32 範囲への clamp を行う。入力中の位置では Input Root、生成中の位置では直前の生成 token を Answer Root へ照合する。モデル重みを保有する側は、評価器が実際に参照したパラメータ片と inventory の経路を提出する。検査側は同じ decoder digest に固定された program・inventory と、Ticket に固定された Trace タイルを使う。
@@ -301,6 +309,21 @@ target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decode
 ```
 
 M1 Max 上で SmolLM2 と日本語 Mixtral の実重みを使い、各系列で異なる試行と入力を 2 件ずつ実行した。各レコードの生成上限は 8。2 件目の 4 判断目で生成側・Panel をそれぞれ強制終了した。新しいプロセスは 1 件目を保存資料から再構成し、2 件目の残り 4 判断を計算した。復帰から公開まで Dense は生成 3.32 秒・Panel 3.09 秒、MoE は生成 2.43 秒・Panel 3.32 秒。全レコードと Readout を中断なしの Metal 実行および独立 codec で照合した。2 件分の完了レコード保存量は Dense 66,904 バイト、MoE 65,288 バイト。2 件すべて完了済みの場合は KV の RAM・ディスク予算を各 0 バイトにしても復元した。これらは QF1 実行と同じ実機で測った短いジョブの値である。[強制終了・全件復元・並列再開の記録](../../../evidence/palw/pgm1-common-runtime/batch-restart.json)
+
+### BFT モデル審査担当に渡せる実測値
+
+Llama 系 Dense と Mixtral 系 MoE の対象重み・tokenizer・変換 artifact の SHA-256 と decoder spec は [固定したモデル一式](../../../evidence/palw/pgm1-common-runtime/quality-suite.json) に収録した。次の数値はその重みの測定値で、同系列の別サイズへの外挿はしない。採否・発効・当該 spec に対する native EXEC 受理と受賞は、いずれもこの測定の対象外である。
+
+| 固定した候補 | 入力／生成 token | CPU の四 Root・Ticket 生成 | Metal での独立再実行 | 生成／再実行の最大 RSS | 再実行時の Metal 明示バッファの予約ピーク |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SmolLM2-135M-Instruct | 102／8 | 62.571 秒 | 38.914 秒 | 232,505,344／139,591,680 B | 901,120 B |
+| tiny_mixtral_ja_instruction | 81／8 | 33.310 秒 | 36.652 秒 | 376,553,472／235,667,456 B | 4,194,304 B |
+
+入力は各モデルの HEX64 ジョブ 1 件。表の時間はプロセス起動からローカル形式 `hex64-work-v1` の生成または照合を終えるまで。GPU は M1 Max の統合メモリを使い、表の Metal バッファは RSS に加算しない。別の QF1 ジョブも同時に動作していた。[各試行の固定入力・Ticket・資源記録](../../../evidence/palw/pgm1-common-runtime/hex64-work.json)
+
+- 局所検査の例として、Attention の履歴を 1 座標調べるパラメータ資料の作成は Dense 1.407 秒／24,360 B、MoE 0.958 秒／25,759 B。対応するタイルの再実行はそれぞれ 33.589 秒、10.728 秒。検査内容ごとに測定し、全種類の Court 資料作成時間の上界は UNKNOWN とする。[履歴の局所再計算](../../../evidence/palw/pgm1-common-runtime/attention-history-court.json)・[出力投影の別測定](../../../evidence/palw/pgm1-common-runtime/output-projection-court.json)
+- HEX64 の短答 6 件では、Dense は内容上 6 件正答・事前の受理表現に 4 件一致。MoE は 0 件正答で、元重みの FP32 でも一致 0 件だった。品質評価の対象はこの言語・質問・生成上限に限る。MoE が challenge の先頭を反復した応答も記録した。[Dense の全回答](../../../evidence/palw/pgm1-common-runtime/quality-dense.json)・[MoE の全回答](../../../evidence/palw/pgm1-common-runtime/quality-moe.json)
+- 対象 spec での計算省略による利益、衝突の探索費用、別 GPU での期限内の再実行能力は UNKNOWN。採用判断と claim の検証はそれぞれ [RFC-0007](../../../rfc/0007-bft-model-admission.md)・[RFC-0004](../../../rfc/0004-fow1-execution-and-ticket.md) に従う。
 
 ### チェーン担当への接続条件
 

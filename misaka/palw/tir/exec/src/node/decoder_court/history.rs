@@ -143,6 +143,35 @@ pub fn targets(program: &[u8], spec: &[u8; 64], layer: u16) -> Result<Vec<(u16, 
     Ok(targets)
 }
 
+/// Enumerate committed layer tensors with fixed extents in canonical row-major order.
+/// Preparation checks the separate parameter, evaluation and opening budgets for the requested lane.
+pub fn tensor_targets(program: &[u8], spec: &[u8; 64], layer: u16) -> Result<Vec<(u16, Vec<u32>)>, String> {
+    let p = DecisionLogits::program(spec, program)?;
+    validate(&p).map_err(|e| e.to_string())?;
+    let block = *p.schedule.layers.get(usize::from(layer)).ok_or("unknown decoder layer")?;
+    Ok(p.blocks[block as usize]
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            if !n.commit || !n.out.dtype.committable() {
+                return None;
+            }
+            let shape = n
+                .out
+                .shape
+                .iter()
+                .map(|d| match d {
+                    misaka_palw_tir::Dim::Fixed(n) => Some(*n),
+                    misaka_palw_tir::Dim::H => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            shape.iter().try_fold(1u32, |prod, n| prod.checked_mul(*n))?;
+            Some((i as u16, shape))
+        })
+        .collect())
+}
+
 /// Preview the access path with zero-valued leaves. Data-dependent paths may request different tiles
 /// during preparation. Only preparation and checking consume authenticated values.
 pub fn preview(program: &[u8], q: &Request) -> Result<Vec<(u32, u32)>, String> {

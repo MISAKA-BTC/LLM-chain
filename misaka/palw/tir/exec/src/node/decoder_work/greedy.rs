@@ -13,6 +13,7 @@ pub struct DecisionLogits {
     first_tile: u32,
     tiles: u32,
     width: u32,
+    shape: Vec<u32>,
     dtype: DType,
 }
 
@@ -51,10 +52,19 @@ impl DecisionLogits {
             u16::MAX
         };
         let target = p.blocks[block as usize].nodes.get(node as usize).ok_or("unknown committed vector node")?;
-        let [Dim::Fixed(width)] = target.out.shape.as_slice() else { return Err("expected fixed vector".into()) };
+        let shape = target
+            .out
+            .shape
+            .iter()
+            .map(|d| match d {
+                Dim::Fixed(n) => Ok(*n),
+                Dim::H => Err("expected fixed tensor"),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let width = shape.iter().try_fold(1u32, |n, d| n.checked_mul(*d)).ok_or("tensor lane offset overflow")?;
         if position >= p.history_bound
             || !target.commit
-            || (occurrence == schedule.layers.len() + 1 && node == p.logits && *width != p.token_bound)
+            || (occurrence == schedule.layers.len() + 1 && node == p.logits && shape.as_slice() != [p.token_bound])
             || !target.out.dtype.committable()
         {
             return Err("invalid position, width or type for committed vector".into());
@@ -92,7 +102,8 @@ impl DecisionLogits {
             node,
             slot,
             layer,
-            width: *width,
+            width,
+            shape,
             dtype: target.out.dtype,
             first_tile: prefix.checked_add(node_offset).ok_or("vector tile overflow")?,
             tiles: total,
@@ -137,9 +148,16 @@ impl DecisionLogits {
             || take(&mut data, 1)? != [self.block]
             || u16::from_le_bytes(array(&mut data)?) != self.layer
             || u16::from_le_bytes(array(&mut data)?) != self.node
-            || take(&mut data, 2)? != [self.dtype.tag(), 1]
-            || u32::from_le_bytes(array(&mut data)?) != self.width
-            || u32::from_le_bytes(array(&mut data)?) != first
+            || take(&mut data, 2)? != [self.dtype.tag(), self.shape.len() as u8]
+        {
+            return Err("incorrect committed tensor coordinates".into());
+        }
+        for &extent in &self.shape {
+            if u32::from_le_bytes(array(&mut data)?) != extent {
+                return Err("incorrect committed tensor shape".into());
+            }
+        }
+        if u32::from_le_bytes(array(&mut data)?) != first
             || take(&mut data, 1)? != [count as u8]
             || data.len() != count as usize * self.dtype.width()
         {

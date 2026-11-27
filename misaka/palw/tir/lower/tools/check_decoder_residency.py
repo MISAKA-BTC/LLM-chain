@@ -184,9 +184,11 @@ def change_projection_lane(report, index, position, lane, byte=0):
     from export_ticket_tile import select_opening
     last = select_opening(report, f"0,{position},{index}")
     raw = bytearray.fromhex(last["trace_opening"]["tile_hex"])
-    width = (len(raw)-24)//raw[23]
-    assert 0 <= byte < width and 0 <= lane % 64 < raw[23]
-    raw[24 + width*(lane % 64) + byte] ^= 1
+    header = 20 + 4 * raw[14]
+    count = raw[header-1]
+    width = (len(raw)-header)//count
+    assert 0 <= byte < width and 0 <= lane % 64 < count
+    raw[header + width*(lane % 64) + byte] ^= 1
     return reseal_projection_openings(last, raw)
 
 

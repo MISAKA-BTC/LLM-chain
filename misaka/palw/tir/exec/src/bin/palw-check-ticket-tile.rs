@@ -128,6 +128,14 @@ fn run() -> Result<std::process::ExitCode, String> {
         _ => projection::Stage::OutputProjection,
     };
     match args.as_slice() {
+        [mode, program, spec, layer] if mode == "layer-tensors" => {
+            for (node, shape) in
+                history::tensor_targets(&read(program, MAX_COURT_BYTES)?, &hex(spec)?, layer.parse().map_err(|_| "layer")?)?
+            {
+                println!("{node} {shape:?}");
+            }
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         [mode, program, spec, layer] if mode == "history-targets" => {
             for (node, width) in history::targets(&read(program, MAX_COURT_BYTES)?, &hex(spec)?, layer.parse().map_err(|_| "layer")?)?
             {
@@ -314,6 +322,7 @@ fn run() -> Result<std::process::ExitCode, String> {
     let [path, spec, attempt, ticket, pos, index] = args.as_slice() else {
         return Err(concat!(
             "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
+            "  layer-tensors PROGRAM DIGEST LAYER (committed node and fixed shape)\n",
             "  history-targets PROGRAM DIGEST LAYER (target node and vector width)\n",
             "  history-indices PROGRAM DIGEST POSITION LAYER NODE LANE (preview, output last)\n",
             "  prepare-history MODEL LIMIT EOS|none FRAME DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES PARAMS\n",

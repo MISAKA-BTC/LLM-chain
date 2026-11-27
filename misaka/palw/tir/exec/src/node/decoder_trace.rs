@@ -19,13 +19,15 @@ pub struct DecoderPositionTrace {
     last_slot: Option<u32>,
     buffer: Vec<u8>,
     openings: Vec<TileRequest>,
+    requested: std::collections::BTreeMap<u32, usize>,
+    opening_count: Option<u32>,
+    opening_stream: Option<PalwArtifactMultiproofStreamV1>,
     readout_slot: Option<u32>,
     readout_first_tile: Option<u64>,
 }
 
 struct TileRequest {
     index: u32,
-    stream: PalwArtifactMultiproofStreamV1,
     operand: Option<PalwArtifactOperandV1>,
 }
 
@@ -125,6 +127,9 @@ impl DecoderPositionTrace {
             last_slot: None,
             buffer: Vec::new(),
             openings: Vec::new(),
+            requested: Default::default(),
+            opening_count: None,
+            opening_stream: None,
             readout_slot: None,
             readout_first_tile: None,
         }
@@ -146,18 +151,27 @@ impl DecoderPositionTrace {
     }
 
     pub fn request_tile(&mut self, count: u32, index: u32) -> TirResult<()> {
-        if self.tree.leaf_count() != 0 || self.openings.iter().any(|r| r.index == index) {
+        if self.tree.leaf_count() != 0 || self.opening_stream.is_some() || self.requested.contains_key(&index) {
             return Err(invalid("tile must be requested once before tracing"));
         }
-        let stream = PalwArtifactMultiproofStreamV1::new(count, &[index]).ok_or_else(|| invalid("tile outside decoder trace"))?;
-        self.openings.push(TileRequest { index, stream, operand: None });
+        if index >= count || self.opening_count.is_some_and(|expected| expected != count) {
+            return Err(invalid("inconsistent decoder tile count or index"));
+        }
+        self.opening_count = Some(count);
+        self.requested.insert(index, self.openings.len());
+        self.openings.push(TileRequest { index, operand: None });
         Ok(())
     }
 
     pub fn into_openings(self) -> impl Iterator<Item = TirResult<(u32, PalwArtifactMultiproofV1)>> {
-        self.openings.into_iter().map(|req| {
+        let mut stream = self.opening_stream;
+        let count = self.openings.len();
+        self.openings.into_iter().enumerate().map(move |(i, req)| {
             let operand = req.operand.ok_or_else(|| invalid("decoder tile was not observed"))?;
-            let proof = req.stream.finish(&[(req.index, operand)]).ok_or_else(|| invalid("decoder tile count mismatch"))?;
+            // The streamer retains the siblings for every subset of its draw. finish takes ownership.
+            let proof_stream =
+                if i + 1 == count { stream.take() } else { stream.clone() }.ok_or_else(|| invalid("missing decoder tile stream"))?;
+            let proof = proof_stream.finish(&[(req.index, operand)]).ok_or_else(|| invalid("decoder tile count mismatch"))?;
             Ok((req.index, proof))
         })
     }
@@ -187,6 +201,13 @@ impl StepSink for DecoderPositionTrace {
     fn try_node(&mut self, v: &NodeValue<'_>) -> TirResult<()> {
         if !v.commit || !v.dtype.committable() || self.last_slot.is_some_and(|prev| prev >= v.slot) {
             return Err(invalid("invalid decoder trace producer or order"));
+        }
+        if self.opening_stream.is_none()
+            && let Some(count) = self.opening_count
+        {
+            let indices: Vec<_> = self.requested.keys().copied().collect();
+            self.opening_stream =
+                Some(PalwArtifactMultiproofStreamV1::new(count, &indices).ok_or_else(|| invalid("invalid decoder tile draw"))?);
         }
         self.last_slot = Some(v.slot);
         if self.readout_slot == Some(v.slot) {
@@ -220,12 +241,14 @@ impl StepSink for DecoderPositionTrace {
                 v.dtype.encode_le(n, b);
             }
             let leaf = artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, b);
-            for req in &mut self.openings {
-                if u64::from(req.index) == self.tree.leaf_count() {
-                    req.operand =
+            if let Some(stream) = &mut self.opening_stream {
+                if let Ok(index) = u32::try_from(self.tree.leaf_count())
+                    && let Some(&request) = self.requested.get(&index)
+                {
+                    self.openings[request].operand =
                         Some(PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: b.clone() });
                 }
-                req.stream.push(leaf);
+                stream.push(leaf);
             }
             self.tree.push(leaf);
         }
@@ -238,6 +261,40 @@ mod tests {
     use super::*;
     use crate::Slice;
     use misaka_palw_tir::DType;
+
+    #[test]
+    fn shared_stream_keeps_individual_paths_and_request_order() {
+        let values = (0..1025).collect::<Vec<i32>>();
+        let value = NodeValue {
+            block: 1,
+            layer: Some(0),
+            node: 3,
+            slot: 4,
+            commit: true,
+            dtype: DType::I32,
+            shape: &[1025],
+            data: Slice::I32(&values),
+        };
+        let mut trace = DecoderPositionTrace::new(2);
+        for index in [16, 0, 15] {
+            trace.request_tile(17, index).unwrap();
+        }
+        assert!(trace.request_tile(18, 1).is_err());
+        assert!(trace.request_tile(17, 0).is_err());
+        trace.try_node(&value).unwrap();
+        let key = [4; 64];
+        let (_, root) = trace.commitment(&key).unwrap();
+        let mut paths = trace.into_openings();
+        for index in [16, 0, 15] {
+            let (actual, path) = paths.next().unwrap().unwrap();
+            assert_eq!(actual, index);
+            let mut single = DecoderPositionTrace::with_opening(2, 17, index).unwrap();
+            single.try_node(&value).unwrap();
+            assert_eq!(path, single.into_opening().unwrap());
+            verify_tile(&key, 2, index, root, &path).unwrap();
+        }
+        assert!(paths.next().is_none());
+    }
 
     #[test]
     fn authenticated_partial_readout_requires_the_exact_source_and_lanes() {

@@ -1,0 +1,165 @@
+{
+  "model": "if001/tiny_mixtral_ja_instruction",
+  "scope": "First decision of a real HEX64 job, second decoder layer. One independently recomputed lane per operation.",
+  "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+  "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "position": 80,
+  "layer": 1,
+  "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+  "combined_replay_seconds": 13.466,
+  "unique_tiles": 54,
+  "cases": [
+    {
+      "operation": "topk_first",
+      "node": 226,
+      "lane": 0,
+      "inputs": 10,
+      "material_bytes": 28508,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 0 computed 0 recorded 0"
+      },
+      "changed": {
+        "ticket": "87988f2cab05c8e956a1c6253f1889bd315359ed813ced999510aaaaa1942d6a",
+        "exit": 2,
+        "result": "lane 0 computed 0 recorded 1"
+      }
+    },
+    {
+      "operation": "topk_second",
+      "node": 226,
+      "lane": 1,
+      "inputs": 10,
+      "material_bytes": 28508,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 1 computed 1 recorded 1"
+      },
+      "changed": {
+        "ticket": "45f7a257cb50449f3f4eb459d9ad4ec721cda734dc5da1a9410d7b5ea68480d2",
+        "exit": 2,
+        "result": "lane 1 computed 1 recorded 0"
+      }
+    },
+    {
+      "operation": "route_weight",
+      "node": 234,
+      "lane": 1,
+      "inputs": 11,
+      "material_bytes": 28508,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 1 computed 9064876 recorded 9064876"
+      },
+      "changed": {
+        "ticket": "07920365d884a177319523b24ab23ee35bd5bcffdd280f8b6778b732d181ada0",
+        "exit": 2,
+        "result": "lane 1 computed 9064876 recorded 9064877"
+      }
+    },
+    {
+      "operation": "gate",
+      "node": 247,
+      "lane": 2413,
+      "inputs": 11,
+      "material_bytes": 98770,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 2413 computed 725 recorded 725"
+      },
+      "changed": {
+        "ticket": "a8fbf54195b170477b513103d8232640da70302513fcf6d8afc4fadff57368e2",
+        "exit": 2,
+        "result": "lane 2413 computed 725 recorded 724"
+      },
+      "changed_shape": {
+        "ticket": "f0635a560cbdec32aac78937e7bf90a657444a2e2a9fd4deea3c56c1138fe8c4",
+        "exit": 1,
+        "result": "incorrect committed tensor shape"
+      }
+    },
+    {
+      "operation": "up",
+      "node": 259,
+      "lane": 2413,
+      "inputs": 11,
+      "material_bytes": 98770,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 2413 computed 1562 recorded 1562"
+      },
+      "changed": {
+        "ticket": "6ce829b09f34b85c53bbd031cc0f35e181079f09bbb4cc3e3abe42cd212d5d8f",
+        "exit": 2,
+        "result": "lane 2413 computed 1562 recorded 1563"
+      }
+    },
+    {
+      "operation": "activation",
+      "node": 261,
+      "lane": 2413,
+      "inputs": 1,
+      "material_bytes": 49290,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 2413 computed 558 recorded 558"
+      },
+      "changed": {
+        "ticket": "e487e0d3fed09ef154ce2b1fd47c85bd2a8923f0e015126811f885897ad67c27",
+        "exit": 2,
+        "result": "lane 2413 computed 558 recorded 559"
+      }
+    },
+    {
+      "operation": "product",
+      "node": 267,
+      "lane": 2413,
+      "inputs": 2,
+      "material_bytes": 17687,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 2413 computed 89 recorded 89"
+      },
+      "changed": {
+        "ticket": "65dc02fa654326d48f4275c134ca0e9641224cd219aef52bb80b29ff25ab8f67",
+        "exit": 2,
+        "result": "lane 2413 computed 89 recorded 88"
+      }
+    },
+    {
+      "operation": "down",
+      "node": 280,
+      "lane": 653,
+      "inputs": 39,
+      "material_bytes": 120086,
+      "original": {
+        "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "exit": 0,
+        "result": "lane 653 computed -71808758 recorded -71808758"
+      },
+      "changed": {
+        "ticket": "e51d3286b3891402a3e2f34328b629c4e8fd6749e87c82c26e7d52cbb9eed5af",
+        "exit": 2,
+        "result": "lane 653 computed -71808758 recorded -71808757"
+      }
+    }
+  ],
+  "separate_replays_seconds": 39.339,
+  "separate_replays": 4,
+  "all_openings_identical": true,
+  "maximum_openings": {
+    "requested": 513,
+    "returned": 513,
+    "matched_saved_openings": 54,
+    "elapsed_seconds": 9.84,
+    "max_rss_bytes": 395624448,
+    "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36"
+  }
+}
