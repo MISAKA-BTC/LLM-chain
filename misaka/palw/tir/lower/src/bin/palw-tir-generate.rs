@@ -8,8 +8,13 @@
 //! Prints each prompt's ids, and the prefill and decode throughput of this host.
 
 #![allow(warnings)]
+#[cfg(feature = "node-runtime")]
+#[path = "palw-tir-generate/publication.rs"]
+mod publication;
 use clap::Parser;
 use misaka_palw_tir_artifact::PalwTirContainerV1;
+use misaka_palw_tir_exec::control::{ExecutionControl, Interrupted};
+use misaka_palw_tir_exec::readout::DecoderSession;
 use misaka_palw_tir_exec::{NoSink, ParamData, TirExecutor, TirParams, TirPlan};
 use misaka_palw_tir_lower::attempt_frame::AttemptFrame;
 use misaka_palw_tir_lower::lower::IntTensor;
@@ -71,6 +76,24 @@ struct Args {
     /// Write the results (JSON).
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Publish the checked report and producer Readout together in a new directory. SIGINT cancels this job.
+    #[arg(long, requires_all=["expect_decoder","attempt_frame","trace_positions"], conflicts_with_all=["out","readout_out"])]
+    publish_job: Option<PathBuf>,
+    /// Local monotonic deadline in milliseconds from worker startup, including model authentication.
+    #[arg(long, requires = "publish_job")]
+    deadline_ms: Option<u64>,
+    /// Emit a progress line on stderr after each N completed positions of a managed record.
+    #[arg(long, requires = "publish_job")]
+    progress_every: Option<std::num::NonZeroU32>,
+    /// Reserve an individual temporary KV file for each record within this disk budget.
+    #[arg(long,requires_all=["publish_job","kv_host_bytes"])]
+    kv_disk_bytes: Option<u64>,
+    /// Budget for the pager's live history windows and checksums.
+    #[arg(long, requires = "kv_disk_bytes")]
+    kv_host_bytes: Option<u64>,
+    /// Maximum combined logical bytes of the managed report and generated Readout.
+    #[arg(long, requires = "publish_job")]
+    output_budget_bytes: Option<u64>,
     /// Teacher-forced instead: run these token sequences (JSON `{"sequences": [[id, …], …]}`) and
     /// write every position's logits, dequantized by the artifact's `logits_scale`, to
     /// `--logits-out` as little-endian `f32` `[positions, vocab]`.
@@ -118,14 +141,14 @@ fn token_ids(value: &serde_json::Value, vocab: u32) -> Result<Vec<u32>, String> 
         .collect()
 }
 
-fn run(a: &Args) -> Result<serde_json::Value, String> {
+fn run(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String> {
     use misaka_palw_tir_exec::fused::metal;
     if let Some(bytes) = a.metal_buffer_bytes.filter(|_| !a.describe_decoder) {
         metal::set_metal_buffer_budget(bytes.get())?;
         metal::set_metal_backend(true)?;
         metal::set_metal_scores_enabled(true);
     }
-    let mut report = run_artifact(a)?;
+    let mut report = run_artifact(a, control)?;
     if let Some(bytes) = a.metal_buffer_bytes.filter(|_| !a.describe_decoder) {
         let (answered, fallbacks) = metal::metal_counts();
         let stats = metal::metal_buffer_stats();
@@ -139,7 +162,7 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
     Ok(report)
 }
 
-fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
+fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Value, String> {
     let t0 = Instant::now();
     if a.attempt_frame.is_some()
         && !a.describe_decoder
@@ -160,7 +183,17 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
             }
             let policy =
                 a.weight_budget_bytes.map_or(TirResidencyPolicyV1::PageCache, |b| TirResidencyPolicyV1::StreamedBytes(b.get()));
-            let model = TirArtifactV1::open_with_rules(&a.artifact, policy, tiers)?;
+            let model = if a.publish_job.is_some() {
+                TirArtifactV1::open_authenticated_with_rules(
+                    &a.artifact,
+                    policy,
+                    tiers,
+                    &|| control.check().map_err(str::to_owned),
+                    &mut |_, _| {},
+                )?
+            } else {
+                TirArtifactV1::open_with_rules(&a.artifact, policy, tiers)?
+            };
             let frame: Option<AttemptFrame> = a
                 .attempt_frame
                 .as_ref()
@@ -206,9 +239,10 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
             } else {
                 None
             };
-            let mut result = run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), frame.as_ref(), t0, || {
-                model.check_weights_unmodified()
-            })?;
+            let mut result =
+                run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), frame.as_ref(), t0, control, || {
+                    model.check_weights_unmodified()
+                })?;
             if let Some(spec) = spec {
                 result["decoder_spec"] = spec;
             }
@@ -251,11 +285,28 @@ fn run_artifact(a: &Args) -> Result<serde_json::Value, String> {
         xp.insert(&plan, *j, *layer, data).map_err(|e| e.to_string())?;
     }
     eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), tensors.len());
-    run_loaded(a, &plan, &xp, &c.header, None, None, t0, || Ok(()))
+    run_loaded(a, &plan, &xp, &c.header, None, None, t0, control, || Ok(()))
 }
 
+struct BudgetWriter<W> {
+    inner: W,
+    remaining: u64,
+}
+impl<W: Write> Write for BudgetWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(std::io::Error::other("job output byte budget exceeded"));
+        }
+        let written = self.inner.write(bytes)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 enum ReadoutIo<'a> {
-    Write(tempfile::NamedTempFile, &'a Path),
+    Write(BudgetWriter<tempfile::NamedTempFile>, &'a Path),
     Replay(BufReader<std::fs::File>, Vec<u8>),
 }
 
@@ -283,7 +334,12 @@ impl<'a> ReadoutFile<'a> {
         }
         let source = misaka_palw_tir_exec::readout::DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
         let file = tempfile::NamedTempFile::new_in(output.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
-        Ok(Self { source, io: ReadoutIo::Write(file, dest), row: Vec::new(), rows: 0 })
+        Ok(Self {
+            source,
+            io: ReadoutIo::Write(BudgetWriter { inner: file, remaining: args.output_budget_bytes.unwrap_or(u64::MAX) }, dest),
+            row: Vec::new(),
+            rows: 0,
+        })
     }
 
     fn replay(path: &Path, plan: &TirPlan) -> Result<Self, String> {
@@ -294,13 +350,13 @@ impl<'a> ReadoutFile<'a> {
 
     fn step(
         &mut self,
-        exec: &mut TirExecutor<'_>,
+        exec: &mut DecoderSession<'_>,
         token: u32,
         record: usize,
         trace: &mut dyn misaka_palw_tir_exec::StepSink,
     ) -> Result<(), String> {
         let pos = exec.pos();
-        self.source.step_with_trace(exec, token, &mut self.row, trace).map_err(|e| e.to_string())?;
+        exec.step_with_readout(&self.source, token, &mut self.row, trace).map_err(|e| e.to_string())?;
         match &mut self.io {
             ReadoutIo::Write(file, _) => file.write_all(&self.row).map_err(|e| e.to_string())?,
             ReadoutIo::Replay(reader, expected) => {
@@ -322,7 +378,7 @@ impl<'a> ReadoutFile<'a> {
     fn finish(self, plan: &TirPlan, tokenizer_id: &[u8; 64]) -> Result<serde_json::Value, String> {
         match self.io {
             ReadoutIo::Write(file, dest) => {
-                file.persist(dest).map_err(|e| e.to_string())?;
+                file.inner.persist(dest).map_err(|e| e.to_string())?;
             }
             ReadoutIo::Replay(mut reader, _) => {
                 if reader.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
@@ -349,6 +405,7 @@ fn run_loaded(
     decoder_spec: Option<&serde_json::Value>,
     frame: Option<&AttemptFrame>,
     t0: Instant,
+    control: &ExecutionControl,
     check_weights: impl FnOnce() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
     let vocab = plan.program.token_bound;
@@ -417,6 +474,8 @@ fn run_loaded(
         }
     }
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
+    #[cfg(feature = "node-runtime")]
+    let mut kv_usage = Vec::new();
     let mut out = Vec::new();
     let (mut same, mut total) = (0usize, 0usize);
     let mut readout = a.readout_out.as_ref().map(|path| ReadoutFile::open(path, plan, a, prompts)).transpose()?;
@@ -487,20 +546,39 @@ fn run_loaded(
         };
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
+        let mut exec = DecoderSession::new(exec);
+        #[cfg(feature = "node-runtime")]
+        if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes) {
+            let positions = ids
+                .len()
+                .checked_add(a.new_tokens.saturating_sub(1))
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("KV position count overflow")?;
+            exec = exec
+                .with_file_kv(positions, host, disk, &|| {
+                    control.check().map_err(|e| misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Operand, e))
+                })
+                .map_err(|e| e.to_string())?;
+        }
         let tp = Instant::now();
         let mut positions = Vec::<serde_json::Value>::new();
         let expected_trace = r.get("trace_positions").and_then(|v| v.as_array());
         if a.replay_readout.is_some() && a.trace_positions != r.get("trace_positions").is_some() {
             return Err(format!("trace mode differs from producer at record {record}"));
         }
-        let mut step = |exec: &mut TirExecutor<'_>, token, decision| -> Result<(), String> {
-            let run =
-                |exec: &mut TirExecutor<'_>, readout: &mut Option<ReadoutFile<'_>>, trace: &mut dyn misaka_palw_tir_exec::StepSink| {
+        let mut step = |exec: &mut DecoderSession<'_>, token, decision| -> Result<(), String> {
+            let run = |exec: &mut DecoderSession<'_>,
+                       readout: &mut Option<ReadoutFile<'_>>,
+                       trace: &mut dyn misaka_palw_tir_exec::StepSink| {
+                let mut execute = |sink: &mut dyn misaka_palw_tir_exec::StepSink| {
                     if decision && let Some(writer) = readout {
-                        return writer.step(exec, token, record, trace);
+                        writer.step(exec, token, record, sink)
+                    } else {
+                        exec.step(token, sink).map_err(|e| e.to_string())
                     }
-                    exec.step(token, trace).map_err(|e| e.to_string())
                 };
+                if a.publish_job.is_some() { execute(&mut control.observe(trace)) } else { execute(trace) }
+            };
             #[cfg(feature = "node-runtime")]
             if let Some(key) = &trace_key {
                 let pos = exec.pos();
@@ -554,6 +632,9 @@ fn run_loaded(
                     }));
                 }
                 positions.push(entry);
+                if a.progress_every.is_some_and(|every| exec.pos().is_multiple_of(every.get())) {
+                    eprintln!("decoder progress record={record} positions={}", exec.pos());
+                }
                 return Ok(());
             }
             run(exec, &mut readout, &mut NoSink)
@@ -620,6 +701,10 @@ fn run_loaded(
             rec["identical_prefix"] = serde_json::json!(prefix);
         }
         eprintln!("[{:>6.1}s] {line}", t0.elapsed().as_secs_f64());
+        #[cfg(feature = "node-runtime")]
+        if let Some(kv) = exec.kv_usage() {
+            kv_usage.push(serde_json::json!({"host_payload_bytes":kv.capacity.host_payload_bytes,"file_bytes":kv.capacity.disk_bytes,"allocated_file_bytes":kv.allocated_file_bytes,"checksum_bytes":kv.capacity.checksum_bytes,"read_bytes":kv.read_bytes,"written_bytes":kv.written_bytes,"verified_rows":kv.verified_rows}));
+        }
         out.push(rec);
     }
     check_weights()?;
@@ -634,6 +719,10 @@ fn run_loaded(
         "prefill_positions_per_s": pf,
         "decode_positions_per_s": dc,
     });
+    #[cfg(feature = "node-runtime")]
+    if a.kv_disk_bytes.is_some() {
+        report["file_kv"] = serde_json::json!(kv_usage);
+    }
     if a.open_trace_tile.is_some() {
         report["trace_opening"] = opened.ok_or("selected trace position outside replay")?;
     }
@@ -647,8 +736,33 @@ fn run_loaded(
 }
 
 fn main() {
-    let a = Args::parse();
+    let mut a = Args::parse();
+    let start = Instant::now();
+    let deadline = a.deadline_ms.map(|ms| start.checked_add(std::time::Duration::from_millis(ms)));
+    if deadline == Some(None) {
+        eprintln!("decoder deadline outside monotonic clock range");
+        std::process::exit(1)
+    }
+    let control = ExecutionControl::new(deadline.flatten());
     let result = (|| -> Result<(), String> {
+        #[cfg(not(feature = "node-runtime"))]
+        if a.publish_job.is_some() {
+            return Err("job publication requires the node-runtime build feature".into());
+        }
+        #[cfg(feature = "node-runtime")]
+        let stage = if let Some(dest) = &a.publish_job {
+            let signal = control.clone();
+            ctrlc::set_handler(move || signal.cancel()).map_err(|e| e.to_string())?;
+            control.check()?;
+            let dir = publication::stage(dest).map_err(|e| format!("job destination {}: {e}", dest.display()))?;
+            a.out = Some(dir.path().join("report.json"));
+            if a.replay_readout.is_none() {
+                a.readout_out = Some(dir.path().join("readout.i32le"))
+            }
+            Some(dir)
+        } else {
+            None
+        };
         if let Some(path) = &a.out {
             let output = output_location(path)?;
             for input in [
@@ -668,20 +782,38 @@ fn main() {
                 }
             }
         }
-        let report = run(&a)?;
+        let report = run(&a, &control)?;
         if let Some(path) = &a.out {
             let dest = output_location(path)?;
             let mut file =
                 tempfile::NamedTempFile::new_in(dest.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
-            serde_json::to_writer_pretty(file.as_file_mut(), &report).map_err(|e| e.to_string())?;
+            let mut remaining = u64::MAX;
+            if let Some(budget) = a.output_budget_bytes {
+                let used =
+                    a.readout_out.as_ref().map(std::fs::metadata).transpose().map_err(|e| e.to_string())?.map_or(0, |m| m.len());
+                remaining = budget.checked_sub(used).ok_or("job output byte budget exceeded")?;
+            }
+            let mut writer = BufWriter::new(BudgetWriter { inner: file.as_file_mut(), remaining });
+            serde_json::to_writer_pretty(&mut writer, &report).map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+            drop(writer);
             file.persist(dest).map_err(|e| e.to_string())?;
         } else if a.describe_decoder {
             println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        }
+        #[cfg(feature = "node-runtime")]
+        if let (Some(stage), Some(dest)) = (stage, a.publish_job.as_ref()) {
+            control.check()?;
+            publication::publish(stage, dest).map_err(|e| format!("publishing {}: {e}", dest.display()))?;
         }
         Ok(())
     })();
     if let Err(e) = result {
         eprintln!("palw-tir-generate: {e}");
-        std::process::exit(1);
+        std::process::exit(match control.interruption() {
+            Some(Interrupted::Cancelled) => 130,
+            Some(Interrupted::Deadline) => 124,
+            None => 1,
+        });
     }
 }

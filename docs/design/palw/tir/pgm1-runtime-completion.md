@@ -129,6 +129,26 @@ target/debug/palw-check-ticket-tile check-pre pre-tile.bin pre-sources.bin token
 
 CLI の終了コードは一致が 0、資料不足・別試行・別 token 等の入力エラーが 1、認証済みの算術不一致が 2。有効な開示をすべて確認した場合にだけ、最初の不一致 lane と計算値・記録値を返す。この局所検査の予算は、仕様・プログラム・パラメータ開示を合わせて 1 MiB、最大 16 パラメータ片、計算 4,096 要素・8,192 reduction terms。タイル資料と token 経路は別に、それぞれ最大 6,519 バイトと 2,048 バイト。状態・履歴・他の committed node を要求する演算にはそれらに対応する検査経路が必要になる。[実モデルの再計算と再封印した異常例](../../../evidence/palw/pgm1-common-runtime/pre-carry-court.json)
 
+### ジョブの公開・取消とファイル KV
+
+M1 Max で実重みの SmolLM2 と Mixtral を各一回ずつ、CPU で生成し Metal で再実行した。両役割で 2 位置処理後に SIGINT を送ると、3.42～9.87 ms で終了し、公開先と一時ディレクトリは残らなかった。同じ公開先で先頭から再試行し、常駐 KV で記録した四 Root・Ticket・Readout と照合した。KV ファイルの実割当は Dense が 2,514,944 バイト、MoE が 901,120 バイト。CPU 生成と Panel 再実行の所要時間はそれぞれ Dense が 46.07 秒と 33.95 秒、MoE が 23.78 秒と 32.44 秒だった。同じ実機で QF1 も実行中の測定である。[ジョブ別の計測値と条件](../../../evidence/palw/pgm1-common-runtime/managed-file-kv.json)
+
+
+macOS・Linux の `palw-tir-generate --publish-job DIR` は、固定 decoder と HEX64 入力に対する一回の生成または全面再実行を扱う。生成時は `report.json` と `readout.i32le`、再実行時は全件照合済みの `report.json` をまとめて公開する。親ディレクトリと同じファイルシステム内の一時ディレクトリで処理し、最後に既存の出力先を置換しない rename を行う。複数 worker が同じ出力先を指定しても公開できるのは一つ。成功済みの結果は読み出して再利用できる。
+
+```sh
+target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decoder "$digest" --eos 2 --new-tokens 8 \
+  --trace-positions --prompts "$miner_jobs" --publish-job producer --progress-every 8 --deadline-ms 600000 \
+  --kv-host-bytes 16777216 --kv-disk-bytes 67108864 --output-budget-bytes 1048576
+target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decoder "$digest" --eos 2 --new-tokens 8 \
+  --trace-positions --prompts producer/report.json --replay-inputs "$panel_jobs" --replay-readout producer/readout.i32le \
+  --publish-job panel --kv-host-bytes 16777216 --kv-disk-bytes 67108864
+```
+
+`--progress-every N` は完了した位置数を標準エラーへ出す。SIGINT による取消は終了コード 130、単調時計の期限超過は 124。モデル認証中、位置の処理中、最終公開前に停止を確認する。取消・容量不足・再実行不一致では私有の作業ディレクトリを回収する。やり直しは同じ試行値を使い、先頭位置から行う。強制終了や電源断からの作業領域回収・途中位置復帰は別の受入試験となる。
+
+ファイル KV では、入力長と生成上限から事前に位置数を定め、各 record 専用の一時ファイルを予約する。host 予算の対象は生存中の履歴 window と行チェックサムで、ディスク予算の対象は KV ファイル。出力予算は別に、生成した Readout と JSON の論理バイト数に適用する。重み・GPU の上限は既存のオプションで指定する。実際の予約量・ファイル割当・読み書き量・照合行数は report の `file_kv` に record 順で記録する。
+
 ### チェーン担当への接続条件
 
 この基準版の署名済み EXEC 入力には `TirByte3` と `Qf1Local` がある。Dense・MoE の共通 FOW1 経路には、チェーン担当から、対象の不変 descriptor、BFT の採用世代と発効・停止状態、固定済み EXEC 入力・target・期限、PANEL の参照、および対応する局所検査規則を受け取る必要がある。ランタイムからは再現可能なモデル一式、claim の四 Root と Ticket、再実行結果、不一致の資料を返す。各系列の統合試験では実際に受理された claim、消費された当選権利、受賞ブロックと決済の識別子を記録する。[現行の EXEC reader](../../../../consensus/core/src/palw_tb1/exec_registration.rs)・[FOW1 の実行契約](../../../rfc/0004-fow1-execution-and-ticket.md)
@@ -198,7 +218,7 @@ RUST_MIN_STACK=67108864 RAYON_NUM_THREADS=3 cargo test --offline --locked -p kas
 
 生成側の入口は `DerivedExecInput::produce_retained_worker_original`。親は署名済み EXEC から導出した入力を渡し、worker は `--worker-retained-original` で封印後の保存世代名と Original を返す。親はその世代を開き直し、四 Root、Init の context・descriptor・生成上限、入力トークン全件、Readout の先頭 opening、Stop と End を検査する。署名済み target に対する判定と native の受付期限を確認した後で、呼び出し元が署名に使える Original と資料の保存先を返す。
 
-短い実モデル試験 `supervised_worker_replays_reference_original` では QF1 8B を生成用と再実行用の二つのプロセスで動かし、双方の Original が参照値と一致した。保存した Init に異なる context、descriptor、生成上限を渡した場合はいずれも拒否された。三ピア試験でも生成側を比較する場合は `MISAKA_PRIVATE_QF1_PRODUCER_RETAIN_BYTES` に保存世代のバイト予算を指定する。
+短い実モデル試験 `supervised_worker_replays_reference_original` では QF1 8B を生成用と再実行用の二つのプロセスで動かし、双方の Original が参照値と一致した。保存した Init に異なる context、descriptor、生成上限を渡した場合はいずれも拒否された。三ピア試験では `MISAKA_PRIVATE_QF1_PRODUCER_RETAIN_BYTES` に保存世代のバイト予算を指定し、実 QF1 8B の生成側と選出 Panel 二席の双方を外部 worker で実走した。生成側が保存した Stop 1,494 バイト・End 3,069 バイトを三ピアで元 Original の受付前に確認し、DAA 27 で承認応答が受理された。原期限は DAA 60。期限後の履歴再構成も三ピアで一致した。[照合記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)・[隔離試験ログ](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.txt.zst)
 
 **第 4 段階の性能試験**　`compare_first_and_warm_qf1_jobs` は、起動後に実 QF1 8B を一度開き、同じ入力・生成上限・target で二つのジョブを順番に実行する。2 回目は認証済みの重みを再利用し、KV と TRACE は新しいジョブとして計算する。各回で参照 fixture の全出力、Stop、Readout、四 Root、件数、Ticket を照合してから時間を出力する。OS のページキャッシュは制御していない。
 
@@ -231,5 +251,5 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
 | position の中断・再実行、資料の保持 | Metal コマンド失敗後の同一位置からの再試行と、保存途中でプロセスを終了した後の確定済み資料の開示を確認した。[Metal 再試行](../../../evidence/palw/pgm1-qf1-runtime/metal-position-retry.json)・[保存世代の復旧](../../../evidence/palw/pgm1-qf1-runtime/restart-recovery.json) | 上限実走の結果と短時間の障害注入試験を個別に評価する。 |
 | 最大生成と最大入力 | 1 入力・1,024 判断は独立再実行済み。8,192 入力・1 判断は生成側と参照 codec の照合済み。[最大生成](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)・[最大入力](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json) | 8,192 入力の全面再実行、および 7,169 入力・1,024 判断の生成と全面再実行。 |
 | 元 claim に結び付く Court 資料 | Stop と End は独立プロセスで開示・検査し、改変した資料、異なる Ticket、期限切れを拒否した。[開示結果](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json) | 別試行・異なる D・異なる位置の opening 拒否も確認した。固定 QF1 の StateMap 全 37 役と KV の書き込み元を照合し、誤った StateMap・KV・Stop・TRACE 件数を再封印した世代で検出した。公開 Court での受理・裁定はチェーン担当の検証範囲。[再封印した各ケース](../../../evidence/palw/pgm1-qf1-runtime/registered-kv-and-state-map.json)[試行間の検査](../../../evidence/palw/pgm1-qf1-runtime/cross-attempt-openings.json) |
-| 選出された Panel が元の EXEC と Original を再実行 | 三ピア試験で選出された 2 ピアがそれぞれ外部 worker を起動し、111 入力・3 判断の同じ Original を再実行。両ピアとも CPU と署名対象が一致し、応答の受付は DAA 27。[照合結果](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.json)・[実行ログ](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.txt.zst) | 生成側も外部 worker に切り替えた三ピア試験で、保存世代と Stop・End 開示を確認する。 |
+| 選出された Panel が元の EXEC と Original を再実行 | 三ピア試験で選出された 2 ピアがそれぞれ外部 worker を起動し、111 入力・3 判断の同じ Original を再実行。両ピアとも CPU と署名対象が一致し、応答の受付は DAA 27。[照合結果](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.json)・[実行ログ](../../../evidence/palw/pgm1-qf1-runtime/native-worker-panel.txt.zst) | 生成側も外部 worker で実行し、保存世代と Stop・End 開示を三ピアで確認済み。この試験の範囲は異議なしの private QF1。[生成・再実行の試験結果](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json) |
 | 実用速度と自動 GPU 選択 | M1 Max の producer と Panel で、常駐・低 RAM の初回・再使用を測定した。[常駐](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)・[低 RAM](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json) | 同時負荷のある短時間測定から用途別期限への適合や他の機材の性能を確定しない。 |

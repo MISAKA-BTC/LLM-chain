@@ -46,16 +46,87 @@ impl DecoderReadout {
         bytes: &mut Vec<u8>,
         trace: &mut dyn StepSink,
     ) -> TirResult<()> {
+        let plan = exec.plan();
+        self.capture(plan, bytes, trace, |sink| exec.step(token, sink))
+    }
+
+    fn capture(
+        &self,
+        plan: &TirPlan,
+        bytes: &mut Vec<u8>,
+        trace: &mut dyn StepSink,
+        step: impl FnOnce(&mut dyn StepSink) -> TirResult<()>,
+    ) -> TirResult<()> {
         bytes.clear();
-        if *self != Self::resolve(exec.plan())? {
+        if *self != Self::resolve(plan)? {
             return Err(TirError::new(TirErrorKind::Operand, "readout producer differs from executor plan"));
         }
-        let result = exec.step(token, &mut Capture { source: self, bytes, trace });
+        let result = step(&mut Capture { source: self, bytes, trace });
         if let Err(error) = result {
             bytes.clear();
             return Err(error);
         }
         Ok(())
+    }
+}
+
+/// A decoder job owns both the executor and its private KV file, so a pager cannot be applied to another job.
+pub struct DecoderSession<'a> {
+    exec: TirExecutor<'a>,
+    #[cfg(feature = "node")]
+    spill: Option<(crate::exec::kv_spill::KvSpill, u32)>,
+}
+
+impl<'a> DecoderSession<'a> {
+    pub fn new(exec: TirExecutor<'a>) -> Self {
+        Self {
+            exec,
+            #[cfg(feature = "node")]
+            spill: None,
+        }
+    }
+    pub fn plan(&self) -> &TirPlan {
+        self.exec.plan()
+    }
+    pub fn pos(&self) -> u32 {
+        self.exec.pos()
+    }
+    pub fn logits(&self) -> (&[usize], crate::Slice<'_>) {
+        self.exec.logits()
+    }
+    #[cfg(feature = "node")]
+    pub fn with_file_kv(mut self, positions: u32, host: u64, disk: u64, check: &dyn Fn() -> TirResult<()>) -> TirResult<Self> {
+        if self.spill.is_some() {
+            return Err(TirError::new(TirErrorKind::Operand, "decoder already owns file KV"));
+        }
+        let pager = crate::exec::kv_spill::KvSpill::open(&mut self.exec, positions, host, disk, check)?;
+        self.spill = Some((pager, positions));
+        Ok(self)
+    }
+    #[cfg(feature = "node")]
+    pub fn kv_usage(&self) -> Option<crate::exec::kv_spill::KvSpillUsage> {
+        self.spill.as_ref().map(|(p, _)| p.usage)
+    }
+
+    pub fn step(&mut self, token: u32, sink: &mut dyn StepSink) -> TirResult<()> {
+        #[cfg(feature = "node")]
+        if let Some((pager, positions)) = &mut self.spill {
+            if self.exec.pos() >= *positions {
+                return Err(TirError::new(TirErrorKind::Position, "decoder position outside reserved KV"));
+            }
+            return pager.step(&mut self.exec, token, sink, true);
+        }
+        self.exec.step(token, sink)
+    }
+    pub fn step_with_readout(
+        &mut self,
+        source: &DecoderReadout,
+        token: u32,
+        bytes: &mut Vec<u8>,
+        sink: &mut dyn StepSink,
+    ) -> TirResult<()> {
+        let plan = self.exec.plan();
+        source.capture(plan, bytes, sink, |trace| self.step(token, trace))
     }
 }
 

@@ -554,7 +554,7 @@ impl<'a> TirExecutor<'a> {
         }
     }
 
-    pub fn plan(&self) -> &TirPlan {
+    pub fn plan(&self) -> &'a TirPlan {
         self.plan
     }
 

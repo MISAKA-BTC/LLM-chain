@@ -19,10 +19,9 @@ use kaspa_consensus_core::{
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use progress::Progress;
 pub use progress::{BodyIndexProgress, RunPhase, RunProgress, SealPaddingProgress};
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use trace::Trace;
@@ -43,17 +42,16 @@ pub struct OriginalExpectation {
 /// A deadline uses the caller's monotonic clock and never enters the Original.
 #[derive(Clone)]
 pub struct RunControl {
-    cancelled: Arc<AtomicBool>,
-    deadline: Option<Instant>,
+    inner: crate::control::ExecutionControl,
 }
 
 impl RunControl {
     pub fn new(deadline: Option<Instant>) -> Self {
-        Self { cancelled: Arc::new(AtomicBool::new(false)), deadline }
+        Self { inner: crate::control::ExecutionControl::new(deadline) }
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.inner.cancel();
     }
 
     fn check_execution(&self) -> TirResult<()> {
@@ -62,13 +60,11 @@ impl RunControl {
 
     /// Poll the caller's local cancellation and monotonic deadline.
     pub fn check(&self) -> Result<(), &'static str> {
-        if self.cancelled.load(Ordering::Acquire) {
-            return Err("QF1 execution cancelled");
+        match self.inner.interruption() {
+            Some(crate::control::Interrupted::Cancelled) => Err("QF1 execution cancelled"),
+            Some(crate::control::Interrupted::Deadline) => Err("QF1 execution deadline exceeded"),
+            None => Ok(()),
         }
-        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err("QF1 execution deadline exceeded");
-        }
-        Ok(())
     }
 }
 
@@ -475,7 +471,7 @@ impl<'a> LocalInstance<'a> {
             }
         }
         self.control.check()?;
-        let attempt_projection = self.projection.map(|kernel| AttemptProjection { kernel, deadline: self.control.deadline });
+        let attempt_projection = self.projection.map(|kernel| AttemptProjection { kernel, deadline: self.control.inner.deadline() });
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.
         // An observer that needs internal nodes still selects the unfused route.

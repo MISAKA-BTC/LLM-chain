@@ -206,7 +206,15 @@ impl TirArtifactV1 {
         path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl, progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, String> {
         let check = || control.check().map_err(str::to_owned);
-        let mut artifact = Self::open_with_rules_checked(path, policy, TirTierRulesV1::default(), &check, progress)?;
+        Self::open_authenticated_with_rules(path, policy, TirTierRulesV1::default(), &check, progress)
+    }
+
+    /// Authenticate the inventory using the selected placement, polling the caller between reads.
+    pub fn open_authenticated_with_rules(
+        path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Self, String> {
+        let mut artifact = Self::open_with_rules_checked(path, policy, rules, check, progress)?;
         if matches!(artifact.weights, TirWeightsV1::Mapped(_)) {
             use super::residency::{InstanceBytes, authenticate_instance};
             use kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1;
@@ -223,7 +231,7 @@ impl TirArtifactV1 {
                     j,
                     layer,
                     InstanceBytes::Borrowed(&bytes),
-                    &check,
+                    check,
                     &mut |leaf| frontier.push(leaf),
                     &mut |_, bytes| {
                         visited += bytes.len() as u64;

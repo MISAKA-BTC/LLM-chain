@@ -40,6 +40,8 @@ misaka-palw-tir-artifact = { path = "../artifact" }
 serde = { workspace = true }
 serde_json.workspace = true
 tempfile.workspace = true
+ctrlc = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
 thiserror.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
@@ -63,7 +65,7 @@ sha2.workspace = true
 
 [features]
 # Reuse the node weight pager for budgeted multi-family generation.
-node-runtime = ["misaka-palw-tir-exec/node"]
+node-runtime = ["misaka-palw-tir-exec/node", "dep:ctrlc", "dep:libc"]
 metal = ["misaka-palw-tir-exec/metal"]
 # The per-architecture Rust parsers this crate had before model adapters became data
 # (`src/hf_config/legacy_oracle`): compiled only to serve as the differential oracle of

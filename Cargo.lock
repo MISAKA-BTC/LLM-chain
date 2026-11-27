@@ -6571,6 +6571,8 @@ version = "1.1.0"
 dependencies = [
  "blake2b_simd",
  "clap 4.5.51",
+ "ctrlc",
+ "libc",
  "libm",
  "misaka-palw-tir",
  "misaka-palw-tir-artifact",

@@ -289,7 +289,8 @@ impl KvSpill {
                 self.write_occurrence(exec, occ, 0, true, sink)?;
                 self.release_occurrence(exec, occ);
             }
-            sink.check_execution()
+            sink.check_execution()?;
+            sink.finish_position()
         })();
         self.released_windows.clear();
         if result.is_err() {

@@ -215,6 +215,41 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         verify_work(products, fixed_jobs, stream, framed_spec["digest"])
     framed_replay = [*pinned_frame, "--prompts", producer, "--replay-readout", rows, "--replay-inputs", jobs]
     assert generate(*framed_replay)["records"] == products["records"]
+    # The publication directory appears only after both the report and Readout are ready.
+    published, panel = work / "published", work / "panel"
+    worker = "palw-tir-generate"
+    common = [artifact, *pinned_frame, "--kv-host-bytes", 1 << 20, "--kv-disk-bytes", 1 << 20]
+    produce = [*common, "--prompts", jobs, "--publish-job", published]
+    assert run(worker, *produce, "--deadline-ms", 0, should_pass=False).returncode == 124
+    assert not published.exists()
+    assert "output byte budget exceeded" in run(worker, *produce, "--output-budget-bytes", 0, should_pass=False).stderr
+    assert not published.exists()
+    run(worker, *produce)
+    assert published.stat().st_mode & 0o077 == 0
+    sealed = json.loads((published / "report.json").read_bytes())
+    assert sealed["records"] == products["records"] and (published / "readout.i32le").read_bytes() == rows.read_bytes()
+    assert all(stat["verified_rows"] and stat["written_bytes"] for stat in sealed["file_kv"])
+    run(worker, *produce, should_pass=False)
+    race = work / "concurrent"
+    race_args = [binaries / worker, *map(str, [*common, "--prompts", jobs, "--publish-job", race])]
+    workers = [subprocess.Popen(race_args, env=dict(os.environ, RAYON_NUM_THREADS="2"),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(2)]
+    assert sorted(p.wait(timeout=30) for p in workers) == [0, 1]
+    assert json.loads((race / "report.json").read_bytes())["records"] == products["records"]
+    assert (race / "readout.i32le").read_bytes() == rows.read_bytes()
+    replay_job = [*common, "--prompts", published / "report.json", "--replay-inputs", jobs,
+                  "--replay-readout", published / "readout.i32le", "--publish-job", panel]
+    assert "output byte budget exceeded" in run(worker, *replay_job, "--output-budget-bytes", 1, should_pass=False).stderr
+    assert not panel.exists()
+    run(worker, *replay_job)
+    assert sorted(p.name for p in panel.iterdir()) == ["report.json"]
+    assert json.loads((panel / "report.json").read_bytes())["records"] == products["records"]
+    for host, disk in [(0, 1 << 20), (1 << 20, 0)]:
+        output = work / f"undersized-{host}"
+        failed = run(worker, artifact, *pinned_frame, "--prompts", jobs, "--publish-job", output,
+                     "--kv-host-bytes", host, "--kv-disk-bytes", disk, should_pass=False)
+        assert "KV host payload bytes" in failed.stderr and not output.exists()
+    assert not list(work.glob(".palw-job-*"))
     first, second = products["records"]
     assert first["input_ids"] != second["input_ids"] and first["work"]["ticket"] != second["work"]["ticket"]
     if ticket_tiles:
