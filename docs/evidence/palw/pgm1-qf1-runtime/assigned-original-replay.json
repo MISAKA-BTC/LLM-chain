@@ -1,0 +1,43 @@
+{
+  "scope": "Local QF1 CPU producer and independent CPU replay, fixed external context, strict equality boundary",
+  "input_ids": [
+    151644
+  ],
+  "output_ids": [
+    101902
+  ],
+  "readout_z": "7396ec964142b5fde93a75e6d3d6cf5e97a84b33936121bb1d1f308d1ce98afe84c688db035c4a798e3d385621c4811129b60b86441fcac56f05f56a9d877adc",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "expected_ticket_source": "external-trace-context.json",
+  "backend": "cpu",
+  "weight_budget_bytes": 67108864,
+  "reference_result": {
+    "input_positions": 1,
+    "answer_count": 1,
+    "stop": "Limit",
+    "processed_positions": 1,
+    "readout_chunks": 75,
+    "planned_body_tiles": 19783,
+    "trace_count": 19862,
+    "roots": [
+      "3423f0d9561c7a30e0ebba7e383d4090cd8bbbb180a499cba82af06b3fcea04f61a89676e0c59e76c6d882fa41e01691c90c2a89064bb2e94e26e5ab94f77db3",
+      "fb0190c65ef1df36af4679165e97b12a0795f7e9eb4c1934478bbff07b4f90d72c8123a886bf0dd078c6ccf4a4641c31dca3ba404999d11033d186d9c492577a",
+      "dcf3b471b99ec7aca41c18332d5c72c273d1fa054dd7751f2613db256830db4027ed96aba1a28675cb24c37d893650ac7b0df2b04d618c1195ec951c3e8e5169",
+      "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12"
+    ],
+    "ticket_hex": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "checked_assignment": {
+      "expected_attempt": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "expected_ticket": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+      "fixed_target": "008143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13"
+    },
+    "ticket_meets_target": false,
+    "full_replay_compared": true,
+    "generation_limit_from_plan": 1,
+    "generation_limit_in_producer_report": true
+  },
+  "refused": [
+    "self-consistent changed target and winning verdict against assigned threshold",
+    "unscored producer paired with scored replay"
+  ]
+}

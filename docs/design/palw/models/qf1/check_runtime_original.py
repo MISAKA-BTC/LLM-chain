@@ -12,7 +12,27 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check_report(report, prompt, geometry):
+def check_assignment(trace, attempt, ticket, expected_attempt, expected_ticket, fixed_target):
+    for observed, pinned, label in ((attempt, expected_attempt, "attempt"), (ticket, expected_ticket, "Ticket")):
+        if pinned is not None:
+            require(observed.hex() == pinned.lower(), f"{label} differs from assignment")
+    scored = "fixed_target_decimal" in trace
+    require(scored == ("ticket_meets_target" in trace), "incomplete Ticket comparison")
+    if fixed_target is not None:
+        raw = bytes.fromhex(fixed_target)
+        require(len(raw) == 33 and raw.hex() == fixed_target.lower(), "expected a 33-byte big-endian target")
+        threshold = int.from_bytes(raw, "big")
+        require(threshold <= 1 << 256 and trace.get("fixed_target_decimal") == str(threshold),
+                "fixed target differs from assignment")
+    if scored:
+        decimal = trace["fixed_target_decimal"]
+        require(isinstance(decimal, str) and decimal.isascii() and decimal.isdecimal() and len(decimal) <= 78,
+                "invalid decimal target")
+        theta = int(decimal)
+        require(str(theta) == decimal and trace["ticket_meets_target"] is q.is_winner(ticket, theta), "Ticket comparison")
+
+
+def check_report(report, prompt, geometry, *, expected_attempt=None, expected_ticket=None, fixed_target=None):
     trace = report["trace"]
     answer = report["output_ids"]
     steps = len(answer)
@@ -39,10 +59,9 @@ def check_report(report, prompt, geometry):
     trace_count = verify["body_tiles"] + steps + chunks + 3
     require(verify["trace_leaves"] == trace_count == trace["trace_count"], "TRACE count")
     ticket = q.ticket(attempt, [len(prompt), steps, 1, trace_count], roots)
-    require(ticket == bytes(trace["ticket"]), "Ticket")
-    if "fixed_target_decimal" in trace:
-        winner = q.is_winner(ticket, int(trace["fixed_target_decimal"]))
-        require(trace["ticket_meets_target"] is winner, "Ticket comparison")
+    encoded = trace["ticket"]
+    require(isinstance(encoded, list) and len(encoded) == 32 and ticket == bytes(q.uint(v, 8) for v in encoded), "Ticket")
+    check_assignment(trace, attempt, ticket, expected_attempt, expected_ticket, fixed_target)
     return {"input_positions": len(prompt), "answer_count": steps, "stop": report["stop"],
             "processed_positions": schedule["processed_positions"], "readout_chunks": chunks,
             "planned_body_tiles": verify["body_tiles"], "trace_count": trace_count,
@@ -55,20 +74,30 @@ def main():
     parser.add_argument("original", type=Path)
     parser.add_argument("plan", type=Path, help="plan with --verify-answer-length set to the actual output count")
     parser.add_argument("--replay", type=Path, help="full trace --verify-original report")
+    parser.add_argument("--attempt", help="independently assigned 32-byte attempt in hex")
+    parser.add_argument("--ticket", help="expected 32-byte Original Ticket in hex")
+    parser.add_argument("--fixed-target", help="independently assigned 33-byte big-endian target in hex")
     args = parser.parse_args()
+    pins = dict(expected_attempt=args.attempt, expected_ticket=args.ticket, fixed_target=args.fixed_target)
     prompt, original, plan = (json.loads(path.read_bytes()) for path in (args.prompt, args.original, args.plan))
     require(original["trace"]["complete_replay"] is False, "expected producer report")
-    result = check_report(original, prompt, plan)
+    result = check_report(original, prompt, plan, **pins)
     if args.replay:
         replay = json.loads(args.replay.read_bytes())
         require(replay["trace"]["complete_replay"] is True, "expected full Original replay")
-        require(result == check_report(replay, prompt, plan), "different replay commitments")
+        require(result == check_report(replay, prompt, plan, **pins), "different replay commitments")
         for key in ("artifact_root", "class", "local_descriptor", "layout_digest", "graph_ir_root",
                     "tokenizer", "output_ids", "readout_z"):
             require(original[key] == replay[key], f"replay differs at {key}")
-        for key in ("attempt", "job", "context_digest", "fixed_target_decimal"):
+        require(original["trace"].get("fixed_target_decimal") == replay["trace"].get("fixed_target_decimal"),
+                "replay differs at fixed_target_decimal")
+        for key in ("attempt", "job", "context_digest"):
             if key in original["trace"]:
                 require(original["trace"][key] == replay["trace"].get(key), f"replay differs at {key}")
+    if any(value is not None for value in pins.values()):
+        result["checked_assignment"] = {name: value.lower() for name, value in pins.items() if value is not None}
+    if "ticket_meets_target" in original["trace"]:
+        result["ticket_meets_target"] = original["trace"]["ticket_meets_target"]
     result["full_replay_compared"] = args.replay is not None
     result["generation_limit_from_plan"] = plan["generation_limit"]
     result["generation_limit_in_producer_report"] = "decode_limit" in original

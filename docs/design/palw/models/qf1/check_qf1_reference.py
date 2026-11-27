@@ -11,6 +11,7 @@ import sys
 
 sys.dont_write_bytecode = True
 import qf1_reference as q
+from check_runtime_original import check_assignment
 
 HERE = Path(__file__).resolve().parent
 
@@ -133,6 +134,22 @@ def main() -> int:
     check("full-width target boundary", not q.is_winner(t, 0) and q.is_winner(t, 1 << 256))
     rejected("target too wide rejected", lambda: q.is_winner(t, (1 << 256) + 1))
     rejected("bool target rejected", lambda: q.is_winner(t, True))
+    exact = {"fixed_target_decimal": str(number), "ticket_meets_target": False}
+    pins = (bytes(32).hex(), t.hex(), number.to_bytes(33, "big").hex())
+    check_assignment(exact, bytes(32), t, *pins)
+    invalid_reports = {
+        "unassigned threshold": {"fixed_target_decimal": str(number + 1), "ticket_meets_target": True},
+        "missing verdict": {"fixed_target_decimal": str(number)},
+        "missing threshold": {"ticket_meets_target": False},
+        "missing assigned comparison": {},
+    }
+    for name, changed in invalid_reports.items():
+        rejected(name, lambda: check_assignment(changed, bytes(32), t, *pins))
+    leading_zero = dict(exact, fixed_target_decimal="0" + str(number))
+    rejected("noncanonical unpinned decimal target",
+             lambda: check_assignment(leading_zero, bytes(32), t, None, None, None))
+    rejected("wrong assigned attempt", lambda: check_assignment(exact, bytes(32), t, "ff" * 32, pins[1], pins[2]))
+    rejected("wrong assigned Ticket", lambda: check_assignment(exact, bytes(32), t, pins[0], "00" * 32, pins[2]))
     check("attempt context is length-delimited", q.attempt(b"ab", b"c") != q.attempt(b"a", b"bc"))
 
     vectors = json.loads((HERE / "conformance-vectors.json").read_text())
