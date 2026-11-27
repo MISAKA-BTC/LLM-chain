@@ -385,6 +385,8 @@ if __name__ == "__main__":
                                                                   *pins, args.evidence, directory, answer_lengths)
         if args.assigned_panel:
             result["panel_record"] = 0
+            if "panel" in result.get("needed_from", []) or "panel" in result.get("needed_from_either", []):
+                result["panel_open_coordinates"] = ["0," + result["coordinate"].split(",", 1)[1]]
         print(json.dumps(result, indent=2))
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

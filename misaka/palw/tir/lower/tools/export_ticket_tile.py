@@ -7,8 +7,8 @@ import os
 import tempfile
 from pathlib import Path
 
-from decoder_report import DecoderReport, selected_report
-from check_decoder_work import digest, require, trace_records, decoder_bytes
+from decoder_report import DecoderReport, panel_report, selected_report
+from check_decoder_work import digest, require, same_json, trace_records, decoder_bytes
 
 
 def work_paths(kind, count, targets, records):
@@ -242,16 +242,16 @@ def export_record_tiles(replay, record, claim=None):
 
 
 def matching_claim_records(panel, claim, record):
-    require(panel["decoder_spec"] == claim["decoder_spec"], "claim decoder differs from Panel")
+    require(same_json(panel["decoder_spec"], claim["decoder_spec"]), "claim decoder differs from Panel")
     require(0 <= record < min(len(panel["records"]), len(claim["records"])), "unknown claim record")
     a, b = panel["records"][record], claim["records"][record]
-    require(a["attempt"] == b["attempt"] and a["input_ids"] == b["input_ids"], "claim attempt or input differs from Panel")
+    require(a["attempt"] == b["attempt"] and same_json(a["input_ids"], b["input_ids"]), "claim attempt or input differs from Panel")
     return a, b
 
 
 def check_claim_position(a, b, pos):
     require(0 <= pos < min(len(a["trace_positions"]), len(b["trace_positions"])), "unknown claim position")
-    require(a["trace_positions"][pos] == b["trace_positions"][pos], "claim position commitment differs from Panel")
+    require(same_json(a["trace_positions"][pos], b["trace_positions"][pos]), "claim position commitment differs from Panel")
 
 
 def opening_for_claim(panel, claim):
@@ -305,6 +305,7 @@ if __name__ == "__main__":
     parser.add_argument("opening", type=Path)
     parser.add_argument("--coordinate", help="select RECORD,POSITION,INDEX in a multiple-opening report")
     parser.add_argument("--claim-report", type=Path, help="use the disputed report’s work paths at a matching Panel position")
+    parser.add_argument("--assigned-panel", action="store_true", help="take openings from a singleton Panel replay for the specified original claim record")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--readout", type=Path, help="open the matching decision and lanes from the raw Readout file")
     mode.add_argument("--record-tiles", type=int, metavar="RECORD", help="pack all reported tiles for a record into one history opening set")
@@ -317,7 +318,15 @@ if __name__ == "__main__":
         record = args.end if args.end is not None else args.record_tiles
         if args.coordinate is not None and record is None:
             record = int(args.coordinate.split(",", 1)[0])
-        if args.logit_program and record is None:
+        claim = None
+        if args.assigned_panel:
+            require(args.claim_report is not None and (args.coordinate is not None or args.record_tiles is not None),
+                    "--assigned-panel requires --claim-report and a claim coordinate or record tile set")
+            require(args.end is None and args.logit_program is None and args.readout is None and not args.execution_token,
+                    "--assigned-panel applies to numerical tiles and decision tokens")
+            claim = selected_report(args.claim_report, record)
+            replay = panel_report(args.replay, record, assigned=True)
+        elif args.logit_program and record is None:
             replay = DecoderReport(args.replay).read_metadata()
         else:
             replay, answer_lengths = load_opening_report(args.replay, record, args.readout)
@@ -328,9 +337,13 @@ if __name__ == "__main__":
         if args.claim_report and args.record_tiles is None:
             require(not (args.logit_program or args.end is not None or args.readout or args.execution_token),
                     "--claim-report applies to numerical tiles and decision tokens")
-            replay = opening_for_claim(replay, selected_report(args.claim_report, replay["trace_opening"]["record"]))
+            if claim is None:
+                claim = selected_report(args.claim_report, replay["trace_opening"]["record"])
+            replay = opening_for_claim(replay, claim)
         if args.record_tiles is not None:
-            data = export_record_tiles(replay, args.record_tiles, selected_report(args.claim_report, args.record_tiles) if args.claim_report else None)
+            if args.claim_report and claim is None:
+                claim = selected_report(args.claim_report, args.record_tiles)
+            data = export_record_tiles(replay, args.record_tiles, claim)
         elif args.logit_program:
             data = export_logit_program(replay, args.logit_program)
         elif args.decision_token:

@@ -568,6 +568,8 @@ palw-tir-generate "$artifact" --attempt-frame "$frame" --expect-decoder "$digest
 
 割り当てた 1 件の Panel レポートを元のバッチと直接照合するには、`localize_decoder_trace.py` または `check_decoder_decision_dispute.py prepare` に `--assigned-panel --record N` を渡す。N は元の claim 番号で、Panel 側で追加タイルを取得するときの番号は 0。Readout もそれぞれのファイルの対応位置から検査する。SmolLM2-360M の 32 件目で 8 判断・各 960 lane の一致を確認した。別の改変例では Panel の開示を claim に対応付け、位置 101・lane 0 の差（-199828 と -199827）をモデルなしで検出した。[照合記録](../../../evidence/palw/pgm1-common-runtime/assigned-panel-readout-360m.json)・[Court で再検査できる資料](../../../evidence/palw/pgm1-common-runtime/assigned-panel-readout-360m.zip)
 
+位置や Readout の照合、または生成判断の検査で単独 Panel に追加開示を依頼できる場合は、結果の `panel_open_coordinates` を worker の `--open-trace-tile` に渡す。取得後は、`export_ticket_tile.py panel.json tile.bin --assigned-panel --claim-report claim.json --coordinate N,POSITION,INDEX` で元の claim の Ticket に対応する開示を作成できる。生成判断の Answer 開示には `--decision-token` を追加し、履歴用の複数タイルは `--record-tiles N` でまとめる。対象 attempt・入力・位置 commitment が一致することを確認してから元の claim の経路を使用する。上記 360M の座標 `31,101,8960` を再出力した 1,807 B は保存済みの反証資料とバイト単位で一致した。
+
 ### BFT モデル審査担当に渡せる実測値
 
 審査担当が候補の技術試験を手元で繰り返すには、固定済み HEX64 decoder digest と artifact、tokenizer、入力フレーム、ジョブを次の共通コマンドに渡す。CPU で四 Root・Ticket と Readout を生成し、別プロセスが指定重み予算で全面再実行する。独立 codec が両方の結果を照合し、モデル非保有の検査器が先頭ジョブの初回判断の Readout タイルを検査する。Metal を指定した場合は実際の GPU 処理を少なくとも 1 件要求する。出力 JSON は試験したモデル、実行ファイル、実入力をハッシュで特定する。

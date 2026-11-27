@@ -181,6 +181,8 @@ if __name__ == "__main__":
             result = inspect(args, Path(temp))
             if args.assigned_panel:
                 result["panel_record"] = 0
+                if "panel" in result.get("opening_sources", []):
+                    result["panel_open_coordinates"] = ["0," + coord.split(",", 1)[1] for coord in result["missing"]]
             print(json.dumps(result, indent=2))
     except (ValueError, TypeError, IndexError, KeyError, OSError, struct.error, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

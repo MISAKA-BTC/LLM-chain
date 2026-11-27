@@ -168,9 +168,25 @@ def check_greedy_fixture(binaries, work, artifact, products, generate, replay_ar
     assigned = work / "assigned-decision.zip"
     assert subprocess.run([*args, "--record", "1", "--assigned-panel", "--evidence", assigned], capture_output=True).returncode == 1
     assert not assigned.exists()
+    replay_path.write_text(json.dumps(dict(multi, records=[rec], trace_openings=[])))
+    need = json.loads(subprocess.check_output([*args, "--record", "1", "--assigned-panel", "--coordinates"]))
+    assert need["missing"] == [f"1,{position},{tile}"] and need["panel_open_coordinates"] == [f"0,{position},{tile}"]
     replay_path.write_text(json.dumps(dict(multi, records=[rec], trace_openings=[o for o in multi["trace_openings"] if o["record"] == 0])))
     assert json.loads(subprocess.check_output([*args, "--record", "1", "--assigned-panel", "--evidence", assigned]))["court_exit"] == 2
     assert subprocess.run([assigned if item == bundle else item for item in offline], capture_output=True).returncode == 2
+    from export_ticket_tile import export_record_tiles
+    packed = work / "assigned-tiles.bin"
+    exporter = [sys.executable, "-B", Path(__file__).with_name("export_ticket_tile.py"), replay_path]
+    selectors = ["--assigned-panel", "--claim-report", disputed_path]
+    subprocess.run([*exporter, packed, *selectors, "--record-tiles", "1"], check=True)
+    assert packed.read_bytes() == export_record_tiles(multi, 0, disputed)
+    for extension, expected in (([], export(reanchored)), (["--decision-token"], export_position_token(reanchored, decision=True))):
+        output = work / ("assigned-answer.bin" if extension else "assigned-tile.bin")
+        subprocess.run([*exporter, output, *selectors, "--coordinate", f"1,{position},{tile}", *extension], check=True)
+        assert output.read_bytes() == expected
+    wrong = work / "wrong-assignment.bin"
+    assert subprocess.run([*exporter, wrong, *selectors, "--coordinate", f"0,{position},{tile}"], capture_output=True).returncode == 1
+    assert not wrong.exists()
     replay_path.write_text(json.dumps(multi))
     disputed_path.write_text(json.dumps(disputed))
     unchanged = bundle.read_bytes()
@@ -190,7 +206,7 @@ def check_greedy_fixture(binaries, work, artifact, products, generate, replay_ar
     assert missing["missing"] == [coords[1]] and missing["opening_sources"] == ["claim"]
     assert subprocess.run(direct_args, capture_output=True).returncode == 1
     disputed_path.write_text(json.dumps(disputed))
-    for field in ("attempt", "input_ids", "trace_positions"):
+    for field in ("attempt", "input_ids", "trace_positions", "position_type"):
         invalid = deepcopy(disputed)
         item = invalid["records"][0]
         if field == "trace_positions":
