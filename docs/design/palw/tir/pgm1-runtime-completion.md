@@ -36,6 +36,8 @@ QF1 の残差スケールをタイル別にした composite 候補は別 class �
 
 SmolLM2-135M と日本語 Mixtral の候補ごとに、元の HF revision・重み・tokenizer・PALW artifact、正規 descriptor、生成・停止・Readout 座標を固定した。資料は取得元の JSON とその SHA-256、CPU 生成・Metal Panel の観測、Court の局所検査、32 試行の時間・資源・Readout 比較を含む。短答 3 問を各 2 challenge で評価した整数版の正答は SmolLM2 が 4/6、日本語 Mixtral が 0/6 で、同じ入力を使った FP32 版の正答数もそれぞれ 4/6、0/6 だった。未知の試行の予測可能性、妥当な Ticket を得る最小費用、対象ネットワークでの BaseCompatible 判定は UNKNOWN とした。[SmolLM2 の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense.json)・[日本語 Mixtral の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-moe.json)
 
+別サイズの SmolLM2-360M も同じ資料生成経路で処理した。artifact・実行仕様・固定 target 付き試行は 360M 自身のものを照合し、同じ質問の整数版と FP32 版は両方 4/6。32 試行の連続運転・Readout ペア比較は 360M の測定資料が揃うまで UNKNOWN とする。[SmolLM2-360M の審査資料](../../../evidence/palw/pgm1-common-runtime/runtime-review-dense-360m.json)
+
 共通 worker の候補試験を実行した後、次のコマンドでローカル測定を対象へ結び付ける。品質、連続運転、Readout 比較の各入力は任意で、省略した測定は UNKNOWN となる。descriptor の正規バイト列・フレーム・生成規則を再構成し、測定資料間の識別子、短答の採点、同じ試行の出力と Ticket、Readout ペア数を照合する。
 
 ```sh
