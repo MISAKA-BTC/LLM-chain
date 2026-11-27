@@ -2,6 +2,7 @@
 //! A committed producer location identifies a value; accepting its intended Qwen
 //! semantics requires the separate lowering/instance assessment.
 pub mod cost_review;
+pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillUsage, kv_spill_capacity};
 mod trace;
 use super::{TirArtifactV1, memory, positive_court::greedy_index};
 use crate::{NoSink, NodeValue, Slice, StepSink, TirExecutor};
@@ -23,6 +24,7 @@ pub struct LocalInstance<'a> {
     readout: ReadoutBinding,
     identity: Identity,
     trace_spool_bytes: usize,
+    kv_spill: Option<(u64, u64)>,
     work_model: OnceLock<Result<WorkModel, String>>,
 }
 
@@ -89,6 +91,7 @@ impl<'a> LocalInstance<'a> {
             readout,
             identity: Identity { descriptor, inventory, class: class_id, tokenizer: class.tokenizer_id },
             trace_spool_bytes: 1 << 30,
+            kv_spill: None,
             work_model,
         })
     }
@@ -100,6 +103,15 @@ impl<'a> LocalInstance<'a> {
             return Err("invalid QF1 trace spool byte budget".into());
         }
         self.trace_spool_bytes = bytes;
+        Ok(self)
+    }
+
+    /// Keep the current occurrence's KV windows in memory and the complete history in private scratch.
+    pub fn with_kv_spill(mut self, host_payload_bytes: u64, disk_bytes: u64) -> Result<Self, String> {
+        if host_payload_bytes == 0 || disk_bytes == 0 {
+            return Err("KV spill budgets must be positive".into());
+        }
+        self.kv_spill = Some((host_payload_bytes, disk_bytes));
         Ok(self)
     }
 
@@ -190,7 +202,17 @@ impl<'a> LocalInstance<'a> {
             kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_root_v1(prompt).map_err(|e| e.to_string())?;
         self.space.leaf_count_capped(&ctx, max_leaves).map_err(|e| e.to_string())?;
         let plan = self.artifact.plan();
-        let need = memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?;
+        let need = match (self.kv_spill, verified_prefix) {
+            (Some(_), None) => memory::qf1_spilled_executor_storage_need(&self.space, plan, &ctx)?,
+            (Some(_), Some(_)) => {
+                // The imported checkpoint is materialized during migration to the private KV file.
+                let kv = kv_spill_capacity(plan, len + limit - 1).map_err(|e| e.to_string())?;
+                memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?
+                    .checked_add(kv.host_payload_bytes)
+                    .ok_or("QF1 checkpoint import reservation overflow")?
+            }
+            (None, _) => memory::tir_executor_storage_need_v1(&self.space, plan, &ctx)?,
+        };
         // One position of i16 rows + chunk records (including Vec growth),
         // compression scratch, and the canonical token result.
         let row_bytes = (2 * ROLES * WIDTH) as u64;
@@ -221,9 +243,14 @@ impl<'a> LocalInstance<'a> {
         if let Some(state) = verified_prefix {
             exec.import_state(state).map_err(|e| e.to_string())?;
         }
+        let mut pager = self
+            .kv_spill
+            .map(|(host, disk)| crate::exec::kv_spill::KvSpill::open(&mut exec, len + limit - 1, host, disk))
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let mut token = last;
         for &id in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")? {
-            trace::step(&mut exec, id, &mut NoSink, false, trace.as_deref_mut())?;
+            trace::step(&mut exec, pager.as_mut(), id, &mut NoSink, false, trace.as_deref_mut())?;
         }
         let mut sink = Prediction {
             argmax: self.readout.argmax(),
@@ -237,7 +264,7 @@ impl<'a> LocalInstance<'a> {
         loop {
             sink.next = 0;
             sink.selected = None;
-            trace::step(&mut exec, token, &mut sink, true, trace.as_deref_mut())?;
+            trace::step(&mut exec, pager.as_mut(), token, &mut sink, true, trace.as_deref_mut())?;
             if sink.next != ROLES {
                 return Err("QF1 incomplete producer sequence".into());
             }
@@ -269,6 +296,7 @@ impl<'a> LocalInstance<'a> {
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
         let answer = LocalAnswer { tokens, stop, processed_positions: exec.pos(), z };
         if let Some(trace) = trace {
+            trace.kv_spill = pager.map(|p| p.usage);
             trace.resolve_length(self, answer.tokens.len() as u32, max_leaves)?;
             trace.end(&answer, &chunks)?;
         }

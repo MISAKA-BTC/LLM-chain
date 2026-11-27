@@ -88,6 +88,7 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
     let ctx = palw_tir_job_context_v1(&facts, (prompt, limit));
     let shape = space.job_shape(&ctx)?;
     let exec = misaka_palw_tir_exec::TirPlan::compile(&file.program)?;
+    let kv_placement = misaka_palw_tir_exec::node::qf1::kv_spill_capacity(&exec, shape.positions)?;
     let body = body_spool_bytes(&space, prompt, limit)?;
     let tiles = space.running_commit_tiles(&shape, shape.positions);
     let chunks = palw_qf1::readout_chunks::record_count(limit)?;
@@ -111,6 +112,9 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
             "scope":"qf1_original_capacity","payload_authenticated":false,"input_positions":prompt,"generation_limit":limit,
             "max_positions":shape.positions,"weight_budget_bytes":budget,"weight_floor_bytes":placement.floor_bytes,
             "weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
+            "kv_spill_executor_quote_bytes":misaka_palw_tir_exec::node::memory::qf1_spilled_executor_storage_need(&space,&exec,&ctx)?,
+            "kv_spill_host_payload_bytes":kv_placement.host_payload_bytes,"kv_spill_disk_bytes":kv_placement.disk_bytes,
+            "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
             "logical_history_bytes":kv,"body_spool_bytes":body,"max_trace_leaves":u64::try_from(tiles)?+u64::from(chunks)+u64::from(limit)+3,
             "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
         })
@@ -118,7 +122,15 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64) -> Result<()> {
     Ok(())
 }
 
-fn replay(path: &Path, input: &Path, limit: u32, cap: u64, weight_budget: Option<u64>, trace: bool) -> Result<()> {
+fn replay(
+    path: &Path,
+    input: &Path,
+    limit: u32,
+    cap: u64,
+    weight_budget: Option<u64>,
+    trace: bool,
+    kv: Option<(u64, u64)>,
+) -> Result<()> {
     use misaka_palw_tir_exec::node::TirResidencyPolicyV1;
     let policy = match weight_budget {
         Some(0) => return Err("weight budget must be positive".into()),
@@ -127,7 +139,10 @@ fn replay(path: &Path, input: &Path, limit: u32, cap: u64, weight_budget: Option
     };
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
-    let local = bind(&a)?;
+    let mut local = bind(&a)?;
+    if let Some((host, disk)) = kv {
+        local = local.with_kv_spill(host, disk)?;
+    }
     let class = a.class()?;
     let ids: Vec<u32> = serde_json::from_slice(&fs::read(input)?)?;
     let id = local.identity();
@@ -142,7 +157,8 @@ fn replay(path: &Path, input: &Path, limit: u32, cap: u64, weight_budget: Option
             return Err("local trace opening failed verification".into());
         }
         let spool = run.spool.ok_or("missing producer spool measurements")?;
-        let trace_result = json!({"spool_reserved_bytes":spool.reserved_bytes,"spool_written_bytes":spool.written_bytes,"spool_file_backed":spool.file_backed,"roots": run.roots.map(|r| Hash64::from_bytes(r.digest).to_string()), "ticket":run.ticket});
+        let kv_io=run.kv_spill.map(|u|json!({"read_bytes":u.read_bytes,"written_bytes":u.written_bytes,"verified_rows":u.verified_rows,"disk_reserved_bytes":u.capacity.disk_bytes,"host_payload_quote_bytes":u.capacity.host_payload_bytes}));
+        let trace_result = json!({"kv_io":kv_io,"spool_reserved_bytes":spool.reserved_bytes,"spool_written_bytes":spool.written_bytes,"spool_file_backed":spool.file_backed,"roots": run.roots.map(|r| Hash64::from_bytes(r.digest).to_string()), "ticket":run.ticket});
         (run.answer, Some(trace_result))
     } else {
         (local.replay(&ids, limit, cap, job, [0; 32])?, None)
@@ -161,7 +177,7 @@ fn replay(path: &Path, input: &Path, limit: u32, cap: u64, weight_budget: Option
         serde_json::to_string_pretty(&json!({
             "open_ms":open_millis,"execution_ms":exec_millis,"weight_store":weights,
             "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
-            "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
+            "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
             "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
             "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
             "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
@@ -321,22 +337,27 @@ fn main() -> Result<()> {
         [cmd, parent, section, input, limit] if cmd == "replay-tiles" => tiles(parent, section, Some((input, limit.parse()?))),
         [cmd, file, prompt, limit, budget] if cmd == "plan" => plan(Path::new(file), prompt.parse()?, limit.parse()?, budget.parse()?),
         [cmd, file, ids, limit, cap] if cmd == "replay" => {
-            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false)
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, None, false, None)
         }
-        [cmd, file, ids, limit, cap, bytes, backend] if cmd == "trace" => {
+        [cmd, file, ids, limit, cap, bytes, backend, kv_args @ ..] if cmd == "trace" => {
             match backend.as_str() {
                 "metal" => misaka_palw_sdk::lineages::tir::set_tir_metal_v1(true)?,
                 "cpu" => (),
                 _ => return Err("backend must be cpu or metal".into()),
             }
             let budget = if bytes == "mapped" { None } else { Some(bytes.parse()?) };
-            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, true)
+            let kv = match kv_args {
+                [] => None,
+                [host,disk] => Some((host.parse()?,disk.parse()?)),
+                _ => return Err("KV spill requires host payload bytes and disk bytes".into())
+            };
+            replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, true,kv)
         }
         _ => Err(concat!(
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )

@@ -20,6 +20,7 @@ pub use spool::TraceSpoolUsage;
 pub struct LocalTrace {
     /// Transient body storage used by an Original. Known-length replay writes directly to its tree.
     pub spool: Option<TraceSpoolUsage>,
+    pub kv_spill: Option<super::KvSpillUsage>,
     pub answer: LocalAnswer,
     pub roots: [TreeRoot; 4],
     pub ticket: [u8; 32],
@@ -124,6 +125,7 @@ pub(super) struct Trace {
     spool_plan: Option<SpoolPlan>,
     buffered: Option<BodySpool>,
     spool_usage: Option<TraceSpoolUsage>,
+    pub(super) kv_spill: Option<super::KvSpillUsage>,
     stop_record: Vec<u8>,
     final_chunk_record: Vec<u8>,
     next: u64,
@@ -172,6 +174,7 @@ impl Trace {
             spool_plan: None,
             buffered: None,
             spool_usage: None,
+            kv_spill: None,
             stop_record: Vec::new(),
             final_chunk_record: Vec::new(),
             next: 0,
@@ -370,7 +373,7 @@ impl Trace {
             TraceOpening { index: self.layout.count - 2, record: self.final_chunk_record, siblings: chunk_path },
             TraceOpening { index: self.layout.count - 1, record: self.record, siblings: end_path },
         ];
-        Ok(LocalTrace { spool: self.spool_usage, answer, roots, ticket, opening, stop_opening, end_openings })
+        Ok(LocalTrace { kv_spill: self.kv_spill, spool: self.spool_usage, answer, roots, ticket, opening, stop_opening, end_openings })
     }
 }
 
@@ -392,16 +395,17 @@ impl StepSink for Observed<'_> {
 
 pub(super) fn step(
     exec: &mut TirExecutor<'_>,
+    mut pager: Option<&mut crate::exec::kv_spill::KvSpill>,
     id: u32,
     sink: &mut dyn StepSink,
     post: bool,
     trace: Option<&mut Trace>,
 ) -> Result<(), String> {
-    let result = if let Some(trace) = trace {
-        let pos = exec.pos();
-        exec.step_opt(id, &mut Observed { pos, trace, inner: sink }, post)
-    } else {
-        exec.step_opt(id, sink, post)
+    let pos = exec.pos();
+    let mut run = |sink: &mut dyn StepSink| match pager {
+        Some(ref mut pager) => pager.step(exec, id, sink, post),
+        None => exec.step_opt(id, sink, post),
     };
+    let result = if let Some(trace) = trace { run(&mut Observed { pos, trace, inner: sink }) } else { run(sink) };
     result.map_err(|e| e.to_string())
 }

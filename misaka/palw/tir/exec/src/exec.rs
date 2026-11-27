@@ -9,6 +9,9 @@
 //! its output is a view of the rows; rows that fall out of the window are compacted away only when
 //! the dead prefix outgrows the live window (amortised one row per step), never per step.
 
+#[cfg(feature = "node")]
+pub(crate) mod kv_spill;
+
 use misaka_palw_tir::program::{StateKind, TirProgramV1};
 use misaka_palw_tir::{DType, Dim, Prim, Ref, RunState, Tensor, TirError, TirErrorKind, TirResult};
 
@@ -680,14 +683,19 @@ impl<'a> TirExecutor<'a> {
                         return Err(TirError::new(TirErrorKind::Position, "a history of the wrong length"));
                     }
                     let h = &mut run.hist[k];
-                    let mut all = Vec::with_capacity(rows * h.row);
-                    for r in st.hist.get(&key).into_iter().flatten() {
-                        if r.dtype != inst.dtype || r.shape != inst.shape || r.data.iter().any(|v| !inst.dtype.contains(*v)) {
-                            return Err(bad("a history row of the wrong type"));
+                    let elements = rows.checked_mul(h.row).ok_or_else(|| bad("history shape exceeds address space"))?;
+                    h.data = crate::with_dtype!(inst.dtype, T => {
+                        let mut values = Vec::new();
+                        values.try_reserve_exact(elements).map_err(|_| bad("cannot allocate checkpoint history"))?;
+                        for row in st.hist.get(&key).into_iter().flatten() {
+                            if row.dtype != inst.dtype || row.shape != inst.shape || row.data.len() != h.row
+                                || row.data.iter().any(|v| !inst.dtype.contains(*v)) {
+                                return Err(bad("a history row of the wrong type"));
+                            }
+                            values.extend(row.data.iter().map(|v| T::from_i128(*v)));
                         }
-                        all.extend_from_slice(&r.data);
-                    }
-                    h.data = Buf::from_i128s(inst.dtype, &all);
+                        T::into_buf(values)
+                    });
                     h.rows = rows;
                 }
             }
@@ -1271,11 +1279,11 @@ impl<'a> TirExecutor<'a> {
                 }
                 StateKind::Hist { .. } => {
                     let h = &self.run.hist[k];
-                    let all = h.data.to_i128s();
+                    let all = h.data.slice();
                     let rows = (0..h.rows)
                         .map(|r| {
                             let at = (h.start + r) * h.row;
-                            Tensor { dtype: inst.dtype, shape: inst.shape.clone(), data: all[at..at + h.row].to_vec() }
+                            Tensor { dtype: inst.dtype, shape: inst.shape.clone(), data: all.sub(at, h.row).to_i128s() }
                         })
                         .collect();
                     st.hist.insert(key, rows);
@@ -1300,48 +1308,7 @@ impl<'a> TirExecutor<'a> {
                 })
             });
         }
-        let p: &TirProgramV1 = &self.plan.program;
-        if st.pos >= p.history_bound {
-            return Err(TirError::new(TirErrorKind::Position, "position ≥ history_bound"));
-        }
-        let mut run = self.initial_run_bufs()?;
-        run.pos = st.pos;
-        run.tail_rows = self.run.tail_rows;
-        let bad = |what: &str| TirError::new(TirErrorKind::Operand, what.to_string());
-        for (k, inst) in self.plan.instances.iter().enumerate() {
-            let key = (inst.state, inst.layer);
-            match inst.kind {
-                StateKind::Fixed { lo, hi } => {
-                    if let Some(t) = st.fixed.get(&key) {
-                        if t.dtype != inst.dtype || t.shape != inst.shape || t.data.len() != numel(&inst.shape) {
-                            return Err(bad("a Fixed state of the wrong type"));
-                        }
-                        if t.data.iter().any(|v| *v < lo as i128 || *v > hi as i128) {
-                            return Err(bad("a Fixed state value outside [lo, hi]"));
-                        }
-                        run.fixed[k] = Buf::from_i128s(inst.dtype, &t.data);
-                    }
-                }
-                StateKind::Hist { window } => {
-                    let rows = st.hist.get(&key).map(|r| r.len()).unwrap_or(0);
-                    if rows != (st.pos as usize).min(window as usize - 1) {
-                        return Err(TirError::new(TirErrorKind::Position, "a history of the wrong length"));
-                    }
-                    let h = &mut run.hist[k];
-                    let mut all = Vec::with_capacity(rows * h.row);
-                    for r in st.hist.get(&key).into_iter().flatten() {
-                        if r.dtype != inst.dtype || r.shape != inst.shape || r.data.iter().any(|v| !inst.dtype.contains(*v)) {
-                            return Err(bad("a history row of the wrong type"));
-                        }
-                        all.extend_from_slice(&r.data);
-                    }
-                    h.data = Buf::from_i128s(inst.dtype, &all);
-                    h.rows = rows;
-                }
-            }
-        }
-        self.run = run;
-        Ok(())
+        self.import_cell_state(st, &|_, _| true)
     }
 }
 

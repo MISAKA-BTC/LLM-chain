@@ -24,12 +24,17 @@ pub(super) fn artifact(path: &Path) -> (TirArtifactV1, u16) {
 }
 
 fn prediction_artifact(path: &Path, project_logits: bool) -> (TirArtifactV1, u16) {
+    build_prediction_artifact(path, project_logits, false)
+}
+
+fn build_prediction_artifact(path: &Path, project_logits: bool, history: bool) -> (TirArtifactV1, u16) {
     let mut p = ProgramBuilder::new(VOCAB, HISTORY_BOUND_V1_SMALL);
     let table = p.param("token_increment", DType::I16, &[VOCAB], false);
     let signs = p.param("logit_sign", DType::I8, &[VOCAB], false);
     let projection = project_logits.then(|| p.param("selection_rows", DType::I8, &[8, WIDTH as u32], false));
     let lanes = p.konst(DType::I8, &[WIDTH as u32], &(0..WIDTH).map(|i| (i % 7) as i128 - 3).collect::<Vec<_>>());
     let acc = p.fixed_state("prefix_sum", DType::I16, &[], -32767, 32767, false);
+    let kv = history.then(|| p.hist_state("fixture_kv", DType::I16, &[4], 2, true));
     let one = p.scalar(DType::I16, 1);
     let five = p.scalar(DType::I16, 5);
     let mut pre = p.block("prefill", vec![]);
@@ -43,6 +48,11 @@ fn prediction_artifact(path: &Path, project_logits: bool) -> (TirArtifactV1, u16
     let mut body = p.block("layer", carry.clone());
     let s = body.add(Ref::CarryIn(0), one, DType::I32);
     let residual = body.clamp(s, -32767, 32767, DType::I16);
+    if let Some(kv) = kv {
+        let row = body.slice(residual, 0, 0, 4);
+        let h = body.hist_append(kv, row);
+        body.commit(h);
+    }
     let layer = body.finish(&[residual]);
     let mut post = p.block("prediction", carry);
     let s = post.add(Ref::CarryIn(0), five, DType::I32);
@@ -71,7 +81,7 @@ fn prediction_artifact(path: &Path, project_logits: bool) -> (TirArtifactV1, u16
         checkpoint_interval: 2,
         h_tile: 2,
         commit_tiles: prog.blocks.iter().flat_map(|b| &b.nodes).filter(|n| n.commit).map(|_| 64).collect(),
-        state_tiles: vec![4],
+        state_tiles: vec![4; prog.states.len()],
     };
     let tokenizer: Hash64 = QF1_TEST_TOKENIZER.parse().unwrap();
     misaka_palw_tir_artifact::write_container_v1(
@@ -305,6 +315,39 @@ fn qf1_metal_projection_reproduces_original() {
         let opening = gpu.opening.unwrap();
         assert!(cpu.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings));
     }
+}
+
+#[test]
+fn qf1_spilled_windows_match_private_history_across_eviction() {
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let (artifact, norm) = build_prediction_artifact(&dir.path().join("kv.palwtir"), false, true);
+    let mut exec = misaka_palw_tir_exec::TirExecutor::new(artifact.plan(), artifact.params()).unwrap();
+    exec.step_opt(9, &mut misaka_palw_tir_exec::NoSink, false).unwrap();
+    let state = exec.export_state();
+    let mut corrupt = state.clone();
+    corrupt.hist.values_mut().next().unwrap()[0].data.pop();
+    assert!(exec.import_state(&corrupt).is_err());
+    assert_eq!(exec.export_state(), state);
+    exec.import_state(&state).unwrap();
+    assert_eq!(exec.export_state(), state);
+    let trial = |host, disk| bind(&artifact, norm).with_kv_spill(host, disk).unwrap();
+    let job = Hash64::from_u64_word(5);
+    let run = |instance: &LocalInstance<'_>| instance.produce_trace(&[9, 2, 3, 4], 1, 1_000_000, job, [7; 32], job, Some(17));
+    let expected = run(&bind(&artifact, norm)).unwrap();
+    // Four positions, 36 independent layers, eight bytes per row and 32 per checksum.
+    let host = 4 * 36 * 32 + 2 * 8;
+    let disk = 4 * 36 * 8;
+    for (h, d) in [(host - 1, disk), (host, disk - 1)] {
+        assert!(run(&trial(h, d)).err().unwrap().contains("KV host payload"));
+    }
+    let actual = run(&trial(host, disk)).unwrap();
+    let io = actual.kv_spill.unwrap();
+    assert_eq!(io.verified_rows, 3 * 36);
+    assert_eq!((io.read_bytes, io.written_bytes), (3 * 36 * 8, disk));
+    assert_eq!(actual.answer.tokens, expected.answer.tokens);
+    assert_eq!(actual.answer.z, expected.answer.z);
+    assert_eq!(actual.roots, expected.roots);
+    assert_eq!(actual.ticket, expected.ticket);
 }
 
 /// Reopen the packed full model through the node. The archived independent reference used

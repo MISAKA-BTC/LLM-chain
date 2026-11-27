@@ -188,7 +188,7 @@ pub fn tir_retained_storage_need_v1(
 /// envelope is separate from retained data and full-tree reservations.
 pub fn tir_executor_storage_need_v1(space: &PalwTirStepSpaceV1, plan: &TirPlan, ctx: &PalwJobContextV2) -> Result<u64, String> {
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout.h_tile)
+    executor_storage_need(plan, job.positions, space.layout.h_tile, None)
 }
 
 /// The same conservative working-buffer envelope for the explicit wide Q24
@@ -205,10 +205,17 @@ pub fn tir_executor_storage_need_wide_q24_v2(
         return Err("the wide step geometry and executor plan name different programs".into());
     }
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout().h_tile)
+    executor_storage_need(plan, job.positions, space.layout().h_tile, None)
 }
 
-fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32) -> Result<u64, String> {
+/// Working-buffer envelope for a QF1 run starting from empty file-backed history.
+pub fn qf1_spilled_executor_storage_need(space: &PalwTirStepSpaceV1, plan: &TirPlan, ctx: &PalwJobContextV2) -> Result<u64, String> {
+    let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
+    let kv = super::qf1::kv_spill_capacity(plan, job.positions).map_err(|e| e.to_string())?;
+    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes))
+}
+
+fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32, spilled_kv_bytes: Option<u64>) -> Result<u64, String> {
     let mut values = 0u128;
     for block in &plan.blocks {
         let h = u64::from(block.window.unwrap_or(1).min(positions));
@@ -223,6 +230,7 @@ fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32) -> Result<
         let elements = instance.shape.iter().try_fold(1u128, |n, d| mul(n, *d as u128))?;
         let rows = match instance.kind {
             StateKind::Fixed { .. } => 2,
+            StateKind::Hist { .. } if spilled_kv_bytes.is_some() => continue,
             StateKind::Hist { window } => {
                 u128::from(window.min(positions)).checked_add(u128::from(h_tile)).ok_or("state rows overflow")?
             }
@@ -238,7 +246,7 @@ fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32) -> Result<
     // envelope while avoiding an encoded-program allocation before admission.
     let program_bytes = borsh::object_length(&plan.program).map_err(|error| format!("TIR executor metadata length: {error}"))?;
     let metadata = mul(mul(program_bytes as u128, 64)?, plan.occurrences.len().max(1) as u128)?;
-    let work = add(add(mul(values, 32)?, metadata)?, 16 << 20)?;
+    let work = add(add(mul(values, 32)?, metadata)?, (16 << 20) + u128::from(spilled_kv_bytes.unwrap_or(0)))?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
     let work = if crate::fused::metal::metal_enabled() && plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
         matches!(n.prim, misaka_palw_tir::Prim::MatMul)
