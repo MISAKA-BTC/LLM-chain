@@ -139,7 +139,7 @@ fn lot_key(bond: PalwBondKeyV2, index: u64) -> Vec<u8> {
 /// One active duty per role, claim and funding outpoint. Released lots keep
 /// their original source and sequence when a redraw binds another duty.
 #[derive(Clone, Copy)]
-pub(super) enum Duty {
+pub enum Duty {
     Executor,
     PanelSeat,
     GateCAttestor,
@@ -237,6 +237,37 @@ impl PalwChainStateV2 {
 
     pub fn bmr1_lot(&self, bond: PalwBondKeyV2, index: u64) -> Option<Lot> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &lot_key(bond, index))
+    }
+
+    /// Resolve the sources authorized by a Court plan at this selected state.
+    /// A duty with another claim, role, funding outpoint or model supplies no liability.
+    /// This read authenticates backing; the caller must establish the judgement and payees.
+    pub fn bmr1_court_recovery_plan(
+        &self, judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64,
+        defendant: Hash64, purpose: Purpose, ceiling: u64, duties: &[(Duty, PalwBondKeyV2, u64)],
+    ) -> Result<(crate::palw_bmr1::RecoveryPlan, crate::palw_bmr1::Offence), crate::palw_bmr1::Refusal> {
+        use crate::palw_bmr1::{RecoveryPlan, Refusal};
+        let route = self.kernel_route.as_ref().ok_or(Refusal::WrongSource)?;
+        let mut liabilities = Vec::with_capacity(duties.len());
+        let mut subtotals = std::collections::BTreeMap::<PalwBondKeyV2, u64>::new();
+        for &(duty, bond, maximum) in duties {
+            if duty.purpose() != purpose { return Err(Refusal::WrongSource); }
+            let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &duty.key(claim, bond)).ok_or(Refusal::WrongSource)?;
+            let lot = self.bmr1_lot(bond, index).ok_or(Refusal::WrongSource)?;
+            let source = self.bmr1_source(bond).ok_or(Refusal::WrongSource)?;
+            let backing = self.bond(&bond).ok_or(Refusal::WrongSource)?;
+            if funding != bond || lot.funding != bond || lot.index != index || !lot.held || index > source.sequence
+                || source.funding != bond || source.owner != defendant || backing.operator_id != defendant {
+                return Err(Refusal::WrongSource);
+            }
+            let subtotal = subtotals.entry(bond).or_default();
+            *subtotal = subtotal.checked_add(lot.remaining).ok_or(Refusal::Overflow)?;
+            if *subtotal > source.reserved || source.reserved > backing.collateral {
+                return Err(Refusal::InsufficientCollateral);
+            }
+            liabilities.push((lot, maximum));
+        }
+        RecoveryPlan::open(judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
 
     pub fn bmr1_registrant_lot(&self, model: Hash64) -> Option<Lot> {

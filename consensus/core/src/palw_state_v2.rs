@@ -12005,6 +12005,7 @@ pub struct PalwChainStateV2 {
 
 mod chain_state;
 mod bmr1;
+pub use bmr1::Duty as Bmr1Duty;
 mod common_admission;
 pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::{Mad2Undecided, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};

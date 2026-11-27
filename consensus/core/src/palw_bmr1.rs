@@ -198,10 +198,52 @@ pub struct Collection {
     pub burn: u64,
 }
 
+/// The selected Court judgement and distribution terms commit to the authorized
+/// fraction of each liability lot. Another lot of the same owner, model and role
+/// cannot stand in for a named source.
+#[derive(Debug)]
+pub struct RecoveryPlan {
+    offence: Offence,
+    // Outpoint and immutable lot index -> (balance at judgement, protected remainder).
+    limits: std::collections::BTreeMap<(PalwBondKeyV2, u64), (u64, u64)>,
+}
+
+impl RecoveryPlan {
+    pub(crate) fn open(
+        judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64, defendant: Hash64, purpose: Purpose,
+        ceiling: u64, liabilities: impl IntoIterator<Item = (Lot, u64)>,
+    ) -> Result<(Self, Offence), Refusal> {
+        use sha3::{Digest, Sha3_512};
+        let mut limits = std::collections::BTreeMap::new();
+        for (lot, authorized) in liabilities {
+            if lot.owner != defendant || lot.model != model || lot.purpose != purpose || lot.index == 0 {
+                return Err(Refusal::WrongSource);
+            }
+            if authorized == 0 || authorized > lot.remaining { return Err(Refusal::InsufficientCollateral); }
+            let bounds = (lot.remaining, lot.remaining - authorized);
+            if limits.insert((lot.funding, lot.index), bounds).is_some() { return Err(Refusal::WrongSource); }
+        }
+        if ceiling == 0 || limits.is_empty() { return Err(Refusal::InsufficientCollateral); }
+        let terms = (judgement, distribution, claim, model, defendant, purpose, ceiling);
+        let mut hash = Sha3_512::new().chain_update(b"MISAKA/private/BMR1/court-recovery-sources/v1")
+            .chain_update(borsh::to_vec(&terms).expect("fixed Court recovery terms"));
+        for (key, bounds) in &limits {
+            hash.update(borsh::to_vec(&(key, bounds)).expect("fixed Court recovery source"));
+        }
+        let commitment = Hash64::from_bytes(hash.finalize().into());
+        let offence = Offence { model, defendant, purpose, ceiling, collected: 0, plan: commitment };
+        Ok((Self { offence, limits }, offence))
+    }
+}
+
 impl Offence {
-    pub fn collect(self, source: Source, lot: Lot, expected: u64, amount: u64) -> Result<(Self, Source, Lot, Collection), Refusal> {
-        if lot.model != self.model || lot.owner != self.defendant || lot.purpose != self.purpose {
+    pub fn collect(self, plan: &RecoveryPlan, source: Source, lot: Lot, expected: u64, amount: u64) -> Result<(Self, Source, Lot, Collection), Refusal> {
+        if (Offence { collected: 0, ..self }) != plan.offence || lot.model != self.model || lot.owner != self.defendant || lot.purpose != self.purpose {
             return Err(Refusal::WrongSource);
+        }
+        let &(opening, protected) = plan.limits.get(&(lot.funding, lot.index)).ok_or(Refusal::WrongSource)?;
+        if lot.remaining > opening || lot.remaining.checked_sub(amount).is_none_or(|left| left < protected) {
+            return Err(Refusal::InsufficientCollateral);
         }
         let collected = self.collected.checked_add(amount).ok_or(Refusal::Overflow)?;
         if collected > self.ceiling {
@@ -236,11 +278,11 @@ mod tests {
         assert_eq!(source.release(mining, 101, true, 0), Err(Refusal::Held));
         assert_eq!(source.retire(panel, model, 0), Err(Refusal::WrongSource));
         assert_eq!(source.retire(mining, id(4), 0), Err(Refusal::WrongSource));
-        let offence = Offence { model, defendant: mining.owner, purpose: Purpose::Mining, ceiling: 100, collected: 0, plan: id(5) };
-        let (offence, source, mining, first) = offence.collect(source, mining, 0, 1).unwrap();
+        let (plan, offence) = RecoveryPlan::open(id(4), id(5), id(6), model, mining.owner, Purpose::Mining, 100, [(mining, 100)]).unwrap();
+        let (offence, source, mining, first) = offence.collect(&plan, source, mining, 0, 1).unwrap();
         assert_eq!(first, Collection { finder_reserve: 0, burn: 1 });
-        assert_eq!(offence.collect(source, mining, 0, 99), Err(Refusal::StaleSequence));
-        let (offence, source, mining, next) = offence.collect(source, mining, 1, 99).unwrap();
+        assert_eq!(offence.collect(&plan, source, mining, 0, 99), Err(Refusal::StaleSequence));
+        let (offence, source, mining, next) = offence.collect(&plan, source, mining, 1, 99).unwrap();
         assert_eq!(next, Collection { finder_reserve: 49, burn: 50 });
         assert_eq!(offence.collected, 100);
         assert_eq!(mining.remaining, 5900);
@@ -252,13 +294,40 @@ mod tests {
     }
 
     #[test]
+    fn court_recovery_binds_individual_lots_and_rounds_across_sources() {
+        let model = id(8);
+        let purpose = Purpose::Mining;
+        let (source, first) = funded().reserve(200, model, purpose, 100, Some(100)).unwrap();
+        let (source, unrelated) = source.reserve(200, model, purpose, 100, Some(100)).unwrap();
+        let other = Source { funding: PalwBondKeyV2(TransactionOutpoint::new(id(9), 1)), ..funded() };
+        let (other, second) = other.reserve(100, model, purpose, 100, Some(100)).unwrap();
+        let open = |judgement, distribution, lots| RecoveryPlan::open(judgement, distribution, id(6), model, first.owner, purpose, 100, lots);
+        let lots = [(first, 1), (second, 99)];
+        let (plan, offence) = open(id(2), id(3), lots).unwrap();
+        let (reordered, _) = open(id(2), id(3), [(second, 99), (first, 1)]).unwrap();
+        assert_eq!(plan.offence, reordered.offence);
+        assert_eq!(Offence { ceiling: 101, ..offence }.collect(&plan, source, first, 0, 1), Err(Refusal::WrongSource));
+        assert!(matches!(open(id(2), id(3), [(first, 1), (first, 2)]), Err(Refusal::WrongSource)));
+        for (different, _) in [open(id(4), id(3), lots).unwrap(), open(id(2), id(4), lots).unwrap(),
+            open(id(2), id(3), [(first, 2), (second, 98)]).unwrap()] {
+            assert_eq!(offence.collect(&different, source, first, 0, 1), Err(Refusal::WrongSource));
+        }
+        assert_eq!(offence.collect(&plan, source, unrelated, 0, 1), Err(Refusal::WrongSource));
+        assert_eq!(offence.collect(&plan, source, first, 0, 2), Err(Refusal::InsufficientCollateral));
+        let (next, source, first, a) = offence.collect(&plan, source, first, 0, 1).unwrap();
+        assert_eq!(next.collect(&plan, source, first, 1, 1), Err(Refusal::InsufficientCollateral));
+        let (done, other, second, b) = next.collect(&reordered, other, second, 0, 99).unwrap();
+        assert_eq!((source.reserved, other.reserved, first.remaining, second.remaining), (199, 1, 99, 1));
+        assert_eq!((done.collected, a.finder_reserve + b.finder_reserve, a.burn + b.burn), (100, 49, 51));
+    }
+
+    #[test]
     fn verification_can_only_be_collected_for_its_own_offence() {
         let (source, lot) = funded().reserve(u64::MAX, id(9), Purpose::GateC, u64::MAX, Some(900)).unwrap();
-        let offence =
-            Offence { defendant: lot.owner, model: lot.model, purpose: Purpose::GateC, ceiling: u64::MAX, collected: 0, plan: id(10) };
+        let (plan, offence) = RecoveryPlan::open(id(4), id(10), id(6), lot.model, lot.owner, Purpose::GateC, u64::MAX, [(lot, u64::MAX)]).unwrap();
         assert!(source.retire(lot, lot.model, 0).is_err());
-        assert!(Offence { purpose: Purpose::Mining, ..offence }.collect(source, lot, 0, 1).is_err());
-        let (offence, source, lot, outcome) = offence.collect(source, lot, 0, u64::MAX).unwrap();
+        assert!(Offence { purpose: Purpose::Mining, ..offence }.collect(&plan, source, lot, 0, 1).is_err());
+        let (offence, source, lot, outcome) = offence.collect(&plan, source, lot, 0, u64::MAX).unwrap();
         assert_eq!(outcome.finder_reserve, ((u128::from(u64::MAX) * 49) / 100) as u64);
         assert_eq!(outcome.burn + outcome.finder_reserve, u64::MAX);
         assert_eq!((offence.collected, source.reserved, lot.remaining), (u64::MAX, 0, 0));
