@@ -42,6 +42,39 @@ class PreallocationChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reference.source_pins(root, {**manifest, "source_files": bad}, 1000)
 
+    def test_quality_loader_checks_the_index_and_all_local_shards(self):
+        from measure_decoder_quality import fp32_checkpoint, verify_checkpoint
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            index = root / "model.safetensors.index.json"
+            (root / "config.json").write_text("{}")
+            for name in ["a.safetensors", "b.safetensors"]:
+                (root / name).write_bytes(name.encode())
+            index.write_text(json.dumps({"weight_map": {"x": "a.safetensors", "y": "b.safetensors"}}))
+
+            def manifest():
+                return {"source": "author/model", "revision": "1" * 40,
+                        "source_files": [{"path": p.name, "bytes": p.stat().st_size, "sha256": reference.sha256_file(p)}
+                                         for p in root.iterdir()]}
+
+            pinned = manifest()
+            verify_checkpoint(root, pinned)
+            with fp32_checkpoint(root, pinned) as view:
+                self.assertNotEqual(root, view)
+                self.assertEqual(json.loads((view / index.name).read_bytes()),
+                                 dict(json.loads(index.read_bytes()), metadata={}))
+                self.assertTrue((view / "a.safetensors").samefile(root / "a.safetensors"))
+            self.assertFalse(view.exists())
+            self.assertNotIn("metadata", json.loads(index.read_bytes()))
+            with self.assertRaisesRegex(ValueError, "single-file"):
+                verify_checkpoint(root, dict(pinned, weights_sha256="a" * 64))
+            index.write_text(json.dumps({"weight_map": {"x": "a.safetensors", "y": "../b.safetensors"}}))
+            with self.assertRaisesRegex(ValueError, "identity"):
+                verify_checkpoint(root, pinned)
+            with self.assertRaisesRegex(ValueError, "indexed shard names"):
+                verify_checkpoint(root, manifest())
+
     def test_header_and_float32_expansion_are_capped_without_data_allocation(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

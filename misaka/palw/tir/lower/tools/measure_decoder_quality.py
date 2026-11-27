@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare a pinned PALW artifact and its local FP32 source on identical greedy inputs."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import unicodedata
 
 from check_decoder_work import check_report
 from measure_worker import measure_worker
+from hf_checkpoint_reference import source_pins, verify_pins
 
 
 def sha256(path):
@@ -38,6 +40,62 @@ def comparisons(controls, framed):
     return comparisons
 
 
+def verify_checkpoint(source, model):
+    if "source_files" not in model:
+        if sha256(source / "model.safetensors") != model["weights_sha256"]:
+            raise ValueError("different weights_sha256")
+        if sha256(source / "config.json") != model["config_sha256"]:
+            raise ValueError("different config_sha256")
+        return
+
+    pins = source_pins(source, {"repository": model["source"], "revision": model["revision"],
+                                "source_files": model["source_files"]})
+    by_name = {pin["path"]: pin for pin in pins}
+    verify_pins(source, pins)
+    if "config_sha256" in model and by_name["config.json"]["sha256"] != model["config_sha256"]:
+        raise ValueError("different config_sha256")
+    if (source / "generation_config.json").exists() and "generation_config.json" not in by_name:
+        raise ValueError("generation_config.json must be pinned")
+    weights = {name for name in by_name if name.endswith(".safetensors")}
+    if "model.safetensors" in weights:
+        if len(weights) != 1 or (source / "model.safetensors.index.json").exists():
+            raise ValueError("ambiguous checkpoint storage")
+        if "weights_sha256" in model and by_name["model.safetensors"]["sha256"] != model["weights_sha256"]:
+            raise ValueError("different weights_sha256")
+    else:
+        if "weights_sha256" in model:
+            raise ValueError("single-file weights_sha256 supplied for a sharded source")
+        if "model.safetensors.index.json" not in by_name:
+            raise ValueError("sharded model index must be pinned")
+        index = json.loads((source / "model.safetensors.index.json").read_bytes())
+        if set(index["weight_map"].values()) != weights:
+            raise ValueError("indexed shard names differ from verified files")
+
+
+@contextmanager
+def fp32_checkpoint(source, model):
+    verify_checkpoint(source, model)
+    index_name = "model.safetensors.index.json"
+    index_path = source / index_name
+    if "source_files" not in model or not index_path.is_file():
+        yield source
+        return
+    index = json.loads(index_path.read_bytes())
+    if "metadata" in index:
+        yield source
+        return
+    # Transformers reads index["metadata"] even for explicit FP32 loading.
+    # Preserve the original pinned index and every tensor-to-shard mapping.
+    with tempfile.TemporaryDirectory(prefix="palw-fp32-index-") as directory:
+        view = Path(directory)
+        (view / index_name).write_text(json.dumps(dict(index, metadata={})))
+        for pin in model["source_files"]:
+            name = pin["path"]
+            if name.endswith(".safetensors") or name in ("config.json", "generation_config.json"):
+                (view / name).symlink_to((source / name).resolve(strict=True))
+        yield view
+
+
 def verified_quality_records(result, jobs, spec):
     records = []
 
@@ -55,10 +113,10 @@ def measure(a):
 
     suite = json.loads(a.suite.read_bytes())
     m = next(model for model in suite["models"] if model["id"] == a.model)
-    for path, key in [(a.artifact, "artifact_sha256"), (a.tokenizer, "tokenizer_sha256"),
-                      (a.source / "model.safetensors", "weights_sha256"), (a.source / "config.json", "config_sha256")]:
+    for path, key in [(a.artifact, "artifact_sha256"), (a.tokenizer, "tokenizer_sha256")]:
         if sha256(path) != m[key]:
             raise ValueError(f"{path}: different {key}")
+    verify_checkpoint(a.source, m)
     tokenizer = tokenizers.Tokenizer.from_file(str(a.tokenizer))
     frame = m["frame"]
     conditions = []
@@ -90,8 +148,14 @@ def measure(a):
         if a.metal_buffer_bytes and not product.get("metal", {}).get("answered_calls", 0):
             raise ValueError("Metal was requested but no measured operations ran on the GPU")
     torch.set_num_threads(a.threads)
-    model = transformers.AutoModelForCausalLM.from_pretrained(
-        a.source, dtype=torch.float32, attn_implementation="eager", trust_remote_code=False, local_files_only=True).eval()
+    with fp32_checkpoint(a.source, m) as checkpoint:
+        model, loading = transformers.AutoModelForCausalLM.from_pretrained(
+            checkpoint, dtype=torch.float32, attn_implementation="eager", trust_remote_code=False,
+            local_files_only=True, use_safetensors=True, output_loading_info=True)
+        for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs"):
+            if loading[key]:
+                raise ValueError(f"incomplete FP32 checkpoint ({key}): {loading[key][:4]}")
+        model.eval()
 
     # Mixtral's training configuration can request an auxiliary routing loss.
     # Greedy inference consumes only the vocabulary logits.

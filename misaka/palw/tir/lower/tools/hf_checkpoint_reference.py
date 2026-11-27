@@ -48,7 +48,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def source_pins(source: Path, manifest: dict, maximum: int) -> list[dict]:
+def source_pins(source: Path, manifest: dict, maximum: int | None = None) -> list[dict]:
     revision = manifest.get("revision")
     if (not isinstance(revision, str) or len(revision) != 40
             or any(c not in "0123456789abcdef" for c in revision)
@@ -72,7 +72,7 @@ def source_pins(source: Path, manifest: dict, maximum: int) -> list[dict]:
                 or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
             raise ValueError("source size and SHA-256 required")
         total += size
-        if total > maximum:
+        if maximum is not None and total > maximum:
             raise ValueError("source byte limit")
         path = source / name
         if not path.is_file() or path.stat().st_size != size:

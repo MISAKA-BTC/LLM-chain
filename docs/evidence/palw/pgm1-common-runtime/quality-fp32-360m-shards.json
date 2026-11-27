@@ -1,0 +1,174 @@
+{
+  "scope": "Two local safetensors shards of the pinned SmolLM2-360M checkpoint. All greedy FP32 outputs compared to the previously recorded single-file source.",
+  "suite_sha256": "0c2ec2432a4e3fe9bfc867bb77272fb51e98803f56ef84edefcd8e99887fba1b",
+  "prior_result_sha256": "d38b2a37bab82fdf39f5681b8bb2e31abb0380b20a9bb9b16b5a1e921d69e82a",
+  "source_files": [
+    {
+      "path": "config.json",
+      "bytes": 846,
+      "sha256": "224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee"
+    },
+    {
+      "path": "model-00001-of-00002.safetensors",
+      "bytes": 409022408,
+      "sha256": "072ef15e40188d9799ea6862c191f4974c23f1bbed45b130ed4d38cb249f635f"
+    },
+    {
+      "path": "model-00002-of-00002.safetensors",
+      "bytes": 314652368,
+      "sha256": "df6d4f1b953baf5d4b8acb6f18af211a4a87d6daf792024355c920044d29019a"
+    },
+    {
+      "path": "model.safetensors.index.json",
+      "bytes": 22092,
+      "sha256": "ae4f6d77e648e76b8be7cff5a60bebed0a4430f3bbe8c60c06df874484980942"
+    }
+  ],
+  "torch": "2.15.0",
+  "records": [
+    {
+      "group": "controls_without_64_digits",
+      "case": "capital",
+      "attempt": null,
+      "input_tokens": 38,
+      "generated": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ]
+    },
+    {
+      "group": "controls_without_64_digits",
+      "case": "addition",
+      "attempt": null,
+      "input_tokens": 38,
+      "generated": [
+        504,
+        2988,
+        288,
+        260,
+        1962,
+        476,
+        1780,
+        314
+      ]
+    },
+    {
+      "group": "controls_without_64_digits",
+      "case": "opposite",
+      "attempt": null,
+      "input_tokens": 39,
+      "generated": [
+        504,
+        7011,
+        282,
+        3380,
+        314,
+        4011,
+        30,
+        2
+      ]
+    },
+    {
+      "group": "framed",
+      "case": "capital",
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "input_tokens": 102,
+      "generated": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ]
+    },
+    {
+      "group": "framed",
+      "case": "capital",
+      "attempt": "3c5ba62ceb8833425ef90a824ebfaf23932e5291a1219fd5569705a0a8e7ed42",
+      "input_tokens": 102,
+      "generated": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ]
+    },
+    {
+      "group": "framed",
+      "case": "addition",
+      "attempt": "08582e58305bc85dfe5df4c211bd580c7fd69ea7ca46b70307464faf11db76c0",
+      "input_tokens": 102,
+      "generated": [
+        504,
+        2988,
+        288,
+        260,
+        1962,
+        476,
+        1780,
+        314
+      ]
+    },
+    {
+      "group": "framed",
+      "case": "addition",
+      "attempt": "e6816314144cf6aa2efb306e30eca4a97574939d4134cdf86a259fee32335b17",
+      "input_tokens": 102,
+      "generated": [
+        504,
+        2988,
+        288,
+        260,
+        1962,
+        476,
+        1780,
+        314
+      ]
+    },
+    {
+      "group": "framed",
+      "case": "opposite",
+      "attempt": "f1b5944dda0f01afd4166cd771c8d5b1491c008e401b92545e593695fa55933f",
+      "input_tokens": 103,
+      "generated": [
+        504,
+        7011,
+        282,
+        3380,
+        314,
+        4011,
+        30,
+        2
+      ]
+    },
+    {
+      "group": "framed",
+      "case": "opposite",
+      "attempt": "2d14c5a9db61a3ea36845160cf56800411ad692d055d871d6f7f0d8dddbd9e34",
+      "input_tokens": 103,
+      "generated": [
+        504,
+        7011,
+        282,
+        3380,
+        314,
+        4011,
+        30,
+        2
+      ]
+    }
+  ]
+}
