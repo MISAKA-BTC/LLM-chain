@@ -50,5 +50,37 @@
     "60000",
     "--host-budget-bytes",
     "<budget_bytes>"
+  ],
+  "trace_geometry_checks": [
+    {
+      "input_positions": 1,
+      "plan_generation_limit": 1,
+      "answer_length": 1,
+      "measured_generation_limit": 1,
+      "measured_trace_count": 19862,
+      "expected_trace_leaves": 19862,
+      "body_tiles": 19783,
+      "readout_chunks": 75
+    },
+    {
+      "input_positions": 1,
+      "plan_generation_limit": 1024,
+      "answer_length": 1,
+      "measured_generation_limit": 1,
+      "measured_trace_count": 19862,
+      "expected_trace_leaves": 19862,
+      "body_tiles": 19783,
+      "readout_chunks": 75
+    },
+    {
+      "input_positions": 1,
+      "plan_generation_limit": 1024,
+      "answer_length": 1024,
+      "measured_generation_limit": 1024,
+      "measured_trace_count": 20334597,
+      "expected_trace_leaves": 20334597,
+      "body_tiles": 20257792,
+      "readout_chunks": 75778
+    }
   ]
 }

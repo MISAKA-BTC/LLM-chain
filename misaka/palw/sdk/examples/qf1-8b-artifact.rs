@@ -134,7 +134,7 @@ fn plan(
         palw_tir_step_v1::PalwTirStepSpaceV1,
     };
     use misaka_palw_tir_exec::node::qf1::{
-        DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_execution_quote_with_retry,
+        DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_capacity,
     };
     use misaka_palw_tir_exec::node::{TirWeightStoreV1, tir_executor_storage_need_v1};
     palw_qf1::check_capacity(prompt, limit)?;
@@ -213,12 +213,13 @@ fn plan(
         }).transpose()
     };
     let verifier = if let Some(answer_len) = options.verification_length {
-        let quote = verifier_execution_quote_with_retry(&space, prompt, limit, answer_len, working_with_staging, can_retry)?;
-        let quote = quote.checked_add(workspace).ok_or("verifier projection workspace overflow")?;
+        let verifier = verifier_capacity(&space, prompt, limit, answer_len, working_with_staging, can_retry)?;
+        let quote = verifier.execution_host_bytes.checked_add(workspace).ok_or("verifier projection workspace overflow")?;
         let required = budget.checked_add(quote).ok_or("verifier host reservation overflow")?;
         Some(json!({
             "kv_spill_logical_io":pager_traffic(answer_len)?,
             "projection_logical_io":projection_read_estimate(&placement, policy, prompt, answer_len, batch),
+            "trace_leaves":verifier.trace_leaves, "body_tiles":verifier.body_tiles, "readout_chunks":verifier.readout_chunks,
             "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
             "scratch_file_bytes":scratch_kv, "scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv), "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host.get())),
             "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall

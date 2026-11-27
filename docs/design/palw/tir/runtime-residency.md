@@ -471,7 +471,9 @@ To size a verifier, pass `--verify-answer-length N` to `plan`, using the
 answer count from the external Original. The `verification` object gives the
 execution reservation, total host reservation including weight placement, and
 scratch-file bytes. KV placement and Readout capacity still use the original
-generation limit. The claimed length sets the TRACE tree geometry. A complete
+generation limit. For the supplied answer length, `verification.trace_leaves`
+is the expected count in the Original. It includes `body_tiles`, one decision
+record per answer token, `readout_chunks`, and three framing records. A complete
 replay streams that tree without producing an archive or temporary body spool.
 [Verifier reservation boundary](../../../evidence/palw/pgm1-qf1-runtime/verifier-capacity.json)
 

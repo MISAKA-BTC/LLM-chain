@@ -195,12 +195,27 @@ pub fn verifier_execution_quote(
 pub fn verifier_execution_quote_with_retry(
     space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64, can_retry: bool,
 ) -> Result<u64, String> {
+    Ok(verifier_capacity(space, prompt, limit, answer_len, working_with_staging, can_retry)?.execution_host_bytes)
+}
+
+/// Storage and canonical TRACE geometry for an externally supplied answer length.
+pub struct VerifierCapacity {
+    pub execution_host_bytes: u64,
+    pub trace_leaves: u64,
+    pub body_tiles: u64,
+    pub readout_chunks: u32,
+}
+
+pub fn verifier_capacity(
+    space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64, can_retry: bool,
+) -> Result<VerifierCapacity, String> {
     palw_qf1::check_capacity(prompt, limit)?;
     if answer_len > limit {
         return Err("QF1 trace answer exceeds original limit".into());
     }
-    let leaves = Geometry::new(space, prompt, answer_len, u64::MAX)?.count;
-    super::execution_reservation(working_with_staging, limit, Some(buffer_bytes(leaves, None, 0, can_retry)))
+    let layout = Geometry::new(space, prompt, answer_len, u64::MAX)?;
+    let execution_host_bytes = super::execution_reservation(working_with_staging, limit, Some(buffer_bytes(layout.count, None, 0, can_retry)))?;
+    Ok(VerifierCapacity { execution_host_bytes, trace_leaves: layout.count, body_tiles: layout.tiles, readout_chunks: layout.chunks })
 }
 
 fn buffer_bytes(leaves: u64, spool: Option<SpoolPlan>, archive_buffers: u64, can_retry: bool) -> u64 {

@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use trace::Trace;
 pub use trace::{
     LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, TraceTimings,
-    DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_execution_quote_with_retry,
+    DEFAULT_BODY_SPOOL_BYTES, VerifierCapacity, retained_original_capacity_with_retry, verifier_capacity, verifier_execution_quote_with_retry,
     body_spool_bytes, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes, verifier_execution_quote,
 };
 
@@ -964,6 +964,9 @@ mod control_tests {
         assert!(run.roots[3].count() < plan.trace_leaves);
         let count = run.answer.tokens.len() as u32;
         let verifier = verifier_execution_quote(&instance.space, 2, limit, count, working).unwrap();
+        let shape = verifier_capacity(&instance.space, 2, limit, count, working, false).unwrap();
+        assert_eq!(shape.trace_leaves, run.roots[3].count());
+        assert_eq!(shape.trace_leaves, shape.body_tiles + u64::from(count) + u64::from(shape.readout_chunks) + 3);
         assert!(count < limit && verifier < plan.execution_host_bytes);
         assert!(verifier_execution_quote(&instance.space, 2, limit, 0, working).is_err());
         assert!(verifier_execution_quote(&instance.space, 2, limit, limit + 1, working).is_err());
