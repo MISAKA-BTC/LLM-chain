@@ -59,7 +59,7 @@ pub fn recover_retained_generations(parent: &Path) -> io::Result<u64> {
                 let item = item?;
                 let name = item.file_name();
                 let name = name.to_string_lossy();
-                if name == PENDING_MANIFEST {
+                if name == PENDING_MANIFEST || (name == super::super::super::storage::RETAINED_LEASE && item.file_type()?.is_file()) {
                     continue;
                 }
                 let level = name.strip_prefix("level-").and_then(|n| n.parse::<u8>().ok());
@@ -75,6 +75,11 @@ pub fn recover_retained_generations(parent: &Path) -> io::Result<u64> {
                 fs::remove_file(file)?;
             }
             guard.sync_all()?;
+            // Return the generation's quota only after its payloads have been removed.
+            match fs::remove_file(path.join(super::super::super::storage::RETAINED_LEASE)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                result => result?,
+            }
             fs::remove_file(pending)?;
             fs::remove_dir(&path)?;
             reclaimed += 1;
@@ -94,7 +99,8 @@ mod tests {
     use std::process::{Command, Stdio};
 
     fn writer(parent: &Path) -> Writer {
-        let plan = Plan::new(parent, 65536, 1024, 1, 8, 72).unwrap();
+        let mut plan = Plan::new(parent, 65536, 1024, 1, 8, 72).unwrap();
+        plan.reserve(&parent.join("quota"), plan.file_bytes.try_into().unwrap(), &RunControl::new(None)).unwrap();
         Writer::open(plan, &[1], &RunControl::new(None)).unwrap()
     }
 
@@ -110,6 +116,7 @@ mod tests {
             return;
         }
         let parent = tempfile::tempdir().unwrap();
+        fs::create_dir(parent.path().join("quota")).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -129,7 +136,25 @@ mod tests {
         child.wait().unwrap();
         assert!(ready);
         assert_eq!(live.unwrap(), 0);
-        let stale = parent.path().read_dir().unwrap().next().unwrap().unwrap().path();
+        let stale = parent
+            .path()
+            .read_dir()
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|e| e.file_name().to_string_lossy().starts_with(GENERATION_PREFIX))
+            .unwrap()
+            .path();
+        let bytes = fs::read(stale.join(super::super::super::super::storage::RETAINED_LEASE)).unwrap();
+        let cap = u64::from_le_bytes(bytes.try_into().unwrap());
+        let pool = crate::shared_pool::ledger::SharedBudget::open_named(
+            &parent.path().join("quota"),
+            "pgm1-retained-pool-v1",
+            cap,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(pool.reserve(1).is_err());
         assert!(stale.join("records").is_file());
 
         // A sealed generation may still have a pending name after interruption
@@ -145,6 +170,7 @@ mod tests {
 
         assert_eq!(recover_retained_generations(parent.path()).unwrap(), 1);
         assert!(!stale.exists());
+        pool.reserve(cap).unwrap();
         assert_eq!(fs::read(sealed.join("manifest")).unwrap(), b"keep");
         assert_eq!(fs::read(unknown.join("foreign")).unwrap(), b"keep");
         assert_eq!(recover_retained_generations(parent.path()).unwrap(), 0);

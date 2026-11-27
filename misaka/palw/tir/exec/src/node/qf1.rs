@@ -82,6 +82,8 @@ pub struct LocalInstance<'a> {
     trace_spool_bytes: Option<usize>,
     archive: Option<(std::path::PathBuf, u64)>,
     kv_spill: Option<(u64, u64)>,
+    scratch_pool: Option<(std::path::PathBuf, std::num::NonZeroU64)>,
+    retained_pool: Option<(std::path::PathBuf, std::num::NonZeroU64)>,
     prefill_batch: usize,
     gpu_required: bool,
     projection: Option<AttemptProjection<'a>>,
@@ -201,6 +203,8 @@ impl<'a> LocalInstance<'a> {
             trace_spool_bytes: None,
             archive: None,
             kv_spill: None,
+            scratch_pool: None,
+            retained_pool: None,
             prefill_batch: 1,
             gpu_required: false,
             projection: None,
@@ -222,6 +226,18 @@ impl<'a> LocalInstance<'a> {
         self
     }
 
+
+    /// Apply a shared scratch-file payload cap to each job using this instance.
+    pub fn with_scratch_pool(mut self, directory: &std::path::Path, capacity: std::num::NonZeroU64) -> Self {
+        self.scratch_pool = Some((directory.to_owned(), capacity));
+        self
+    }
+
+    /// Charge durable Original payloads to a ledger on the generation's filesystem.
+    pub fn with_retained_pool(mut self, directory: &std::path::Path, capacity: std::num::NonZeroU64) -> Self {
+        self.retained_pool = Some((directory.to_owned(), capacity));
+        self
+    }
 
     /// Limit the encoded Original body. Unknown final lengths require a spool;
     /// a single-decision Original checks the cap while writing directly.
@@ -443,7 +459,18 @@ impl<'a> LocalInstance<'a> {
         } else {
             0
         };
-        storage::check_storage(spool.checked_add(kv_disk).ok_or("QF1 scratch volume size overflow")?, retained)?;
+        let scratch_bytes = spool.checked_add(kv_disk).ok_or("QF1 scratch volume size overflow")?;
+        storage::check_storage(scratch_bytes, retained)?;
+        let mut scratch_lease = self.scratch_pool.as_ref().filter(|_| scratch_bytes > 0)
+            .map(|(dir, capacity)| storage::reserve_disk(dir, storage::SCRATCH_POOL, *capacity, scratch_bytes, &self.control))
+            .transpose().map_err(|e| format!("QF1 scratch reservation: {e}"))?;
+        // A producer's spool belongs to Trace and can outlive the numerical executor on any return.
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.scratch_lease = scratch_lease.take();
+            if let Some((directory, capacity)) = &self.retained_pool {
+                trace.reserve_retained(directory, *capacity, &self.control)?;
+            }
+        }
         self.control.check()?;
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.
@@ -940,6 +967,39 @@ mod control_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn scratch_pool_charges_kv_and_unretained_spool_together_until_seal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.palwtir");
+        let norm = prediction_fixture::write(&path, false, true, [8; 64]);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let bind = || LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
+        let kv = kv_spill_capacity(artifact.plan(), 4).unwrap();
+        let instance = bind();
+        let plan = retained_original_capacity(&instance.space, 2, 3, 0).unwrap();
+        assert!(kv.disk_bytes > 0 && plan.unretained_spool_file_bytes > 0);
+        let total = std::num::NonZeroU64::new(kv.disk_bytes + plan.unretained_spool_file_bytes).unwrap();
+        let instance = instance.with_kv_spill(kv.host_payload_bytes, kv.disk_bytes).unwrap()
+            .with_trace_spool_bytes(plan.body_bytes as usize).unwrap().with_scratch_pool(dir.path(), total);
+        let control = RunControl::new(None);
+        let other = storage::reserve_disk(dir.path(), storage::SCRATCH_POOL, total, 1, &control).unwrap();
+        let run = || instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None);
+        assert!(run().err().unwrap().contains("shared TIR scratch pool requested"));
+        drop(other);
+        let observed = std::sync::atomic::AtomicBool::new(false);
+        let instance = instance.with_progress_observer(|s, _| {
+            if s.phase == RunPhase::MerkleSeal && !observed.swap(true, Ordering::Relaxed) {
+                assert!(storage::reserve_disk(dir.path(), storage::SCRATCH_POOL, total, 1, &control).is_err());
+            }
+        });
+        let result = instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None).unwrap();
+        assert!(observed.load(Ordering::Relaxed));
+        assert_eq!(result.answer.stop, Stop::Eos);
+        let _full = storage::reserve_disk(dir.path(), storage::SCRATCH_POOL, total, total.get(), &control).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn retained_capacity_covers_early_eos_and_matches_runtime_host_quote() {
         let models = tempfile::tempdir().unwrap();
         let generations = tempfile::tempdir().unwrap();
@@ -968,6 +1028,7 @@ mod control_tests {
         let instance = instance
             .with_kv_spill(kv.host_payload_bytes, kv.disk_bytes)
             .unwrap()
+            .with_retained_pool(models.path(), plan.retained_original_bytes.try_into().unwrap())
             .with_retained_trace(generations.path(), plan.retained_original_bytes)
             .unwrap()
             .with_trace_spool_bytes(plan.body_bytes as usize)
@@ -1017,14 +1078,22 @@ mod control_tests {
         assert_eq!(stop_wire[22..], expected_paths);
         assert_eq!(material.check_terminal(limit).unwrap(), [palw_qf1::terminal::TerminalOutcome::ChallengeNotEstablished; 2]);
         use std::os::unix::fs::MetadataExt;
-        let metas =
-            std::fs::read_dir(run.retained_generation.unwrap()).unwrap().map(|e| e.unwrap().metadata().unwrap()).collect::<Vec<_>>();
+        let generation = run.retained_generation.unwrap();
+        let charge = generation.join(storage::RETAINED_LEASE);
+        assert_eq!(std::fs::read(charge).unwrap(), plan.retained_original_bytes.to_le_bytes());
+        let metas = std::fs::read_dir(&generation).unwrap().map(Result::unwrap)
+            .filter(|e| e.file_name() != storage::RETAINED_LEASE).map(|e| e.metadata().unwrap()).collect::<Vec<_>>();
         let actual: u64 = metas.iter().map(|m| m.len()).sum();
         let allocated: u64 = metas.iter().map(|m| m.blocks() * 512).sum();
         let reported = run.retained_files.unwrap();
         assert_eq!(reported.logical_bytes, actual);
         assert_eq!(reported.allocated_bytes, Some(allocated));
         assert!(actual < plan.retained_original_bytes);
+        assert!(instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).err().unwrap().contains("retained pool requested"));
+        assert_eq!(recover_retained_generations(generations.path()).unwrap(), 0);
+        std::fs::remove_dir_all(generation).unwrap();
+        let next = instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).unwrap();
+        assert_eq!(next.ticket, run.ticket);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

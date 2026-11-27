@@ -197,6 +197,9 @@ fn plan(
     let root_scratch = scratch_kv.checked_add(retained.unretained_spool_file_bytes).ok_or("producer scratch extent overflow")?;
     let retained_execution = retained.execution_host_bytes.checked_add(workspace).ok_or("retained projection workspace overflow")?;
     let total_host = budget.checked_add(retained_execution).ok_or("standalone host reservation overflow")?;
+    let scratch_cap = config.and_then(|c| c.scratch_pool.as_ref().map(|(_, cap)| cap.get()));
+    let pool_shortfall = |bytes: u64| scratch_cap.map(|cap| bytes.saturating_sub(cap));
+    let retained_scratch = scratch_kv.checked_add(retained.spool_file_bytes).ok_or("retained scratch extent overflow")?;
     let kv_limits = config.and_then(|c| c.kv);
     let kv_host_shortfall = kv_limits.map(|(host, _)| kv_placement.host_payload_bytes.saturating_sub(host));
     let kv_disk_shortfall = kv_limits.map(|(_, disk)| kv_placement.disk_bytes.saturating_sub(disk));
@@ -227,16 +230,19 @@ fn plan(
             "projection_logical_io":projection_read_estimate(&placement, policy, prompt, answer_len, batch),
             "trace_leaves":verifier.trace_leaves, "body_tiles":verifier.body_tiles, "readout_chunks":verifier.readout_chunks,
             "answer_length":answer_len, "execution_host_bytes":quote, "process_host_bytes":required,
-            "scratch_file_bytes":scratch_kv, "scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv), "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host_ceiling(HostPriority::New))),
+            "scratch_file_bytes":scratch_kv, "scratch_pool_shortfall_bytes":pool_shortfall(scratch_kv), "scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv), "host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host_ceiling(HostPriority::New))),
             "panel_host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host_ceiling(HostPriority::Panel))),
             "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
         }))
     } else { None };
     let configured = if let Some(c) = config {
         let required = total_host;
+        let retained_shortfall = c.retained_pool.as_ref().map(|(_, cap)| retained.retained_original_bytes.saturating_sub(cap.get()));
         let available = c.host_ceiling(HostPriority::New);
         Some(json!({
-            "fits_configured_budgets":required <= available && kv_host_shortfall.unwrap_or(0) == 0 && kv_disk_shortfall.unwrap_or(0) == 0,
+            "retained_pool_shortfall_bytes":retained_shortfall, "retained_pool_capacity_bytes":c.retained_pool.as_ref().map(|(_, cap)| cap.get()),
+            "scratch_pool_capacity_bytes":scratch_cap, "scratch_pool_shortfall_bytes":pool_shortfall(retained_scratch),
+            "fits_configured_budgets":required <= available && retained_shortfall.unwrap_or(0) == 0 && pool_shortfall(retained_scratch).unwrap_or(0) == 0 && kv_host_shortfall.unwrap_or(0) == 0 && kv_disk_shortfall.unwrap_or(0) == 0,
             "host_budget_bytes":c.host.get(), "retained_process_host_bytes":required, "host_shortfall_bytes":required.saturating_sub(available),
             "new_job_host_ceiling_bytes":available, "bound_producer_host_ceiling_bytes":c.host_ceiling(HostPriority::Ongoing),
             "panel_host_ceiling_bytes":c.host_ceiling(HostPriority::Panel),
@@ -280,7 +286,7 @@ fn plan(
         })
         .ok_or("QF1 history byte count")?;
     let root_only = json!({
-        "process_host_bytes":root_host,"scratch_file_bytes":root_scratch,"scratch_volume_shortfall_bytes":scratch_shortfall(root_scratch),
+        "process_host_bytes":root_host,"scratch_file_bytes":root_scratch,"scratch_pool_shortfall_bytes":pool_shortfall(root_scratch),"scratch_volume_shortfall_bytes":scratch_shortfall(root_scratch),
         "host_shortfall_bytes":config.map(|c|root_host.saturating_sub(c.host_ceiling(HostPriority::New))),
         "kv_host_shortfall_bytes":kv_host_shortfall,"kv_disk_shortfall_bytes":kv_disk_shortfall,
         "required_body_spool_limit_bytes":if limit > 1 {retained.body_bytes} else {0},
@@ -311,7 +317,7 @@ fn plan(
     report["root_only_producer"] = root_only;
     report["numerical_replay"] = json!({
         "process_host_bytes":replay_total,"host_shortfall_bytes":config.map(|c|replay_total.saturating_sub(c.host_ceiling(HostPriority::New))),
-        "scratch_file_bytes":scratch_kv,"scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv)
+        "scratch_file_bytes":scratch_kv, "scratch_pool_shortfall_bytes":pool_shortfall(scratch_kv),"scratch_volume_shortfall_bytes":scratch_shortfall(scratch_kv)
     });
     report["mining_eligible"] = json!(false);
     report["logical_profile"] = json!("QF1");
@@ -354,6 +360,8 @@ struct RunOptions<'a> {
     metal_bytes: Option<u64>,
     projection_pool_limit: Option<std::num::NonZeroU64>,
     device_pool_directory: Option<&'a Path>,
+    scratch_pool: Option<(&'a Path, std::num::NonZeroU64)>,
+    retained_pool: Option<(&'a Path, std::num::NonZeroU64)>,
     projection_helper: Option<(&'a Path, std::num::NonZeroUsize)>,
     prefill_batch: Option<std::num::NonZeroU32>,
     projection_cache: Option<u64>,
@@ -822,6 +830,8 @@ fn replay(
     let mut local = bind(&a)?.with_gpu_required(options.gpu_required);
     if let Some(control) = &open_control { control.check()?; }
     if let Some(p) = &provider { local = local.with_gpu_projection(p); }
+    if let Some((dir, capacity)) = options.retained_pool { local = local.with_retained_pool(dir, capacity); }
+    if let Some((dir, capacity)) = options.scratch_pool { local = local.with_scratch_pool(dir, capacity); }
     let kv = options.kv;
     if let Some(batch) = options.prefill_batch { local = local.with_prefill_batch(batch); }
     if let Some((dir, bytes)) = options.retention {

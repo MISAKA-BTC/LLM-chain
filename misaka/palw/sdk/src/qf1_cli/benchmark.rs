@@ -37,6 +37,8 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
     let artifact = TirArtifactV1::open_with_residency(Path::new(&model),
         standalone_weight_policy(Some(cfg.weight), cfg.cache, cfg.batch.get(), Some(cfg.host))?)?;
     let mut local = bind(&artifact)?.with_gpu_required(gpu).with_prefill_batch(cfg.batch);
+    if let Some((dir, capacity)) = opts.retained_pool { local = local.with_retained_pool(dir, capacity); }
+    if let Some((dir, capacity)) = opts.scratch_pool { local = local.with_scratch_pool(dir, capacity); }
     if let Some((host, disk)) = cfg.kv { local = local.with_kv_spill(host, disk)?; }
     if !verifier {
         local = local.with_retained_trace(archive.path(), reference["retained_original_budget_bytes"].as_u64().unwrap())?;

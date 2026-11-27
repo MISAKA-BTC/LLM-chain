@@ -24,6 +24,7 @@ const MANIFEST_BYTES: u64 = 8 + 32 + 4 * (8 + 64) + 32;
 
 pub(super) struct Plan {
     parent: PathBuf,
+    reservation: Option<tempfile::NamedTempFile>,
     file_bytes: u64,
     values: u64,
     records: u64,
@@ -80,7 +81,12 @@ impl Plan {
         if total > budget {
             return Err(format!("QF1 retained TRACE requires {total} file bytes; provided {budget}"));
         }
-        Ok(Self { parent: parent.to_owned(), file_bytes: total, records, count, padded, values })
+        Ok(Self { parent: parent.to_owned(), reservation: None, file_bytes: total, records, count, padded, values })
+    }
+    pub(super) fn reserve(&mut self, directory: &Path, capacity: std::num::NonZeroU64, control: &RunControl) -> io::Result<()> {
+        use super::super::storage::{reserve_disk, RETAINED_POOL};
+        self.reservation = Some(reserve_disk(directory, RETAINED_POOL, capacity, self.file_bytes, control)?);
+        Ok(())
     }
     pub(super) fn storage(&self) -> (&Path, u64) {
         (&self.parent, self.file_bytes)
@@ -163,6 +169,9 @@ impl Writer {
             guard
         };
         let manifest = tempfile::Builder::new().prefix(PENDING_MANIFEST).rand_bytes(0).tempfile_in(dir.path())?;
+        if let Some(reservation) = plan.reservation {
+            super::super::storage::transfer_retained(reservation, dir.path())?;
+        }
         super::super::storage::reserve_file(manifest.as_file(), MANIFEST_BYTES)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         writer_lock.sync_all()?;

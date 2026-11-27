@@ -19,6 +19,8 @@ struct FileConfig {
     metal_shared_weights: bool,
     host_budget_mib: NonZeroU64,
     host_pool: Option<HostPoolConfig>,
+    scratch_pool: Option<DiskPoolConfig>,
+    retained_pool: Option<DiskPoolConfig>,
     weight_budget_mib: NonZeroU64,
     device_budget_mib: Option<NonZeroU64>,
     device_pool_directory: Option<PathBuf>,
@@ -28,6 +30,13 @@ struct FileConfig {
     kv_ssd_spill: bool,
     kv_host_budget_mib: Option<NonZeroU64>,
     kv_disk_budget_mib: Option<NonZeroU64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskPoolConfig {
+    directory: PathBuf,
+    capacity_mib: NonZeroU64,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +66,8 @@ pub(super) struct RuntimeConfig {
     pub metal_shared_weights: bool,
     pub host: NonZeroU64,
     host_pool: Option<(PathBuf, [u64; 3])>,
+    pub scratch_pool: Option<(PathBuf, NonZeroU64)>,
+    pub retained_pool: Option<(PathBuf, NonZeroU64)>,
     pub weight: u64,
     pub device: Option<u64>,
     pub device_pool_directory: Option<PathBuf>,
@@ -79,6 +90,9 @@ impl RuntimeConfig {
             if helper.is_relative() { *helper = std::env::current_dir()?.join(&*helper); }
         }
         if let Some(directory) = &mut config.device_pool_directory {
+            *directory = path.parent().unwrap_or(Path::new(".")).join(&*directory);
+        }
+        for (directory, _) in [&mut config.scratch_pool, &mut config.retained_pool].into_iter().flatten() {
             *directory = path.parent().unwrap_or(Path::new(".")).join(&*directory);
         }
         if let Some((directory, _)) = &mut config.host_pool {
@@ -142,6 +156,12 @@ impl RuntimeConfig {
         if cfg.device_pool_directory.as_ref().is_some_and(|p| p.as_os_str().is_empty() || projection_pool_limit.is_none()) {
             return Err("device_pool_directory requires a directory and a capped wgpu-projections backend".into());
         }
+        let disk_pool = |pool: DiskPoolConfig| -> Result<(PathBuf, NonZeroU64)> {
+            if pool.directory.as_os_str().is_empty() { return Err("disk pool requires a directory".into()); }
+            Ok((pool.directory, NonZeroU64::new(bytes(pool.capacity_mib.get())?).unwrap()))
+        };
+        let scratch_pool = cfg.scratch_pool.map(disk_pool).transpose()?;
+        let retained_pool = cfg.retained_pool.map(disk_pool).transpose()?;
         let host_pool = match cfg.host_pool {
             Some(pool) => {
                 let reserves = [pool.ongoing_reserve_mib, pool.panel_reserve_mib, pool.court_reserve_mib];
@@ -157,6 +177,8 @@ impl RuntimeConfig {
             backend,
             projection,
             host_pool,
+            scratch_pool,
+            retained_pool,
             device_pool_directory: cfg.device_pool_directory,
             gpu_required,
             metal_shared_weights: cfg.metal_shared_weights,
@@ -210,6 +232,8 @@ impl RuntimeConfig {
         options.metal_shared_weights = self.metal_shared_weights;
         options.gpu_required = self.gpu_required;
         options.projection_helper = self.projection.as_ref().map(|(p, cap)| (p.as_path(), *cap));
+        options.retained_pool = self.retained_pool.as_ref().map(|(dir, cap)| (dir.as_path(), *cap));
+        options.scratch_pool = self.scratch_pool.as_ref().map(|(dir, cap)| (dir.as_path(), *cap));
         options.device_pool_directory = self.device_pool_directory.as_deref();
         options.projection_pool_limit = self.projection_pool_limit;
         options.kv = self.kv;
@@ -263,6 +287,26 @@ mod tests {
         assert!(options.metal_shared_weights);
         for host in ["0", "-1", "32", "9223372036854775807"] {
             assert!(RuntimeConfig::parse(&CPU.replace("4096", host)).is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn scratch_and_retained_quotas_resolve_independent_paths_and_capacities() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let source = format!("{CPU}[scratch_pool]\ndirectory='quota'\ncapacity_mib=1\n[retained_pool]\ndirectory='archive'\ncapacity_mib=32");
+        fs::write(&path, &source).unwrap();
+        let cfg = RuntimeConfig::open(&path).unwrap();
+        let mut options = RunOptions::default();
+        cfg.configure_run(&mut options).unwrap();
+        let (scratch, size) = options.scratch_pool.unwrap();
+        assert_eq!(scratch, dir.path().join("quota"));
+        assert_eq!(size.get(), 1 << 20);
+        let (retained, size) = options.retained_pool.unwrap();
+        assert_eq!(retained, dir.path().join("archive"));
+        assert_eq!(size.get(), 32 << 20);
+        for invalid in [source.replace("quota", ""), source.replace("capacity_mib=32", "capacity_mib=0")] {
+            assert!(RuntimeConfig::parse(&invalid).is_err());
         }
     }
 

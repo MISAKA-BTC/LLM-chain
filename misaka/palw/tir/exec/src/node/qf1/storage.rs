@@ -2,6 +2,43 @@
 //! Preallocation still enforces actual capacity if another process races the snapshot.
 use std::path::{Path, PathBuf};
 
+/// One local filesystem ledger per class of payload. Keep this descriptor locked
+/// until scratch release or transfer of a retained reservation to its generation.
+pub(super) fn reserve_disk(
+    directory: &Path,
+    ledger: &str,
+    capacity: std::num::NonZeroU64,
+    bytes: u64,
+    control: &super::RunControl,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use crate::shared_pool::ledger::SharedBudget;
+        let control = control.clone();
+        SharedBudget::open_named(directory, ledger, capacity.get(), Some(std::sync::Arc::new(move || control.check())), None)?
+            .reserve(bytes)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (directory, ledger, capacity, bytes, control);
+        Err(std::io::Error::other("shared disk reservations require Linux or macOS"))
+    }
+}
+
+pub(super) const SCRATCH_POOL: &str = "pgm1-scratch-pool-v1";
+pub(super) const RETAINED_POOL: &str = "pgm1-retained-pool-v1";
+pub(super) const RETAINED_LEASE: &str = ".qf1-retained-quota-v1";
+
+pub(super) fn transfer_retained(record: tempfile::NamedTempFile, generation: &Path) -> std::io::Result<()> {
+    record.as_file().sync_all()?;
+    std::fs::hard_link(record.path(), generation.join(RETAINED_LEASE))?;
+    // Persist the ledger name before the generation's own publication sync.
+    let (_fd, path) = record.keep()?;
+    let ledger = path.parent().expect("ledger record has a parent");
+    std::fs::File::open(ledger)?.sync_all()?;
+    std::fs::File::open(ledger.parent().expect("pool has a parent"))?.sync_all()
+}
+
 /// Reserve a fresh regular file in full before it can accept any records.
 pub(crate) fn reserve_file(file: &std::fs::File, bytes: u64) -> std::io::Result<()> {
     if bytes == 0 {

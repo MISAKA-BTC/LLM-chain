@@ -29,7 +29,7 @@ impl SharedBudget {
         Self::open_named(parent, "pgm1-host-pool-v1", capacity, check, requested)
     }
 
-    pub(super) fn open_named(
+    pub(crate) fn open_named(
         parent: &Path,
         name: &str,
         capacity: u64,
@@ -144,31 +144,30 @@ impl SharedBudget {
                 result => result?,
             };
             match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) if self.dir.ends_with("pgm1-retained-pool-v1") && file.metadata()?.nlink() > 1 => {
+                    // The generation owns a hard link after its creating worker exits.
+                }
                 Ok(()) => {
-                    // Admission is serialized, so this owner's process died
-                    // or dropped the reservation before we acquired the lock.
                     match fs::remove_file(entry.path()) {
                         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                         result => result?,
                     }
+                    continue;
                 }
-                Err(rustix::io::Errno::WOULDBLOCK) => {
-                    let mut encoded = [0; 8];
-                    file.read_exact(&mut encoded)?;
-                    let priority = if protected {
-                        let mut p = [0; 1];
-                        file.read_exact(&mut p)?;
-                        usize::from(p[0])
-                    } else {
-                        0
-                    };
-                    let sum = used.get_mut(priority).ok_or_else(|| io::Error::other("invalid live host priority"))?;
-                    *sum = sum
-                        .checked_add(u64::from_le_bytes(encoded))
-                        .ok_or_else(|| io::Error::other("invalid live host reservation"))?;
-                }
+                Err(rustix::io::Errno::WOULDBLOCK) => (),
                 Err(e) => return Err(e.into()),
             }
+            let mut encoded = [0; 8];
+            file.read_exact(&mut encoded)?;
+            let priority = if protected {
+                let mut p = [0; 1];
+                file.read_exact(&mut p)?;
+                usize::from(p[0])
+            } else {
+                0
+            };
+            let sum = used.get_mut(priority).ok_or_else(|| io::Error::other("invalid live pool priority"))?;
+            *sum = sum.checked_add(u64::from_le_bytes(encoded)).ok_or_else(|| io::Error::other("invalid live reservation"))?;
         }
         // For every priority boundary, cap the total held at or below it.
         // Existing higher-priority allocations already consume their own band.
@@ -192,7 +191,12 @@ impl SharedBudget {
             }
             return Err(io::Error::other(format!(
                 "shared TIR {} pool requested {bytes} bytes, {free} available of {}",
-                if self.dir.ends_with("pgm1-device-pool-v1") { "device" } else { "host" },
+                match self.dir.file_name().and_then(|n| n.to_str()) {
+                    Some("pgm1-device-pool-v1") => "device",
+                    Some("pgm1-scratch-pool-v1") => "scratch",
+                    Some("pgm1-retained-pool-v1") => "retained",
+                    _ => "host",
+                },
                 self.capacity
             )));
         }

@@ -280,6 +280,7 @@ pub(super) struct Trace {
     record: Vec<u8>,
     tail: Option<(TreeRoot, TreeRoot)>,
     // The final padded tree and retained files are sealed after the executor returns.
+    pub(super) scratch_lease: Option<tempfile::NamedTempFile>,
     pub(super) seal_lease: Option<super::memory::TirMemoryLeaseV1>,
 }
 
@@ -385,6 +386,7 @@ impl Trace {
             post: instance.space.program.schedule.post,
             record: init_record(request.context_digest, instance.identity.descriptor, s, input, len, limit as u16),
             tail: None,
+            scratch_lease: None,
             seal_lease: None,
         })
     }
@@ -401,6 +403,14 @@ impl Trace {
         let archive = self.archive_plan.as_ref().map(archive::Plan::storage);
         let extra = if archive.is_some() { 0 } else { self.spool_plan.map_or(0, SpoolPlan::file_bytes) };
         (extra, archive)
+    }
+
+    pub(super) fn reserve_retained(&mut self, directory: &std::path::Path, capacity: std::num::NonZeroU64,
+        control: &super::RunControl) -> Result<(), String> {
+        if let Some(plan) = &mut self.archive_plan {
+            plan.reserve(directory, capacity, control).map_err(|e| format!("QF1 retained reservation: {e}"))?;
+        }
+        Ok(())
     }
 
     pub(super) fn open_spool(&mut self, prompt: &[u32]) -> Result<(), String> {

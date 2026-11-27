@@ -965,6 +965,42 @@ ledger lock and scanning live reservations. A waiting CLI process can exit
 and release its weight lease while another process still holds the ledger lock.
 [8B deadline checks during loading and after binding](../../../evidence/palw/pgm1-qf1-runtime/job-deadline.json)
 
+### Shared scratch and retained disk quotas
+
+Cooperating workers can set two local payload quotas in the runtime TOML.
+Each directory must already exist. Relative paths resolve from the TOML file.
+Workers sharing a quota use the same directory and capacity.
+
+```toml
+[scratch_pool]
+directory = "/var/lib/misaka/runtime"
+capacity_mib = 4096
+
+[retained_pool]
+directory = "/var/lib/misaka/originals"
+capacity_mib = 65536
+```
+
+Scratch admission reserves the KV file and separate TRACE spool together before
+either allocation. A producer that spools directly into its retained records
+charges those bytes once to retained storage. Scratch reservations end after
+the run and sealing, including on error. A killed process releases its lock.
+
+A retained producer reserves the maximum Original payload in full. A hard link
+inside the generation holds that charge after publication and after the worker
+exits. The retained ledger and generation must reside on the same filesystem.
+Early EOS keeps the original quota charge. The run reports actual sealed
+payload and allocated blocks separately. Removing the generation releases its
+charge at the next admission. Crash recovery first removes the abandoned
+generation's payloads and then its quota link. Sealed generations survive
+recovery. Quota records are local storage metadata outside the Original.
+
+The quotas cover cooperating jobs and generations created with the policy.
+The filesystem headroom check and actual file preallocation also account for
+space used by older generations and other applications. The plan reports
+per-purpose shortfalls against configured empty-pool capacity. Live admission
+also checks reservations held by other workers.
+
 The model-free commands `open-trace`, `open-original` and `check-terminal`
 accept an optional `--timeout-ms`. A caller can also open a retained reader
 with a shared `RunControl` and cancel subsequent requests on that reader.
