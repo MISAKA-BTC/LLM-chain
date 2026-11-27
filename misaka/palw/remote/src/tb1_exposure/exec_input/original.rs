@@ -375,6 +375,14 @@ impl DerivedExecInput<'_> {
     }
 
     pub(super) fn verify_original_body(&self, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<Hash64> {
+        self.checked_qf1_roots(body)?;
+        let original = body.signing_id(self);
+        ml_dsa_65::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
+            .map_err(|_| invalid("invalid local Original owner signature"))?;
+        Ok(original)
+    }
+
+    pub(super) fn checked_qf1_roots(&self, body: &LocalOriginalBody) -> io::Result<[TreeRoot; 4]> {
         self.terms.qf1.ok_or_else(|| invalid("registration has no QF1 frame"))?.admitted()?;
         let [x, t, z, records] = body.counts;
         if x != self.tokens.len() as u64
@@ -396,10 +404,7 @@ impl DerivedExecInput<'_> {
         if ticket(roots.each_ref()).map_err(invalid)? != body.ticket {
             return Err(invalid("local Original ticket mismatch"));
         }
-        let original = body.signing_id(self);
-        ml_dsa_65::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
-            .map_err(|_| invalid("invalid local Original owner signature"))?;
-        Ok(original)
+        Ok(roots)
     }
 
     /// Read the private receipt from the actual selected block after EXEC

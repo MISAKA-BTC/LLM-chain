@@ -44,3 +44,7 @@ Court の Stop と End の資料は同じ世代と claim から個別に取り�
 RUST_MIN_STACK=67108864 RAYON_NUM_THREADS=3 cargo test --offline --locked -p kaspa-consensus --lib --features evm \
   private_tb1_stable_panel -- --ignored --nocapture --test-threads=1
 ```
+
+生成側の入口は `DerivedExecInput::produce_retained_worker_original`。親は署名済み EXEC から導出した入力を渡し、worker は `--worker-retained-original` で封印後の保存世代名と Original を返す。親はその世代を開き直し、四 Root、Init の context・descriptor・生成上限、入力トークン全件、Readout の先頭 opening、Stop と End を検査する。署名済み target に対する判定と native の受付期限を確認した後で、呼び出し元が署名に使える Original と資料の保存先を返す。
+
+短い実モデル試験 `supervised_worker_replays_reference_original` では QF1 8B を生成用と再実行用の二つのプロセスで動かし、双方の Original が参照値と一致した。保存した Init に異なる context、descriptor、生成上限を渡した場合はいずれも拒否された。三ピア試験でも生成側を比較する場合は `MISAKA_PRIVATE_QF1_PRODUCER_RETAIN_BYTES` に保存世代のバイト予算を指定する。

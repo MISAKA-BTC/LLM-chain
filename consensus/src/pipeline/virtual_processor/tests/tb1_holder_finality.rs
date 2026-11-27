@@ -2212,6 +2212,31 @@ async fn run(stable: bool, registered: bool) {
             (body, ml_dsa_65::MLDSA65Signature::new(bytes.as_slice().try_into().unwrap()), stop, end)
         } else {
             let mut body = replay.body();
+            let mut stop = replay.stop_witness().unwrap().encode();
+            let mut end = replay.end_disclosure().unwrap();
+            if let Some(bytes) = std::env::var_os("MISAKA_PRIVATE_QF1_PRODUCER_RETAIN_BYTES") {
+                use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation;
+                use misaka_palw_tir_exec::node::qf1::RetainedOriginal;
+                use misaka_palw_remote::tb1_exposure::exec_input::Qf1WorkerPaths;
+                let executable = std::env::var_os("MISAKA_PRIVATE_QF1_PANEL_WORKER").expect("producer worker");
+                let config = std::env::var_os("MISAKA_PRIVATE_QF1_WORKER_CONFIG").expect("worker configuration");
+                let paths = Qf1WorkerPaths {
+                    executable: Path::new(&executable), model: Path::new(full.as_ref().unwrap()), runtime_config: Path::new(&config),
+                };
+                let archives = dir.path().join("supervised-originals");
+                std::fs::create_dir(&archives).unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+                let produced = r.produce_retained_worker_original(api, &paths, &archives, bytes.to_str().unwrap().parse().unwrap(), deadline).unwrap();
+                assert_eq!(produced.body, body);
+                assert_eq!(produced.ticket_meets_target, replay.ticket_meets_target().unwrap());
+                let archive = RetainedOriginal::open(&produced.generation, replay.trace().roots[3], produced.body.ticket).unwrap();
+                let archived_stop = archive.terminal_disclosure(Qf1TerminalRelation::Stop).unwrap();
+                let archived_end = archive.terminal_disclosure(Qf1TerminalRelation::End).unwrap();
+                assert_eq!(archived_stop, stop);
+                assert_eq!(archived_end, end);
+                (body, stop, end) = (produced.body, archived_stop, archived_end);
+                peer_log!("QF1 supervised producer pid={} original={} archive matched", std::process::id(), body.signing_id(&r));
+            }
             if inconsistent_readout_fixture() {
                 use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot, ticket};
                 // Negative control: the signed readout commits zero while the
@@ -2230,8 +2255,6 @@ async fn run(stable: bool, registered: bool) {
                 [94; 32],
             )
             .unwrap();
-            let stop = replay.stop_witness().unwrap().encode();
-            let end = replay.end_disclosure().unwrap();
             for (_, s) in &mut peers {
                 send(s, &(&body, sig.as_slice().to_vec(), &stop, &end));
             }

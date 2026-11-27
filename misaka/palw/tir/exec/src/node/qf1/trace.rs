@@ -79,6 +79,20 @@ pub fn input_root(attempt: [u8; 32], tokens: &[u32]) -> Result<TreeRoot, &'stati
     tokens_root(attempt, TreeKind::Input, tokens)
 }
 
+fn init_record(context: Hash64, descriptor: Hash64, attempt: [u8; 32], input: TreeRoot, len: u32, limit: u16) -> Vec<u8> {
+    let mut record = Vec::with_capacity(320);
+    record.extend_from_slice(&[0; 5]);
+    record.extend_from_slice(context.as_byte_slice());
+    record.extend_from_slice(descriptor.as_byte_slice());
+    record.extend_from_slice(&attempt);
+    record.extend_from_slice(&input.digest);
+    record.extend_from_slice(&len.to_le_bytes());
+    record.extend_from_slice(&limit.to_le_bytes());
+    let payload_bytes = (record.len() - 5) as u32;
+    record[1..5].copy_from_slice(&payload_bytes.to_le_bytes());
+    record
+}
+
 struct Geometry {
     tiles: u64,
     count: u64,
@@ -348,7 +362,7 @@ impl Trace {
             [request.open, Some(stop_index), Some(layout.count - 2), Some(layout.count - 1)],
         )?;
         let input = input_root(s, prompt)?;
-        let mut trace = Self {
+        Ok(Self {
             control: instance.control.clone(),
             s,
             len,
@@ -369,18 +383,10 @@ impl Trace {
             tiles: 0,
             opening: request.open.map(|i| (i, Vec::new())),
             post: instance.space.program.schedule.post,
-            record: Vec::with_capacity(320),
+            record: init_record(request.context_digest, instance.identity.descriptor, s, input, len, limit as u16),
             tail: None,
             seal_lease: None,
-        };
-        let rec = trace.start(0);
-        rec.extend_from_slice(request.context_digest.as_byte_slice());
-        rec.extend_from_slice(instance.identity.descriptor.as_byte_slice());
-        rec.extend_from_slice(&s);
-        rec.extend_from_slice(&input.digest);
-        rec.extend_from_slice(&len.to_le_bytes());
-        rec.extend_from_slice(&(limit as u16).to_le_bytes());
-        Ok(trace)
+        })
     }
 
     pub(super) fn spool_usage(&self) -> Option<TraceSpoolUsage> {

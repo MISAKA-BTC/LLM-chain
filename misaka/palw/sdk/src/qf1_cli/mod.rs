@@ -327,6 +327,7 @@ struct RunOptions<'a> {
     expected_trace_count: Option<std::num::NonZeroU64>,
     retained_input_root: Option<Hash64>,
     worker_original_body: bool,
+    worker_retained_original: bool,
     exec_binding: Option<(misaka_palw_tir_exec::node::qf1::Identity, Hash64)>,
     fixed_target: Option<kaspa_consensus_core::palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1>,
     trace_context: Option<(Hash64, kaspa_hashes::Hash, Hash64)>,
@@ -413,6 +414,10 @@ impl<'a> RunOptions<'a> {
                     options.trace_context = Some((job.parse()?, seed.parse()?, context.parse()?));
                     rest
                 }
+                [flag, rest @ ..] if flag == "--worker-retained-original" && !options.worker_retained_original => {
+                    options.worker_retained_original = true;
+                    rest
+                }
                 [flag, rest @ ..] if flag == "--worker-original-body" && !options.worker_original_body => {
                     options.worker_original_body = true;
                     rest
@@ -443,6 +448,9 @@ impl<'a> RunOptions<'a> {
                 }
                 _ => return Err("invalid or duplicate QF1 run option".into()),
             }
+        }
+        if options.worker_retained_original && (options.exec_binding.is_none() || options.retention.is_none() || options.expected.is_some()) {
+            return Err("--worker-retained-original requires a bound producer with retention".into());
         }
         if options.worker_original_body && (options.exec_binding.is_none() || options.expected_trace_count.is_none()) {
             return Err("--worker-original-body requires the bound EXEC and complete Original replay".into());
@@ -654,13 +662,16 @@ fn replay(
     let ids = if let Some(root) = options.retained_input_root {
         use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot, VOCAB, check_capacity};
         use misaka_palw_tir_exec::node::qf1::RetainedOriginal;
-        let (Some((_, attempt, _)), Some(count), Some((length, ticket))) =
+        let (Some((_, attempt, context)), Some(count), Some((length, ticket))) =
             (options.trace_context, options.expected_trace_count, options.expected)
         else {
             return Err("--retained-input-root requires --trace-context, --verify-trace-count and --verify-original".into());
         };
         let trace_root = TreeRoot::from_claimed_digest(attempt.as_bytes(), TreeKind::Trace, count.get(), root.as_bytes())?;
         let archive = RetainedOriginal::open_controlled(input, trace_root, ticket, RunControl::new(job_deadline))?;
+        if let Some((registered, _)) = options.exec_binding {
+            archive.check_context(context, registered.descriptor, limit)?;
+        }
         let [prompt, answer, _, _] = archive.roots();
         check_capacity(u32::try_from(prompt.count())?, limit)?;
         if answer.count() != u64::from(length) {
@@ -871,15 +882,20 @@ fn replay(
         if !run.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings) {
             return Err("local trace opening failed verification".into());
         }
-        if options.worker_original_body {
+        if options.worker_original_body || options.worker_retained_original {
             if let Some(control) = &open_control { control.check()?; }
             let body = json!({
                 "counts":run.roots.map(|root| root.count()),
                 "roots":run.roots.map(|root| Hash64::from_bytes(root.digest)),
                 "ticket":run.ticket,
             });
+            let response = if options.worker_retained_original {
+                let generation = run.retained_generation.as_deref()
+                    .and_then(Path::file_name).and_then(|s| s.to_str()).ok_or("missing sealed QF1 generation")?;
+                json!({"generation":generation,"body":body})
+            } else { body };
             let mut out = io::stdout().lock();
-            serde_json::to_writer(&mut out, &body)?;
+            serde_json::to_writer(&mut out, &response)?;
             out.write_all(b"\n")?;
             out.flush()?;
             return Ok(());
@@ -1259,7 +1275,7 @@ pub(crate) fn run() -> Result<()> {
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights]] | ",
-            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex> [--exec-binding <descriptor> <inventory> <class> <tokenizer> <input-root>]]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] [--worker-original-body] | ",
+            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex> [--exec-binding <descriptor> <inventory> <class> <tokenizer> <input-root>]]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] [--worker-original-body|--worker-retained-original] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] | ",

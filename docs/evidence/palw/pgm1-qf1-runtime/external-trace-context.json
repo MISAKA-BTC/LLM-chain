@@ -151,7 +151,25 @@
       },
       "scope": "Standalone real 8B worker with reference EXEC fields. Native selected-history checks are exercised separately.",
       "supervision_test": "supervised_worker_replays_reference_original",
-      "supervised_response_matches_all_counts_roots_and_ticket": true
+      "supervised_response_matches_all_counts_roots_and_ticket": true,
+      "retained_producer_replay": {
+        "worker_binary": "target/debug/examples/qf1-8b-artifact",
+        "sha256": "4952000e9896d79c4305fd7053fb07e60f06d8c59008283f46eceee03349fefe",
+        "retention_budget_bytes": 8388608,
+        "test": "tb1_exposure::exec_input::worker::tests::supervised_worker_replays_reference_original",
+        "result": "passed",
+        "child_processes": 2,
+        "generation_limit": 1,
+        "input_positions": 1,
+        "compared": "Producer and independent replay returned all four counts, all four roots, and Ticket equal to compact_response.",
+        "archive_checks": [
+          "matching Init",
+          "wrong context rejected",
+          "wrong descriptor rejected",
+          "wrong limit rejected",
+          "Stop and End both ChallengeNotEstablished"
+        ]
+      }
     }
   }
 }

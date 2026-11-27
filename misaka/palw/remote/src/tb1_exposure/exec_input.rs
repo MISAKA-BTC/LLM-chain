@@ -785,6 +785,47 @@ impl DerivedExecInput<'_> {
         Ok(command)
     }
 
+    /// Produce and reopen a retained Original in the operator's archive. The parent
+    /// checks the native window again after reading the sealed Court material.
+    pub fn produce_retained_worker_original(
+        &self,
+        native: &dyn ConsensusApi,
+        paths: &Qf1WorkerPaths<'_>,
+        archive_parent: &std::path::Path,
+        retention_bytes: std::num::NonZeroU64,
+        deadline: std::time::Instant,
+    ) -> io::Result<Qf1WorkerOriginal> {
+        use kaspa_consensus_core::palw_qf1::terminal::TerminalOutcome::ChallengeNotEstablished;
+        use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RunControl};
+        let parent = archive_parent.canonicalize()?;
+        let mut tokens = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(tokens.as_file_mut(), self.tokens())?;
+        let mut command = self.qf1_worker_command(native, paths, tokens.path())?;
+        command.arg("--retain").arg(&parent).arg(retention_bytes.to_string()).arg("--worker-retained-original");
+        let produced: worker::ProducerResponse = worker::run(command, deadline)?;
+        let roots = self.checked_qf1_roots(&produced.body)?;
+        let generation = produced.sealed_generation(&parent)?;
+        let control = RunControl::new(Some(deadline));
+        let material = RetainedOriginal::open_controlled(&generation, roots[3], produced.body.ticket, control.clone())?;
+        if material.roots() != roots {
+            return Err(invalid("worker archive differs from returned Original"));
+        }
+        let frame = self.terms.qf1.ok_or_else(|| invalid("signed EXEC input has no QF1 frame"))?.admitted()?;
+        material.check_context(self.context_digest, frame.instance_descriptor, self.terms.decode_tokens)?;
+        use kaspa_consensus_core::palw_qf1::TreeKind;
+        if material.token_ids(TreeKind::Input)? != self.tokens() {
+            return Err(invalid("worker archive input differs from framed EXEC tokens"));
+        }
+        material.opening(TreeKind::Readout, 0)?;
+        if material.check_terminal(self.terms.decode_tokens)? != [ChallengeNotEstablished; 2] {
+            return Err(invalid("worker archive fails terminal Court checks"));
+        }
+        let ticket_meets_target = self.terms.threshold()?.admits_ticket_be(&produced.body.ticket);
+        self.check_live(native)?;
+        control.check().map_err(io::Error::other)?;
+        Ok(Qf1WorkerOriginal { body: produced.body, generation, ticket_meets_target })
+    }
+
     /// Produce from the signed registration and live EXEC without a declared T.
     pub fn produce_qf1_original(
         &self,
@@ -846,7 +887,7 @@ mod original;
 #[cfg(feature = "private-tb1-tir")]
 mod worker;
 #[cfg(feature = "private-tb1-tir")]
-pub use worker::Qf1WorkerPaths;
+pub use worker::{Qf1WorkerOriginal, Qf1WorkerPaths};
 #[cfg(feature = "private-tb1-tir")]
 pub use original::{
     BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, Qf1AwardPreparationError,

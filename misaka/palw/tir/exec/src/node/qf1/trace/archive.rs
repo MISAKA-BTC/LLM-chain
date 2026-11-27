@@ -480,6 +480,19 @@ impl RetainedOriginal {
         self.0.manifest.roots
     }
 
+    /// Authenticate Init against the external EXEC context and registered descriptor.
+    pub fn check_context(&self, context: super::Hash64, descriptor: super::Hash64, limit: u32) -> io::Result<()> {
+        let input = self.roots()[0];
+        let len = u32::try_from(input.count()).map_err(io::Error::other)?;
+        palw_qf1::check_capacity(len, limit).map_err(io::Error::other)?;
+        let init = self.0.opening(0)?;
+        let expected = super::init_record(context, descriptor, self.0.manifest.attempt, input, len, limit as u16);
+        if init.record != expected {
+            return Err(io::Error::other("retained Init differs from EXEC context, descriptor or generation limit"));
+        }
+        Ok(())
+    }
+
     /// Last Answer and fixed Stop record at the authenticated Original counts.
     pub fn stop_openings(&self) -> io::Result<[TraceOpening; 2]> {
         let counts = self.0.manifest.roots.map(|root| root.count());

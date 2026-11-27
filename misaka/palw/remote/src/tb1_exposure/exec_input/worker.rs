@@ -1,4 +1,4 @@
-//! Supervision of the verifier's locally configured QF1 process.
+//! Supervision of locally configured QF1 producer and verifier processes.
 use super::LocalOriginalBody;
 use std::{
     io::{self, Read},
@@ -8,14 +8,47 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The verifier owns the executable, artifact location and physical policy.
+/// The operator owns the executable, artifact location and physical policy.
 pub struct Qf1WorkerPaths<'a> {
     pub executable: &'a Path,
     pub model: &'a Path,
     pub runtime_config: &'a Path,
 }
 
+/// Local handoff of the sealed, non-paying Original and its disclosure material.
+pub struct Qf1WorkerOriginal {
+    pub body: LocalOriginalBody,
+    pub generation: std::path::PathBuf,
+    pub ticket_meets_target: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProducerResponse {
+    pub body: LocalOriginalBody,
+    pub generation: String,
+}
+
+impl ProducerResponse {
+    pub fn sealed_generation(&self, parent: &Path) -> io::Result<std::path::PathBuf> {
+        let name = Path::new(&self.generation);
+        if name.file_name() != Some(name.as_os_str()) {
+            return Err(io::Error::other("worker returned an invalid generation name"));
+        }
+        let path = parent.join(name);
+        if !path.symlink_metadata()?.is_dir() {
+            return Err(io::Error::other("worker generation is not an archive directory"));
+        }
+        Ok(path)
+    }
+}
+
 pub(super) fn replay_body(mut command: Command, deadline: Instant) -> io::Result<LocalOriginalBody> {
+    command.arg("--worker-original-body");
+    run(command, deadline)
+}
+
+pub(super) fn run<T: serde::de::DeserializeOwned>(mut command: Command, deadline: Instant) -> io::Result<T> {
     const MAX_BODY: usize = 4096;
     let remaining = || {
         deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
@@ -23,7 +56,7 @@ pub(super) fn replay_body(mut command: Command, deadline: Instant) -> io::Result
     };
     let (mut reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
-    command.arg("--worker-original-body").arg("--job-timeout-ms").arg(remaining()?.as_millis().to_string());
+    command.arg("--job-timeout-ms").arg(remaining()?.as_millis().to_string());
     let mut child = command.process_group(0).stdin(Stdio::null()).stdout(Stdio::from(OwnedFd::from(writer))).spawn()?;
     drop(command); // Only the child should keep the write end open.
     let mut reaped = false;
@@ -79,6 +112,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn producer_generation_is_a_direct_archive_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let archive = parent.path().join("archive");
+        std::fs::create_dir(&archive).unwrap();
+        std::os::unix::fs::symlink(&archive, parent.path().join("link")).unwrap();
+        std::fs::File::create(parent.path().join("file")).unwrap();
+        let mut response = ProducerResponse {
+            body: LocalOriginalBody {
+                counts: [1, 1, 1, 5], roots: [kaspa_consensus_core::Hash64::default(); 4], ticket: [3; 32],
+            },
+            generation: "archive".into(),
+        };
+        assert_eq!(response.sealed_generation(parent.path()).unwrap(), archive);
+        for invalid in ["", ".", "..", "archive/", "../archive", "./archive", "link", "file", "missing", archive.to_str().unwrap()] {
+            response.generation = invalid.into();
+            assert!(response.sealed_generation(parent.path()).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn process_exit_deadline_and_complete_body_are_required() {
         let body = LocalOriginalBody {
             counts: [1, 1, 1, 5], roots: [kaspa_consensus_core::Hash64::default(); 4], ticket: [3; 32],
@@ -122,18 +175,41 @@ mod tests {
         serde_json::to_writer(input.as_file_mut(), &fixture["input_ids"]).unwrap();
         let binary = std::env::var_os("PGM1_RUNTIME_BIN").map(PathBuf::from)
             .unwrap_or_else(|| repo.join("target/debug/palw-qf1-runtime"));
-        let mut command = Command::new(binary);
-        command.arg("trace").arg(std::env::var_os("MISAKA_PRIVATE_QF1_FULL").unwrap()).arg(input.path())
-            .args(["1", "32000000", "--runtime-config"]).arg(repo.join("docs/design/palw/tir/examples/pgm1-runtime.toml"))
-            .arg("--trace-context");
-        for key in ["job", "attempt", "context_digest"] {
-            command.arg(fixture[key].as_str().unwrap());
-        }
-        command.arg("--fixed-target").arg(format!("01{}", "00".repeat(32))).arg("--exec-binding");
-        for field in ["local_descriptor", "artifact_root", "class", "tokenizer"] {
-            command.arg(identity[field].as_str().unwrap());
-        }
-        command.arg(body.roots[0].to_string()).arg("--verify-original").arg(body.counts[1].to_string())
+        let bound_command = || {
+            let mut command = Command::new(&binary);
+            command.arg("trace").arg(std::env::var_os("MISAKA_PRIVATE_QF1_FULL").unwrap()).arg(input.path())
+                .args(["1", "32000000", "--runtime-config"]).arg(repo.join("docs/design/palw/tir/examples/pgm1-runtime.toml"))
+                .arg("--trace-context");
+            for key in ["job", "attempt", "context_digest"] {
+                command.arg(fixture[key].as_str().unwrap());
+            }
+            command.arg("--fixed-target").arg(format!("01{}", "00".repeat(32))).arg("--exec-binding");
+            for field in ["local_descriptor", "artifact_root", "class", "tokenizer"] {
+                command.arg(identity[field].as_str().unwrap());
+            }
+            command.arg(body.roots[0].to_string());
+            command
+        };
+        let parent = tempfile::tempdir().unwrap();
+        let mut producer = bound_command();
+        producer.arg("--retain").arg(parent.path()).args(["8388608", "--worker-retained-original"]);
+        let produced: ProducerResponse = run(producer, Instant::now() + Duration::from_secs(300)).unwrap();
+        assert_eq!(produced.body, body);
+        use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot, terminal::TerminalOutcome};
+        let attempt: kaspa_consensus_core::Hash = fixture["attempt"].as_str().unwrap().parse().unwrap();
+        let trace = TreeRoot::from_claimed_digest(attempt.as_bytes(), TreeKind::Trace, body.counts[3], body.roots[3].as_bytes()).unwrap();
+        let archive = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open(
+            &produced.sealed_generation(parent.path()).unwrap(), trace, produced.body.ticket,
+        ).unwrap();
+        let context = fixture["context_digest"].as_str().unwrap().parse().unwrap();
+        let descriptor = identity["local_descriptor"].as_str().unwrap().parse().unwrap();
+        archive.check_context(context, descriptor, 1).unwrap();
+        assert!(archive.check_context(context, descriptor, 2).is_err());
+        assert!(archive.check_context(context, context, 1).is_err());
+        assert!(archive.check_context(descriptor, descriptor, 1).is_err());
+        assert_eq!(archive.check_terminal(1).unwrap(), [TerminalOutcome::ChallengeNotEstablished; 2]);
+        let mut command = bound_command();
+        command.arg("--verify-original").arg(body.counts[1].to_string())
             .arg(faster_hex::hex_string(&body.ticket)).arg("--verify-trace-count").arg(body.counts[3].to_string());
         assert_eq!(replay_body(command, Instant::now() + Duration::from_secs(300)).unwrap(), body);
     }
