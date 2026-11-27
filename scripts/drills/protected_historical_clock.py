@@ -92,11 +92,13 @@ class ProtectedHistoricalClock:
                 '--private-probe-clock-file=' + str(self.path), *arguments]
         path = self.directory / (name + '.log')
         env = {**os.environ, 'KASPA_TEST_CLOCK_ISOLATED': '1'}
-        env.pop('MISAKA_PRIVATE_FLOOR_PARENT', None)
+        for key in ('MISAKA_PRIVATE_FLOOR_PARENT', 'MISAKA_PRIVATE_MOE3_LAUNCH_DIR'):
+            env.pop(key, None)
         if floor_parent is not None:
             if self.profile != 'fow1-paid-qf1-v1' or floor_parent.parent != self.directory:
                 raise ValueError('floor permit requires the isolated paid clock directory')
             env['MISAKA_PRIVATE_FLOOR_PARENT'] = str(floor_parent)
+            env['MISAKA_PRIVATE_MOE3_LAUNCH_DIR'] = str(self.directory)
         env.pop('MISAKA_PRIVATE_HEARTBEAT_PERMIT', None)
         if heartbeat_permit is not None:
             heartbeat_permit = Path(heartbeat_permit)

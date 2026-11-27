@@ -14,8 +14,16 @@ struct Request {
 }
 
 pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<Moe2AwardReference>, String> {
-    let Some(path) = std::env::var_os("MISAKA_PRIVATE_MOE3_SOURCE_REQUEST") else { return Ok(None) };
-    let mut reader = File::open(path).map_err(|e| format!("private source request: {e}"))?.take(4097);
+    let launch = std::env::var_os("MISAKA_PRIVATE_MOE3_LAUNCH_DIR").map(std::path::PathBuf::from);
+    let path = launch.as_ref().map(|dir| dir.join("source-request.json"))
+        .or_else(|| std::env::var_os("MISAKA_PRIVATE_MOE3_SOURCE_REQUEST").map(Into::into));
+    let Some(path) = path else { return Ok(None) };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if launch.is_some() && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("private source request: {e}")),
+    };
+    let mut reader = file.take(4097);
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() > 4096 { return Err("oversize private source request".into()); }
@@ -26,9 +34,21 @@ pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<Moe2Aw
 
 /// A paid-profile signer can hand its sealed award to a separate submitBlock
 /// client. Publish exactly once so the observer never sees a partial block.
-pub(super) fn award_export(txs: &[kaspa_consensus_core::tx::Transaction]) -> Result<Option<std::path::PathBuf>, String> {
-    let Some(path) = std::env::var_os("MISAKA_PRIVATE_MOE3_SIGNED_AWARD") else { return Ok(None) };
-    let path = std::path::PathBuf::from(path);
+pub(super) fn award_export(parent: Hash64, txs: &[kaspa_consensus_core::tx::Transaction]) -> Result<Option<std::path::PathBuf>, String> {
+    let path = if let Some(dir) = std::env::var_os("MISAKA_PRIVATE_MOE3_LAUNCH_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        let permit = match std::fs::read_to_string(dir.join("award-parent")) {
+            Ok(permit) => permit,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        if permit != parent.to_string() { return Err("award export parent changed".into()); }
+        dir.join("signed-award.json")
+    } else if let Some(path) = std::env::var_os("MISAKA_PRIVATE_MOE3_SIGNED_AWARD") {
+        path.into()
+    } else {
+        return Ok(None);
+    };
     if path.exists() { return Err("private signed award already published".into()); }
     if !txs.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
         && tx.payload.as_slice() == kaspa_consensus_core::palw_state_v2::moe3_award::TAG) {

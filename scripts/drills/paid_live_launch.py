@@ -1,0 +1,97 @@
+"""Carry the paid Final through first relay and settlement on the same running peers."""
+from argparse import Namespace
+from contextlib import contextmanager
+import json
+import os
+import subprocess
+from tempfile import NamedTemporaryFile
+from time import monotonic, sleep
+
+from check_moe3_award import AwaitingSettlement, observe
+from paid_moe3_service import authorize
+from paid_moe3_source import capture, publish
+from protected_claim_observation import block_read, hash64, require
+from stage_moe3_award import stage
+from submit_moe3_award import submit
+
+
+@contextmanager
+def pinned_turn(path, parent):
+    with NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(hash64(parent).encode('ascii'))
+        tmp.flush()
+        os.link(tmp.name, path)
+        try:
+            yield
+        finally:
+            path.unlink()
+
+
+def finish(paid, clients, reader, config, directory, ports, expected, advance, final):
+    trial = paid.work / 'paid-final'
+    service = authorize(paid, clients, reader, config, advance)
+    publish(trial / 'service-plan.json', service)
+
+    @contextmanager
+    def funding_turn(parent):
+        require(parent == service['selectedParent'], 'selected parent moved after service plan confirmation')
+        with pinned_turn(directory / 'floor-parent', parent):
+            yield
+
+    def seconds_left():
+        paid.check()
+        return max(1, int(paid.deadline - monotonic()))
+
+    source = capture(Namespace(final_dir=trial, reader=reader, config=config, output=trial / 'funding-block.json',
+                               permit=directory / 'source-request.json', ports=ports, timeout=seconds_left()),
+                     held_budget=paid.check, floor_turn=funding_turn)['source']
+    daa = block_read(clients[0], source)['header']['daaScore']
+    require(service['firstDaa'] <= daa <= service['lastDaa'], 'funded source fell outside the signed service period')
+    staged = stage(Namespace(trial=trial, source=source, request=config / 'paid/award.json', port=ports[0],
+                             fixture=reader, config=config, packet=trial / 'award-packet.json', timeout=seconds_left()))
+    publish(trial / 'award-staged.json', staged)
+    signed = directory / 'signed-award.json'
+    with pinned_turn(directory / 'award-parent', source), pinned_turn(directory / 'floor-parent', source):
+        while not signed.exists():
+            paid.check()
+            require(all(c.call('getBlockDagInfo')['sink'] == source for c in clients), 'funding tip changed before export')
+            sleep(0.1)
+    relay = submit(Namespace(block=signed, source=source, genesis=expected['genesisHash'],
+                             params=expected['consensusParamsId'], ports=ports))
+    publish(trial / 'relay.json', relay)
+    close = json.loads((trial / 'close-submitted.json').read_text())['packet']
+    packet = json.loads((trial / 'final-submitted.json').read_text())['packet']
+    fields = Namespace(reader=reader, config=config, profile='fow1-paid-qf1-v1', ports=ports, claim=final['claim'],
+                       attempt=final['attempt'], work=final['work'], model=close['class'], reservation=packet['reservation'])
+    # The second selected child commits the state after a possible one-block fill retry.
+    for index in range(paid.job['max_blocks']):
+        paid.check()
+        advance(None)
+        if index == 0:
+            continue
+        try:
+            observed = observe(fields)
+        except AwaitingSettlement:
+            continue
+        require(observed['award']['awardBlock'] == relay['awardBlock'], 'settlement identifies a different award')
+        publish(trial / 'settlement.json', observed)
+        return dict(source=source, awardBlock=relay['awardBlock'], selectedTip=observed['selectedTip'])
+    raise TimeoutError('service outputs or settlement frontier did not complete within the block budget')
+
+
+def stopped_handoff(paid, final, reader):
+    # The owner calls this only after the process handles for all three peers exited.
+    databases = []
+    for i in range(3):
+        files = list((paid.work / f'db-{i}').glob('*/datadir/consensus/consensus-*/CURRENT'))
+        require(len(files) == 1, f'cannot identify one stopped consensus generation for peer {i}')
+        databases.append(files[0].parent)
+    claim, launch = final['result']['claim'], final['launch']
+    paid.check()
+    raw = subprocess.check_output([reader, '--compare-virtual-utxos', '--paid-handoff', paid.work / 'config',
+                                   '1f' * 32, claim, launch['awardBlock'], launch['selectedTip'], *databases],
+                                  timeout=max(1, paid.deadline - monotonic()))
+    evidence = json.loads(raw)
+    require(evidence['matchingPeers'] == 3 and evidence['utxoRows'] > 0
+            and evidence['selectedTip'] == launch['selectedTip'], 'stopped three-peer cut differs from settlement')
+    publish(paid.work / 'paid-final/stopped.json', evidence)

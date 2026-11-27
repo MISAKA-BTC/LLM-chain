@@ -119,6 +119,9 @@ class PaidBootstrap:
                         producer_bond=paid['producerBond'], fees=[fee(i) for i in (7,8,9)])
         replay = dict(stage='replay', panel_seeds=paid['panelKeys'], fee=fee(10))
         final = dict(stage='final', fees=[fee(i) for i in (11,12,13)])
+        if job.get('launch_award'):
+            from paid_moe3_source import publish
+            publish(actor_dir / 'award.json', dict(**common, operation=dict(stage='award', fees=[fee(i) for i in (14, 15, 16)])))
         result = self.work / 'paid-final'
         argv = ['--fixture',str(generator),'--config',str(config),'--ports',*map(str,ports),'--preparation-child',prepared_child,
                 '--output',str(result),'--timeout',str(max(1,int(self.deadline-monotonic()))),'--max-blocks',str(job['max_blocks']),

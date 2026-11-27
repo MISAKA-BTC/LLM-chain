@@ -13,6 +13,10 @@ from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, chain_read, hash64, require
 
 
+class AwaitingSettlement(ValueError):
+    """A later selected block can accept the remaining payment or advance finality."""
+
+
 def read_state(args, peers, block, command, fields):
     with BytesIO() as data:
         capture = pinned_carriage(peers[0], block, data)
@@ -119,7 +123,8 @@ def service_outputs(args, peers, award, funding, tip):
         if not remaining:
             break
         parent = payment
-    require(not remaining, 'selected chain does not yet include all accepted service payments')
+    if remaining:
+        raise AwaitingSettlement('selected chain does not yet include all accepted service payments')
     keys = list(points)
     for peer in peers:
         for start in range(0, len(keys), 64):
@@ -141,8 +146,9 @@ def settled_payments(peers, tip, payments):
     for peer in peers:
         require(hash64(peer.call('getBlockDagInfo')['sink']) == tip, 'settlement read started at another tip')
         row = peer.call('getPalwSettlement', dict(daaScore=accepted))
-        require(row['available'] is True and row['settled'] is True and row['daaScore'] == accepted
-                and row['sinkDaa'] == sink_daa, 'latest service payment is not settled at the recorded tip')
+        require(row['daaScore'] == accepted and row['sinkDaa'] == sink_daa, 'settlement read has a different cut')
+        if not (row['available'] is True and row['settled'] is True):
+            raise AwaitingSettlement('latest service payment is not settled at the recorded tip')
         evidence = dict(acceptedBlock=last, acceptedDaa=accepted, selectedTip=tip, sinkDaa=sink_daa,
                         depth=row['depth'], depthIsLowerBound=row['depthIsLowerBound'], retiredAt=row.get('dnsRetiredAt'))
         if evidence['retiredAt'] is None:

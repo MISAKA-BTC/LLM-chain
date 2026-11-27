@@ -22,7 +22,7 @@ def publish(path, value):
         os.link(tmp.name, path)
 
 
-def capture(args):
+def capture(args, *, held_budget=None, floor_turn=None):
     final = json.loads((args.final_dir / 'result.json').read_text())
     packet = json.loads((args.final_dir / 'final-submitted.json').read_text())['packet']
     require(packet['result']['claim'] == final['claim'] and packet['attempt'] == final['attempt']
@@ -37,7 +37,10 @@ def capture(args):
     require(args.output.parent.stat().st_dev == args.permit.parent.stat().st_dev and not args.output.exists(),
             'source capture needs a fresh output on the permit volume')
     with ExitStack() as stack:
-        stack.enter_context(volume_writer(args.output, S3_FREE_FLOOR, S3_DEFAULT_RUN_GROWTH))
+        if held_budget is None:
+            stack.enter_context(volume_writer(args.output, S3_FREE_FLOOR, S3_DEFAULT_RUN_GROWTH))
+        else:
+            held_budget()
         peers = [stack.enter_context(closing(WsRpc(port=p, timeout=10))) for p in args.ports]
         require(len({p.call('getInfo')['p2pId'] for p in peers}) == 3, 'expected three independent nodes')
         parent = hash64(peers[0].call('getBlockDagInfo')['sink'])
@@ -53,9 +56,14 @@ def capture(args):
         publish(args.permit, dict(parent=parent, extraData=request['extraData']))
         permit_stat = args.permit.stat()
         try:
+            if floor_turn is not None:
+                stack.enter_context(floor_turn(parent))
             while time.monotonic() < limit:
-                require(shutil.disk_usage(args.output.parent).free > max(S3_FREE_FLOOR, free - S3_DEFAULT_RUN_GROWTH),
-                        'source capture exhausted its disk budget')
+                if held_budget is None:
+                    require(shutil.disk_usage(args.output.parent).free > max(S3_FREE_FLOOR, free - S3_DEFAULT_RUN_GROWTH),
+                            'source capture exhausted its disk budget')
+                else:
+                    held_budget()
                 tips = [hash64(p.call('getBlockDagInfo')['sink']) for p in peers]
                 children = set(tips) - {parent}
                 require(len(children) <= 1, 'source peers selected competing blocks')

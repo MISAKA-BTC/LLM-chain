@@ -51,8 +51,15 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         from paid_qf1_bootstrap import PaidBootstrap
         paid = PaidBootstrap(paid_job, work)
         with volume_writer(work, paid.floor, paid.growth):
-            return run(binary, generator, work, metal, profile, quorum, resume, producer, maturity_schedule,
-                       require_claim, producer_prefix, panels, paid)
+            compare_reader = None
+            if paid.job.get('launch_award'):
+                compare_reader = Path(paid.job['stopped_reader']).resolve(strict=True)
+            result = run(binary, generator, work, metal, profile, quorum, resume, producer, maturity_schedule,
+                         require_claim, producer_prefix, panels, paid)
+            if compare_reader is not None:
+                from paid_live_launch import stopped_handoff
+                stopped_handoff(paid, result, compare_reader)
+            return result
     paid = paid_job
     if paid:
         require(profile == 'fow1-paid-qf1-v1' and quorum and not any((resume, producer, panels, maturity_schedule)),
@@ -143,6 +150,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                 for extra in seats[i:5:node_count]:
                     args.append('--palw-drill-extra-seat=key={key},bond={bond},fee={fee},pay={address}'.format(**extra))
             if paid and i == 0:
+                if paid.job.get('launch_award'):
+                    args.append('--archival')
                 args.append('--private-probe-extra-tb1-holder=' + str(dirs[3]))
             if producer and i in seats:
                 seat, seed = seats[i]
@@ -359,7 +368,12 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                         if moved:
                             return moved
                     return step(view, txid)
-                return paid.execute(generator, config, meta, ports[12:15], final['sink'], advance)
+                final_receipt = paid.execute(generator, config, meta, ports[12:15], final['sink'], advance)
+                if paid.job.get('launch_award'):
+                    from paid_live_launch import finish
+                    final_receipt['launch'] = finish(paid, clients, generator, config, clock.directory, ports[12:15],
+                                                     expected, advance, final_receipt['result'])
+                return final_receipt
             signed = json.loads(subprocess.check_output([generator, '--build-close', config, profile, state_path,
                 carrying['sink'], states[0]['root'], close_parent['sink'], preparation['transactionId'],
                 json.dumps(change), str(accepting_daa)], timeout=45))
@@ -478,7 +492,7 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1', 'fow1-paid-qf1-v1'], default='tb1-native-v1')
     parser.add_argument('--maturity-schedule', action='store_true', help='pin later release deadlines in a fresh quorum genesis')
     parser.add_argument('--paid-job', type=Path, help='fresh three-peer paid trial JSON with artifact, tokenizer, job, limits, '
-                        'price_limits, decode_limit, max_leaves, deadline_exclusive, quote_deadline, timeout, max_blocks, fee_cap, node_cap_bytes')
+                        'price_limits, decode_limit, max_leaves, deadline_exclusive, quote_deadline, timeout, max_blocks, fee_cap, node_cap_bytes; launch_award=true with stopped_reader extends through stopped UTXO comparison')
     parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
     parser.add_argument('--require-producer-claim', action='store_true', help='verify a new attempt claim on all four peers')
     parser.add_argument('--producer-prefix', type=Path, help='replay retained heartbeat bodies before a producer claim regression')

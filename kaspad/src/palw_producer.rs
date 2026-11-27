@@ -2333,7 +2333,7 @@ impl PalwProducerService {
         }
         #[cfg(feature = "private-integration-config")]
         let award_export = if self.consensus_config.params.private_paid_qf1() && rider.is_none() {
-            private_source::award_export(&template.block.transactions)?
+            private_source::award_export(facts.chain_point, &template.block.transactions)?
         } else {
             None
         };
