@@ -36,7 +36,7 @@ pub struct TraceTimings {
 
 pub struct LocalTrace {
     pub timings: TraceTimings,
-    /// Transient body storage used by an Original. Known-length replay writes directly to its tree.
+    /// Transient body storage used when Stop determines the final trace length.
     pub spool: Option<TraceSpoolUsage>,
     pub kv_spill: Option<super::KvSpillUsage>,
     pub retained_generation: Option<std::path::PathBuf>,
@@ -148,15 +148,15 @@ pub fn retained_original_capacity(
 ) -> Result<RetainedOriginalCapacity, String> {
     let layout = Geometry::new(space, prompt, limit, u64::MAX)?;
     let body_bytes = body_spool_bytes(space, prompt, limit)?;
-    let spool = SpoolPlan::new(body_bytes, isize::MAX as usize)?;
+    let spool = (limit > 1).then(|| SpoolPlan::new(body_bytes, isize::MAX as usize)).transpose()?;
     let retained_trace_bytes = retained_trace_file_bytes(body_bytes, layout.chunks, layout.count)?;
     let retained_original_bytes =
         retained_trace_bytes.checked_add(retained_value_bytes(prompt, limit)?).ok_or("QF1 retained Original size overflow")?;
-    let buffers = buffer_bytes(layout.count, Some(spool), archive::writer_buffer_bytes(layout.count.next_power_of_two()));
+    let buffers = buffer_bytes(layout.count, spool, archive::writer_buffer_bytes(layout.count.next_power_of_two()));
     Ok(RetainedOriginalCapacity {
         trace_leaves: layout.count,
         body_bytes,
-        spool_file_bytes: spool.file_bytes(),
+        spool_file_bytes: spool.map_or(0, SpoolPlan::file_bytes),
         retained_trace_bytes,
         retained_original_bytes,
         execution_host_bytes: super::execution_reservation(executor_working_bytes, limit, Some(buffers))?,
@@ -190,6 +190,7 @@ pub(super) struct Trace {
     input: TreeRoot,
     tree: TreeBuilder<4>,
     spool_plan: Option<SpoolPlan>,
+    direct_body_remaining: Option<u64>,
     archive_plan: Option<archive::Plan>,
     archive: Option<archive::Writer>,
     buffered: Option<BodySpool>,
@@ -210,6 +211,47 @@ pub(super) struct Trace {
 
 impl Trace {
     pub(super) fn begin(
+        instance: &LocalInstance<'_>,
+        prompt: &[u32],
+        limit: u32,
+        cap: u64,
+        s: [u8; 32],
+        request: TraceRequest,
+    ) -> Result<Self, String> {
+        let mut trace = Self::init(instance, prompt, limit, cap, s, request)?;
+        trace.push()?;
+        Ok(trace)
+    }
+
+    pub(super) fn original(
+        instance: &LocalInstance<'_>,
+        prompt: &[u32],
+        limit: u32,
+        cap: u64,
+        s: [u8; 32],
+        request: TraceRequest,
+    ) -> Result<Self, String> {
+        let mut trace = Self::init(instance, prompt, limit, cap, s, request)?;
+        let bytes = body_spool_bytes(&instance.space, trace.len, limit)?;
+        if limit > 1 {
+            trace.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes.unwrap_or(1 << 30))?);
+        } else {
+            if let Some(budget) = instance.trace_spool_bytes {
+                // Preserve the explicitly requested logical body admission cap.
+                SpoolPlan::new(bytes, budget)?;
+            }
+            trace.direct_body_remaining = Some(bytes);
+        }
+        if let Some((parent, budget)) = &instance.archive {
+            trace.archive_plan = Some(archive::Plan::new(
+                parent, *budget, bytes, trace.layout.chunks, trace.layout.count, retained_value_bytes(trace.len, limit)?,
+            )?);
+        }
+        // Admission opens the selected writer before publishing Init.
+        Ok(trace)
+    }
+
+    fn init(
         instance: &LocalInstance<'_>,
         prompt: &[u32],
         limit: u32,
@@ -245,6 +287,7 @@ impl Trace {
             input,
             tree,
             spool_plan: None,
+            direct_body_remaining: None,
             archive_plan: None,
             archive: None,
             buffered: None,
@@ -267,26 +310,7 @@ impl Trace {
         rec.extend_from_slice(&input.digest);
         rec.extend_from_slice(&len.to_le_bytes());
         rec.extend_from_slice(&(limit as u16).to_le_bytes());
-        trace.push()?;
         Ok(trace)
-    }
-
-    /// Producer route. Init has already been encoded by begin; retain it
-    /// along with subsequent records until numerical stopping fixes the count.
-    pub(super) fn buffer_until_stop(&mut self, instance: &LocalInstance<'_>) -> Result<(), String> {
-        let bytes = body_spool_bytes(&instance.space, self.len, self.steps)?;
-        self.spool_plan = Some(SpoolPlan::new(bytes, instance.trace_spool_bytes)?);
-        if let Some((parent, budget)) = &instance.archive {
-            self.archive_plan = Some(archive::Plan::new(
-                parent,
-                *budget,
-                bytes,
-                self.layout.chunks,
-                self.layout.count,
-                retained_value_bytes(self.len, self.steps)?,
-            )?);
-        }
-        Ok(())
     }
 
     pub(super) fn written_spool_bytes(&self) -> u64 {
@@ -307,14 +331,18 @@ impl Trace {
         }
         if let Some(plan) = self.spool_plan.take() {
             self.control.check()?;
-            let mut spool = BodySpool::open(plan)?;
-            spool.push(&self.record)?;
-            self.buffered = Some(spool);
+            self.buffered = Some(BodySpool::open(plan)?);
+        }
+        if self.next == 0 {
+            self.push()?;
         }
         Ok(())
     }
 
     pub(super) fn resolve_length(&mut self, instance: &LocalInstance<'_>, steps: u32, cap: u64) -> Result<(), String> {
+        if self.direct_body_remaining.take().is_some_and(|n| n != 0) {
+            return Err("QF1 direct body length differs from the executed geometry".into());
+        }
         let Some(records) = self.buffered.take() else { return Ok(()) };
         let usage = records.usage();
         if usage.written_bytes != body_spool_bytes(&instance.space, self.len, steps)? {
@@ -365,6 +393,9 @@ impl Trace {
         }
         let len = u32::try_from(self.record.len() - 5).map_err(|_| "QF1 record length")?;
         self.record[1..5].copy_from_slice(&len.to_le_bytes());
+        if let Some(remaining) = &mut self.direct_body_remaining {
+            *remaining = remaining.checked_sub(self.record.len() as u64).ok_or("QF1 direct body exceeds registered geometry")?;
+        }
         if let Some(buffer) = &mut self.buffered {
             buffer.push(&self.record)?;
         } else if let Some(archive) = &mut self.archive {
@@ -508,6 +539,8 @@ impl Trace {
 struct PositionMark {
     tree: Option<TreeBuilder<4>>,
     spool: Option<spool::Mark>,
+    archive_record_bytes: Option<u64>,
+    direct_body_remaining: Option<u64>,
     next: u64,
     tiles: u64,
     opening: Option<(u64, Vec<u8>)>,
@@ -517,6 +550,8 @@ impl Trace {
         PositionMark {
             tree: self.buffered.is_none().then(|| self.tree.clone()),
             spool: self.buffered.as_ref().map(BodySpool::mark),
+            direct_body_remaining: self.direct_body_remaining,
+            archive_record_bytes: self.archive.as_ref().filter(|_| self.buffered.is_none()).map(archive::Writer::record_bytes),
             next: self.next,
             tiles: self.tiles,
             opening: self.opening.clone(),
@@ -530,6 +565,10 @@ impl Trace {
         if let Some(spool) = mark.spool {
             self.buffered.as_mut().ok_or("missing QF1 producer spool")?.rewind_to(spool)?;
         }
+        if let Some(bytes) = mark.archive_record_bytes {
+            self.archive.as_mut().ok_or("missing QF1 retained writer")?.rewind(mark.next, bytes).map_err(|e| e.to_string())?;
+        }
+        self.direct_body_remaining = mark.direct_body_remaining;
         self.next = mark.next;
         self.tiles = mark.tiles;
         self.opening = mark.opening;

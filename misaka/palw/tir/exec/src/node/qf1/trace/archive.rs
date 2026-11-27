@@ -101,6 +101,16 @@ impl Output {
         self.used += data.len() as u64;
         Ok(())
     }
+    fn rewind(&mut self, used: u64) -> io::Result<()> {
+        if used > self.used {
+            return Err(io::Error::other("invalid retained file checkpoint"));
+        }
+        if used < self.used {
+            self.buf.seek(SeekFrom::Start(used))?;
+            self.used = used;
+        }
+        Ok(())
+    }
     fn seal(mut self, usage: &mut RetainedFileUsage) -> io::Result<()> {
         self.buf.flush()?;
         self.buf.get_ref().set_len(self.used)?;
@@ -167,6 +177,23 @@ impl Writer {
             failed: false,
         })
     }
+    pub(super) fn record_bytes(&self) -> u64 {
+        self.records.used
+    }
+
+    pub(super) fn rewind(&mut self, leaves: u64, bytes: u64) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other("QF1 retained digest write failed"));
+        }
+        self.records.rewind(bytes)?;
+        self.offsets.rewind(leaves * 8)?;
+        // Before padding, height h contains one digest per complete group of 2^h leaves.
+        for (h, level) in self.levels.iter_mut().enumerate() {
+            level.rewind((leaves >> h) * 64)?;
+        }
+        Ok(())
+    }
+
     fn node(&mut self, h: u32, i: u64, digest: &[u8; 64]) {
         if !self.failed {
             let level = &mut self.levels[h as usize];

@@ -323,12 +323,24 @@ heap, including on cancellation. [Streamed projection measurements](../../../evi
 
 ## 12. Trace finalization timings
 
+When the generation limit is one, Stop always follows the first decision.
+The producer sends Init and the canonical records directly to the final tree
+and optional retained writer. It checks the encoded body length at Stop. A
+device retry rewinds the records, offsets and digest levels to the last
+committed position before CPU re-execution.
+
+In `plan`, `body_spool_bytes` gives the logical encoded body size used for
+the optional explicit admission cap. `spool_file_bytes` gives the temporary
+file reservation and is zero for a single decision. Runs with larger generation
+limits continue to reserve the worst-case spool until Stop fixes the length.
+[Single-decision capacity and retained file comparison](../../../evidence/palw/pgm1-qf1-runtime/single-decision-direct-original.json)
+
 The `trace` command reports three monotonic wall-clock measurements in its
 result. They can be collected with progress logging disabled.
 
 | JSON field | Work measured |
 | --- | --- |
-| `trace.body_replay_us` | Read the producer spool after Stop and feed its records to the final trace tree and any retained writer. Known-length replay returns null. |
+| `trace.body_replay_us` | Read the producer spool after Stop and feed its records to the final trace tree and any retained writer. Single-decision Originals and known-length replay return null. |
 | `trace.merkle_seal_us` | Finish the trace tree, obtain its opening paths and derive the ticket. Hashing performed earlier as records arrived is outside this interval. |
 | `trace.publish_us` | Seal the retained files and publish the durable manifest. Runs without retention return null. |
 

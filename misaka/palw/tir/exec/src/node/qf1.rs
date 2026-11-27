@@ -69,7 +69,7 @@ pub struct LocalInstance<'a> {
     space: PalwTirStepSpaceV1,
     readout: ReadoutBinding,
     identity: Identity,
-    trace_spool_bytes: usize,
+    trace_spool_bytes: Option<usize>,
     archive: Option<(std::path::PathBuf, u64)>,
     kv_spill: Option<(u64, u64)>,
     prefill_batch: usize,
@@ -150,7 +150,7 @@ impl<'a> LocalInstance<'a> {
             space,
             readout,
             identity: Identity { descriptor, inventory, class: class_id, tokenizer: class.tokenizer_id },
-            trace_spool_bytes: 1 << 30,
+            trace_spool_bytes: None,
             archive: None,
             kv_spill: None,
             prefill_batch: 1,
@@ -160,13 +160,13 @@ impl<'a> LocalInstance<'a> {
         })
     }
 
-    /// Local scratch quota for an Original whose final trace length is unknown.
-    /// Larger jobs use a preallocated temporary file on Linux and macOS.
+    /// Limit the encoded Original body. Unknown final lengths require a spool;
+    /// a single-decision Original checks the cap while writing directly.
     pub fn with_trace_spool_bytes(mut self, bytes: usize) -> Result<Self, String> {
         if bytes == 0 || bytes > isize::MAX as usize {
             return Err("invalid QF1 trace spool byte budget".into());
         }
-        self.trace_spool_bytes = bytes;
+        self.trace_spool_bytes = Some(bytes);
         Ok(self)
     }
 
@@ -287,8 +287,7 @@ impl<'a> LocalInstance<'a> {
     ) -> Result<LocalTrace, String> {
         let request = TraceRequest { context_digest, answer_len: limit, open };
         self.tracked(job, seed, |p| {
-            let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
-            trace.buffer_until_stop(self)?;
+            let mut trace = Trace::original(self, prompt, limit, max_leaves, seed, request)?;
             let answer = self.drive(prompt, limit, max_leaves, p, Some(&mut trace), None)?;
             trace.finish(answer, p)
         })
@@ -701,6 +700,9 @@ mod control_tests {
                 .with_prefill_batch(std::num::NonZeroU32::new(batch).unwrap())
         };
         let produce = |batch| bind(batch).produce_trace(&prompt, 1, 400000, id, [3; 32], id, Some(4)).unwrap();
+        let capped = bind(4).with_trace_spool_bytes(1).unwrap();
+        let error = capped.produce_trace(&prompt, 1, 400000, id, [3; 32], id, None).err().unwrap();
+        assert!(error.contains("body spool reservation"));
         let serial = produce(1);
         let batched = produce(4);
         assert_eq!(batched.kv_spill.unwrap().batched_positions, 6);
@@ -712,7 +714,7 @@ mod control_tests {
         assert_eq!(staged.siblings, opening.siblings);
         let request = TraceRequest { context_digest: id, answer_len: 1, open: Some(4) };
         let replay = bind(4).replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket)).unwrap();
-        assert!(serial.timings.body_replay.is_some() && serial.timings.publish.is_none());
+        assert!(serial.spool.is_none() && serial.timings.body_replay.is_none() && serial.timings.publish.is_none());
         assert!(replay.timings.body_replay.is_none() && replay.timings.publish.is_none());
         assert_eq!(replay.roots, serial.roots);
         assert_eq!(replay.kv_spill.unwrap().batched_positions, 6);

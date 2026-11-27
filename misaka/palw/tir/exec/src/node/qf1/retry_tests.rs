@@ -64,6 +64,25 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
             assert_eq!(material.end_openings().unwrap()[1].record, cpu.end_openings[1].record);
         }
     }
+    // LIMIT=1 writes committed tiles straight to the archive. Fail after
+    // the last layer's tiles reached disk and compare the entire generation.
+    let one = || instance.produce_trace(&input, 1, 400000, id, [3; 32], id, Some(0)).unwrap();
+    set_metal_backend(false).unwrap();
+    let reference = one();
+    set_metal_backend(true).unwrap();
+    command_fault::AFTER.set(Some(0));
+    let retried = one();
+    assert_eq!(retried.answer.cpu_retry.unwrap().position, 1);
+    assert!(retried.spool.is_none() && retried.timings.body_replay.is_none());
+    assert_eq!(retried.roots, reference.roots);
+    assert_eq!(retried.ticket, reference.ticket);
+    let baseline = reference.retained_generation.unwrap();
+    let actual = retried.retained_generation.unwrap();
+    assert_eq!(actual.read_dir().unwrap().count(), baseline.read_dir().unwrap().count());
+    for entry in baseline.read_dir().unwrap() {
+        let entry = entry.unwrap();
+        assert_eq!(std::fs::read(actual.join(entry.file_name())).unwrap(), std::fs::read(entry.path()).unwrap());
+    }
     set_metal_backend(false).unwrap();
 }
 
@@ -93,9 +112,12 @@ fn private_8b_recovers_matching_external_ticket() {
         })
         .unwrap();
     let stages = std::sync::Mutex::new(Vec::new());
+    let retained = tempfile::tempdir().unwrap();
     let instance = LocalInstance::bind(&artifact, manifest, norm, &scales)
         .unwrap()
         .with_kv_spill(12800, 294912)
+        .unwrap()
+        .with_retained_trace(retained.path(), 128 << 20)
         .unwrap()
         .with_progress_observer(|p, _| stages.lock().unwrap().push((p.phase, p.position_committed)));
     let job = keyed(b"MISAKA/private/QF1/replay-job/v1", class_id.as_byte_slice());
@@ -115,6 +137,9 @@ fn private_8b_recovers_matching_external_ticket() {
     }
     let ticket = run.ticket.iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(ticket, source["ticket_hex"]);
+    assert!(run.spool.is_none() && run.timings.body_replay.is_none());
+    let material = RetainedOriginal::open(&run.retained_generation.unwrap(), run.roots[3], run.ticket).unwrap();
+    assert_eq!(material.end_openings().unwrap()[1].record, run.end_openings[1].record);
     let kv = run.kv_spill.unwrap();
     println!(
         "{}",
