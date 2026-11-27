@@ -331,6 +331,8 @@ SmolLM2・Mixtral の各実モデルで、最初の生成 token と別タイル�
 
 Panel は一度の再実行で、同じ位置への指定を含め、ジョブ全体で最大 513 個の異なる座標を指定できる。単一指定は従来の報告形式を維持する。複数指定では各タイルの開示を個別に取り出せる。提出物と Panel の回答が異なる場合、Panel は固定した入力と試行から自分で作った報告を再実行に使う。`--claim-report` は decoder・試行・入力と対象位置の Trace レコードが一致することを確認し、その位置の数値開示を提出物側の Answer・Trace 経路へ結び付ける。通常 Node は提出物側の Ticket で最終照合する。対象位置の Trace Root 自体が異なる場合は提出物側の数値開示が必要になる。
 
+同一位置の複数開示では、Panel は保持した木を一度だけ確定し、共通の枝から各タイルの兄弟ハッシュ列を組み立てる。SmolLM2-135M の実採掘入力で、先頭位置の 5,826 タイルから逆順に散らした 513 座標を指定した。すべての開示が従来版と同じ順序・バイト列で、再実行した全位置、生成列、四 Root、Ticket も一致した。[開示座標の再現方法・結果のダイジェスト](../../../evidence/palw/pgm1-common-runtime/shared-trace-paths.json)
+
 2 タイルを取得する全量再実行は SmolLM2 が 32.70 秒、Mixtral が 10.45 秒だった。同じ環境で個別に取得した際の合計はそれぞれ 65.27 秒、19.70 秒。両系列で開示のバイト列が一致し、回答を差し替えた提出物の Ticket に対しても局所検査器が反証を受理した。[測定条件と照合した Ticket](../../../evidence/palw/pgm1-common-runtime/paired-tile-replay.json)
 
 バッチの局所裁定では、`localize_decoder_trace.py` と `check_decoder_decision_dispute.py prepare` が、元 claim と Panel の公開レポートをそれぞれ順に読み、指定 record の Trace を保持する。Readout の開示には他ジョブの回答長も読み、提出ファイル全体の長さと、対象の先頭オフセットを検査する。単一タイルの `export_ticket_tile.py` では `--coordinate RECORD,POSITION,INDEX` を指定すると 1 回の走査で済む。座標を省略して先頭以外の record が指定されていた場合は、末尾の開示情報を読んでから対象を再読する。旧レイアウトの JSON は従来の一括読み込みを使う。
