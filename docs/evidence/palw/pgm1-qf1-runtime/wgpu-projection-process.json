@@ -318,5 +318,25 @@
     "cpu_retry": null,
     "trace_count": 19862,
     "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  },
+  "configured_discrete_pool": {
+    "config": "docs/design/palw/tir/examples/pgm1-discrete-runtime.toml",
+    "plan": {
+      "backend": "wgpu-projections",
+      "wgpu_worker_workspace_bytes": 68157440,
+      "wgpu_projection_workspace_bytes": 101711872,
+      "wgpu_projection_pool_limit_bytes": 134217728,
+      "metal_heap_budget_bytes": 0
+    },
+    "under_budget_plan_error": "Error: \"projection workspace requires 68157440 bytes, exceeds configured device budget\"",
+    "integrated_gpu_run": {
+      "adapter": "Apple M1 Max",
+      "reason": "projection helper: projection helper startup: a separate device pool requires a discrete adapter",
+      "position_committed": 0,
+      "host_reserved_bytes": 0,
+      "process_host_reserved_bytes": 67108864,
+      "root_sealed": false
+    },
+    "test_scope": "Parent startup transport exercised with simulated capacities and legacy, unified and over-limit reports. Physical discrete GPU execution unmeasured."
   }
 }
