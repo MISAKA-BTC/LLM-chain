@@ -96,5 +96,19 @@
   "geometry_binary_sha256": "48bfe11f717f0dd247bb09cfce31e82921c70f3d2e31f648f215a86a0d1eb981",
   "reference_plan_sha256": "07d75606cb21896dbab2c999ce4a46b974f97b67f8c43af81f91e0e47c5b6376",
   "independent_verifier_binary_sha256": "2aaca602c703077da029e2a66c422e4ad03db5c3161a0556c69d0f7118207a67",
-  "geometry_source": "The producer revision predates per-answer body-tile and readout-chunk fields in its plan. A newer local runtime supplied the plan for the same artifact, input length and actual answer length."
+  "geometry_source": "The producer revision predates per-answer body-tile and readout-chunk fields in its plan. A newer local runtime supplied the plan for the same artifact, input length and actual answer length.",
+  "numerical_replay": {
+    "scope": "Independent numerical worker, no TRACE production. All IDs, Readout, Stop, immutable model identity and position count matched the retained producer.",
+    "result_sha256": "4b010cb09bf715f6d1751520228f08d4103a32ff503d3c5fb97ae556668a596c",
+    "binary_sha256": "a4e7528e31ae18c99e7a2b3bcdbcbd038e0f28d80f6ebc0b17980f9fc2191da9",
+    "positions": 8192,
+    "stop": "Limit",
+    "tokens": 1024,
+    "output_sha256_u32le": "4e7ccaacc50e2e8e7d4499dd70277dbf5e189c223fd61915ff4e8ec7e0463d9d",
+    "input_positions": 7169,
+    "execution_ms": 39394943,
+    "committed_gpu_kernels": 14861868,
+    "process_host_budget_bytes": 3439866880,
+    "process_host_peak_reserved_bytes": 3439866880
+  }
 }
