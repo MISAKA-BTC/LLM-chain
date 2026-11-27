@@ -560,7 +560,7 @@ pub(super) fn before_original(params: &Params, state: &PalwChainStateV2, committ
     let owner = ml_dsa_65::generate_key_pair(seed(&request.owner_seed)?);
     if row.owner.as_slice() != owner.verification_key.as_slice() || request.slot != slot || request.deadline_exclusive != row.deadline_exclusive_daa
         || row.nonce != request.nonce || row.max_leaves != request.max_leaves || row.decode_tokens != request.decode_limit
-        || receipt.selected_parent != request.parent || row.beneficiary != request.beneficiary || row.accounting != request.accounting
+        || ExecCloseCarrier::closure_from_block(&close, 64 << 20).map_err(|_| "invalid EXEC closure")?.commitment(request.parent) != receipt.freeze_id || row.beneficiary != request.beneficiary || row.accounting != request.accounting
         || !matches!(row.profile, ExecRegistrationProfile::PrivatePaidQf1 { accepted, .. } if accepted == request.accepted) {
         return Err("retained request differs from signed slot".into());
     }
