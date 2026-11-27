@@ -96,6 +96,14 @@ pub struct RetirementDebit {
     pub remaining_bond_collateral: u64,
 }
 
+impl RetirementDebit {
+    /// Called on the first projected debit for a funding outpoint.
+    pub(crate) fn funding_covers_balance(&self, amount: Option<u64>) -> bool {
+        self.remaining_bond_collateral.checked_add(self.lot.remaining)
+            .zip(amount).is_some_and(|(required, actual)| actual >= required)
+    }
+}
+
 /// RFC-0017 §5.1 disposition at the frozen execution cut. POSITION is
 /// accounted in atoms and cannot contribute to the MISAKA debit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,6 +134,22 @@ pub struct ReviewCollateral {
     pub lot_debits: Vec<RetirementDebit>,
     pub receipts: ReceiptScope,
     pub receipt_cancellations: Vec<ReceiptCancellation>,
+}
+
+impl ReviewCollateral {
+    /// The projection orders lots by funding source, then by execution index.
+    pub fn funding_available<E>(
+        &self,
+        mut amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Result<Option<u64>, E>,
+    ) -> Result<bool, E> {
+        for group in self.lot_debits.chunk_by(|a, b| a.lot.funding == b.lot.funding) {
+            let first = &group[0];
+            if !first.funding_covers_balance(amount(&first.lot.funding.0)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 pub(crate) type RetirementLotKey = (Hash64, PalwBondKeyV2, u64);

@@ -236,8 +236,7 @@ impl PalwChainStateV2 {
                 // On the first debit of a bond the projection is its current
                 // net collateral less exactly this lot. Other lots, including
                 // protected duties, must still have their backing.
-                let required = debit.remaining_bond_collateral.checked_add(debit.lot.remaining);
-                funded = required.zip(unspent_amount(&funding.0)).is_some_and(|(required, actual)| actual >= required);
+                funded = debit.funding_covers_balance(unspent_amount(&funding.0));
                 previous = Some(funding);
             }
         });

@@ -1634,7 +1634,19 @@ impl ConsensusApi for Consensus {
         if !self.config.params.private_common_admission() { return Err(std::io::ErrorKind::Unsupported.into()); }
         self.read_holder_state(parent, |state, _| {
             let point = state.last_point().ok_or_else(|| std::io::Error::other("missing BMR1 selected point"))?;
-            state.bmr1_review_collateral(case_id, point.daa_score).map_err(std::io::Error::other)
+            let Some(review) = state.bmr1_review_collateral(case_id, point.daa_score).map_err(std::io::Error::other)? else {
+                return Ok(None);
+            };
+            use crate::model::stores::virtual_state::VirtualStateStoreReader;
+            let stores = self.virtual_stores.read();
+            if stores.state.get().map_err(std::io::Error::other)?.ghostdag_data.selected_parent != parent {
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "BMR1 selected parent changed"));
+            }
+            let funded = review.funding_available(|outpoint| {
+                UtxoSetStoreReader::get(&stores.utxo_set, outpoint).optional()
+                    .map(|entry| entry.map(|v| v.amount)).map_err(std::io::Error::other)
+            })?;
+            Ok(funded.then_some(review))
         })
     }
 
