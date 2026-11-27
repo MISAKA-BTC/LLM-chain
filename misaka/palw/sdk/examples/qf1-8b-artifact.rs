@@ -483,6 +483,7 @@ fn replay(
     let io_start = process_storage_io();
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
+    let worker_before_seal = std::sync::Mutex::new(None);
     let mut local = bind(&a)?.with_gpu_required(options.gpu_required);
     if let Some(p) = &provider { local = local.with_gpu_projection(p); }
     let kv = options.kv;
@@ -508,9 +509,10 @@ fn replay(
         let deadline = exec_start.checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")?;
         local = local.with_run_control(misaka_palw_tir_exec::node::qf1::RunControl::new(Some(deadline)));
     }
-    if let Some(ms) = options.progress_ms {
-        use misaka_palw_tir_exec::fused::metal;
-        let interval = std::time::Duration::from_millis(ms.get());
+    if options.progress_ms.is_some() || provider.is_some() {
+        use misaka_palw_tir_exec::{fused::metal, node::qf1::RunPhase};
+        let interval = options.progress_ms.map(|ms| std::time::Duration::from_millis(ms.get()));
+        let final_worker = &worker_before_seal;
         let last = std::sync::Mutex::new(None);
         let artifact = &a;
         let configured_metal = metal_enabled;
@@ -518,6 +520,11 @@ fn replay(
         let host_pool = host.clone();
         let host_capacity = options.host_bytes;
         local = local.with_progress_observer(move |state, error| {
+            if state.phase == RunPhase::StopReadout && error.is_none()
+                && let Some(p) = projection {
+                *final_worker.lock().unwrap() = p.observe_worker(process_memory::sample_pid);
+            }
+            let Some(interval) = interval else { return };
             let mut last = last.lock().unwrap();
             let now = std::time::Instant::now();
             let key = (state.phase, state.cpu_retry);
@@ -660,7 +667,9 @@ fn replay(
         report["wgpu_projection_pool_limit_bytes"] = json!(options.projection_pool_limit);
         report["wgpu_projection_transfers"] = projection_transfers(p);
         report["wgpu_worker_device"] = worker_device_info(p);
-        report["wgpu_worker_memory"] = json!(p.observe_worker(process_memory::sample_pid));
+        report["wgpu_worker_memory"] = json!(*worker_before_seal.lock().unwrap());
+        report["wgpu_worker_memory_phase"] = json!("stop_readout");
+        report["wgpu_worker_live_after_execution"] = json!(p.observe_worker(Some).is_some());
     }
     report["host_environment"] = json!({
         "os": std::env::consts::OS, "architecture": std::env::consts::ARCH,

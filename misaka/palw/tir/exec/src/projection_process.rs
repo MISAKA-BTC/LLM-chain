@@ -352,6 +352,7 @@ pub struct ProjectionProcess {
     path: PathBuf,
     cap: NonZeroUsize,
     pool_limit: Option<NonZeroU64>,
+    active_jobs: Mutex<usize>,
     transfers: Mutex<ProjectionTransfers>,
     device_info: Mutex<Option<WorkerDeviceInfo>>,
     #[cfg(unix)]
@@ -412,6 +413,7 @@ impl ProjectionProcess {
                 path: path.to_owned(),
                 cap,
                 pool_limit,
+                active_jobs: Mutex::default(),
                 transfers: Mutex::default(),
                 device_info: Mutex::default(),
                 connection: Mutex::new(None),
@@ -420,7 +422,26 @@ impl ProjectionProcess {
     }
 }
 
+struct WorkerJob<'a>(&'a ProjectionProcess);
+
+impl Drop for WorkerJob<'_> {
+    fn drop(&mut self) {
+        let mut active = self.0.active_jobs.lock().unwrap();
+        *active -= 1;
+        #[cfg(unix)]
+        if *active == 0 {
+            // Keep the job count locked until the child's synchronous reap finishes.
+            self.0.connection.lock().unwrap().take();
+        }
+    }
+}
+
 impl GpuProjectionKernel for ProjectionProcess {
+    fn job_guard(&self) -> Option<Box<dyn Send + '_>> {
+        *self.active_jobs.lock().unwrap() += 1;
+        Some(Box::new(WorkerJob(self)))
+    }
+
     fn host_workspace_bytes(&self) -> Result<u64, String> {
         // In-process provider (64W) plus encoded request/response and decoded
         // worker operands on both sides. Driver and compiler allocation is separate.

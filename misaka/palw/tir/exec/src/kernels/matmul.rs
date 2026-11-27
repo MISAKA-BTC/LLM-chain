@@ -122,6 +122,10 @@ pub trait ProjectionKernel: Send + Sync {
 /// includes transient transfer buffers and shared device allocations. The
 /// provider enforces its own device limits before allocating.
 pub trait GpuProjectionKernel: ProjectionKernel {
+    /// Hold invocation-owned resources while this job's workspace is reserved.
+    /// Providers that own no per-job resources need no guard.
+    fn job_guard(&self) -> Option<Box<dyn Send + '_>> { None }
+
     /// Optional device nanoseconds for a single completed dispatch in this request.
     fn project_sample(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<(u64, Option<u64>)> {
         self.project(weights, activation, out, check).map(|calls| (calls, None))

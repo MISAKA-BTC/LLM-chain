@@ -105,6 +105,8 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     if common::device().is_none() { return; }
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_palw-tir-gpu-helper"));
     let process = ProjectionProcess::new(&helper, 8.try_into().unwrap()).unwrap();
+    let first_job = process.job_guard().unwrap();
+    let second_job = process.job_guard().unwrap();
     process.check_ready().unwrap();
     let info = process.device_info().expect("the projection worker observed its adapter");
     assert!(!info.name.is_empty() && !info.backend.is_empty());
@@ -132,6 +134,13 @@ fn projection_helper_tiles_signed_rows_and_declines_an_oversized_row() {
     assert_ne!(process.observe_worker(Some), Some(pid));
     assert_eq!(process.project(&weights[..4], &x, &mut untouched, &|| Ok(())).unwrap(), 1);
     assert_eq!(untouched, [891]);
+    let active_pid = process.observe_worker(Some).unwrap();
+    drop(first_job);
+    assert_eq!(process.observe_worker(Some), Some(active_pid));
+    drop(second_job);
+    assert!(process.observe_worker(Some).is_none());
+    assert!(!std::process::Command::new("ps").args(["-p", &active_pid.to_string(), "-o", "pid="]).output().unwrap().status.success());
+    assert_eq!(process.device_info(), Some(info));
 }
 
 mod projection_frames {

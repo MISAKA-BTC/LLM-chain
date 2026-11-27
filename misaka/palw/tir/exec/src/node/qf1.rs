@@ -435,6 +435,8 @@ impl<'a> LocalInstance<'a> {
             exec.import_state(state).map_err(|e| e.to_string())?;
         }
         progress.state.position_committed = exec.pos();
+        // Drop the worker guard on every return before releasing the execution lease.
+        let _projection_job = self.projection.as_ref().and_then(|p| p.0.job_guard());
         let metal_kernel_checks = if let Some(provider) = &self.projection {
             match provider.0.check_ready_controlled(&|| self.control.check_execution()) {
                 Ok(()) => exec.set_projection_kernel(provider),

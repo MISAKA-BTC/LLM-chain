@@ -338,5 +338,21 @@
       "root_sealed": false
     },
     "test_scope": "Parent startup transport exercised with simulated capacities and legacy, unified and over-limit reports. Physical discrete GPU execution unmeasured."
+  },
+  "guarded_worker_verifier": {
+    "wgpu_worker_live_after_execution": false,
+    "wgpu_worker_memory": {
+      "lifetime_peak_physical_footprint_bytes": 20644464,
+      "physical_footprint_bytes": 16155248,
+      "resident_bytes": 31424512,
+      "system_memory_pressure_level": 1
+    },
+    "wgpu_worker_memory_phase": "stop_readout",
+    "committed_gpu_kernels": 7686,
+    "execution_ms": 22311,
+    "cpu_retry": null,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "trace_count": 19862,
+    "result_ready_host_execution_lease_bytes": 0
   }
 }

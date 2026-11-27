@@ -691,3 +691,10 @@ separate pool with sufficient capacity inside that limit. A unified
 adapter can run the worker with the separate-pool setting omitted.
 
 [Discrete wgpu configuration](examples/pgm1-discrete-runtime.toml) · [Unified Metal configuration](examples/pgm1-runtime.toml)
+
+QF1 holds a projection worker guard within the admitted numerical workspace.
+Overlapping jobs sharing a provider keep the helper alive until the last
+guard drops. On return or error the last guard reaps the child before
+releasing its execution reservation. The final report preserves the worker
+memory sample from Stop/Readout and says whether a helper is still live
+after execution. Progress samples describe the live process at that phase.
