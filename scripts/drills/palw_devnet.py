@@ -189,7 +189,7 @@ def main():
     parser.add_argument('--settlement-budget', nargs=2, type=int, metavar=('SECONDS', 'MIN_FREE_BYTES'),
                         help='resume one validated award payout, stopping at either limit')
     parser.add_argument('--max-volume-growth-bytes', type=int,
-                        help='stop the live run when observed host free space drops by this many bytes')
+                        help='stop the live run when observed host free space drops by this many bytes (S3 default: 256 MiB per run)')
     parser.add_argument('--resume-node', type=Path, help='resume on a rebuilt private node, recording its path and SHA-256')
     parser.add_argument('--resume-gateway', type=Path, help='use a rebuilt local gateway for a new Studio request on a registered snapshot')
     parser.add_argument('--after-ticket-loss', action='store_true', help='run a new Studio job on the existing ledger after a confirmed terminal loss')

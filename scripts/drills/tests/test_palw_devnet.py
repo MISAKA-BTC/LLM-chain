@@ -46,7 +46,7 @@ class DevnetTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
         from palw_devnet_run import serve
-        from palw_devnet_volume import S3_FREE_FLOOR
+        from palw_devnet_volume import S3_DEFAULT_RUN_GROWTH, S3_FREE_FLOOR
 
         cfg = {'node': 'unused', 'registration': {'salt': b'MISAKA/TFO3/S3/test'.hex()}}
         def pending(cfg, out, registered, **kwargs):
@@ -60,6 +60,10 @@ class DevnetTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, str(S3_FREE_FLOOR)):
                     serve(home, cfg, minimum_free=1)
                 runner.assert_not_called()
+            samples = [SimpleNamespace(free=S3_FREE_FLOOR + delta) for delta in (S3_DEFAULT_RUN_GROWTH, S3_DEFAULT_RUN_GROWTH, 0)]
+            with patch('palw_devnet_run.shutil.disk_usage', side_effect=samples), patch('palw_devnet_run.run', pending):
+                self.assertEqual(serve(home, cfg), 130)
+            self.assertIn('growth budget reached', json.loads(next(home.glob('run-*/exit.json')).read_text())['reason'])
             samples = [SimpleNamespace(free=S3_FREE_FLOOR + delta) for delta in (100, 100, 90)]
             with patch('palw_devnet_run.shutil.disk_usage', side_effect=samples), patch('palw_devnet_run.run', pending):
                 self.assertEqual(serve(home, cfg, max_volume_growth=10), 130)

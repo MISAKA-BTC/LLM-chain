@@ -13,7 +13,7 @@ from protected_private_registration_run import (
     receipt_checkpoint, resume_admitted_studio, resume_receipt_settlement,
     run, warmup_checkpoint, write_new,
 )
-from palw_devnet_volume import live_free_floor
+from palw_devnet_volume import S3_DEFAULT_RUN_GROWTH, is_s3_config, live_free_floor
 from palw_devnet_live import observe
 from palw_devnet_assignment import ensure_assignment
 from palw_devnet_studio import can_resume_committed, resume_committed, run_queue
@@ -160,6 +160,8 @@ def serve(home, cfg, resume_node=None, resume_gateway=None, *, after_ticket_loss
             raise ValueError('settlement budget requires positive limits and an existing award')
         deadline = time.monotonic() + seconds
     minimum_free = live_free_floor(cfg, minimum_free)
+    if max_volume_growth is None and is_s3_config(cfg):
+        max_volume_growth = S3_DEFAULT_RUN_GROWTH
     with (home / 'owner.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verify_inputs(home, cfg)

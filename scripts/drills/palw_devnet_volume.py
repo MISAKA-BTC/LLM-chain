@@ -9,11 +9,16 @@ import sys
 
 
 S3_FREE_FLOOR = 12 << 30
+S3_DEFAULT_RUN_GROWTH = 256 << 20
+
+
+def is_s3_config(config):
+    salt = bytes.fromhex(config.get('registration', {}).get('salt', ''))
+    return salt.startswith(b'MISAKA/TFO3/S3/')
 
 
 def live_free_floor(config, requested):
-    salt = bytes.fromhex(config.get('registration', {}).get('salt', ''))
-    return max(S3_FREE_FLOOR, requested) if salt.startswith(b'MISAKA/TFO3/S3/') else requested
+    return max(S3_FREE_FLOOR, requested) if is_s3_config(config) else requested
 
 
 @contextmanager
