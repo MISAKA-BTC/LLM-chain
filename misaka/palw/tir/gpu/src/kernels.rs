@@ -44,6 +44,8 @@ pub enum Unsupported {
     IotaPastI64,
     /// An operand held as `i128` (never on the device).
     I128Operand,
+    /// An input is placed on the host.
+    HostOperand,
     /// An element index past `u32` (a tensor of more than 2^32 elements in one buffer).
     PastU32,
     /// `StateWrite` and `HistAppend` belong to the executor (they write run state).

@@ -553,5 +553,17 @@
     "matched_reference": "wgpu-projection-process.json, runs.producer (four Roots, Ticket, Stop, output IDs, Readout and TRACE count)",
     "runtime_commit": "d0c1ca670",
     "trace_count": 19862
+  },
+  "tiled_readback_worker_replay": {
+    "runtime_sha256": "a6360d31ec67f582b181cb8047d2741fb0c3cc63331c8275da633f266c0c83ee",
+    "worker_sha256": "edf4959ccfd88533d6a912293a863920f941a4fa4ea8b09dd45a5aa070cacecf",
+    "committed_gpu_kernels": 7723,
+    "execution_ms": 47703,
+    "cpu_retry": null,
+    "complete_replay": true,
+    "matched_reference": "wgpu-projection-process.json, runs.producer (four Roots, Ticket, Stop, output IDs, Readout and TRACE count)",
+    "worker_source_commit": "bb3abe4cf",
+    "trace_count": 19862,
+    "note": "QF1 projection process replay covers the real worker startup and QF1 projection path. Generic TIR batched CPU fallback is checked separately against the CPU executor."
   }
 }

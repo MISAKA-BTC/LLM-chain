@@ -781,8 +781,9 @@ and Ticket. Kernel tests separately lowered the reported limits to exercise
 both matrix multiplication paths and both reduction paths on the same GPU.
 [Worker capabilities and QF1 replay](../../../evidence/palw/pgm1-qf1-runtime/wgpu-projection-process.json)
 
-During generic TIR replay, a CPU fallback borrows host operands with their
-original strides. For batched operands it reads the current position and its
+During generic TIR replay, parameters and constants larger than a device
+binding borrow the original typed storage for the lifetime of the executor.
+A CPU fallback consumes host operands with their original strides. For batched operands it reads the current position and its
 valid history window. Shared operands are downloaded once for that fallback
 node. The padded output uses the node's planned storage dtype. These buffers
 still consume host memory in proportion to the logical operands and output.

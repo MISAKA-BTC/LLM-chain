@@ -18,14 +18,13 @@
 //! **Failures** are reported as the CPU executor reports them: the first failing node in slot order,
 //! and within it the first failing element (the status words of [`crate::kernels`]).
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use misaka_palw_tir::program::StateKind;
 use misaka_palw_tir::{DType, Prim, Ref, TirError, TirErrorKind, TirResult};
-use misaka_palw_tir_exec::elem::Buf;
+use misaka_palw_tir_exec::elem::{Buf, Slice};
 use misaka_palw_tir_exec::kernels::{Opd, Scratch, elementwise, matmul, misc, reduce};
 use misaka_palw_tir_exec::layout::{Layout, numel};
 use misaka_palw_tir_exec::plan::{BlockPlan, NodePlan, TirPlan};
@@ -36,24 +35,40 @@ use crate::kernels::{DeviceFailure, Recorder, Unsupported};
 use crate::tensor::{DevTensor, Form, unpack};
 use crate::wgsl::EwOp;
 
-/// A value during a step: on the device, or on the host (an `i128` the device cannot hold).
+/// Parameter and constant views borrow the authenticated plan or parameter storage.
 #[derive(Clone, Debug)]
-enum Val {
-    Dev(DevTensor),
-    Host(Arc<Buf>, Layout),
+enum HostData<'a> {
+    Borrowed(Slice<'a>),
+    Owned(Arc<Buf>),
 }
 
-impl Val {
+impl HostData<'_> {
+    fn slice(&self) -> Slice<'_> {
+        match self {
+            Self::Borrowed(data) => *data,
+            Self::Owned(buf) => buf.slice(),
+        }
+    }
+}
+
+/// A value during a step, with views sharing their original storage.
+#[derive(Clone, Debug)]
+enum Val<'a> {
+    Dev(DevTensor),
+    Host(HostData<'a>, Layout),
+}
+
+impl<'a> Val<'a> {
     fn layout(&self) -> Layout {
         match self {
             Val::Dev(t) => t.layout,
             Val::Host(_, l) => *l,
         }
     }
-    fn with_layout(&self, l: Layout) -> Val {
+    fn with_layout(&self, l: Layout) -> Val<'a> {
         match self {
             Val::Dev(t) => Val::Dev(t.view(l)),
-            Val::Host(b, _) => Val::Host(Arc::clone(b), l),
+            Val::Host(b, _) => Val::Host(b.clone(), l),
         }
     }
 }
@@ -97,8 +112,8 @@ pub struct GpuExecutor<'a> {
     dev: &'a GpuDevice,
     plan: &'a TirPlan,
     occ_plans: Vec<BlockPlan>,
-    dparams: BTreeMap<(u16, Option<u16>), Val>,
-    consts: Vec<Option<Val>>,
+    dparams: BTreeMap<(u16, Option<u16>), Val<'a>>,
+    consts: Vec<Option<Val<'a>>>,
     cell_scope: Option<Range<usize>>,
     pos: u32,
     fixed: Vec<Option<DevTensor>>,
@@ -113,7 +128,7 @@ pub struct GpuExecutor<'a> {
 }
 
 /// A value the step will hand to the sink once it has succeeded.
-struct Pending {
+struct Pending<'a> {
     slot: u32,
     block: u8,
     layer: Option<u16>,
@@ -121,12 +136,12 @@ struct Pending {
     commit: bool,
     dtype: DType,
     shape: Vec<usize>,
-    source: Observation,
+    source: Observation<'a>,
 }
 
-enum Observation {
+enum Observation<'a> {
     Staged(usize),
-    Direct(Val),
+    Direct(Val<'a>),
 }
 
 fn missing(what: String) -> TirError {
@@ -187,7 +202,7 @@ impl<'a> GpuExecutor<'a> {
             let v = if form.bytes(s.len()) <= max && s.len() < u32::MAX as usize {
                 Val::Dev(dev.upload(s, form, &shape))
             } else {
-                Val::Host(Arc::new(s.to_buf()), Layout::contiguous(&shape))
+                Val::Host(HostData::Borrowed(s), Layout::contiguous(&shape))
             };
             dparams.insert((j, layer), v);
         }
@@ -201,7 +216,7 @@ impl<'a> GpuExecutor<'a> {
                 let shape: Vec<usize> = c.shape.iter().map(|d| *d as usize).collect();
                 Some(match Form::computed(b.dtype()) {
                     Some(f) if f.bytes(b.len()) <= max => Val::Dev(dev.upload(b.slice(), f, &shape)),
-                    _ => Val::Host(Arc::new(b.clone()), Layout::contiguous(&shape)),
+                    _ => Val::Host(HostData::Borrowed(b.slice()), Layout::contiguous(&shape)),
                 })
             })
             .collect();
@@ -314,7 +329,7 @@ impl<'a> GpuExecutor<'a> {
         if occ.start >= occ.end || occ.end > n || self.cell_scope.as_ref().is_some_and(|scope| occ.start < scope.start || occ.end > scope.end) {
             return Err(TirError::new(TirErrorKind::Operand, format!("a cell of occurrences {occ:?} of {n}")));
         }
-        let mut initial: Vec<Val> = Vec::new();
+        let mut initial: Vec<Val<'a>> = Vec::new();
         if occ.start > 0 {
             let (block, _) = self.plan.occurrences[occ.start];
             let want = &self.plan.program.blocks[block as usize].carry_in;
@@ -335,7 +350,7 @@ impl<'a> GpuExecutor<'a> {
                 let buf = Buf::from_i128s(t.dtype, lanes);
                 initial.push(match Form::computed(t.dtype) {
                     Some(f) if f.bytes(buf.len()) <= self.dev.storage_binding_limit() => Val::Dev(self.dev.upload(buf.slice(), f, &shape)),
-                    _ => Val::Host(Arc::new(buf), Layout::contiguous(&shape)),
+                    _ => Val::Host(HostData::Owned(Arc::new(buf)), Layout::contiguous(&shape)),
                 });
             }
         }
@@ -348,7 +363,7 @@ impl<'a> GpuExecutor<'a> {
             .into_iter()
             .map(|v| match v {
                 Val::Dev(t) => self.dev.download(&t).to_i128s(),
-                Val::Host(b, l) => host_gather(&b, &l).to_i128s(),
+                Val::Host(b, l) => host_gather(b.slice(), &l).to_i128s(),
             })
             .collect())
     }
@@ -389,7 +404,7 @@ impl<'a> GpuExecutor<'a> {
         }).collect())
     }
 
-    fn step_range(&mut self, token: u32, occ: std::ops::Range<usize>, carry0: Vec<Val>, sink: &mut dyn StepSink) -> TirResult<Vec<Val>> {
+    fn step_range(&mut self, token: u32, occ: std::ops::Range<usize>, carry0: Vec<Val<'a>>, sink: &mut dyn StepSink) -> TirResult<Vec<Val<'a>>> {
         let p = &self.plan.program;
         let pos = self.pos;
         if pos >= p.history_bound {
@@ -437,8 +452,8 @@ impl<'a> GpuExecutor<'a> {
         sink: &mut dyn StepSink,
         occ_plans: &[BlockPlan],
         occ_range: std::ops::Range<usize>,
-        carry0: Vec<Val>,
-    ) -> TirResult<Vec<Val>> {
+        carry0: Vec<Val<'a>>,
+    ) -> TirResult<Vec<Val<'a>>> {
         let plan = self.plan;
         let dev = self.dev;
         let every = sink.every_node();
@@ -465,17 +480,17 @@ impl<'a> GpuExecutor<'a> {
         let mut lanes_at = 0usize;
         let logits_slot = plan.slot_bases.last().unwrap() + u32::from(plan.program.logits);
         let mut pending: Vec<Pending> = Vec::new();
-        let mut carry: Vec<Val> = carry0;
+        let mut carry: Vec<Val<'a>> = carry0;
         let mut host_failure: Option<(u32, TirError)> = None;
         'occurrences: for (occ, &(block, layer)) in plan.occurrences.iter().enumerate().take(occ_range.end).skip(occ_range.start) {
             let bp = &occ_plans[occ];
             let h = bp.window.map(|w| (pos as usize + 1).min(w as usize)).unwrap_or(1);
             let base = plan.slot_bases[occ];
-            let mut vals: Vec<Val> = Vec::with_capacity(bp.nodes.len());
+            let mut vals: Vec<Val<'a>> = Vec::with_capacity(bp.nodes.len());
             for (ni, node) in bp.nodes.iter().enumerate() {
                 let slot = base + ni as u32;
                 let out_shape: Vec<usize> = node.out.shape.iter().map(|d| d.at(h)).collect();
-                let ins: Vec<Val> =
+                let ins: Vec<Val<'a>> =
                     node.inputs.iter().map(|r| self.ref_val(*r, &vals, &carry, layer, &inputs)).collect::<TirResult<_>>()?;
                 let status_slot = slot - first_slot;
                 let v = match self.eval_node(&mut rec, node, &ins, &out_shape, status_slot, layer) {
@@ -554,7 +569,7 @@ impl<'a> GpuExecutor<'a> {
                     }
                 }
                 Observation::Direct(Val::Dev(t)) => dev.download(&t),
-                Observation::Direct(Val::Host(b, l)) => host_gather(&b, &l),
+                Observation::Direct(Val::Host(b, l)) => host_gather(b.slice(), &l),
             };
             sink.try_node(&NodeValue {
                 slot: pv.slot,
@@ -579,7 +594,7 @@ impl<'a> GpuExecutor<'a> {
     }
 
     /// The value a `Ref` names in the running occurrence.
-    fn ref_val(&self, r: Ref, vals: &[Val], carry: &[Val], layer: Option<u16>, inputs: &DevTensor) -> TirResult<Val> {
+    fn ref_val(&self, r: Ref, vals: &[Val<'a>], carry: &[Val<'a>], layer: Option<u16>, inputs: &DevTensor) -> TirResult<Val<'a>> {
         let p = &self.plan.program;
         Ok(match r {
             Ref::Node(j) => vals[j as usize].clone(),
@@ -602,11 +617,11 @@ impl<'a> GpuExecutor<'a> {
         &mut self,
         rec: &mut Recorder<'_>,
         node: &NodePlan,
-        ins: &[Val],
+        ins: &[Val<'a>],
         out_shape: &[usize],
         slot: u32,
         layer: Option<u16>,
-    ) -> TirResult<Val> {
+    ) -> TirResult<Val<'a>> {
         // Views: no kernel, on whichever side the operand lives.
         match &node.prim {
             Prim::Reshape if ins[0].layout().is_contiguous() => {
@@ -656,8 +671,8 @@ impl<'a> GpuExecutor<'a> {
                 Val::Host(..) => None,
             })
             .collect();
-        let tried: Result<Val, Unsupported> = match (&dev_ins, &node.prim) {
-            (None, _) => Err(Unsupported::I128Operand),
+        let tried: Result<Val<'a>, Unsupported> = match (&dev_ins, &node.prim) {
+            (None, _) => Err(Unsupported::HostOperand),
             (Some(d), Prim::StateWrite { state }) => self.state_write(rec, node, *state, layer, &d[0], slot),
             (Some(d), Prim::HistAppend { state }) => {
                 // A copy into the history; a history of the wrong length is the reference's
@@ -703,7 +718,7 @@ impl<'a> GpuExecutor<'a> {
         layer: Option<u16>,
         x: &DevTensor,
         slot: u32,
-    ) -> Result<Val, Unsupported> {
+    ) -> Result<Val<'a>, Unsupported> {
         let inst = self.plan.instance(state, layer).ok_or(Unsupported::StatePrimitive)? as usize;
         let shape = self.plan.instances[inst].shape.clone();
         let dtype = self.plan.instances[inst].dtype;
@@ -728,7 +743,7 @@ impl<'a> GpuExecutor<'a> {
         layer: Option<u16>,
         row: &DevTensor,
         slot: u32,
-    ) -> Result<Val, TirError> {
+    ) -> Result<Val<'a>, TirError> {
         let inst = self.plan.instance(state, layer).ok_or_else(|| missing("history instance".into()))? as usize;
         let pos = self.pos as usize;
         let dev = self.dev;
@@ -767,11 +782,11 @@ impl<'a> GpuExecutor<'a> {
         &mut self,
         rec: &mut Recorder<'_>,
         node: &NodePlan,
-        ins: &[Val],
+        ins: &[Val<'a>],
         out_shape: &[usize],
         slot: u32,
         layer: Option<u16>,
-    ) -> TirResult<Val> {
+    ) -> TirResult<Val<'a>> {
         let dev = self.dev;
         rec.flush();
         self.stats.syncs += 1;
@@ -781,9 +796,9 @@ impl<'a> GpuExecutor<'a> {
                 return Err(f.to_error(&format!("slot {s}")));
             }
         }
-        let host: Vec<(Cow<'_, Buf>, Layout)> = ins.iter().map(|v| match v {
-            Val::Dev(t) => (Cow::Owned(dev.download(t)), Layout::contiguous(t.shape())),
-            Val::Host(b, layout) => (Cow::Borrowed(b.as_ref()), *layout),
+        let host: Vec<(HostData<'_>, Layout)> = ins.iter().map(|v| match v {
+            Val::Dev(t) => (HostData::Owned(Arc::new(dev.download(t))), Layout::contiguous(t.shape())),
+            Val::Host(b, layout) => (b.clone(), *layout),
         }).collect();
         let opds: Vec<_> = host.iter().map(|(buf, layout)| Opd { data: buf.slice(), layout: *layout }).collect();
         let mut out = Buf::default();
@@ -820,14 +835,38 @@ impl<'a> GpuExecutor<'a> {
         }
         Ok(match Form::computed(out.dtype()) {
             Some(f) if f.bytes(out.len()) <= dev.storage_binding_limit() => Val::Dev(dev.upload(out.slice(), f, out_shape)),
-            _ => Val::Host(Arc::new(out), Layout::contiguous(out_shape)),
+            _ => Val::Host(HostData::Owned(Arc::new(out)), Layout::contiguous(out_shape)),
         })
     }
 }
 
 /// The elements a host layout names, row-major, as a contiguous buffer of its dtype.
-fn host_gather(b: &Buf, l: &Layout) -> Buf {
+fn host_gather(data: Slice<'_>, l: &Layout) -> Buf {
     let mut out = Buf::default();
-    misaka_palw_tir_exec::kernels::materialize(&Opd { data: b.slice(), layout: *l }, &mut out);
+    misaka_palw_tir_exec::kernels::materialize(&Opd { data, layout: *l }, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{Geo, map_params, qwen2_program};
+
+    #[test]
+    fn oversized_embedding_and_its_row_share_the_bound_parameter() {
+        let Ok(mut dev) = GpuDevice::new() else { return };
+        dev.limits.max_buffer_size = 4096;
+        let geo = Geo { layers: 1, d: 64, heads: 4, kv: 2, hd: 16, ff: 96, vocab: 384 };
+        let (program, fills) = qwen2_program(&geo);
+        let plan = TirPlan::compile(&program).unwrap();
+        let params = TirParams::from_map(&plan, &map_params(&program, &fills, 17)).unwrap();
+        let exec = GpuExecutor::new(&dev, &plan, &params).unwrap();
+        let embedding = &exec.dparams[&(0, None)];
+        let row = embedding.with_layout(embedding.layout().sliced(0, 37, 1).without_axis(0));
+        let Some(Slice::I8(input)) = params.get(0, None) else { panic!("expected i8 embedding") };
+        let Val::Host(HostData::Borrowed(Slice::I8(view)), layout) = row else { panic!("expected borrowed host view") };
+        assert!(std::ptr::eq(view, input));
+        assert_eq!(layout.offset, 37 * 64);
+        assert_eq!(layout.shape(), &[64]);
+    }
 }
