@@ -217,9 +217,14 @@ impl Award {
             return Err("MOE3 award differs from its signed source or quote");
         }
         subject.source.check_execution_slot(subject.source.claim, subject.source.attempt, &slot)?;
-        Ok(Self { source: source.block, subject, slot, source_sompi,
-            anchor_market: anchor.moe3_market(subject.class).ok_or("missing MOE3 price anchor")?,
-            panel: work.panel_reward_outputs(parent, source_sompi / 20)? })
+        let panel_total = source_sompi / 20;
+        let panel = if panel_total == 0 { Vec::new() } else {
+            let seats = work.panel_reward_bonds(parent)?;
+            if seats.is_empty() { return Err("missing MOE3 approved Panel seats"); }
+            crate::palw_model_market_v1::moe3::service_payments(&seats, panel_total).collect()
+        };
+        Ok(Self { source: source.block, subject, slot, source_sompi, panel,
+            anchor_market: anchor.moe3_market(subject.class).ok_or("missing MOE3 price anchor")? })
     }
 }
 

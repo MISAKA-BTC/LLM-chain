@@ -49,9 +49,6 @@ impl Plan {
     }
 
     pub fn payments(&self, total: u64) -> impl Iterator<Item = (Hash64, u64)> + '_ {
-        let seats = self.payees.len() as u64;
-        self.payees.iter().enumerate().map(move |(i, &key)| {
-            (key, total / seats + u64::from((i as u64) < total % seats))
-        })
+        crate::palw_model_market_v1::moe3::service_payments(&self.payees, total)
     }
 }

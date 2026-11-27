@@ -97,6 +97,14 @@ pub fn allocate_coinbase(coinbase: u128, max_coinbase: u128, weights: &[(Hash64,
     Ok(Allocation { verification, bft, models })
 }
 
+/// Split an already authenticated service pool in the committed seat order.
+pub(crate) fn service_payments<T: Copy>(recipients: &[T], total: u64) -> impl Iterator<Item = (T, u64)> + '_ {
+    let seats = recipients.len() as u64;
+    recipients.iter().copied().enumerate().map(move |(i, recipient)| {
+        (recipient, total / seats + u64::from((i as u64) < total % seats))
+    })
+}
+
 /// All POSITION fields count atoms (100,000,000 atoms per POSITION).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct MarketAmounts {
@@ -196,6 +204,13 @@ mod tests {
         max_lp_atoms: u128::MAX,
         expected_gross_atoms: None,
     };
+
+    #[test]
+    fn service_remainder_follows_committed_seat_order() {
+        let seats = [9, 3, 7];
+        assert_eq!(service_payments(&seats, 11).collect::<Vec<_>>(), [(9, 4), (3, 4), (7, 3)]);
+        assert_eq!(service_payments(&seats, 1).collect::<Vec<_>>(), [(9, 1), (3, 0), (7, 0)]);
+    }
 
     #[test]
     fn coupled_models_use_the_same_lp_allocation_and_canonical_ties() {
