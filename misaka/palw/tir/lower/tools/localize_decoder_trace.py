@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 from decoder_report import selected_report
-from check_decoder_work import require
+from check_decoder_work import check_descriptor, require
 from export_ticket_tile import export, export_logit_program, export_position_token, export_readout, export_record_tiles, export_prefix, position_prefixes, select_opening, tile_suffix
 
 
@@ -86,8 +86,55 @@ def localize(claim, panel, record, spec, attempt, tickets, checker, directory):
         index = next_tile(index, traces[0][pos]["tiles"], *siblings)
 
 
+def locate_readout(claim, panel, record, files, lengths, spec):
+    """Called after both Tickets and their matching position records have been checked."""
+    reports = (claim, panel)
+    runs = [r["records"][record] for r in reports]
+    for report in reports:
+        check_descriptor(report["decoder_spec"], spec)
+    width = claim["decoder_spec"]["width"]
+    require(len(runs[0]["generated"]) == len(runs[1]["generated"]), "different Readout decision counts")
+    with files[0].open("rb") as left, files[1].open("rb") as right:
+        streams = (left, right)
+        for stream, layout in zip(streams, lengths):
+            stream.seek(0, os.SEEK_END)
+            require(stream.tell() == sum(layout) * width * 4, "incorrect Readout file length")
+            stream.seek(sum(layout[:record]) * width * 4)
+        remaining = len(runs[0]["generated"]) * width * 4
+        offset = 0
+        while offset < remaining:
+            size = min(remaining - offset, 64 << 10)
+            a, b = (stream.read(size) for stream in streams)
+            require(len(a) == len(b) == size, "truncated Readout stream")
+            if a != b:
+                offset += next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+                break
+            offset += size
+        equal = offset == remaining
+        decision, lane = (0, 0) if equal else divmod(offset // 4, width)
+        pos = len(runs[0]["input_ids"]) - 1 + decision
+        first = runs[0]["trace_positions"][pos]["readout_first_tile"]
+        index = first + lane // 64
+        anchor = dict(record=record, position=pos, index=index)
+        # Each raw stream must open to the Readout root under its own pinned Ticket.
+        for report, stream, layout in zip(reports, streams, lengths):
+            export_readout(dict(report, trace_opening=anchor), stream, layout)
+    if equal:
+        return dict(record=record, status="matching-readout", decisions=len(runs[0]["generated"]), width=width), None
+    coord = f"{record},{pos},{index}"
+    result = dict(record=record, status="different-readout", coordinate=coord, decision=decision, lane=lane)
+    for report in reports:
+        entries = ([report["trace_opening"]] if "trace_opening" in report else report.get("trace_openings", []))
+        if any(all(e[k] == v for k, v in anchor.items()) for e in entries):
+            # Both position records match. Authenticate the numerical source under the claim Ticket before publication.
+            selected = select_opening(report, coord)
+            return result, dict(claim, trace_opening=selected["trace_opening"])
+    result.update(status="opening-required", needed_from_either=["claim", "panel"])
+    return result, None
+
+
 def save_readout_dispute(claim, result, rows, checker, spec, attempt, ticket, output, directory, answer_lengths=None):
-    require(result["status"] == "different-tile", "a localized tile is required for a Readout dispute")
+    require(result["status"] in ("different-tile", "different-readout"), "a localized tile is required for a Readout dispute")
     selected = select_opening(claim, result["coordinate"])
     opening = selected["trace_opening"]
     record, pos = opening["record"], opening["position"]
@@ -299,18 +346,28 @@ if __name__ == "__main__":
     mode.add_argument("--pre-model", type=Path, help="prepare bounded pre-block carry evidence for the localized tile")
     mode.add_argument("--layer-model", type=Path, help="plan decoder-layer arithmetic or prepare its parameter openings")
     mode.add_argument("--claim-readout", type=Path, help="original claimed Readout stream")
+    parser.add_argument("--panel-readout", type=Path, help="compare independent raw Readouts when the position traces match")
     parser.add_argument("--evidence", type=Path, help="save an authenticated numerical contradiction to a new ZIP")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="palw-localize-") as tmp:
-            require(args.model or args.layer_model or args.post_model or bool(args.claim_readout or args.pre_model) == bool(args.evidence),
+            require(not args.panel_readout or args.claim_readout, "--panel-readout requires --claim-readout")
+            require(args.panel_readout or args.model or args.layer_model or args.post_model or bool(args.claim_readout or args.pre_model) == bool(args.evidence),
                     "select --model, --post-model or --layer-model, or provide --evidence with --pre-model or --claim-readout")
             answer_lengths = [] if args.claim_readout else None
             claim = selected_report(args.claim, args.record, answer_lengths=answer_lengths)
-            panel = selected_report(args.panel, args.record)
+            panel_lengths = [] if args.panel_readout else None
+            panel = selected_report(args.panel, args.record, answer_lengths=panel_lengths)
             result = localize(claim, panel, args.record,
                               args.spec, args.attempt, [args.claim_ticket, args.panel_ticket], args.checker, Path(tmp))
-            if result["status"] == "different-tile":
+            if (args.panel_readout and result["status"] == "matching-position-prefix"
+                    and len(set(result["trace_lengths"])) == 1):
+                result, selected = locate_readout(claim, panel, args.record, (args.claim_readout, args.panel_readout),
+                                                  (answer_lengths, panel_lengths), args.spec)
+                if args.evidence and selected:
+                    result["court_result"] = save_readout_dispute(selected, result, args.claim_readout, args.checker, args.spec,
+                                                                  args.attempt, args.claim_ticket, args.evidence, Path(tmp), answer_lengths)
+            elif result["status"] == "different-tile":
                 pins = [args.spec, args.attempt, args.claim_ticket]
                 directory = Path(tmp)
                 if args.model:

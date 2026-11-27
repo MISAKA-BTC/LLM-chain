@@ -1,0 +1,58 @@
+[
+  {
+    "model": "dense",
+    "claim_ticket": "26fca9d00a1079c3d78b824a968c4bf724b39020bb8bfd827d3b30670a36af7a",
+    "panel_ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "numerical_opening_source": "independent Panel",
+    "result": {
+      "record": 0,
+      "status": "different-readout",
+      "coordinate": "0,108,5041",
+      "decision": 7,
+      "lane": 64,
+      "court_result": "authenticated Readout mismatch at lane 64: trace 80934, Readout 80935"
+    },
+    "portable_bytes": 3100,
+    "verification_exit": 2,
+    "wrong_ticket_rejected": true,
+    "missing_opening": {
+      "record": 0,
+      "status": "opening-required",
+      "coordinate": "0,108,5041",
+      "decision": 7,
+      "lane": 64,
+      "needed_from_either": [
+        "claim",
+        "panel"
+      ]
+    }
+  },
+  {
+    "model": "moe",
+    "claim_ticket": "c3160359dcdc4ce22c72d8912fbfb86b9fe4d6fd74026818378f46f588448e0b",
+    "panel_ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "numerical_opening_source": "independent Panel",
+    "result": {
+      "record": 0,
+      "status": "different-readout",
+      "coordinate": "0,87,3257",
+      "decision": 7,
+      "lane": 64,
+      "court_result": "authenticated Readout mismatch at lane 64: trace -167146045, Readout -167146046"
+    },
+    "portable_bytes": 3143,
+    "verification_exit": 2,
+    "wrong_ticket_rejected": true,
+    "missing_opening": {
+      "record": 0,
+      "status": "opening-required",
+      "coordinate": "0,87,3257",
+      "decision": 7,
+      "lane": 64,
+      "needed_from_either": [
+        "claim",
+        "panel"
+      ]
+    }
+  }
+]

@@ -1267,12 +1267,22 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             cmd = ["check-readout", path, row_file, framed_spec["digest"], attempts[1],
                    report["records"][1]["work"]["ticket"], pos, 0]
             assert run(checker, *cmd, should_pass=expected_exit == 0).returncode == expected_exit
-            from localize_decoder_trace import save_readout_dispute
+            from localize_decoder_trace import locate_readout, save_readout_dispute
             evidence = work / "readout-dispute.zip"
             pinned = report["records"][1]["work"]["ticket"]
             selected = dict(status="different-tile", coordinate=f"1,{pos},{report['trace_opening']['index']}")
             stream_file = work / "claim-readout.i32le"
             stream_file.write_bytes(values)
+            if report is opened or values != raw:
+                lengths = [len(r["generated"]) for r in report["records"]]
+                without = {k: v for k, v in report.items() if k != "trace_opening"}
+                result, source = locate_readout(without, opened, 1, (stream_file, rows), (lengths, lengths), framed_spec["digest"])
+                if values == raw:
+                    assert result["status"] == "matching-readout" and source is None
+                else:
+                    assert result["status"] == "different-readout" and result["coordinate"] == selected["coordinate"]
+                    assert source["trace_opening"] == opened["trace_opening"] and source["records"][1]["work"]["ticket"] == pinned
+                    selected = result
             try:
                 save_readout_dispute(report, selected, stream_file, binaries / checker, framed_spec["digest"],
                                      attempts[1], pinned, evidence, work)
