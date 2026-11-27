@@ -448,6 +448,7 @@ pub fn palw_private_moe2_tb1_genesis(
     isolated_g14_genesis(base, plan, TB1_BOOTSTRAP_MARKER)
 }
 
+const QF1_FILING_SOURCE_MARKER: &[u8] = b"QF1SRC1";
 const QF1_PUBLIC_MATERIAL_MARKER: &[u8] = b"QF1MAT1";
 const TB1_PANEL_MARKER: &[u8] = b"TB1PNL1";
 
@@ -468,6 +469,14 @@ pub fn palw_private_qf1_public_material_genesis(
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
     if panel == Hash64::default() { return Err("empty QF1 panel policy"); }
     isolated_g14_genesis(base, plan, &[QF1_PUBLIC_MATERIAL_MARKER, panel.as_byte_slice()].concat())
+}
+
+/// Isolated material trial retaining the source of the first effective public refutation.
+pub fn palw_private_qf1_filing_source_genesis(
+    base: &crate::config::genesis::GenesisBlock, plan: Hash64, panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    if panel == Hash64::default() { return Err("empty QF1 panel policy"); }
+    isolated_g14_genesis(base, plan, &[QF1_FILING_SOURCE_MARKER, panel.as_byte_slice()].concat())
 }
 
 const COMMON_ADMISSION_MARKER: &[u8] = b"MAD2CM1";
@@ -564,7 +573,7 @@ fn mad2_ledger_genesis(
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
     let tail = &profile[marker..];
-    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER)).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER)).or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER))?;
+    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER)).or_else(|| tail.strip_prefix(QF1_FILING_SOURCE_MARKER)).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER)).or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -679,9 +688,17 @@ impl Params {
     }
 
     pub fn private_qf1_public_material(&self) -> bool {
+        self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_PUBLIC_MATERIAL_MARKER) || profile.ends_with(QF1_FILING_SOURCE_MARKER))
+    }
+
+    pub fn private_qf1_filing_source(&self) -> bool {
+        self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_FILING_SOURCE_MARKER))
+    }
+
+    fn private_qf1_profile(&self) -> Option<&[u8]> {
+        self.private_tb1_panel_policy()?;
         let payload = self.genesis.coinbase_payload;
-        self.private_tb1_panel_policy().is_some()
-            && payload[..payload.len() - 128 - PALW_G14_TEST_GENESIS_MARKER_V1.len()].ends_with(QF1_PUBLIC_MATERIAL_MARKER)
+        payload.get(..payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len())?)
     }
 
     pub fn private_tb1_panel_policy(&self) -> Option<Hash64> {

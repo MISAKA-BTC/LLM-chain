@@ -2720,6 +2720,26 @@ async fn exercise_prepared_exec_certificate(
                 let branch = inputs.derive_native_at_parent(api, &supplied_state, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
                 let filings = branch.public_end_refutation_from_history(api, &supplied_state, original, 4).unwrap();
                 let txs = stable_panel::evidence_transactions(node, filings);
+                let evidence_id = txs[0].id();
+                let evidence_input = txs[0].inputs[0].previous_outpoint;
+                let destination = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&txs[0].outputs[0].script_public_key).unwrap();
+                if node.config.params.private_qf1_filing_source() {
+                    use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource;
+                    let entry = node.api().get_virtual_utxo_entry(evidence_input).unwrap();
+                    let source = |tx: &kaspa_consensus_core::tx::Transaction| Qf1FilingSource::from_transaction(tx, |_| Some(entry.clone()));
+                    assert_eq!(source(&txs[0]).funding, Some((evidence_input, destination)));
+                    let mut wrong = txs[0].clone();
+                    wrong.inputs[0].signature_script[12] ^= 1;
+                    assert!(source(&wrong).funding.is_none());
+                    let mut wrong = txs[0].clone();
+                    wrong.outputs[0].value = entry.amount;
+                    assert!(source(&wrong).funding.is_none());
+                    let mut wrong = txs[0].clone();
+                    wrong.payload.push(0);
+                    wrong.finalize();
+                    assert!(source(&wrong).funding.is_none());
+                    assert!(Qf1FilingSource::from_transaction(&txs[0], |_| None).funding.is_none());
+                }
                 let pool = stable_panel::panel_mempool(node);
                 let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
                 assert!(read_marker(&template).is_some());
@@ -2732,8 +2752,29 @@ async fn exercise_prepared_exec_certificate(
                 let request = branch.public_terminal_verdict_request(api, &pending, original, case.hash()).unwrap();
                 let txs = stable_panel::evidence_transactions(node, [request]);
                 let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
+                let verdict_marker = read_marker(&template).unwrap();
                 let decision = node.take(template, "rule on public End material from resident provider").await;
-                assert_eq!(node.chain.tip_state().1.qf1_court_outcome(original), Some(Qf1CourtOutcome::Refuted));
+                let (_, decided) = node.chain.tip_state();
+                assert_eq!(decided.qf1_court_outcome(original), Some(Qf1CourtOutcome::Refuted));
+                assert!(pending.qf1_first_refutation(original).is_none());
+                if node.config.params.private_qf1_filing_source() {
+                    let receipt = decided.qf1_first_refutation(original).unwrap();
+                    assert_eq!((receipt.case, receipt.decision, receipt.verdict_marker), (case.hash(), decision.hash(), verdict_marker));
+                    assert_eq!((receipt.filing.transaction, receipt.filing.funding), (evidence_id, Some((evidence_input, destination))));
+                    let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(decision.hash()).unwrap();
+                    let reverted = revert_delta_v2(&decided, &delta, &node.bundle.state).unwrap();
+                    assert_eq!(reverted.state_root(), pending.state_root());
+                    assert!(reverted.qf1_first_refutation(original).is_none());
+                    let dir = kaspa_database::utils::get_kaspa_tempdir();
+                    let path = dir.path().join("filing-source");
+                    node.api().checkpoint_database(&path);
+                    let cold = stable_panel::reopen_checkpoint(&node.config, &path);
+                    let (tip, restored) = cold.virtual_processor().palw_v2_reader_state(&node.bundle.state).unwrap().unwrap();
+                    assert_eq!((tip, restored.state_root()), (decision.hash(), decided.state_root()));
+                    assert_eq!(restored.qf1_first_refutation(original), Some(receipt));
+                } else {
+                    assert!(decided.qf1_first_refutation(original).is_none());
+                }
                 peer_log!("QF1 Court refuted Original from resident material delivery: {}", decision.hash());
                 return;
             }
@@ -3458,7 +3499,9 @@ async fn run(stable: bool, registered: bool) {
                 // directly. Only this isolated genesis pins the PANEL policy.
                 let plan = Hash64::from_u64_word(64);
                 let panel = native_fixture_panel_policy().0.id();
-                p.genesis = if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").is_some() {
+                p.genesis = if std::env::var_os("MISAKA_PRIVATE_QF1_FILING_SOURCE").is_some() {
+                    kaspa_consensus_core::palw_g14_gates_v1::palw_private_qf1_filing_source_genesis(&base, plan, panel)
+                } else if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_SUPPLY").is_some() {
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_qf1_public_material_genesis(&base, plan, panel)
                 } else if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
                     let (bootstrap, _) = mad2_registered_qf1::enrollment();

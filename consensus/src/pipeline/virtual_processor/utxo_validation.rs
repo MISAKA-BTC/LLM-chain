@@ -2554,6 +2554,7 @@ impl VirtualStateProcessor {
         header: &std::sync::Arc<Header>,
         selected_parent: BlockHash,
         state: &PalwChainStateV2,
+        funding_view: &impl UtxoView,
     ) -> Result<Option<kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::{
             block::Block,
@@ -2646,7 +2647,7 @@ impl VirtualStateProcessor {
         if let Some(approval) = state.qf1_panel_reply_for_candidate(chain, source.reference.claim, selected_parent, &candidate) {
             return Ok(Some(Qf1TerminalUpdate::PanelApproval(approval)));
         }
-        let case = Qf1TerminalCarrier::from_block(&candidate);
+        let case = Qf1TerminalCarrier::filing_from_block(&candidate);
         let admitting_original = case.is_err() && marker == source.reference.claim.as_bytes();
         if case.is_err() && !admitting_original {
             return Ok(None);
@@ -2684,7 +2685,7 @@ impl VirtualStateProcessor {
             .ok()
             .map(Qf1TerminalUpdate::Original));
         }
-        let Ok(case) = case else { return Ok(None) };
+        let Ok((case, filing_tx)) = case else { return Ok(None) };
         if recorded_close
             && state
                 .qf1_original_receipt(source.reference.claim)
@@ -2714,7 +2715,8 @@ impl VirtualStateProcessor {
         };
         Ok(ruling.ok().map(|ruling| {
             if recorded_close && self.private_tb1_panel_policy.is_some() {
-                Qf1TerminalUpdate::OpenCertified { ruling, relation: case.relation }
+                Qf1TerminalUpdate::OpenCertified { ruling, relation: case.relation, filing: self.private_filing_source.then(||
+                    kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource::from_transaction(filing_tx, |point| funding_view.get(point))) }
             } else {
                 Qf1TerminalUpdate::Open(ruling)
             }

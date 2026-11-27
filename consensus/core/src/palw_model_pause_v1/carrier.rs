@@ -6,11 +6,6 @@ use super::*;
 crate::palw_native_resource_v1::native_struct!(Receipt; state, operation);
 crate::palw_native_resource_v1::native_struct!(FundedControl; predecessor, receipt, charge, collectible);
 use crate::{
-    hashing::{
-        sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
-        sighash_type::SIG_HASH_ALL,
-    },
-    mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, p2pkh_mldsa87_payload},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::ValidatedTransaction,
 };
@@ -98,29 +93,6 @@ fn verify(key: &[u8], signature: &[u8], message: &[u8], context: &[u8]) -> Optio
     ml_dsa_87::verify(&key, message, context, &signature).ok()
 }
 
-fn push_data2<const N: usize>(bytes: &[u8]) -> Option<(&[u8; N], &[u8])> {
-    let tail = bytes.strip_prefix(&[0x4d, N as u8, (N >> 8) as u8])?;
-    tail.split_first_chunk()
-}
-
-fn verify_payer(tx: &ValidatedTransaction<'_>) -> Option<()> {
-    if tx.entries.len() != tx.tx.inputs.len() {
-        return None;
-    }
-    let entry = tx.entries.first()?;
-    let owner = p2pkh_mldsa87_payload(&entry.script_public_key)?;
-    let (signature, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(&tx.tx.inputs.first()?.signature_script)?;
-    let (key, tail) = push_data2::<MLDSA87_PUBKEY_LEN>(tail)?;
-    if !tail.is_empty()
-        || signature[MLDSA87_SIGNATURE_LEN] != SIG_HASH_ALL.to_u8()
-        || kaspa_hashes::blake2b_512_address_payload(key) != owner
-    {
-        return None;
-    }
-    let hash = calc_mldsa87_signature_hash(tx, 0, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
-    verify(key, &signature[..MLDSA87_SIGNATURE_LEN], hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87")
-}
-
 /// A transaction's position in its source block, as retained in native
 /// acceptance data. Multiple accepting tips may adopt the same source entry.
 #[derive(Clone, Copy)]
@@ -177,7 +149,9 @@ pub fn preflight(
         return Err("wrong control burn");
     }
     let collectible = remaining_fee.checked_sub(body.burn).ok_or("insufficient remaining carrier fee")?;
-    verify_payer(tx).ok_or("missing control payer signature")?;
+    if tx.entries.len() != tx.tx.inputs.len() || crate::mldsa87_primitives::authenticated_first_payer(tx).is_none() {
+        return Err("missing control payer signature");
+    }
     match plan.authorization {
         ModelPauseAuthorizationV1::AnyPayer if bytes.is_empty() => (),
         ModelPauseAuthorizationV1::Registrant(owner) => {

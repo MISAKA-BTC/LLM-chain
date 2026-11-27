@@ -155,6 +155,10 @@ impl<'a> Qf1TerminalCarrier<'a> {
     }
 
     pub fn from_block(block: &'a Block) -> Result<Self, Qf1TerminalCarrierError> {
+        Self::filing_from_block(block).map(|(carrier, _)| carrier)
+    }
+
+    pub fn filing_from_block(block: &'a Block) -> Result<(Self, &'a crate::tx::Transaction), Qf1TerminalCarrierError> {
         use Qf1TerminalCarrierError::{Missing, Multiple};
         let mut carriers =
             block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
@@ -162,8 +166,38 @@ impl<'a> Qf1TerminalCarrier<'a> {
         if carriers.next().is_some() {
             return Err(Multiple);
         }
-        Self::decode(&carrier.payload)
+        Ok((Self::decode(&carrier.payload)?, carrier))
     }
+}
+
+/// The optional fee source is a single authenticated ML-DSA-87 input with positive
+/// fees and change to the same key. Paying for a filing does not establish finder priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct Qf1FilingSource {
+    pub transaction: Hash64,
+    pub funding: Option<(crate::tx::TransactionOutpoint, Hash64)>,
+}
+
+impl Qf1FilingSource {
+    pub fn from_transaction(tx: &crate::tx::Transaction, lookup: impl FnOnce(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> Self {
+        let funding = match (&tx.inputs[..], &tx.outputs[..]) {
+            ([input], [change]) => lookup(&input.previous_outpoint)
+                .filter(|entry| entry.amount > change.value && entry.script_public_key == change.script_public_key)
+                .and_then(|entry| crate::mldsa87_primitives::authenticated_first_payer(&crate::tx::PopulatedTransaction::new(tx, vec![entry])))
+                .map(|owner| (input.previous_outpoint, owner)),
+            _ => None,
+        };
+        Self { transaction: tx.id(), funding }
+    }
+}
+
+/// First effective computational refutation of this Original on the selected branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct Qf1RefutationReceipt {
+    pub case: Hash64,
+    pub decision: Hash64,
+    pub verdict_marker: [u8; 64],
+    pub filing: Qf1FilingSource,
 }
 
 /// Authenticated outcome from a candidate's own Court carrier. It names the

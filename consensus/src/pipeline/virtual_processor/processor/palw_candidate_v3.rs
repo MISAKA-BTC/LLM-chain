@@ -875,7 +875,7 @@ impl VirtualStateProcessor {
         } else if let Some((receipt, roots)) = exec_receipt {
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots))
         } else {
-            self.prepare_private_qf1_court(header, selected_parent, state)?
+            self.prepare_private_qf1_court(header, selected_parent, state, &selected_parent_utxo_view.compose(&ctx.mergeset_diff))?
         };
         // The opening signs the parent's still-backed lots. A mergeset spend
         // accepted before this case leaves no matching funding to freeze.
