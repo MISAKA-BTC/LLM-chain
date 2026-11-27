@@ -75,6 +75,23 @@ class PreallocationChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "indexed shard names"):
                 verify_checkpoint(root, manifest())
 
+    def test_quality_reference_exposes_only_pinned_model_inputs(self):
+        from measure_decoder_quality import fp32_checkpoint
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("config.json", "model.safetensors", "generation_config.json", "adapter_config.json"):
+                (root / name).write_text("{}")
+            single = {k: reference.sha256_file(root / name) for k, name in
+                      (("weights_sha256", "model.safetensors"), ("config_sha256", "config.json"))}
+            with fp32_checkpoint(root, single) as view:
+                self.assertEqual({p.name for p in view.iterdir()}, {"config.json", "model.safetensors"})
+            pinned = {"source": "author/model", "revision": "1" * 40,
+                      "source_files": [{"path": p.name, "bytes": p.stat().st_size, "sha256": reference.sha256_file(p)}
+                                       for p in root.iterdir() if p.name != "adapter_config.json"]}
+            with fp32_checkpoint(root, pinned) as view:
+                self.assertEqual({p.name for p in view.iterdir()}, {"config.json", "model.safetensors", "generation_config.json"})
+
     def test_header_and_float32_expansion_are_capped_without_data_allocation(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

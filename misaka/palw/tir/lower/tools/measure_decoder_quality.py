@@ -82,23 +82,23 @@ def verify_checkpoint(source, model, max_fp32_weight_bytes=None):
 def fp32_checkpoint(source, model):
     verify_checkpoint(source, model)
     index_name = "model.safetensors.index.json"
-    index_path = source / index_name
-    if "source_files" not in model or not index_path.is_file():
-        yield source
-        return
-    index = json.loads(index_path.read_bytes())
-    if "metadata" in index:
-        yield source
-        return
-    # Transformers reads index["metadata"] even for explicit FP32 loading.
-    # Preserve the original pinned index and every tensor-to-shard mapping.
-    with tempfile.TemporaryDirectory(prefix="palw-fp32-index-") as directory:
+    names = ([pin["path"] for pin in model["source_files"]] if "source_files" in model
+             else ["config.json", "model.safetensors"])
+    # Expose only pinned model inputs. Optional files in a shared HF cache
+    # (including an adapter config) can change Transformers model loading.
+    with tempfile.TemporaryDirectory(prefix="palw-fp32-checkpoint-") as directory:
         view = Path(directory)
-        (view / index_name).write_text(json.dumps(dict(index, metadata={})))
-        for pin in model["source_files"]:
-            name = pin["path"]
-            if name.endswith(".safetensors") or name in ("config.json", "generation_config.json"):
-                (view / name).symlink_to((source / name).resolve(strict=True))
+        for name in names:
+            path = source / name
+            if name == index_name:
+                index = json.loads(path.read_bytes())
+                if "metadata" not in index:
+                    # Transformers expects this field even with an explicit dtype.
+                    (view / name).write_text(json.dumps(dict(index, metadata={})))
+                    continue
+            elif not name.endswith(".safetensors") and name not in ("config.json", "generation_config.json"):
+                continue
+            (view / name).symlink_to(path.resolve(strict=True))
         yield view
 
 
