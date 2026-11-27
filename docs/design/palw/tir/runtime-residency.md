@@ -427,3 +427,21 @@ physical footprint in bytes. Linux supplies resident size and its lifetime
 high-water mark from procfs. The OS measurements include process overhead.
 The host pool reports runtime reservations independently.
 [Measured process footprint](../../../evidence/palw/pgm1-qf1-runtime/process-memory.json)
+
+## 14. Metal numerical checks
+
+A QF1 invocation checks its selected Metal kernels after resource admission and
+before evaluating positions. The three unit-row variants check a mixed-sign
+row spanning the 128-thread reduction boundary and an all-zero row. The
+projection check covers a wide integer sum and a short final lane group.
+`metal-gqa` also checks grouped scores, grouped values and integer exponential.
+A numerical mismatch disables that variant for the process. A refused heap
+allocation leaves the probe eligible for retry. A device command error during
+startup goes through the same attempt-local CPU recovery as an execution
+command failure. The final JSON reports `metal_kernel_checks`.
+
+To inspect the selected kernels in a fresh process without a model, run
+`qf1-8b-artifact check-backend metal-gqa 1048576`. The second argument is the
+heap budget in bytes. The command prints each kernel's check result and exits
+with an error if any selected check fails.
+[Metal checks and full QF1 replays](../../../evidence/palw/pgm1-qf1-runtime/metal-kernel-checks.json)

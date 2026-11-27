@@ -563,6 +563,7 @@ fn replay(
                 "allocations":metal.heap_allocations,"gemv_buffer_reuses":metal.gemv_buffer_reuses,
                 "retained_gemv_heap_bytes":metal.retained_gemv_heap_bytes
             })),
+            "metal_kernel_checks":answer.metal_kernel_checks.as_ref().map(|v|v.iter().copied().collect::<BTreeMap<_, _>>()),
             "metal_command_metrics": (metal_launches > 0).then(||json!({
                 "host_to_shared_copy_bytes":metal.host_to_shared_copy_bytes, "shared_to_host_copy_bytes":metal.shared_to_host_copy_bytes,
                 "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns
@@ -715,6 +716,17 @@ fn full_tiles(parent: &str, section: &str, export: bool) -> Result<()> {
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [cmd, backend, bytes] if cmd == "check-backend" => {
+            if !misaka_palw_sdk::lineages::tir::select_standalone_backend(backend)? {
+                return Err("check-backend expects metal or metal-gqa".into());
+            }
+            let bytes = bytes.parse::<u64>()?;
+            misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(bytes)?;
+            let checks = misaka_palw_tir_exec::fused::metal::qf1_kernel_checks()?.into_iter().collect::<BTreeMap<_, _>>();
+            let passed = checks.values().all(|&ok| ok);
+            println!("{}", json!({"schema_version":1, "backend":backend, "heap_budget_bytes":bytes, "checks":checks,"passed":passed}));
+            if passed { Ok(()) } else { Err("Metal kernel checks did not pass under the selected budget".into()) }
+        }
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None),
@@ -770,7 +782,8 @@ fn main() -> Result<()> {
             replay(Path::new(file), Path::new(ids), limit.parse()?, cap.parse()?, budget, cmd == "trace", RunOptions::parse(kv_args)?)
         }
         _ => Err(concat!(
-            "usage: qf1-8b-artifact plan <model> <input-length> <decode-limit> --runtime-config <file> [--storage <dir>] [--verify-answer-length <positions>] | ",
+            "usage: qf1-8b-artifact check-backend <metal|metal-gqa> <heap-budget-bytes> | ",
+            "plan <model> <input-length> <decode-limit> --runtime-config <file> [--storage <dir>] [--verify-answer-length <positions>] | ",
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",

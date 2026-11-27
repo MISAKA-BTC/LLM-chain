@@ -35,6 +35,13 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     let cpu = produce();
     assert_eq!(cpu.answer.tokens.len(), 2);
     set_metal_backend(true).unwrap();
+    command_fault::FAIL_STARTUP.set(true);
+    let startup_retry = produce();
+    assert_eq!(startup_retry.answer.cpu_retry, Some(CpuRetry { position: 0, reason: crate::fused::metal::MetalFailure::Command }));
+    assert!(startup_retry.answer.metal_kernel_checks.is_none());
+    assert_eq!(startup_retry.roots, cpu.roots);
+    assert_eq!(startup_retry.ticket, cpu.ticket);
+    assert_same_generation(cpu.retained_generation.as_ref().unwrap(), startup_retry.retained_generation.as_ref().unwrap());
     for known in [false, true] {
         // The prefill position has no head. The first prediction succeeds,
         // then the second projection fails after all residuals and KV rows.

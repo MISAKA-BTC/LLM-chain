@@ -15,6 +15,9 @@
 use misaka_palw_tir::TirResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+mod self_test;
+pub use self_test::qf1_kernel_checks;
+
 static ON: AtomicBool = AtomicBool::new(false);
 /// Calls the GPU answered, and calls it handed back (a row beyond its word): for the gate and the operator's log.
 static ANSWERED: AtomicUsize = AtomicUsize::new(0);
@@ -282,6 +285,14 @@ pub(crate) fn unit_rows(kind: i32, x: &[i128], n: usize, eps: i128) -> Option<Ti
         if x.len() % n != 0 {
             return None;
         }
+        match self_test::unit_available(kind) {
+            Ok(true) => (),
+            Ok(false) => {
+                HANDED_BACK.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            Err(e) => return Some(Err(e)),
+        }
         let rows = x.len() / n;
         let (rows32, n32) = (u32::try_from(rows).ok()?, u32::try_from(n).ok()?);
         let lanes: Vec<i32> = x.iter().map(|v| i32::try_from(*v).ok()).collect::<Option<_>>()?;
@@ -429,7 +440,10 @@ pub(crate) const MATMUL_TILE_BYTES: usize = 4 << 20;
 #[cfg(all(test, feature = "metal", target_os = "macos"))]
 pub(crate) mod command_fault {
     use std::cell::Cell;
-    thread_local! {pub(crate) static AFTER: Cell<Option<usize>> = const {Cell::new(None)};}
+    thread_local! {
+        pub(crate) static AFTER: Cell<Option<usize>> = const {Cell::new(None)};
+        pub(crate) static FAIL_STARTUP: Cell<bool> = const {Cell::new(false)};
+    }
     pub(super) fn fired() -> bool {
         match AFTER.get() {
             Some(0) => {

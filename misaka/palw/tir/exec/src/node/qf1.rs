@@ -105,6 +105,8 @@ pub struct GenerationTimings {
 }
 
 pub struct LocalAnswer {
+    /// Numerical probes of the selected Metal route after admission, before executing positions.
+    pub metal_kernel_checks: Option<Vec<(&'static str, bool)>>,
     pub timings: GenerationTimings,
     /// KV spill file usage for this run, including any retried work.
     pub kv_spill: Option<KvSpillUsage>,
@@ -402,6 +404,18 @@ impl<'a> LocalInstance<'a> {
         progress.state.kv_spill = pager.as_ref().map(|p| p.usage);
         let mut token = last;
         progress.state.position_committed = exec.pos();
+        let metal_kernel_checks = if device.can_retry() {
+            match crate::fused::metal::qf1_kernel_checks() {
+                Ok(checks) => Some(checks),
+                Err(error) => {
+                    let reason = device.resume_cpu().ok_or(error)?;
+                    progress.state.cpu_retry = Some(CpuRetry { position: exec.pos(), reason });
+                    progress.record(RunPhase::RetryCpu);
+                    None
+                }
+            }
+        } else { None };
+        self.control.check()?;
         let prefill_start = Instant::now();
         let prefill_positions = (len - 1).checked_sub(exec.pos()).ok_or("QF1 checkpoint beyond prefill")?;
         if prefill_positions > 0 {
@@ -495,6 +509,7 @@ impl<'a> LocalInstance<'a> {
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
         let answer = LocalAnswer {
+            metal_kernel_checks,
             timings: GenerationTimings {
                 time_to_first_token: first_commit.duration_since(progress.started),
                 prefill_positions,
