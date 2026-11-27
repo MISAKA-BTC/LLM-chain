@@ -100,6 +100,34 @@ impl AdmissionRoster<'_> {
         }
     }
 
+    /// Persist the period vote before exposing a BFT service signature. The
+    /// journal scope spans branches under the same enrolled authority.
+    pub fn sign_service_plan(
+        &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, plan: &mad2_admission::service::Plan,
+        directory: &std::path::Path, slot: u32, key: &MLDSA65KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA65Signature> {
+        use mad2_admission::service::{DOMAIN, PERIOD_DAA};
+        let epoch = stable_import_epoch(native)?;
+        let parent = native.get_sink();
+        let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
+            .ok_or_else(|| invalid("missing BFT service enrollment"))?;
+        let daa = native.get_header(parent).map_err(io::Error::other)?.daa_score;
+        if plan.parent != parent || Some(plan.period) != (daa / PERIOD_DAA).checked_add(1)
+            || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
+            || authority.marker != self.commitment(enrollment.max_roster)? || plan.payees.len() != self.keys.len()
+            || !(1..=64).contains(&plan.payees.len()) || plan.payees.contains(&Hash64::default())
+            || self.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice())
+        {
+            return Err(invalid("BFT service signing cut, seat or payees differ from enrollment"));
+        }
+        let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/BFT-period-vote-key/v1")
+            .chain_update(self.network()).chain_update(authority.marker).chain_update(authority.block.as_byte_slice())
+            .chain_update(plan.period.to_be_bytes()).finalize().into();
+        let signature = sign_reserved(directory, vote_key, slot, key, plan.message(self.network(), authority), DOMAIN, randomness)?;
+        if native.get_sink() != parent || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(signature)
+    }
+
     /// Publish payout directions for the next BFT service period, bound to
     /// this enrollment and the same selected parent used by every signer.
     pub fn service_plan_payload(&self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment,

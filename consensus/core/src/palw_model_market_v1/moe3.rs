@@ -136,7 +136,8 @@ impl MarketAmounts {
         }
     }
 
-    pub(crate) fn effective_reserve(&self) -> Result<u128, Refusal> {
+    /// Verify cash and POSITION supply before using the effective reserve.
+    pub fn effective_reserve(&self) -> Result<u128, Refusal> {
         let x = self.virtual_cash.checked_add(self.real_cash).ok_or(Refusal::Overflow)?;
         let supply = self.inventory.checked_add(self.holders).and_then(|n| n.checked_add(self.retired)).ok_or(Refusal::Overflow)?;
         if x == 0 || self.inventory == 0 || self.real_cash < self.seed_floor || supply != self.issued {
