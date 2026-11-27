@@ -10,11 +10,25 @@ use serde_json::json;
 use std::{collections::HashSet, error::Error, ffi::OsString, fs, path::Path, sync::Arc};
 
 pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
+    use kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store;
+    use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+    let (args, paid) = match args {
+        [flag, config, salt, claim, award, rest @ ..] if flag == "--paid-handoff" => {
+            let config = fs::canonicalize(config)?;
+            let salt = salt.to_str().ok_or("invalid salt")?;
+            let params = kaspad_lib::private_integration::private_paid_qf1_params(&salt.parse()?, &config)?;
+            let claim: Hash64 = claim.to_str().ok_or("invalid claim")?.parse()?;
+            let award: Hash64 = award.to_str().ok_or("invalid award")?.parse()?;
+            (rest, Some((config, salt, params, claim, award)))
+        }
+        _ => (args, None),
+    };
     let [tip, first, second, third] = args else { return Err("expected SELECTED_TIP STOPPED_DB1 STOPPED_DB2 STOPPED_DB3".into()) };
     let tip: Hash64 = tip.to_str().ok_or("invalid tip")?.parse()?;
     let mut seen = HashSet::new();
     let mut stores = Vec::new();
     let mut expected = None;
+    let mut applied_root = None;
     for path in [first, second, third] {
         let path = fs::canonicalize(Path::new(path))?;
         if !seen.insert(path.clone()) {
@@ -25,6 +39,18 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         options.set_max_open_files(32);
         let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, path, false)?;
         let db = Arc::new(DB::new(inner, guard));
+        if let Some((_, _, params, claim, award)) = &paid {
+            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing paid state rules".into()) };
+            let (block, state) = DbPalwStateV2Store::new(db.clone(), Empty).load_tip(&bundle.state)?.ok_or("missing applied tip")?;
+            let receipt = state.moe3_award_receipt(*claim).ok_or("missing paid award")?;
+            if block != tip || receipt.block != *award || receipt.market_terminal.is_none() {
+                return Err("peer has another applied tip or paid award".into());
+            }
+            let root = state.state_root();
+            if applied_root.replace(root).is_some_and(|previous| previous != root) {
+                return Err("applied PALW roots differ".into());
+            }
+        }
         let view = CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into()).read()?;
         if view.ghostdag_data.selected_parent != tip {
             return Err("stopped peer is at another selected tip".into());
@@ -63,9 +89,12 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     if count == 0 || sum.finalize() != multiset {
         return Err("empty UTXO set or stored multiset mismatch".into());
     }
-    println!(
-        "{}",
-        json!({"selectedTip":tip,"virtualParents":parents,"virtualDaa":daa,"utxoRows":count,"multiset":multiset,"matchingPeers":3})
-    );
+    let mut report = json!({"selectedTip":tip,"virtualParents":parents,"virtualDaa":daa,"utxoRows":count,"multiset":multiset,"matchingPeers":3});
+    if let Some((config, salt, params, claim, award)) = paid {
+        report["handoff"] = json!({"version":1,"profile":"fow1-paid-qf1-v1","salt":salt,"tb1Directory":config,
+            "archiveDb":fs::canonicalize(first)?,"genesis":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
+            "tip":tip,"stateRoot":applied_root.ok_or("missing applied root")?,"claim":claim,"awardBlock":award});
+    }
+    println!("{report}");
     Ok(())
 }
