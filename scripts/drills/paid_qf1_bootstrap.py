@@ -31,6 +31,24 @@ class PaidBootstrap:
         self.deadline = monotonic() + self.job['timeout']
         require(self.free >= self.floor + self.growth, 'insufficient disk reserve for fresh three-peer trial')
 
+    def plan_run(self, generator):
+        self.plan = json.loads(subprocess.check_output([generator, '--describe-paid-plan', 'fow1-paid-qf1-v1', '--quorum'], timeout=30))
+        [_, panel] = self.plan['windows']
+        close_blue, release_daa, _ = panel
+        self.minimum_blue = close_blue + self.plan['pruningDepth']
+        self.max_total_blue = self.job.get('max_total_blocks', self.job['max_blocks'])
+        require(type(self.max_total_blue) is int and self.max_total_blue >= self.minimum_blue,
+                f"fresh native-maturity run needs blue score >= {self.minimum_blue} for PANEL close {close_blue} "
+                f"and pruning depth {self.plan['pruningDepth']}; budget {self.max_total_blue}. "
+                "A short replay requires an existing mature checkpoint for the same job and genesis.")
+        require(self.job['deadline_exclusive'] > release_daa and self.job['quote_deadline'] >= self.job['deadline_exclusive'],
+                f'job and quote deadlines must cover PANEL release DAA {release_daa}')
+
+    def check_head(self, client, view):
+        self.check()
+        require(block_read(client,view['sink'])['header']['blueScore'] < self.max_total_blue,
+                'paid job reached the total selected blue-score budget')
+
     def check(self):
         free = shutil.disk_usage(self.work).free
         require(free >= self.floor and self.free - free < self.growth, 'paid bootstrap reached disk budget')
@@ -132,7 +150,8 @@ class PaidBootstrap:
             with path.open('x') as out:
                 json.dump(body,out)
             argv.extend(['--'+name,str(path)])
-        receipt = dict(genesis=meta['genesis'], admissionBlocks=self.blocks, classAdmission=ready, rpcPorts=ports,
+        receipt = dict(testKind='fresh-native-maturity', minimumPanelFinalityBlue=self.minimum_blue,
+                       maxTotalBlue=self.max_total_blue, schedule=self.plan, genesis=meta['genesis'], admissionBlocks=self.blocks, classAdmission=ready, rpcPorts=ports,
                        holderCount=4, verifierBonds=[s["bond"] for s in paid["floorSeats"]], producerBond=paid["floorSeats"][5]["bond"],
                        preparationChild=prepared_child, feeSplit=paid['split']['id'], splitAcceptingDaa=self.split_daa)
         with (self.work / 'paid-bootstrap.json').open('x') as out:

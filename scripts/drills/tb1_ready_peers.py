@@ -50,6 +50,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         from palw_devnet_volume import volume_writer
         from paid_qf1_bootstrap import PaidBootstrap
         paid = PaidBootstrap(paid_job, work)
+        paid.plan_run(generator)
         with volume_writer(work, paid.floor, paid.growth):
             compare_reader = None
             if paid.job.get('launch_award'):
@@ -85,6 +86,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
     else:
         modes = ['--maturity-quorum' if maturity_schedule else '--quorum'] if quorum else []
         meta = json.loads(subprocess.check_output([generator, config, profile, *modes], timeout=45))
+        if paid:
+            require(all(meta[k] == v for k, v in paid.plan.items()), 'generated genesis differs from paid maturity plan')
         initial_ms = meta['genesisMs']
     if producer:
         close = saved['execClose']
@@ -208,7 +211,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             retry_retained_sink(clients, views, relay_missing=True)
         def step(view, transaction_id=None):
             if paid:
-                paid.check()
+                paid.check_head(clients[0], view)
             return heartbeat(clock, clients, expected, view, on_disagreement=synchronize, transaction_id=transaction_id)
         if producer:
             from tb1_exec_window import observe_producer, replay_producer_prefix
@@ -365,6 +368,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             if paid:
                 def advance(txid):
                     view = agreed(clients, expected)
+                    paid.check_head(clients[0], view)
                     if txid is None:
                         moved = paid.floor_turn(clock, clients, expected, view)
                         if moved:
@@ -494,7 +498,7 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1', 'fow1-paid-qf1-v1'], default='tb1-native-v1')
     parser.add_argument('--maturity-schedule', action='store_true', help='pin later release deadlines in a fresh quorum genesis')
     parser.add_argument('--paid-job', type=Path, help='fresh three-peer paid trial JSON with artifact, tokenizer, job, limits, '
-                        'price_limits, decode_limit, max_leaves, deadline_exclusive, quote_deadline, timeout, max_blocks, fee_cap, node_cap_bytes; launch_award=true with stopped_reader extends through stopped UTXO comparison')
+                        'price_limits, decode_limit, max_leaves, deadline_exclusive, quote_deadline, timeout, max_blocks, fee_cap, node_cap_bytes; max_total_blocks caps the entire fresh native-maturity run (defaults to max_blocks); launch_award=true with stopped_reader extends through stopped UTXO comparison')
     parser.add_argument('--quorum', action='store_true', help='fund three holders for each of three dealers in both rounds')
     parser.add_argument('--require-producer-claim', action='store_true', help='verify a new attempt claim on all four peers')
     parser.add_argument('--producer-prefix', type=Path, help='replay retained heartbeat bodies before a producer claim regression')

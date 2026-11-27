@@ -32,7 +32,7 @@ mod bootstrap;
 #[cfg(feature = "private-integration-clock")]
 pub(crate) mod paid_model_retirement;
 mod tb1_bootstrap;
-pub use tb1_bootstrap::{private_fow1_public_final_params, private_paid_qf1_params, private_tb1_native_params, private_tb1_params, private_tb1_short_params};
+pub use tb1_bootstrap::{private_fow1_public_final_params, private_paid_qf1_params, private_paid_qf1_plan_params, private_tb1_native_params, private_tb1_params, private_tb1_short_params};
 pub use crate::palw_tb1_holder::enroll_private_tb1_holder;
 
 /// Construct the daemon's holder on an isolated fixture's live consensus and relay services.

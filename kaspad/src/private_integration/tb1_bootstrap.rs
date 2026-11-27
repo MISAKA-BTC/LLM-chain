@@ -146,6 +146,14 @@ pub fn private_paid_qf1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Resu
 fn bootstrap_params(salt: &PalwDrillSaltV1, directory: &Path, profile: Tb1Profile) -> Result<Params, String> {
     let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
     let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
+    validate_bootstrap(salt, &plan, &policy, profile)
+}
+
+pub fn private_paid_qf1_plan_params(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &Tb1PanelPolicy) -> Result<Params, String> {
+    validate_bootstrap(salt, plan, policy, Tb1Profile::PaidQf1)
+}
+
+fn validate_bootstrap(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &Tb1PanelPolicy, profile: Tb1Profile) -> Result<Params, String> {
     if matches!(profile, Tb1Profile::PublicFinal | Tb1Profile::PaidQf1) && (plan.isolation == Hash64::default() || policy.seats != 1) {
         return Err("public Final requires an isolated TB1 plan and one selected replay seat".into());
     }

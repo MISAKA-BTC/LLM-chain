@@ -463,7 +463,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [mode] if mode == "--maturity-quorum" => (true, [[17, 25, 200_000], [240_000, 300_000, 600_000]]),
         _ => return Err("unknown fixture funding or schedule mode".into()),
     };
-    fs::create_dir(path)?;
     let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
     let keys = [1, 2, 3, 4, 5, 6, 7, 8].map(|i| libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i; 32]).verification_key);
     let mut candidates = [4, 5, 6].map(|i| (actor_id(&keys[i]), 1));
@@ -496,6 +495,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ready_blue: prefix + 13,
         rounds: windows.map(|round| round.map(|height| height + prefix)),
     };
+    if path == Path::new("--describe-paid-plan") {
+        if profile != "fow1-paid-qf1-v1" || !quorum { return Err("expected --describe-paid-plan fow1-paid-qf1-v1 --quorum".into()); }
+        let params = kaspad_lib::private_integration::private_paid_qf1_plan_params(&salt, &plan, &panel)?;
+        println!("{}", describe(&salt, &params, &plan)?);
+        return Ok(());
+    }
+    fs::create_dir(path)?;
     let encoded = borsh::to_vec(&plan)?;
     fs::write(path.join("plan.borsh"), &encoded)?;
     fs::write(path.join("panel.borsh"), borsh::to_vec(&panel)?)?;
