@@ -1,0 +1,16 @@
+{
+  "scope": "Private QF1 8B Original, local execution deadline after artifact binding",
+  "backend": "metal",
+  "input_ids": [151644, 8948],
+  "generation_limit": 1,
+  "timeout_ms": 1000,
+  "weight_budget_bytes": 67108864,
+  "kv_host_payload_bytes": 12800,
+  "kv_disk_bytes": 294912,
+  "retained_original_budget_bytes": 67108864,
+  "staging_directory_observed_during_run": true,
+  "remaining_generations_after_exit": 0,
+  "stdout_bytes": 0,
+  "exit_code": 1,
+  "error": "QF1 execution deadline exceeded"
+}

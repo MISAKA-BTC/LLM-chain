@@ -1,5 +1,6 @@
 //! Optional local TRACE material. Each generation has sequential record and
 //! offset files and one sequential digest file per tree level.
+use super::super::RunControl;
 use super::{TraceOpening, TreeBuilder, TreeKind, TreeRoot};
 use kaspa_consensus_core::palw_qf1;
 use std::{
@@ -107,7 +108,8 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    pub(super) fn open(plan: Plan, prompt: &[u32]) -> io::Result<Self> {
+    pub(super) fn open(plan: Plan, prompt: &[u32], control: &RunControl) -> io::Result<Self> {
+        control.check().map_err(io::Error::other)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix("qf1-");
         #[cfg(unix)]
@@ -124,9 +126,11 @@ impl Writer {
         for token in prompt {
             values.write(&token.to_le_bytes())?;
         }
+        control.check().map_err(io::Error::other)?;
         let offsets = Output::new(&dir.path().join("offsets"), plan.count * 8)?;
         let mut levels = Vec::new();
         for h in 0..=plan.padded.ilog2() {
+            control.check().map_err(io::Error::other)?;
             levels.push(Output::new(&dir.path().join(format!("level-{h}")), (plan.padded >> h) * 64)?);
         }
         Ok(Self { dir, manifest, records, values, offsets, levels, failed: false })
@@ -148,8 +152,12 @@ impl Writer {
         }
         Ok(())
     }
-    pub(super) fn finish_tree(&mut self, tree: TreeBuilder<4>) -> Result<(TreeRoot, [Vec<[u8; 64]>; 4]), String> {
-        let result = tree.finish_observing(|h, i, d| self.node(h, i, d))?;
+    pub(super) fn finish_tree(
+        &mut self,
+        tree: TreeBuilder<4>,
+        control: &RunControl,
+    ) -> Result<(TreeRoot, [Vec<[u8; 64]>; 4]), String> {
+        let result = tree.finish_with_check(|h, i, d| self.node(h, i, d), || control.check())?;
         if self.failed {
             return Err("QF1 retained digest write failed".into());
         }
@@ -161,6 +169,7 @@ impl Writer {
         roots: &[TreeRoot; 4],
         ticket: [u8; 32],
         answer: &super::LocalAnswer,
+        control: &RunControl,
     ) -> io::Result<PathBuf> {
         let count = roots[3].count();
         let padded = count.next_power_of_two();
@@ -178,6 +187,7 @@ impl Writer {
         self.records.seal()?;
         self.offsets.seal()?;
         for (h, level) in self.levels.into_iter().enumerate() {
+            control.check().map_err(io::Error::other)?;
             let expected = (padded >> h) * 64;
             if level.used != expected {
                 return Err(io::Error::other("TRACE level length mismatch"));
@@ -198,6 +208,7 @@ impl Writer {
         }
         manifest.write_all(&ticket)?;
         manifest.as_file().sync_all()?;
+        control.check().map_err(io::Error::other)?;
         manifest.persist_noclobber(self.dir.path().join("manifest"))?;
         File::open(self.dir.path())?.sync_all()?;
         File::open(self.dir.path().parent().ok_or_else(|| io::Error::other("missing generation parent"))?)?.sync_all()?;

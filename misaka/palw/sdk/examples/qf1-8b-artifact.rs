@@ -133,6 +133,7 @@ struct TraceOptions<'a> {
     kv: Option<(u64, u64)>,
     retention: Option<(&'a Path, u64)>,
     body_bytes: Option<usize>,
+    timeout_ms: Option<u64>,
     metal_bytes: Option<u64>,
     expected: Option<(u32, [u8; 32])>,
 }
@@ -158,6 +159,10 @@ impl<'a> TraceOptions<'a> {
                 }
                 [flag, bytes, rest @ ..] if flag == "--metal-buffer-bytes" && options.metal_bytes.is_none() => {
                     options.metal_bytes = Some(bytes.parse()?);
+                    rest
+                }
+                [flag, ms, rest @ ..] if flag == "--timeout-ms" && options.timeout_ms.is_none() => {
+                    options.timeout_ms = Some(ms.parse()?);
                     rest
                 }
                 [flag, length, ticket, rest @ ..] if flag == "--verify-original" && options.expected.is_none() => {
@@ -243,6 +248,10 @@ fn replay(
     let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", id.class.as_byte_slice());
     let open_millis = start.elapsed().as_millis();
     let exec_start = std::time::Instant::now();
+    if let Some(ms) = options.timeout_ms {
+        let deadline = exec_start.checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")?;
+        local = local.with_run_control(misaka_palw_tir_exec::node::qf1::RunControl::new(Some(deadline)));
+    }
     let (answer, trace_result) = if trace {
         let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
         let run = match options.expected {
@@ -487,7 +496,7 @@ fn main() -> Result<()> {
             "usage: qf1-8b-artifact pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> | ",
-            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
+            "trace <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--timeout-ms <milliseconds>] [--metal-buffer-bytes <bytes>] [--verify-original <answer-count> <ticket-hex>] | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> | ",

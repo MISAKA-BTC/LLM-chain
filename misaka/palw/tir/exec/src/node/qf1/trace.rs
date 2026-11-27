@@ -119,6 +119,7 @@ impl LocalInstance<'_> {
 }
 
 pub(super) struct Trace {
+    control: super::RunControl,
     s: [u8; 32],
     len: u32,
     steps: u32,
@@ -153,6 +154,7 @@ impl Trace {
         s: [u8; 32],
         request: TraceRequest,
     ) -> Result<Self, String> {
+        instance.control.check()?;
         let len = u32::try_from(prompt.len()).map_err(|_| "QF1 prompt length")?;
         // Reserve worst-case capacity before doing any numerical work; a short
         // claimed answer does not loosen the original registration budget.
@@ -172,6 +174,7 @@ impl Trace {
         )?;
         let input = tokens_root(s, TreeKind::Input, prompt)?;
         let mut trace = Self {
+            control: instance.control.clone(),
             s,
             len,
             steps,
@@ -239,9 +242,10 @@ impl Trace {
 
     pub(super) fn open_spool(&mut self, prompt: &[u32]) -> Result<(), String> {
         if let Some(plan) = self.archive_plan.take() {
-            self.archive = Some(archive::Writer::open(plan, prompt).map_err(|e| e.to_string())?);
+            self.archive = Some(archive::Writer::open(plan, prompt, &self.control).map_err(|e| e.to_string())?);
         }
         if let Some(plan) = self.spool_plan.take() {
+            self.control.check()?;
             let mut spool = BodySpool::open(plan)?;
             spool.push(&self.record)?;
             self.buffered = Some(spool);
@@ -269,11 +273,17 @@ impl Trace {
                 Some(layout.count - 1),
             ],
         )?;
-        if let Some(archive) = &mut self.archive {
-            records.replay(self.next, |record| archive.push(&mut tree, record))?;
-        } else {
-            records.replay(self.next, |record| tree.push(record))?;
-        }
+        let mut index = 0u64;
+        records.replay(self.next, |record| {
+            if index % 1024 == 0 {
+                self.control.check()?;
+            }
+            index += 1;
+            match &mut self.archive {
+                Some(archive) => archive.push(&mut tree, record),
+                None => tree.push(record),
+            }
+        })?;
         self.tree = tree;
         self.steps = steps;
         self.layout = layout;
@@ -287,6 +297,9 @@ impl Trace {
     }
 
     fn push(&mut self) -> Result<(), &'static str> {
+        if self.next % 1024 == 0 {
+            self.control.check()?;
+        }
         let len = u32::try_from(self.record.len() - 5).map_err(|_| "QF1 record length")?;
         self.record[1..5].copy_from_slice(&len.to_le_bytes());
         if let Some(buffer) = &mut self.buffered {
@@ -400,13 +413,14 @@ impl Trace {
     pub(super) fn finish(mut self, answer: LocalAnswer) -> Result<LocalTrace, String> {
         let (y, z) = self.tail.ok_or("missing QF1 End")?;
         let (trace, [siblings, stop_path, chunk_path, end_path]) = match &mut self.archive {
-            Some(archive) => archive.finish_tree(self.tree)?,
-            None => self.tree.finish_with_openings()?,
+            Some(archive) => archive.finish_tree(self.tree, &self.control)?,
+            None => self.tree.finish_with_check(|_, _, _| {}, || self.control.check())?,
         };
         let roots = [self.input, y, z, trace];
         let ticket = palw_qf1::ticket(roots.each_ref())?;
+        self.control.check()?;
         let retained_generation =
-            self.archive.map(|a| a.publish(self.s, &roots, ticket, &answer)).transpose().map_err(|e| e.to_string())?;
+            self.archive.map(|a| a.publish(self.s, &roots, ticket, &answer, &self.control)).transpose().map_err(|e| e.to_string())?;
         let opening = self.opening.map(|(index, record)| TraceOpening { index, record, siblings });
         let stop_opening = TraceOpening {
             index: self.layout.count - 2 - u64::from(self.layout.chunks),
@@ -467,7 +481,8 @@ impl Trace {
 
 struct Observed<'a> {
     pos: u32,
-    trace: &'a mut Trace,
+    trace: Option<&'a mut Trace>,
+    control: &'a super::RunControl,
     inner: &'a mut dyn StepSink,
 }
 
@@ -476,7 +491,10 @@ impl StepSink for Observed<'_> {
         unreachable!("executor calls the fallible observer")
     }
     fn try_node(&mut self, v: &NodeValue<'_>) -> TirResult<()> {
-        self.trace.node_value(self.pos, v).map_err(|e| TirError::new(TirErrorKind::Operand, e))?;
+        self.control.check().map_err(|e| TirError::new(TirErrorKind::Operand, e))?;
+        if let Some(trace) = &mut self.trace {
+            trace.node_value(self.pos, v).map_err(|e| TirError::new(TirErrorKind::Operand, e))?;
+        }
         self.inner.try_node(v)
     }
 }
@@ -488,7 +506,9 @@ pub(super) fn step(
     mut prediction: Option<&mut super::Prediction<'_>>,
     mut trace: Option<&mut Trace>,
     device: &crate::fused::metal::AttemptDevice,
+    control: &super::RunControl,
 ) -> Result<Option<crate::fused::metal::MetalFailure>, String> {
+    control.check()?;
     let pos = exec.pos();
     let mark = if device.can_retry() { trace.as_deref().map(Trace::position_mark) } else { None };
     let mut run = |trace: Option<&mut Trace>| {
@@ -502,21 +522,16 @@ pub(super) fn step(
             }
             None => &mut no_sink,
         };
-        let mut observed;
-        let sink = if let Some(trace) = trace {
-            observed = Observed { pos, trace, inner: sink };
-            &mut observed
-        } else {
-            sink
-        };
+        let mut observed = Observed { pos, trace, control, inner: sink };
         match pager.as_deref_mut() {
-            Some(pager) => pager.step(exec, id, sink, post),
-            None => exec.step_opt(id, sink, post),
+            Some(pager) => pager.step(exec, id, &mut observed, post),
+            None => exec.step_opt(id, &mut observed, post),
         }
     };
     match run(trace.as_deref_mut()) {
         Ok(()) => Ok(None),
         Err(e) => {
+            control.check()?;
             let Some(reason) = device.resume_cpu() else {
                 return Err(e.to_string());
             };

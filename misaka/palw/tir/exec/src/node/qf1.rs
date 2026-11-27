@@ -12,12 +12,45 @@ use kaspa_consensus_core::{
     palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
     palw_tir_step_v1::PalwTirStepSpaceV1,
 };
-use std::sync::OnceLock;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Instant;
+
 use trace::Trace;
 pub use trace::{
     LocalTrace, RetainedOriginal, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, body_spool_bytes,
     retained_trace_file_bytes, retained_value_bytes,
 };
+
+/// Cooperative local execution control. Clones cancel the same bound runs.
+/// A deadline uses the caller's monotonic clock and never enters the Original.
+#[derive(Clone)]
+pub struct RunControl {
+    cancelled: Arc<AtomicBool>,
+    deadline: Option<Instant>,
+}
+
+impl RunControl {
+    pub fn new(deadline: Option<Instant>) -> Self {
+        Self { cancelled: Arc::new(AtomicBool::new(false)), deadline }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("QF1 execution cancelled");
+        }
+        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err("QF1 execution deadline exceeded");
+        }
+        Ok(())
+    }
+}
 
 /// The manifest digest binds source inventory and conversion recipe. Scale
 /// references are in POST_BLOCK[0..36], FINAL_NORM order in that manifest.
@@ -29,6 +62,7 @@ pub struct LocalInstance<'a> {
     trace_spool_bytes: usize,
     archive: Option<(std::path::PathBuf, u64)>,
     kv_spill: Option<(u64, u64)>,
+    control: RunControl,
     work_model: OnceLock<Result<WorkModel, String>>,
 }
 
@@ -105,6 +139,7 @@ impl<'a> LocalInstance<'a> {
             trace_spool_bytes: 1 << 30,
             archive: None,
             kv_spill: None,
+            control: RunControl::new(None),
             work_model,
         })
     }
@@ -135,6 +170,15 @@ impl<'a> LocalInstance<'a> {
         }
         self.archive = Some((parent.to_owned(), budget_bytes));
         Ok(self)
+    }
+
+    /// Bind a shared cancellation handle and optional local execution deadline.
+    /// Observation is cooperative between committed node values and batches of
+    /// trace records. Pending device commands and filesystem calls can outlast
+    /// the deadline. The final cancellation check precedes manifest publication.
+    pub fn with_run_control(mut self, control: RunControl) -> Self {
+        self.control = control;
+        self
     }
 
     pub fn identity(&self) -> Identity {
@@ -209,6 +253,7 @@ impl<'a> LocalInstance<'a> {
         mut trace: Option<&mut Trace>,
         verified_prefix: Option<&misaka_palw_tir::RunState>,
     ) -> Result<LocalAnswer, String> {
+        self.control.check()?;
         let device = crate::fused::metal::AttemptDevice::enter();
         self.artifact.check_weights_unmodified()?;
         let len = u32::try_from(prompt.len()).map_err(|_| "QF1 input length")?;
@@ -264,6 +309,7 @@ impl<'a> LocalInstance<'a> {
         if let Some(trace) = trace.as_deref_mut() {
             trace.open_spool(prompt)?;
         }
+        self.control.check()?;
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.
         // An observer that needs internal nodes still selects the unfused route.
@@ -282,7 +328,7 @@ impl<'a> LocalInstance<'a> {
         let mut cpu_retry = None;
         let mut token = last;
         for &id in prefix.get(exec.pos() as usize..).ok_or("QF1 checkpoint beyond prefill")? {
-            if let Some(reason) = trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device)? {
+            if let Some(reason) = trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device, &self.control)? {
                 cpu_retry = Some(CpuRetry { position: exec.pos() - 1, reason });
             }
         }
@@ -296,7 +342,9 @@ impl<'a> LocalInstance<'a> {
         let mut readout = if trace.is_some() { Readout::default() } else { Readout::digest_only() };
         let mut tokens = Vec::with_capacity(limit as usize);
         loop {
-            if let Some(reason) = trace::step(&mut exec, pager.as_mut(), token, Some(&mut sink), trace.as_deref_mut(), &device)? {
+            if let Some(reason) =
+                trace::step(&mut exec, pager.as_mut(), token, Some(&mut sink), trace.as_deref_mut(), &device, &self.control)?
+            {
                 cpu_retry = Some(CpuRetry { position: exec.pos() - 1, reason });
             }
             if sink.next != ROLES {
@@ -336,6 +384,7 @@ impl<'a> LocalInstance<'a> {
             trace.seal_lease = lease;
         }
         self.artifact.check_weights_unmodified()?;
+        self.control.check()?;
         Ok(answer)
     }
 }
@@ -370,3 +419,37 @@ impl StepSink for Prediction<'_> {
 #[cfg(all(test, feature = "metal", target_os = "macos"))]
 #[path = "qf1/retry_tests.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "../../tests/common/qf1_prediction_artifact.rs"]
+mod prediction_fixture;
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_generation_has_no_sealed_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.palwtir");
+        let norm = prediction_fixture::write(&path, false, true, [8; 64]);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let bind = || LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
+        let expired = bind().with_run_control(RunControl::new(Some(Instant::now())));
+        assert_eq!(expired.replay(&[9, 2], 3, 400000, id, [3; 32]).err().as_deref(), Some("QF1 execution deadline exceeded"));
+
+        let control = RunControl::new(None);
+        let instance = bind().with_run_control(control.clone()).with_retained_trace(staging.path(), 128 << 20).unwrap();
+        let request = TraceRequest { context_digest: id, answer_len: 3, open: Some(1) };
+        let mut trace = Trace::begin(&instance, &[9, 2], 3, 400000, [3; 32], request).unwrap();
+        trace.buffer_until_stop(&instance).unwrap();
+        let answer = instance.drive(&[9, 2], 3, 400000, id, [3; 32], Some(&mut trace), None).unwrap();
+        assert_eq!(staging.path().read_dir().unwrap().count(), 1);
+        std::thread::spawn(move || control.cancel()).join().unwrap();
+        assert_eq!(trace.finish(answer).err().as_deref(), Some("QF1 execution cancelled"));
+        assert_eq!(staging.path().read_dir().unwrap().count(), 0);
+        assert!(bind().replay(&[9, 2], 3, 400000, id, [3; 32]).is_ok());
+    }
+}

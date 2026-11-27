@@ -1,9 +1,6 @@
 use super::*;
 use crate::fused::metal::{command_fault, metal_available, metal_enabled, set_metal_backend};
 
-#[path = "../../../tests/common/qf1_prediction_artifact.rs"]
-mod fixture_program;
-
 #[test]
 fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     if !metal_available() {
@@ -11,7 +8,7 @@ fn failed_prediction_replays_from_committed_kv_and_observer_state() {
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("prediction.palwtir");
-    let norm = fixture_program::write(&path, true, true, [8; 64]);
+    let norm = prediction_fixture::write(&path, true, true, [8; 64]);
     let artifact = TirArtifactV1::open(&path).unwrap();
     let id = Hash64::from_u64_word(5);
     let input = [9, 2];

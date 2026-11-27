@@ -458,14 +458,24 @@ impl<const N: usize> TreeBuilder<N> {
     }
 
     /// Includes all canonical padding nodes needed to close the tree.
-    pub fn finish_observing(
+    pub fn finish_observing(self, observe: impl FnMut(u32, u64, &[u8; 64])) -> Result<(TreeRoot, [Vec<[u8; 64]>; N]), &'static str> {
+        self.finish_with_check(observe, || Ok(()))
+    }
+
+    /// Poll local execution limits while hashing canonical padding.
+    pub fn finish_with_check(
         mut self,
         mut observe: impl FnMut(u32, u64, &[u8; 64]),
+        mut check: impl FnMut() -> Result<(), &'static str>,
     ) -> Result<(TreeRoot, [Vec<[u8; 64]>; N]), &'static str> {
         if self.next != self.root.count {
             return Err("QF1 missing leaf");
         }
+        check()?;
         while self.next < self.padded {
+            if self.next % 1024 == 0 {
+                check()?;
+            }
             self.append_hash(*self.root.hash(1).update(&self.next.to_le_bytes()).finalize().as_array(), &mut observe);
         }
         self.root.digest = self.stack.pop().expect("nonempty tree");
