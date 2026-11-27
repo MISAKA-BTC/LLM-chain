@@ -9518,14 +9518,18 @@ impl<'a> TransitionBuilder<'a> {
         // `/ window` keeps it ≤ `claim_reserved`, the same ceiling the verdict slash used.
         let charge = claim_reserved.saturating_mul(elapsed as u128) / (window as u128);
         // A time charge has no authorization to debit a separately held duty lot.
+        self.slash_unreserved_collateral(loser, charge)?;
+        Ok(charge)
+    }
+
+    fn slash_unreserved_collateral(&mut self, bond: PalwBondKeyV2, charge: u128) -> Result<u64, PalwStateV2Error> {
         let debit = if self.extras.private_common_admission {
-            let free = self.state.collateral_outside_bmr1_lots(loser)?.ok_or(PalwStateV2Error::MissingBond(loser))?;
+            let free = self.state.collateral_outside_bmr1_lots(bond)?.ok_or(PalwStateV2Error::MissingBond(bond))?;
             charge.min(u128::from(free))
         } else {
             charge
         };
-        self.slash_bond(loser, debit)?;
-        Ok(charge)
+        self.slash_bond(bond, debit)
     }
 
     /// Void a claim AND take the collateral it put at risk.
@@ -9691,7 +9695,9 @@ impl<'a> TransitionBuilder<'a> {
             }
         };
         let nominal = claim.reserved.saturating_add(escrow).saturating_add(action);
-        self.slash_bond(claim.bond, nominal)?;
+        // The void has already released this claim's ordinary holds. Any
+        // still-indexed lot requires a separate source-authorized recovery.
+        self.slash_unreserved_collateral(claim.bond, nominal)?;
         Ok(nominal)
     }
 
