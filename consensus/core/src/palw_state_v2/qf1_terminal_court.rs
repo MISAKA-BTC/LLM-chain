@@ -451,6 +451,22 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'B', &close.as_bytes()))
     }
 
+    /// Read both accepted publications for an EXEC close from one selected
+    /// state. Certificate carriers or local release files alone do not qualify.
+    pub fn tb1_certificate_pair(&self, exec_close: Hash64) -> Option<(Hash64, Hash64, Hash64)> {
+        let tip = self.last_point()?.block;
+        let (_, exec) = self.tb1_certified_exec(tip, exec_close)?;
+        let route = self.kernel_route.as_ref()?;
+        route.aux.range((TABLE, vec![b'B'])..(TABLE, vec![b'C'])).find_map(|((_, k), _)| {
+            let close = Hash64::from_bytes(k.get(1..)?.try_into().ok()?);
+            let receipt = self.tb1_panel_close(close)?;
+            let panel = self.tb1_panel_certificate(close)?;
+            (receipt.block == close && receipt.exec_close == exec_close && receipt.exec_certificate == exec.certificate()
+                && panel.close == close && panel.freeze_id == receipt.closure.commitment(receipt.parent))
+                .then_some((exec.certificate(), close, panel.certificate()))
+        })
+    }
+
     pub fn tb1_panel_draw_inputs(&self, close: Hash64) -> Option<RetainedPanelDraw> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'h', &close.as_bytes()))
     }

@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 
 from copy_closed_rocksdb import copy_closed_db
 from palw_devnet_reorg import agreed, connect
+from palw_devnet_spent import pinned_carriage
 from palw_devnet_snapshot import copy_regular_file, copy_stopped_tree
 from palw_devnet_volume import S3_FREE_FLOOR, volume_writer
 from protected_claim_observation import block_read, require
@@ -147,12 +148,33 @@ def replay_retained_attempt(generator, config, block_file, accepted, capture):
     return replay
 
 
-def run(node, generator, close, source, work, producer_peer=3, with_holders=False, replay_generator=None):
+def accepted_certificates(clients, generator, config, work, sink, close):
+    # Pin one child header and independently compare its parent carriage on
+    # all peers. The Rust reader reopens that carriage and derives its root.
+    with NamedTemporaryFile(dir=work) as stream:
+        state = pinned_carriage(clients[0], sink, stream)
+        stream.flush()
+        require(all(pinned_carriage(peer, sink) == state for peer in clients[1:]), 'certificate state disagreement')
+        result = json.loads(subprocess.check_output([
+            generator, '--read-certificate-pair', config, 'tb1-short-v1', stream.name,
+            state['parent'], state['root'], close,
+        ], timeout=45))
+    blocks = [block_read(peer, sink) for peer in clients]
+    require(all(block['verboseData']['isChainBlock'] and block['header'] == blocks[0]['header'] for block in blocks),
+            'observed certificate state left the selected branch')
+    header = blocks[0]['header']
+    require(result['point'] == state['parent'] and result['execClose'] == close
+            and result['committedRoot'] == header['palwStateRoot'], 'certificate receipt opening differs from header')
+    return dict(sink=sink, carriage=state, **result)
+
+
+def run(node, generator, close, source, work, producer_peer=3, with_holders=False, replay_generator=None, require_certificates=False):
+    require(not require_certificates or with_holders, 'certificate verification requires live enrolled holders')
     with volume_writer(work.parent, scratch_reserve(work.parent)):
-        return _run(node, generator, close, source, work, producer_peer, with_holders, replay_generator)
+        return _run(node, generator, close, source, work, producer_peer, with_holders, replay_generator, require_certificates)
 
 
-def _run(node, generator, close, source, work, producer_peer, with_holders, replay_generator):
+def _run(node, generator, close, source, work, producer_peer, with_holders, replay_generator, require_certificates):
     saved = json.loads((source / 'result.json').read_bytes())
     require(saved['nodeExitCodes'] == [0] * 4, 'source peers did not close cleanly')
     accepted = saved['acceptedAttempt']
@@ -267,6 +289,8 @@ def _run(node, generator, close, source, work, producer_peer, with_holders, repl
                         break
             time.sleep(.4)
         require(observed, 'no common claim observation after restart')
+        certificate_evidence = (accepted_certificates(clients, generator, config, work, observed[-1]['tip'], cut['point'])
+                                if require_certificates else None)
         history = anchor_history(clients[0], observed[-1]['tip'], row)
         statuses = [client.call('getPalwNodeStatus') for client in clients]
         panel_states = [client.call('getPalwPanelAssignments', dict(claimId=row['claimId'], seatId=''))
@@ -286,7 +310,11 @@ def _run(node, generator, close, source, work, producer_peer, with_holders, repl
                 peers=[{k: s[k] for k in ('producerBond','draws','producedBlocks','networkLost','panelRunning')} for s in statuses],
                 panelAssignments=panel_states, claimId=row['claimId'], observations=observed, history=history,
                 producer={k: status[k] for k in ('draws','producedBlocks','producerReason')}, nodeExitCodes=exits)
+    if require_certificates:
+        observation['acceptedCertificates'] = certificate_evidence
     save_evidence(work / 'peer-observation.json', observation)
+    if require_certificates:
+        require(certificate_evidence['certificates'] is not None, 'missing linked EXEC and PANEL certificates on the observed branch')
     replay = replay_retained_attempt(replay_generator or generator, config, block_file, accepted, capture)
     files = retained_peer_files(work, row['claimId'], capture.read_bytes())
     return dict(**observation, replay=replay, retainedFiles=files)
@@ -301,6 +329,8 @@ if __name__ == '__main__':
                         help='run one producer on the chosen funded node, keeping panels on peers 0 through 2')
     parser.add_argument('--with-holders', action='store_true',
                         help='resume all four enrolled holders with their existing custody and observe settlement at the EXEC close')
+    parser.add_argument('--require-certificates', action='store_true',
+                        help='require linked native EXEC and PANEL certificate receipts on the common four-peer state')
     args = parser.parse_args()
     result = run(**vars(args))
     save_evidence(args.work / 'result.json', result)

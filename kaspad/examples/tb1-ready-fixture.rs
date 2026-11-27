@@ -88,6 +88,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         );
         return Ok(());
     }
+    if command == "--read-certificate-pair" {
+        let [close] = rest else { return Err("expected original EXEC close block".into()) };
+        let close = close.parse::<Hash64>()?;
+        let pair = state.tb1_certificate_pair(close).map(|(exec, panel_close, panel)| serde_json::json!({
+            "execCertificate":exec.to_string(), "panelClose":panel_close.to_string(), "panelCertificate":panel.to_string(),
+        }));
+        println!("{}", serde_json::json!({"point":point.block.to_string(), "committedRoot":committed.to_string(),
+            "execClose":close.to_string(), "certificates":pair}));
+        return Ok(());
+    }
     if command == "--read-verifier-cut" {
         let close = state.tb1_exec_close_receipt(point.block).ok_or("missing retained EXEC close")?;
         let (exec, _) = state.tb1_exec_panel_preparation(close.preparation, point.block).ok_or("missing retained EXEC round")?;
@@ -375,7 +385,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-preparation" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--prepare-producer")
+        matches!(c.as_str(), "--read-preparation" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
