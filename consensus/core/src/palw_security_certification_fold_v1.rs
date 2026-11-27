@@ -1842,6 +1842,11 @@ mod gc_duty_tests {
             assert!(subject.certified_payment(&undo, &params, final_daa).is_none());
             let redo = apply_delta_v2(&undo, &delta, &params).unwrap();
             assert_eq!(subject.certified_payment(&redo, &params, final_daa), subject.certified_payment(&public.state, &params, final_daa));
+            let stop_key = super::super::qf1_terminal_court::key(b's', &subject.class.as_bytes());
+            public.write_kernel_row_encoded_v1(court_table, &stop_key, Some(&(h(98), 1u64, 1u64))).unwrap();
+            assert!(subject.certified_payment(&public.state, &params, final_daa).is_none());
+            public.write_kernel_row(court_table, stop_key, None).unwrap();
+            assert!(subject.certified_payment(&public.state, &params, final_daa).is_some());
             public.write_kernel_row(court_table, court_key(b'A'), None).unwrap();
             assert!(subject.certified_payment(&public.state, &params, final_daa).is_none());
         }
