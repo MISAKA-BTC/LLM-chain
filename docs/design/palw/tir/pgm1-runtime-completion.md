@@ -351,6 +351,8 @@ Llama fixture の 96 件・6,528 位置で、最後の record の End・Readout�
 
 Court 資料の作成では、一つの演算が同じ重み断片の複数要素を参照しても、断片を初回に読み出して以後の参照と開示に再使用する。保持上限は 16 断片。実モデルの Dense と MoE で最終活性と出力投影の計 4 件を照合し、パラメータ開示の全バイトと独立検査器の再計算値が従来版に一致した。[対象の位置・計算値・開示ダイジェスト](../../../evidence/palw/pgm1-common-runtime/court-parameter-piece-reuse.json)
 
+モデルを持つ側の `prepare-pre`・`prepare-history`・投影系の資料作成では、同じファイル記述子が指す重みを 64 KiB ずつ読んで必要な枝を収集する。全 inventory 木を保持した方式、開示経路だけを保持して重みを mmap した方式、ファイル記述子から読む方式を比較した。M1 Max 上の最終活性・出力投影の各 2 回の測定で、SmolLM2-135M の資料作成プロセスの最大 RSS は mmap の 190.2～190.5 MB から 8.9～9.3 MB、日本語 Mixtral では 315.9～316.4 MB から 8.9～9.3 MB になった（十進 MB）。すべての開示バイトは従来と一致した。OS のページキャッシュはプロセスの RSS とは別に管理される。[木の保持方式の比較](../../../evidence/palw/pgm1-common-runtime/streamed-court-inventory.json)・[同一モデルでのファイル読出しの比較](../../../evidence/palw/pgm1-common-runtime/file-backed-court-parameters.json)
+
 演算の種類が事前に分からないときは、`--model MODEL` を指定する。元 Ticket に結び付いたタイルの slot、layer、node から pre・layer・post のどこで相違したかを判別し、対応する局所検査を選ぶ。対象入力の追加開示が必要な場合はその座標を返す。算術不一致の資料を保存するときは `--evidence` に新規ファイルを指定する。
 
 Panel は `localize_decoder_trace.py CLAIM PANEL CHECKER SPEC ATTEMPT CLAIM_TICKET PANEL_TICKET --post-model MODEL` で、最初に相違した post 演算の lane に必要な claim タイルを確認できる。開示不足は record・position・index で返す。全入力が揃った時に `--evidence dispute.zip` を渡すと、元 Ticket 上の整数値の不一致を再計算してから保存する。通常 Node の `check_decoder_decision_dispute.py verify` はモデル非保有で最終活性と出力投影の両形式を受け付ける。学習済み SmolLM2 と日本語 Mixtral の各 2 件では、出力を 1 だけ変更して再封印した claim を全件検出した。Dense は入力タイル 9 個、MoE は 10 個を使い、資料は 40,967～139,957 バイト。元の正しい出力については反証を発行しなかった。[各試行の lane・計算値・記録値](../../../evidence/palw/pgm1-common-runtime/post-court-bundles.json)・[モデルなしで再検査できる MoE 出力投影資料](../../../evidence/palw/pgm1-common-runtime/moe-post-projection.zip)

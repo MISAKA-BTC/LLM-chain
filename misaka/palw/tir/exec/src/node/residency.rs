@@ -215,7 +215,10 @@ const PARALLEL_READ_BYTES: usize = 8 << 20;
 
 impl TirWeightFileV1 {
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        let file = std::fs::File::open(path)?;
+        Self::from_file(path, std::fs::File::open(path)?)
+    }
+
+    pub(super) fn from_file(path: &Path, file: std::fs::File) -> std::io::Result<Self> {
         let stamp = super::mapped::FileStampV1::of(&file)?;
         let len = stamp.len_v1();
         #[cfg(not(unix))]

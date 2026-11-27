@@ -1,11 +1,9 @@
 //! Bounded replay of the pre-block carry from authenticated parameter pieces and the job token.
 //! The reference evaluator walks the pinned TIR graph; the witness cannot select an operation.
 use super::{
-    TirArtifactV1,
     decoder_spec::DecoderSpec,
     decoder_work::{check_position_token, open_ticket_tile},
-    inventory::{TirByteSourceV1, individual_openings},
-    residency::{InstanceBytes, authenticate_instance},
+    inventory::individual_openings,
 };
 use kaspa_consensus_core::{
     Hash64,
@@ -21,6 +19,8 @@ use misaka_palw_tir::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod model;
+pub use model::{CourtModel, CourtWeightFile};
 pub mod history;
 pub mod projection;
 
@@ -140,30 +140,34 @@ fn field(out: &mut Vec<u8>, data: &[u8]) -> Result<(), String> {
 
 /// Build the source-data side of a challenge. The separate ticket tile can be obtained from a replay.
 pub fn prepare_pre_carry(
-    model: &TirArtifactV1,
+    model: &impl CourtModel,
     limit: u32,
     eos: Option<u32>,
     frame: &[u8],
     q: &PreCarryRequest,
 ) -> Result<Vec<u8>, String> {
-    prepare_parameters(model, limit, eos, frame, b"PALWPRE1", |p, read| recompute(p, q, read).map(|_| ()))
+    prepare_parameters(model, limit, eos, frame, None, b"PALWPRE1", |p, read| recompute(p, q, read).map(|_| ()))
 }
 
 fn prepare_parameters(
-    model: &TirArtifactV1,
+    model: &impl CourtModel,
     limit: u32,
     eos: Option<u32>,
     frame: &[u8],
+    spec: Option<&[u8; 64]>,
     tag: &[u8; 8],
     evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
-    let decoder = DecoderSpec::from_artifact(model, limit, eos)?;
+    let decoder = model.descriptor(limit, eos)?;
+    if let Some(spec) = spec {
+        DecoderSpec::from_hex64_preimages(spec, &decoder.encode(), frame)?;
+    }
     if !frame.starts_with(decoder.digest().as_bytes()) || frame.len() > MAX_COURT_BYTES {
         return Err("frame does not bind decoder".into());
     }
     let p = &model.plan().program;
     let index = PalwTirInventoryIndexV1::new(p).ok_or("invalid inventory")?;
-    if model.composite_ref().is_some() || index.leaf_count() != decoder.inventory_leaves {
+    if index.leaf_count() != decoder.inventory_leaves {
         return Err("expected a single weight inventory matching the decoder".into());
     }
     let mut pieces = BTreeMap::new();
@@ -195,25 +199,13 @@ fn prepare_parameters(
     let mut out = tag.to_vec();
     field(&mut out, &decoder.encode())?;
     field(&mut out, frame)?;
-    field(&mut out, &model.header().program)?;
+    field(&mut out, model.program_bytes())?;
     out.push(pieces.len() as u8);
     if !pieces.is_empty() {
         // The demanded leaves are known now. Keep their sibling branches while scanning weights.
         let draw: Vec<_> = pieces.keys().copied().collect();
         let mut stream = PalwArtifactMultiproofStreamV1::new(index.leaf_count(), &draw).ok_or("invalid parameter draw")?;
-        let mut tile = vec![0u8; 64 << 10];
-        let read = |j, l, start, buf: &mut [u8]| model.read_bytes(j, l, start, buf);
-        for (j, l) in model.plan().param_instances_in_order() {
-            authenticate_instance(
-                p,
-                j,
-                l,
-                InstanceBytes::Paged { tile: &mut tile, read: &read },
-                &|| Ok(()),
-                &mut |hash| stream.push(hash),
-                &mut |_, _| {},
-            )?;
-        }
+        model::scan_parameters(model, &mut |hash| stream.push(hash))?;
         let operands = pieces.into_iter().collect::<Vec<_>>();
         let proof = stream.finish(&operands).ok_or("parameter bytes differ from scanned inventory")?;
         verify_artifact_multiproof_v1(&proof, Hash64::from_bytes(decoder.inventory_root)).map_err(|e| e.to_string())?;

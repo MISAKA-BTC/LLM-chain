@@ -1,7 +1,8 @@
 //! Check a post-block activation from the final carry or a logit from that activation.
 //! Both stages read authenticated vectors and the parameter pieces reached by the pinned TIR graph.
+use super::CourtModel;
 use super::{Params, Reader, missing, prepare_parameters, with_parameters};
-use crate::node::{TirArtifactV1, decoder_spec::DecoderSpec, decoder_work::greedy::DecisionLogits};
+use crate::node::decoder_work::greedy::DecisionLogits;
 use misaka_palw_tir::{
     Dim, TirProgramV1,
     demand::{DemandContext, DemandLimits, DemandRequest, DemandTarget, carry_in_node_v1, eval_demanded},
@@ -178,16 +179,14 @@ impl Stage {
 
     pub fn prepare(
         self,
-        model: &TirArtifactV1,
+        model: &impl CourtModel,
         limit: u32,
         eos: Option<u32>,
         frame: &[u8],
         q: &ProjectionRequest,
         inputs: &[Vec<u8>],
     ) -> Result<Vec<u8>, String> {
-        let base = DecoderSpec::from_artifact(model, limit, eos)?;
-        DecoderSpec::from_hex64_preimages(&q.spec, &base.encode(), frame)?;
-        prepare_parameters(model, limit, eos, frame, self.tag(), |p, read| {
+        prepare_parameters(model, limit, eos, frame, Some(&q.spec), self.tag(), |p, read| {
             Layout::resolve(p, &q.spec, q.position, self)?.evaluate(p, q, inputs, read).map(|_| ())
         })
     }
@@ -205,7 +204,7 @@ pub fn indices(program: &[u8], spec: &[u8; 64], position: u32, token: u32) -> Re
     Stage::OutputProjection.indices(program, spec, position, token)
 }
 pub fn prepare(
-    model: &TirArtifactV1,
+    model: &impl CourtModel,
     limit: u32,
     eos: Option<u32>,
     frame: &[u8],

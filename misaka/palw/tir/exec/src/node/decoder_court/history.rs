@@ -1,7 +1,8 @@
 //! Demand-driven verification of a committed layer vector, including historical KV rows.
 //! Coordinates come from the scheduled TIR graph.
+use super::CourtModel;
 use super::{Reader, missing, prepare_parameters, with_parameters};
-use crate::node::{TirArtifactV1, decoder_spec::DecoderSpec, decoder_work::greedy::DecisionLogits};
+use crate::node::decoder_work::greedy::DecisionLogits;
 use misaka_palw_tir::{
     TirError, TirErrorKind, TirProgramV1, TirResult,
     demand::{DemandContext, DemandLimits, DemandRequest, DemandSource, DemandTarget, StateSupply, eval_demanded, hist_row_node_v1},
@@ -180,16 +181,14 @@ pub fn preview(program: &[u8], q: &Request) -> Result<Vec<(u32, u32)>, String> {
 }
 
 pub fn prepare(
-    model: &TirArtifactV1,
+    model: &impl CourtModel,
     limit: u32,
     eos: Option<u32>,
     frame: &[u8],
     q: &Request,
     load: &mut LoadTile<'_>,
 ) -> Result<Vec<u8>, String> {
-    let base = DecoderSpec::from_artifact(model, limit, eos)?;
-    DecoderSpec::from_hex64_preimages(&q.spec, &base.encode(), frame)?;
-    prepare_parameters(model, limit, eos, frame, b"PALWHIS1", |p, read| evaluate(p, q, read, Some(load)).map(|_| ()))
+    prepare_parameters(model, limit, eos, frame, Some(&q.spec), b"PALWHIS1", |p, read| evaluate(p, q, read, Some(load)).map(|_| ()))
 }
 
 pub fn check(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(i128, i128), String> {

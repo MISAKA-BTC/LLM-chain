@@ -322,7 +322,12 @@ impl PalwTirContainerV1 {
     /// Local tooling may tighten the file/header caps before allocation. The
     /// normal loader retains its format cap; this does not widen either bound.
     pub fn open_bounded(path: &Path, maximum_file_bytes: u64, maximum_header_bytes: u32) -> Result<Self> {
-        let mut f = std::fs::File::open(path)?;
+        Self::read_bounded(path, std::fs::File::open(path)?, maximum_file_bytes, maximum_header_bytes)
+    }
+
+    /// Parse an already opened file, so subsequent positional reads can use the same file identity.
+    pub fn read_bounded(path: &Path, mut f: std::fs::File, maximum_file_bytes: u64, maximum_header_bytes: u32) -> Result<Self> {
+        f.rewind()?;
         let file_len = f.metadata()?.len();
         if file_len > maximum_file_bytes {
             return Err(PalwTirContainerError::Header(format!("a file of {file_len} bytes exceeds the local limit")));

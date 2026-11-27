@@ -654,3 +654,32 @@ fn candidates_evaluated_through_one_hub_run_the_reference_and_read_the_parents_r
         assert_eq!(s2.whole_reads, 0);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn court_parameter_reads_follow_the_open_file_and_reject_a_truncation() {
+    use misaka_palw_tir_exec::node::{
+        decoder_court::{CourtModel, CourtWeightFile},
+        inventory::TirByteSourceV1,
+    };
+
+    let dir = Scratch::new("court-weight-file");
+    let (moe, gens) = many_expert_moe(4, 2, 4);
+    let program = node_common::flat(moe);
+    let params = tircommon::models::materialize(&program, &gens, 1);
+    let path = write(&dir.0, "weights", &program, &params);
+    let file = CourtWeightFile::open(&path).unwrap();
+    let original = dir.0.join("original");
+    std::fs::rename(&path, &original).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    for (&(param, layer), tensor) in &params.tensors {
+        let expected = tensor.to_le_bytes();
+        let mut bytes = vec![0; expected.len()];
+        file.read_bytes(param, layer, 0, &mut bytes).unwrap();
+        assert_eq!(bytes, expected);
+        assert!(file.read_bytes(param, layer, expected.len() as u64, &mut [0]).is_err());
+    }
+    file.check_weights_unmodified().unwrap();
+    std::fs::OpenOptions::new().write(true).open(original).unwrap().set_len(1).unwrap();
+    assert!(file.check_weights_unmodified().is_err());
+}

@@ -34,22 +34,34 @@ impl DecoderSpec {
     }
 
     pub fn from_artifact(model: &TirArtifactV1, max_new_tokens: u32, eos: Option<u32>) -> Result<Self, String> {
-        if model.header().tokenizer_id == [0; 64] {
+        Self::from_inventory(model.plan(), model.header(), max_new_tokens, eos, || {
+            model.check_weights_unmodified()?;
+            let identity = model.inventory_root()?;
+            model.check_weights_unmodified()?;
+            Ok(identity)
+        })
+    }
+
+    pub(super) fn from_inventory(
+        plan: &crate::TirPlan,
+        header: &misaka_palw_tir_artifact::PalwTirContainerHeaderV1,
+        max_new_tokens: u32,
+        eos: Option<u32>,
+        identity: impl FnOnce() -> Result<(kaspa_consensus_core::Hash64, u32), String>,
+    ) -> Result<Self, String> {
+        if header.tokenizer_id == [0; 64] {
             return Err("decoder specification requires a pinned tokenizer".into());
         }
-        let plan = model.plan();
         if eos.is_some_and(|id| id >= plan.program.token_bound) {
             return Err("decoder EOS outside vocabulary".into());
         }
         let source = DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
-        model.check_weights_unmodified()?;
-        let (inventory_root, inventory_leaves) = model.inventory_root()?;
-        model.check_weights_unmodified()?;
+        let (inventory_root, inventory_leaves) = identity()?;
         Ok(Self {
-            program_digest: *blake2b_simd::blake2b(&model.header().program).as_array(),
+            program_digest: *blake2b_simd::blake2b(&header.program).as_array(),
             inventory_root: inventory_root.as_bytes(),
             inventory_leaves,
-            tokenizer_id: model.header().tokenizer_id,
+            tokenizer_id: header.tokenizer_id,
             max_new_tokens,
             eos,
             block: source.block,

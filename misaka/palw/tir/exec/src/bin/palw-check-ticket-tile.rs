@@ -1,11 +1,10 @@
 //! Open a single position and numerical tile against the local work ticket supplied by the caller.
 use misaka_palw_tir_exec::node::decoder_court::history;
 use misaka_palw_tir_exec::node::decoder_court::projection::{self, ProjectionRequest};
-use misaka_palw_tir_exec::node::decoder_work::{MAX_TICKET_TILE_BYTES, open_ticket_tile};
-use misaka_palw_tir_exec::node::{
-    TirArtifactV1,
-    decoder_court::{MAX_COURT_BYTES, PreCarryOutcome, PreCarryRequest, check_pre_carry, prepare_pre_carry},
+use misaka_palw_tir_exec::node::decoder_court::{
+    CourtWeightFile, MAX_COURT_BYTES, PreCarryOutcome, PreCarryRequest, check_pre_carry, prepare_pre_carry,
 };
+use misaka_palw_tir_exec::node::decoder_work::{MAX_TICKET_TILE_BYTES, open_ticket_tile};
 use std::{
     io::{Read, Write},
     path::Path,
@@ -150,14 +149,16 @@ fn run() -> Result<std::process::ExitCode, String> {
             }
             return Ok(std::process::ExitCode::SUCCESS);
         }
-        [mode, model, limit, eos, frame, spec, attempt, ticket, pos, layer, node, lane, dir, out] if mode == "prepare-history" || mode == "prepare-history-used" => {
+        [mode, model, limit, eos, frame, spec, attempt, ticket, pos, layer, node, lane, dir, out]
+            if mode == "prepare-history" || mode == "prepare-history-used" =>
+        {
             let mut q = history_request(spec, pos, layer, node, lane)?;
             q.attempt = hex(attempt)?;
             q.ticket = hex(ticket)?;
             let mut load = tile_loader(dir)?;
             let mut used = std::collections::BTreeSet::new();
             let data = history::prepare(
-                &TirArtifactV1::open(Path::new(model))?,
+                &CourtWeightFile::open(Path::new(model))?,
                 limit.parse().map_err(|_| "limit")?,
                 if eos == "none" { None } else { Some(eos.parse().map_err(|_| "eos")?) },
                 &read(frame, MAX_COURT_BYTES)?,
@@ -210,7 +211,7 @@ fn run() -> Result<std::process::ExitCode, String> {
         {
             let q = projection_request(spec, attempt, ticket, pos, token)?;
             let data = stage.prepare(
-                &TirArtifactV1::open(Path::new(model))?,
+                &CourtWeightFile::open(Path::new(model))?,
                 limit.parse().map_err(|_| "limit")?,
                 if eos == "none" { None } else { Some(eos.parse().map_err(|_| "eos")?) },
                 &read(frame, MAX_COURT_BYTES)?,
@@ -309,7 +310,7 @@ fn run() -> Result<std::process::ExitCode, String> {
         [mode, model, limit, eos, frame, pos, token, lane, out] if mode == "prepare-pre" => {
             let frame = read(frame, MAX_COURT_BYTES)?;
             let q = request(pos, token, lane)?;
-            let model = TirArtifactV1::open(Path::new(model))?;
+            let model = CourtWeightFile::open(Path::new(model))?;
             let data = prepare_pre_carry(
                 &model,
                 limit.parse().map_err(|_| "limit")?,
