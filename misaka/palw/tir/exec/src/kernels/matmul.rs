@@ -135,52 +135,60 @@ pub(crate) fn matmul_controlled(
             fast64(a.data, b.data, &g, res, check)?;
             narrow(res, out, store, None)
         }
-        Acc::Fast128 => {
+        Acc::Fast128 | Acc::Pn64 | Acc::Pn128 => {
             let res = &mut scratch.r128;
             res.clear();
             res.resize(g.outputs(), 0);
-            let (a, b) = (a.data, b.data);
-            for (lin, r) in res.iter_mut().enumerate() {
-                let (bi, row, c) = g.unravel(lin);
-                let (ao, bo) = g.batch[bi];
-                let mut s = 0i128;
-                for t in 0..g.k {
-                    let x = a.get(ao + row * g.a_m + t * g.a_k);
-                    let y = b.get(bo + t * g.b_k + c * g.b_n);
-                    s = s.wrapping_add(x.wrapping_mul(y));
-                }
-                *r = s;
-            }
-            narrow(res, out, store, None)
-        }
-        Acc::Pn64 | Acc::Pn128 => {
-            let res = &mut scratch.r128;
-            res.clear();
-            res.resize(g.outputs(), 0);
-            let (lo, hi) = (dt.min_value(), dt.max_value());
-            let (a, b) = (a.data, b.data);
-            for (lin, r) in res.iter_mut().enumerate() {
-                let (bi, row, c) = g.unravel(lin);
-                let (ao, bo) = g.batch[bi];
-                // The reference's order-free check: the positive and the negative terms apart,
-                // each bounded by the dtype (every partial sum in every order fits iff these do).
-                let (mut pos, mut neg) = (0i128, 0i128);
-                for t in 0..g.k {
-                    let x = a.get(ao + row * g.a_m + t * g.a_k);
-                    let y = b.get(bo + t * g.b_k + c * g.b_n);
-                    // Operands are at most i64 (type rule): the product is an exact i128.
-                    let term = x * y;
-                    if term > 0 {
-                        pos = pos.checked_add(term).filter(|p| *p <= hi).ok_or_else(|| over("MatMul"))?;
-                    } else {
-                        neg = neg.checked_add(term).filter(|n| *n >= lo).ok_or_else(|| over("MatMul"))?;
-                    }
-                }
-                *r = pos + neg;
-            }
+            let bounds = (node.acc != Acc::Fast128).then(|| (dt.min_value(), dt.max_value()));
+            wide_matmul(a.data, b.data, &g, bounds, res, check)?;
             narrow(res, out, store, None)
         }
     }
+}
+
+// Keep cooperative control responsive on the serial wide path, including
+// when an entire quantum falls inside a single reduction.
+const WIDE_CONTROL_MACS: usize = 1 << 16;
+
+fn wide_matmul(
+    a: Slice<'_>,
+    b: Slice<'_>,
+    g: &Geo,
+    bounds: Option<(i128, i128)>,
+    res: &mut [i128],
+    check: &dyn Fn() -> TirResult<()>,
+) -> TirResult<()> {
+    let outputs_per_check = (WIDE_CONTROL_MACS / g.k.max(1)).max(1);
+    for (batch, outputs) in res.chunks_mut(outputs_per_check).enumerate() {
+        check()?;
+        for (offset, output) in outputs.iter_mut().enumerate() {
+            let (bi, row, col) = g.unravel(batch * outputs_per_check + offset);
+            let (ao, bo) = g.batch[bi];
+            let product = |t| a.get(ao + row * g.a_m + t * g.a_k) * b.get(bo + t * g.b_k + col * g.b_n);
+            let (mut sum, mut neg) = (0i128, 0i128);
+            for start in (0..g.k).step_by(WIDE_CONTROL_MACS) {
+                if start != 0 {
+                    check()?;
+                }
+                let terms = (start..g.k.min(start.saturating_add(WIDE_CONTROL_MACS))).map(product);
+                if let Some((lo, hi)) = bounds {
+                    // Keep the reference's order-free positive/negative bounds
+                    // across every tile. Each i64 × i64 product fits i128.
+                    for term in terms {
+                        if term > 0 {
+                            sum = sum.checked_add(term).filter(|s| *s <= hi).ok_or_else(|| over("MatMul"))?;
+                        } else {
+                            neg = neg.checked_add(term).filter(|s| *s >= lo).ok_or_else(|| over("MatMul"))?;
+                        }
+                    }
+                } else {
+                    sum = terms.fold(sum, i128::wrapping_add);
+                }
+            }
+            *output = sum + neg;
+        }
+    }
+    Ok(())
 }
 
 fn over(what: &str) -> TirError {
@@ -228,7 +236,10 @@ fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], check: &dyn Fn()
         return Ok(());
     }
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    if crate::fused::metal::metal_enabled() && crate::fused::metal::metal_scores_enabled() && let Slice::I16(history) = b {
+    if crate::fused::metal::metal_enabled()
+        && crate::fused::metal::metal_scores_enabled()
+        && let Slice::I16(history) = b
+    {
         let computed = match a {
             Slice::I16(q) => crate::fused::metal::gqa_scores(q, history, g, res, check)?,
             Slice::I32(p) => crate::fused::metal::gqa_values(p, history, g, res, check)?,
@@ -239,11 +250,43 @@ fn fast64(a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], check: &dyn Fn()
         }
     }
     // Join a bounded batch of CPU dot products before admitting the next one.
-    // A single dot stays intact when the contraction itself exceeds the batch.
-    let batch_outputs = ((4 << 20) / g.k.max(1)).max(1);
+    const CPU_CONTROL_MACS: usize = 4 << 20;
+    if g.k > CPU_CONTROL_MACS {
+        return mm_dispatch!(a, b, |x, y| long_dots(x, y, g, res, CPU_CONTROL_MACS, check));
+    }
+    let batch_outputs = CPU_CONTROL_MACS / g.k.max(1);
     for (batch, values) in res.chunks_mut(batch_outputs).enumerate() {
         check()?;
         mm_dispatch!(a, b, |x, y| fast64_typed(x, y, g, batch * batch_outputs, values));
+    }
+    Ok(())
+}
+
+fn long_dots<A: Dot<B>, B: Elem>(
+    a: &[A],
+    b: &[B],
+    g: &Geo,
+    res: &mut [i64],
+    quantum: usize,
+    check: &dyn Fn() -> TirResult<()>,
+) -> TirResult<()> {
+    for (lin, output) in res.iter_mut().enumerate() {
+        let (bi, row, col) = g.unravel(lin);
+        let (ao, bo) = g.batch[bi];
+        let (ar, bc) = (ao + row * g.a_m, bo + col * g.b_n);
+        let mut sum = 0i64;
+        for start in (0..g.k).step_by(quantum) {
+            check()?;
+            let end = g.k.min(start.saturating_add(quantum));
+            if g.a_k == 1 && g.b_k == 1 {
+                sum = sum.wrapping_add(A::dot(&a[ar + start..ar + end], &b[bc + start..bc + end]));
+            } else {
+                for t in start..end {
+                    sum = sum.wrapping_add(a[ar + t * g.a_k].to_i64().wrapping_mul(b[bc + t * g.b_k].to_i64()));
+                }
+            }
+        }
+        *output = sum;
     }
     Ok(())
 }
@@ -449,6 +492,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_contractions_preserve_accumulators_and_can_cancel_inside_a_dot() {
+        let k = WIDE_CONTROL_MACS + 1;
+        let g = Geo { m: 1, k, n: 1, a_m: 0, a_k: 0, b_k: 0, b_n: 0, batch: vec![(0, 0)] };
+        let mut output = [0];
+        for bounds in [None, Some((i128::MIN, i128::MAX))] {
+            let calls = std::cell::Cell::new(0);
+            let dot = |out: &mut [i128], check: &dyn Fn() -> TirResult<()>| {
+                wide_matmul(Slice::I64(&[i64::MAX]), Slice::I64(&[-2]), &g, bounds, out, check)
+            };
+            assert!(
+                dot(&mut output, &|| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 2 { Err(TirError::new(TirErrorKind::Operand, "cancel")) } else { Ok(()) }
+                })
+                .is_err()
+            );
+            assert_eq!(calls.get(), 2);
+            dot(&mut output, &|| Ok(())).unwrap();
+            assert_eq!(output[0], i128::from(i64::MAX) * -2 * k as i128);
+        }
+        // Cancellation points do not reset either checked subtotal.
+        for coefficient in [1, -1] {
+            let bound = WIDE_CONTROL_MACS as i128;
+            assert!(
+                wide_matmul(Slice::I64(&[coefficient]), Slice::I64(&[1]), &g, Some((-bound, bound)), &mut output, &|| Ok(())).is_err()
+            );
+        }
+    }
+
+    #[test]
     fn cpu_tiles_keep_absolute_offsets_across_rows_and_batches() {
         let a: Vec<i16> = (-32..32).collect();
         let b: Vec<i16> = (0..64).rev().collect();
@@ -458,12 +531,14 @@ mod tests {
             for (i, tile) in outputs.chunks_mut(5).enumerate() {
                 fast64_typed(&a, &b, &g, i * 5, tile);
             }
+            let mut split = vec![0; g.outputs()];
+            long_dots(&a, &b, &g, &mut split, 3, &|| Ok(())).unwrap();
+            assert_eq!(outputs, split);
             for (i, value) in outputs.into_iter().enumerate() {
                 let (batch, row, col) = g.unravel(i);
                 let (ao, bo) = g.batch[batch];
-                let expected: i64 = (0..g.k)
-                    .map(|t| i64::from(a[ao + row * g.a_m + t * a_k]) * i64::from(b[bo + t * b_k + col * b_n]))
-                    .sum();
+                let expected: i64 =
+                    (0..g.k).map(|t| i64::from(a[ao + row * g.a_m + t * a_k]) * i64::from(b[bo + t * b_k + col * b_n])).sum();
                 assert_eq!(value, expected);
             }
         }

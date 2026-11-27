@@ -334,6 +334,13 @@ by another projection or a tighter device budget. A resumed projection reloads
 its activation after eviction. Returning from the row visitor releases the
 heap, including on cancellation. [Streamed projection measurements](../../../evidence/palw/pgm1-qf1-runtime/metal-streamed-activation.json)
 
+CPU MatMul checks the execution control between batches of at most
+4,194,304 multiply-accumulates on the fast 64-bit path and 65,536 on the
+wide or checked path. A single longer dot product is split across checks;
+the partial sum and the checked positive and negative subtotals carry
+across those boundaries. These bounds describe arithmetic work between
+checks. Scheduling and allocation can affect elapsed cancellation latency.
+
 ## 12. Trace finalization timings
 
 When the generation limit is one, Stop always follows the first decision.
