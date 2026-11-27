@@ -83,6 +83,90 @@ def reseal_changed_readout(replay, raw):
     return altered, changed
 
 
+def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, run):
+    from fcntl import LOCK_EX, flock
+    import signal
+    worker = "palw-tir-generate"
+    for role in ["producer", "panel"]:
+        cache = work / f"cache-{role}"
+        partial = work / f"partial-{role}"
+        target = work / f"batch-{role}"
+        args = ["--prompts", jobs] if role == "producer" else [
+            "--prompts", producer, "--replay-inputs", jobs, "--replay-readout", rows]
+        batch = [*common, *args, "--batch-checkpoints", cache]
+        cmd = [*batch, "--checkpoint-record", 1, "--save-prefill", partial,
+               "--prefill-position", 2, "--publish-job", target]
+        with subprocess.Popen([binaries / worker, *map(str, cmd)], env=dict(os.environ, RAYON_NUM_THREADS="2"),
+                              stderr=subprocess.PIPE, text=True) as child:
+            for line in child.stderr:
+                if "saved decoder prefill positions=2" in line:
+                    child.kill()
+                    break
+            assert child.wait(timeout=30) == -signal.SIGKILL
+        assert not target.exists() and len(list(cache.glob("*.record"))) == 1
+        restored = run(worker, *batch, "--checkpoint-record", 1, "--resume-prefill", partial, "--publish-job", target)
+        assert "restored batch record=0" in restored.stderr and "resumed decoder prefill positions=2" in restored.stderr
+        assert json.loads((target / "report.json").read_bytes())["records"] == expected
+        if role == "producer":
+            assert (target / "readout.i32le").read_bytes() == rows.read_bytes()
+        files = sorted(cache.glob("*.record"))
+        assert len(files) == 2
+        budget = sum(f.stat().st_size for f in files)
+        denied = work / f"denied-{role}"
+        assert "budget exceeded" in run(worker, *batch, "--batch-checkpoint-bytes", budget-1,
+                                         "--publish-job", denied, should_pass=False).stderr
+        if role == "producer":
+            tight = work / "partial-budget"
+            fail = run(worker, *common, *args, "--batch-checkpoints", tight, "--batch-checkpoint-bytes", budget-1,
+                       "--publish-job", denied, should_pass=False)
+            assert "budget exceeded" in fail.stderr and len(list(tight.glob("*.record"))) == 1
+            assert not list(tight.glob(".palw-batch-pending-*")) and not denied.exists()
+            retry = run(worker, *common, *args, "--batch-checkpoints", tight, "--batch-checkpoint-bytes", budget,
+                        "--publish-job", work / "recovered-budget")
+            assert "restored batch record=0" in retry.stderr
+        fd = os.open(cache, os.O_RDONLY)
+        try:
+            flock(fd, LOCK_EX)
+            assert "in use" in run(worker, *batch, "--publish-job", denied, should_pass=False).stderr
+        finally:
+            os.close(fd)
+        cached = work / f"reused-{role}"
+        success = run(worker, *batch, "--batch-checkpoint-bytes", budget, "--publish-job", cached)
+        assert success.stderr.count("restored batch record=") == 2
+        report = json.loads((cached / "report.json").read_bytes())
+        assert report["records"] == expected and report["file_kv"] == [{"restored_complete_record": True}]*2
+        original = files[0].read_bytes()
+        files[0].write_bytes(original[:-1])
+        run(worker, *batch, "--publish-job", denied, should_pass=False)
+        assert not denied.exists()
+        files[0].write_bytes(original)
+        if role == "panel":
+            opened = work / "batch-opening"
+            inspected = run(worker, *batch, "--open-trace-tile", "1,0,0", "--publish-job", opened)
+            trace = json.loads((opened / "report.json").read_bytes())
+            assert inspected.stderr.count("restored batch record=") == 1
+            assert trace["records"] == expected and trace["trace_opening"]["record"] == 1
+            # Change the submitted second record after its first verification.
+            bad = work / "bad-batch-rows"
+            submitted = bytearray(rows.read_bytes())
+            submitted[-1] ^= 1
+            bad.write_bytes(submitted)
+            error = run(worker, *common, "--prompts", producer, "--replay-inputs", jobs, "--replay-readout", bad,
+                        "--batch-checkpoints", cache, "--publish-job", denied, should_pass=False)
+            assert "Readout mismatch at record 1" in error.stderr and not denied.exists()
+        else:
+            reversed_jobs = work / "reordered-jobs.json"
+            reordered = list(reversed(json.loads(jobs.read_bytes())["records"]))
+            reversed_jobs.write_text(json.dumps({"records": reordered}))
+            output = work / "reordered-batch"
+            reuse = run(worker, *common, "--prompts", reversed_jobs, "--batch-checkpoints", cache, "--publish-job", output)
+            assert reuse.stderr.count("restored batch record=") == 2
+            assert json.loads((output / "report.json").read_bytes())["records"] == expected[::-1]
+            boundary = len(expected[0]["generated"]) * 4 * json.loads(producer.read_bytes())["readout"]["width"]
+            data = rows.read_bytes()
+            assert (output / "readout.i32le").read_bytes() == data[boundary:] + data[:boundary]
+
+
 def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     def run(command, *args, threads=2, should_pass=True):
         result = subprocess.run(
@@ -252,6 +336,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     assert not list(work.glob(".palw-job-*"))
     first, second = products["records"]
     assert first["input_ids"] != second["input_ids"] and first["work"]["ticket"] != second["work"]["ticket"]
+    check_batch_restart(binaries, work, common, jobs, producer, products["records"], rows, run)
     single = work / "single.json"
     single.write_text(json.dumps({"records": fixed_jobs["records"][:1]}))
     origin = [*common, "--prompts", single]

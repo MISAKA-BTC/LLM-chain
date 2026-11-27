@@ -19,7 +19,7 @@ impl Stage {
 }
 
 #[cfg(unix)]
-fn lock(file: &File) -> io::Result<bool> {
+pub(super) fn lock(file: &File) -> io::Result<bool> {
     use std::os::fd::AsRawFd;
     // SAFETY: flock takes a live descriptor and retains no borrowed memory.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -30,7 +30,7 @@ fn lock(file: &File) -> io::Result<bool> {
 }
 
 #[cfg(not(unix))]
-fn lock(_: &File) -> io::Result<bool> {
+pub(super) fn lock(_: &File) -> io::Result<bool> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "job lease requires Unix"))
 }
 

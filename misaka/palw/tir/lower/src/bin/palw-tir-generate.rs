@@ -113,6 +113,15 @@ struct Args {
     /// Resume this worker's independently saved prefill, with a fresh KV file and the same pinned job.
     #[arg(long, requires = "kv_disk_bytes")]
     resume_prefill: Option<PathBuf>,
+    /// Save and reuse checked records in a dedicated private batch directory.
+    #[arg(long, requires = "publish_job")]
+    batch_checkpoints: Option<PathBuf>,
+    /// Total logical byte limit for retained batch records.
+    #[arg(long, requires = "batch_checkpoints")]
+    batch_checkpoint_bytes: Option<u64>,
+    /// Zero-based record to which explicit position/decision checkpoint flags apply.
+    #[arg(long, requires = "batch_checkpoints")]
+    checkpoint_record: Option<usize>,
     /// Maximum combined logical bytes of the managed report and generated Readout.
     #[arg(long, requires = "publish_job")]
     output_budget_bytes: Option<u64>,
@@ -311,13 +320,14 @@ fn run_artifact(a: &Args, control: &ExecutionControl) -> Result<serde_json::Valu
 }
 
 struct BudgetWriter<W> {
+    error: &'static str,
     inner: W,
     remaining: u64,
 }
 impl<W: Write> Write for BudgetWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() as u64 > self.remaining {
-            return Err(std::io::Error::other("job output byte budget exceeded"));
+            return Err(std::io::Error::other(self.error));
         }
         let written = self.inner.write(bytes)?;
         self.remaining -= written as u64;
@@ -358,7 +368,14 @@ impl<'a> ReadoutFile<'a> {
         let file = tempfile::NamedTempFile::new_in(output.parent().ok_or("missing output directory")?).map_err(|e| e.to_string())?;
         Ok(Self {
             source,
-            io: ReadoutIo::Write(BudgetWriter { inner: file, remaining: args.output_budget_bytes.unwrap_or(u64::MAX) }, dest),
+            io: ReadoutIo::Write(
+                BudgetWriter {
+                    error: "job output byte budget exceeded",
+                    inner: file,
+                    remaining: args.output_budget_bytes.unwrap_or(u64::MAX),
+                },
+                dest,
+            ),
             row: Vec::new(),
             rows: 0,
         })
@@ -443,7 +460,7 @@ fn run_loaded(
     frame: Option<&AttemptFrame>,
     t0: Instant,
     control: &ExecutionControl,
-    check_weights: impl FnOnce() -> Result<(), String>,
+    check_weights: impl Fn() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
     let vocab = plan.program.token_bound;
     if a.checkpoint_budget_bytes.is_some() && a.save_prefill.is_none() && a.save_decode.is_none() {
@@ -559,6 +576,20 @@ fn run_loaded(
     } else {
         None
     };
+    #[cfg(feature = "node-runtime")]
+    let mut batch = a
+        .batch_checkpoints
+        .as_ref()
+        .map(|dir| checkpoint::Batch::open(dir, a.batch_checkpoint_bytes.unwrap_or(u64::MAX), control))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let explicit_checkpoint =
+        a.save_prefill.is_some() || a.save_decode.is_some() || a.resume_prefill.is_some() || a.resume_decode.is_some();
+    if a.checkpoint_record.is_some_and(|n| !explicit_checkpoint || n >= recs.len())
+        || (explicit_checkpoint && recs.len() != 1 && a.checkpoint_record.is_none())
+    {
+        return Err("select one checkpoint record in the batch".into());
+    }
     for (record, r) in recs.iter().enumerate() {
         let job = token_ids(&r[if frame.is_some() && a.replay_readout.is_some() { "job_input_ids" } else { "input_ids" }], vocab)?;
         let framed = frame
@@ -584,11 +615,21 @@ fn run_loaded(
         } else {
             None
         };
+        let selected = explicit_checkpoint && a.checkpoint_record.unwrap_or(0) == record;
+        let start_row = readout.as_ref().map_or(0, |w| w.rows);
+        #[cfg(feature = "node-runtime")]
+        let cached = batch.as_ref().map(|cache| cache.location(a, r, ids));
+        #[cfg(feature = "node-runtime")]
+        let exists = cached.as_ref().map(|(path, _)| path.try_exists()).transpose().map_err(|e| e.to_string())?.unwrap_or(false);
+        #[cfg(feature = "node-runtime")]
+        let reuse = exists && !selected && !a.open_trace_tile.is_some_and(|[r, _, _]| r as usize == record);
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
         let mut exec = DecoderSession::new(exec);
         #[cfg(feature = "node-runtime")]
-        if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes) {
+        if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes)
+            && !reuse
+        {
             let positions = ids
                 .len()
                 .checked_add(a.new_tokens.saturating_sub(1))
@@ -608,18 +649,36 @@ fn run_loaded(
         }
         let mut out_ids = Vec::new();
         #[cfg(feature = "node-runtime")]
-        let mut capture = checkpoint::Capture::new(a, r, ids);
+        let mut capture = selected.then(|| checkpoint::Capture::new(a, r, ids, start_row)).flatten();
         #[cfg(feature = "node-runtime")]
-        if capture.is_some() || a.resume_prefill.is_some() || a.resume_decode.is_some() {
-            if recs.len() != 1
-                || a.prefill_position.is_some_and(|p| p.get() as usize >= ids.len())
+        let mut completed = if !exists {
+            cached.as_ref().map(|(path, key)| {
+                checkpoint::Capture::completed(a, path.clone(), key.clone(), start_row, batch.as_ref().unwrap().remaining)
+            })
+        } else {
+            None
+        };
+        #[cfg(feature = "node-runtime")]
+        if selected {
+            if a.prefill_position.is_some_and(|p| p.get() as usize >= ids.len())
                 || a.decode_decision.is_some_and(|n| n.get() as usize > a.new_tokens)
             {
                 return Err("checkpoint requires a single record and a reachable position".into());
             }
         }
         #[cfg(feature = "node-runtime")]
-        if let Some(path) = a.resume_prefill.as_ref().or(a.resume_decode.as_ref()) {
+        let snapshot = if reuse {
+            cached.as_ref().map(|(path, key)| (path, key.clone()))
+        } else if selected {
+            a.resume_prefill
+                .as_ref()
+                .or(a.resume_decode.as_ref())
+                .map(|path| (path, checkpoint::binding(a, r, ids, a.resume_decode.is_some())))
+        } else {
+            None
+        };
+        #[cfg(feature = "node-runtime")]
+        if let Some((path, key)) = snapshot {
             let writer = readout.as_mut().ok_or("checkpoint requires Readout")?;
             let width = writer.source.width;
             let mut restore = |pos: u32, entry: serde_json::Value, decision: Option<(u32, &[u8])>| -> Result<(), String> {
@@ -634,7 +693,7 @@ fn run_loaded(
                     writer.row.clear();
                     writer.row.extend_from_slice(bytes);
                     writer.commit_row(record, pos)?;
-                    if let Some(snapshot) = &mut capture {
+                    for snapshot in [&mut capture, &mut completed].into_iter().flatten() {
                         snapshot.record_restored_row(bytes);
                     }
                     Some((entry["readout_first_tile"].as_u64().ok_or("missing Readout tile")?, bytes))
@@ -652,30 +711,38 @@ fn run_loaded(
             };
             exec = checkpoint::load(
                 path,
-                &checkpoint::binding(a, r, ids, a.resume_decode.is_some()),
+                &key,
                 ids.len(),
-                a.resume_decode.is_some().then_some(a.new_tokens),
+                (reuse || a.resume_decode.is_some()).then_some(a.new_tokens),
+                reuse,
                 width,
                 exec,
                 control,
                 &mut restore,
             )
-            .map_err(|e| e.to_string())?;
-            if a.decode_decision.is_some_and(|n| n.get() as usize <= out_ids.len())
-                || a.prefill_position.is_some_and(|n| n.get() <= exec.pos())
+            .map_err(|e| format!("restoring record {record} from {}: {e}", path.display()))?;
+            if reuse && (out_ids.len() != a.new_tokens && out_ids.last().copied() != a.eos) {
+                return Err("incomplete decision sequence in completed batch record".into());
+            }
+            if selected
+                && (a.decode_decision.is_some_and(|n| n.get() as usize <= out_ids.len())
+                    || a.prefill_position.is_some_and(|n| n.get() <= exec.pos()))
             {
                 return Err("new checkpoint must follow the restored position".into());
             }
-            if a.open_trace_tile.is_some_and(|[_, p, _]| p < exec.pos()) {
+            if a.open_trace_tile.is_some_and(|[r, p, _]| r as usize == record && p < exec.pos()) {
                 return Err("requested opening precedes resumed position".into());
             }
-            if !out_ids.is_empty() {
+            if reuse {
+                eprintln!("restored batch record={record}");
+            } else if !out_ids.is_empty() {
                 eprintln!("resumed decoder decisions={}", out_ids.len());
             } else {
                 eprintln!("resumed decoder prefill positions={}", exec.pos());
             }
         }
-        let resumed = exec.pos() as usize;
+        // A completed batch record has its committed Trace and rows, with no live executor history.
+        let resumed = positions.len().max(exec.pos() as usize);
         let mut step = |exec: &mut DecoderSession<'_>, token, decision, generated: &[u32]| -> Result<(), String> {
             let run = |exec: &mut DecoderSession<'_>,
                        readout: &mut Option<ReadoutFile<'_>>,
@@ -742,7 +809,7 @@ fn run_loaded(
                     }));
                 }
                 positions.push(entry);
-                if let Some(snapshot) = &mut capture {
+                for snapshot in [&mut capture, &mut completed].into_iter().flatten() {
                     snapshot
                         .observe(exec, &positions, generated, decision, readout.as_ref().ok_or("missing Readout")?, control)
                         .map_err(|e| e.to_string())?;
@@ -813,6 +880,25 @@ fn run_loaded(
         if let Some(kv) = exec.kv_usage() {
             kv_usage.push(serde_json::json!({"host_payload_bytes":kv.capacity.host_payload_bytes,"file_bytes":kv.capacity.disk_bytes,"allocated_file_bytes":kv.allocated_file_bytes,"checksum_bytes":kv.capacity.checksum_bytes,"read_bytes":kv.read_bytes,"written_bytes":kv.written_bytes,"verified_rows":kv.verified_rows}));
         }
+        #[cfg(feature = "node-runtime")]
+        if let Some(snapshot) = completed {
+            check_weights()?;
+            let bytes = snapshot
+                .seal(
+                    rec["trace_positions"].as_array().ok_or("missing batch Trace")?,
+                    &out_ids,
+                    readout.as_ref().ok_or("missing batch Readout")?,
+                    &mut exec,
+                    control,
+                )
+                .map_err(|e| e.to_string())?;
+            batch.as_mut().unwrap().remaining -= bytes;
+            eprintln!("saved batch record={record}");
+        }
+        #[cfg(feature = "node-runtime")]
+        if reuse && a.kv_disk_bytes.is_some() {
+            kv_usage.push(serde_json::json!({"restored_complete_record":true}));
+        }
         out.push(rec);
     }
     check_weights()?;
@@ -859,7 +945,17 @@ fn main() {
         }
         #[cfg(feature = "node-runtime")]
         let stage = if let Some(dest) = &a.publish_job {
+            if let Some(dir) = &a.batch_checkpoints
+                && output_location(dir)? == output_location(dest)?
+            {
+                return Err("batch checkpoints require a directory separate from job publication".into());
+            }
             if let Some(path) = a.save_prefill.as_ref().or(a.save_decode.as_ref()) {
+                if let Some(dir) = &a.batch_checkpoints
+                    && output_location(path)?.parent() == Some(output_location(dir)?.as_path())
+                {
+                    return Err("save the partial checkpoint outside the dedicated batch record directory".into());
+                }
                 if output_location(path)? == output_location(dest)? || path.try_exists().map_err(|e| e.to_string())? {
                     return Err("prefill checkpoint requires its own new path".into());
                 }
@@ -906,7 +1002,8 @@ fn main() {
                     a.readout_out.as_ref().map(std::fs::metadata).transpose().map_err(|e| e.to_string())?.map_or(0, |m| m.len());
                 remaining = budget.checked_sub(used).ok_or("job output byte budget exceeded")?;
             }
-            let mut writer = BufWriter::new(BudgetWriter { inner: file.as_file_mut(), remaining });
+            let mut writer =
+                BufWriter::new(BudgetWriter { error: "job output byte budget exceeded", inner: file.as_file_mut(), remaining });
             serde_json::to_writer_pretty(&mut writer, &report).map_err(|e| e.to_string())?;
             writer.flush().map_err(|e| e.to_string())?;
             drop(writer);

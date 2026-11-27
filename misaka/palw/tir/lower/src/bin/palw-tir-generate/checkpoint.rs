@@ -48,26 +48,73 @@ pub fn binding(a: &Args, record: &serde_json::Value, ids: &[u32], decode: bool) 
 }
 
 pub struct Capture<'a> {
-    path: &'a Path,
+    path: PathBuf,
     binding: Vec<u8>,
     budget: u64,
     prefill_position: Option<u32>,
     decode_decision: Option<u32>,
     submitted_rows: Option<&'a Path>,
     observed_rows: blake2b_simd::State,
+    start_row: u64,
+    completed_record: bool,
 }
 
 impl<'a> Capture<'a> {
-    pub fn new(args: &'a Args, record: &serde_json::Value, ids: &[u32]) -> Option<Self> {
+    pub fn new(args: &'a Args, record: &serde_json::Value, ids: &[u32], start_row: u64) -> Option<Self> {
+        let path = args.save_prefill.clone().or_else(|| args.save_decode.clone())?;
         Some(Self {
-            path: args.save_prefill.as_deref().or(args.save_decode.as_deref())?,
+            path,
             binding: binding(args, record, ids, args.save_decode.is_some()),
             budget: args.checkpoint_budget_bytes.unwrap_or(u64::MAX),
             prefill_position: args.prefill_position.map(|n| n.get()),
             decode_decision: args.decode_decision.map(|n| n.get()),
             submitted_rows: args.replay_readout.as_deref(),
             observed_rows: blake2b_simd::Params::new().hash_length(32).to_state(),
+            start_row,
+            completed_record: false,
         })
+    }
+
+    pub fn completed(args: &'a Args, path: PathBuf, binding: Vec<u8>, start_row: u64, budget: u64) -> Self {
+        Self {
+            path,
+            binding,
+            budget,
+            prefill_position: None,
+            decode_decision: None,
+            submitted_rows: args.replay_readout.as_deref(),
+            observed_rows: blake2b_simd::Params::new().hash_length(32).to_state(),
+            start_row,
+            completed_record: true,
+        }
+    }
+
+    pub fn seal(
+        &self,
+        positions: &[serde_json::Value],
+        decisions: &[u32],
+        writer: &ReadoutFile<'_>,
+        exec: &mut DecoderSession<'_>,
+        control: &ExecutionControl,
+    ) -> Result<u64> {
+        use std::io::{Seek, SeekFrom};
+        let mut rows = match &writer.io {
+            ReadoutIo::Write(w, _) => w.inner.reopen()?,
+            ReadoutIo::Replay(..) => File::open(self.submitted_rows.ok_or("missing submitted Readout")?)?,
+        };
+        let offset = self.start_row.checked_mul(u64::from(writer.source.width) * 4).ok_or("Readout offset overflow")?;
+        rows.seek(SeekFrom::Start(offset))?;
+        save(
+            &self.path,
+            &self.binding,
+            positions,
+            decisions,
+            Some(DecisionRows { source: Checked::new(rows), width: writer.source.width, expected: self.observed_rows.finalize() }),
+            exec,
+            control,
+            self.budget,
+            self.completed_record,
+        )
     }
 
     pub fn record_restored_row(&mut self, bytes: &[u8]) {
@@ -83,9 +130,14 @@ impl<'a> Capture<'a> {
         writer: &ReadoutFile<'_>,
         control: &ExecutionControl,
     ) -> Result<()> {
-        use std::io::{Seek, SeekFrom};
+        if self.completed_record {
+            if decision {
+                self.record_restored_row(&writer.row);
+            }
+            return Ok(());
+        }
         if self.prefill_position == Some(exec.pos()) {
-            save(self.path, &self.binding, positions, &[], None, exec, control, self.budget)?;
+            save(&self.path, &self.binding, positions, &[], None, exec, control, self.budget, false)?;
             eprintln!("saved decoder prefill positions={}", exec.pos());
             return Ok(());
         }
@@ -100,21 +152,7 @@ impl<'a> Capture<'a> {
         if count == target as usize {
             let mut decisions = generated.to_vec();
             decisions.push(greedy(exec));
-            let mut rows = match &writer.io {
-                ReadoutIo::Write(w, _) => w.inner.reopen()?,
-                ReadoutIo::Replay(..) => File::open(self.submitted_rows.ok_or("missing submitted Readout")?)?,
-            };
-            rows.seek(SeekFrom::Start(0))?;
-            save(
-                self.path,
-                &self.binding,
-                positions,
-                &decisions,
-                Some(DecisionRows { source: Checked::new(rows), width: writer.source.width, expected: self.observed_rows.finalize() }),
-                exec,
-                control,
-                self.budget,
-            )?;
+            self.seal(positions, &decisions, writer, exec, control)?;
             eprintln!("saved decoder decisions={count}");
         }
         Ok(())
@@ -136,10 +174,19 @@ fn save(
     exec: &mut DecoderSession<'_>,
     control: &ExecutionControl,
     budget: u64,
-) -> Result<()> {
+    completed: bool,
+) -> Result<u64> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    let mut output = Checked::new(BufWriter::new(BudgetWriter { inner: file.as_file_mut(), remaining: budget }));
+    let mut file = if completed {
+        tempfile::Builder::new().prefix(".palw-batch-pending-").tempfile_in(parent)?
+    } else {
+        tempfile::NamedTempFile::new_in(parent)?
+    };
+    let mut output = Checked::new(BufWriter::new(BudgetWriter {
+        error: if completed { "batch checkpoint budget exceeded" } else { "position checkpoint budget exceeded" },
+        inner: file.as_file_mut(),
+        remaining: budget,
+    }));
     output.write_all(binding)?;
     output.write_all(&exec.pos().to_le_bytes())?;
     let mut decision = 0;
@@ -162,15 +209,18 @@ fn save(
     if rows.is_some_and(|r| r.source.hash.finalize() != r.expected) {
         return Err("Readout changed while saving decoder checkpoint".into());
     }
-    exec.write_prefill_state(&mut output, &|| check(control)).map_err(|e| e.to_string())?;
+    if !completed {
+        exec.write_prefill_state(&mut output, &|| check(control)).map_err(|e| e.to_string())?;
+    }
     output.stream.write_all(output.hash.finalize().as_bytes())?;
     output.flush()?;
     drop(output);
     file.as_file().sync_all()?;
     control.check()?;
+    let bytes = file.as_file().metadata()?.len();
     file.persist_noclobber(path)?;
     File::open(parent)?.sync_all()?;
-    Ok(())
+    Ok(bytes)
 }
 
 fn check(control: &ExecutionControl) -> misaka_palw_tir::TirResult<()> {
@@ -182,6 +232,7 @@ pub fn load<'a>(
     binding: &[u8],
     input_len: usize,
     generation_limit: Option<usize>,
+    completed: bool,
     width: u32,
     exec: DecoderSession<'a>,
     control: &ExecutionControl,
@@ -225,11 +276,90 @@ pub fn load<'a>(
         };
         consume(pos, entry, decision)?;
     }
-    let exec = exec.restore_prefill_state(count, &mut input, &|| check(control)).map_err(|e| e.to_string())?;
+    let exec =
+        if completed { exec } else { exec.restore_prefill_state(count, &mut input, &|| check(control)).map_err(|e| e.to_string())? };
     let mut digest = [0; 32];
     input.stream.read_exact(&mut digest)?;
     if digest != input.hash.finalize().as_bytes() || input.stream.read(&mut [0])? != 0 {
         return Err("decoder checkpoint checksum or length mismatch".into());
     }
     Ok(exec)
+}
+
+/// An exclusively used private directory. A committed record contains only
+/// replay material, so recovery never reserves a second copy of the finished KV.
+pub struct Batch {
+    dir: PathBuf,
+    _lease: File,
+    pub remaining: u64,
+}
+
+impl Batch {
+    pub fn open(dir: &Path, budget: u64, control: &ExecutionControl) -> Result<Self> {
+        let mut create = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            create.mode(0o700);
+        }
+        match create.create(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err("batch checkpoint path must be a directory".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = dir.metadata()?;
+            // The worker trusts cached numerical state. Another account must not be able to replace entries.
+            if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+                return Err("batch checkpoint directory must be owned by this user and writable only by its owner".into());
+            }
+        }
+        let lease = File::open(dir)?;
+        if !publication::lock(&lease)? {
+            return Err("batch checkpoint directory in use".into());
+        }
+        let marker = dir.join(".palw-record-cache-v1");
+        if !marker.try_exists()? {
+            if dir.read_dir()?.next().is_some() {
+                return Err("batch checkpoint directory must be empty on first use".into());
+            }
+            File::options().write(true).create_new(true).open(&marker)?.sync_all()?;
+            lease.sync_all()?;
+        }
+        if !marker.symlink_metadata()?.is_file() {
+            return Err("invalid batch cache marker".into());
+        }
+        let mut remaining = budget;
+        for entry in dir.read_dir()? {
+            control.check()?;
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or("unexpected file in batch checkpoint directory")?;
+            if name == ".palw-record-cache-v1" {
+                continue;
+            }
+            if !entry.file_type()?.is_file() {
+                return Err("unexpected entry in batch checkpoint directory".into());
+            }
+            if name.starts_with(".palw-batch-pending-") {
+                std::fs::remove_file(entry.path())?;
+                continue;
+            }
+            if !name.strip_suffix(".record").is_some_and(|s| s.len() == 128 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+                return Err("batch checkpoint directory must be dedicated to record files".into());
+            }
+            remaining = remaining.checked_sub(entry.metadata()?.len()).ok_or("batch checkpoint budget exceeded")?;
+        }
+        Ok(Self { dir: dir.to_owned(), _lease: lease, remaining })
+    }
+
+    pub fn location(&self, a: &Args, record: &serde_json::Value, ids: &[u32]) -> (PathBuf, Vec<u8>) {
+        let key = blake2b_simd::Params::new().key(b"PALW-local-completed-record-v1").hash(&binding(a, record, ids, true));
+        (self.dir.join(format!("{}.record", key.to_hex())), key.as_bytes().to_vec())
+    }
 }
