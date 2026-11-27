@@ -30,6 +30,8 @@ BMR1のBFT恒久廃止では対象モデルに拘束された該当資産を規�
 
 **P1の観測**。最終runのnode-build記録と実行ファイルのSHA-256は `2d64c414ecde2c9bc94e5c26300257d1c2eebb9e0ec51df470689a97a89b1c49` で一致した。11月25日11:29の3ピアの実ログは全てcap 30,000,000,000 bytes、安全余白300,000,000、再開余白600,000,000。peer 0/1/2の管理対象は順に11,289,186,304 / 11,335,229,440 / 11,238,834,176 bytes。ログのarchival向けpreset説明からarchivalモードは判定できない。既存のDAA 8602/8667のsettlement読取ではsafe frontier 7866。特定のpruning point候補をどの保持義務が止めたかは未特定。
 
+`d32bd71a8` はpruning候補の保留理由をログに記録する。状態・headerの読取失敗、資料保持、未決済EXEC予約、claim保持、frontier巻戻し限界、safe frontierを区別し、数値境界がある場合は候補hashと境界を出す。上記S3の過去ログには遡及しない。下記Step 1と同じcargo設定で `--lib palw_v2_the_pruning_ceiling_fails_closed_on_a_tip_it_cannot_read` を実行。既知の正常・破損・未初期化状態を検査する1件が0.24秒、終了コード0。同じビルドでモデル登録2件も9.11秒、終了コード0。文書検査は既知763件、新規0件。
+
 再現には作業ツリーのルートから以下を使う。
 
 ```sh
