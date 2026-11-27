@@ -45,5 +45,25 @@
   "same_environment_in_separate_process": true,
   "replay_dispatches": 9058,
   "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
-  "exit_code": 0
+  "exit_code": 0,
+  "host_environment_replay": {
+    "arguments": "RAYON_NUM_THREADS=3, same replay arguments with KV host/disk 65536/1048576 and --require-gpu",
+    "host_environment": {
+      "architecture": "aarch64",
+      "available_parallelism": 10,
+      "filesystem_devices": {
+        "artifact": 16777234,
+        "retention": null,
+        "temporary": 16777234
+      },
+      "os": "macos",
+      "os_page_cache_policy": "uncontrolled",
+      "rayon_threads": 3,
+      "thermal_state_after_execution": "nominal",
+      "thermal_state_before_open": "nominal"
+    },
+    "execution_ms": 4278,
+    "committed_gpu_kernels": 1841,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  }
 }

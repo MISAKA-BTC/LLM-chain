@@ -58,6 +58,19 @@ int tir_metal_available(void) {
     @synchronized([NSObject class]) { (void)once; return ensure() == 1; }
 }
 
+// This observation does not initialize the GPU or select a numerical backend.
+int tir_host_thermal_state(void) {
+    @autoreleasepool {
+        switch (NSProcessInfo.processInfo.thermalState) {
+            case NSProcessInfoThermalStateNominal: return 0;
+            case NSProcessInfoThermalStateFair: return 1;
+            case NSProcessInfoThermalStateSerious: return 2;
+            case NSProcessInfoThermalStateCritical: return 3;
+            default: return -1;
+        }
+    }
+}
+
 // Local provenance from the same device, options and source used by ensure().
 int tir_metal_environment(char name[256], char os_build[128], uint64_t *registry_id,
                           uint8_t flags[2], uint8_t source_sha256[CC_SHA256_DIGEST_LENGTH]) {

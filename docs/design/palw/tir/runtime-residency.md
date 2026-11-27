@@ -673,3 +673,21 @@ decoding after the first token averaged 0.210 tokens/s. The evidence
 retains all token IDs, their little-endian u32 digest and the final Readout.
 
 [Maximum-generation numerical replay](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)
+
+The final replay and trace reports record the operating system, architecture,
+available CPU parallelism and actual Rayon pool size. Darwin builds with the
+Metal bridge sample host thermal state before opening the artifact and after
+execution. The OS page cache is uncontrolled. On Unix the filesystem device
+IDs of the artifact, temporary directory and optional archive parent allow
+same-volume comparisons within the run. These IDs do not identify physical
+drives. [8B thermal and CPU pool observations](../../../evidence/palw/pgm1-qf1-runtime/metal-environment.json)
+
+In a `wgpu-projections` configuration, optional `device_budget_mib`
+caps the worker's separate GPU pool. Planning reports this cap and the
+worker workspace independently of the host reservation. The helper uses
+the smaller of the job cap and an inherited `MISAKA_TIR_GPU_POOL_BYTES`
+limit. Before dispatch, the parent checks that the helper reported a
+separate pool with sufficient capacity inside that limit. A unified
+adapter can run the worker with the separate-pool setting omitted.
+
+[Discrete wgpu configuration](examples/pgm1-discrete-runtime.toml) · [Unified Metal configuration](examples/pgm1-runtime.toml)

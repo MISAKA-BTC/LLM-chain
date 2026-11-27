@@ -43,6 +43,7 @@ pub(super) struct RuntimeConfig {
     pub host: NonZeroU64,
     pub weight: u64,
     pub device: Option<u64>,
+    pub projection_pool_limit: Option<NonZeroU64>,
     pub cache: Option<u64>,
     pub batch: NonZeroU32,
     pub kv: Option<(u64, u64)>,
@@ -89,11 +90,11 @@ impl RuntimeConfig {
             return Err("weight budget exceeds host budget".into());
         }
         match (backend, cfg.device_budget_mib) {
-            ("cpu", Some(_)) => return Err("CPU backend cannot use a device budget".into()),
+            ("cpu", Some(_)) if projection.is_none() => return Err("CPU backend cannot use a device budget".into()),
             ("metal" | "metal-gqa", None) => return Err("Metal backend requires a device budget".into()),
             _ => {}
         }
-        if cfg.device_budget_mib.is_some_and(|n| n.get() > host) {
+        if projection.is_none() && cfg.device_budget_mib.is_some_and(|n| n.get() > host) {
             return Err("shared Metal heap exceeds host budget".into());
         }
         let batch = cfg.prefill_chunk_positions.unwrap_or(NonZeroU32::MIN);
@@ -102,13 +103,24 @@ impl RuntimeConfig {
             (false, None, None) if batch.get() == 1 => None,
             _ => return Err("paged prefill requires KV spill with host and disk budgets".into()),
         };
+        let device_bytes = cfg.device_budget_mib.map(|n| bytes(n.get())).transpose()?;
+        let (device, projection_pool_limit) = if let Some((_, cap)) = &projection {
+            let required = misaka_palw_tir_exec::projection_process::worker_workspace_bytes(*cap)?;
+            if device_bytes.is_some_and(|limit| limit < required) {
+                return Err(format!("projection workspace requires {required} bytes, exceeds configured device budget").into());
+            }
+            (None, device_bytes.and_then(NonZeroU64::new))
+        } else {
+            (device_bytes, None)
+        };
         Ok(Self {
             backend,
             projection,
             gpu_required,
             host: NonZeroU64::new(bytes(host)?).unwrap(),
             weight: bytes(cfg.weight_budget_mib.get())?,
-            device: cfg.device_budget_mib.map(|n| bytes(n.get())).transpose()?,
+            device,
+            projection_pool_limit,
             cache: cfg.projection_cache_mib.map(bytes).transpose()?,
             batch,
             kv,
@@ -128,6 +140,7 @@ impl RuntimeConfig {
         }
         options.gpu_required = self.gpu_required;
         options.projection_helper = self.projection.as_ref().map(|(p, cap)| (p.as_path(), *cap));
+        options.projection_pool_limit = self.projection_pool_limit;
         options.kv = self.kv;
         options.host_bytes = Some(self.host);
         options.projection_cache = self.cache;

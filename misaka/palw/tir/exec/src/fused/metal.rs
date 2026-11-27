@@ -15,6 +15,21 @@
 use misaka_palw_tir::TirResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// Host thermal observation when the Darwin framework bridge is built.
+pub fn host_thermal_state() -> Option<&'static str> {
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    // SAFETY: the bridge returns a scalar and takes no pointers.
+    match unsafe { ffi::tir_host_thermal_state() } {
+        0 => Some("nominal"),
+        1 => Some("fair"),
+        2 => Some("serious"),
+        3 => Some("critical"),
+        _ => None,
+    }
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    None
+}
+
 mod self_test;
 pub use self_test::{MetalEnvironment, metal_environment, qf1_kernel_checks};
 
@@ -63,6 +78,7 @@ mod ffi {
         pub fn tir_metal_memory_stats(out: *mut u64);
         pub fn tir_metal_device_memory(out: *mut u64) -> i32;
         pub fn tir_metal_fit_rows(max_rows: u32, row_bytes: usize, common_bytes: usize, result_bytes: usize) -> u32;
+        pub fn tir_host_thermal_state() -> i32;
         pub fn tir_metal_available() -> i32;
         pub fn tir_metal_environment(
             name: *mut u8, os_build: *mut u8, registry_id: *mut u64, flags: *mut u8, source_sha256: *mut u8,

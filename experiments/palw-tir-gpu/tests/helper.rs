@@ -234,6 +234,34 @@ fn projection_startup_reports_an_invalid_pool_through_the_socket_protocol() {
 
 #[cfg(unix)]
 #[test]
+fn a_capped_worker_must_report_a_bounded_discrete_pool() {
+    use misaka_palw_tir_exec::{kernels::matmul::GpuProjectionKernel, projection_process::ProjectionProcess};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let dir = std::env::temp_dir().join(format!("pgm1-capped-worker-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let script = dir.join("worker");
+    fs::write(&script, b"#!/bin/sh\nprintf '%s' \"$MISAKA_TIR_GPU_POOL_BYTES\" > \"$0.limit\"\ncat \"$0.ready\"\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let requested = 128u64 << 20;
+    let effective = std::env::var("MISAKA_TIR_GPU_POOL_BYTES").ok().map(|n| n.parse::<u64>().unwrap().min(requested)).unwrap_or(requested);
+    for capacity in [None, Some(0), Some(512), Some(effective + 1), Some(effective)] {
+        let mut ready = b"PGMPRJ01".to_vec();
+        if let Some(size) = capacity {
+            ready = b"PGMPRJI1".to_vec();
+            ready.extend([0; 18]); // Five empty strings and two u32 adapter IDs.
+            ready.extend(size.to_le_bytes());
+        }
+        fs::write(dir.join("worker.ready"), ready).unwrap();
+        let process = ProjectionProcess::with_pool_limit(&script, 8.try_into().unwrap(), std::num::NonZeroU64::new(requested)).unwrap();
+        assert_eq!(process.check_ready().is_ok(), capacity == Some(effective) && effective >= (1 << 20) + 8 * 64);
+        assert_eq!(fs::read_to_string(dir.join("worker.limit")).unwrap(), effective.to_string());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn cancellation_reaps_a_worker_stalled_mid_reply() {
     use misaka_palw_tir::{TirError, TirErrorKind};
     use misaka_palw_tir_exec::{kernels::matmul::{GpuProjectionKernel, ProjectionKernel}, projection_process::ProjectionProcess};

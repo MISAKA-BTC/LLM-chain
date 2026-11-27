@@ -111,6 +111,7 @@ fn plan(
     if projection_tile.is_some() && misaka_palw_tir_exec::fused::metal::metal_enabled() {
         return Err("wgpu projection helper requires the cpu base backend".into());
     }
+    let worker_workspace = projection_tile.map(misaka_palw_tir_exec::projection_process::worker_workspace_bytes).transpose()?;
     let workspace = projection_tile.map(misaka_palw_tir_exec::projection_process::workspace_bytes).transpose()?.unwrap_or(0);
     let cache_limit = config.map_or(options.cache_limit, |c| c.cache);
     let batch = config.map(|c| c.batch).or(options.batch).map_or(1, |b| b.get());
@@ -218,6 +219,7 @@ fn plan(
             "spare_weight_bytes_before_composites":placement.spare_weight_bytes(budget),"projection_cache_bytes":placement.projection_cache_bytes,"weight_tile_bytes":placement.projection_tile_bytes,"executor_quote_bytes":tir_executor_storage_need_v1(&space,&exec,&ctx)?,
             "streamed_weight_and_kv_executor_quote_bytes":streamed,
             "trace_prefill_batch_host_bytes":batch_trace,"replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
+            "wgpu_worker_workspace_bytes":worker_workspace, "wgpu_projection_pool_limit_bytes":config.and_then(|c| c.projection_pool_limit),
             "wgpu_projection_workspace_bytes":workspace,"backend": if projection_tile.is_some() {"wgpu-projections"} else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
             "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
             "streamed_retained_execution_host_bytes": retained_execution,
@@ -242,6 +244,7 @@ struct RunOptions<'a> {
     timeout_ms: Option<u64>,
     progress_ms: Option<std::num::NonZeroU64>,
     metal_bytes: Option<u64>,
+    projection_pool_limit: Option<std::num::NonZeroU64>,
     projection_helper: Option<(&'a Path, std::num::NonZeroUsize)>,
     prefill_batch: Option<std::num::NonZeroU32>,
     projection_cache: Option<u64>,
@@ -382,6 +385,17 @@ fn storage_delta(start: Option<(u64, u64)>, end: Option<(u64, u64)>) -> Option<s
     Some(json!({"read_bytes": r1.checked_sub(r0)?, "write_bytes": w1.checked_sub(w0)?}))
 }
 
+/// A filesystem ID lets readers identify shared volumes on this host.
+fn filesystem_device(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|metadata| metadata.dev())
+    }
+    #[cfg(not(unix))]
+    { let _ = path; None }
+}
+
 fn metal_device_memory() -> Option<serde_json::Value> {
     let usage = misaka_palw_tir_exec::fused::metal::metal_device_memory()?;
     Some(json!({
@@ -453,7 +467,7 @@ fn replay(
     if projection_selected && (misaka_palw_tir_exec::fused::metal::metal_enabled() || options.metal_bytes.is_some()) {
         return Err("wgpu projection helper requires the cpu base backend".into());
     }
-    let provider = options.projection_helper.map(|(path, cap)| misaka_palw_tir_exec::projection_process::ProjectionProcess::new(path, cap)).transpose()?;
+    let provider = options.projection_helper.map(|(path, cap)| misaka_palw_tir_exec::projection_process::ProjectionProcess::with_pool_limit(path, cap, options.projection_pool_limit)).transpose()?;
     if options.gpu_required && !projection_selected && !misaka_palw_tir_exec::fused::metal::metal_enabled() {
         return Err("QF1 requires a GPU for this run".into());
     }
@@ -465,6 +479,7 @@ fn replay(
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
     let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool)?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
+    let thermal_start = misaka_palw_tir_exec::fused::metal::host_thermal_state();
     let io_start = process_storage_io();
     let start = std::time::Instant::now();
     let a = TirArtifactV1::open_with_residency(path, policy)?;
@@ -586,6 +601,7 @@ fn replay(
     };
     let exec_millis = exec_start.elapsed().as_millis();
     let io_end = process_storage_io();
+    let thermal_end = misaka_palw_tir_exec::fused::metal::host_thermal_state();
     let memory_end = process_memory::sample();
     let metal = misaka_palw_tir_exec::fused::metal::metal_buffer_stats();
     let (metal_launches, metal_fallbacks) = misaka_palw_tir_exec::fused::metal::metal_counts();
@@ -641,10 +657,22 @@ fn replay(
     });
     if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
     if let Some(p) = &provider {
+        report["wgpu_projection_pool_limit_bytes"] = json!(options.projection_pool_limit);
         report["wgpu_projection_transfers"] = projection_transfers(p);
         report["wgpu_worker_device"] = worker_device_info(p);
         report["wgpu_worker_memory"] = json!(p.observe_worker(process_memory::sample_pid));
     }
+    report["host_environment"] = json!({
+        "os": std::env::consts::OS, "architecture": std::env::consts::ARCH,
+        "available_parallelism": std::thread::available_parallelism().ok().map(|n| n.get()),
+        "rayon_threads": rayon::current_num_threads(),
+        "thermal_state_before_open": thermal_start, "thermal_state_after_execution": thermal_end,
+        "os_page_cache_policy": "uncontrolled",
+        "filesystem_devices": {
+            "artifact": filesystem_device(path), "temporary": filesystem_device(&std::env::temp_dir()),
+            "retention": options.retention.and_then(|(dir, _)| filesystem_device(dir))
+        }
+    });
     report["prompt_token_ids_root"] = json!(answer.prompt_token_ids_root.to_string());
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

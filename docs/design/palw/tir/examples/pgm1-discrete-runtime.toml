@@ -1,0 +1,10 @@
+schema = 1
+backend = "wgpu-projections"
+projection_helper = "../../../../../experiments/palw-tir-gpu/target/debug/palw-tir-gpu-helper"
+projection_tile_bytes = 1048576
+device_budget_mib = 128
+host_budget_mib = 2048
+weight_budget_mib = 64
+kv_ssd_spill = true
+kv_host_budget_mib = 1
+kv_disk_budget_mib = 2

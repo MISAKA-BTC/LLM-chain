@@ -3,7 +3,7 @@ use crate::kernels::matmul::{GpuProjectionKernel, ProjectionKernel};
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use std::{
     io::{self, Read, Write},
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -34,9 +34,20 @@ fn tile_limit(n: NonZeroUsize) -> io::Result<usize> {
     Ok(n.get())
 }
 
+/// Conservative worker workspace, covering packed weights, widened activations,
+/// outputs, upload/readback buffers and the fixed startup probes.
+pub fn worker_workspace_bytes(limit: NonZeroUsize) -> io::Result<u64> {
+    u64::try_from(limit.get())
+        .ok()
+        .and_then(|w| w.checked_mul(64))
+        .and_then(|n| n.checked_add(1 << 20))
+        .ok_or_else(|| io::Error::other("wgpu projection workspace overflow"))
+}
+
 /// Host and UMA tile allowance, including request and reply buffers on both sides.
 pub fn workspace_bytes(limit: NonZeroUsize) -> io::Result<u64> {
-    Ok(96 * tile_limit(limit)? as u64 + (1 << 20))
+    let tile = tile_limit(limit)? as u64;
+    Ok(worker_workspace_bytes(limit)? + 32 * tile)
 }
 
 // i8 and u8 have the same layout and every byte is valid for both types.
@@ -189,12 +200,33 @@ struct Connection {
 
 #[cfg(unix)]
 impl Connection {
-    fn start(path: &Path, cap: usize, check: &dyn Fn() -> TirResult<()>) -> io::Result<(Self, Option<WorkerDeviceInfo>)> {
+    fn start(
+        path: &Path,
+        cap: NonZeroUsize,
+        pool_limit: Option<NonZeroU64>,
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> io::Result<(Self, Option<WorkerDeviceInfo>)> {
         let (socket, remote) = UnixStream::pair()?;
         let timeout = Some(Duration::from_millis(50));
         socket.set_read_timeout(timeout)?;
         socket.set_write_timeout(timeout)?;
-        let child = Command::new(path)
+        let mut command = Command::new(path);
+        let pool_limit = if let Some(job) = pool_limit {
+            let pool_env = "MISAKA_TIR_GPU_POOL_BYTES";
+            let limit = match std::env::var_os(pool_env) {
+                Some(value) => value
+                    .to_str()
+                    .and_then(|v| v.parse::<NonZeroU64>().ok())
+                    .ok_or_else(|| io::Error::other("invalid inherited GPU pool limit"))?
+                    .min(job),
+                None => job,
+            };
+            command.env(pool_env, limit.to_string());
+            Some(limit)
+        } else {
+            None
+        };
+        let child = command
             .env(INFO_ENV, "1")
             .env(TIMING_ENV, "1")
             .args(["--projection-v1", &cap.to_string()])
@@ -213,10 +245,19 @@ impl Connection {
         if &ready == device_info::INFO_READY || &ready == TIMED_READY {
             connection.timing = &ready == TIMED_READY;
             let info = WorkerDeviceInfo::read(&mut channel)?;
+            if let Some(limit) = pool_limit {
+                let required = worker_workspace_bytes(cap)?;
+                if !info.separate_pool_bytes.is_some_and(|size| (required..=limit.get()).contains(&size)) {
+                    return Err(io::Error::other("worker did not confirm sufficient capacity within the discrete GPU pool limit"));
+                }
+            }
             return Ok((connection, Some(info)));
         }
         if &ready != READY {
             return Err(invalid());
+        }
+        if pool_limit.is_some() {
+            return Err(io::Error::other("discrete GPU pool limit requires a worker with adapter reporting"));
         }
         Ok((connection, None))
     }
@@ -310,6 +351,7 @@ impl SampledKernelTime {
 pub struct ProjectionProcess {
     path: PathBuf,
     cap: NonZeroUsize,
+    pool_limit: Option<NonZeroU64>,
     transfers: Mutex<ProjectionTransfers>,
     device_info: Mutex<Option<WorkerDeviceInfo>>,
     #[cfg(unix)]
@@ -357,6 +399,10 @@ impl ProjectionProcess {
     }
 
     pub fn new(path: &Path, cap: NonZeroUsize) -> io::Result<Self> {
+        Self::with_pool_limit(path, cap, None)
+    }
+
+    pub fn with_pool_limit(path: &Path, cap: NonZeroUsize, pool_limit: Option<NonZeroU64>) -> io::Result<Self> {
         #[cfg(not(unix))]
         return Err(io::Error::other("projection helper requires Unix sockets"));
         #[cfg(unix)]
@@ -365,6 +411,7 @@ impl ProjectionProcess {
             Ok(Self {
                 path: path.to_owned(),
                 cap,
+                pool_limit,
                 transfers: Mutex::default(),
                 device_info: Mutex::default(),
                 connection: Mutex::new(None),
@@ -394,7 +441,7 @@ impl GpuProjectionKernel for ProjectionProcess {
                 *slot = None;
             }
             *self.device_info.lock().unwrap() = None;
-            let (connection, info) = Connection::start(&self.path, self.cap.get(), check).map_err(transfer_error)?;
+            let (connection, info) = Connection::start(&self.path, self.cap, self.pool_limit, check).map_err(transfer_error)?;
             *self.device_info.lock().unwrap() = info;
             *slot = Some(connection);
             Ok(())

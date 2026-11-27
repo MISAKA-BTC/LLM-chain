@@ -73,8 +73,7 @@ impl misaka_palw_tir_exec::kernels::matmul::GpuProjectionKernel for ProjectionPr
         // widened activation (4K), result (8 rows), upload copies and mapped
         // readback (8 rows each). Include shared-device buffers on UMA and a
         // fixed allowance for the bounded startup probes and dispatch parameters.
-        (self.weight_tile_bytes.get() as u64).checked_mul(64).and_then(|n| n.checked_add(1 << 20))
-            .ok_or_else(|| "wgpu projection workspace overflow".into())
+        misaka_palw_tir_exec::projection_process::worker_workspace_bytes(self.weight_tile_bytes).map_err(|e| e.to_string())
     }
 }
 
