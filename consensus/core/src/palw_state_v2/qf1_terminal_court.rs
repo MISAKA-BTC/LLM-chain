@@ -63,6 +63,10 @@ impl NativeWireScanV1 for review::Action {
         }
     }
 }
+use crate::palw_tb1::mad2_admission::retirement;
+wire_struct!(crate::palw_bmr1::ReceiptScope; Hash64, u32, u64, u128);
+wire_struct!(retirement::Ballot; Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, u64, u64, crate::palw_bmr1::RetirementLotScope, MarketAmounts, crate::palw_bmr1::ReceiptScope);
+wire_struct!(retirement::Record; retirement::Ballot, [u8; 64], Hash64, u64);
 wire_struct!(review::Terms; review::Action, Hash64, Hash64, Hash64, Hash64, Option<Hash64>, u64, u64);
 wire_struct!(review::Record; review::Terms, Hash64);
 wire_struct!(Proposal; Hash64, Hash64, Hash64, ModelClass, ModelClass, Hash64, u64, u64, u64);
@@ -144,6 +148,14 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.strip_prefix(b"BMR1/retired-model/").is_some_and(|id| id.len() == 64) {
+        return retirement::Record::scan_native_wire_v1(frame);
+    }
+    if [b"BMR1/retired-root/".as_slice(), b"BMR1/cancelled-receipt/".as_slice()]
+        .iter().any(|prefix| key.strip_prefix(*prefix).is_some_and(|id| id.len() == 64))
+    {
+        return Hash64::scan_native_wire_v1(frame);
+    }
     if key.len() == 129 && key[0] == b'U' { return PalwBondKeyV2::scan_native_wire_v1(frame); }
     if key.len() == 133 && key[0] == b'f' { return super::bmr1::formula::Exposure::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'c' { return Hash64::scan_native_wire_v1(frame); }
