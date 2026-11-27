@@ -178,7 +178,6 @@ pub(super) struct Trace {
     archive: Option<archive::Writer>,
     buffered: Option<BodySpool>,
     spool_usage: Option<TraceSpoolUsage>,
-    pub(super) kv_spill: Option<super::KvSpillUsage>,
     stop_record: Vec<u8>,
     final_chunk_record: Vec<u8>,
     next: u64,
@@ -233,7 +232,6 @@ impl Trace {
             archive: None,
             buffered: None,
             spool_usage: None,
-            kv_spill: None,
             stop_record: Vec::new(),
             final_chunk_record: Vec::new(),
             next: 0,
@@ -489,7 +487,7 @@ impl Trace {
         Ok(LocalTrace {
             retained_generation,
             retained_files,
-            kv_spill: self.kv_spill,
+            kv_spill: answer.kv_spill,
             spool: self.spool_usage,
             answer,
             roots,
@@ -544,7 +542,7 @@ struct Observed<'a> {
 
 impl StepSink for Observed<'_> {
     fn check_execution(&self) -> TirResult<()> {
-        self.control.check().map_err(|e| TirError::new(TirErrorKind::Operand, e))?;
+        self.control.check_execution()?;
         self.inner.check_execution()
     }
     fn node(&mut self, _: &NodeValue<'_>) {

@@ -15,6 +15,7 @@ use kaspa_consensus_core::{
     palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
     palw_tir_step_v1::PalwTirStepSpaceV1,
 };
+use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use progress::Progress;
 pub use progress::{RunPhase, RunProgress};
 use std::sync::{
@@ -44,6 +45,10 @@ impl RunControl {
 
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn check_execution(&self) -> TirResult<()> {
+        self.check().map_err(|e| TirError::new(TirErrorKind::Operand, e))
     }
 
     fn check(&self) -> Result<(), &'static str> {
@@ -87,6 +92,8 @@ pub struct CpuRetry {
 }
 
 pub struct LocalAnswer {
+    /// KV spill file usage for this run, including any retried work.
+    pub kv_spill: Option<KvSpillUsage>,
     pub tokens: Vec<u32>,
     pub stop: Stop,
     pub processed_positions: u32,
@@ -182,7 +189,7 @@ impl<'a> LocalInstance<'a> {
 
     /// Bind a shared cancellation handle and optional local execution deadline.
     /// Observation is cooperative between committed node values, streamed projection tiles,
-    /// Fast64 CPU batches, Metal projection dispatches and batches of trace records. Pending
+    /// Fast64 CPU batches, Metal projection dispatches, KV spill pages and batches of trace records. Pending
     /// device commands and filesystem calls can outlast the deadline. The final cancellation
     /// check precedes manifest publication.
     pub fn with_run_control(mut self, control: RunControl) -> Self {
@@ -353,11 +360,14 @@ impl<'a> LocalInstance<'a> {
         if let Some(state) = verified_prefix {
             exec.import_state(state).map_err(|e| e.to_string())?;
         }
-        let mut pager = self
+        let pager = self
             .kv_spill
-            .map(|(host, disk)| crate::exec::kv_spill::KvSpill::open(&mut exec, len + limit - 1, host, disk))
-            .transpose()
-            .map_err(|e| e.to_string())?;
+            .map(|(host, disk)| {
+                crate::exec::kv_spill::KvSpill::open(&mut exec, len + limit - 1, host, disk, &|| self.control.check_execution())
+            })
+            .transpose();
+        self.control.check()?;
+        let mut pager = pager.map_err(|e| e.to_string())?;
         let mut token = last;
         progress.state.position_committed = exec.pos();
         if exec.pos() < len - 1 {
@@ -414,10 +424,16 @@ impl<'a> LocalInstance<'a> {
         progress.record(RunPhase::StopReadout);
         let stop = palw_qf1::stop_reason(len, &tokens, limit)?;
         let (z, chunks) = readout.finish(len, &tokens, limit)?;
-        let answer = LocalAnswer { tokens, stop, processed_positions: exec.pos(), cpu_retry: progress.state.cpu_retry, z };
+        let answer = LocalAnswer {
+            kv_spill: pager.map(|p| p.usage),
+            tokens,
+            stop,
+            processed_positions: exec.pos(),
+            cpu_retry: progress.state.cpu_retry,
+            z,
+        };
         if let Some(trace) = trace {
             progress.record(RunPhase::TraceRecords);
-            trace.kv_spill = pager.map(|p| p.usage);
             trace.resolve_length(self, answer.tokens.len() as u32, max_leaves)?;
             trace.end(&answer, &chunks)?;
             trace.seal_lease = lease;

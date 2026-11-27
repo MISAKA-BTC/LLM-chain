@@ -24,6 +24,10 @@ pub struct KvSpillUsage {
     pub read_bytes: u64,
     pub written_bytes: u64,
     pub verified_rows: u64,
+    /// Completed file-level read batches. One batch can require several underlying reads.
+    pub read_pages: u64,
+    /// Completed file-level write batches, including checkpoint import and tentative rows.
+    pub written_pages: u64,
 }
 
 pub(crate) struct KvSpill {
@@ -132,7 +136,17 @@ impl Placement {
 }
 
 impl KvSpill {
-    pub(crate) fn open(exec: &mut TirExecutor<'_>, positions: u32, host_budget: u64, disk_budget: u64) -> TirResult<Self> {
+    pub(crate) fn open(
+        exec: &mut TirExecutor<'_>,
+        positions: u32,
+        host_budget: u64,
+        disk_budget: u64,
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> TirResult<Self> {
+        check()?;
+        if exec.pos() > positions {
+            return Err(error("checkpoint outside reservation"));
+        }
         if exec.cell_occ.is_some() || exec.run.tail_rows != 0 {
             return Err(error("requires a complete QF1 executor without an auxiliary tail capture"));
         }
@@ -148,19 +162,36 @@ impl KvSpill {
             file,
             extents,
             by_occurrence,
-            usage: KvSpillUsage { capacity, allocated_file_bytes, read_bytes: 0, written_bytes: 0, verified_rows: 0 },
+            usage: KvSpillUsage {
+                capacity,
+                allocated_file_bytes,
+                read_bytes: 0,
+                written_bytes: 0,
+                verified_rows: 0,
+                read_pages: 0,
+                written_pages: 0,
+            },
         };
         for (k, e) in pager.extents.iter_mut().enumerate().filter(|(_, e)| e.row_bytes != 0) {
+            check()?;
             e.digests.try_reserve_exact(count).map_err(error)?;
             e.digests.resize(count, [0; 32]);
             let h = &mut exec.run.hist[k];
-            let first = exec.run.pos as usize - h.rows;
-            let data = bytes_mut(&mut h.data);
-            for n in 0..h.rows {
-                let at = (h.start + n) * e.row_bytes;
-                e.write(&mut pager.file, first + n, &data[at..at + e.row_bytes])?;
-                pager.usage.written_bytes += e.row_bytes as u64;
+            let mut first = exec.run.pos as usize - h.rows;
+            let bytes = bytes_mut(&mut h.data);
+            let live = &bytes[h.start * e.row_bytes..(h.start + h.rows) * e.row_bytes];
+            for page in live.chunks(e.page_bytes()) {
+                check()?;
+                e.write(&mut pager.file, first, page)?;
+                first += page.len() / e.row_bytes;
+                pager.usage.written_bytes += page.len() as u64;
+                pager.usage.written_pages += 1;
             }
+        }
+        // A failed migration leaves the caller's resident checkpoint usable.
+        check()?;
+        for (k, _) in pager.extents.iter().enumerate().filter(|(_, e)| e.row_bytes != 0) {
+            let h = &mut exec.run.hist[k];
             h.start = 0;
             h.data = Buf::empty(plan.instances[k].dtype);
         }
@@ -173,6 +204,7 @@ impl KvSpill {
         let result = (|| {
             for (occ, active) in self.by_occurrence.iter().take(to).enumerate() {
                 for &k in active {
+                    sink.check_execution()?;
                     let h = &mut exec.run.hist[k];
                     let e = &self.extents[k];
                     let first = pos.checked_sub(h.rows).ok_or_else(|| error("invalid logical history"))?;
@@ -185,17 +217,25 @@ impl KvSpill {
                     });
                     let data = &mut bytes_mut(&mut h.data)[..h.rows * e.row_bytes];
                     self.file.seek(SeekFrom::Start(e.offset + first as u64 * e.row_bytes as u64)).map_err(error)?;
-                    self.file.read_exact(data).map_err(error)?;
-                    self.usage.read_bytes += data.len() as u64;
-                    for (n, row) in data.chunks_exact(e.row_bytes).enumerate() {
-                        if digest(row) != e.digests[first + n] {
-                            return Err(error("history checksum mismatch"));
+                    let mut index = first;
+                    for page in data.chunks_mut(e.page_bytes()) {
+                        sink.check_execution()?;
+                        self.file.read_exact(page).map_err(error)?;
+                        self.usage.read_pages += 1;
+                        self.usage.read_bytes += page.len() as u64;
+                        for row in page.chunks_exact(e.row_bytes) {
+                            if digest(row) != e.digests[index] {
+                                return Err(error("history checksum mismatch"));
+                            }
+                            index += 1;
+                            self.usage.verified_rows += 1;
                         }
                     }
-                    self.usage.verified_rows += h.rows as u64;
                 }
+                sink.check_execution()?;
                 exec.run_occurrences(occ, occ + 1, sink)?;
                 for &k in active {
+                    sink.check_execution()?;
                     let h = &mut exec.run.hist[k];
                     let e = &mut self.extents[k];
                     if h.pending != 1 {
@@ -204,10 +244,11 @@ impl KvSpill {
                     let row = &bytes_mut(&mut h.data)[h.rows * e.row_bytes..(h.rows + 1) * e.row_bytes];
                     e.write(&mut self.file, pos, row)?;
                     self.usage.written_bytes += e.row_bytes as u64;
+                    self.usage.written_pages += 1;
                     h.data = Buf::empty(exec.plan.instances[k].dtype);
                 }
             }
-            Ok(())
+            sink.check_execution()
         })();
         if result.is_err() {
             for (k, h) in exec.run.hist.iter_mut().enumerate() {
@@ -221,11 +262,123 @@ impl KvSpill {
 }
 
 impl Extent {
-    fn write(&mut self, file: &mut File, pos: usize, row: &[u8]) -> TirResult<()> {
-        let tag = self.digests.get_mut(pos).ok_or_else(|| error("position outside reservation"))?;
-        file.seek(SeekFrom::Start(self.offset + pos as u64 * self.row_bytes as u64)).map_err(error)?;
-        file.write_all(row).map_err(error)?;
-        *tag = digest(row);
+    // A physical I/O page contains whole rows. A single large row remains indivisible.
+    fn page_bytes(&self) -> usize {
+        (256 * 1024 / self.row_bytes).clamp(1, 128) * self.row_bytes
+    }
+
+    fn write(&mut self, file: &mut File, first: usize, rows: &[u8]) -> TirResult<()> {
+        let count = rows.len() / self.row_bytes;
+        let tags = self
+            .digests
+            .get_mut(first..)
+            .and_then(|tail| tail.get_mut(..count))
+            .ok_or_else(|| error("position outside reservation"))?;
+        file.seek(SeekFrom::Start(self.offset + first as u64 * self.row_bytes as u64)).map_err(error)?;
+        file.write_all(rows).map_err(error)?;
+        for (tag, row) in tags.iter_mut().zip(rows.chunks_exact(self.row_bytes)) {
+            *tag = digest(row);
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NoSink, NodeValue, TirParams};
+    use misaka_palw_tir::{
+        DType, Ref, RunState, Tensor, TensorType,
+        builder::ProgramBuilder,
+        program::{HISTORY_BOUND_V1_SMALL, INPUT_POS},
+    };
+    use std::cell::Cell;
+
+    struct StopOnCheck(Cell<u32>);
+    impl StepSink for StopOnCheck {
+        fn check_execution(&self) -> TirResult<()> {
+            let left = self.0.get();
+            self.0.set(left.saturating_sub(1));
+            if left == 1 {
+                return Err(error("interrupted"));
+            }
+            Ok(())
+        }
+        fn node(&mut self, _: &NodeValue<'_>) {}
+    }
+
+    #[test]
+    fn checkpoint_import_and_long_window_reads_can_stop_at_page_boundaries() {
+        let mut p = ProgramBuilder::new(1, HISTORY_BOUND_V1_SMALL);
+        let state = p.hist_state("rows", DType::I32, &[1], 8192, false);
+        let mut pre = p.block("pre", vec![]);
+        let pos = pre.cast(Ref::Input(INPUT_POS), DType::I32);
+        let row = pre.reshape_fixed(pos, &[1]);
+        let rows = pre.hist_append(state, row);
+        let sum = pre.reduce_sum(rows, 0, DType::I64);
+        let sum = pre.clamp(sum, i32::MIN as i64, i32::MAX as i64, DType::I32);
+        let sum = pre.reshape_fixed(sum, &[1]);
+        let pre = pre.finish(&[sum]);
+        let mut post = p.block("post", vec![TensorType::fixed(DType::I32, &[1])]);
+        let value = post.reshape_fixed(Ref::CarryIn(0), &[1]);
+        let Ref::Node(logits) = post.commit(value) else { unreachable!() };
+        let post = post.finish(&[]);
+        let plan = TirPlan::compile(&p.finish(pre, vec![], post, logits)).unwrap();
+        let params = TirParams::new(&plan);
+        let mut exec = TirExecutor::new(&plan, &params).unwrap();
+        let mut reference = TirExecutor::new(&plan, &params).unwrap();
+        let mut checkpoint = RunState { pos: 8191, ..RunState::default() };
+        checkpoint
+            .hist
+            .insert((state, None), (0..8191).map(|i| Tensor { dtype: DType::I32, shape: vec![1], data: vec![i] }).collect());
+        exec.import_state(&checkpoint).unwrap();
+        reference.import_state(&checkpoint).unwrap();
+        reference.step(0, &mut NoSink).unwrap();
+
+        let cap = kv_spill_capacity(&plan, 8192).unwrap();
+        for stop in [4, 67] {
+            // during migration and directly before releasing resident state
+            let cancel = StopOnCheck(Cell::new(stop));
+            assert!(KvSpill::open(&mut exec, 8192, cap.host_payload_bytes, cap.disk_bytes, &|| cancel.check_execution()).is_err());
+            assert_eq!(exec.export_state(), checkpoint);
+        }
+        let mut spill = KvSpill::open(&mut exec, 8192, cap.host_payload_bytes, cap.disk_bytes, &|| Ok(())).unwrap();
+        assert_eq!(spill.usage.written_pages, 64);
+        let mut cancel = StopOnCheck(Cell::new(3));
+        assert!(spill.step(&mut exec, 0, &mut cancel, true).is_err());
+        assert_eq!(exec.pos(), 8191);
+        assert_eq!((spill.usage.read_pages, spill.usage.verified_rows), (1, 128));
+
+        // Damage the second page. None of this step's tentative work can publish.
+        let at = 128 * 4;
+        spill.file.seek(SeekFrom::Start(at)).unwrap();
+        spill.file.write_all(&[255; 4]).unwrap();
+        let err = spill.step(&mut exec, 0, &mut NoSink, true).unwrap_err();
+        assert!(err.msg.contains("history checksum mismatch"));
+        assert_eq!(exec.pos(), 8191);
+        spill.file.seek(SeekFrom::Start(at)).unwrap();
+        spill.file.write_all(&128i32.to_ne_bytes()).unwrap();
+        // Cancel at the publication boundary, after the tentative row was written.
+        struct StopAfterLogits {
+            post: u8,
+            seen: bool,
+        }
+        impl StepSink for StopAfterLogits {
+            fn node(&mut self, value: &NodeValue<'_>) {
+                self.seen |= value.block == self.post;
+            }
+            fn check_execution(&self) -> TirResult<()> {
+                if self.seen { Err(error("cancel after logits")) } else { Ok(()) }
+            }
+        }
+        let writes = spill.usage.written_pages;
+        let mut late = StopAfterLogits { post, seen: false };
+        assert!(spill.step(&mut exec, 0, &mut late, true).is_err());
+        assert_eq!(spill.usage.written_pages, writes + 1);
+        assert_eq!(exec.pos(), 8191);
+        spill.step(&mut exec, 0, &mut NoSink, true).unwrap();
+        assert_eq!(exec.pos(), 8192);
+        assert_eq!(exec.logits().1.to_i128s(), reference.logits().1.to_i128s());
+        assert_eq!(exec.logits().1.to_i128s(), vec![8191 * 8192 / 2]);
     }
 }

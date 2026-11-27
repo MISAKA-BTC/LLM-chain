@@ -326,6 +326,12 @@ fn replay(
             let _ = writeln!(io::stderr().lock(), "{row}");
         });
     }
+    let kv_io = |usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage| json!({
+        "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
+        "read_pages": usage.read_pages, "written_pages": usage.written_pages,
+        "disk_reserved_bytes": usage.capacity.disk_bytes, "allocated_file_bytes_at_reservation": usage.allocated_file_bytes,
+        "host_payload_quote_bytes": usage.capacity.host_payload_bytes
+    });
     let (answer, trace_result) = if trace {
         let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
         let run = match options.expected {
@@ -340,21 +346,12 @@ fn replay(
             return Err("local trace opening failed verification".into());
         }
         let spool = run.spool.as_ref();
-        let kv_io = run.kv_spill.map(|usage| {
-            json!({
-                "read_bytes": usage.read_bytes,
-                "written_bytes": usage.written_bytes,
-                "verified_rows": usage.verified_rows,
-                "disk_reserved_bytes": usage.capacity.disk_bytes, "allocated_file_bytes_at_reservation":usage.allocated_file_bytes,
-                "host_payload_quote_bytes": usage.capacity.host_payload_bytes
-            })
-        });
         let trace_result = json!({
             "retained_generation": run.retained_generation,
             "retained_files":run.retained_files.map(|u|json!({"logical_bytes":u.logical_bytes,"allocated_bytes_after_seal":u.allocated_bytes})),
             "trace_count": run.roots[3].count(),
             "attempt": kaspa_hashes::Hash::from_bytes([0;32]).to_string(),
-            "kv_io": kv_io,
+            "kv_io": run.kv_spill.map(kv_io),
             "complete_replay": options.expected.is_some(),
             "spool_allocated_file_bytes_at_reservation":spool.and_then(|s|s.allocated_file_bytes),
             "spool_reserved_bytes": spool.map(|s|s.reserved_bytes),
@@ -388,7 +385,7 @@ fn replay(
                 "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns
             })),
             "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
-            "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
+            "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
             "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
             "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
             "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
