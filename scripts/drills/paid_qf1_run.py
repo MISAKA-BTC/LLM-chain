@@ -204,6 +204,12 @@ def main(argv=None, advance=None):
         tip, _ = wait_state(clients[2], lambda row: row.get('workOwner') == row.get('attemptOwner') == claim, close, claim, work, attempt)
         rows = [from_state(c, tip, '--read-paid-qf1', close, claim, work, attempt) for c in clients]
         require(all(r == rows[0] for r in rows), 'peer Final state differs')
+        from tb1_resume_claim import accepted_certificates
+        certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile='fow1-paid-qf1-v1')
+        require(certificates['certificates'] is not None
+                and certificates['certificates']['execCertificate'] == built['certificate'],
+                'paid Final lacks the linked EXEC and PANEL certificates for this close')
+        save('certificates.json', certificates)
         save('result.json', {'genesis':genesis,'selectedChild':tip,'close':close,'slot':slot,'claim':claim,'work':work,
                              'attempt':attempt,'finalBlock':carrying,'state':rows[0]})
 

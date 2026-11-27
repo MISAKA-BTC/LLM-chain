@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 
 from check_moe3_award import AwaitingSettlement, observe
+from paid_legacy_duty import run_configured
 from paid_moe3_service import authorize
 from paid_moe3_source import capture, publish
 from protected_claim_observation import block_read, hash64, require
@@ -29,6 +30,7 @@ def pinned_turn(path, parent):
 
 def finish(paid, clients, reader, config, directory, ports, expected, advance, final):
     trial = paid.work / 'paid-final'
+    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_service')
     service = authorize(paid, clients, reader, config, advance)
     publish(trial / 'service-plan.json', service)
 
@@ -59,6 +61,7 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
     relay = submit(Namespace(block=signed, source=source, genesis=expected['genesisHash'],
                              params=expected['consensusParamsId'], ports=ports))
     publish(trial / 'relay.json', relay)
+    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation')
     close = json.loads((trial / 'close-submitted.json').read_text())['packet']
     packet = json.loads((trial / 'final-submitted.json').read_text())['packet']
     fields = Namespace(reader=reader, config=config, profile='fow1-paid-qf1-v1', ports=ports, claim=final['claim'],

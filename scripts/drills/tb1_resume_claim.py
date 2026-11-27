@@ -148,7 +148,7 @@ def replay_retained_attempt(generator, config, block_file, accepted, capture):
     return replay
 
 
-def accepted_certificates(clients, generator, config, work, sink, close):
+def accepted_certificates(clients, generator, config, work, sink, close, *, profile='tb1-short-v1'):
     # Pin one child header and independently compare its parent carriage on
     # all peers. The Rust reader reopens that carriage and derives its root.
     with NamedTemporaryFile(dir=work) as stream:
@@ -156,7 +156,7 @@ def accepted_certificates(clients, generator, config, work, sink, close):
         stream.flush()
         require(all(pinned_carriage(peer, sink) == state for peer in clients[1:]), 'certificate state disagreement')
         result = json.loads(subprocess.check_output([
-            generator, '--read-certificate-pair', config, 'tb1-short-v1', stream.name,
+            generator, '--read-certificate-pair', config, profile, stream.name,
             state['parent'], state['root'], close,
         ], timeout=45))
     blocks = [block_read(peer, sink) for peer in clients]

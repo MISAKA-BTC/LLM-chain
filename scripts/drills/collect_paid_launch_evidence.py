@@ -23,6 +23,9 @@ def collect(args):
     replay_cut = read(args.trial / 'final-before.json')
     service = read(args.trial / 'service-plan.json')
     funding = read(args.trial / 'funding-block.json')
+    certificates = read(args.trial / 'certificates.json')
+    require(certificates['execClose'] == final['close'] and certificates['sink'] == final['selectedChild']
+            and certificates['certificates']['execCertificate'] == packet['certificate'], 'TB1 certificate pair differs from Final')
     relay = read(args.relay)
     observation = read(args.settlement)
     ledger = read(args.stopped)
