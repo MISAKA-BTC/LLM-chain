@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
 pub enum VerificationRole {
     Panel,
+    /// Historical checkpoint role. New source reservations pay Panel assignments only.
     GateC,
 }
 
@@ -123,7 +124,7 @@ impl ReservationBook {
         let verification_plan = if let Some(assignments) = verification {
             let mut plan = BTreeMap::new();
             for &(role, recipient, amount) in assignments {
-                if plan.insert((role, recipient), amount).is_some() {
+                if role != VerificationRole::Panel || plan.insert((role, recipient), amount).is_some() {
                     return Err(ReservationError::VerificationPlanMismatch);
                 }
             }
@@ -182,5 +183,27 @@ impl ReservationBook {
         }
         self.rows.remove(&point.block);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moe3_restores_authenticated_gate_c_plan_from_an_old_source() {
+        let id = Hash64::from_u64_word;
+        let terms = SourceTerms {
+            source: id(1),
+            state_root: id(2),
+            coinbase: 100,
+            subsidy: 100,
+            weights: vec![(id(3), 1)],
+            verification_plan: Some(BTreeMap::from([((VerificationRole::GateC, id(4)), 5)])),
+        };
+        let bytes = borsh::to_vec(&terms).unwrap();
+        let mut book = ReservationBook::default();
+        book.restore_source(terms.source, terms.state_root, row_digest(&bytes), &bytes).unwrap();
+        assert_eq!(book.get(terms.source).unwrap().verification_plan(), terms.verification_plan.as_ref());
     }
 }

@@ -27457,7 +27457,8 @@ mod model_benefits {
         assert_eq!(book.reserve(&a, 101, &weights, Some(&[panel, panel])), Err(ErrKind::VerificationPlanMismatch));
         book.reserve(&a, 0, &weights, None).unwrap();
         assert!(book.get(source).is_none());
-        book.reserve(&a, 101, &weights, Some(&[panel, gate])).unwrap();
+        assert_eq!(book.reserve(&a, 101, &weights, Some(&[panel, gate])), Err(ErrKind::VerificationPlanMismatch));
+        book.reserve(&a, 101, &weights, Some(&[(VerificationRole::Panel, panel.1, 5)])).unwrap();
         let allocated = book.get(source).unwrap();
         let (digest, data) = allocated.checkpoint();
         let limits = QuoteLimits {
@@ -27473,7 +27474,7 @@ mod model_benefits {
         assert_eq!(allocated.quote_market(h64(77), &market, limits), Err(ErrKind::UnknownModel));
         let budget = allocated.allocation().models[&model];
         assert_eq!((allocated.allocation().verification, allocated.allocation().bft, budget.purchase(), budget.lp_leg()), (5, 5, 71, 20));
-        assert_eq!(allocated.verification_plan().unwrap()[&(gate.0, gate.1)], 3);
+        assert_eq!(allocated.verification_plan().unwrap()[&(panel.0, panel.1)], 5);
         assert_eq!(allocated.checkpoint(), (digest, data.clone()));
         assert_eq!(book.reserve(&a, 1, &[(h64(77), 1)], None), Err(ErrKind::SourceAlreadyAllocated));
         let mut cold = ReservationBook::default();
