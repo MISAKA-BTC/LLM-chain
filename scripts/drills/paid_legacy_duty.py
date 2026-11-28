@@ -160,6 +160,50 @@ def run(args, log, *, peers=None, advance=None, check=None):
             time.sleep(0.25)
 
 
+def resolve_final_change(paid, clients, config, directory, awarded_claim, index, request):
+    """Use a confirmed change output of this job's Final carrier for a later duty."""
+    from paid_qf1_run import published_ids
+    from rfc12_acceptance_observe import rfc12_state_value
+
+    require(type(index) is int and 11 <= index <= 13 and len(clients) == 3,
+            'expected three peers and a Final funding index from 11 to 13')
+    require(not {'fee_card', 'fee_point', 'fee_entry', 'fee_daa'}.intersection(request),
+            'Final change conflicts with explicit fee funding')
+    cap = request.get('fee_cap', paid.job['fee_cap'])
+    require(type(cap) is int and 0 < cap <= paid.job['fee_cap'], 'invalid Final change fee cap')
+    split = json.loads((config / 'paid/split.json').read_bytes())
+    final = json.loads((directory / 'result.json').read_bytes())
+    submitted = json.loads((directory / 'final-submitted.json').read_bytes())
+    packet = submitted['packet']
+    body = json.loads((directory / 'final-block.json').read_bytes())
+    require(final['claim'] == packet['result']['claim'] == awarded_claim and final['work'] == packet['result']['work']
+            and body['header']['hash'] == final['finalBlock'], 'different Final job or carrying block')
+    selected = clients[0].call('getBlock', dict(hash=final['finalBlock'], includeTransactions=False))['block']
+    require(selected['header'] == body['header'] and selected['verboseData']['isChainBlock'] is True,
+            'Final carrier is outside the selected history')
+    txs = packet['result']['transactions']
+    ids = published_ids(txs, body['transactions'])
+    require(len(txs) == 3 and all(ids) and ids == submitted['transactionIds'], 'different signed Final carriers')
+    previous = dict(transactionId=hash64(split['id']), index=index)
+    matches = [(tx, txid) for tx, txid in zip(txs, ids) if len(tx['inputs']) == 1 and tx['inputs'][0]['previousOutpoint'] == previous]
+    require(len(matches) == 1, 'expected one Final carrier for the allocated fee')
+    tx, txid = matches[0]
+    require(len(tx['outputs']) == 1, 'expected one Final change output')
+    change = tx['outputs'][0]
+    original = split['transaction']['outputs'][index]
+    require(change['scriptPublicKey'] == original['scriptPublicKey'] and 0 < change['value'] < original['value'],
+            'Final change differs from the drill payer')
+    point = f'{hash64(txid)}:0'
+    reads = [rfc12_state_value(c, [point]) for c in clients]
+    entry = reads[0]['pointStates'][point]
+    require(entry and entry['isCoinbase'] is False and entry['amount'] == change['value']
+            and entry['scriptPublicKey'] == change['scriptPublicKey'] and all(
+                r['virtualSelectedParent'] == reads[0]['virtualSelectedParent'] and r['pointStates'][point] == entry for r in reads),
+            'Final fee change is spent or differs across peers')
+    request.update(fee_card=4, fee_point=dict(transactionId=txid, index=0), fee_daa=entry['blockDaaScore'],
+                   fee_entry=dict(value=change['value'], scriptPublicKey=change['scriptPublicKey']), fee_cap=cap)
+
+
 def run_configured(paid, clients, reader, config, directory, advance, phase, awarded_claim, *, held_original=None):
     """Execute paid.job['legacy_duties'] under its existing host lease and controlled miner.
 
@@ -170,10 +214,15 @@ def run_configured(paid, clients, reader, config, directory, advance, phase, awa
     selected child for subsequent stopped-ledger checks. An attest duty in
     before_settlement_observation may set attest_held_original=true to use the
     normal producer's just-accepted held claim and original FPC1.
+    final_change may name one of the three original Final funding indices
+    (11 through 13) to pay from its accepted change, once per job.
     """
     import re
     duties = paid.job.get('legacy_duties', [])
     require(isinstance(duties, list) and len(duties) <= 16, 'at most 16 ordered legacy duties')
+    changes = [item['final_change'] for item in duties if 'final_change' in item]
+    require(all(type(i) is int and 11 <= i <= 13 for i in changes) and len(set(changes)) == len(changes),
+            'invalid or duplicate Final change allocation')
     names = set()
     for duty in duties:
         name = duty['name']
@@ -211,6 +260,8 @@ def run_configured(paid, clients, reader, config, directory, advance, phase, awa
             require(hash64(stage['claim']) != hash64(awarded_claim),
                     'the independent Court duty targets the paid award claim')
         request['stage'] = stage
+        if 'final_change' in duty:
+            resolve_final_change(paid, clients, config, directory, awarded_claim, duty['final_change'], request)
         stem = 'legacy-' + name
         request_file = directory / (stem + '-request.json')
         with request_file.open('x') as stream:
