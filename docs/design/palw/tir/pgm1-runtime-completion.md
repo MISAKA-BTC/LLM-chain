@@ -67,6 +67,8 @@ PALWTIR1 の再取り込みは同じファイルシステムで新しいファ�
 
 macOS で SmolLM2-135M と日本語 tiny Mixtral の変換プロセスを、chunk 書き込み中と PALWTIR1 組み立て中にそれぞれ SIGKILL した。4 回とも直前に使用できていた成果物を保持した。同じ保存先で再試行すると、終了した変換の一時領域を回収し、固定済み SHA-256 と一致するモデルを再生成した。共有ストアにあった別ファイルも保持した。Unix の回収処理は一時ディレクトリの識別子とロックを照合し、稼働中の変換を保護する。試験の対象はプロセスの強制終了で、電源断は未測定。[中断した段階・回収対象の論理バイト数・再生成結果](../../../evidence/palw/pgm1-common-runtime/import-recovery.json)・[再実行用コマンド](../../../../misaka/palw/tir/lower/tools/check_import_recovery.py)
 
+両モデルの `--keep-chunks` 取り込みでは、保存済みの 4 MiB チャンクの最終バイトを変更した。従来の再取り込みは同じ長さのチャンクを再使用して組み立てで失敗した。現行版は変換した重みと保存内容を小さなバッファで比較し、異なるチャンクを置き換える。再取り込みは SmolLM2 が 15.57 秒、Mixtral が 22.71 秒で完了し、両方とも元と同じ SHA-256 のモデルになった。組み立て時は、開いたチャンクの長さを照合してから最大 4 MiB の領域で読み、アドレスと一致したデータを書き出す。[取り込みの復旧試験](../../../evidence/palw/pgm1-common-runtime/import-recovery.json)
+
 `palw-tir-convert` の出力を `palw-tir-generate` で開き、重み予算を `--weight-budget-bytes`、Metal のバッファ予算を `--metal-buffer-bytes` で指定できる。予算はそれぞれ重みストアとデバイスバッファを対象にする。CPU の通常配置と予算付き配置は同じ推論処理を呼ぶ。`--integer-logits` は全語彙の整数 logits を位置順に i64 little-endian で書き出す。テンソル全体の f32 変換による差の消失を避け、失敗時は直前の完了ファイルを保持する。
 
 ```sh
