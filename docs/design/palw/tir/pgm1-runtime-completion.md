@@ -783,6 +783,8 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
   "$input_ids" "$producer_report" "$actual_length_plan" --replay "$verifier_report"
 ```
 
+モデルまで照合する場合は、検証者が手元の固定 artifact に対して `plan --authenticate --verify-answer-length` を実行し、その計画を参照検査器へ `--require-authenticated-plan` とともに渡す。生成・全面再実行それぞれの artifact root、class、tokenizer、local descriptor、inventory の葉数を計画の値と比較する。従来のヘッダーだけの容量計画を使った検査は `authenticated_plan_compared: false` と表示する。
+
 Panel は担当 claim の割当元から得た値を `--attempt HEX --ticket HEX` に指定できる。固定 target のある割当では `--fixed-target HEX` も渡す。参照実装は生成・再実行の両報告を割当値と照合し、33 バイト big-endian の閾値に対して `Ticket < target` を再計算する。実 QF1 8B の 1 入力・1 判断で四 Root と Ticket が一致し、Ticket と閾値が等しい場合は両者とも落選となった。提出者が閾値と勝敗を同時に変更した報告も拒否した。[割当値と全面再実行結果](../../../evidence/palw/pgm1-qf1-runtime/assigned-original-replay.json)
 
 8,192 入力・生成上限 1 の実 QF1 8B は、M1 Max で 1 トークンを生成し LIMIT で停止した。実行時間は 7 時間 1 分 45 秒、うち Merkle 封印は 85.45 秒。実行時のホスト予約ピークは 3,523,695,396 バイトで、KV ファイルの実割当は 1,207,959,552 バイト。参照 codec で入力・回答・Readout の三つの Root と Ticket が一致し、TRACE 142,084,566 件は実長からの計画と一致した。TRACE Root 自体の別プロセス再実行との一致は引き続き確認する。[8,192 入力の実測](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json)

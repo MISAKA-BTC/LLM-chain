@@ -32,7 +32,25 @@ def check_assignment(trace, attempt, ticket, expected_attempt, expected_ticket, 
         require(str(theta) == decimal and trace["ticket_meets_target"] is q.is_winner(ticket, theta), "Ticket comparison")
 
 
-def check_report(report, prompt, geometry, *, expected_attempt=None, expected_ticket=None, fixed_target=None):
+def check_plan_instance(report, geometry, required):
+    authenticated = geometry.get("payload_authenticated", False)
+    require(type(authenticated) is bool and authenticated == ("authenticated_instance" in geometry),
+            "inconsistent plan authentication fields")
+    if not authenticated:
+        require(not required, "expected a payload-authenticated plan")
+        return False
+    identity = geometry["authenticated_instance"]
+    for key in ("artifact_root", "class", "tokenizer", "local_descriptor"):
+        expected = identity[key]
+        require(isinstance(expected, str) and len(expected) == 128 and bytes.fromhex(expected).hex() == expected
+                and report[key] == expected, f"authenticated plan differs at {key}")
+    leaves = q.uint(identity["inventory_leaves"], 64)
+    require(leaves > 0 and leaves == q.uint(report["inventory_leaves"], 64), "authenticated plan differs at inventory_leaves")
+    return True
+
+
+def check_report(report, prompt, geometry, *, expected_attempt=None, expected_ticket=None, fixed_target=None, require_authenticated_plan=False):
+    plan_bound = check_plan_instance(report, geometry, require_authenticated_plan)
     trace = report["trace"]
     answer = report["output_ids"]
     steps = len(answer)
@@ -62,7 +80,7 @@ def check_report(report, prompt, geometry, *, expected_attempt=None, expected_ti
     encoded = trace["ticket"]
     require(isinstance(encoded, list) and len(encoded) == 32 and ticket == bytes(q.uint(v, 8) for v in encoded), "Ticket")
     check_assignment(trace, attempt, ticket, expected_attempt, expected_ticket, fixed_target)
-    return {"input_positions": len(prompt), "answer_count": steps, "stop": report["stop"],
+    return {"authenticated_plan_compared": plan_bound, "input_positions": len(prompt), "answer_count": steps, "stop": report["stop"],
             "processed_positions": schedule["processed_positions"], "readout_chunks": chunks,
             "planned_body_tiles": verify["body_tiles"], "trace_count": trace_count,
             "roots": trace["roots"], "ticket_hex": ticket.hex()}
@@ -77,15 +95,16 @@ def main():
     parser.add_argument("--attempt", help="independently assigned 32-byte attempt in hex")
     parser.add_argument("--ticket", help="expected 32-byte Original Ticket in hex")
     parser.add_argument("--fixed-target", help="independently assigned 33-byte big-endian target in hex")
+    parser.add_argument("--require-authenticated-plan", action="store_true", help="require model identity from a plan made with --authenticate")
     args = parser.parse_args()
     pins = dict(expected_attempt=args.attempt, expected_ticket=args.ticket, fixed_target=args.fixed_target)
     prompt, original, plan = (json.loads(path.read_bytes()) for path in (args.prompt, args.original, args.plan))
     require(original["trace"]["complete_replay"] is False, "expected producer report")
-    result = check_report(original, prompt, plan, **pins)
+    result = check_report(original, prompt, plan, require_authenticated_plan=args.require_authenticated_plan, **pins)
     if args.replay:
         replay = json.loads(args.replay.read_bytes())
         require(replay["trace"]["complete_replay"] is True, "expected full Original replay")
-        require(result == check_report(replay, prompt, plan, **pins), "different replay commitments")
+        require(result == check_report(replay, prompt, plan, require_authenticated_plan=args.require_authenticated_plan, **pins), "different replay commitments")
         for key in ("artifact_root", "class", "local_descriptor", "layout_digest", "graph_ir_root",
                     "tokenizer", "output_ids", "readout_z"):
             require(original[key] == replay[key], f"replay differs at {key}")

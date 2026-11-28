@@ -11,7 +11,7 @@ import sys
 
 sys.dont_write_bytecode = True
 import qf1_reference as q
-from check_runtime_original import check_assignment
+from check_runtime_original import check_assignment, check_plan_instance
 
 HERE = Path(__file__).resolve().parent
 
@@ -150,6 +150,16 @@ def main() -> int:
              lambda: check_assignment(leading_zero, bytes(32), t, None, None, None))
     rejected("wrong assigned attempt", lambda: check_assignment(exact, bytes(32), t, "ff" * 32, pins[1], pins[2]))
     rejected("wrong assigned Ticket", lambda: check_assignment(exact, bytes(32), t, pins[0], "00" * 32, pins[2]))
+    model = {key: (bytes([i + 1]) * 64).hex()
+             for i, key in enumerate(("artifact_root", "class", "tokenizer", "local_descriptor"))}
+    model["inventory_leaves"] = 1
+    plan = {"payload_authenticated": True, "authenticated_instance": model}
+    check("authenticated plan matches report", check_plan_instance(model, plan, True))
+    for key in model:
+        changed = dict(model, **{key: True if key == "inventory_leaves" else "00" * 64})
+        rejected(f"authenticated plan pins {key}", lambda: check_plan_instance(changed, plan, False))
+    rejected("header-only plan under strict policy", lambda: check_plan_instance(model, {}, True))
+    rejected("plan with orphan identity", lambda: check_plan_instance(model, {"authenticated_instance": model}, False))
     check("attempt context is length-delimited", q.attempt(b"ab", b"c") != q.attempt(b"a", b"bc"))
 
     vectors = json.loads((HERE / "conformance-vectors.json").read_text())
