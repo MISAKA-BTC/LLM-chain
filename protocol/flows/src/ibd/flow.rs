@@ -2249,7 +2249,9 @@ impl IbdFlow {
             .enqueue(make_message!(Payload::RequestPruningPointAndItsAnticone, RequestPruningPointAndItsAnticoneMessage {}))
             .await?;
         // First, all pruning points up to the last are sent
+        info!("IBD awaiting pruning point history");
         let msg = dequeue_with_timeout!(self.incoming_route, Payload::PruningPoints)?;
+        info!("IBD received pruning point history");
         let pruning_points: PruningPointsList = Versioned(self.header_format, msg).try_into()?;
 
         if pruning_points.is_empty() || pruning_points.last().unwrap().hash != proof_pruning_point {
@@ -2296,16 +2298,20 @@ impl IbdFlow {
         // point and its anticone.
         // The latter, the trusted data entries, each represent a block (with daa) from the anticone of the pruning point
         // (including the PP itself), alongside indexing denoting the respective metadata headers or ghostdag data
+        info!("IBD awaiting pruning trusted data");
         let msg = dequeue_with_timeout!(self.incoming_route, Payload::TrustedData)?;
+        info!("IBD received pruning trusted data");
         let pkg: TrustedDataPackage = Versioned(self.header_format, msg).try_into()?;
         debug!("received trusted data with {} daa entries and {} ghostdag entries", pkg.daa_window.len(), pkg.ghostdag_window.len());
 
         let mut entry_stream = TrustedEntryStream::new(&self.router, &mut self.incoming_route, self.header_format);
         // The first entry of the trusted data is the pruning point itself.
+        info!("IBD awaiting first pruning trusted entry");
         let Some(pruning_point_entry) = entry_stream.next().await? else {
             return Err(ProtocolError::Other("got `done` message before receiving the pruning point"));
         };
 
+        info!("IBD received first pruning trusted entry");
         if pruning_point_entry.block.hash() != proof_pruning_point {
             return Err(ProtocolError::Other("the proof pruning point is not equal to the expected trusted entry"));
         }
