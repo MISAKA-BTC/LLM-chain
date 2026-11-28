@@ -1511,7 +1511,22 @@
     ],
     "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57",
     "trace_count": 20334597,
-    "scratch_file_bytes": 150994944
+    "scratch_file_bytes": 150994944,
+    "authenticated_plan_check": {
+      "plan_sha256": "0a323a88fc61d8d48a883e0f3eb2d08056c96151e66cd4ffb4823bc0fd8f3e40",
+      "planner_sha256": "48bfe11f717f0dd247bb09cfce31e82921c70f3d2e31f648f215a86a0d1eb981",
+      "producer_report_sha256": "5d1d55fba024b12e66996bbc23f4477b0ca4ea87e509cf8b08d408ea7774490f",
+      "replay_report_sha256": "411c300f5f85511e043afcffd685f37b5f307339957aff2f03d9b060b5bbca4c",
+      "instance": {
+        "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+        "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+        "inventory_leaves": 1721967,
+        "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+        "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5"
+      },
+      "full_replay_compared": true,
+      "authenticated_plan_compared": true
+    }
   },
   "model_free_token_export": {
     "cases": [
