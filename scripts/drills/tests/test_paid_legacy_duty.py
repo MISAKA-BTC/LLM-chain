@@ -13,7 +13,7 @@ import paid_legacy_duty as duty
 
 
 class LegacyAttestorDraw(unittest.TestCase):
-    def drive(self, allowed, max_blocks=4, observed_owner=None):
+    def drive(self, allowed, max_blocks=4, observed_owner=None, observed_parent=None):
         claim, txid = 'e' * 128, 'f' * 128
         signer = dict(verifier='b' * 128, model='c' * 128, owner='d' * 128, fundingBond=f"({'a' * 128}, 7)")
         height = 1
@@ -37,7 +37,8 @@ class LegacyAttestorDraw(unittest.TestCase):
                 self.assertEqual(fields, [claim, '2'])
                 lot = dict(signer, owner=observed_owner or signer['owner'], held=True, claim=claim, remainingSompi=31,
                            index=1, sequence=1, liabilityUntilDaa=None)
-                return None, dict(claim=claim, present=True, unspent=1, drawn=True, attested=True, positiveAttestation=True,
+                self.assertEqual(tip, 'b' * 128)
+                return dict(parent=observed_parent or 'a' * 128), dict(claim=claim, present=True, unspent=1, drawn=True, attested=True, positiveAttestation=True,
                                   gateCLot=lot, gateCLotSompi=31, attestorLockSompi=31, reserved=False, collectedSompi=0)
             return None, dict(present=True, voided=False, certificationClosed=False, drawResolved=height == 2,
                               final=height == 2, availableAttestorCards=[2] if height == 2 else [])
@@ -51,7 +52,7 @@ class LegacyAttestorDraw(unittest.TestCase):
             for name, mock in [
                     ('read_state', Mock(side_effect=read_state)),
                     ('block_read', Mock(side_effect=lambda *args: {'header': {'blueScore': height}})),
-                    ('chain_read', Mock(return_value={'acceptedTransactionIds': [
+                    ('chain_read', Mock(side_effect=lambda *args, tip: {'addedChainBlockHashes': ['a' * 128, 'b' * 128, tip], 'acceptedTransactionIds': [
                         {'acceptingBlockHash': 'a' * 128, 'acceptedTransactionIds': [txid]}]}))]:
                 stack.enter_context(patch.object(duty, name, mock))
             stack.enter_context(patch.object(duty.subprocess, 'check_output', return_value=b'{"genesis":"test"}'))
@@ -61,6 +62,11 @@ class LegacyAttestorDraw(unittest.TestCase):
 
     def test_waits_and_signs_with_selected_authorized_card(self):
         self.assertEqual(self.drive([1, 2])['card'], 2)
+
+    def test_opens_acceptance_at_its_immediate_selected_child_after_tip_advances(self):
+        self.assertEqual(self.drive([2])['selectedChild'], 'b' * 128)
+        with self.assertRaisesRegex(ValueError, 'accepting parent'):
+            self.drive([2], observed_parent='c' * 128)
 
     def test_rejects_collateral_from_another_owner(self):
         with self.assertRaisesRegex(ValueError, 'Gate C collateral differs'):

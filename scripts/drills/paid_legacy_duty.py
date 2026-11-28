@@ -124,29 +124,39 @@ def run(args, log, *, peers=None, advance=None, check=None):
             if tip != previous:
                 path = chain_read(peers[0], before, args.max_blocks, tip=tip)
                 accepted = [r['acceptingBlockHash'] for r in path['acceptedTransactionIds'] if txid in r['acceptedTransactionIds']]
-                if accepted:
-                    require(len(accepted) == 1, 'multiple accepting blocks')
+                require(len(accepted) <= 1, 'multiple accepting blocks')
+                committed_duty = role in ('attest', 'prosecute')
+                if accepted and (not committed_duty or tip != accepted[0]):
                     for peer in peers[1:]:
                         remote = chain_read(peer, before, args.max_blocks, tip=tip)
                         require(remote == path, 'peer acceptance differs')
-                    _, state = read_state(args, peers, tip, '--read-legacy-duty', [claim, str(card)])
+                    # PALW commits a selected parent's state in its child's header.
+                    # A later tip can include another Court action on the same claim.
+                    observation = tip
+                    if committed_duty:
+                        chain = path['addedChainBlockHashes']
+                        require(accepted[0] in chain, 'acceptance is outside the selected path')
+                        position = chain.index(accepted[0]) + 1
+                        require(position < len(chain), 'missing selected child of the accepting block')
+                        observation = chain[position]
+                    capture, state = read_state(args, peers, observation, '--read-legacy-duty', [claim, str(card)])
+                    if committed_duty:
+                        require(capture['parent'] == accepted[0], 'duty receipt does not open its accepting parent')
                     done = {'open': state['present'] and (state['unspent'] or 0) > 0,
                             'attest': state['attested'] and (state['gateCLotSompi'] or 0) > 0,
                             'reserve': state['reserved'], 'prosecute': (state['collectedSompi'] or 0) > 0}[role]
-                    # The carriage in the accepting header describes its parent. A child
-                    # must commit the acceptance before a missing conviction is conclusive.
-                    if role == 'prosecute' and tip != accepted[0]:
+                    if role == 'prosecute':
                         require(done and state['courtCollection'] is not None,
                                 'accepted Court carrier did not produce the first funded conviction')
-                    if role == 'attest' and done:
+                    if role == 'attest':
                         lot = state['gateCLot']
-                        require(state['positiveAttestation'] and state['drawn'] and state['claim'] == claim
+                        require(done and state['positiveAttestation'] and state['drawn'] and state['claim'] == claim
                                 and lot and lot['held'] is True and lot['claim'] == claim
                                 and lot['remainingSompi'] == state['gateCLotSompi'] == state['attestorLockSompi']
                                 and all(lot[k] == built[k] for k in ('verifier', 'model', 'owner', 'fundingBond')),
                                 'accepted attestation or Gate C collateral differs from the signed job and selected verifier')
-                    if done and (role not in ('prosecute', 'attest') or tip != accepted[0]):
-                        result = dict(stage=role, genesis=genesis, accepted=accepted[0], selectedChild=tip, claim=claim, card=card, state=state, submitted=txid)
+                    if done:
+                        result = dict(stage=role, genesis=genesis, accepted=accepted[0], selectedChild=observation, claim=claim, card=card, state=state, submitted=txid)
                         if role == 'open':
                             result['material'] = str(Path(stage['material_dir']) / (claim + '.material'))
                         record(**result)
