@@ -67,6 +67,24 @@ pub fn dns_bft_walk_blue_score_v1(gate: &DnsBftGateV1, dns: &DnsParams) -> Optio
     dns.stake_score_window_blue_score.checked_add(dns_bft_evidence_window_blue_score_v1(gate, dns)?)
 }
 
+/// Set the inactivity and re-entry clocks when assembling the isolated fast paid genesis.
+/// Their 126:5 ratio follows the original 5,040/200 schedule. The complete evidence
+/// walk is 1,082 blue score at the two-minute cadence, within the private pruning depth.
+#[cfg(feature = "private-integration-config")]
+pub fn configure_private_paid_fast_dns(params: &mut crate::config::params::Params) -> Result<(), &'static str> {
+    if !params.has_private_paid_qf1_fast_genesis() {
+        return Err("short DNS clocks require the isolated fast paid genesis");
+    }
+    let dns = params.dns_params.as_ref().ok_or("fast paid genesis requires DNS parameters")?;
+    let original = params.dns_bft_gate.ok_or("fast paid genesis requires its DNS BFT gate")?;
+    let gate = DnsBftGateV1 { t_leak_daa: 1_008, reentry_final_depth_daa: 40, ..original };
+    if dns_bft_walk_blue_score_v1(&gate, dns) != Some(1_082) {
+        return Err("fast paid DNS evidence walk differs from its fixed genesis schedule");
+    }
+    params.dns_bft_gate = Some(gate);
+    Ok(())
+}
+
 /// **The strict BFT quorum: `3·signed > 2·total`, with `total > 0`.**
 ///
 /// Exactly two thirds is not a quorum. `signed` is clamped to `total`, so an over-count cannot
