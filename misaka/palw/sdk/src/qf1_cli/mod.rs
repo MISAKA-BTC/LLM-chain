@@ -50,9 +50,12 @@ fn pack(inventory: &Path, dest: &Path, output_budget: Option<u64>) -> Result<()>
     if let Some(budget) = output_budget && file_bytes > budget {
         return Err(format!("QF1 model output requires {file_bytes} bytes, budget {budget}").into());
     }
+    // Reclaim interrupted imports for this destination before counting free space.
+    let name = dest.file_name().ok_or("missing QF1 output file name")?;
+    let stage = misaka_palw_tir_lower::leased_stage::create(parent, name, misaka_palw_tir_lower::leased_stage::Purpose::Import)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     misaka_palw_tir_exec::node::qf1::check_storage(0, Some((parent, file_bytes)))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(stage.path())?;
     tmp.write_all(PALW_TIR_CONTAINER_MAGIC_V1)?;
     tmp.write_all(&header.version.to_le_bytes())?;
     tmp.write_all(&u32::try_from(hb.len())?.to_le_bytes())?;

@@ -69,5 +69,14 @@
       "committed_gpu_kernels": 7215,
       "job_elapsed_ms": 65632
     }
+  },
+  "interrupted_pack_retry": {
+    "staged_allocated_bytes_before_kill": 8421376,
+    "killed_exit_status": -9,
+    "active_writer_survived_retry": true,
+    "reclaimed_dead_stage": true,
+    "retry_stderr": "Error: \"missing, duplicate or unexpected tensor\"",
+    "visible_output_after_interrupt": false,
+    "entries_after_final_eof": 0
   }
 }

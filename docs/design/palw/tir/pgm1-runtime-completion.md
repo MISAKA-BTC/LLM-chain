@@ -223,6 +223,8 @@ QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読�
 
 同じ固定整数入力を通常の `pack` に渡した試験では、8,833,559,232 B の PALWTIR1 ファイルを 89.64 秒で生成・保存した。ピーク RSS は 38,993,920 B で、SHA-256 は既存 artifact と一致した。新しいファイルを別の Metal Panel で開き、2 入力・3 判断の生成 ID、76,922 葉の TRACE を含む四 Root、割当 Ticket が一致した。出力ファイルの上限は `pack <inventory.json> <new.palwtir> --output-budget-bytes N` で指定できる。macOS と Linux では書き込み前に出力先ボリュームの空き容量も確認する。[保存と独立 Panel の検査記録](../../../evidence/palw/pgm1-qf1-runtime/streamed-parent-pack.json)
 
+Unix で同じ出力先への取り込みを再試行すると、前回のプロセスが残した未公開ファイルを空き容量の判定前に回収する。2 プロセスが同じ出力先に書いている途中で一方を強制終了した試験では、再試行によって終了側の 8,421,376 B の作業領域を回収し、実行中の側は入力を受け続けた。入力を途中で閉じた後、出力先と作業ディレクトリにファイルは残らなかった。
+
 残差スケールを生成する `pack-tiles` にも重み予算と共有ホスト予算を指定できる。実 QF1 8B では親重み配置に 17,013,032 B、生成する表・最大テンソルの複製・出力バッファに 2,705,960 B を予約し、重みの全体読み込み 0 回で 1,684,480 B のセクションを再生成した。SHA-256 と class・descriptor・inventory が参照値に一致した。重みまたはホストの枠が 1 B 小さい場合と、全枠を別プロセスが使用中の場合は出力前に終了した。予約ピーク 19,718,992 B は管理対象のバッファの値である。[予算境界と競合試験](../../../evidence/palw/pgm1-qf1-runtime/shared-host-model-preparation.json)
 
 モデル準備の `full-tiles` と `export-tiles` は `--host-budget-bytes` と `--host-pool-dir` でホスト予約を共有する。実 QF1 8B で重み 64 MiB と転送用 64 KiB を予約し、8,835,229,568 B の出力は参照 SHA-256 に一致した。識別子の再計算でも予約ピークは 67,174,400 B で、class ID・inventory root・Court 資料のサイズ集計が参照値に一致した。ホスト上限が 1 B 少ない場合は書き出し前に拒否し、同時に起動した別プロセスも空きを超える重みを確保できなかった。両プロセスの終了後に共有台帳の予約が解放された。ホスト予約は管理対象の重みと作業バッファについての値で、プロセス全体の RSS は別の測定値である。[各コマンドの設定と結果](../../../evidence/palw/pgm1-qf1-runtime/shared-host-model-preparation.json)
