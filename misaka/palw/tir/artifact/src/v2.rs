@@ -38,7 +38,7 @@ use misaka_palw_tir::pipeline::{PipelineParams, TirPipelineV1};
 use misaka_palw_tir::program_v2::TirProgramV2;
 use misaka_palw_tir::{DType, ParamSource, Tensor, TirProgramV1};
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const PALW_TIR_CONTAINER_MAGIC_V2: &[u8; 8] = b"PALWTIR2";
@@ -183,7 +183,7 @@ pub fn write_container_v2(
 /// each fetch reads the instance from the file (the page cache makes repeated positions cheap).
 #[derive(Debug)]
 pub struct PalwTirContainerProgramV2 {
-    path: PathBuf,
+    file: std::sync::Arc<super::TensorFile>,
     decls: Vec<(DType, Vec<usize>)>,
     index: BTreeMap<(u16, Option<u16>), (u64, u64)>,
 }
@@ -197,11 +197,7 @@ impl PalwTirContainerProgramV2 {
     /// One instance's bytes, read from the file.
     pub fn read_tensor_bytes(&self, param: u16, layer: Option<u16>) -> Result<Vec<u8>> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
-        let mut f = std::fs::File::open(&self.path)?;
-        f.seek(SeekFrom::Start(off))?;
-        let mut v = vec![0u8; len as usize];
-        f.read_exact(&mut v)?;
-        Ok(v)
+        self.file.read(off, len)
     }
 
     /// One instance as the evaluator's tensor.
@@ -232,7 +228,7 @@ pub struct PalwTirContainerV2 {
 impl PalwTirContainerV2 {
     /// Read and check the header (no tensor is read).
     pub fn open(path: &Path) -> Result<Self> {
-        let mut f = std::fs::File::open(path)?;
+        let mut f = crate::open_artifact_file(path)?;
         let file_len = f.metadata()?.len();
         let mut prefix = [0u8; PREFIX as usize];
         f.read_exact(&mut prefix).map_err(|_| PalwTirContainerError::Magic)?;
@@ -268,10 +264,11 @@ impl PalwTirContainerV2 {
             return Err(PalwTirContainerError::Table("the tensors are not the programs' param instances in inventory order".into()));
         }
         let views: Vec<TirProgramV1> = programs.iter().map(param_view_v2).collect();
+        let file = std::sync::Arc::new(super::TensorFile::new(f));
         let mut sources: Vec<PalwTirContainerProgramV2> = views
             .iter()
             .map(|v| PalwTirContainerProgramV2 {
-                path: path.to_path_buf(),
+                file: file.clone(),
                 decls: v.params.iter().map(|d| (d.dtype, d.shape.iter().map(|x| *x as usize).collect())).collect(),
                 index: BTreeMap::new(),
             })
@@ -517,12 +514,15 @@ mod tests {
         assert_eq!(order, pipeline_instances_v2(&programs));
         assert!(order.windows(2).all(|w| w[0].0 <= w[1].0), "program-major");
         assert_eq!(order.iter().map(|o| o.0).collect::<std::collections::BTreeSet<_>>().len(), programs.len(), "every program");
+        let moved = path.with_extension("moved");
+        std::fs::rename(&path, &moved).unwrap();
         for e in &c.header.tensors {
             assert_eq!(e.offset % super::super::PALW_TIR_TENSOR_ALIGN_V1, 0);
             let want = params.params(e.program).param(e.param, e.layer).unwrap();
             assert_eq!(c.read_tensor(e.program, e.param, e.layer).expect("tensor"), want);
             assert_eq!(c.params(e.program).param(e.param, e.layer), Some(want), "the PipelineParams view");
         }
+        std::fs::rename(&moved, &path).unwrap();
         assert_eq!(c.params(99).param(0, None), None, "no such program");
         // A PALWTIR1 reader refuses it by its magic; this reader refuses a truncated or relabelled file.
         assert!(matches!(PalwTirContainerV1::open(&path), Err(PalwTirContainerError::Magic)));

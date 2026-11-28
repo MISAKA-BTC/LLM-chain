@@ -30,7 +30,7 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use misaka_palw_tir::{DType, Ref, Tensor, TirProgramV1};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 /// Opt-in bounded PALWTIR1 metadata parsing; the existing default loader is unchanged.
@@ -321,6 +321,35 @@ pub fn open_artifact_file(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Reads payloads from the same file whose header supplied the offsets.
+#[derive(Debug)]
+struct TensorFile {
+    #[cfg(unix)]
+    file: std::fs::File,
+    #[cfg(not(unix))]
+    file: std::sync::Mutex<std::fs::File>,
+}
+
+impl TensorFile {
+    fn new(file: std::fs::File) -> Self {
+        Self { file: file.into() }
+    }
+
+    fn read(&self, off: u64, len: u64) -> Result<Vec<u8>> {
+        let len = usize::try_from(len).map_err(|_| PalwTirContainerError::Bytes("tensor exceeds address space".into()))?;
+        let mut v = vec![0u8; len];
+        #[cfg(unix)]
+        std::os::unix::fs::FileExt::read_exact_at(&self.file, &mut v, off)?;
+        #[cfg(not(unix))]
+        {
+            let mut f = self.file.lock().map_err(|_| std::io::Error::other("tensor reader lock poisoned"))?;
+            f.seek(std::io::SeekFrom::Start(off))?;
+            f.read_exact(&mut v)?;
+        }
+        Ok(v)
+    }
+}
+
 /// An opened container: the checked header and program, and where each tensor is.
 #[derive(Debug)]
 pub struct PalwTirContainerV1 {
@@ -328,6 +357,7 @@ pub struct PalwTirContainerV1 {
     pub program: TirProgramV1,
     pub path: PathBuf,
     pub file_len: u64,
+    file: TensorFile,
     index: BTreeMap<(u16, Option<u16>), (u64, u64)>,
 }
 
@@ -400,7 +430,7 @@ impl PalwTirContainerV1 {
             })?;
             index.insert((e.param, e.layer), (e.offset, e.bytes));
         }
-        Ok(Self { header, program, path: path.to_path_buf(), file_len, index })
+        Ok(Self { header, program, path: path.to_path_buf(), file_len, file: TensorFile::new(f), index })
     }
 
     /// Where an instance's bytes are: `(offset, bytes)`.
@@ -411,11 +441,7 @@ impl PalwTirContainerV1 {
     /// One instance's bytes, read from the file.
     pub fn read_tensor_bytes(&self, param: u16, layer: Option<u16>) -> Result<Vec<u8>> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
-        let mut f = open_artifact_file(&self.path)?;
-        f.seek(SeekFrom::Start(off))?;
-        let mut v = vec![0u8; len as usize];
-        f.read_exact(&mut v)?;
-        Ok(v)
+        self.file.read(off, len)
     }
 
     /// One instance as the evaluator's tensor.
@@ -527,6 +553,14 @@ mod tests {
         let c = PalwTirContainerV1::open(&path).expect("opens");
         assert_eq!(c.program, p);
         assert_eq!((c.header.layout.clone(), c.header.tokenizer_id, c.header.meta.as_str()), (vec![1, 2, 3], [7u8; 64], "{\"x\":1}"));
+        // Updating the model path affects subsequent opens only.
+        let replacement = path.with_extension("next");
+        write_container_v1(&replacement, &p, vec![1, 2, 3], [7; 64], "{}".into(), &mut |j, l| {
+            Ok(vec![0; mp.tensors[&(j, l)].to_le_bytes().len()])
+        }).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let updated = PalwTirContainerV1::open(&path).unwrap();
+        assert_eq!(updated.read_tensor_bytes(0, None).unwrap(), vec![0; 64]);
         for e in &c.header.tensors {
             assert_eq!(e.offset % PALW_TIR_TENSOR_ALIGN_V1, 0);
             assert_eq!(c.read_tensor(e.param, e.layer).expect("tensor"), mp.tensors[&(e.param, e.layer)]);
@@ -571,9 +605,12 @@ mod tests {
         assert_eq!(s.program, p);
         assert_eq!(s.header.tensors.iter().map(|e| (e.param, e.layer)).collect::<Vec<_>>(), section_instances_v1(&p, split));
         assert!(s.header.tensors.iter().all(|e| e.param as u32 >= split && e.offset % PALW_TIR_TENSOR_ALIGN_V1 == 0));
+        let moved = path.with_extension("moved");
+        std::fs::rename(&path, &moved).unwrap();
         for e in &s.header.tensors {
             assert_eq!(s.read_tensor_bytes(e.param, e.layer).expect("bytes"), c.read_tensor_bytes(e.param, e.layer).expect("bytes"));
         }
+        std::fs::rename(&moved, &path).unwrap();
         assert!(s.locate(0, None).is_none() && s.locate(1, Some(0)).is_none(), "the parent's params are not in it");
         assert!(PalwTirSectionV1::open(&path, 1).is_err(), "another p");
         assert!(PalwTirSectionV1::open(&path, 3).is_err(), "another p");

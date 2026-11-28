@@ -23,7 +23,7 @@
 use borsh::BorshDeserialize;
 use misaka_palw_tir::TirProgramV1;
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -124,6 +124,7 @@ pub struct PalwTirSectionV1 {
     pub p: u32,
     pub path: PathBuf,
     pub file_len: u64,
+    file: super::TensorFile,
     index: BTreeMap<(u16, Option<u16>), (u64, u64)>,
 }
 
@@ -202,7 +203,7 @@ impl PalwTirSectionV1 {
             })?;
             index.insert((e.param, e.layer), (e.offset, e.bytes));
         }
-        Ok(Self { header, program, p, path: path.to_path_buf(), file_len, index })
+        Ok(Self { header, program, p, path: path.to_path_buf(), file_len, file: super::TensorFile::new(f), index })
     }
 
     /// Where an instance's bytes are: `(offset, bytes)` — only for a param `j ≥ p`.
@@ -213,10 +214,6 @@ impl PalwTirSectionV1 {
     /// One instance's bytes, read from the file.
     pub fn read_tensor_bytes(&self, param: u16, layer: Option<u16>) -> Result<Vec<u8>> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
-        let mut f = crate::open_artifact_file(&self.path)?;
-        f.seek(SeekFrom::Start(off))?;
-        let mut v = vec![0u8; len as usize];
-        f.read_exact(&mut v)?;
-        Ok(v)
+        self.file.read(off, len)
     }
 }

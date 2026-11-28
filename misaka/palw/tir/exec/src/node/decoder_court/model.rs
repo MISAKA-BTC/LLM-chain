@@ -10,8 +10,8 @@ use crate::{
     },
 };
 use kaspa_consensus_core::{Hash64, palw_artifact::PalwArtifactMerkleFrontierV1};
-use misaka_palw_tir_artifact::{PALW_TIR_MAX_HEADER_BYTES_V1, PalwTirContainerV1};
-use std::{fs::File, path::Path};
+use misaka_palw_tir_artifact::{PALW_TIR_MAX_HEADER_BYTES_V1, PalwTirContainerV1, open_artifact_file};
+use std::path::Path;
 
 pub trait CourtModel: TirByteSourceV1 + Sync {
     fn plan(&self) -> &TirPlan;
@@ -63,7 +63,7 @@ pub struct CourtWeightFile {
 
 impl CourtWeightFile {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = open_artifact_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let weights = TirWeightFileV1::from_file(path, file.try_clone().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let container =
             PalwTirContainerV1::read_bounded(path, file, u64::MAX, PALW_TIR_MAX_HEADER_BYTES_V1).map_err(|e| e.to_string())?;
