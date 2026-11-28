@@ -865,7 +865,7 @@ python3 -B docs/design/palw/models/qf1/check_runtime_original.py \
   "$input_ids" "$producer_report" "$actual_length_plan" --replay "$verifier_report"
 ```
 
-モデルまで照合する場合は、検証者が手元の固定 artifact に対して `plan --authenticate --verify-answer-length` を実行し、その計画を参照検査器へ `--require-authenticated-plan` とともに渡す。生成・全面再実行それぞれの artifact root、class、tokenizer、local descriptor、inventory の葉数を計画の値と比較する。従来のヘッダーだけの容量計画を使った検査は `authenticated_plan_compared: false` と表示する。
+モデルまで照合する場合は、検証者が手元の固定 artifact に対して `plan --authenticate --verify-answer-length` を実行し、その計画を参照検査器へ `--require-authenticated-plan` とともに渡す。生成・全面再実行それぞれの artifact root、class、tokenizer、local descriptor、inventory の葉数を計画の値と比較する。現行の認証済み plan は演算グラフの Root とテンソル配置の digest も固定する。7,169 入力・1,024 判断の保存済み報告で両方が一致し、生成側と Panel 側の同じ欄を同時に改変した場合も拒否した。これらの欄を持たない旧 plan は `graph_and_layout_compared_to_plan: false` と表示する。従来のヘッダーだけの容量計画を使った検査は `authenticated_plan_compared: false` と表示する。
 
 Panel は担当 claim の割当元から得た値を `--attempt HEX --ticket HEX` に指定できる。固定 target のある割当では `--fixed-target HEX` も渡す。参照実装は生成・再実行の両報告を割当値と照合し、33 バイト big-endian の閾値に対して `Ticket < target` を再計算する。実 QF1 8B の 1 入力・1 判断で四 Root と Ticket が一致し、Ticket と閾値が等しい場合は両者とも落選となった。提出者が閾値と勝敗を同時に変更した報告も拒否した。[割当値と全面再実行結果](../../../evidence/palw/pgm1-qf1-runtime/assigned-original-replay.json)
 

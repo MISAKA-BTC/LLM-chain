@@ -363,6 +363,7 @@ fn plan(
         report["authenticated_instance"] = json!({
             "artifact_root":identity.inventory.to_string(), "local_descriptor":identity.descriptor.to_string(),
             "class":identity.class.to_string(), "tokenizer":identity.tokenizer.to_string(), "inventory_leaves":leaves,
+            "graph_ir_root":class.graph_ir_root().to_string(), "layout_digest":class.layout_digest().to_string(),
         });
         report["payload_authenticated"] = json!(true);
     }

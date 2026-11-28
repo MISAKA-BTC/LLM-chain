@@ -179,5 +179,15 @@
     "trace_timing": null,
     "full_replay_compared": true,
     "authenticated_plan_compared": true
+  },
+  "authenticated_graph_and_layout_check": {
+    "planner_sha256": "164245bdc0da6a4e153bc0117018a575eb973fcc21df85ee806f831c07b1c405",
+    "graph_ir_root": "006e9a624990b0f994deb373df58950b335c257439224f6fe9b042e5ef722105b631216ad5cd6e18260ab10cf57814f68c359c61f296df8329cbbbfad3f50895",
+    "layout_digest": "7f138b1fa15e708ef66fa4fcd8580d996ed05067fb945af37cf3124116f693eba0364db448e4f021165293fa455bf6797c265f0adebc6711c6831359da942ef8",
+    "producer_and_panel_compared": true,
+    "identically_changed_reports_rejected_at": [
+      "graph_ir_root",
+      "layout_digest"
+    ]
   }
 }

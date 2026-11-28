@@ -155,6 +155,12 @@ def main() -> int:
     model["inventory_leaves"] = 1
     plan = {"payload_authenticated": True, "authenticated_instance": model}
     check("authenticated plan matches report", check_plan_instance(model, plan, True))
+    model = dict(model, graph_ir_root="ab" * 64, layout_digest="cd" * 64)
+    plan = dict(plan, authenticated_instance=model)
+    check("authenticated graph and layout match", check_plan_instance(model, plan, True))
+    partial = {k: v for k, v in model.items() if k != "layout_digest"}
+    rejected("partial authenticated graph and layout",
+             lambda: check_plan_instance(model, dict(plan, authenticated_instance=partial), True))
     for key in model:
         changed = dict(model, **{key: True if key == "inventory_leaves" else "00" * 64})
         rejected(f"authenticated plan pins {key}", lambda: check_plan_instance(changed, plan, False))

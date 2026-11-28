@@ -40,10 +40,15 @@ def check_plan_instance(report, geometry, required):
         require(not required, "expected a payload-authenticated plan")
         return False
     identity = geometry["authenticated_instance"]
-    for key in ("artifact_root", "class", "tokenizer", "local_descriptor"):
+    keys = ("artifact_root", "class", "tokenizer", "local_descriptor")
+    # Historical authenticated plans bind these through the class ID.
+    if "graph_ir_root" in identity or "layout_digest" in identity:
+        require("graph_ir_root" in identity and "layout_digest" in identity, "incomplete authenticated graph and layout")
+        keys += ("graph_ir_root", "layout_digest")
+    for key in keys:
         expected = identity[key]
         require(isinstance(expected, str) and len(expected) == 128 and bytes.fromhex(expected).hex() == expected
-                and report[key] == expected, f"authenticated plan differs at {key}")
+                and report.get(key) == expected, f"authenticated plan differs at {key}")
     leaves = q.uint(identity["inventory_leaves"], 64)
     require(leaves > 0 and leaves == q.uint(report["inventory_leaves"], 64), "authenticated plan differs at inventory_leaves")
     return True
@@ -247,6 +252,7 @@ def main():
                                   "instance_descriptor": args.instance_descriptor.lower()}
     if any(value is not None for value in pins.values()):
         result["checked_assignment"] = {name: value.lower() for name, value in pins.items() if value is not None}
+    result["graph_and_layout_compared_to_plan"] = "graph_ir_root" in plan.get("authenticated_instance", {})
     if "ticket_meets_target" in original["trace"]:
         result["ticket_meets_target"] = original["trace"]["ticket_meets_target"]
     result["full_replay_compared"] = args.replay is not None
