@@ -138,7 +138,14 @@ def run(args, log, *, peers=None, advance=None, check=None):
                     if role == 'prosecute' and tip != accepted[0]:
                         require(done and state['courtCollection'] is not None,
                                 'accepted Court carrier did not produce the first funded conviction')
-                    if done and (role != 'prosecute' or tip != accepted[0]):
+                    if role == 'attest' and done:
+                        lot = state['gateCLot']
+                        require(state['positiveAttestation'] and state['drawn'] and state['claim'] == claim
+                                and lot and lot['held'] is True and lot['claim'] == claim
+                                and lot['remainingSompi'] == state['gateCLotSompi'] == state['attestorLockSompi']
+                                and all(lot[k] == built[k] for k in ('verifier', 'model', 'owner', 'fundingBond')),
+                                'accepted attestation or Gate C collateral differs from the signed job and selected verifier')
+                    if done and (role not in ('prosecute', 'attest') or tip != accepted[0]):
                         result = dict(stage=role, genesis=genesis, accepted=accepted[0], selectedChild=tip, claim=claim, card=card, state=state, submitted=txid)
                         if role == 'open':
                             result['material'] = str(Path(stage['material_dir']) / (claim + '.material'))

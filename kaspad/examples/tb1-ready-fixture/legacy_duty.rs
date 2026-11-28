@@ -333,7 +333,12 @@ pub(super) fn build(params: &Params, state: &PalwChainStateV2, committed: Hash64
     }
     println!(
         "{}",
-        serde_json::json!({"claim":id,"parent":point.block,"committedRoot":committed,"stateRoot":state.state_root(),"transactions":[kaspa_rpc_core::RpcTransaction::from(&tx)]})
+        serde_json::json!({
+            "claim":id,"parent":point.block,"committedRoot":committed,"stateRoot":state.state_root(),
+            "model":floor,"fundingBond":signer.0.to_string(),"owner":owner.operator_id,
+            "verifier":Hash64::from_bytes(kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&signer)),
+            "transactions":[kaspa_rpc_core::RpcTransaction::from(&tx)]
+        })
     );
     Ok(())
 }
@@ -377,6 +382,41 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
         .kernel_route_state_v1()
         .and_then(|r| r.aux_row(PALW_SECURITY_CERTIFICATION_TABLE_V1, &certification_claim_key_v1(&exam)));
     let verifier = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&bond);
+    use kaspa_consensus_core::palw_g14_lane_closure_v1::{
+        PALW_G14_LANE_CLOSURE_TABLE_V1, PalwKernelSignerLockRowV1, palw_native_attestor_lock_key_v1,
+    };
+    let attestor_lock: Option<PalwKernelSignerLockRowV1> = state.kernel_route_state_v1().and_then(|route| {
+        route.aux_row(PALW_G14_LANE_CLOSURE_TABLE_V1, &palw_native_attestor_lock_key_v1(&verifier, id.as_byte_slice()))
+    });
+    if attestor_lock.as_ref().is_some_and(|lock| lock.claim != id.as_bytes() || lock.seat != bond) {
+        return Err("attestor liability lock differs from selected verifier or claim".into());
+    }
+    let lot = state.bmr1_gate_c_lot(id, bond);
+    let gate_c_lot = if let Some(lot) = lot {
+        let source = state.bmr1_source(bond).ok_or("Gate C lot has no funding source")?;
+        let backing = state.bond(&bond).ok_or("Gate C lot has no backing bond")?;
+        if !claim.is_some_and(|c| c.class_id == lot.model)
+            || source.funding != bond || source.owner != lot.owner || backing.operator_id != lot.owner
+            || (lot.held && lot.remaining > source.reserved)
+        {
+            return Err("Gate C lot and selected claim, model or funding source differ".into());
+        }
+        Some(serde_json::json!({
+            "claim":id,"model":lot.model,"verifier":Hash64::from_bytes(verifier),"fundingBond":lot.funding.0.to_string(),
+            "owner":lot.owner,"index":lot.index,"sequence":lot.sequence,"held":lot.held,
+            "remainingSompi":lot.remaining,"liabilityUntilDaa":lot.liability_until
+        }))
+    } else {
+        None
+    };
+    let positive_attestation = row.as_ref().is_some_and(|r| {
+        r.claim == id.as_bytes() && claim.is_some_and(|c| c.class_id.as_bytes() == r.class_id)
+            && r.draws.contains(&verifier) && r.attestations.iter().any(|a| {
+                a.verifier == verifier
+                    && matches!(a.verdict, kaspa_consensus_core::palw_model_eligibility_v1::PalwEligibilityVerdictV1::Reproduced)
+                    && a.transcript != [0; 64]
+            })
+    });
     let mut available_attestor_cards = Vec::new();
     if let Some(cert) = row.as_ref().filter(|r| r.anchor.is_some() && r.outcome.is_none() && daa < r.deadline_daa) {
         for (index, card) in cards.iter().enumerate() {
@@ -403,7 +443,9 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
             "availableAttestorCards":available_attestor_cards,
             "drawn":row.as_ref().is_some_and(|r|r.draws.contains(&verifier)),
             "attested":row.as_ref().is_some_and(|r|r.attestations.iter().any(|a|a.verifier==verifier)),
-            "gateCLotSompi":state.bmr1_gate_c_lot(id,bond).filter(|l|l.held).map(|l|l.remaining),
+            "positiveAttestation":positive_attestation,"gateCLot":gate_c_lot,
+            "attestorLockSompi":attestor_lock.map(|lock|lock.amount),
+            "gateCLotSompi":lot.filter(|l|l.held).map(|l|l.remaining),
             "traceRetentionDaa":claim.map(|r|r.trace_retention_daa),
             "liabilityExpiryDaa":state.panel_liability(&id).map(|r|r.expiry_daa),
             "firstPostFinalGainSompi":state.panel_liability(&id).filter(|r|r.free_prompt && r.voided_daa.is_none() && r.void_reason.is_none())

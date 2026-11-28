@@ -13,8 +13,9 @@ import paid_legacy_duty as duty
 
 
 class LegacyAttestorDraw(unittest.TestCase):
-    def drive(self, allowed, max_blocks=4):
+    def drive(self, allowed, max_blocks=4, observed_owner=None):
         claim, txid = 'e' * 128, 'f' * 128
+        signer = dict(verifier='b' * 128, model='c' * 128, owner='d' * 128, fundingBond=f"({'a' * 128}, 7)")
         height = 1
         selected = []
 
@@ -31,10 +32,13 @@ class LegacyAttestorDraw(unittest.TestCase):
         def read_state(args, peers, tip, command, fields):
             if command == '--build-legacy-duty':
                 selected.append(json.loads(Path(fields[0]).read_text())['card'])
-                return None, dict(claim=claim, transactions=[{}])
+                return None, dict(claim=claim, transactions=[{}], **signer)
             if height >= 3:
                 self.assertEqual(fields, [claim, '2'])
-                return None, dict(present=True, unspent=1, attested=True, gateCLotSompi=31, reserved=False, collectedSompi=0)
+                lot = dict(signer, owner=observed_owner or signer['owner'], held=True, claim=claim, remainingSompi=31,
+                           index=1, sequence=1, liabilityUntilDaa=None)
+                return None, dict(claim=claim, present=True, unspent=1, drawn=True, attested=True, positiveAttestation=True,
+                                  gateCLot=lot, gateCLotSompi=31, attestorLockSompi=31, reserved=False, collectedSompi=0)
             return None, dict(present=True, voided=False, certificationClosed=False, drawResolved=height == 2,
                               final=height == 2, availableAttestorCards=[2] if height == 2 else [])
 
@@ -58,6 +62,10 @@ class LegacyAttestorDraw(unittest.TestCase):
     def test_waits_and_signs_with_selected_authorized_card(self):
         self.assertEqual(self.drive([1, 2])['card'], 2)
 
+    def test_rejects_collateral_from_another_owner(self):
+        with self.assertRaisesRegex(ValueError, 'Gate C collateral differs'):
+            self.drive([2], observed_owner='4' * 128)
+
     def test_rejects_draw_outside_authorized_cards(self):
         with self.assertRaisesRegex(ValueError, 'no authorized card'):
             self.drive([1])
@@ -67,6 +75,36 @@ class LegacyAttestorDraw(unittest.TestCase):
             self.drive([1, 2], max_blocks=1)
 
 class PaidCourtTarget(unittest.TestCase):
+    def test_post_award_attestation_uses_the_producers_accepted_original(self):
+        from paid_live_launch import settlement_duties
+        held_id, award_id = 'd'*128, 'e'*128
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slots = root / 'paid-freeprompt'
+            slots.mkdir()
+            trial = root / 'trial'
+            trial.mkdir()
+            phase = 'before_settlement_observation'
+            item = dict(name='selected', phase=phase, request=dict(stage=dict(type='attest')), attest_held_original=True)
+            paid = SimpleNamespace(job=dict(legacy_duties=[item], max_blocks=3), data_root=root, check=Mock(),
+                                   floor=1, growth=1000, deadline=1e12)
+            final = dict(claim=award_id, attempt='attempt', work='work')
+            peer = Mock()
+            peer.call.return_value = dict(sink='a'*128)
+            held = dict(claim=held_id, path=str(slots / 'held' / (held_id + '.material')))
+            def accept(args, *unused, **kwargs):
+                self.assertEqual(json.loads(args.request.read_bytes())['stage'],
+                                 dict(type='attest', claim=held_id, material=held['path']))
+                return dict(claim=held_id, stage='attest')
+            advance = Mock()
+            with patch('paid_live_launch.paid_capture_cut', side_effect=[None, dict(materials=[held, {}])]), \
+                 patch.object(duty, 'run', side_effect=accept) as run:
+                settlement_duties(paid, [peer]*3, root, root, trial, [], advance, final, False)
+            advance.assert_called_once_with(None)
+            run.assert_called_once()
+            self.assertTrue((slots / 'held-requested').is_file())
+            self.assertTrue((trial / 'settlement-duties-complete.json').is_file())
+
     def test_award_claim_rejected_before_reservation_or_prosecution(self):
         award = 'e' * 128
         with TemporaryDirectory() as tmp:
