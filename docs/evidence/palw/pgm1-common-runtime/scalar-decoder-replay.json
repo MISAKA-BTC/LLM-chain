@@ -1,0 +1,138 @@
+{
+  "executable_sha256": "eb1206935403723b1db9abde17688b77ad05e0f74566b046947291070aadadd5",
+  "jobs": {
+    "moe": {
+      "profile": "tiny_mixtral_ja_instruction",
+      "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "frame_sha256": "5b0ff7aead3f34879a3f0593430e75ee567bcb7d8f38909ce93437ac85b2eb93",
+      "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "006dcdbd7ff2233a791fcfc3e7271ecb268b9e401154e6c57314f5261263c803",
+      "work": {
+        "codec": "hex64-work-v1",
+        "counts": [
+          81,
+          8,
+          80,
+          89
+        ],
+        "roots": [
+          "8b2f202d18867faa4c76d879822215ae0fe4643436aafd267dfd426a50f2055d6dcaedbcd76d024aabd285cf3149d9e29c8fd356d1dce3b2d9005b03a556f9dd",
+          "151b93259bc582ffa1bbbd7ec1ab8bcbbd93899f610160a631c357ac4feb5a08bdcb1f8f8db025225a5073aa58c3fd866db8e48ee4daa960521d7174c0bb3f49",
+          "8c97698ad0b57f56bb76b6b8689667f97f696bd9b6f2e958bb6f7eb98ab229386cc9adb4e99ee5dfa6c1c558246ac07eef3dad84ab9e2817f704b67300f661f1",
+          "1af397b5828c233bf5a2d5be737e8855afc9a7659040380db3d426bd843145322733c1b07236e1483df4e791c8bc8e9d869a6d8adeb4fc6b26b695bb5c056226"
+        ],
+        "stop": "LIMIT",
+        "ticket": "812ac142b2ac94499bd59ca4a49a1ffa209bc8ad739db06382470228e3eac05f"
+      },
+      "generated": [
+        1174,
+        1174,
+        1105,
+        106,
+        142,
+        1174,
+        1750,
+        142
+      ],
+      "readout_sha256": "e34f789901b948ab4c51508ece6e7254e536411fb8b6a41f0401e5670377c8b8",
+      "position_counts": {
+        "executed_decode": 7,
+        "executed_prefill": 81,
+        "restored": 0
+      },
+      "scalar_projection_calls": 8272,
+      "wall_seconds": 99.169,
+      "report_sha256": "7732f170cee031e81592d623a8d8d5dc2f00953c574531af12f0e969b4202bfe",
+      "matched_reference_sha256": "d02b653d70b5ba84717d9ade2128467e9eac83ab0db294b655c60bf6b2f430f9",
+      "whole_reads": 0
+    },
+    "dense": {
+      "profile": "SmolLM2-360M-Instruct",
+      "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+      "frame_sha256": "d1d0903620a882de757e39b2eed7321528f9af2a30c553a757446360c5416442",
+      "decoder": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+      "attempt": "006dcdbd7ff2233a791fcfc3e7271ecb268b9e401154e6c57314f5261263c803",
+      "work": {
+        "codec": "hex64-work-v1",
+        "counts": [
+          102,
+          8,
+          120,
+          110
+        ],
+        "roots": [
+          "900e321dd2573e5fc660e797d2a986baf0ec40524927700e98a9853b162368fdaf9ae368ee591600326aa17b622a59602d3bbc7db736887989a9ea368189aca3",
+          "0cded58aa3172765e7b61c5452b99f3bdc797c16096892e1ad2ef565b30721c038e6e8737ea37559c741a8046ed68bf5a3ebe8d588ae8469d1a50ccdd8fadbbc",
+          "6b54fa2aad4e8a5843dcce75cbe16aab4dcea49f20fe6e132733ef5c6e236ca79eb0901fb8434699ea75d3fe8b75408b8c021d3a76505e592fd47f3112454969",
+          "2dc207a96850d673b0ea9bcfdb1ab2c2feb440c93e0111f4492679b4e39804317ecdce81afe21a4d259f4761d1d87e15219ea1303ad38fe768ddb70431805699"
+        ],
+        "stop": "EOS",
+        "ticket": "3dfaeaf7ee83d171972096ebb7b432afd2c67f7cf7d18f7f081da653778680fa"
+      },
+      "generated": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ],
+      "readout_sha256": "c4f9f56db7505140d9a729e3abf261a8c8be64f3cb2669f070c27a2e47c9e48d",
+      "position_counts": {
+        "executed_decode": 7,
+        "executed_prefill": 102,
+        "restored": 0
+      },
+      "scalar_projection_calls": 24416,
+      "wall_seconds": 378.587,
+      "report_sha256": "a27ee1f6cc42bbab55efb920ade2dcb5ea6bebf1d6eba0ada22755f43a20d359",
+      "matched_reference_sha256": "445767c127ad39c196604c63edbef0f0e5cf740ec7cef36256c1a3f7e5f7d31c",
+      "whole_reads": 0
+    }
+  },
+  "scope": "Private local replay on Apple M1 Max using the unfused CPU executor and scalar dot products for contiguous i8 weight rows and i16 activation columns. Other TIR execution, data binding and serialization code is shared. Assigned replay uses the recorded external inputs and Readout, fresh file-backed KV and no checkpoint.",
+  "teacher_forced": [
+    {
+      "family": "dense",
+      "model_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "input_sha256": "12d59b751113d8e876f8dd82b954c7c697bcd305caaf54a5964daac68b568955",
+      "logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+      "positions": 8,
+      "logits_bytes": 3145728,
+      "scalar_projection_calls": 1680,
+      "wall_seconds": 11.688,
+      "weight_budget_bytes": 134217728,
+      "file_kv": {
+        "peak_file_bytes": 92160,
+        "peak_host_payload_bytes": 10752,
+        "sequences": 2
+      }
+    },
+    {
+      "family": "moe",
+      "model_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "input_sha256": "a2fdc26ac7ac8b68a326178dec04cf1b51472eaf9d897f283fd7d2fdf6ec9f1b",
+      "logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2",
+      "positions": 8,
+      "logits_bytes": 2240000,
+      "scalar_projection_calls": 752,
+      "wall_seconds": 10.628,
+      "weight_budget_bytes": 268435456,
+      "file_kv": {
+        "peak_file_bytes": 40960,
+        "peak_host_payload_bytes": 7168,
+        "sequences": 2
+      }
+    }
+  ],
+  "changed_moe_readout": {
+    "exit": 1,
+    "position": 80,
+    "lane": 639,
+    "diagnostic": "palw-tir-generate: Readout mismatch at record 0, position 80, slot 2351, lane 639: submitted 10040089, replay 10040088",
+    "job_published": false,
+    "wall_seconds": 90.807
+  }
+}
