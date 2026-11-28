@@ -1711,7 +1711,10 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         generate(*options, "--output-budget-bytes", amount)
         assert digest(path) == expected
         error = generate(*options, "--output-budget-bytes", amount - 1, should_pass=False)
-        assert "logits output byte budget exceeded" in error and digest(path) == expected
+        assert "logits output byte budget exceeded before execution: sequence 1" in error and digest(path) == expected
+        # Insufficient output space is detected before even reserving this sequence's KV.
+        error = generate(*options, "--output-budget-bytes", amount - 1, "--kv-host-bytes", 0, "--kv-disk-bytes", 0, should_pass=False)
+        assert "logits output byte budget exceeded before execution: sequence 1" in error and digest(path) == expected
 
     # The diagnostic must never publish logits over its input model or token file.
     for source in (artifact, sequences):

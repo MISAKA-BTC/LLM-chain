@@ -790,10 +790,22 @@ fn run_loaded(
         }
         let mut spool_remaining = a.input_spool_bytes.unwrap_or(u64::MAX);
         let mut seqs = record_index::open(sp, a, control, &mut spool_remaining)?.records;
+        // Validated logits have a fixed shape, independent of the input token bound.
+        let program = &plan.program;
+        let logits_lanes = program.blocks[program.schedule.post as usize].nodes[program.logits as usize].out.elements_at(1);
+        if let Some(mut remaining) = a.output_budget_bytes {
+            let row_bytes = logits_lanes.checked_mul(if a.integer_logits { 8 } else { 4 }).ok_or("logits row byte count overflow")?;
+            for index in 0..seqs.len() {
+                let sequence: Vec<serde::de::IgnoredAny> = seqs.parse(index, control)?;
+                let required = row_bytes.checked_mul(sequence.len() as u64).ok_or("logits sequence byte count overflow")?;
+                remaining = remaining.checked_sub(required).ok_or_else(|| {
+                    format!("logits output byte budget exceeded before execution: sequence {index} needs {required} bytes, {remaining} remaining")
+                })?;
+            }
+        }
         let parent = lp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
         let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         let mut output = BufWriter::new(file.as_file_mut());
-        let mut remaining_bytes = a.output_budget_bytes.unwrap_or(u64::MAX);
         #[cfg(feature = "node-runtime")]
         let (mut peak_kv_host, mut peak_kv_disk, mut paged_sequences) = (0u64, 0u64, 0usize);
         let (mut n, t1) = (0usize, Instant::now());
@@ -825,9 +837,9 @@ fn run_loaded(
                     exec.step(t, &mut NoSink)
                 }.map_err(|e| e.to_string())?;
                 let (_, l) = exec.logits();
-                let lane_bytes = if a.integer_logits { 8 } else { 4 };
-                let row_bytes = (l.len() as u64).checked_mul(lane_bytes).ok_or("logits row byte count overflow")?;
-                remaining_bytes = remaining_bytes.checked_sub(row_bytes).ok_or("logits output byte budget exceeded")?;
+                if l.len() as u64 != logits_lanes {
+                    return Err("computed logits width differs from the declared output shape".into());
+                }
                 for lane in 0..l.len() {
                     let x = l.get(lane);
                     if a.integer_logits {
