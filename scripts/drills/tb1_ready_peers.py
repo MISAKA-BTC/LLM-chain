@@ -12,7 +12,7 @@ import time
 
 from palw_devnet_reorg import agreed, connect, heartbeat
 from palw_devnet_spent import pinned_carriage
-from protected_claim_observation import block_read, require
+from protected_claim_observation import block_read, chain_read, require
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
 from protected_inventory_acceptance import observe_transaction
 from protected_private_registration_run import retry_retained_sink, retry_shared_child, wait_until
@@ -227,9 +227,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                 require(before, 'reopened peers disagree on selected tip')
                 if before['sink'] != anchor:
                     for c in clients:
-                        page = c.call('getVirtualChainFromBlock',dict(startHash=anchor,includeAcceptedTransactionIds=False))
-                        require(not page.get('removedChainBlockHashes') and page['addedChainBlockHashes'][-1] == before['sink'],
-                                'last agreed stop anchor left the selected chain')
+                        chain_read(c, anchor, paid.checkpoint['bootstrap']['maxTotalBlue'], tip=before['sink'],
+                                   include_transactions=False)
                 paid.checkpoint['state']['tip'] = before['sink']
                 paid.checkpoint['initialTip'] = before['sink']
             else:

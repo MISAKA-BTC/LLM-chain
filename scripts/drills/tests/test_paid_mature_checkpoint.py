@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -5,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_mature_checkpoint import RETAINED, open_checkpoint, seal
+from paid_mature_checkpoint import RETAINED, open_checkpoint, retained_original, seal
 
 
 class MatureCheckpointTests(unittest.TestCase):
@@ -40,6 +41,29 @@ class MatureCheckpointTests(unittest.TestCase):
         payload = dict(bootstrap={}, matureState={'tip': 'terminal', 'genesis': 'fixture'}, nodeMeta={}, clockMs=0)
         seal(SimpleNamespace(work=self.source, data_root=self.source, job=terms), payload)
         self.resume = SimpleNamespace(work=root / 'new-report', job=terms)
+
+    def test_initial_signed_original_survives_first_submission_and_reopens(self):
+        trial = self.source.parent/'fresh'
+        trial.mkdir()
+        signed = trial/'original-signed.json'
+        packet = dict(close='close', result=dict(won=True, transactions=[{'payload':i} for i in range(3)]))
+        (trial/'original-request.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'unknown signed Original'):
+            retained_original(trial, 'close', initial=True)
+        signed.write_text(json.dumps(packet))
+        self.assertEqual(retained_original(trial, 'close', initial=True), str(signed))
+        receipt = trial/'original-submitted.json'
+        receipt.write_text(json.dumps(dict(packet=packet)))
+        self.assertEqual(retained_original(trial, 'close', initial=True), str(signed))
+        resumed = self.source.parent/'next'
+        resumed.mkdir()
+        self.assertEqual(retained_original(resumed, 'close', str(signed)), str(signed))
+        receipt.write_text(json.dumps(dict(packet=dict(packet, attempt='different'))))
+        with self.assertRaisesRegex(ValueError, 'submitted Original differs'):
+            retained_original(trial, 'close', initial=True)
+        (resumed/'replay-request.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'advanced beyond Original'):
+            retained_original(resumed, 'close', str(signed))
 
     def test_retry_remains_within_original_total_blue(self):
         from paid_qf1_bootstrap import PaidBootstrap

@@ -75,8 +75,33 @@ def open_checkpoint(paid, source):
     return manifest
 
 
+def retained_original(trial, close, previous=None, *, initial=False):
+    """Recover exactly the packet journaled before publication, or stay before Original."""
+    require(not any((trial/name).exists() for name in ('replay-request.json', 'final-request.json', 'result.json')),
+            'run advanced beyond Original or has a terminal result')
+    current = trial/'original-signed.json'
+    signed = current if current.is_file() else None
+    if signed is None and previous:
+        signed = Path(previous)
+    submitted = trial/'original-submitted.json'
+    if signed is None:
+        # Initial runs may predate the signed-packet journal. An old request
+        # alone does not establish whether publication was attempted.
+        require(not submitted.exists() and not (trial/'original-block.json').exists()
+                and not (initial and (trial/'original-request.json').exists()), 'cannot recover an unknown signed Original')
+        return None
+    packet = json.loads(signed.read_text())
+    require(packet['close'] == close and packet['result']['won'] and len(packet['result']['transactions']) == 3,
+            'saved signed Original differs from paid close')
+    if previous and signed != Path(previous):
+        require(packet == json.loads(Path(previous).read_text()), 'signed Original changed between runs')
+    if submitted.is_file():
+        require(json.loads(submitted.read_text())['packet'] == packet, 'submitted Original differs from signed packet')
+    return str(signed)
+
+
 def open_before_original(paid, source, generator):
-    """Read the stopped live generation, with the accepted close and no prior Original submission."""
+    """Read the stopped live generation, from its accepted close, reusing any journaled signed Original."""
     import subprocess
     root = source.resolve(strict=True)
     require(root != paid.work and root.stat().st_dev == paid.work.parent.stat().st_dev, 'resume needs fresh report on the same volume')
@@ -94,28 +119,18 @@ def open_before_original(paid, source, generator):
     require((job['limits'],job['price_limits'],job['quote_deadline']) ==
             (stored['quote']['limits'],stored['quote']['price_limits'],stored['quote']['deadline']), 'different signed quote terms')
     require(bool(job.get('launch_award')) == (config/'paid/award.json').is_file(), 'retained archival and funding configuration changed')
-    require(not (trial/'original-request.json').exists() and not (trial/'original-submitted.json').exists(),
-            'retained job has already entered the signing or submission stage')
     clock_dir = root / 'clock'
     lineage = root/'paid-pre-original-session.json'
-    signed = None
+    signed = retained_original(trial, close, initial=True)
     if lineage.exists():
         prior = json.loads(lineage.read_text())
         require(prior['close'] == close, 'last run belongs to a different paid close')
         clock_dir = Path(prior['clock'])
-        old_output = clock_dir.parent/'paid-final'
-        require(not any((old_output/n).exists() for n in ('replay-request.json','final-request.json','result.json')),
-                'latest run advanced beyond Original or has a terminal result')
-        signed_file = old_output/'original-signed.json'
-        if signed_file.exists():
-            signed = str(signed_file)
-        else:
-            signed = prior.get('signedOriginal')
-        if signed:
-            packet = json.loads(Path(signed).read_text())
-            require(packet['close'] == close and packet['result']['won'] and len(packet['result']['transactions']) == 3,
-                    'saved signed Original differs from paid close')
-        require(signed or not (old_output/'original-submitted.json').exists(), 'cannot recover an unknown signed Original')
+        previous = prior.get('signedOriginal') or signed
+        if signed and previous != signed:
+            require(json.loads(Path(previous).read_text()) == json.loads(Path(signed).read_text()),
+                    'signed Original changed between runs')
+        signed = retained_original(clock_dir.parent/'paid-final', close, previous)
     clock = json.loads((clock_dir/'clock.json').read_text())
     require(clock['genesis'] == receipt['genesis'], 'retained clock belongs to another chain')
     # The last permit names an actual agreed parent. A validated successor may
