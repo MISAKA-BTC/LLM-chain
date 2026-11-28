@@ -32,8 +32,6 @@ use misaka_palw_tir_exec::control::{ExecutionControl, Interrupted};
 use misaka_palw_tir_exec::readout::DecoderSession;
 use misaka_palw_tir_exec::{NoSink, ParamData, TirExecutor, TirParams, TirPlan};
 use misaka_palw_tir_lower::attempt_frame::AttemptFrame;
-use misaka_palw_tir_lower::lower::IntTensor;
-use std::borrow::Cow;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -460,28 +458,22 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
         return Err("weight budgets and decoder specifications require the node-runtime build feature".into());
     }
     let c = PalwTirContainerV1::open(&a.artifact).map_err(|e| e.to_string())?;
-    let program = c.program.clone();
-    let plan = TirPlan::compile(&program).map_err(|e| e.to_string())?;
-    let mut tensors: Vec<(u16, Option<u16>, IntTensor)> = Vec::new();
-    for e in &c.header.tensors {
-        let d = &program.params[e.param as usize];
-        let bytes = c.read_tensor_bytes(e.param, e.layer).map_err(|x| x.to_string())?;
-        let t = IntTensor::from_le_bytes(d.dtype, d.shape.iter().map(|x| *x as usize).collect(), &bytes).map_err(|x| x.to_string())?;
-        tensors.push((e.param, e.layer, t));
-    }
+    let plan = TirPlan::compile(&c.program).map_err(|e| e.to_string())?;
     let mut xp = TirParams::new(&plan);
-    for (j, layer, t) in &tensors {
-        use misaka_palw_tir_lower::lower::IntData;
-        let data = match &t.data {
-            IntData::I8(v) => ParamData::I8(Cow::Borrowed(v)),
-            IntData::I16(v) => ParamData::I16(Cow::Borrowed(v)),
-            IntData::I32(v) => ParamData::I32(Cow::Borrowed(v)),
-            IntData::I64(v) => ParamData::I64(Cow::Borrowed(v)),
-            IntData::Idx(v) => ParamData::Idx(Cow::Borrowed(v)),
-        };
-        xp.insert(&plan, *j, *layer, data).map_err(|e| e.to_string())?;
+    for e in &c.header.tensors {
+        let dtype = c.program.params[e.param as usize].dtype;
+        let bytes = usize::try_from(e.bytes).map_err(|_| "tensor exceeds address space")?;
+        let mut buf = misaka_palw_tir_exec::Buf::zeros(dtype, bytes / dtype.width());
+        let dst = buf.native_bytes_mut();
+        c.read_tensor_into(e.param, e.layer, dst).map_err(|e| e.to_string())?;
+        #[cfg(target_endian = "big")]
+        for element in dst.chunks_exact_mut(dtype.width()) {
+            element.reverse();
+        }
+        let data = ParamData::from_buf(buf).map_err(|e| e.to_string())?;
+        xp.insert(&plan, e.param, e.layer, data).map_err(|e| e.to_string())?;
     }
-    eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), tensors.len());
+    eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), c.header.tensors.len());
     run_loaded(a, &plan, &xp, &c.header, None, None, t0, control, projection, || Ok(()))
 }
 

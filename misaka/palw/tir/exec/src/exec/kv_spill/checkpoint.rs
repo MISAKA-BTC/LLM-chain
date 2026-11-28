@@ -45,7 +45,7 @@ impl KvSpill {
         for (k, inst) in exec.plan.instances.iter().enumerate() {
             check()?;
             if matches!(inst.kind, StateKind::Fixed { .. }) {
-                out.write_all(bytes_mut(&mut exec.run.fixed[k])).map_err(error)?;
+                out.write_all(exec.run.fixed[k].native_bytes_mut()).map_err(error)?;
                 continue;
             }
             let e = &self.extents[k];
@@ -83,7 +83,7 @@ impl KvSpill {
             check()?;
             if let StateKind::Fixed { lo, hi } = inst.kind {
                 let buf = &mut exec.run.fixed[k];
-                input.read_exact(bytes_mut(buf)).map_err(error)?;
+                input.read_exact(buf.native_bytes_mut()).map_err(error)?;
                 let lanes = buf.slice();
                 if (0..lanes.len()).any(|i| !(i128::from(lo)..=i128::from(hi)).contains(&lanes.get(i))) {
                     return Err(error("restored fixed state outside declared range"));

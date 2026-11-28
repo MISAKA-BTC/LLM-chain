@@ -201,6 +201,8 @@ PALWTIR1 の重みと PALWTIRS の追加重みは通常ファイルか、それ�
 
 常駐読み込みの PALWTIR1、追加重みの PALWTIRS、複数 program の PALWTIR2 は、ヘッダーの取得に使ったファイルからテンソルを読む。パスを置換・移動した後も、既に開いたモデルは元の重みを読み続ける。CPU 通常ビルドで SmolLM2-135M と日本語 Mixtral の実重みを読み、各 8 位置の全語彙整数 logits が保存済みの予算付き実行と一致した。[実行ファイル・投影数・logits の照合値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
 
+CPU 常駐実行で重みを実行器の型付き配列に直接読むと、8 位置の全語彙 logits を保ったまま、最大 RSS は SmolLM2-135M で 256.0 → 204.7 MiB、日本語 tiny Mixtral で 380.1 → 327.0 MiB となった。M1 Max・3 スレッドの各 1 実行で、所要時間はそれぞれ 19.356 → 12.146 秒、23.469 → 25.697 秒だった。[修正前後の実行ファイル・RSS・照合値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
+
 QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読む前に追加重みのヘッダーを確認する。ファイル欠落、形式違い、途中で切れたヘッダー、通常ファイル以外、別の親 inventory の指定について、各コマンドが対象パスと原因を返し、標準出力に結果を書かずに終了した。推論時には実際に読み込んだ親と追加重みの内容も照合する。[15 件の診断と正常時の出力ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
 共通 worker の `palw-tir-generate --scalar-cpu` で、SmolLM2-360M と日本語 Mixtral の割当済み claim を各 1 件、チェックポイントなしで Panel 再実行した。スカラー投影はそれぞれ 24,416 回と 8,272 回。生成 ID・全 Readout 行・Trace・四 Root・Ticket が提出資料と一致した。Mixtral の最初の Readout 行を 1 ビット変更すると、位置 80・レーン 639 の不一致を検出し、結果の公開前に終了した。別の全語彙検査では SmolLM2-135M と同じ Mixtral の各 8 位置の整数 logits が保存済みの CPU・Metal 比較記録と一致した。[モデル識別子・割当・投影数・照合結果](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)

@@ -66,12 +66,6 @@ fn verified_prefix(page: &[u8], row_bytes: usize, tags: &[[u8; 32]]) -> usize {
     first.unwrap_or(tags.len())
 }
 
-// Only the private temporary file uses native endian. Buf consists exclusively
-// of initialized integer elements for which all bit patterns are valid.
-fn bytes_mut(buf: &mut Buf) -> &mut [u8] {
-    with_buf_mut!(buf, v => unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr().cast(), std::mem::size_of_val(v.as_slice())) })
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct KvSpillCapacity {
     pub host_payload_bytes: u64,
@@ -261,7 +255,7 @@ impl KvSpill {
             e.digests.resize(count, [0; 32]);
             let h = &mut exec.run.hist[k];
             let mut first = exec.run.pos as usize - h.rows;
-            let bytes = bytes_mut(&mut h.data);
+            let bytes = h.data.native_bytes_mut();
             let live = &bytes[h.start * e.row_bytes..(h.start + h.rows) * e.row_bytes];
             for page in live.chunks(e.page_bytes()) {
                 check()?;
@@ -323,7 +317,7 @@ impl KvSpill {
             if self.released_windows.last().is_some_and(|b| b.dtype() == dtype && b.len() == len) {
                 h.data = self.released_windows.pop().expect("matched window");
                 self.usage.reused_host_windows += 1;
-                bytes_mut(&mut h.data)[live..].fill(0);
+                h.data.native_bytes_mut()[live..].fill(0);
             } else {
                 // Release surplus storage before allocating under this occurrence's quote.
                 self.released_windows.clear();
@@ -333,7 +327,7 @@ impl KvSpill {
                     v.resize(len, Default::default());
                 });
             }
-            let data = &mut bytes_mut(&mut h.data)[..live];
+            let data = &mut h.data.native_bytes_mut()[..live];
             self.file.seek(SeekFrom::Start(e.offset + first as u64 * e.row_bytes as u64)).map_err(error)?;
             let mut index = first;
             for page in data.chunks_mut(e.page_bytes()) {
@@ -378,7 +372,7 @@ impl KvSpill {
                 continue;
             }
             let end = h.start + h.rows + 1;
-            let rows = &bytes_mut(&mut h.data)[(end - count) * e.row_bytes..end * e.row_bytes];
+            let rows = &h.data.native_bytes_mut()[(end - count) * e.row_bytes..end * e.row_bytes];
             e.write(&mut self.file, pos + 1 - count, rows)?;
             self.usage.written_bytes += rows.len() as u64;
             self.usage.written_pages += 1;

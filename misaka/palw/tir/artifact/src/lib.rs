@@ -338,15 +338,20 @@ impl TensorFile {
     fn read(&self, off: u64, len: u64) -> Result<Vec<u8>> {
         let len = usize::try_from(len).map_err(|_| PalwTirContainerError::Bytes("tensor exceeds address space".into()))?;
         let mut v = vec![0u8; len];
+        self.read_into(off, &mut v)?;
+        Ok(v)
+    }
+
+    fn read_into(&self, off: u64, dst: &mut [u8]) -> Result<()> {
         #[cfg(unix)]
-        std::os::unix::fs::FileExt::read_exact_at(&self.file, &mut v, off)?;
+        std::os::unix::fs::FileExt::read_exact_at(&self.file, dst, off)?;
         #[cfg(not(unix))]
         {
             let mut f = self.file.lock().map_err(|_| std::io::Error::other("tensor reader lock poisoned"))?;
             f.seek(std::io::SeekFrom::Start(off))?;
-            f.read_exact(&mut v)?;
+            f.read_exact(dst)?;
         }
-        Ok(v)
+        Ok(())
     }
 }
 
@@ -444,9 +449,18 @@ impl PalwTirContainerV1 {
         self.file.read(off, len)
     }
 
+    /// Fill a caller-owned buffer with one complete tensor in wire byte order.
+    pub fn read_tensor_into(&self, param: u16, layer: Option<u16>, dst: &mut [u8]) -> Result<()> {
+        let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
+        if dst.len() as u64 != len {
+            return Err(PalwTirContainerError::Bytes("destination length differs from tensor extent".into()));
+        }
+        self.file.read_into(off, dst)
+    }
+
     /// One instance as the evaluator's tensor.
     pub fn read_tensor(&self, param: u16, layer: Option<u16>) -> Result<Tensor> {
-        let d = &self.program.params[param as usize];
+        let d = self.program.params.get(param as usize).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
         let shape: Vec<usize> = d.shape.iter().map(|x| *x as usize).collect();
         let bytes = self.read_tensor_bytes(param, layer)?;
         Tensor::from_le_bytes(d.dtype, &shape, &bytes).map_err(|e| PalwTirContainerError::Bytes(e.to_string()))
@@ -565,6 +579,10 @@ mod tests {
             assert_eq!(e.offset % PALW_TIR_TENSOR_ALIGN_V1, 0);
             assert_eq!(c.read_tensor(e.param, e.layer).expect("tensor"), mp.tensors[&(e.param, e.layer)]);
         }
+        let mut wrong_size = [99; 63];
+        assert!(c.read_tensor_into(0, None, &mut wrong_size).is_err());
+        assert_eq!(wrong_size, [99; 63]);
+        assert!(matches!(c.read_tensor(u16::MAX, None), Err(PalwTirContainerError::NoSuchTensor { .. })));
         // The reference evaluator gives the same logits from the file as from memory.
         let i = Interpreter::new(&p).expect("valid");
         let a = i.run(&mp, &[3, 1, 4, 1, 5]).expect("runs");

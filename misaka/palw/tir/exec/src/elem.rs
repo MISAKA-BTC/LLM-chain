@@ -223,6 +223,14 @@ impl Buf {
         with_slice!(self.slice(), v => v.iter().map(|x| x.to_i128()).collect())
     }
 
+    /// Mutable bytes of initialized native-endian integer elements.
+    pub fn native_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: each variant contains integers with no padding or invalid bit patterns.
+        with_buf_mut!(self, v => unsafe {
+            std::slice::from_raw_parts_mut(v.as_mut_ptr().cast(), std::mem::size_of_val(v.as_slice()))
+        })
+    }
+
     /// Decode little-endian elements (consts, params, history rows).
     pub fn from_le_bytes(dtype: DType, bytes: &[u8]) -> Option<Self> {
         let w = dtype.width();
