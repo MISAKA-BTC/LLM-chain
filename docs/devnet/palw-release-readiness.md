@@ -82,6 +82,10 @@ Step 1・4のAPFS再計測。22組とも元資料とforeign側のclone IDが異�
 
 今回の一括検証は停止済みDAA 1,984を使用する。`held-lots-core-tests.log` の初回Gate C試験は共有volumeの最大減少2,162,282,496 Bで監視停止、Cargo終了−9、合否未判定。続く3本ビルドと資料保持テストは同runの `build-upgrade.sh` と `upgrade-build.log`。全3本のSHA-256、保持テストの成功、Gate C回帰の成功を確認してから、同じ台帳・同じjobを `resume-after-upgrade.sh` で再開する。
 
+同じ台帳での新バイナリ検証。`build-upgrade.sh` による3本のビルドは14分35秒、最低実空き16,531,369,984 B、観測最大減少3,207,290,880 B、終了0。SHA-256は `reopen.Qvgembd2/upgrade-binaries.sha256`。新readerは停止点DAA 1,984の全1,069 UTXOとMuHashに一致し、誤ったtip指定は終了1で拒否した。TB1のEXEC・PANEL計画も保存済みreceiptと一致。Rustの保持試験25件・保持義務3件・Gate C回帰8件はすべて終了0（各0.19・0.03・0.25秒）。Gate Cの再試験は最低実空き20,478,058,496 B、最大減少1,298,460,672 B。ログは同runの `upgrade-retention-suite.log`、`upgrade-live-claim-pins.log`、`held-lots-retry.log`。
+
+新しい3本を使用して同じjob・同じDBを再開した。停止tipから新しい選択tipまでの3ブロックが全3台で同じ順序。DAA 1,985のヘッダーでPALW root `ef25f246d9bb…` とUTXO commitment `95eed3c5e4cc…` が一致し、volume実空き24,897,077,248 B。証跡 `reopen.iEGYz86g/verified-upgraded-advance.json`。旧通常8Kのno-population確定claimで新しい担保欄も3台一致（空配列）。正の担保、実受賞、決済と後発Courtの回収は未確認。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
