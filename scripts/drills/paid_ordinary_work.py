@@ -119,8 +119,11 @@ class OrdinaryWork:
             else:
                 phase = dict(phase='absent', certification=None, voidReason=None, reboundDaa=None,
                              phaseDeadlineDaa=None, bindBackstopDaa=None)
-            if phase != self.claim_phases[claim]:
+            previous = self.claim_phases[claim]
+            phase_changed = previous is None or previous[0] != phase
+            if phase_changed or (phase['phase'] == 'final' and phase['certification'] == 'pending'):
                 evidence = {}
+                progress = None
                 if phase['phase'] == 'final':
                     lifecycles = [native_view(c, 'claim-lifecycle', claim) for c in clients]
                     lifecycle = lifecycles[0]
@@ -128,9 +131,14 @@ class OrdinaryWork:
                             and lifecycle['route'] == 'chain' and lifecycle['claimId'] == claim
                             and lifecycle['phase'] == 'final' and lifecycle['certificationCode'] == phase['certification'],
                             'ordinary Final certification differs at the selected parent')
-                    evidence['gateC'] = lifecycle['certification']
-                self.record('claimStatus', claim=claim, tip=view['sink'], candidateDaa=state['daa'], **phase, **evidence)
-                self.claim_phases[claim] = phase
+                    gate = lifecycle['certification']
+                    evidence['gateC'] = gate
+                    if gate is not None:
+                        # Re-read pending rows every turn. The live clock alone is not a certification transition.
+                        progress = {key: value for key, value in gate.items() if key not in ('currentAnchorSpan', 'nowDaa')}
+                if phase_changed or previous[1] != progress:
+                    self.record('claimStatus', claim=claim, tip=view['sink'], candidateDaa=state['daa'], **phase, **evidence)
+                    self.claim_phases[claim] = (phase, progress)
             if not replies[0]['found']:
                 del self.claim_phases[claim]
         if not self.first_claim:

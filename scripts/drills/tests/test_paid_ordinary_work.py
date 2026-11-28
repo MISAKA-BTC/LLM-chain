@@ -24,7 +24,7 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
         }
 
         status = 'pending'
-        result = dict(committedDaa=354, outcome=None, outcomeDaa=None, draws=0, approvals=0, m=75, k=41)
+        result = dict(committedDaa=354, outcome=None, outcomeDaa=None, draws=0, approvals=0, attestations=0, negatives=0, m=75, k=41)
 
         def detail(method, args):
             if method == 'getPalwFenceSchedule':
@@ -42,7 +42,7 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
 
         for peer in peers:
             peer.call.side_effect = detail
-        for daa in range(351, 358):
+        for daa in range(351, 362):
             tip = str(daa)
             if daa == 352:
                 states['selected'] = ('panel_bound', 952, None)
@@ -50,15 +50,22 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
                 states['later'] = ('receipt_licensed', 473, None)
             if daa == 354:
                 states['later'] = ('final', 3354, None)
+            result['currentAnchorSpan'] = daa
             if daa == 356:
-                status = 'no-population'
-                result.update(outcome='NoPopulation', outcomeDaa=356)
+                result.update(drawn=True, draws=75, drawnDaa=356, deadlineDaa=400, anchorSpan=355)
+            if daa == 357:
+                result.update(attestations=1, approvals=20)
+            if daa == 358:
+                result.update(attestations=2, negatives=1)
+            if daa == 360:
+                status = 'certified'
+                result.update(attestations=3, approvals=45, outcome='Certified', outcomeDaa=360)
             work.observe = Mock(return_value=dict(daa=daa, lifecycle='Probation', reason='', freshSeats=[],
                                                   epochBudget=1, epochUsed=1, opportunity=True, admitted=False))
             work.turn(None, peers, {}, dict(sink=tip), None)
 
         events = work.record.call_args_list
-        self.assertEqual([e.args[0] for e in events], ['productionReadiness'] + ['claimStatus'] * 6)
+        self.assertEqual([e.args[0] for e in events], ['productionReadiness'] + ['claimStatus'] * 9)
         fields = ('claim', 'candidateDaa', 'phase', 'phaseDeadlineDaa', 'bindBackstopDaa')
         self.assertEqual([tuple(e.kwargs[k] for k in fields) for e in events[1:]], [
             ('selected', 351, 'provisional', 371, 951),
@@ -67,8 +74,14 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
             ('later', 353, 'receipt_licensed', 473, None),
             ('later', 354, 'final', 3354, None),
             ('later', 356, 'final', 3354, None),
+            ('later', 357, 'final', 3354, None),
+            ('later', 358, 'final', 3354, None),
+            ('later', 360, 'final', 3354, None),
         ])
-        self.assertIsNone(events[-2].kwargs['gateC']['outcome'])
-        self.assertEqual(events[-1].kwargs['gateC'], result)
+        progress = [event.kwargs['gateC'] for event in events if 'gateC' in event.kwargs]
+        self.assertEqual([(r['draws'], r['attestations'], r['approvals'], r['negatives'], r['outcome']) for r in progress],
+                         [(0, 0, 0, 0, None), (75, 0, 0, 0, None), (75, 1, 20, 0, None),
+                          (75, 2, 20, 1, None), (75, 3, 45, 1, 'Certified')])
+        self.assertEqual(progress[-1], dict(result, currentAnchorSpan=360))
         for peer in peers:
-            self.assertEqual(sum(call.args[0] == 'getPalwFenceSchedule' for call in peer.call.call_args_list), 2)
+            self.assertEqual(sum(call.args[0] == 'getPalwFenceSchedule' for call in peer.call.call_args_list), 7)

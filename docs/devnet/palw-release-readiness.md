@@ -68,6 +68,8 @@ S3旧DAA 5,834世代の保存DAGを後続6,445世代の停止DBと比較した�
 
 同じ有償DBを新3本で再開した。元のcloseとOriginal前状態を照合後、DAA 1,875、共通tip `695542c802cf…`、PALW root `3bf16f877eee…`、UTXO commitmentが3台で一致。実空き22,484,811,776 B。記録は `reopen.Qvgembd2/post-orderly-stop-progress.json`。
 
+Step 1の通常8K claimで抽選後の票を追跡する準備を確認した。DAA 1,894で3ピアの同じtipに8つのactive bondがあり、生産者を除く7者には未使用の手数料入力候補が各1件あった。DAA 1,898では3台ともPanelが同期済みで再実行可能と報告。証跡は `reopen.Qvgembd2/{ordinary-eight-seat-readiness.json,ordinary-panel-runtime.json}`。実際の当選・承認は未確認。エージェントが通常claimの観測を修正し、Final・認証pendingの間も3台の抽選・投票状況を照合し、状態変化だけ記録するようにした。主担当が `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を実行し470件成功、10.093秒、終了0。新しい観測コードは次回起動時に反映する。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
