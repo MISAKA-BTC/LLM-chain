@@ -309,13 +309,14 @@ class PaidBootstrap:
             with path.open('x') as out:
                 json.dump(body,out)
             argv.extend(['--'+name,str(path)])
-        from paid_mature_checkpoint import job_terms
+        from paid_mature_checkpoint import job_terms, launch_terms
         from paid_moe3_source import publish
         receipt = dict(testKind='fresh-native-maturity', terms=job_terms(job), minimumPanelFinalityBlue=self.minimum_blue,
                        maxTotalBlue=self.max_total_blue, schedule=self.plan, genesis=meta['genesis'], admissionBlocks=self.blocks, classAdmission=ready, rpcPorts=ports,
                        holderCount=4, verifierBonds=[s["bond"] for s in paid["floorSeats"]], producerBond=paid["floorSeats"][5]["bond"],
                        preparationChild=prepared_child, feeSplit=paid['split']['id'], splitAcceptingDaa=self.split_daa)
         publish(self.work / 'paid-bootstrap.json', receipt)
+        publish(self.work / 'paid-launch-terms.json', dict(genesis=meta['genesis'], terms=receipt['terms'], launch=launch_terms(job)))
         cut = main(argv, advance, stop_at_mature=self.job.get('stop_at_mature', False))
         if cut:
             return dict(bootstrap=receipt, matureState=cut, nodeMeta=meta)
@@ -336,6 +337,8 @@ class PaidBootstrap:
         from paid_moe3_source import publish
         from palw_devnet_snapshot import sync_path
 
+        from paid_mature_checkpoint import launch_terms
+        publish(self.work / 'paid-launch-terms.json', dict(genesis=receipt['genesis'], terms=cut['terms'], launch=launch_terms(self.job)))
         signed = cut['state'].get('signedOriginal')
         if cut['state'].get('stage') != 'before-original':
             # A sealed pre-Replay cut authenticates the entire submitted packet,
@@ -349,7 +352,8 @@ class PaidBootstrap:
         lineage = self.data_root/'paid-pre-original-session.json'
         with tempfile.NamedTemporaryFile(dir=self.data_root, mode='w', delete=False) as f:
             json.dump(dict(close=cut['state']['close'], clock=str(self.work/'clock'), tip=cut['initialTip'],
-                           signedOriginal=signed, stageJournals=cut['state'].get('stageJournals', {}), terms=cut['terms']), f)
+                           signedOriginal=signed, stageJournals=cut['state'].get('stageJournals', {}),
+                           relayReports=cut['state'].get('relayReports', []), terms=cut['terms']), f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(f.name, lineage)
@@ -357,6 +361,12 @@ class PaidBootstrap:
         if self.job.get('stop_at_mature'):
             with (self.work/'paid-bootstrap.json').open('x') as stream:
                 json.dump(receipt,stream)
+        if cut['state'].get('relayTrial'):
+            from paid_mature_checkpoint import carry_relay_evidence
+            carry_relay_evidence(Path(cut['state']['relayTrial']), result, self.job)
+            return dict(**{**receipt, 'testKind':'retained-first-relay', 'rpcPorts':ports,
+                           'resumeTip':cut['initialTip'], 'maxTotalBlue':self.max_total_blue},
+                        result=json.loads((result/'result.json').read_bytes()))
         reached = main(argv, advance, resume=(self.evidence_root/'paid-final', cut['state']), stop_at_mature=self.job.get('stop_at_mature',False))
         if reached:
             return dict(bootstrap=receipt, matureState=reached, nodeMeta=cut['meta'])

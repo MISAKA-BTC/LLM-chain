@@ -61,6 +61,18 @@ def job_terms(job):
                 artifact=str(Path(job['artifact']).resolve()), artifactSha256=digest(Path(job['artifact'])))
 
 
+def launch_terms(job):
+    duties = []
+    for duty in job.get('legacy_duties', []):
+        request = duty['request']
+        if isinstance(request, str):
+            path = Path(request)
+            require(path.is_absolute() and path.stat().st_size <= 65536, 'invalid retained duty request file')
+            request = json.loads(path.read_bytes())
+        duties.append(dict(duty, request=request))
+    return dict(duties=duties, market=job.get('legacy_market_seed_cap_sompi'), retirement=job.get('legacy_retirement'))
+
+
 def seal(paid, result):
     root = paid.work
     checkpoint = dict(version=1, root=str(root), dataRoot=str(paid.data_root), terms=job_terms(paid.job), journals=journal_cut(paid.data_root,root),
@@ -124,9 +136,10 @@ def retained_publications(trial, genesis, close, original, inherited=None):
     return stages
 
 
-def retained_original(trial, close, previous=None, *, initial=False):
+def retained_original(trial, close, previous=None, *, initial=False, check_terminal=True):
     """Recover exactly the packet journaled before publication, or stay before Original."""
-    require(not (trial/'result.json').exists(), 'run already has a terminal result')
+    if check_terminal:
+        require(not (trial/'result.json').exists(), 'run already has a terminal result')
     for stage in ('replay', 'final'):
         if (trial/(stage+'-request.json')).exists():
             require((trial/'publication-version.json').exists() or (trial/(stage+'-publication.json')).exists(),
@@ -152,6 +165,91 @@ def retained_original(trial, close, previous=None, *, initial=False):
     return str(signed)
 
 
+def carry_relay_evidence(trial, destination, job):
+    """Carry the completed cuts as immutable, byte-identical evidence on the reserved volume."""
+    import re
+    from palw_devnet_snapshot import sync_path
+
+    required = ['result.json', 'relay.json', 'funding-block.json', 'service-plan.json', 'award-packet.json',
+                'award-staged.json', 'storage-at-final.json', 'certificates.json', 'pending-consumers.json',
+                'final-consumers.json', 'replay-before.json', 'final-before.json',
+                *[stage + suffix for stage in ('close', 'original', 'replay', 'final')
+                  for suffix in ('-submitted.json', '-block.json')]]
+    for duty in job.get('legacy_duties', []):
+        if duty['phase'] == 'before_service':
+            require(re.fullmatch('[A-Za-z0-9_-]{1,48}', duty['name']), 'invalid retained duty name')
+            required.extend('legacy-' + duty['name'] + suffix for suffix in ('-request.json', '-result.json', '.jsonl'))
+    optional = ['publication-version.json', 'original-signed.json', 'replay-publication.json', 'final-publication.json',
+                *[stage+'-request.json' for stage in ('close','original','replay','final')]]
+    destination.mkdir(mode=0o700)
+    # Only these artifacts were finalized before the first relay. Payment and
+    # post-award duty evidence has separate restart reconciliation.
+    for name in required + [name for name in optional if (trial/name).exists()]:
+        source = trial/name
+        require(source.is_file() and not source.is_symlink(), 'missing original relay evidence: ' + name)
+        os.link(source, destination/name)
+    sync_path(destination)
+    sync_path(destination.parent)
+
+
+def retained_relay(trial, genesis, close, slot, original, journals):
+    """Authenticate the Original through the durable first-relay receipt without resubmission."""
+    from collect_paid_launch_evidence import check_paid_consumer_cuts
+    from paid_qf1_run import published_ids, signed_carrier
+
+    def read(name):
+        path = trial / name
+        require(path.is_file() and not path.is_symlink(), 'missing retained launch evidence: ' + name)
+        return json.loads(path.read_bytes())
+
+    final = read('result.json')
+    require(original and set(journals) == {'replay', 'final'} and final['genesis'] == genesis
+            and final['close'] == close and final['slot'] == slot
+            and final['claim'] == original['result']['claim'] and final['attempt'] == original['attempt']
+            and final['state']['workOwner'] == final['state']['attemptOwner'] == final['claim'],
+            'terminal Final differs from the signed Original')
+    for stage in ('original', 'replay', 'final'):
+        expected = original if stage == 'original' else json.loads(Path(journals[stage]).read_bytes())['packet']
+        submitted = read(stage + '-submitted.json')
+        block = read(stage + '-block.json')
+        ids = published_ids(expected['result']['transactions'], block['transactions'])
+        require(submitted['packet'] == expected and all(ids) and ids == submitted['transactionIds']
+                and expected['reservation'] == original['reservation'], 'retained stage carriers differ: ' + stage)
+    require(block['header']['hash'] == final['finalBlock'] and expected['result']['work'] == final['work'],
+            'terminal work or accepted Final differs')
+    certificates = read('certificates.json')
+    require(certificates['certificates']['execCertificate'] == expected['certificate']
+            and certificates['sink'] == final['selectedChild'] and certificates['execClose'] == close,
+            'retained Final certificates differ')
+    check_paid_consumer_cuts(final, read('replay-before.json'), certificates, read('pending-consumers.json'),
+                             read('final-consumers.json'))
+    relay, funding, service = read('relay.json'), read('funding-block.json'), read('service-plan.json')
+    award, staged = read('award-packet.json'), read('award-staged.json')
+    packet = award['result']
+    require(award['attempt'] == staged['attempt'] == final['attempt'] and award['close'] == close
+            and packet['claim'] == staged['claim'] == final['claim'] and packet['work'] == final['work']
+            and packet['source'] == staged['source'] == relay['source'] == funding['header']['hash']
+            and packet['sourceParent'] == service['selectedParent'] == funding['verboseData']['selectedParentHash']
+            and service['firstDaa'] <= funding['header']['daaScore'] <= service['lastDaa']
+            and packet['transactionIds'] == staged['transactionIds'] and len(set(staged['transactionIds'])) == 3,
+            'funding or award belongs to another paid job')
+    signed_path = trial.parent / 'clock/signed-award.json'
+    require(signed_path.is_file() and not signed_path.is_symlink(), 'missing signed first award')
+    signed = json.loads(signed_path.read_bytes())
+    require(len(packet['transactions']) == 3 and all(
+            sum(signed_carrier(row) == signed_carrier(tx) for row in signed['transactions']) == 1
+            for tx in packet['transactions']), 'first award differs from staged carriers')
+    storage = read('storage-at-final.json')
+    require(len(storage['nodes']) == 3 and {node['peer'] for node in storage['nodes']} == set(relay['nodeIds'])
+            and storage['tip'] == final['selectedChild'], 'first relay uses a different Final cut')
+    require(signed['header']['hash'] == relay['awardBlock'] and relay['genesis'] == genesis
+            and relay['report']['type'] == 'success' and len(relay['ports']) == len(set(relay['ports'])) == 3
+            and len(relay['nodeIds']) == len(set(relay['nodeIds'])) == 3 and all(relay['nodeIds'])
+            and relay['submittedPort'] == relay['ports'][0] and set(map(int, relay['selectedAfterMs'])) == set(relay['ports']),
+            'incomplete first award relay')
+    return final
+
+
 def open_before_original(paid, source, generator):
     """Read the stopped live generation, from its accepted close, reusing any journaled signed Original."""
     import subprocess
@@ -175,11 +273,14 @@ def open_before_original(paid, source, generator):
     require(receipt.get('terms', terms) == terms, 'retained job terms or input bytes differ')
     clock_dir = root / 'clock'
     lineage = root/'paid-pre-original-session.json'
-    signed = retained_original(trial, close, initial=True)
+    prior = json.loads(lineage.read_text()) if lineage.exists() else {}
+    relay_paths = prior.get('relayReports', [])
+    require(isinstance(relay_paths, list) and len(set(relay_paths)) == len(relay_paths), 'invalid first-relay lineage')
+    relay = Path(relay_paths[0]) if relay_paths else None
+    signed = retained_original(trial, close, initial=True, check_terminal=False)
     original = json.loads(Path(signed).read_text()) if signed else None
     journals = retained_publications(trial, receipt['genesis'], close, original)
     if lineage.exists():
-        prior = json.loads(lineage.read_text())
         require(prior['close'] == close and prior.get('terms', terms) == terms, 'last run belongs to a different paid close or job')
         clock_dir = Path(prior['clock'])
         previous = prior.get('signedOriginal') or signed
@@ -187,13 +288,38 @@ def open_before_original(paid, source, generator):
             require(json.loads(Path(previous).read_text()) == json.loads(Path(signed).read_text()),
                     'signed Original changed between runs')
         latest = clock_dir.parent/'paid-final'
-        signed = retained_original(latest, close, previous)
+        signed = retained_original(latest, close, previous, check_terminal=False)
         original = json.loads(Path(signed).read_text()) if signed else None
         inherited = prior.get('stageJournals', {})
         for stage in journals.keys() & inherited.keys():
             require(json.loads(Path(inherited[stage]).read_text()) == json.loads(Path(journals[stage]).read_text()),
                     'signed publication changed between runs')
         journals = retained_publications(latest, receipt['genesis'], close, original, {**journals, **inherited})
+    latest = clock_dir.parent/'paid-final'
+    if relay is None:
+        relay = next((p for p in (trial, latest) if (p/'result.json').exists() or (p/'relay.json').exists()), None)
+    if relay is not None:
+        require(job.get('launch_award') and not job.get('stop_at_mature'), 'terminal job requires award continuation')
+        require(relay.name == 'paid-final' and relay.resolve(strict=True) == relay
+                and relay.stat().st_dev == root.stat().st_dev, 'invalid original relay report')
+        binding = relay.parent/'paid-launch-terms.json'
+        require(binding.is_file() and json.loads(binding.read_bytes()) == dict(genesis=receipt['genesis'], terms=terms,
+                launch=launch_terms(job)), 'cannot verify original launch job and duty configuration')
+        require(json.loads((relay/'relay.json').read_bytes())['consensusParamsId'] == receipt['schedule']['consensusParamsId'],
+                'first relay uses different consensus parameters')
+        retained_relay(relay, receipt['genesis'], close, submitted['slot'], original, journals)
+        if not relay_paths:
+            relay_paths = [str(relay)]
+        if str(latest) != relay_paths[-1]:
+            require(str(latest) not in relay_paths, 'cyclic first-relay lineage')
+            relay_paths.append(str(latest))
+        for report in map(Path, relay_paths):
+            require(report.is_absolute() and report.name == 'paid-final' and not report.is_symlink()
+                    and report.parent.resolve(strict=True) == report.parent and report.parent.stat().st_dev == root.stat().st_dev,
+                    'invalid prior relay report')
+            for name in ('result.json','relay.json'):
+                if (report/name).exists():
+                    require((report/name).read_bytes() == (relay/name).read_bytes(), 'conflicting terminal or first relay receipt')
     clock = json.loads((clock_dir/'clock.json').read_text())
     require(clock['genesis'] == receipt['genesis'], 'retained clock belongs to another chain')
     # The last permit names an actual agreed parent. A validated successor may
@@ -228,4 +354,5 @@ def open_before_original(paid, source, generator):
                 panelKeys=replay['panel_seeds'], split=json.loads((config/'paid/split.json').read_text())))
     return dict(bootstrap=receipt, meta=meta, terms=terms, dataRoot=str(root), clockMs=clock['timestampMs'], initialTip=anchor, state=dict(stage='before-original',
                 tip=anchor, genesis=receipt['genesis'], close=close, slot=submitted['slot'], registrationKey=submitted['registrationKey'],
-                freeze=submitted['freeze'], signedOriginal=signed, stageJournals=journals))
+                freeze=submitted['freeze'], signedOriginal=signed, stageJournals=journals,
+                **(dict(relayTrial=str(relay), relayReports=relay_paths) if relay is not None else {})))
