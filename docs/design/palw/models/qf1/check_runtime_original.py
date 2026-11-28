@@ -86,6 +86,32 @@ def check_report(report, prompt, geometry, *, expected_attempt=None, expected_ti
             "roots": trace["roots"], "ticket_hex": ticket.hex()}
 
 
+def check_init_opening(path, original, checked, plan, attempt, context, descriptor):
+    """Check the retained first TRACE leaf against the assignment and the rebuilt Input root."""
+    with path.open("rb") as stream:
+        raw = stream.read(16385)
+    require(len(raw) <= 16384, "oversized Init disclosure")
+    opening = json.loads(raw)
+    require(q.uint(opening["index"], 64) == 0, "expected Init at TRACE index zero")
+    trace = original["trace"]
+    require(trace.get("context_digest") == context.lower() and original["local_descriptor"] == descriptor.lower(),
+            "reported context or descriptor differs from assignment")
+    require(len(context) == len(descriptor) == 128, "expected 64-byte context and descriptor in hex")
+    seed = q.exact_bytes(bytes.fromhex(attempt), 32, "attempt")
+    payload = (q.exact_bytes(bytes.fromhex(context), 64, "context")
+               + q.exact_bytes(bytes.fromhex(descriptor), 64, "descriptor") + seed
+               + bytes.fromhex(checked["roots"][0]) + q.le(checked["input_positions"], 32)
+               + q.le(plan["generation_limit"], 16))
+    expected = bytes([0]) + q.le(len(payload), 32) + payload
+    require(isinstance(opening["record"], list) and len(opening["record"]) == len(expected)
+            and bytes(q.uint(x, 8) for x in opening["record"]) == expected, "Init record differs from assignment")
+    siblings = opening["siblings"]
+    count = checked["trace_count"]
+    require(isinstance(siblings, list) and len(siblings) == (count - 1).bit_length(), "incorrect Init path length")
+    require(q.verify_opening(seed, 4, count, 0, expected, [bytes.fromhex(h) for h in siblings],
+                             bytes.fromhex(checked["roots"][3])), "Init opening differs from TRACE root")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prompt", type=Path)
@@ -96,7 +122,13 @@ def main():
     parser.add_argument("--ticket", help="expected 32-byte Original Ticket in hex")
     parser.add_argument("--fixed-target", help="independently assigned 33-byte big-endian target in hex")
     parser.add_argument("--require-authenticated-plan", action="store_true", help="require model identity from a plan made with --authenticate")
+    parser.add_argument("--init-opening", type=Path, help="open-original trace 0 disclosure for an externally pinned EXEC")
+    parser.add_argument("--context-digest", help="expected 64-byte EXEC context for the Init opening")
+    parser.add_argument("--instance-descriptor", help="expected 64-byte registered descriptor for the Init opening")
     args = parser.parse_args()
+    if any(x is not None for x in (args.init_opening, args.context_digest, args.instance_descriptor)):
+        if not all((args.init_opening, args.context_digest, args.instance_descriptor, args.attempt, args.ticket)):
+            parser.error("Init verification requires --init-opening, --context-digest, --instance-descriptor, --attempt and --ticket")
     pins = dict(expected_attempt=args.attempt, expected_ticket=args.ticket, fixed_target=args.fixed_target)
     prompt, original, plan = (json.loads(path.read_bytes()) for path in (args.prompt, args.original, args.plan))
     require(original["trace"]["complete_replay"] is False, "expected producer report")
@@ -113,6 +145,10 @@ def main():
         for key in ("attempt", "job", "context_digest"):
             if key in original["trace"]:
                 require(original["trace"][key] == replay["trace"].get(key), f"replay differs at {key}")
+    if args.init_opening:
+        check_init_opening(args.init_opening, original, result, plan, args.attempt, args.context_digest, args.instance_descriptor)
+        result["checked_init"] = {"index": 0, "context_digest": args.context_digest.lower(),
+                                  "instance_descriptor": args.instance_descriptor.lower()}
     if any(value is not None for value in pins.values()):
         result["checked_assignment"] = {name: value.lower() for name, value in pins.items() if value is not None}
     if "ticket_meets_target" in original["trace"]:
