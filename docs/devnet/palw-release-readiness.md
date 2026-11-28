@@ -126,6 +126,10 @@ Step 5の停止後検証を一括化した（`847a732f5`）。再現は `python3
 
 現行3台のown/foreign保持資料を先頭4バイトで分類。122パスのうちFPC1は0件。通常8KとBASE0 attemptの資料はこのFreePrompt試験の入力に使えない。`b55ef3f55`で型タグ・個別サイズ・合計予算を引渡しDBの複製前に検査する。原台帳の実attemptファイルを指定した事前検査はFPC1形式の不一致を検出した。元captureの全体検証と義務判定はRust側に残す。記録は `retained-material-formats-before-original.json` と `actual-attempt-preflight-rejection.json`。通常claimのDAA 2,145で受領0/5。元の実モデルdrawは生産者のクラス別計測で1回、累計1,220,791 ms。
 
+11月28日14:46 JST、有償controllerがホスト増加8 GiB枠で停止。開始空き24,879,923,200 B、最低15,161,516,032 B、観測最大減少9,718,407,168 B、終了空き16,953,835,520 B。3ピアは正常終了0、強制終了0件。停止DBのDAA 2,158、全1,163 UTXO・MuHashが3台一致、4 holderの曝露journal全8件のSHA-256も前回と一致。再現は同runの `python3 "$N/compare-pressure-stop.py"`、結果は `actual-volume-stop-preservation.json`、`work/paid-volume.json`。停止要求後のpeer 1の1秒標本にもA16 prefill実行が残り、終了までの待ち時間を要した。同一tipで計測した2点間では3 DBディレクトリの割当は73,908,224 B増、ホスト空きは6,341,496,832 B減。別worktreeの `pgm1-runtime-pre/target/debug/deps` で起動記録以降のmtimeを持つ12,780ファイルの割当は11,461,476,352 B（うち.oが6,563,495,936 B）。これは更新された出力の現在量で純増ではない。既存回収処理は実行中のCargoまたは対象なしで回収0件。S3の変更・世代作成なし。
+
+`e1043f854` は有償アーカイブpeerの通常FreePrompt署名経路から各64 MiB上限の2原本を保全し、受付と保持義務の変化を確認する。`1c18afe89` は最終tipの `paid-final/freeprompt-originals.json` から同じ台帳の入力を選ぶ。標準コマンドは `python3 scripts/drills/verify_stopped_paid_launch.py WORK_OR_RECEIPT LIBTEST SCRATCH_PARENT`。Pythonドリル496件、10.228秒、終了0。実原本取得・48時間以上の経過後の実回収・後発取得は未実施。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
