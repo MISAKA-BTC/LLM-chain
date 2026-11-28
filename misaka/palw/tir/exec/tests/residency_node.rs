@@ -275,12 +275,24 @@ fn a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candi
         &mut |j, l| cparams.tensors.get(&(j, l)).map(|t| t.to_le_bytes()).ok_or_else(|| format!("no tensor {j} {l:?}")),
     )
     .unwrap();
+    let wrong_weights = tircommon::models::materialize(&parent, &gens, 43);
+    let wrong_path = write(&dir.0, "wrong-parent", &parent, &wrong_weights);
+    let why = TirArtifactV1::open_composite(&wrong_path, &spath, &r, Some(parent_root)).err().unwrap();
+    assert!(why.contains("the parent roots to"), "{why}");
+    let mut other_class = r;
+    other_class.parent_class = Hash64::default();
+    let why = TirArtifactV1::open_composite_over(&mapped_parent, &spath, &other_class).err().unwrap();
+    assert!(why.contains("the parent class is"), "{why}");
     let mapped = Arc::new(TirArtifactV1::open_composite(&ppath, &spath, &r, Some(parent_root)).unwrap());
     assert!(mapped.is_mapped());
     let want = seen("candidate", mapped, 1);
     // The parent under a budget; two candidates over it share its store.
     let a = TirTiersV1::of(&parent, TirTierRulesV1::default()).arithmetic();
     let resident_parent = TirArtifactV1::open_with_residency(&ppath, TirResidencyPolicyV1::Bytes(a.weight_bytes)).unwrap();
+    let why = TirArtifactV1::open_composite_over(&resident_parent, &spath, &other_class).err().unwrap();
+    assert!(why.contains("the parent class is"), "{why}");
+    let why = TirArtifactV1::open_composite(&ppath, &spath, &r, Some(Hash64::default())).err().unwrap();
+    assert!(why.contains("supplied parent root"), "{why}");
     let store = resident_parent.weight_store().expect("a residency").clone();
     let one = Arc::new(TirArtifactV1::open_composite_over(&resident_parent, &spath, &r).unwrap());
     let two = Arc::new(TirArtifactV1::open_composite(&ppath, &spath, &r, Some(parent_root)).unwrap());
@@ -338,9 +350,7 @@ fn a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candi
 
     // A held parent remains usable after its artifact has been moved.
     std::fs::rename(&ppath, dir.0.join("archived-parent.palwtir")).unwrap();
-    let replacement = tircommon::models::materialize(&parent, &gens, 43);
-    let other = write(&dir.0, "replacement", &parent, &replacement);
-    std::fs::rename(other, &ppath).unwrap();
+    std::fs::rename(wrong_path, &ppath).unwrap();
     for policy in [TirResidencyPolicyV1::PageCache, TirResidencyPolicyV1::Bytes(a.weight_bytes)] {
         let why = TirArtifactV1::open_composite_with_residency(&ppath, &spath, &r, Some(parent_root), policy).err().unwrap();
         assert!(why.contains("the parent roots to"), "{why}");

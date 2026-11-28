@@ -300,8 +300,8 @@ impl TirArtifactV1 {
     /// — the one this node holds — and `section` the candidate's adapter section (`PALWTIRS`) of
     /// params `r.p..`. Checked against the chain's reference `r`: the composite rule over the two
     /// programs (the candidate's params `0..p` are the parent's, unchanged), the parent's inventory
-    /// root (`parent_root`: the root this node computed when it loaded the parent from that file, or
-    /// `None` to stream it again), and the section's leaves rooting to `r.adapter_root`. The class
+    /// root and class, and the section's leaves rooting to `r.adapter_root`. An optional caller
+    /// root must agree with the reference. Use `open_composite_over` to reuse a held parent. The class
     /// this returns declares its id over `r.artifact_root()`, which the caller holds to the chain's.
     ///
     /// A live residency of this parent file generation can serve multiple candidates.
@@ -325,32 +325,29 @@ impl TirArtifactV1 {
         parent_root: Option<Hash64>,
         policy: TirResidencyPolicyV1,
     ) -> Result<Self, String> {
+        if let Some(root) = parent_root && root != r.parent_root {
+            return Err(format!("{}: supplied parent root {root} differs from {}", parent.display(), r.parent_root));
+        }
         let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
-        let mut parent_root = parent_root;
-        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root) {
-            if store.matches_container(&container)? {
-                if policy.projection_cache_limit().is_none() || store.policy() == policy {
-                    return Self::composite_resident(store, container, section, r);
-                }
-            } else {
-                // A replacement file needs its own inventory pass, even when the caller
-                // supplies the root it previously computed at this path.
-                parent_root = None;
-            }
+        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root)
+            && (policy.projection_cache_limit().is_none() || store.policy() == policy)
+            && store.matches_container(&container)?
+        {
+            return Self::composite_resident(store, container, section, r);
         }
         if policy == TirResidencyPolicyV1::PageCache {
-            return Self::composite_mapped(container, section, r, parent_root);
+            return Self::composite_mapped(container, section, r);
         }
         match TirWeightStoreV1::open(&container, policy, TirTierRulesV1::default())
             .map_err(|e| format!("{}: {e}", parent.display()))?
         {
             TirStoreOpenV1::Resident(store) => Self::composite_resident(store, container, section, r),
             TirStoreOpenV1::Declined(d) => {
-                let mut a = Self::composite_mapped(container, section, r, parent_root)?;
+                let mut a = Self::composite_mapped(container, section, r)?;
                 a.declined = Some(d);
                 Ok(a)
             }
-            TirStoreOpenV1::PageCache => Self::composite_mapped(container, section, r, parent_root),
+            TirStoreOpenV1::PageCache => Self::composite_mapped(container, section, r),
         }
     }
 
@@ -374,10 +371,9 @@ impl TirArtifactV1 {
         container: Arc<PalwTirContainerV1>,
         section: &Path,
         r: &PalwTirCompositeRefV1,
-        parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
         let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?);
-        Self::composite_from_mapping(container, map, section, r, parent_root)
+        Self::composite_from_mapping(container, map, section, r, None)
     }
 
     fn composite_from_mapping(
@@ -400,9 +396,8 @@ impl TirArtifactV1 {
                     .0
             }
         };
-        if parent_root != r.parent_root {
-            return Err(format!("{}: the parent roots to {parent_root}, the candidate names {}", parent.display(), r.parent_root));
-        }
+        map.check_unmodified().map_err(|e| format!("{}: {e}", parent.display()))?;
+        Self::check_parent_identity(&container, parent_root, r)?;
         let plan = TirPlan::compile(&opened.program).map_err(|e| format!("{}: {e}", section.display()))?;
         let what = format!("{} over {}", section.display(), parent.display());
         let params = bind(&plan, &what, &|| Ok(()), &|j, layer| {
@@ -446,14 +441,7 @@ impl TirArtifactV1 {
         let opened = PalwTirSectionV1::open(section, r.p).map_err(|e| format!("{}: {e}", section.display()))?;
         palw_tir_composite_rule_v1(&container.program, &opened.program, r.p)
             .map_err(|e| format!("{} over {}: {e}", section.display(), parent.display()))?;
-        if store.root().0 != r.parent_root {
-            return Err(format!(
-                "{}: the parent roots to {}, the candidate names {}",
-                parent.display(),
-                store.root().0,
-                r.parent_root
-            ));
-        }
+        Self::check_parent_identity(&container, store.root().0, r)?;
         let plan = TirPlan::compile(&opened.program).map_err(|e| format!("{}: {e}", section.display()))?;
         let what = format!("{} over {}", section.display(), parent.display());
         // The adapter, read whole and pinned: the candidate's own params, read every forward.
@@ -523,6 +511,17 @@ impl TirArtifactV1 {
             declined: None,
             weights: TirWeightsV1::Resident(store),
         })
+    }
+
+    fn check_parent_identity(container: &PalwTirContainerV1, root: Hash64, r: &PalwTirCompositeRefV1) -> Result<(), String> {
+        if root != r.parent_root {
+            return Err(format!("{}: the parent roots to {root}, the candidate names {}", container.path.display(), r.parent_root));
+        }
+        let class = Self::class_from_header(&container.header)?.class_id(&root);
+        if class != r.parent_class {
+            return Err(format!("{}: the parent class is {class}, the candidate names {}", container.path.display(), r.parent_class));
+        }
+        Ok(())
     }
 
     /// The section's leaves root to the candidate's adapter root; returns where they start in the
@@ -631,7 +630,11 @@ impl TirArtifactV1 {
 
     /// The declared layout, if the header carries one.
     pub fn layout(&self) -> Result<Option<PalwTirLayoutV1>, String> {
-        let b = &self.header().layout;
+        Self::layout_from_header(self.header())
+    }
+
+    fn layout_from_header(header: &PalwTirContainerHeaderV1) -> Result<Option<PalwTirLayoutV1>, String> {
+        let b = &header.layout;
         if b.is_empty() {
             return Ok(None);
         }
@@ -640,8 +643,11 @@ impl TirArtifactV1 {
 
     /// The IR class this artifact declares (program, layout, tokenizer).
     pub fn class(&self) -> Result<PalwTirClassV1, String> {
-        let layout = self.layout()?.ok_or("the container declares no layout")?;
-        let header = self.header();
+        Self::class_from_header(self.header())
+    }
+
+    fn class_from_header(header: &PalwTirContainerHeaderV1) -> Result<PalwTirClassV1, String> {
+        let layout = Self::layout_from_header(header)?.ok_or("the container declares no layout")?;
         Ok(PalwTirClassV1 {
             version: PALW_TIR_CLASS_VERSION_V1,
             program: header.program.clone(),
