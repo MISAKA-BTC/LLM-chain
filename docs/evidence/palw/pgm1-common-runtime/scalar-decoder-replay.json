@@ -134,5 +134,52 @@
     "diagnostic": "palw-tir-generate: Readout mismatch at record 0, position 80, slot 2351, lane 639: submitted 10040089, replay 10040088",
     "job_published": false,
     "wall_seconds": 90.807
+  },
+  "fixed_scale_qf1_trace": {
+    "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+    "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+    "prompt_token_ids_root": "839f0a76922cd473e1a53e51be9df45a3fcfd6d50b5e0e6f8d9354fe1198f70a7e25fda72bffd8895b033dc8961bede7534807b6801769b9f692090caf08846e",
+    "output_ids": [
+      43323
+    ],
+    "stop": "Limit",
+    "readout_z": "f46b09114dcd6285b5462021244b20a32c367f2e32518235625304297777c47aff99fb4475ca1d9badf3aa66a561a93bf3617a862dcaec7ccf8d93b9dba405a9",
+    "processed_positions": 2,
+    "wall_seconds": 191.894,
+    "scalar_projection_calls": 3533,
+    "committed_gpu_kernels": 0,
+    "input_tokens": 2,
+    "weight_budget_bytes": 67108864,
+    "whole_reads": 0,
+    "kv_spill_budgets": {
+      "disk_bytes": 294912,
+      "host_payload_bytes": 12800
+    },
+    "trace_count": 37206,
+    "roots": [
+      "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+      "eef20f3fdd8443326615050cae0f3e4dd7b53065e688b218b2ac7dc6528206d5602133f9d1a7ee38a805c0ace88d43c3310ed997c0886c44729967860fc07149",
+      "f99ac6a266c25a7ed9825f596ac42ed1ea3c581fbae85efcf31248b0dd8f69e48864dc2a8447f9d3ccb3dc321591ac9afdaf83ff6b580e890259beff69e29588",
+      "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
+    ],
+    "ticket": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+    "reference_report_sha256": "2a671b68ad236195307ddb03ea6692b5df358c119e49df5985c05f5656fa2a8e",
+    "scalar_report_sha256": "f590cac132eef92a6f527a8bc3701ebf635cc76873088a24e32f85ab48c0d41c",
+    "input_ids": [
+      151644,
+      8948
+    ],
+    "executable_sha256": "aba3d4480ca58b751e98123398df4806d2895d6fc26399e6139c052d7ca57857",
+    "leaf_work_budget": 100000,
+    "complete_replay": true,
+    "attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+    "reference_committed_gpu_kernels": 7092,
+    "reference_cpu_retry": {
+      "position": 1,
+      "reason": "Command"
+    },
+    "mining_eligible": false
   }
 }

@@ -83,6 +83,7 @@ pub struct LocalInstance<'a> {
     retained_pool: Option<(std::path::PathBuf, std::num::NonZeroU64)>,
     prefill_batch: usize,
     gpu_required: bool,
+    scalar_cpu: bool,
     projection: Option<&'a dyn GpuProjectionKernel>,
     control: RunControl,
     observer: Option<progress::ProgressObserver<'a>>,
@@ -140,6 +141,8 @@ pub struct LocalAnswer {
     pub prompt_token_ids_root: Hash64,
     /// Complete GPU kernel calls in successful positions and batches of this execution.
     pub gpu_kernels: u64,
+    /// Completed scalar reference projection calls when requested for this execution.
+    pub scalar_projection_calls: Option<u64>,
     /// Numerical probes of the selected Metal route after admission, before executing positions.
     pub metal_kernel_checks: Option<Vec<(&'static str, bool)>>,
     pub timings: GenerationTimings,
@@ -208,6 +211,7 @@ impl<'a> LocalInstance<'a> {
             retained_pool: None,
             prefill_batch: 1,
             gpu_required: false,
+            scalar_cpu: false,
             projection: None,
             control: RunControl::new(None),
             observer: None,
@@ -218,6 +222,12 @@ impl<'a> LocalInstance<'a> {
     /// Require GPU participation in successful numerical work before returning an answer or sealing an Original.
     pub fn with_gpu_required(mut self, required: bool) -> Self {
         self.gpu_required = required;
+        self
+    }
+
+    /// Use generic TIR operations and scalar i8 × i16 projections on CPU.
+    pub fn with_scalar_cpu(mut self, enabled: bool) -> Self {
+        self.scalar_cpu = enabled;
         self
     }
 
@@ -301,6 +311,7 @@ impl<'a> LocalInstance<'a> {
             retained_pool: self.retained_pool.clone(),
             prefill_batch: self.prefill_batch,
             gpu_required: self.gpu_required,
+            scalar_cpu: self.scalar_cpu,
             projection: self.projection,
             control,
             observer: None,
@@ -419,6 +430,9 @@ impl<'a> LocalInstance<'a> {
     ) -> Result<LocalAnswer, String> {
         self.control.check()?;
         let device = crate::fused::metal::AttemptDevice::enter(self.projection.is_some());
+        if self.scalar_cpu && (self.gpu_required || device.can_retry() || self.projection.is_some()) {
+            return Err("QF1 scalar reference execution requires the CPU backend".into());
+        }
         if self.gpu_required && !device.can_retry() {
             return Err("QF1 requires a GPU for this run".into());
         }
@@ -495,10 +509,15 @@ impl<'a> LocalInstance<'a> {
         }
         self.control.check()?;
         let attempt_projection = self.projection.map(|kernel| AttemptProjection { kernel, deadline: self.control.inner.deadline() });
+        let scalar = crate::kernels::matmul::ScalarProjection::default();
         let mut exec = TirExecutor::new(plan, self.artifact.params()).map_err(|e| e.to_string())?;
         // The typed executor only fuses regions preserving every committed output.
         // An observer that needs internal nodes still selects the unfused route.
-        exec.set_fused(true);
+        if self.scalar_cpu {
+            exec.set_projection_kernel(&scalar);
+        } else {
+            exec.set_fused(true);
+        }
         let (&last, prefix) = prompt.split_last().ok_or("QF1 empty input")?;
         // Only the offline paired replay supplies this state. Its prefix values
         // have already been entered into each original's independent trace.
@@ -659,6 +678,7 @@ impl<'a> LocalInstance<'a> {
         let answer = LocalAnswer {
             prompt_token_ids_root: ctx.prompt_token_ids_hash,
             gpu_kernels,
+            scalar_projection_calls: self.scalar_cpu.then(|| scalar.completed_calls()),
             metal_kernel_checks,
             timings: GenerationTimings {
                 time_to_first_token: first_commit.duration_since(progress.started),
@@ -857,6 +877,14 @@ mod control_tests {
             .with_kv_spill(caps.host_payload_bytes, caps.disk_bytes).unwrap();
         let run = |local: &LocalInstance<'_>| local.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, Some(1));
         let baseline = run(&bind()).unwrap();
+        let reference = bind().with_scalar_cpu(true);
+        let scalar = run(&reference.for_job(RunControl::new(None))).unwrap();
+        assert_eq!(baseline.answer.scalar_projection_calls, None);
+        assert!(scalar.answer.scalar_projection_calls.unwrap() > 0);
+        assert_eq!(scalar.answer.gpu_kernels, 0);
+        assert_eq!(scalar.answer.z, baseline.answer.z);
+        assert_eq!(scalar.roots, baseline.roots);
+        assert_eq!(scalar.ticket, baseline.ticket);
         for fail_at in [0, 1, usize::MAX] {
             let provider = Provider { calls: AtomicUsize::new(0), fail_at };
             let local = bind().with_gpu_projection(&provider).with_gpu_required(true);
@@ -1201,6 +1229,10 @@ mod control_tests {
         assert_eq!(staged.record, opening.record);
         assert_eq!(staged.siblings, opening.siblings);
         let request = TraceRequest { context_digest: id, answer_len: 1, open: Some(4) };
+        let scalar = bind(4).with_scalar_cpu(true)
+            .replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket)).unwrap();
+        assert_eq!(scalar.roots, serial.roots);
+        assert_eq!(scalar.kv_spill.unwrap().batched_positions, 6);
         let replay = bind(4).replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket)).unwrap();
         assert!(serial.spool.is_none() && serial.timings.body_replay.is_none() && serial.timings.publish.is_none());
         assert!(replay.timings.body_replay.is_none() && replay.timings.publish.is_none());

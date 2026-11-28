@@ -205,6 +205,8 @@ QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読�
 
 QF1 の `replay-tiles --scalar-cpu` は、グラフ演算の融合を切り、連続した i8 重み行 × i16 活性列の投影を移植可能なスカラー積和で実行する。入力 1 token・3 token の 2 件で重みを 256 MiB に制限し、それぞれ 1 判断分の全語彙 logits の SHA-256・生成 ID・停止理由が通常の CPU 実行と Metal 実行に一致した。この照合では投影以外の演算に共通の TIR 実装も使う。[スカラー投影の実行件数と照合値](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
+固定スケール QF1 の `trace --scalar-cpu` でも、Qwen3-8B の入力 2 token を重み予算 64 MiB で再実行した。スカラー投影 3,533 回、生成 1 token（ID 43323）、実時間 191.894 秒。GPU helper が位置 1 で CPU に切り替えた保存済みの基準実行と、停止理由・Readout・Trace 葉数 37,206・四 Root・Ticket が一致した。再実行の GPU 呼び出しと重み全体読み込みは各 0 回。この試験はローカルの適合検査で、採掘資格・署名付き claim・受賞は別途検証する。[固定入力・実行予算・照合値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
+
 QF1 の `replay-tiles --measure` は、親モデルを開いてから推論の準備が整うまで、末尾を除く入力位置の処理、各生成判断の所要時間と各区間のプロセス I/O を報告する。最後の入力位置で最初の生成 token を決める。実行後のプロセスメモリと Metal のメモリ観測値も記録する。 M1 Max で 3 入力・2 判断、重み予算 256 MiB とした場合、CPU の準備／入力処理／生成判断は 49.56／28.42／29.90 秒、Metal は 49.33／5.59／5.90 秒だった。両方で以前の CPU 実装と全語彙 logits・生成 ID・停止理由が一致した。ほかの試験と並走し、OS キャッシュを保持した短い診断入力での測定。[位置数・区間別 I/O・メモリ・全語彙ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
 QF1 の `replay-tiles` で `--next-input <入力ファイル>` を加えると、同じ重みと追加重みを一度開いて順番に処理する。生成上限・重み予算は共通で、指定した期限は呼び出し全体に適用する。KV と生成状態は入力ごとに初期化し、完了した報告を入力順に JSON Lines で返す。Metal で 3 入力を A・B・A の順に実行したとき、各入力の準備時間は 55.851 秒、0.015 秒、0.014 秒だった。A・B ともに独立 CPU 実行の最初の生成判断と一致し、A の再実行でも GPU 処理数と投影重みの読込量が一致した。2 件目の入力ファイルが欠けた試験では 1 件目の完全な報告だけを返して異常終了した。CPU では 2 件を返した後、3 件目の入力待ちで呼び出し全体の 210 秒の期限に達し、追加出力をせずに終了した。[入力別の数値と資源記録](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
