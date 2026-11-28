@@ -11,12 +11,16 @@ import measure_pruned_market_fixture as fixture
 
 
 class FailureMeasurements(TestCase):
-    def run_measurement(self, sizes, worker, **options):
+    def run_measurement(self, sizes, worker, *, output=b'', **options):
+        def start_worker(*args, stdout, **kwargs):
+            stdout.write(output)
+            return worker
+
         readings = [SimpleNamespace(free=n) for n in sizes]
         with tempfile.TemporaryDirectory() as tmp, patch.object(fixture.shutil, 'disk_usage', side_effect=readings), \
                 patch.object(fixture, 'volume_writer', return_value=nullcontext()), \
                 patch.object(fixture, 'private_extent_reader', return_value=lambda _: None), \
-                patch.object(fixture.subprocess, 'Popen', return_value=worker):
+                patch.object(fixture.subprocess, 'Popen', side_effect=start_worker):
             binary = Path(tmp) / 'fixture'
             binary.touch()
             return fixture.measure(binary, Path(tmp), floor=50, growth=30, **options)
@@ -43,6 +47,17 @@ class FailureMeasurements(TestCase):
         self.assertEqual((row['minimumObservedFreeBytes'], row['peakVolumeUsedIncreaseBytes']), (89, 11))
         self.assertEqual((row['exitCode'], row['measurementExitCode']), (17, 1))
         self.assertIn('fixture failed', row['error'])
+
+    def test_failure_keeps_completed_economic_checkpoints_even_outside_log_tail(self):
+        worker = Mock(returncode=-9)
+        worker.poll.return_value = worker.wait.return_value = -9
+        case = b'launch economy {"stage":"fresh-ibd","tip":"first"}\n' + b'x' * 4100
+        case += b'\nlaunch economy {"stage":"cold-reopen"'
+        row = self.run_measurement([100, 100, 98], worker, output=case, fixture='retirement')
+        self.assertEqual(row['partialCheckpoints'], [{'stage': 'fresh-ibd', 'tip': 'first'}])
+        self.assertNotIn('fresh-ibd', row['logTail'])
+        self.assertNotIn('fullEconomicInventory', row)
+        self.assertEqual((row['exitCode'], row['measurementExitCode']), (-9, 1))
 
     def test_only_free_prompt_captures_enter_the_stopped_fixture(self):
         with tempfile.TemporaryDirectory() as tmp:

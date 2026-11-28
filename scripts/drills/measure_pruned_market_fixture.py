@@ -282,12 +282,23 @@ def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_mo
                     failure = failure or str(error)
         output = log.read_text(errors='replace')
         observed.update(exitCode=worker.returncode, durationSeconds=round(time.monotonic() - start, 3))
-        if failure:
-            return dict(observed, error=failure, logTail=output[-4000:])
-        comparisons = [line for line in output.splitlines() if line.startswith('market TCP tip=')]
-        if worker.returncode or '1 passed; 0 failed' not in output or (fixture == 'market' and len(comparisons) != 5):
-            return dict(observed, error='fixture failed or expected comparisons missing', logTail=output[-4000:])
         prefix = 'launch economy ' if economic else 'market comparison '
+        if failure or worker.returncode:
+            # A later budget stop, timeout or assertion must not discard the
+            # checkpoints already emitted. The last record can be torn by SIGKILL.
+            partial = []
+            for line in output.splitlines():
+                if line.startswith(prefix):
+                    try:
+                        point = json.loads(line[len(prefix):])
+                    except ValueError:
+                        continue
+                    if isinstance(point, dict):
+                        partial.append(point)
+            return dict(observed, error=failure or 'fixture failed', partialCheckpoints=partial, logTail=output[-4000:])
+        comparisons = [line for line in output.splitlines() if line.startswith('market TCP tip=')]
+        if '1 passed; 0 failed' not in output or (fixture == 'market' and len(comparisons) != 5):
+            return dict(observed, error='fixture failed or expected comparisons missing', logTail=output[-4000:])
         try:
             checkpoints = [json.loads(line.removeprefix(prefix)) for line in output.splitlines() if line.startswith(prefix)]
         except ValueError as error:
