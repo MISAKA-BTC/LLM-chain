@@ -62,7 +62,7 @@ class MatureCheckpointTests(unittest.TestCase):
         original = {'stage': {'type': 'attest'}, 'fee_cap': 1}
         request.write_text(json.dumps(original))
         path = self.source / 'controller-job.json'
-        path.write_text(json.dumps(dict(self.resume.job, legacy_duties=[{'request': str(request)}],
+        path.write_text(json.dumps(dict(self.resume.job, legacy_duties=[dict(name='gate', phase='before_service', request=str(request))],
                                         timeout=100, max_blocks=5, node_cap_bytes=100,
                                         min_free_bytes=1, max_growth_bytes=1)))
         paid = PaidBootstrap(path, self.resume.work)

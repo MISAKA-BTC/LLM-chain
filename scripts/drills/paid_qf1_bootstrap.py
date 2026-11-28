@@ -50,7 +50,9 @@ class PaidBootstrap:
     def __init__(self, path, work):
         self.job = json.loads(path.read_text())
         if 'legacy_duties' in self.job:
+            from paid_legacy_duty import validate_duty_order
             from paid_mature_checkpoint import launch_terms
+            validate_duty_order(self.job['legacy_duties'])
             # Keep the same request bytes throughout a multi-day run.
             self.job['legacy_duties'] = launch_terms(self.job)['duties']
         for field in ('artifact', 'tokenizer', 'job'):

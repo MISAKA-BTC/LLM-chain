@@ -215,6 +215,29 @@ def resolve_final_change(paid, clients, config, directory, awarded_claim, index,
                    fee_entry=dict(value=change['value'], scriptPublicKey=change['scriptPublicKey']), fee_cap=cap)
 
 
+def validate_duty_order(duties):
+    import re
+    require(isinstance(duties, list) and len(duties) <= 16, 'at most 16 ordered legacy duties')
+    changes = [item['final_change'] for item in duties if 'final_change' in item]
+    require(all(type(i) is int and 11 <= i <= 13 for i in changes) and len(set(changes)) == len(changes),
+            'invalid or duplicate Final change allocation')
+    names = {}
+    for duty in duties:
+        name = duty['name']
+        require(isinstance(name, str) and re.fullmatch('[A-Za-z0-9_-]{1,48}', name) and name not in names,
+                'invalid or repeated legacy duty name')
+        require(duty['phase'] in ('before_service', 'before_settlement_observation'), 'invalid legacy duty phase')
+        use_held = duty.get('attest_held_original', False)
+        require(type(use_held) is bool and (not use_held or (
+                duty['phase'] == 'before_settlement_observation' and not {'claim_from', 'material_from'}.intersection(duty))),
+                'held original requires a separate post-award attestation')
+        for key in ('claim_from', 'material_from'):
+            if key in duty:
+                require(duty[key] in names and (names[duty[key]] == 'before_service' or
+                        duty['phase'] == 'before_settlement_observation'), 'duty reference must precede execution')
+        names[name] = duty['phase']
+
+
 def run_configured(paid, clients, reader, config, directory, advance, phase, awarded_claim, *, held_original=None):
     """Execute paid.job['legacy_duties'] under its existing host lease and controlled miner.
 
@@ -228,26 +251,11 @@ def run_configured(paid, clients, reader, config, directory, advance, phase, awa
     final_change may name one of the three original Final funding indices
     (11 through 13) to pay from its accepted change, once per job.
     """
-    import re
     duties = paid.job.get('legacy_duties', [])
-    require(isinstance(duties, list) and len(duties) <= 16, 'at most 16 ordered legacy duties')
-    changes = [item['final_change'] for item in duties if 'final_change' in item]
-    require(all(type(i) is int and 11 <= i <= 13 for i in changes) and len(set(changes)) == len(changes),
-            'invalid or duplicate Final change allocation')
-    names = set()
+    validate_duty_order(duties)
     for duty in duties:
         name = duty['name']
-        require(isinstance(name, str) and re.fullmatch('[A-Za-z0-9_-]{1,48}', name) and name not in names,
-                'invalid or repeated legacy duty name')
-        require(duty['phase'] in ('before_service', 'before_settlement_observation'), 'invalid legacy duty phase')
         use_held = duty.get('attest_held_original', False)
-        require(type(use_held) is bool and (not use_held or (
-                duty['phase'] == 'before_settlement_observation' and not {'claim_from', 'material_from'}.intersection(duty))),
-                'held original requires a separate post-award attestation')
-        for key in ('claim_from', 'material_from'):
-            if key in duty:
-                require(duty[key] in names, 'duty references must name an earlier stage')
-        names.add(name)
         if duty['phase'] != phase:
             continue
         paid.check()

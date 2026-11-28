@@ -111,6 +111,16 @@ class PaidCourtTarget(unittest.TestCase):
             self.assertTrue((slots / 'held-requested').is_file())
             self.assertTrue((trial / 'settlement-duties-complete.json').is_file())
 
+    def test_dependencies_follow_execution_phase_before_any_duty_starts(self):
+        late = dict(name='open', phase='before_settlement_observation')
+        early = dict(name='reserve', phase='before_service', claim_from='open')
+        paid = SimpleNamespace(job={'legacy_duties': [dict(name='first', phase='before_service'), late, early]},
+                               check=Mock())
+        with self.assertRaisesRegex(ValueError, 'precede execution'):
+            duty.run_configured(paid, [], None, None, None, None, 'before_service', '')
+        paid.check.assert_not_called()
+        duty.validate_duty_order([dict(late, phase='before_service'), dict(early, phase='before_settlement_observation')])
+
     def test_award_claim_rejected_before_reservation_or_prosecution(self):
         award = 'e' * 128
         with TemporaryDirectory() as tmp:
