@@ -201,6 +201,8 @@ PALWTIR1 の重みと PALWTIRS の追加重みは通常ファイルか、それ�
 
 QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読む前に追加重みのヘッダーを確認する。ファイル欠落、形式違い、途中で切れたヘッダー、通常ファイル以外、別の親 inventory の指定について、各コマンドが対象パスと原因を返し、標準出力に結果を書かずに終了した。推論時には実際に読み込んだ親と追加重みの内容も照合する。[15 件の診断と正常時の出力ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
+QF1 の `replay-tiles --measure` は、親モデルを開いてから推論の準備が整うまで、末尾を除く入力位置の処理、各生成判断の所要時間と各区間のプロセス I/O を報告する。最後の入力位置で最初の生成 token を決める。実行後のプロセスメモリと Metal のメモリ観測値も記録する。 M1 Max で 3 入力・2 判断、重み予算 256 MiB とした場合、CPU の準備／入力処理／生成判断は 49.56／28.42／29.90 秒、Metal は 49.33／5.59／5.90 秒だった。両方で以前の CPU 実装と全語彙 logits・生成 ID・停止理由が一致した。ほかの試験と並走し、OS キャッシュを保持した短い診断入力での測定。[位置数・区間別 I/O・メモリ・全語彙ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
+
 単独の QF1 タイル再実行には `replay-tiles --job-timeout-ms N` を指定できる。入力待ち、親モデルの読み込みと認証、推論中の演算境界、結果の出力直前で同じ単調時計の期限を確認する。期限に達した job はエラー終了し、部分的な回答を出力しない。実行中の GPU kernel や OS の I/O が戻るまでは停止に時間がかかる場合がある。 Qwen3-8B の入力 111 token・最大 3 token 生成では、重み予算 256 MiB の CPU 推論を 120 秒で中断した後、同じ入力を Metal で最初から再実行した。668.03 秒で得た 3 判断すべての生成 ID・全語彙 logits のハッシュ・停止理由が、以前に完走した CPU 実行と一致した。[期限と再実行の計測](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
 品質試験の `--job-timeout-ms` は各 worker の内部期限を指定する。内部期限 200 ms、監視側の上限 600 秒で、加算 1 件が worker の期限エラーで終了し、完了済みの 8 件を保持した。内部期限を 550 秒にすると欠けた 1 件を再実行し、215.93 秒で全 9 件が固定済み測定に一致した。[品質試験の再実行記録](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)

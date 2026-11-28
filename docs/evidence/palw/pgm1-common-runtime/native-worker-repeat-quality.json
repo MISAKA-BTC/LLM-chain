@@ -332,5 +332,118 @@
     "failed_before_opening_unavailable_parent": true,
     "error_stdout_bytes": 0,
     "successful_metal_report_sha256": "3ac41c5e9ee93780a27183b087934909453e2fcf767cabf48505b962a03efff7"
+  },
+  "phase_measurement": {
+    "common_fields": [
+      "class",
+      "descriptor",
+      "inventory",
+      "parent",
+      "program_sha256",
+      "input_ids",
+      "output_ids",
+      "stop",
+      "logits_sha256"
+    ],
+    "input_ids": [
+      151644,
+      8948,
+      198
+    ],
+    "output_ids": [
+      151644,
+      271
+    ],
+    "stop": "Limit",
+    "logits_sha256": [
+      "572468989a9be94adaac31ee99bda66c99e0074396e7524424e4773194805b9d",
+      "a2f1e5f7b6965942e9e332e788ca5bb5177ca38e424376a7e9ad1bcc26b3864a"
+    ],
+    "weight_budget_bytes": 268435456,
+    "metal_heap_bytes": 8388608,
+    "reports": {
+      "metal": {
+        "wall_seconds": 63.283,
+        "report_sha256": "2217f7456ac7acbeba10ec60cd7d06ee6630ecec9b58450abcf3ba5c1c552ac3",
+        "measurement": {
+          "decision_positions": 2,
+          "decisions_us": 5896226,
+          "metal_device_memory": {
+            "allocated_bytes": 393216,
+            "recommended_working_set_bytes": 26800603136,
+            "sampled_peak_bytes": 4587520,
+            "samples": 56
+          },
+          "open_and_prepare_us": 49326505,
+          "prefill_positions": 2,
+          "prefill_us": 5588360,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 89146088,
+            "physical_footprint_bytes": 87278336,
+            "resident_bytes": 108986368,
+            "storage_read_bytes": 1236992,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        }
+      },
+      "cpu": {
+        "wall_seconds": 107.897,
+        "report_sha256": "27a571585cfaad7e61a69a3d4474f2c5b84f9922e9829bfb189e43e53b4ae5d8",
+        "measurement": {
+          "decision_positions": 2,
+          "decisions_us": 29903571,
+          "metal_device_memory": null,
+          "open_and_prepare_us": 49557496,
+          "prefill_positions": 2,
+          "prefill_us": 28422041,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 64832016,
+            "physical_footprint_bytes": 64832016,
+            "resident_bytes": 82395136,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        }
+      },
+      "control": {
+        "wall_seconds": 221.902,
+        "report_sha256": "1a57102c8a9024b7338955f9ee4db0ef9d2007391b9d101967a7aaa27363097e"
+      }
+    },
+    "measured_cpu_matches_complete_previous_cpu_report_without_measurement": true,
+    "device": "Apple M1 Max",
+    "schedule": "Concurrent with two upper-bound Panel replays and the nine-case CPU quality run; OS page cache was not flushed.",
+    "measured_executable_sha256": "8e15f8de994068f6d0df028c16ade9acf1625a9e882a2b3c12d6740faaff34d5",
+    "control_executable_sha256": "3d2f2c6585e9a6e759e2d27c9b9437e15e6c0c9e18c75cfe18fe17d0f8230e48"
   }
 }

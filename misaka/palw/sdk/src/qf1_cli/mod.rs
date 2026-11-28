@@ -1131,7 +1131,7 @@ fn replay(
 
 fn tiles(
     parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: Option<u64>,
-    projection_cache: Option<u64>, deadline: Option<std::time::Instant>,
+    projection_cache: Option<u64>, deadline: Option<std::time::Instant>, measure: bool,
 ) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::{VOCAB, is_eos};
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
@@ -1152,6 +1152,8 @@ fn tiles(
         },
         None => policy,
     };
+    let sample = || (std::time::Instant::now(), process_storage_io());
+    let before_open = measure.then(sample);
     let parent = if deadline.is_some() {
         TirArtifactV1::open_authenticated_with_rules(Path::new(parent), policy, Default::default(),
             &|| control.check().map_err(str::to_owned), &mut |_, _| {})?
@@ -1210,9 +1212,11 @@ fn tiles(
         let mut checked = control.observe(&mut values);
         let mut unobserved = NoSink;
         let sink: &mut dyn misaka_palw_tir_exec::StepSink = if deadline.is_some() { &mut checked } else { &mut unobserved };
+        let before_prefill = measure.then(sample);
         for &token in &ids[..ids.len() - 1] {
             engine.step_opt(token, sink, false)?;
         }
+        let before_decisions = measure.then(sample);
         let mut token = *ids.last().unwrap();
         let mut answers = Vec::new();
         let mut hashes = Vec::new();
@@ -1224,11 +1228,32 @@ fn tiles(
             }
             let max = logits.iter().max().ok_or("empty logits")?;
             token = logits.iter().position(|x| x == max).unwrap() as u32;
-            hashes.push(format!("{:x}", Sha256::digest(logits.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())));
+            let mut digest = Sha256::new();
+            let (blocks, tail) = logits.as_chunks::<256>();
+            for block in blocks {
+                digest.update(block.map(i32::to_le_bytes).as_flattened());
+            }
+            for value in tail {
+                digest.update(value.to_le_bytes());
+            }
+            hashes.push(format!("{:x}", digest.finalize()));
             answers.push(token);
             if is_eos(token) {
                 break;
             }
+        }
+        if let (Some(open), Some(prefill), Some(decisions)) = (before_open, before_prefill, before_decisions) {
+            let end = sample();
+            report["measurement"] = json!({
+                "open_and_prepare_us":(prefill.0 - open.0).as_micros(),
+                "prefill_us":(decisions.0 - prefill.0).as_micros(),
+                "decisions_us":(end.0 - decisions.0).as_micros(),
+                "prefill_positions":ids.len() - 1, "decision_positions":answers.len(),
+                "process_storage_io":{"open_and_prepare":storage_delta(open.1,prefill.1),
+                    "prefill":storage_delta(prefill.1,decisions.1),"decisions":storage_delta(decisions.1,end.1)},
+                "process_memory":process_memory::sample(),
+                "metal_device_memory":misaka_palw_tir_exec::fused::metal::metal_enabled().then(metal_device_memory).flatten(),
+            });
         }
         artifact.check_weights_unmodified()?;
         if let Some(budget) = weight_budget {
@@ -1329,7 +1354,7 @@ pub(crate) fn run() -> Result<()> {
         }
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
-        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, None, None, None),
+        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, None, None, None, false),
         [cmd, parent, section, input, limit, options @ ..] if cmd == "replay-tiles" => {
             let started = std::time::Instant::now();
             let mut options = options;
@@ -1345,7 +1370,14 @@ pub(crate) fn run() -> Result<()> {
             let mut budget = None;
             let mut cache = None;
             let mut deadline = None;
+            let mut measure = false;
             while !options.is_empty() {
+                if options[0] == "--measure" {
+                    if measure { return Err("repeated replay-tiles --measure".into()); }
+                    measure = true;
+                    options = &options[1..];
+                    continue;
+                }
                 let [flag, bytes, rest @ ..] = options else { return Err("missing replay-tiles option value".into()) };
                 match flag.as_str() {
                     "--weight-budget-bytes" if budget.is_none() => budget = Some(bytes.parse()?),
@@ -1358,7 +1390,7 @@ pub(crate) fn run() -> Result<()> {
                 }
                 options = rest;
             }
-            tiles(parent, section, Some((input, limit.parse()?)), budget, cache, deadline)
+            tiles(parent, section, Some((input, limit.parse()?)), budget, cache, deadline, measure)
         }
         [cmd, parent] if cmd == "recover-originals" => {
             let reclaimed = misaka_palw_tir_exec::node::qf1::recover_retained_generations(Path::new(parent))?;
@@ -1508,7 +1540,7 @@ pub(crate) fn run() -> Result<()> {
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] | ",
+            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
         .into()),
