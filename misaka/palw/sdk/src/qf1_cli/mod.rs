@@ -677,14 +677,14 @@ fn storage_delta(start: Option<(u64, u64)>, end: Option<(u64, u64)>) -> Option<s
 }
 
 /// A filesystem ID lets readers identify shared volumes on this host.
-fn filesystem_device(path: &Path) -> Option<u64> {
+fn filesystem_device(metadata: std::io::Result<fs::Metadata>) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        fs::metadata(path).ok().map(|metadata| metadata.dev())
+        metadata.ok().map(|m| m.dev())
     }
     #[cfg(not(unix))]
-    { let _ = path; None }
+    { let _ = metadata; None }
 }
 
 fn metal_device_memory() -> Option<serde_json::Value> {
@@ -1069,7 +1069,8 @@ fn replay(
     } else {
         (local.replay(&ids, limit, cap, job, [0; 32])?, None)
     };
-    let exec_millis = exec_start.elapsed().as_millis();
+    let finished = std::time::Instant::now();
+    let exec_millis = finished.duration_since(exec_start).as_millis();
     let io_end = process_storage_io();
     let thermal_end = misaka_palw_tir_exec::fused::metal::host_thermal_state();
     let memory_end = process_memory::sample();
@@ -1131,6 +1132,7 @@ fn replay(
         "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
         "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
     });
+    report["job_elapsed_ms"] = json!(finished.duration_since(job_started).as_millis());
     report["backend"] = json!(if answer.cpu_retry.is_some() { "cpu" } else { backend });
     report["memory_mode"] = json!(memory_mode);
     report["replay_prefill_batch"] = json!(batch);
@@ -1159,8 +1161,9 @@ fn replay(
         "thermal_state_before_open": thermal_start, "thermal_state_after_execution": thermal_end,
         "os_page_cache_policy": "uncontrolled",
         "filesystem_devices": {
-            "artifact": filesystem_device(path), "temporary": filesystem_device(&std::env::temp_dir()),
-            "retention": options.retention.and_then(|(dir, _)| filesystem_device(dir))
+            "artifact": filesystem_device(a.container().tensor_file().descriptor().metadata()),
+            "temporary": filesystem_device(fs::metadata(std::env::temp_dir())),
+            "retention": options.retention.and_then(|(dir, _)| filesystem_device(fs::metadata(dir)))
         }
     });
     report["metal_shared_weights_requested"] = json!(options.metal_shared_weights);

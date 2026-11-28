@@ -31,5 +31,25 @@
   "negative_checks": [
     "runtime backend differs from plan",
     "runtime prefill batch differs from plan"
-  ]
+  ],
+  "timed_input_and_unlinked_model": {
+    "runtime_sha256": "3ac72554825f9099dcbbb9be415d26f5642535925110e6c2731ec3b8238a08fc",
+    "reference": "three-decisions.json",
+    "input_fifo_delay_ms": 2000,
+    "alias_unlinked_at": "model_open",
+    "device_matched_opened_file": true,
+    "artifact_bytes": 8833559232,
+    "output_ids": [
+      43323,
+      104666,
+      44982
+    ],
+    "ticket": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+    "four_roots_compared": true,
+    "open_ms": 51306,
+    "execution_ms": 25868,
+    "job_elapsed_ms": 79187,
+    "backend": "metal-gqa",
+    "memory_mode": "streamed"
+  }
 }
