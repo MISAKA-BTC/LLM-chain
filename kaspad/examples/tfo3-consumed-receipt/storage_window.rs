@@ -48,6 +48,7 @@ pub(super) fn measure(
         })
     };
     let mut entry_bytes = std::collections::BTreeMap::<String, u64>::new();
+    let mut created_claims = Vec::new();
     let mut court_keys = std::collections::BTreeMap::<u8, u64>::new();
     let mut seen_rows = std::collections::BTreeSet::new();
     let mut court_value_bytes = 0u64;
@@ -56,6 +57,10 @@ pub(super) fn measure(
         let (_, delta) = store.delta_of(*block)?;
         for entry in &delta.entries {
             let encoded = borsh::to_vec(entry)?;
+            if let kaspa_consensus_core::palw_state_v2::PalwDeltaEntryV2::Claim { key, old: None, new: Some(row) } = entry {
+                created_claims.push(json!({"claim":key,"carryingBlock":row.accepted_block,
+                    "journalBlock":block,"acceptedDaa":row.accepted_daa,"claimEntryBytes":encoded.len()}));
+            }
             let category = match entry {
                 kaspa_consensus_core::palw_state_v2::PalwDeltaEntryV2::KernelRouteRow { table, .. } => format!("160/table-{table}"),
                 _ => encoded[0].to_string(),
@@ -94,5 +99,5 @@ pub(super) fn measure(
     Ok(json!({"sample":"selected delta SST files only","blocks":blocks,"tip":tip.block,"tipStateRoot":store.state_root_of(tip.block)?,
         "tipDaa":tip.daa_score,"parentDaa":parent_daa,"nonterminalClaimsAtTip":pending_claims,"logicalValueBytes":logical,
         "logicalJournalEntryBytesByWireTag":entry_bytes,"stagedCourtEntryBytesByKeyTag":court_keys,
-        "stagedCourtValueBytes":court_value_bytes,"repeatedStagedCourtValueBytesByDigest":repeated_court_value_bytes,"allocatedSstBytes":allocated,"allocatedSstBytesPerDaa":allocated.checked_div(daa_span),"verifiedRows":keys.len()}))
+        "stagedCourtValueBytes":court_value_bytes,"repeatedStagedCourtValueBytesByDigest":repeated_court_value_bytes,"allocatedSstBytes":allocated,"allocatedSstBytesPerDaa":allocated.checked_div(daa_span),"verifiedRows":keys.len(),"createdClaims":created_claims}))
 }

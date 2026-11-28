@@ -242,7 +242,7 @@ enum ColdRead {
     AwardTransition(Hash64),
     Retention(Hash64),
     StorageWindow(usize),
-    PaidStorageWindow(usize),
+    PaidStorageWindow(usize, Option<Hash64>),
     RecoverAncestor(PathBuf),
     FrontierPath,
     ProducedAttempt(Hash64),
@@ -266,7 +266,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
     let [database, policy, salt, image @ ..] = args else { return Err("expected DB POLICY SALT [APPLIED.borsh]".into()) };
     let salt = salt.to_str().ok_or("invalid salt")?.parse()?;
-    let params = if matches!(mode, ColdRead::PaidStorageWindow(_)) {
+    let params = if matches!(mode, ColdRead::PaidStorageWindow(..)) {
         kaspad_lib::private_integration::private_paid_qf1_params(&salt, Path::new(policy))?
     } else {
         let params = PrivateProtectedClaimProfileV3::read(Path::new(policy))?.params_v3(&salt)?;
@@ -402,8 +402,8 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
         println!("{}", frontier_path::trace(db, &headers, &store, &applied, &bundle.state, point)?);
         return Ok(());
     }
-    if let ColdRead::PaidStorageWindow(blocks) = mode {
-        let (selected, walk) = award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, applied)?;
+    if let ColdRead::PaidStorageWindow(blocks, end) = mode {
+        let (selected, walk) = award_settlement::at_selected(db.clone(), &store, &bundle.state, applied, end)?;
         let tip = selected.last_point().ok_or("missing selected PALW point")?;
         let pending = selected.claims_iter().filter(|(_, claim)| !claim.phase.is_terminal()).count();
         let sample = storage_window::measure(db, &store, &headers, *tip, blocks, pending)?;
@@ -438,7 +438,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
         return Ok(());
     }
     if let ColdRead::AwardTransition(receipt) = mode {
-        let (selected, walk) = award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, applied)?;
+        let (selected, walk) = award_settlement::at_selected(db.clone(), &store, &bundle.state, applied, None)?;
         let report = award_settlement::transition(db, &store, &headers, &params, &bundle.state, selected, receipt)?;
         println!("{}", json!({"journalWalk":walk, "transition":report}));
         return Ok(());
@@ -447,7 +447,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
         let (applied, accepted, audit) = match mode {
             ColdRead::Settlement(accepted) => (applied, accepted, None),
             ColdRead::AwardSettlement(receipt) => {
-                let (state, walk) = award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, applied)?;
+                let (state, walk) = award_settlement::at_selected(db.clone(), &store, &bundle.state, applied, None)?;
                 let selected = state.last_point().ok_or("missing selected PALW point")?;
                 if params.palw_dns_retirement.is_some_and(|r| r.activation.is_active(selected.daa_score)) {
                     return Err("this cold S3 audit requires pre-retirement settlement rules".into());
@@ -724,9 +724,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::FrontierPath);
     }
     if args.first().is_some_and(|arg| arg == "--cold-paid-storage-window") {
-        let [_, db, config, salt, blocks] = args.as_slice() else { return Err("expected DB TB1_DIRECTORY SALT BLOCK_COUNT".into()) };
+        let [_, db, config, salt, blocks, rest @ ..] = args.as_slice() else {
+            return Err("expected DB TB1_DIRECTORY SALT BLOCK_COUNT [SELECTED_BLOCK]".into());
+        };
+        let end = match rest {
+            [] => None,
+            [hash] => Some(hash.to_str().ok_or("invalid selected block")?.parse()?),
+            _ => return Err("expected at most one selected block".into()),
+        };
         let count = blocks.to_str().ok_or("invalid block count")?.parse()?;
-        return replay_cold_journal(&[db.clone(), config.clone(), salt.clone()], ColdRead::PaidStorageWindow(count));
+        return replay_cold_journal(&[db.clone(), config.clone(), salt.clone()], ColdRead::PaidStorageWindow(count, end));
     }
     if args.first().is_some_and(|arg| arg == "--cold-storage-window") {
         let [_, db, policy, salt, blocks] = args.as_slice() else { return Err("expected DB POLICY SALT BLOCK_COUNT".into()) };

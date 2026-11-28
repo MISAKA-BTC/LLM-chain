@@ -72,7 +72,7 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             use kaspa_consensus::model::stores::ghostdag::{DbGhostdagStore, GhostdagStoreReader};
             let store = DbPalwStateV2Store::new(db.clone(), Empty);
             let (_, anchor) = store.load_tip(&bundle.state)?.ok_or("missing applied tip")?;
-            let (state, _) = crate::award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, anchor)?;
+            let (state, _) = crate::award_settlement::at_selected(db.clone(), &store, &bundle.state, anchor, None)?;
             let parent = DbGhostdagStore::new(db.clone(), 0, Empty, Empty).get_selected_parent(tip)?;
             let point = (parent, store.state_root_of(parent)?);
             if settlement_parent.replace(point).is_some_and(|previous| previous != point) {

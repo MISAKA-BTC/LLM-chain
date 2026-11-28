@@ -21,17 +21,21 @@ use std::{error::Error, sync::Arc};
 
 /// The durable PALW image may legitimately precede or diverge from virtual.
 /// Reconstruct the actual selected state using the checked native delta fold.
-pub(super) fn at_virtual_sink(
+pub(super) fn at_selected(
     db: Arc<DB>,
     store: &kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store,
     rules: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
     state: kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    selected_block: Option<Hash64>,
 ) -> Result<(kaspa_consensus_core::palw_state_v2::PalwChainStateV2, Value), Box<dyn Error>> {
     let anchor = state.last_point().ok_or("missing PALW anchor")?.block;
-    let sink = CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into())
-        .read()?
-        .ghostdag_data
-        .selected_parent;
+    let sink = match selected_block {
+        Some(block) => block,
+        None => CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into())
+            .read()?
+            .ghostdag_data
+            .selected_parent,
+    };
     let chain = DbSelectedChainStore::new(db.clone(), Empty);
     let ghosts = DbGhostdagStore::new(db, 0, Empty, Empty);
     let (state, removed, added) = kaspa_consensus::processes::palw_state_walk::walk_to_selected_for_audit(
