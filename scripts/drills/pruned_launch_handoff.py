@@ -21,8 +21,17 @@ def check_late_opening(opening, held, tip):
     require(held['retentionOwed'] is True and opening['tip'] == hash64(tip)
             and all(opening[key] == hash64(held[key]) for key in ('claim', 'jobPin', 'traceRoot')),
             'late opening differs from the retained claim or selected tip')
-    require(opening['evidenceKind'] == 'signed-fpa1-interval-v1'
-            and opening['producerBond'] == held['producerBond'] and opening['readerDistinctFromProducer'] is True
+    require(type(opening['negotiatedProtocol']) is int and opening['negotiatedProtocol'] >= 105,
+            'late reader did not negotiate signed interval retrieval')
+    require(type(held['bytes']) is int and held['bytes'] > 0, 'retained material length is missing')
+    if held['bytes'] <= 16 << 20:
+        require(opening['evidenceKind'] == 'signed-fpc1-interval-v1' and opening['answerBytes'] == held['bytes']
+                and hash64(opening['answerSha3_512']) == hash64(held['sha3_512']),
+                'received capture differs from the original retained material')
+    else:
+        require(opening['evidenceKind'] == 'signed-fpa1-interval-v1' and opening['answerBytes'] <= 16 << 20,
+                'oversized capture did not use the bounded answer envelope')
+    require(opening['producerBond'] == held['producerBond'] and opening['readerDistinctFromProducer'] is True
             and isinstance(opening['requesterBond'], str) and opening['requesterBond']
             and opening['requesterBond'] != held['producerBond'],
             'late opening lacks a distinct bonded requester')

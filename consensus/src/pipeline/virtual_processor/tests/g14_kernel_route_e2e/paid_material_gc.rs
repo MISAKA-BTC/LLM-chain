@@ -96,7 +96,7 @@ pub(super) async fn measure(archive: &WireNode, peer: &WireNode, root: &Path, cf
         assert_eq!(node.palw_material_retention_owed_v1(claim).unwrap(), held);
         assert_eq!(node.palw_material_gc_pinned_v1(claim).unwrap(), held);
         if held {
-            serve_held_interval(archive, &backend, network, claim, &data);
+            serve_held_interval(archive, &backend, network, claim, &data, &bytes);
             check_wire_opening(peer, cfg, &new_backend(), network, claim, row, tip).await;
         }
         let copy = dest.join(filename);
@@ -134,15 +134,20 @@ fn serve_held_interval(
     network: Hash64,
     claim: Hash64,
     data: &kaspa_consensus_core::palw_freeprompt_v3::PalwFpCaptureV1,
+    original: &[u8],
 ) {
     use kaspa_consensus_core::palw_freeprompt_v3::palw_fp_answer_encode_v1;
     use kaspa_p2p_flows::palw_gossip::material_is_private;
-    let answer = palw_fp_answer_encode_v1(
-        &data.material.job,
-        &data.material.prompt_token_ids,
-        &source_backend.fp_committed_output_ids(&data.capture).unwrap(),
-    );
-    let private = material_is_private(&answer);
+    let answer = if original.len() <= kaspa_p2p_flows::palw_gossip::PALW_MATERIAL_MAX_BYTES {
+        original.to_vec()
+    } else {
+        palw_fp_answer_encode_v1(
+            &data.material.job,
+            &data.material.prompt_token_ids,
+            &source_backend.fp_committed_output_ids(&data.capture).unwrap(),
+        )
+    };
+    let private = material_is_private(original);
     let opening = source_backend.open_fp_interval_with_close(&data.capture, 0, &data.material.prompt_token_ids, &[]).unwrap();
     let source = archive.flow.palw_gossip();
     let manager = Arc::downgrade(&archive.manager);
@@ -171,11 +176,19 @@ async fn check_wire_opening(
     tip: Hash64,
 ) {
     use kaspa_consensus_core::{
-        config::drill::palw_t12_drill_cards_v1, palw_backend::PalwFpIntervalVerdictV1, palw_freeprompt_v3::palw_fp_answer_decode_v1,
+        config::drill::palw_t12_drill_cards_v1,
+        palw_backend::PalwFpIntervalVerdictV1,
+        palw_freeprompt_v3::{PALW_FP_CAPTURE_V1_MAGIC, palw_fp_answer_decode_v1, palw_fp_capture_parts_v1},
     };
     use kaspa_p2p_flows::palw_gossip::PalwGossipEvent;
     use kaspad_lib::palw_fp_seat::palw_fp_sign_opening_request_v1;
     let node = peer.factory.retained_fixture_active_consensus_v1();
+    let peers = peer.flow.hub().active_peers();
+    let [source] = peers.as_slice() else {
+        panic!("fresh reader must have exactly its archive peer");
+    };
+    let protocol = source.properties().protocol_version;
+    assert!(protocol >= kaspa_p2p_flows::flow_context::PROTOCOL_VERSION_PALW_INTERVAL);
     let daa = node.get_virtual_daa_score();
     let readers = node.palw_claim_readers_v2(claim);
     let (key, requester) = palw_t12_drill_cards_v1(cfg.palw_drill_genesis_salt.as_ref().unwrap())
@@ -204,8 +217,16 @@ async fn check_wire_opening(
     .await
     .expect("late reader did not receive the signed pull's answer");
     let answer_bytes = answer.len();
-    let answer = palw_fp_answer_decode_v1(&answer, backend.prompt_ids_form()).unwrap();
-    let job = &answer.material.job;
+    use sha3::{Digest, Sha3_512};
+    let answer_digest = Hash64::from_bytes(Sha3_512::digest(&answer).into());
+    let (material, output_ids, kind) = if answer.starts_with(&PALW_FP_CAPTURE_V1_MAGIC) {
+        let (material, capture) = palw_fp_capture_parts_v1(&answer, backend.prompt_ids_form()).unwrap();
+        (material, backend.fp_committed_output_ids(capture).unwrap(), "signed-fpc1-interval-v1")
+    } else {
+        let answer = palw_fp_answer_decode_v1(&answer, backend.prompt_ids_form()).unwrap();
+        (answer.material, answer.output_token_ids, "signed-fpa1-interval-v1")
+    };
+    let job = &material.job;
     assert_eq!((job.network_domain, job.executor_bond, job.class_id), (network, row.bond.0, row.class_id));
     target.note_interval_pull_request(claim, 0);
     peer.flow.request_palw_interval_opening(claim, 0, key.pubkey, signature(Some(0)), daa, None).await;
@@ -224,9 +245,9 @@ async fn check_wire_opening(
     let context = backend.fp_opening_job_context_v1(&interval).unwrap();
     assert_eq!(context.job_id, fp_job_id_v3(job));
     assert_eq!(kaspa_consensus_core::palw_fp_execution_v3::palw_fp_job_pin_of_context_v1(&context), row.job_identity);
-    let derived = backend.fp_job_context_for_executed_v1(job, answer.output_token_ids.len().try_into().unwrap()).unwrap();
+    let derived = backend.fp_job_context_for_executed_v1(job, output_ids.len().try_into().unwrap()).unwrap();
     assert_eq!(derived, context);
-    assert_eq!(backend.output_root_for_context_v1(&context, &answer.output_token_ids), Some(row.output_root));
+    assert_eq!(backend.output_root_for_context_v1(&context, &output_ids), Some(row.output_root));
     let roots = PalwClaimRootsV1 {
         execution_root: row.execution_root,
         trace_root: row.trace_root,
@@ -235,13 +256,13 @@ async fn check_wire_opening(
         anchor: context.job_id,
         job_pin: Some(row.job_identity),
     };
-    let ids = &answer.material.prompt_token_ids;
+    let ids = &material.prompt_token_ids;
     if let Some((_, covered, expected)) = misaka_palw_base0::fp_interval::base0_fp_interval_opening_anchor_v1(&interval) {
         assert!(covered > 0 && covered <= backend.checkpoint_covered_bound_for_context_v1(&context));
-        assert_eq!(backend.checkpoint_root_for_context_v1(&context, ids, &answer.output_token_ids, covered).unwrap(), expected);
+        assert_eq!(backend.checkpoint_root_for_context_v1(&context, ids, &output_ids, covered).unwrap(), expected);
     }
     let verdict = if job.decodes_under_v4_rules() {
-        backend.verify_fp_interval_opening_under_job_v1(&interval, roots, 0, ids, row.work_leaves, job, &answer.output_token_ids)
+        backend.verify_fp_interval_opening_under_job_v1(&interval, roots, 0, ids, row.work_leaves, job, &output_ids)
     } else {
         backend.verify_fp_interval_opening(&interval, roots, 0, ids, row.work_leaves)
     };
@@ -250,7 +271,7 @@ async fn check_wire_opening(
     eprintln!(
         "paid late evidence {}",
         serde_json::json!({"tip":node.get_sink(),"claim":claim,"requestedDaa":daa,
-        "evidenceKind":"signed-fpa1-interval-v1","requesterBond":requester.0.to_string(),"producerBond":row.bond.0.to_string(),
+        "evidenceKind":kind,"negotiatedProtocol":protocol,"answerSha3_512":answer_digest,"requesterBond":requester.0.to_string(),"producerBond":row.bond.0.to_string(),
         "readerDistinctFromProducer":requester != row.bond,"interval":0,"answerBytes":answer_bytes,"openingBytes":interval.len(),"jobPin":row.job_identity,"traceRoot":row.trace_root})
     );
 }

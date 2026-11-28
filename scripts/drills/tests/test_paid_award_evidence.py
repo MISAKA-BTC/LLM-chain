@@ -40,17 +40,25 @@ class PaidAwardEvidenceTests(unittest.TestCase):
 class LateOpeningTests(unittest.TestCase):
     def test_bind_the_signed_opening_to_the_held_claim_at_the_paid_cut(self):
         from pruned_launch_handoff import check_late_opening
-        held = dict(claim='a'*128, jobPin='b'*128, traceRoot='c'*128, producerBond='producer', retentionOwed=True)
+        held = dict(claim='a'*128, jobPin='b'*128, traceRoot='c'*128, producerBond='producer', retentionOwed=True, bytes=(16 << 20) + 1)
         tip = 'd'*128
         opening = dict(claim=held['claim'], traceRoot=held['traceRoot'], jobPin=held['jobPin'], tip=tip,
                        requestedDaa=250, producerBond='producer', requesterBond='reader', readerDistinctFromProducer=True,
-                       interval=0, answerBytes=100, openingBytes=200, evidenceKind='signed-fpa1-interval-v1')
+                       interval=0, answerBytes=100, openingBytes=200, evidenceKind='signed-fpa1-interval-v1', negotiatedProtocol=108,
+                       answerSha3_512='f'*128)
         check_late_opening(opening, held, tip)
         for field, wrong in [('tip', 'e'*128), ('claim', 'e'*128), ('traceRoot', 'e'*128), ('jobPin', 'e'*128),
                              ('producerBond', 'other'), ('requesterBond', 'producer'), ('readerDistinctFromProducer', False),
-                             ('evidenceKind', 'local'), ('answerBytes', 0), ('openingBytes', 0), ('requestedDaa', False)]:
+                             ('evidenceKind', 'local'), ('answerBytes', 0), ('openingBytes', 0), ('requestedDaa', False), ('negotiatedProtocol', 104)]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 check_late_opening(dict(opening, **{field: wrong}), held, tip)
+        small = dict(held, bytes=16 << 20, sha3_512='f'*128)
+        capture = dict(opening, evidenceKind='signed-fpc1-interval-v1', answerBytes=small['bytes'])
+        check_late_opening(capture, small, tip)
+        for field, wrong in [('evidenceKind', opening['evidenceKind']), ('answerBytes', small['bytes'] - 1),
+                             ('answerSha3_512', 'e'*128)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check_late_opening(dict(capture, **{field: wrong}), small, tip)
 
 
 class StoppedPaidHandoffTests(unittest.TestCase):

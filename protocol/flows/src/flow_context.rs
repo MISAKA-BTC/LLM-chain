@@ -113,7 +113,7 @@ pub(crate) const PROTOCOL_VERSION_PRE_PALW_PULL: u32 = 103;
 /// receipts — and is simply never asked for an opening; a seat that needs one from such an
 /// executor hears nothing and reaches the half-window arm, which is the same outcome as an
 /// executor that is not running at all.
-pub(crate) const PROTOCOL_VERSION_PALW_INTERVAL: u32 = 105;
+pub const PROTOCOL_VERSION_PALW_INTERVAL: u32 = 105;
 /// Bounded authenticated spill-file PALW snapshot chunks; neither direction is sent below it.
 pub(crate) const PROTOCOL_VERSION_PALW_SNAPSHOT_CHUNKS: u32 = 106;
 /// Bounded zlib snapshots with separate wire/canonical caps and nonce/profile binding.
