@@ -335,6 +335,8 @@ def collect(args):
     if handoff['profile'] == PAID_FAST:
         require(source['profile'] == PAID_FAST and restored['requiredEconomicAssets'] == sorted(FAST_PAID_ASSETS),
                 'restore inventory scope differs from the selected fast paid profile')
+        require(all(row.get('prunedReplicaCount') == 2 and len(row['prunedReplicaJournals']) == 2 for row in checkpoints),
+                'each paid restoration stage needs both independent pruned peers')
         for cut in cuts:
             inventory = cut['inventory']
             require(all(inventory[key] == 0 for key in ('legacyMarket', 'gateCLot')),

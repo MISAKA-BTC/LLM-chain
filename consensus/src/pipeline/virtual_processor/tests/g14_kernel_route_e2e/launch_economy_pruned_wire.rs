@@ -311,44 +311,68 @@ async fn compare_launch_ledger(
             multiset.add_utxo(outpoint, entry);
         }
         let digest = Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(&rows).unwrap()).into());
-        eprintln!("launch economy {}", serde_json::json!({
+        serde_json::json!({
             "sourceTip": common_parent, "stage": stage, "economic": economic, "inventory": inventory, "courtCollections":courts, "gateCLots":gate_c_lots, "seededMarket":seeded_market, "retirements":retirements, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
             "utxoRows": rows.len(), "allUtxoRowsSha3_512": digest, "multiset": multiset.finalize(),
             "retention": retention, "archiveJournal": market_journal_usage(&archive), "prunedJournal": market_journal_usage(&receiver),
-        }));
+        })
     };
-
+    let emit = |mut points: Vec<serde_json::Value>| {
+        let mut first = points.remove(0);
+        let mut journals = vec![first["prunedJournal"].clone()];
+        for mut next in points {
+            journals.push(next["prunedJournal"].clone());
+            // File statistics can move independently while compaction is running.
+            for field in ["prunedJournal", "archiveJournal"] {
+                next[field] = first[field].clone();
+            }
+            assert_eq!(first, next, "independently restored ledgers disagree");
+        }
+        first["prunedReplicaCount"] = serde_json::json!(journals.len());
+        first["prunedReplicaJournals"] = serde_json::json!(journals);
+        eprintln!("launch economy {first}");
+    };
+    let roles: &[&str] = if external && cfg.params.private_paid_qf1_fast() { &["pruned", "pruned-2"] } else { &["pruned"] };
     storage_boundary("ibd-start");
-    let (fresh, _fresh_notifications) = start("pruned", &pruned, true, false);
-    let original = fresh.factory.retained_fixture_active_directory_v1();
-    connect(&fresh).await;
-    converge(&fresh, initial_tip).await;
-    let imported = fresh.factory.retained_fixture_active_directory_v1();
-    assert_ne!(original, imported);
-    assert!(fresh.reset.0.load(Ordering::Relaxed) > 0);
+    let mut fresh = Vec::new();
+    for &role in roles {
+        let (peer, notifications) = start(role, &pruned, true, false);
+        let original = peer.factory.retained_fixture_active_directory_v1();
+        connect(&peer).await;
+        converge(&peer, initial_tip).await;
+        let imported = peer.factory.retained_fixture_active_directory_v1();
+        assert_ne!(original, imported);
+        assert!(peer.reset.0.load(Ordering::Relaxed) > 0);
+        fresh.push((role, peer, notifications, imported));
+    }
     storage_boundary("ibd-end");
-    compare(&fresh, initial_tip, true, "fresh-ibd");
+    emit(fresh.iter().map(|(_, peer, _, _)| compare(peer, initial_tip, true, "fresh-ibd")).collect());
     let held_capture = if external && let Some(manifest) = std::env::var_os("MISAKA_PRIVATE_PAID_MATERIALS") {
         assert!(retirement.is_none());
-        Some(paid_material_gc::measure(&source, &fresh, &dir.path().join("pruned"), cfg, manifest.as_ref()).await)
+        Some(paid_material_gc::measure(&source, &fresh[0].1, &dir.path().join("pruned"), cfg, manifest.as_ref()).await)
     } else { None };
     storage_boundary("compaction-start");
-    let active = fresh.factory.retained_fixture_active_consensus_v1();
-    active.virtual_processor.db.flush().unwrap();
-    active.virtual_processor.db.compact_range::<&[u8], &[u8]>(None, None);
-    drop(active);
+    for (_, peer, _, _) in &fresh {
+        let active = peer.factory.retained_fixture_active_consensus_v1();
+        active.virtual_processor.db.flush().unwrap();
+        active.virtual_processor.db.compact_range::<&[u8], &[u8]>(None, None);
+    }
     storage_boundary("compaction-end");
-    fresh.stop().await;
-    let (cold, _cold_notifications) = start("pruned", &pruned, false, true);
-    assert_eq!(cold.factory.retained_fixture_active_directory_v1(), imported);
-    compare(&cold, initial_tip, true, "cold-reopen");
-    if let Some(held) = &held_capture { held.check(&cold, cfg, "cold-reopen"); }
-    connect(&cold).await;
+    let mut cold = Vec::new();
+    for (role, peer, _notifications, imported) in fresh {
+        peer.stop().await;
+        let (peer, notifications) = start(role, &pruned, false, true);
+        assert_eq!(peer.factory.retained_fixture_active_directory_v1(), imported);
+        cold.push((peer, notifications));
+    }
+    emit(cold.iter().map(|(peer, _)| compare(peer, initial_tip, true, "cold-reopen")).collect());
+    if let Some(held) = &held_capture { held.check(&cold[0].0, cfg, "cold-reopen"); }
+    for (peer, _) in &cold { connect(peer).await; }
     let economic_block = if let Some(block) = transition {
         block
     } else {
         let first = launch_heartbeat_blocks(&archive, &clock, step, 0xca00, 1, pow).await.pop().unwrap();
-        converge(&cold, first.hash()).await;
+        for (peer, _) in &cold { converge(peer, first.hash()).await; }
         first
     };
     let branch_a = economic_block.hash();
@@ -373,15 +397,19 @@ async fn compare_launch_ledger(
             archive.validate_and_insert_block(block).virtual_state_task.await.unwrap();
         }
         assert_eq!(archive.get_sink(), end);
-        converge(&cold, end).await;
-        let receiver = cold.factory.retained_fixture_active_consensus_v1();
-        let path = receiver.get_virtual_chain_from_block(prior, None).unwrap();
-        assert!(path.removed.contains(&prior) && path.added.contains(&end));
-        compare(&cold, end, on_a, stage);
-        if let Some(held) = &held_capture { held.check(&cold, cfg, stage); }
+        let mut points = Vec::new();
+        for (peer, _) in &cold {
+            converge(peer, end).await;
+            let receiver = peer.factory.retained_fixture_active_consensus_v1();
+            let path = receiver.get_virtual_chain_from_block(prior, None).unwrap();
+            assert!(path.removed.contains(&prior) && path.added.contains(&end));
+            points.push(compare(peer, end, on_a, stage));
+        }
+        emit(points);
+        if let Some(held) = &held_capture { held.check(&cold[0].0, cfg, stage); }
         prior = end;
     }
-    cold.stop().await;
+    for (peer, _notifications) in cold { peer.stop().await; }
     drop(archive);
     source.stop().await;
 }

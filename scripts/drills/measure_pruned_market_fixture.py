@@ -53,7 +53,7 @@ def sample(root, private_bytes):
         role_dir = parts[2] if len(parts) >= 3 and parts[0] == 'rusty-kaspa' else ''
         if role_dir in ('archive', 'archive-management', 'src-addresses'):
             role = 'archive'
-        elif role_dir in ('pruned', 'pruned-management', 'dst-addresses'):
+        elif role_dir in ('pruned', 'pruned-2', 'pruned-management', 'dst-addresses'):
             role = 'pruned'
         else:
             role = 'other'
