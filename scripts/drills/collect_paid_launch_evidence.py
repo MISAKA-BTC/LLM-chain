@@ -75,6 +75,49 @@ def check_paid_court_collections(duties, genesis, award_claim, cuts):
     return linked
 
 
+def check_paid_gate_c_lots(duties, genesis, cuts):
+    require(duties and len(cuts) == 5, 'missing accepted Gate C attestation or restoration cut')
+
+    def index_lots(rows):
+        indexed, funding = {}, set()
+        for lot in rows:
+            key = (hash64(lot['claim']), hash64(lot['verifier']))
+            hash64(lot['owner'])
+            hash64(lot['model'])
+            require(isinstance(lot['fundingBond'], str) and lot['fundingBond']
+                    and type(lot['held']) is bool, 'invalid Gate C lot identity or hold')
+            numeric = [lot['index'], lot['sequence'], lot['remainingSompi']]
+            if lot['liabilityUntilDaa'] is not None:
+                numeric.append(lot['liabilityUntilDaa'])
+            require(all(type(n) is int and 0 <= n < 1 << 64 for n in numeric), 'invalid Gate C lot amount or deadline')
+            location = (lot['fundingBond'], lot['index'])
+            require(key not in indexed and location not in funding, 'duplicate Gate C duty or funding lot')
+            indexed[key] = lot
+            funding.add(location)
+        return indexed
+
+    linked, transactions = [], set()
+    for duty in duties:
+        state, lot = duty['state'], duty['state']['gateCLot']
+        txid = hash64(duty['submitted'])
+        require(duty['stage'] == 'attest' and duty['genesis'] == genesis and txid not in transactions
+                and type(duty['card']) is int and duty['card'] >= 0 and state['drawn'] is True and state['attested'] is True
+                and state['claim'] == duty['claim'] == lot['claim'] and lot['held'] is True
+                and type(state['gateCLotSompi']) is int and state['gateCLotSompi'] == lot['remainingSompi'] > 0
+                and duty['accepted'] != duty['selectedChild'], 'invalid original Gate C attestation')
+        linked.append(dict(submitted=txid, accepted=hash64(duty['accepted']), selectedChild=hash64(duty['selectedChild']),
+                           committedRoot=hash64(state['committedRoot']), card=duty['card'], lot=lot))
+        transactions.add(txid)
+    expected = index_lots([r['lot'] for r in linked])
+    for cut in cuts:
+        rows, count = cut['gateCLots'], cut['inventory']['gateCLot']
+        require(isinstance(rows, list) and type(count) is int and len(rows) == count, 'Gate C inventory count differs')
+        actual = index_lots(rows)
+        require(all(actual.get(key) == lot for key, lot in expected.items()),
+                'restored Gate C lot differs from accepted attestation')
+    return linked
+
+
 def check_restored_utxos(ledger, fresh, reopened, tip, state_root):
     for row in (fresh, reopened):
         require(row['tip'] == tip and row['stateRoot'] == state_root and row['utxoRows'] == ledger['utxoRows']
@@ -224,8 +267,10 @@ def collect(args):
     require([row['stage'] for row in checkpoints] == ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply'],
             'restore evidence is missing IBD, cold reopen or the two reorg cuts')
     duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
+    cuts = [restored['stoppedSource'], *checkpoints]
+    gate_c = check_paid_gate_c_lots([d for d in duties if d.get('stage') == 'attest'], final['genesis'], cuts)
     courts = check_paid_court_collections([d for d in duties if d.get('stage') == 'prosecute'], final['genesis'],
-                                         final['claim'], [restored['stoppedSource'], *checkpoints])
+                                         final['claim'], cuts)
     for row in checkpoints:
         economic = row['economic']
         require(row['sourceTip'] == tip and economic['claim'] == final['claim']
@@ -254,7 +299,7 @@ def collect(args):
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
                 physicalReclaim=physical, paidRetentionGc=paid_gc, marketFixtureReclaim=market['phases']['gc'],
-                restoration=checkpoints, courtProsecutions=courts, awardRollbackReplay=award_replay,
+                restoration=checkpoints, gateCAttestations=gate_c, courtProsecutions=courts, awardRollbackReplay=award_replay,
                 storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)

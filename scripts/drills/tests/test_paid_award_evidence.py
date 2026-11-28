@@ -203,3 +203,45 @@ class PaidCourtEvidenceTests(unittest.TestCase):
         self.duty['genesis'] = 'other'
         with self.assertRaisesRegex(ValueError, 'another trial'):
             self.check()
+
+
+class PaidGateCLotTests(unittest.TestCase):
+    def setUp(self):
+        self.lot = dict(claim='a'*128, model='b'*128, verifier='c'*128, owner='d'*128,
+                        fundingBond='(' + 'e'*128 + ', 0)', index=0, sequence=4, held=True,
+                        remainingSompi=31, liabilityUntilDaa=None)
+        state = dict(gateCLot=self.lot, gateCLotSompi=31, drawn=True, attested=True,
+                     claim=self.lot['claim'], committedRoot='f'*128)
+        self.duty = dict(stage='attest', genesis='1'*128, submitted='2'*128, accepted='3'*128,
+                         selectedChild='4'*128, claim=self.lot['claim'], card=2, state=state)
+        self.cuts = [dict(inventory=dict(gateCLot=1), gateCLots=[deepcopy(self.lot)]) for _ in range(5)]
+
+    def check(self, duties=None):
+        from collect_paid_launch_evidence import check_paid_gate_c_lots
+        return check_paid_gate_c_lots([self.duty] if duties is None else duties, self.duty['genesis'], self.cuts)
+
+    def test_original_lot_at_source_and_four_restoration_cuts(self):
+        self.assertEqual(self.check()[0]['lot'], self.lot)
+        for cut in self.cuts:
+            for field, changed in [('claim', '5'*128), ('model', '6'*128), ('verifier', '7'*128), ('owner', '8'*128),
+                                   ('fundingBond', '(other, 0)'), ('index', 1), ('sequence', 3), ('held', False),
+                                   ('remainingSompi', 32), ('liabilityUntilDaa', 100)]:
+                with self.subTest(field=field), patch.dict(cut['gateCLots'][0], {field: changed}), self.assertRaises(ValueError):
+                    self.check()
+
+    def test_duplicate_funding_or_actor_reference_rejected(self):
+        cut = self.cuts[-1]
+        cut['inventory']['gateCLot'] = 2
+        for extra in [dict(self.lot, claim='9'*128, verifier='8'*128), dict(self.lot, index=1)]:
+            cut['gateCLots'] = [deepcopy(self.lot), extra]
+            with self.assertRaisesRegex(ValueError, 'duplicate Gate C'):
+                self.check()
+        with self.assertRaisesRegex(ValueError, 'duplicate Gate C'):
+            self.check([self.duty, dict(self.duty, submitted='5'*128)])
+
+    def test_count_or_acceptance_mismatch_rejected(self):
+        with patch.dict(self.cuts[0]['inventory'], gateCLot=2), self.assertRaises(ValueError):
+            self.check()
+        for field, changed in [('claim', '5'*128), ('gateCLotSompi', 7), ('drawn', False), ('attested', False)]:
+            with patch.dict(self.duty['state'], {field: changed}), self.assertRaises(ValueError):
+                self.check()
