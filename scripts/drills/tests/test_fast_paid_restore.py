@@ -6,16 +6,16 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_pruned_retention_cycles import paid_material_cycles
-from collect_paid_launch_evidence import check_fast_collections, check_fast_retirement
+from collect_paid_launch_evidence import COURT_ACCOUNTING_TEST, check_accounting_fixture, check_fast_collections, check_fast_retirement
 from measure_pruned_market_fixture import required_assets
 from paid_profiles import PAID_FAST, PAID_V9
 
 
 class FastPaidRestore(unittest.TestCase):
-    def test_current_profile_keeps_funded_collection_and_purpose_lots(self):
+    def test_ordinary_profile_keeps_native_retirement_and_purpose_lots(self):
         old = required_assets(PAID_V9)
-        self.assertEqual(old - required_assets(PAID_FAST), {'legacyMarket', 'gateCLot'})
-        self.assertTrue({'modelRetirement', 'courtCollection', 'miningLot', 'registrantLot', 'panelLot',
+        self.assertEqual(old - required_assets(PAID_FAST), {'legacyMarket', 'gateCLot', 'courtCollection'})
+        self.assertTrue({'modelRetirement', 'miningLot', 'registrantLot', 'panelLot',
                          'outstandingReceipt', 'moe3Market', 'positionBalance', 'permanentLp'} == required_assets(PAID_FAST))
 
     def test_native_collection_must_be_positive_and_restored_with_original_distribution(self):
@@ -29,6 +29,15 @@ class FastPaidRestore(unittest.TestCase):
             cut['courtCollections'][0]['finderAllocationSompi'] = 50
         with self.assertRaisesRegex(ValueError, '49/51'):
             check_fast_collections(cuts)
+
+    def test_independent_accounting_requires_actual_debit_and_no_double_collection(self):
+        row = dict(judgement='1'*128, claim='2'*128, model='3'*128, fundingBond='bond:0', collectedSompi=101,
+                   collateralBefore=200, collateralAfter=99, finderAllocationSompi=49, initialBurnSompi=52, repeatCollectedSompi=0)
+        record = dict(test=COURT_ACCOUNTING_TEST, exitCode=0, binarySha256='ab'*32, receipt=row)
+        self.assertEqual(check_accounting_fixture(record), record)
+        row['repeatCollectedSompi'] = 1
+        with self.assertRaisesRegex(ValueError, 'repeat'):
+            check_accounting_fixture(record)
 
     def test_retirement_matches_original_ballot_and_burn(self):
         model, case, opening, close, quorum = [f'{i:0128x}' for i in range(1, 6)]

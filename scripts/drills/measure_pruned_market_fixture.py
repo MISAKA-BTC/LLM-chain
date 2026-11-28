@@ -26,7 +26,7 @@ REQUIRED_ASSETS = {
 }
 
 
-FAST_PAID_ASSETS = REQUIRED_ASSETS - {'legacyMarket', 'gateCLot'}
+FAST_PAID_ASSETS = REQUIRED_ASSETS - {'legacyMarket', 'gateCLot', 'courtCollection'}
 
 
 def required_assets(profile):

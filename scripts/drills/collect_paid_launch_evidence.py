@@ -124,9 +124,27 @@ def check_paid_gate_c_lots(duties, genesis, cuts):
     return linked
 
 
+COURT_ACCOUNTING_TEST = ('palw_state_v2::tests::bond_budget_fold_v1::'
+                         'bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention')
+
+
+def check_accounting_fixture(record):
+    require(record['test'] == COURT_ACCOUNTING_TEST and record['exitCode'] == 0
+            and len(bytes.fromhex(record['binarySha256'])) == 32, 'missing independent Court accounting test')
+    row = record['receipt']
+    for key in ('judgement', 'claim', 'model'):
+        hash64(row[key])
+    amount = row['collectedSompi']
+    require(type(amount) is int and amount > 0 and row['fundingBond']
+            and row['collateralBefore'] - row['collateralAfter'] == amount
+            and row['finderAllocationSompi'] == amount * 49 // 100 and row['initialBurnSompi'] == amount - row['finderAllocationSompi']
+            and row['repeatCollectedSompi'] == 0, 'independent fixture has inconsistent debit, distribution or repeat')
+    return record
+
+
 def check_fast_collections(cuts):
     reference = cuts[0]['courtCollections']
-    require(reference and len({hash64(r['judgement']) for r in reference}) == len(reference),
+    require(len({hash64(r['judgement']) for r in reference}) == len(reference),
             'missing or repeated funded native Court judgement')
     for row in reference:
         amount = row['collectedSompi']
@@ -351,8 +369,13 @@ def collect(args):
         volume = read(args.trial.parent / 'paid-volume.json')
         require(cycles['passed'] and volume['lowestObservedFreeBytes'] >= volume['minimumFreeBytes'] >= 12 << 30
                 and volume['firstStopReason'] is None, 'fast retention cycles or host disk floor unverified')
+        collections = check_fast_collections(cuts)
+        independent = None
+        if not collections:
+            require(args.court_accounting is not None, 'supply the independent Court accounting fixture for an ordinary paid run')
+            independent = check_accounting_fixture(read(args.court_accounting))
         extra = dict(retirement=check_fast_retirement(read(args.trial / 'live-retirement.json'), cuts),
-                     courtCollections=check_fast_collections(cuts), retentionCycles=cycles, volume=volume)
+                     courtCollections=collections, independentCourtAccounting=independent, retentionCycles=cycles, volume=volume)
     else:
         duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
         seed = check_restored_seed(read(args.trial / 'legacy-market.json'), cuts)
@@ -396,6 +419,7 @@ def collect(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--court-accounting', type=Path)
     for field in ('trial', 'relay', 'settlement', 'stopped', 'restore', 'output'):
         parser.add_argument(field, type=Path)
     args = parser.parse_args()

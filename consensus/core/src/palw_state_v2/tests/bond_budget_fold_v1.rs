@@ -2153,6 +2153,14 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     assert_eq!(receipt.initial_burn + receipt.finder_allocation, reserved);
     assert_eq!(closed.state.bond(&lead.bond).unwrap().collateral, collateral - reserved);
     assert_eq!(closed.state.bmr1_producer_tail(lead.bond, 102).unwrap(), 0);
+    let repeat = bmr1::producer::collect_post_final(&mut closed, lead_id, lead.bond, judgement, bond_key(2),
+        u128::from(reserved), 102).unwrap();
+    assert_eq!(repeat, Some(0));
+    assert_eq!(closed.state.bond(&lead.bond).unwrap().collateral, collateral - reserved);
+    eprintln!("BMR1 accounting {}", serde_json::json!({"judgement":judgement,"claim":lead_id,"model":lead.class_id,
+        "fundingBond":lead.bond.0.to_string(),"collateralBefore":collateral,"collateralAfter":collateral-reserved,
+        "collectedSompi":receipt.offence.collected,"finderAllocationSompi":receipt.finder_allocation,
+        "initialBurnSompi":receipt.initial_burn,"repeatCollectedSompi":repeat.unwrap()}));
     let mut split = lead.clone();
     split.escrowed_reward /= 2;
     let mut staged = TransitionBuilder::new(&mined, &p, false, false, false, false, &extras);
