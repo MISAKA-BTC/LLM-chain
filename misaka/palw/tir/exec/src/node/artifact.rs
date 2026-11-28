@@ -46,7 +46,7 @@ use crate::tiers::{TirTierRulesV1, TirTiersV1};
 /// Where an artifact's params `0..p` (all of them, for a single artifact) are.
 enum TirWeightsV1 {
     /// Mapped in place; the page cache decides what is in memory.
-    Mapped(MappedFile),
+    Mapped(Arc<MappedFile>),
     /// Held within a budget, read through the file descriptor (ADR-0112).
     Resident(Arc<TirWeightStoreV1>),
 }
@@ -57,7 +57,7 @@ pub struct TirArtifactV1 {
     params: TirParams<'static>,
     plan: TirPlan,
     /// The file's container — for a composite, the PARENT's, which serves params `0..p`.
-    container: PalwTirContainerV1,
+    container: Arc<PalwTirContainerV1>,
     /// The inventory tree, built on the first opening (a court close; never at load).
     tree: OnceLock<Result<TirHeldInventoryTreeV1, String>>,
     /// The inventory root and leaf count, derived once.
@@ -67,6 +67,8 @@ pub struct TirArtifactV1 {
     /// Params `0..p` a composite candidate reads whole that its parent's residency serves by rows:
     /// pinned for this candidate alone (never for a single artifact).
     private: BTreeMap<(u16, Option<u16>), TirHeldBytesV1>,
+    // Field order releases the reservation after both the adapter and private pins.
+    _composite_lease: Option<super::memory::TirMemoryLeaseV1>,
     /// Why a default residency budget was not taken, when it was not (ADR-0112 Decision 2).
     declined: Option<TirResidencyDeclinedV1>,
     weights: TirWeightsV1,
@@ -122,10 +124,12 @@ unsafe fn held_forever(bytes: &[u8]) -> &'static [u8] {
 fn bind<'m>(
     plan: &TirPlan,
     what: &str,
+    check: &dyn Fn() -> Result<(), String>,
     locate: &dyn Fn(u16, Option<u16>) -> Option<(&'m MappedFile, u64, u64)>,
 ) -> Result<TirParams<'static>, String> {
     let mut params = TirParams::new(plan);
     for &(j, layer) in &plan.param_instances {
+        check()?;
         let (map, off, len) = locate(j, layer).ok_or_else(|| format!("{what}: no tensor for param {j} at {layer:?}"))?;
         let bytes = map.bytes().get(off as usize..(off + len) as usize).ok_or_else(|| format!("{what}: a tensor past the end"))?;
         // SAFETY: see `held_forever` — the mapping is the artifact's and outlives `params`.
@@ -144,11 +148,13 @@ fn bind_resident<'h>(
     plan: &TirPlan,
     what: &str,
     store: &Arc<TirWeightStoreV1>,
+    check: &dyn Fn() -> Result<(), String>,
     held: &dyn Fn(u16, Option<u16>) -> Option<&'h TirHeldBytesV1>,
 ) -> Result<TirParams<'static>, String> {
     let mut params = TirParams::new(plan);
     let mut served = BTreeSet::new();
     for &(j, layer) in &plan.param_instances {
+        check()?;
         let d = &plan.program.params[j as usize];
         if let Some(h) = held(j, layer) {
             // SAFETY: see `held_forever` — every holder outlives `params`.
@@ -183,12 +189,81 @@ impl TirArtifactV1 {
     /// [`Self::open_with_residency`] under explicit tier rules (tests hold the identity with every
     /// row-addressed param served).
     pub fn open_with_rules(path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1) -> Result<Self, String> {
-        let container = PalwTirContainerV1::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::open_with_rules_checked(path, policy, rules, &|| Ok(()), &mut |_, _| {})
+    }
+
+    /// Open and authenticate a flat artifact before its job deadline. Interrupted
+    /// inventory scans return no artifact and never populate its cached root.
+    pub fn open_authenticated_with_control(
+        path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl,
+    ) -> Result<Self, String> {
+        Self::open_authenticated_with_progress(path, policy, control, &mut |_, _| {})
+    }
+
+    /// Report logical inventory bytes visited and total declared payload bytes.
+    /// A completed byte count alone does not authenticate the returned root.
+    pub fn open_authenticated_with_progress(
+        path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl, progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Self, String> {
+        let check = || control.check().map_err(str::to_owned);
+        Self::open_authenticated_with_rules(path, policy, TirTierRulesV1::default(), &check, progress)
+    }
+
+    /// Authenticate the inventory using the selected placement, polling the caller between reads.
+    pub fn open_authenticated_with_rules(
+        path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Self, String> {
+        let mut artifact = Self::open_with_rules_checked(path, policy, rules, check, progress)?;
+        if matches!(artifact.weights, TirWeightsV1::Mapped(_)) {
+            use super::residency::{InstanceBytes, authenticate_instance};
+            use kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1;
+            let program = &artifact.plan.program;
+            let count = palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
+            let mut frontier = PalwArtifactMerkleFrontierV1::new();
+            let total = artifact.container.header.tensors.iter().map(|tensor| tensor.bytes).sum();
+            let mut visited = 0;
+            progress(visited, total);
+            for (j, layer) in artifact.plan.param_instances_in_order() {
+                let bytes = artifact.tensor_bytes(j, layer).ok_or_else(|| format!("missing inventory param {j} at {layer:?}"))?;
+                authenticate_instance(
+                    program,
+                    j,
+                    layer,
+                    InstanceBytes::Borrowed(&bytes),
+                    check,
+                    &mut |leaf| frontier.push(leaf),
+                    &mut |_, bytes| {
+                        visited += bytes.len() as u64;
+                        progress(visited, total);
+                    },
+                )?;
+            }
+            if frontier.leaf_count() != u64::from(count) {
+                return Err("incorrect mapped inventory leaf count".into());
+            }
+            let root = frontier.root().ok_or("empty mapped inventory")?;
+            artifact.check_weights_unmodified()?;
+            check()?;
+            artifact.root = OnceLock::from(Ok((root, count)));
+        }
+        check()?;
+        Ok(artifact)
+    }
+
+    /// Open under the selected placement, polling during weight reads and binding.
+    /// Mapped weights retain the lazy inventory behavior of `open_with_rules`.
+    pub fn open_with_rules_checked(
+        path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Self, String> {
+        check()?;
+        let container = Arc::new(PalwTirContainerV1::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
         let plan = TirPlan::compile(&container.program).map_err(|e| format!("{}: {e}", path.display()))?;
         let what = path.display().to_string();
-        let declined = match TirWeightStoreV1::open(&container, policy, rules).map_err(|e| format!("{what}: {e}"))? {
+        let declined = match TirWeightStoreV1::open_checked(&container, policy, rules, check, progress).map_err(|e| format!("{what}: {e}"))? {
             TirStoreOpenV1::Resident(store) => {
-                let params = bind_resident(&plan, &what, &store, &|j, layer| store.pinned(j, layer))?;
+                let params = bind_resident(&plan, &what, &store, check, &|j, layer| store.pinned(j, layer))?;
                 return Ok(TirArtifactV1 {
                     params,
                     plan,
@@ -197,6 +272,7 @@ impl TirArtifactV1 {
                     root: OnceLock::new(),
                     composite: None,
                     private: BTreeMap::new(),
+                    _composite_lease: None,
                     declined: None,
                     weights: TirWeightsV1::Resident(store),
                 });
@@ -204,8 +280,8 @@ impl TirArtifactV1 {
             TirStoreOpenV1::Declined(d) => Some(d),
             TirStoreOpenV1::PageCache => None,
         };
-        let map = MappedFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let params = bind(&plan, &what, &|j, layer| container.locate(j, layer).map(|(off, len)| (&map, off, len)))?;
+        let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", path.display()))?);
+        let params = bind(&plan, &what, check, &|j, layer| container.locate(j, layer).map(|(off, len)| (map.as_ref(), off, len)))?;
         Ok(TirArtifactV1 {
             params,
             plan,
@@ -214,6 +290,7 @@ impl TirArtifactV1 {
             root: OnceLock::new(),
             composite: None,
             private: BTreeMap::new(),
+            _composite_lease: None,
             declined,
             weights: TirWeightsV1::Mapped(map),
         })
@@ -223,24 +300,19 @@ impl TirArtifactV1 {
     /// — the one this node holds — and `section` the candidate's adapter section (`PALWTIRS`) of
     /// params `r.p..`. Checked against the chain's reference `r`: the composite rule over the two
     /// programs (the candidate's params `0..p` are the parent's, unchanged), the parent's inventory
-    /// root (`parent_root`: the root this node computed when it loaded the parent from that file, or
-    /// `None` to stream it again), and the section's leaves rooting to `r.adapter_root`. The class
+    /// root and class, and the section's leaves rooting to `r.adapter_root`. An optional caller
+    /// root must agree with the reference. Use `open_composite_over` to reuse a held parent. The class
     /// this returns declares its id over `r.artifact_root()`, which the caller holds to the chain's.
     ///
-    /// When this process holds a residency of the parent (any artifact opened from it under a
-    /// budget, [`tir_weight_store_for_root_v1`]), the candidate is served by that store instead —
-    /// one store per parent root, shared by every candidate of it.
+    /// A live residency of this parent file generation can serve multiple candidates.
+    /// If the cached file and the named file differ, the named file gets its own inventory pass.
     pub fn open_composite(
         parent: &Path,
         section: &Path,
         r: &PalwTirCompositeRefV1,
         parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
-        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root) {
-            let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-            return Self::composite_resident(store, container, section, r);
-        }
-        Self::composite_mapped(parent, section, r, parent_root)
+        Self::open_composite_with_residency(parent, section, r, parent_root, TirResidencyPolicyV1::PageCache)
     }
 
     /// [`Self::open_composite`] under a residency policy: the parent's store when one is live, else
@@ -253,56 +325,67 @@ impl TirArtifactV1 {
         parent_root: Option<Hash64>,
         policy: TirResidencyPolicyV1,
     ) -> Result<Self, String> {
-        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root) {
-            let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        if let Some(root) = parent_root && root != r.parent_root {
+            return Err(format!("{}: supplied parent root {root} differs from {}", parent.display(), r.parent_root));
+        }
+        let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
+        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root)
+            && (policy.projection_cache_limit().is_none() || store.policy() == policy)
+            && store.matches_container(&container)?
+        {
             return Self::composite_resident(store, container, section, r);
         }
         if policy == TirResidencyPolicyV1::PageCache {
-            return Self::composite_mapped(parent, section, r, parent_root);
+            return Self::composite_mapped(container, section, r);
         }
-        let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         match TirWeightStoreV1::open(&container, policy, TirTierRulesV1::default())
             .map_err(|e| format!("{}: {e}", parent.display()))?
         {
             TirStoreOpenV1::Resident(store) => Self::composite_resident(store, container, section, r),
             TirStoreOpenV1::Declined(d) => {
-                let mut a = Self::composite_mapped(parent, section, r, parent_root)?;
+                let mut a = Self::composite_mapped(container, section, r)?;
                 a.declined = Some(d);
                 Ok(a)
             }
-            TirStoreOpenV1::PageCache => Self::composite_mapped(parent, section, r, parent_root),
+            TirStoreOpenV1::PageCache => Self::composite_mapped(container, section, r),
         }
     }
 
-    /// **A composite candidate over a parent artifact this node holds** — served by the parent's
-    /// residency when it has one (shared, not reopened), mapped beside it otherwise.
+    /// A candidate shares the held parent's checked container and mapping or resident store.
+    /// The section can be opened after the parent path has moved to a new generation.
     pub fn open_composite_over(parent: &TirArtifactV1, section: &Path, r: &PalwTirCompositeRefV1) -> Result<Self, String> {
         if parent.composite.is_some() {
             return Err(format!("{}: a composite candidate is no parent", section.display()));
         }
+        parent.check_weights_unmodified()?;
         match &parent.weights {
-            TirWeightsV1::Resident(store) => {
-                let container = PalwTirContainerV1::open(&parent.container.path)
-                    .map_err(|e| format!("{}: {e}", parent.container.path.display()))?;
-                Self::composite_resident(store.clone(), container, section, r)
-            }
-            TirWeightsV1::Mapped(_) => {
+            TirWeightsV1::Resident(store) => Self::composite_resident(store.clone(), parent.container.clone(), section, r),
+            TirWeightsV1::Mapped(map) => {
                 let (root, _) = parent.inventory_root()?;
-                Self::composite_mapped(&parent.container.path, section, r, Some(root))
+                Self::composite_from_mapping(parent.container.clone(), map.clone(), section, r, Some(root))
             }
         }
     }
 
     fn composite_mapped(
-        parent: &Path,
+        container: Arc<PalwTirContainerV1>,
+        section: &Path,
+        r: &PalwTirCompositeRefV1,
+    ) -> Result<Self, String> {
+        let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?);
+        Self::composite_from_mapping(container, map, section, r, None)
+    }
+
+    fn composite_from_mapping(
+        container: Arc<PalwTirContainerV1>,
+        map: Arc<MappedFile>,
         section: &Path,
         r: &PalwTirCompositeRefV1,
         parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
-        let container = PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        let map = MappedFile::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let parent = &container.path;
         let opened = PalwTirSectionV1::open(section, r.p).map_err(|e| format!("{}: {e}", section.display()))?;
-        let section_map = MappedFile::open(section).map_err(|e| format!("{}: {e}", section.display()))?;
+        let section_map = MappedFile::from_tensor_file(opened.tensor_file()).map_err(|e| format!("{}: {e}", section.display()))?;
         palw_tir_composite_rule_v1(&container.program, &opened.program, r.p)
             .map_err(|e| format!("{} over {}: {e}", section.display(), parent.display()))?;
         let parent_root = match parent_root {
@@ -313,14 +396,13 @@ impl TirArtifactV1 {
                     .0
             }
         };
-        if parent_root != r.parent_root {
-            return Err(format!("{}: the parent roots to {parent_root}, the candidate names {}", parent.display(), r.parent_root));
-        }
+        map.check_unmodified().map_err(|e| format!("{}: {e}", parent.display()))?;
+        Self::check_parent_identity(&container, parent_root, r)?;
         let plan = TirPlan::compile(&opened.program).map_err(|e| format!("{}: {e}", section.display()))?;
         let what = format!("{} over {}", section.display(), parent.display());
-        let params = bind(&plan, &what, &|j, layer| {
+        let params = bind(&plan, &what, &|| Ok(()), &|j, layer| {
             if u32::from(j) < r.p {
-                container.locate(j, layer).map(|(off, len)| (&map, off, len))
+                container.locate(j, layer).map(|(off, len)| (map.as_ref(), off, len))
             } else {
                 opened.locate(j, layer).map(|(off, len)| (&section_map, off, len))
             }
@@ -336,6 +418,7 @@ impl TirArtifactV1 {
             root: OnceLock::new(),
             composite,
             private: BTreeMap::new(),
+            _composite_lease: None,
             declined: None,
             weights: TirWeightsV1::Mapped(map),
         })
@@ -347,7 +430,7 @@ impl TirArtifactV1 {
     /// read of the candidate's ever falls back to a whole one.
     fn composite_resident(
         store: Arc<TirWeightStoreV1>,
-        container: PalwTirContainerV1,
+        container: Arc<PalwTirContainerV1>,
         section: &Path,
         r: &PalwTirCompositeRefV1,
     ) -> Result<Self, String> {
@@ -358,43 +441,61 @@ impl TirArtifactV1 {
         let opened = PalwTirSectionV1::open(section, r.p).map_err(|e| format!("{}: {e}", section.display()))?;
         palw_tir_composite_rule_v1(&container.program, &opened.program, r.p)
             .map_err(|e| format!("{} over {}: {e}", section.display(), parent.display()))?;
-        if store.root().0 != r.parent_root {
-            return Err(format!(
-                "{}: the parent roots to {}, the candidate names {}",
-                parent.display(),
-                store.root().0,
-                r.parent_root
-            ));
-        }
+        Self::check_parent_identity(&container, store.root().0, r)?;
         let plan = TirPlan::compile(&opened.program).map_err(|e| format!("{}: {e}", section.display()))?;
         let what = format!("{} over {}", section.display(), parent.display());
         // The adapter, read whole and pinned: the candidate's own params, read every forward.
-        let file = TirWeightFileV1::open(section).map_err(|e| format!("{}: {e}", section.display()))?;
-        let mut adapters = BTreeMap::new();
+        let file = TirWeightFileV1::from_tensor_file(section, opened.tensor_file()).map_err(|e| format!("{}: {e}", section.display()))?;
+        let mut bytes = 0u64;
+        // TirHeldBytesV1 allocates a whole number of u64 words for each instance.
+        let mut count = |len: u64| -> Result<(), String> {
+            bytes = len.checked_next_multiple_of(8).and_then(|n| bytes.checked_add(n))
+                .ok_or_else(|| format!("{what}: composite weight size overflow"))?;
+            Ok(())
+        };
+        let mut adapter_extents = Vec::new();
         for &(j, layer) in plan.param_instances.iter().filter(|(j, _)| u32::from(*j) >= r.p) {
             let (off, len) = opened.locate(j, layer).ok_or_else(|| format!("{what}: no tensor for param {j} at {layer:?}"))?;
-            let mut held = TirHeldBytesV1::zeroed(len as usize);
-            file.read_at_par(off, held.as_mut_bytes())?;
-            adapters.insert((j, layer), held);
+            count(len)?;
+            adapter_extents.push(((j, layer), off, len));
         }
-        let adapter = TirAdapterV1::Held(adapters);
-        let split = Self::check_adapter(&opened, &adapter, r, &what, section)?;
         // The candidate's tiers over its own program: a parent param it does not read the way the
         // store serves it is pinned here, for this candidate.
         let mine = TirTiersV1::of(&opened.program, rules);
-        let mut private = BTreeMap::new();
+        let projections = super::projection_store::ProjectionStore::eligible(&opened.program);
+        let mut private_instances = Vec::new();
         for &(j, layer) in plan.param_instances.iter().filter(|(j, _)| u32::from(*j) < r.p) {
             if !store.serves(j, layer) {
                 continue;
             }
+            if store.streams_projection(j) {
+                if projections.contains(&j) {
+                    continue;
+                }
+                return Err(format!("{what}: incompatible consumer of streamed projection {j}"));
+            }
             let t = &mine.params[j as usize];
             let same = t.tier.is_rows() && store.tiers().params.get(j as usize).is_some_and(|s| (s.rows, s.unit) == (t.rows, t.unit));
             if !same {
-                private.insert((j, layer), store.read_instance(j, layer)?);
+                count(t.instance_bytes)?;
+                private_instances.push((j, layer));
             }
         }
+        let lease = store.reserve_composite(bytes).map_err(|e| format!("{what}: {e}"))?;
+        let mut adapters = BTreeMap::new();
+        for (key, off, len) in adapter_extents {
+            let mut held = TirHeldBytesV1::zeroed(usize::try_from(len).map_err(|_| "adapter exceeds address space")?);
+            file.read_at_par(off, held.as_mut_bytes())?;
+            adapters.insert(key, held);
+        }
+        let adapter = TirAdapterV1::Held(adapters);
+        let split = Self::check_adapter(&opened, &adapter, r, &what, section)?;
+        let mut private = BTreeMap::new();
+        for (j, layer) in private_instances {
+            private.insert((j, layer), store.read_instance(j, layer)?);
+        }
         let TirAdapterV1::Held(adapters) = &adapter else { unreachable!("held above") };
-        let params = bind_resident(&plan, &what, &store, &|j, layer| {
+        let params = bind_resident(&plan, &what, &store, &|| Ok(()), &|j, layer| {
             if u32::from(j) >= r.p { adapters.get(&(j, layer)) } else { private.get(&(j, layer)).or_else(|| store.pinned(j, layer)) }
         })?;
         let composite = Some(Box::new(TirCompositePartsV1 { r: *r, section: opened, split, adapter }));
@@ -406,9 +507,21 @@ impl TirArtifactV1 {
             root: OnceLock::new(),
             composite,
             private,
+            _composite_lease: lease,
             declined: None,
             weights: TirWeightsV1::Resident(store),
         })
+    }
+
+    fn check_parent_identity(container: &PalwTirContainerV1, root: Hash64, r: &PalwTirCompositeRefV1) -> Result<(), String> {
+        if root != r.parent_root {
+            return Err(format!("{}: the parent roots to {root}, the candidate names {}", container.path.display(), r.parent_root));
+        }
+        let class = Self::class_from_header(&container.header)?.class_id(&root);
+        if class != r.parent_class {
+            return Err(format!("{}: the parent class is {class}, the candidate names {}", container.path.display(), r.parent_class));
+        }
+        Ok(())
     }
 
     /// The section's leaves root to the candidate's adapter root; returns where they start in the
@@ -517,7 +630,11 @@ impl TirArtifactV1 {
 
     /// The declared layout, if the header carries one.
     pub fn layout(&self) -> Result<Option<PalwTirLayoutV1>, String> {
-        let b = &self.header().layout;
+        Self::layout_from_header(self.header())
+    }
+
+    fn layout_from_header(header: &PalwTirContainerHeaderV1) -> Result<Option<PalwTirLayoutV1>, String> {
+        let b = &header.layout;
         if b.is_empty() {
             return Ok(None);
         }
@@ -526,8 +643,11 @@ impl TirArtifactV1 {
 
     /// The IR class this artifact declares (program, layout, tokenizer).
     pub fn class(&self) -> Result<PalwTirClassV1, String> {
-        let layout = self.layout()?.ok_or("the container declares no layout")?;
-        let header = self.header();
+        Self::class_from_header(self.header())
+    }
+
+    fn class_from_header(header: &PalwTirContainerHeaderV1) -> Result<PalwTirClassV1, String> {
+        let layout = Self::layout_from_header(header)?.ok_or("the container declares no layout")?;
         Ok(PalwTirClassV1 {
             version: PALW_TIR_CLASS_VERSION_V1,
             program: header.program.clone(),
@@ -549,6 +669,60 @@ impl TirArtifactV1 {
                 (None, TirWeightsV1::Mapped(_)) => palw_tir_inventory_root_v1(&self.plan.program, self).map_err(|e| e.to_string()),
             })
             .clone()
+    }
+
+    /// Reserve the transient tensor I/O buffer for the full duration of an inventory scan or export.
+    /// Small tensors use their actual size; large ones are processed in chunks of at most 64 KiB.
+    pub fn with_tensor_buffer<R>(
+        &self, largest_tensor_bytes: u64, use_buffer: impl FnOnce(&mut [u8]) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let bytes = largest_tensor_bytes.min(64 * 1024);
+        let _scratch = if let Some(reserve) = super::memory::memory_reserver_v1() {
+            let (root, _) = self.inventory_root()?;
+            Some(reserve("tir-inventory-tile", self.class()?.class_id(&root), root, bytes)?)
+        } else {
+            None
+        };
+        use_buffer(&mut vec![0; bytes as usize])
+    }
+
+    /// Root the actual tensor bytes in a parameter range, in flat inventory order.
+    /// This also works across the split of a composite without building a leaf tree.
+    pub fn tensor_section_root(&self, params: std::ops::Range<usize>) -> Result<(Hash64, u32), String> {
+        use super::residency::{InstanceBytes, authenticate_instance};
+        use kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1;
+
+        let program = &self.plan.program;
+        if params.start >= params.end || params.end > program.params.len() {
+            return Err("invalid tensor inventory range".into());
+        }
+        let start = u16::try_from(params.start).map_err(|_| "too many parameters")?;
+        let end = u16::try_from(params.end).map_err(|_| "too many parameters")?;
+        self.check_weights_unmodified()?;
+        let result = if matches!(self.weights, TirWeightsV1::Mapped(_)) {
+            palw_tir_inventory_section_root_v1(program, start..end, self).map_err(|e| e.to_string())?
+        } else {
+            palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
+            let largest = (start..end)
+                .map(|j| kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_tensor_bytes_v1(program, j))
+                .max().unwrap_or(0);
+            self.with_tensor_buffer(largest, |tile| {
+                let mut frontier = PalwArtifactMerkleFrontierV1::new();
+                let read = |j, layer, at, buf: &mut [u8]| self.read_bytes(j, layer, at, buf);
+                for (j, layer) in self.plan.param_instances_in_order() {
+                    if (start..end).contains(&j) {
+                        authenticate_instance(
+                            program, j, layer, InstanceBytes::Paged { tile, read: &read },
+                            &|| Ok(()), &mut |leaf| frontier.push(leaf), &mut |_, _| {},
+                        )?;
+                    }
+                }
+                let n = u32::try_from(frontier.leaf_count()).map_err(|_| "too many inventory leaves")?;
+                Ok((frontier.root().ok_or("empty tensor inventory")?, n))
+            })?
+        };
+        self.check_weights_unmodified()?;
+        Ok(result)
     }
 
     /// The inventory tree (built once, on first use) — a composite's over every leaf of both

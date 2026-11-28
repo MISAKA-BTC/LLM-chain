@@ -1,0 +1,65 @@
+[
+  {
+    "family": "dense",
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "c2720b655de9140086d6d3eabe8a64f97dc786b527ed9271783aae9297108e27",
+    "panel_ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "opening": "dense-localized-layer.zip",
+    "bytes": 64534,
+    "localization": [
+      0,
+      128,
+      192,
+      208,
+      212,
+      213
+    ],
+    "arithmetic": {
+      "status": "contradiction",
+      "coordinates": {
+        "position": 9,
+        "layer": 1,
+        "node": 159,
+        "lane": 13
+      },
+      "opening_count": 22,
+      "court_result": "lane 13 computed 447 recorded 446"
+    },
+    "unavailable": [
+      "0,9,198"
+    ],
+    "independent_prior_position_tiles": 18
+  },
+  {
+    "family": "moe",
+    "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "e51d3286b3891402a3e2f34328b629c4e8fd6749e87c82c26e7d52cbb9eed5af",
+    "panel_ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "opening": "moe-localized-layer.zip",
+    "bytes": 188188,
+    "localization": [
+      0,
+      512,
+      768,
+      800,
+      804
+    ],
+    "arithmetic": {
+      "status": "contradiction",
+      "coordinates": {
+        "position": 80,
+        "layer": 1,
+        "node": 280,
+        "lane": 653
+      },
+      "opening_count": 40,
+      "court_result": "lane 653 computed -71808758 recorded -71808757"
+    },
+    "unavailable": [
+      "0,80,492"
+    ],
+    "independent_prior_position_tiles": 0
+  }
+]

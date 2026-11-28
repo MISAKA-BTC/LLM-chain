@@ -1,0 +1,131 @@
+{
+  "scope": "Two back-to-back runs of each parameter-opening builder on pinned M1 Max trained artifacts. Peak RSS is the OS per-process measurement, including mapped weights when used. Other jobs were active. All produced parameter bytes must match the archived material.",
+  "baseline_sha256": "a766ab2299c40b19716b54200866ea675d6924d35416a9033f68828141f62675",
+  "worker_sha256": "cf649fdf621811b9bb217d2fb08fb7dbe7d3a9cca0ade72113d294621e4d6bac",
+  "cases": [
+    {
+      "model": "dense",
+      "stage": "activation",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "parameter_sha256": "30d63d63478bb63bab98e2cfa0eb90bf859f5099280267afb96a570143e916c8",
+      "parameter_bytes": 21795,
+      "measurements": {
+        "mapped": [
+          {
+            "seconds": 1.683,
+            "peak_rss_bytes": 190218240
+          },
+          {
+            "seconds": 1.352,
+            "peak_rss_bytes": 190185472
+          }
+        ],
+        "file_descriptor": [
+          {
+            "seconds": 1.587,
+            "peak_rss_bytes": 8994816
+          },
+          {
+            "seconds": 1.354,
+            "peak_rss_bytes": 8929280
+          }
+        ]
+      }
+    },
+    {
+      "model": "dense",
+      "stage": "projection",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "parameter_sha256": "55ff07fa3f14ac45ef7ac5d01a835797eb23e4eea57077ed926b80edd99871be",
+      "parameter_bytes": 83547,
+      "measurements": {
+        "mapped": [
+          {
+            "seconds": 1.294,
+            "peak_rss_bytes": 190414848
+          },
+          {
+            "seconds": 1.228,
+            "peak_rss_bytes": 190513152
+          }
+        ],
+        "file_descriptor": [
+          {
+            "seconds": 1.299,
+            "peak_rss_bytes": 9093120
+          },
+          {
+            "seconds": 1.192,
+            "peak_rss_bytes": 9289728
+          }
+        ]
+      }
+    },
+    {
+      "model": "moe",
+      "stage": "activation",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "parameter_sha256": "a58f187f8c5bb159a2ac93f84afdd649cc698afd646fd692164e3d79e70c3aef",
+      "parameter_bytes": 24602,
+      "measurements": {
+        "mapped": [
+          {
+            "seconds": 1.869,
+            "peak_rss_bytes": 315916288
+          },
+          {
+            "seconds": 1.159,
+            "peak_rss_bytes": 315899904
+          }
+        ],
+        "file_descriptor": [
+          {
+            "seconds": 1.158,
+            "peak_rss_bytes": 8945664
+          },
+          {
+            "seconds": 1.135,
+            "peak_rss_bytes": 8978432
+          }
+        ]
+      }
+    },
+    {
+      "model": "moe",
+      "stage": "projection",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "parameter_sha256": "935e8c6a1bcdce963adc76902bb4d618c4bd61c806c8af4f03604a6c533e4c95",
+      "parameter_bytes": 120030,
+      "measurements": {
+        "mapped": [
+          {
+            "seconds": 1.038,
+            "peak_rss_bytes": 316325888
+          },
+          {
+            "seconds": 1.1,
+            "peak_rss_bytes": 316342272
+          }
+        ],
+        "file_descriptor": [
+          {
+            "seconds": 1.163,
+            "peak_rss_bytes": 9273344
+          },
+          {
+            "seconds": 1.162,
+            "peak_rss_bytes": 9191424
+          }
+        ]
+      }
+    }
+  ]
+}

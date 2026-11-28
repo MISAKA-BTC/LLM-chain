@@ -1,0 +1,56 @@
+[
+  {
+    "opening": "dense-localized-readout.zip",
+    "opening_bytes": 3356,
+    "court": "authenticated Readout mismatch at lane 127: trace 17001669, Readout 224453",
+    "model": "dense",
+    "tiles": 5826,
+    "position": 101,
+    "altered": [
+      5041,
+      5042
+    ],
+    "opened": [
+      0,
+      4096,
+      4608,
+      4864,
+      4992,
+      5024,
+      5040,
+      5041
+    ],
+    "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "65f71d758ee2fa8973664150ab44fdb9644bcd27c67ce47d5784d3f5362aceb5",
+    "panel_ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "replay_and_localization_seconds": 63.432
+  },
+  {
+    "opening": "moe-localized-readout.zip",
+    "opening_bytes": 3271,
+    "court": "authenticated Readout mismatch at lane 127: trace 59176792, Readout 42399576",
+    "model": "moe",
+    "tiles": 3823,
+    "position": 80,
+    "altered": [
+      3257,
+      3258
+    ],
+    "opened": [
+      0,
+      2048,
+      3072,
+      3200,
+      3232,
+      3248,
+      3256,
+      3257
+    ],
+    "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "claim_ticket": "e42cdbbbbd77916ef603bcbb64bfb7904ff9a18aca9025665469484ce26ceafc",
+    "panel_ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "replay_and_localization_seconds": 18.032
+  }
+]

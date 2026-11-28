@@ -36,6 +36,12 @@ pub trait TirRowSourceV1: Send + Sync {
     /// `(rows, unit)` of the view instance `(j, layer)` is served in, if this source serves it.
     fn row_shape(&self, j: u16, layer: Option<u16>) -> Option<(u32, u64)>;
 
+    /// Stream complete i8 projection rows in canonical order through a bounded tile.
+    /// Return false when this parameter uses another physical placement.
+    fn visit_projection(&self, _j: u16, _layer: Option<u16>, _visit: &mut dyn FnMut(&[u8]) -> TirResult<()>) -> TirResult<bool> {
+        Ok(false)
+    }
+
     /// **Admit** every row `wants` names — `(param, layer, rows)` — before the first of them is
     /// gathered: what is missing is read together (ADR-0112 Decision 4). Advisory: a row that is not
     /// held when it is gathered is read then. A source that holds nothing does nothing.
@@ -54,6 +60,66 @@ pub trait TirRowSourceV1: Send + Sync {
 
     /// What this source has done, for a log line or a test.
     fn counts(&self) -> TirRowCountsV1;
+}
+
+/// Apply the existing numeric kernel to successive complete output rows.
+pub(crate) fn project(
+    source: &dyn TirRowSourceV1,
+    j: u16,
+    layer: Option<u16>,
+    node: &NodePlan,
+    k: usize,
+    rhs: &Opd<'_>,
+    out_shape: &[usize],
+    out: &mut Buf,
+    scratch: &mut Scratch,
+    projection: Option<&dyn crate::kernels::matmul::ProjectionKernel>,
+    check: &dyn Fn() -> TirResult<()>,
+) -> TirResult<bool> {
+    let mut first = 0;
+    let mut result = Buf::default();
+    check()?;
+    let mut visit = |bytes: &[u8]| {
+        if k == 0 || !bytes.len().is_multiple_of(k) || out_shape.len() != 2 || out_shape[1] != 1 {
+            return Err(TirError::new(TirErrorKind::Shape, "invalid projection tile geometry"));
+        }
+        let rows = bytes.len() / k;
+        let weights = ParamData::from_le_bytes(misaka_palw_tir::DType::I8, bytes)?;
+        let lhs = Opd { data: weights.slice(), layout: Layout::contiguous(&[rows, k]) };
+        crate::kernels::matmul::matmul_controlled(node, &lhs, rhs, &[rows, 1], &mut result, scratch, projection, check)?;
+        let Buf::I64(values) = &result else {
+            return Err(TirError::new(TirErrorKind::Shape, "projection result type"));
+        };
+        let output = out_vec::<i64>(out);
+        if first == 0 {
+            output.clear();
+        }
+        if values.len() > out_shape[0] - first {
+            return Err(TirError::new(TirErrorKind::Shape, "excess projection rows"));
+        }
+        output.extend_from_slice(values);
+        first += values.len();
+        check()
+    };
+    let mut run = || source.visit_projection(j, layer, &mut visit);
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    let streamed = if crate::fused::metal::metal_enabled()
+        && let crate::elem::Slice::I16(values) = rhs.data
+        && rhs.layout.is_contiguous()
+        && let Some(x) = values.get(rhs.layout.offset..).and_then(|tail| tail.get(..k))
+    {
+        crate::fused::metal::with_streamed_activation(x, run)?
+    } else {
+        run()?
+    };
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    let streamed = run()?;
+    if streamed {
+        if first != out_shape[0] {
+            return Err(TirError::new(TirErrorKind::Shape, "missing projection rows"));
+        }
+    }
+    Ok(streamed)
 }
 
 /// **A row source's counters.**

@@ -1,0 +1,174 @@
+{
+  "command": "<full-tiles|export-tiles> <parent> <section> --weight-budget-bytes 67108864 --host-budget-bytes <limit> --host-pool-dir <shared-directory>",
+  "worker_sha256": "362fbcf5aa1a33fd7a5e995c37319a556e4cef10d0c8ef65a885ec8c8b914a3d",
+  "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55",
+  "reference_file": "qf1-native-tile-artifacts.json",
+  "reference_sha256": "9c0e7cbc6aff2c4fbf34f525d100442ea37f1ca493a33ea706c523a3eca9fed6",
+  "runs": {
+    "export-tiles-65535": {
+      "code": 1,
+      "host_budget_bytes": 67174399,
+      "weight_budget_bytes": 67108864,
+      "output_bytes": 0,
+      "elapsed_seconds": 38.477,
+      "error": "Error: \"TIR host budget refused tir-inventory-tile: requested 65536 bytes, 65535 available of 67174399\""
+    },
+    "export-tiles-65536": {
+      "code": 0,
+      "host_budget_bytes": 67174400,
+      "weight_budget_bytes": 67108864,
+      "output_bytes": 8835229568,
+      "elapsed_seconds": 45.839,
+      "sha256": "f76082e36943918248b3c1a81d9888238d3f5aec767a8b099d021dea2efba053"
+    },
+    "full-tiles-65536": {
+      "code": 0,
+      "host_budget_bytes": 67174400,
+      "weight_budget_bytes": 67108864,
+      "output_bytes": 654,
+      "elapsed_seconds": 48.481,
+      "report": {
+        "carriable": 3200000,
+        "class": "b1da96d186242c16b4015a8a608f31de5be115db4d151bd284c7f1a30c003f03cbb2e0f8af4f8c59a8e39bba23410bedb2af261430823c1ffac1220fd987f905",
+        "context": 8192,
+        "daa": 18640,
+        "full_court": {
+          "bounds": 11,
+          "max_close": 1422367,
+          "max_root_claim": 27202
+        },
+        "inventory": "98ef4077c2d83fb415ac6820ce9433961781e1783226ba40c2392e0e99567de38e53e95140909ff89757c04ff056d3fd142e9162119327f2df3fea48e860e061",
+        "process_host_budget_bytes": 67174400,
+        "process_host_peak_reserved_bytes": 67174400,
+        "weight_store": {
+          "budget_bytes": 67108864,
+          "descriptor_read_bytes": 17651693312,
+          "whole_reads": 0
+        }
+      }
+    }
+  },
+  "competing_full_tiles": {
+    "exit_code": 1,
+    "output_bytes": 0,
+    "error": "tir-weight-placement: shared TIR host pool requested 67108864 bytes, 65535 available of 67174399"
+  },
+  "live_reservations_after_exit": 0,
+  "pack_tiles": {
+    "runtime_sha256": "5b1dc92a5894a1f7de1546a084f1c877c9042a32633db396bf44caca274b6d38",
+    "writer_refusal": {
+      "code": 1,
+      "weight_budget_bytes": 17013032,
+      "host_budget_bytes": 1,
+      "elapsed_seconds": 2.38,
+      "stderr": "Error: \"TIR host budget refused tir-qf1-pack-section: requested 2705960 bytes, 1 available of 1\""
+    },
+    "under_weight": {
+      "code": 1,
+      "weight_budget_bytes": 17013031,
+      "host_budget_bytes": 19718992,
+      "elapsed_seconds": 0.022,
+      "stderr": "Error: \"<fixed-qf1-parent>: composite weights require at least 17013032 bytes including 1641000 adapter bytes and 12288 staging bytes; provided 17013031\""
+    },
+    "under_host": {
+      "code": 1,
+      "weight_budget_bytes": 17013032,
+      "host_budget_bytes": 19718991,
+      "elapsed_seconds": 0.021,
+      "stderr": "Error: \"<fixed-qf1-parent>: TIR host budget refused tir-weight-placement: requested 17013032 bytes, 17013031 available of 19718991\""
+    },
+    "exact": {
+      "code": 0,
+      "weight_budget_bytes": 17013032,
+      "host_budget_bytes": 19718992,
+      "elapsed_seconds": 92.319,
+      "report": {
+        "adapter_root": "6a2a6704dc3fa9c138c44efeff465d42e9e4ffa2d15dc363121411872fc5d30d8a9903b2d0a922d7ebdc2f724388be1fa9a81a2db4b209cf3aed8d09560c2549",
+        "class": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+        "composite_court": {
+          "carriable": 3200000,
+          "daa": 18640,
+          "refusal": "admission: the IR program's IR close sizing work of 67108865 exceeds the ceiling 67108864 at the class's terminal closes"
+        },
+        "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+        "inventory": "7ba36ffa60680c6307abcddf939861bb3bd985673c5d6fc2a35a23beb959d9317882d17272c90243733f3d64000e98e685839a2dbae37c2f4d8d89a033ee245f",
+        "parent": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+        "process_host_budget_bytes": 19718992,
+        "process_host_peak_reserved_bytes": 19718992,
+        "program_sha256": "d64eb9477933692ec9758618da72216593d59f16694f7ac2036500f248b4b99a",
+        "section_bytes": 1684480,
+        "section_writer_workspace_bytes": 2705960,
+        "weight_store": {
+          "budget_bytes": 17013032,
+          "whole_reads": 0
+        }
+      },
+      "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55"
+    },
+    "competing_worker": {
+      "error": "Error: \"tir-qf1-pack-section: shared TIR host pool requested 2705960 bytes, 0 available of 19718992\"",
+      "exit_code": 1,
+      "output_published": false
+    },
+    "leases_remaining_after_exit": 0
+  },
+  "full_portable_with_scale_tables": {
+    "runtime_sha256": "6c7dc703fa0e6eeed443a5c9217f427a1f31811a668670be929cb8186415f1e2",
+    "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55",
+    "adapter_table_bytes": 1641000,
+    "weight_budget_bytes": 67108864,
+    "tensor_buffer_bytes": 65536,
+    "runs": [
+      {
+        "command": "export-tiles",
+        "host_budget_bytes": 1,
+        "output_bytes": 0,
+        "seconds": 0.011,
+        "exit_code": 1,
+        "diagnostic": "Error: \"TIR host budget refused tir-qf1-scale-tables: requested 1641000 bytes, 1 available of 1\""
+      },
+      {
+        "command": "export-tiles",
+        "host_budget_bytes": 68815399,
+        "output_bytes": 0,
+        "seconds": 32.223,
+        "exit_code": 1,
+        "diagnostic": "Error: \"TIR host budget refused tir-inventory-tile: requested 65536 bytes, 65535 available of 68815399\""
+      },
+      {
+        "command": "full-tiles",
+        "host_budget_bytes": 68815400,
+        "output_bytes": 654,
+        "seconds": 42.292,
+        "exit_code": 0,
+        "report": {
+          "carriable": 3200000,
+          "class": "b1da96d186242c16b4015a8a608f31de5be115db4d151bd284c7f1a30c003f03cbb2e0f8af4f8c59a8e39bba23410bedb2af261430823c1ffac1220fd987f905",
+          "context": 8192,
+          "daa": 18640,
+          "full_court": {
+            "bounds": 11,
+            "max_close": 1422367,
+            "max_root_claim": 27202
+          },
+          "inventory": "98ef4077c2d83fb415ac6820ce9433961781e1783226ba40c2392e0e99567de38e53e95140909ff89757c04ff056d3fd142e9162119327f2df3fea48e860e061",
+          "process_host_budget_bytes": 68815400,
+          "process_host_peak_reserved_bytes": 68815400,
+          "weight_store": {
+            "budget_bytes": 67108864,
+            "descriptor_read_bytes": 17651693312,
+            "whole_reads": 0
+          }
+        }
+      },
+      {
+        "command": "export-tiles",
+        "host_budget_bytes": 68815400,
+        "output_bytes": 8835229568,
+        "seconds": 37.407,
+        "exit_code": 0,
+        "sha256": "f76082e36943918248b3c1a81d9888238d3f5aec767a8b099d021dea2efba053"
+      }
+    ]
+  }
+}

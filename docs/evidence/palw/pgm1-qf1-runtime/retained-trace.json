@@ -1,0 +1,119 @@
+{
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+  "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+  "output_ids": [
+    43323
+  ],
+  "processed_positions": 2,
+  "readout_z": "f46b09114dcd6285b5462021244b20a32c367f2e32518235625304297777c47aff99fb4475ca1d9badf3aa66a561a93bf3617a862dcaec7ccf8d93b9dba405a9",
+  "stop": "Limit",
+  "metal_dispatches": 6993,
+  "metal_fallbacks": 0,
+  "scope": "Private QF1 Original; model-free TRACE disclosure in fresh processes after producer exit",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "generation_limit": 1,
+  "weight_budget_bytes": 67108864,
+  "kv_spill_budgets": {
+    "disk_bytes": 294912,
+    "host_payload_bytes": 12800
+  },
+  "trace": {
+    "attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+    "roots": [
+      "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+      "eef20f3fdd8443326615050cae0f3e4dd7b53065e688b218b2ac7dc6528206d5602133f9d1a7ee38a805c0ace88d43c3310ed997c0886c44729967860fc07149",
+      "f99ac6a266c25a7ed9825f596ac42ed1ea3c581fbae85efcf31248b0dd8f69e48864dc2a8447f9d3ccb3dc321591ac9afdaf83ff6b580e890259beff69e29588",
+      "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
+    ],
+    "trace_count": 37206,
+    "ticket": [
+      220,
+      146,
+      254,
+      241,
+      38,
+      174,
+      86,
+      140,
+      252,
+      131,
+      180,
+      251,
+      105,
+      117,
+      172,
+      146,
+      125,
+      184,
+      140,
+      218,
+      65,
+      190,
+      128,
+      234,
+      105,
+      193,
+      116,
+      227,
+      236,
+      238,
+      207,
+      237
+    ]
+  },
+  "retention_budget_bytes": 67108864,
+  "generation_file_bytes": 14603352,
+  "maximum_geometry_header_quote": {
+    "body_spool_bytes": 22142580971,
+    "executor_quote_bytes": 377526615936,
+    "generation_limit": 1024,
+    "input_positions": 7169,
+    "kv_spill_checksum_bytes": 18874368,
+    "kv_spill_disk_bytes": 1207959552,
+    "kv_spill_executor_quote_bytes": 42496098176,
+    "kv_spill_host_payload_bytes": 52428800,
+    "kv_spill_largest_occurrence_bytes": 33554432,
+    "logical_history_bytes": 1207959552,
+    "max_positions": 8192,
+    "max_tir_leaves": 149298176,
+    "max_trace_leaves": 144656389,
+    "payload_authenticated": false,
+    "retained_trace_file_bytes": 57665936414,
+    "scope": "qf1_original_capacity",
+    "streamed_weight_and_kv_executor_quote_bytes": 3158499200,
+    "weight_budget_bytes": 67108864,
+    "weight_floor_bytes": 15372032,
+    "weight_tile_bytes": 4194304
+  },
+  "samples": [
+    {
+      "index": 0,
+      "tag": 0,
+      "record_bytes": 235,
+      "sibling_count": 16
+    },
+    {
+      "index": 13791,
+      "tag": 1,
+      "record_bytes": 151,
+      "sibling_count": 16
+    },
+    {
+      "index": 37204,
+      "tag": 4,
+      "record_bytes": 84,
+      "sibling_count": 16
+    },
+    {
+      "index": 37205,
+      "tag": 5,
+      "record_bytes": 297,
+      "sibling_count": 16
+    }
+  ],
+  "rejected_mismatched_external_root": true
+}

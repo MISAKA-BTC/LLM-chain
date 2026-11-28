@@ -1,5 +1,6 @@
 //! Node-side pins for the non-rewarding RFC-0066 fixed-scale instance.
 pub mod residual_tiles;
+pub mod readout_check;
 use kaspa_consensus_core::{
     palw_qf1::{self, ROLES},
     palw_step_refute::tiled_logits_scheme_id_v1,
@@ -51,10 +52,30 @@ pub fn bind(a: &TirArtifactV1) -> Result<LocalInstance<'_>, String> {
     if a.inventory_root()?.0.to_string() != INVENTORY_ROOT {
         return Err("QF1 inventory differs from the fixed-scale conversion".into());
     }
+    let (manifest, scales) = fixed_readout_parameters();
+    LocalInstance::bind(a, manifest, model.final_norm, &scales)
+}
+
+/// The two pinned private numerical profiles accepted by the standalone worker.
+pub fn standalone_program(manifest: &str) -> Result<Qf1Program, String> {
+    if manifest == MANIFEST {
+        program()
+    } else if manifest == residual_tiles::manifest_digest().to_string() {
+        residual_tiles::program()
+    } else {
+        Err("unknown standalone QF1 conversion manifest".into())
+    }
+}
+
+pub fn bind_standalone(a: &TirArtifactV1) -> Result<LocalInstance<'_>, String> {
+    if a.header().meta == MANIFEST { bind(a) } else { residual_tiles::bind_portable(a) }
+}
+
+fn fixed_readout_parameters() -> (kaspa_hashes::Hash64, [kaspa_hashes::Hash64; ROLES]) {
     let manifest = blake2b_512_keyed(b"MISAKA/private/QF1/manifest/v1", MANIFEST.as_bytes());
     let mut scales = [blake2b_512_keyed(b"MISAKA/private/QF1/scale/v1", b"i16 Q15"); ROLES];
     scales[ROLES - 1] = blake2b_512_keyed(b"MISAKA/private/QF1/scale/v1", b"i16 Q10");
-    LocalInstance::bind(a, manifest, model.final_norm, &scales)
+    (manifest, scales)
 }
 
 /// Check the class row in the state committed by the selected EXEC preparation header.

@@ -1,0 +1,47 @@
+{
+  "fixture": "Shipped HF Llama fixture, 16-position window, layer HistAppend node 131 marked committed in a separate program",
+  "spec": "8f99aee6f119c9ef6aa92cf28be96403a03cf6ffe99aea6931818caf0c673baff0e1087b2a4d329bc634a247379cbf46ae5882610a71f6aa13d2615e77c1fbdd",
+  "attempt": "0101010101010101010101010101010101010101010101010101010101010101",
+  "ticket": "217537c8c02dc202c9c174ddee8f78681b9dedb95e3f0e5c8eb8d3dffbb7bfde",
+  "model_sha256": "4643a3ec9ce443ce3f7d8e14eeb40a8126818c42438677892f636f70d00d5db0",
+  "bundle": "window-shaped-history.zip",
+  "bundle_sha256": "864c789a960d808d8017a3ee1a66f8be6b60eca1128fa12a5a5580105400e3fd",
+  "position": 19,
+  "layer": 0,
+  "node": 131,
+  "shape": [
+    16,
+    16
+  ],
+  "lane": 0,
+  "historical_row_position": 4,
+  "computed": 6291,
+  "recorded": 6290,
+  "court_exit": 2,
+  "incorrect_ticket_exit": 1,
+  "resealed_wrong_shape": [
+    8,
+    32
+  ],
+  "wrong_shape_exit": 1,
+  "wrong_shape_diagnostic": "incorrect committed tensor shape",
+  "geometry_check": {
+    "ticket": "1d53547dc837b35a95b4e63e73df550e1fc7e581febffbe8c738c00a77e218bc",
+    "coordinates": {
+      "position": 19,
+      "layer": 0,
+      "node": 131,
+      "lane": 0
+    },
+    "inspected_tiles": [
+      0,
+      4,
+      6,
+      7
+    ],
+    "bundle": "window-shaped-geometry.zip",
+    "bundle_sha256": "467f4061cb895a591fa73dda87cfbd078947e9401f1c9829f840fc0212adfefd",
+    "court_exit": 2,
+    "wrong_ticket_exit": 1
+  }
+}

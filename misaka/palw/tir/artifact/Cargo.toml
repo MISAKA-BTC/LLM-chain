@@ -22,6 +22,9 @@ sha2.workspace = true
 thiserror.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 # Genesis 8: the one PALWART3 container's packer, inspector, verifier and legacy extractor (no consensus crate).
 [[bin]]
 name = "palwart"

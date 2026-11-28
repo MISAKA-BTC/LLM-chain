@@ -1,0 +1,85 @@
+{
+  "reference": "three-decisions.json",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "3",
+    "32000000",
+    "67108864",
+    "metal",
+    "25600",
+    "589824",
+    "--progress-ms",
+    "10",
+    "--retain",
+    "<private-directory>",
+    "29904216",
+    "--body-spool-bytes",
+    "12492197",
+    "--metal-buffer-bytes",
+    "1048576"
+  ],
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "output_ids": [
+    43323,
+    104666,
+    44982
+  ],
+  "four_roots_matched": true,
+  "ticket_hex": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+  "kv_io": {
+    "allocated_file_bytes_at_reservation": 589824,
+    "disk_reserved_bytes": 589824,
+    "host_payload_quote_bytes": 25600,
+    "read_bytes": 884736,
+    "read_pages": 216,
+    "verified_rows": 432,
+    "written_bytes": 589824,
+    "written_pages": 288
+  },
+  "exit_code": 0,
+  "digest_only_cpu": {
+    "arguments": [
+      "replay",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "3",
+      "32000000",
+      "67108864",
+      "cpu",
+      "25600",
+      "589824"
+    ],
+    "readout_z": "3eb1b0ae266adf710ce9538480a70f4f9ddad8fd50883c04b29ddee2afd979ec53781451b4b226a508f9e9d2a753558467acd0bbc93d546e5a969075a80e93fd",
+    "kv_io_matches_trace": true,
+    "exit_code": 0
+  },
+  "failed_command_replay": {
+    "successful_projection_tiles_before_injected_error": 4000,
+    "cpu_retry_position": 1,
+    "processed_positions": 2,
+    "output_ids": [
+      43323
+    ],
+    "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+    "kv_verified_rows": 88
+  },
+  "eight_thousand_position_kv_fixture": {
+    "test": "exec::kv_spill::tests::checkpoint_import_and_long_window_reads_can_stop_at_page_boundaries",
+    "history_dtype": "i32",
+    "lanes_per_row": 1,
+    "checkpoint_rows": 8191,
+    "checkpoint_write_pages": 64,
+    "cancelled_after_read_rows": 128,
+    "corrupt_row_index": 128,
+    "position_after_interruption_or_corruption": 8191,
+    "position_after_retry": 8192,
+    "final_sum": 33550336,
+    "matched_resident_executor": true
+  }
+}

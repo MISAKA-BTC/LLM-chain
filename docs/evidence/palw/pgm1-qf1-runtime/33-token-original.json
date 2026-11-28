@@ -1,0 +1,100 @@
+{
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "generation_limit": 2,
+  "weight_budget_bytes": 268435456,
+  "leaf_cap": 614158,
+  "kv_host": 217600,
+  "kv_disk": 5013504,
+  "output_ids": [
+    117831,
+    106515
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "readout_z": "89f8ed3d0141ed335fb14c92caa47b448b105324c42bcd35f3d5dc17c071d1bca6a5d0d480a9fb0a341a4b8ef684a23b4547b24cd6c11052c88d6751c1a4aca1",
+  "stop": "Limit",
+  "processed_positions": 34,
+  "roots": [
+    "7f024fc07d45845758515ab9745df3924de2120c26f191d2cb10b28a9687d63f0d41443c2d1da9fc19dba6f89ff926fc7741885b75a41ca8bc47dcace3648ade",
+    "9d0b937bebca22e947cd2d2728f4032c4176f7efeb8d5dd968763b2c66574b9e85490ebc6122f20470465e229fd4c82fa749c0fb25db77ceb5d714f82f52e709",
+    "9f00ecb9d8161abed668ce6d658bf4a62124e5e0c2e3740d4742b990c01d3ad9a6282ba4e5ba18662446f6714708f5d0128a504fccf4d3817858e662f647ae92",
+    "bf3087b9645aad5475dda811904b0f462fb122700cd9517bb7f85516156db7d2620e50f80e9077b2cabc87f478c2ae14862da0f580d8368dfddf8eba19fa42b3"
+  ],
+  "ticket_hex": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+  "trace_count": 594728,
+  "original": {
+    "execution_ms": 73024,
+    "open_ms": 32624,
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 5013504,
+      "batched_positions": 32,
+      "disk_reserved_bytes": 5013504,
+      "host_payload_quote_bytes": 217600,
+      "prefill_batches": 4,
+      "read_bytes": 16662528,
+      "read_pages": 360,
+      "verified_rows": 8136,
+      "written_bytes": 5013504,
+      "written_pages": 2448
+    },
+    "host_peak_reserved_bytes": 1797636927,
+    "retained_files": {
+      "allocated_bytes_after_seal": 229408768,
+      "logical_bytes": 229377338
+    },
+    "metal_dispatches": 116372
+  },
+  "verifier": {
+    "execution_ms": 194836,
+    "open_ms": 31063,
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 5013504,
+      "batched_positions": 0,
+      "disk_reserved_bytes": 5013504,
+      "host_payload_quote_bytes": 217600,
+      "prefill_batches": 0,
+      "read_bytes": 82722816,
+      "read_pages": 2376,
+      "verified_rows": 40392,
+      "written_bytes": 5013504,
+      "written_pages": 2448
+    },
+    "host_peak_reserved_bytes": 1771155112,
+    "retained_files": null,
+    "metal_dispatches": 0
+  },
+  "scope": "Private 33-token prompt and two decisions, independent processes. Metal Original used eight-position batches and a 4 MiB heap. Serial CPU verified the supplied ticket and all four roots."
+}

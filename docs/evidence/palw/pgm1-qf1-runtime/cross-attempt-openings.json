@@ -1,0 +1,74 @@
+{
+  "scope": "QF1 8B, one input token (151644), one LIMIT decision. Two retained Originals with different attempts. Runtime open-original supplied each record and siblings. The model-free consumer called kaspa_consensus_core::palw_qf1::TreeRoot::verify_opening.",
+  "claims": [
+    {
+      "attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+      "trace_count": 19862,
+      "trace_root": "8c2625112ff28b96d73fd479401f99cde23dfa7733a9026f8c92314053b1d40e927cdb69efab2e422dd9539f26e2311ff3928ce68bf56226345d32b5d69dfeab",
+      "ticket": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+    },
+    {
+      "attempt": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "trace_count": 19862,
+      "trace_root": "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12",
+      "ticket": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13"
+    }
+  ],
+  "cases": [
+    {
+      "source": 0,
+      "record_type": "TirValue",
+      "index": 1,
+      "record_sha256": "42fca5fed24e919bd5e0e3afeadf352eb4f9ce3863c0b8715252ba99c15360de",
+      "siblings_sha256": "695c1729d7d2b0962588502aeeed9a072472c916f184f7c035f1db07841f5fa1",
+      "sibling_count": 15
+    },
+    {
+      "source": 0,
+      "record_type": "ReadoutChunk",
+      "index": 19860,
+      "record_sha256": "3d9ccbacf788aa912f40f958746d750cd3bbe0eb8ab95d4bfb81ca92967934ba",
+      "siblings_sha256": "5bd460af309fca87307e9c274891b2a6d412796430d037a2cbae706801fea13a",
+      "sibling_count": 15
+    },
+    {
+      "source": 0,
+      "record_type": "End",
+      "index": 19861,
+      "record_sha256": "b8a7d5b861541ffc9c633a8be9df2f28d8cfbc6872a3f4869c8cc8cb4c702427",
+      "siblings_sha256": "fc8d95efebaaa50243d63e9daaf7f83572a5eb9dd5e0f2ba20d2bfc3ffdd39e9",
+      "sibling_count": 15
+    },
+    {
+      "source": 1,
+      "record_type": "TirValue",
+      "index": 1,
+      "record_sha256": "42fca5fed24e919bd5e0e3afeadf352eb4f9ce3863c0b8715252ba99c15360de",
+      "siblings_sha256": "9bc5cf6cc67ef0df3fd2c0ce19610c9d3e64328c6b27f5467c1de8613385ec95",
+      "sibling_count": 15
+    },
+    {
+      "source": 1,
+      "record_type": "ReadoutChunk",
+      "index": 19860,
+      "record_sha256": "3d9ccbacf788aa912f40f958746d750cd3bbe0eb8ab95d4bfb81ca92967934ba",
+      "siblings_sha256": "067e4e253b022284bccc981713a1ad1acccf422b7233b7fc61f541661e2fc701",
+      "sibling_count": 15
+    },
+    {
+      "source": 1,
+      "record_type": "End",
+      "index": 19861,
+      "record_sha256": "338d3e7db1521b495b4164ea16a9cf9d1be92c47c2647feb4c96222e4dc0f03c",
+      "siblings_sha256": "30cc45748b62298417479e13bc1071eebb57799a8d3b3db198b6093d57705360",
+      "sibling_count": 15
+    }
+  ],
+  "verified": {
+    "original_openings": 6,
+    "rejected_foreign_attempt_and_root": 6,
+    "rejected_count_plus_one": 6,
+    "rejected_index_xor_one": 6,
+    "rejected_mutated_readout_chunk_with_original_path": 2
+  }
+}

@@ -24,18 +24,29 @@ impl LocalOriginal<'_, '_> {
 
     /// Both records and their Merkle paths come from the producer's original trace pass.
     pub fn end_disclosure(&self) -> io::Result<Vec<u8>> {
-        let mut wire = Vec::new();
-        for (open, size) in self.trace().end_openings.iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {
-            if open.record.len() != size {
-                return Err(invalid("unexpected QF1 terminal record size"));
-            }
-            wire.extend_from_slice(&open.record);
-            for sibling in &open.siblings {
-                wire.extend_from_slice(sibling);
-            }
+        if let Some(material) = self.retained_material()? {
+            return retained_end_disclosure(&material);
         }
-        Ok(wire)
+        encode_end(&self.trace().end_openings)
     }
+}
+
+pub fn retained_end_disclosure(original: &misaka_palw_tir_exec::node::qf1::RetainedOriginal) -> io::Result<Vec<u8>> {
+    encode_end(&original.end_openings()?)
+}
+
+fn encode_end(openings: &[misaka_palw_tir_exec::node::qf1::TraceOpening; 2]) -> io::Result<Vec<u8>> {
+    let mut wire = Vec::new();
+    for (open, size) in openings.iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {
+        if open.record.len() != size {
+            return Err(invalid("unexpected QF1 terminal record size"));
+        }
+        wire.extend_from_slice(&open.record);
+        for sibling in &open.siblings {
+            wire.extend_from_slice(sibling);
+        }
+    }
+    Ok(wire)
 }
 
 impl BranchExecInput<'_> {

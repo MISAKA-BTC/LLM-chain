@@ -1,0 +1,141 @@
+{
+  "scope": "Native QF1 Readout digest for distinct framed attempts on the same question.",
+  "suite_sha256": "a0cf1887dd13f193c7a2a905e37e4b31adab2547865d56d66afb0ef053b68d0a",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "class_id": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+  "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+  "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+  "cases": [
+    {
+      "case": "capital",
+      "variant": 0,
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "ticket": "217ccb4744513c613b2a2f4e8ff91033ec4f44bef593e6bda5e63c4a668c4c7c",
+      "output_ids": [
+        2188,
+        9247,
+        99292,
+        10,
+        15653,
+        647,
+        33475,
+        101518
+      ],
+      "readout_z": "a71645bf44c13f0de1c56fbd18e362d29894c6695905c3e60dedbfd2ba832062f81fb9e16ffec77df307bf6ffa88da441a7dced6ed11550fd628c22d0cd41a43"
+    },
+    {
+      "case": "capital",
+      "variant": 1,
+      "attempt": "3c5ba62ceb8833425ef90a824ebfaf23932e5291a1219fd5569705a0a8e7ed42",
+      "ticket": "91ef846dc7776ae3ec9225a22ee49c376c2dd9a6903278e11636772b1e151c80",
+      "output_ids": [
+        16754,
+        1280,
+        6565,
+        2539,
+        18677,
+        71047,
+        42737,
+        85149
+      ],
+      "readout_z": "26fd6b6e6d21d629a83c39582d59ae82c6a00d4a578842b5d8102d35e4a571eea8d685bd722a2b323d7113eff75ed5b2e0dad8a7c9b40f6803acd396b948ef7e"
+    },
+    {
+      "case": "addition",
+      "variant": 0,
+      "attempt": "08582e58305bc85dfe5df4c211bd580c7fd69ea7ca46b70307464faf11db76c0",
+      "ticket": "9477de370be6dcc0eaa994228e235c7fcdd220d8c51f1faa1971ebd871be372e",
+      "output_ids": [
+        34271,
+        133938,
+        102418,
+        12,
+        103142,
+        30836,
+        83490,
+        24
+      ],
+      "readout_z": "db5d4e95704f81b73f871fc7f794ecf722f2f6752a62c59cb28e03f893deafa1ae74d6be7f4576a21f78dccc239c319312e1bbc3c00d276270f6eb65e6ff41f9"
+    },
+    {
+      "case": "addition",
+      "variant": 1,
+      "attempt": "e6816314144cf6aa2efb306e30eca4a97574939d4134cdf86a259fee32335b17",
+      "ticket": "bf84c149c63061e578357729de678df3b1d1efcea17d0a528ef59739adefffe5",
+      "output_ids": [
+        11,
+        6,
+        57264,
+        100795,
+        23038,
+        91966,
+        66265,
+        106192
+      ],
+      "readout_z": "0ab252c2d6df76e5f3c985045128df89421ba4e80988b6410825a0605f2ff8e76655e17b69a3629f48090aeb373dc3364a33efe6d1601616a4a61fe6945b3a4b"
+    },
+    {
+      "case": "opposite",
+      "variant": 0,
+      "attempt": "f1b5944dda0f01afd4166cd771c8d5b1491c008e401b92545e593695fa55933f",
+      "ticket": "6bd66b2927d0d6cc37e20d49257d8330d4bb606d32c67faef3fde5799a0f19d1",
+      "output_ids": [
+        488,
+        101932,
+        29237,
+        60015,
+        47141,
+        11041,
+        43190,
+        84005
+      ],
+      "readout_z": "8e39850e39e8af17f3fcda41784a963ab397c7058e65f643627814a3c3e9a9dfaac20a6983b0f6c6d7b45660840555219b087dbb9eb8d80ab7c48c0dc8689297"
+    },
+    {
+      "case": "opposite",
+      "variant": 1,
+      "attempt": "2d14c5a9db61a3ea36845160cf56800411ad692d055d871d6f7f0d8dddbd9e34",
+      "ticket": "bc43090aac9f8764f98922748a1a743a75b417115b5bdbc8a0bc3d742faf96bf",
+      "output_ids": [
+        30515,
+        28472,
+        47429,
+        99232,
+        105504,
+        71287,
+        3749,
+        35929
+      ],
+      "readout_z": "b5badbe0f4aa951eef6534e4d812393c1f73df6508587edda5d1b351eba82453da7386c8bf10b35b081d9fad1126df6c3eabf52b3d9d9c79a889f40c5da1b339"
+    }
+  ],
+  "pairs": [
+    {
+      "case": "capital",
+      "variants": [
+        0,
+        1
+      ],
+      "equal_answer_ids": false,
+      "equal_readout_z": false
+    },
+    {
+      "case": "addition",
+      "variants": [
+        0,
+        1
+      ],
+      "equal_answer_ids": false,
+      "equal_readout_z": false
+    },
+    {
+      "case": "opposite",
+      "variants": [
+        0,
+        1
+      ],
+      "equal_answer_ids": false,
+      "equal_readout_z": false
+    }
+  ]
+}

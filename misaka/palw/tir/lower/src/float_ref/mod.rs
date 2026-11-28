@@ -65,14 +65,14 @@ impl Deref for PView<'_> {
 
 /// Bound params: globals, and per-layer params by `(param, layer)`.
 #[derive(Default, Clone)]
-pub struct ParamStore {
+pub struct ParamStore<'src> {
     global: BTreeMap<u32, Tensor>,
     layered: BTreeMap<(u32, usize), Tensor>,
     /// A pre-quantised param's stored integers (its float tensor above is their dequantisation);
     /// one per expert for a stack of experts.
     quant: BTreeMap<(u32, Option<usize>), Arc<Vec<QWeight>>>,
     /// Params read from their source when an op asks (L1), by `(param, occurrence layer)`; a lazy instance has no tensor above.
-    lazy: BTreeMap<(u32, Option<usize>), Arc<dyn LazyParam>>,
+    lazy: BTreeMap<(u32, Option<usize>), Arc<dyn LazyParam + 'src>>,
     /// The tensors the lazy params keep between asks, within a budget (shared by every clone and every session of the store).
     lazy_cache: Arc<Mutex<LazyCache>>,
 }
@@ -102,7 +102,7 @@ pub(crate) fn bind_one(src: &Src, r: &Resolver, layer: Option<usize>) -> Result<
 /// Whether the lazy cache's whole-tensor re-read has been reported (once a process).
 static LAZY_REREAD_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-impl ParamStore {
+impl<'src> ParamStore<'src> {
     /// Bytes of the params resident in this store: every bound tensor (`f32`), plus what the lazy cache holds (RFC-0020 §2).
     pub fn resident_bytes(&self) -> u64 {
         let t = |x: &Tensor| x.data.len() as u64 * 4;
@@ -110,7 +110,7 @@ impl ParamStore {
         self.global.values().map(t).sum::<u64>() + self.layered.values().map(t).sum::<u64>() + lazy
     }
     /// Bind a param instance LAZILY: the source is read when an op asks (the whole tensor, or the rows it needs).
-    pub fn insert_lazy(&mut self, p: u32, layer: Option<usize>, lazy: Arc<dyn LazyParam>) {
+    pub fn insert_lazy(&mut self, p: u32, layer: Option<usize>, lazy: Arc<dyn LazyParam + 'src>) {
         self.lazy.insert((p, layer), lazy);
     }
 
@@ -119,7 +119,7 @@ impl ParamStore {
         self.lazy_cache.lock().unwrap_or_else(|e| e.into_inner()).budget_bytes = bytes;
     }
 
-    fn lazy_entry(&self, p: u32, layer: Option<usize>) -> Option<&Arc<dyn LazyParam>> {
+    fn lazy_entry(&self, p: u32, layer: Option<usize>) -> Option<&Arc<dyn LazyParam + 'src>> {
         match layer {
             Some(l) => self.lazy.get(&(p, Some(l))).or_else(|| self.lazy.get(&(p, None))),
             None => self.lazy.get(&(p, None)),
@@ -144,12 +144,16 @@ impl ParamStore {
         let t = Arc::new(lazy.load()?);
         let bytes = t.data.len() * std::mem::size_of::<f32>();
         let mut c = self.lazy_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if c.held_bytes + bytes <= c.budget_bytes {
+        // Another calibration sequence can finish loading this key while we read the source.
+        if let Some(existing) = c.held.get(&key) {
+            return Ok(PView::Owned(existing.clone()));
+        }
+        if bytes <= c.budget_bytes.saturating_sub(c.held_bytes) {
             c.held_bytes += bytes;
             c.held.insert(key, t.clone());
         } else if !LAZY_REREAD_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             // RFC-0020 §4: a whole tensor that does not fit the cache is read from its source again at every ask — every
-            // position, for a dense linear or an embedding. Correct, but it is the slow (and, for a streamed source, the
+            // position, for a dense linear. Correct, but it is the slow (and, for a streamed source, the
             // re-downloading) trap; say so once.
             eprintln!(
                 "warning: row-streamed calibration re-reads param {p} (layer {layer:?}, {} MiB) whole at every ask: it does not fit \
@@ -218,7 +222,7 @@ impl ParamStore {
 
     /// Bind every param from checkpoint tensors; returns the store and the checkpoint tensors
     /// the program never read.
-    pub fn from_source(prog: &HlProgram, binding: &Binding, source: &dyn TensorSource) -> Result<(ParamStore, Vec<String>)> {
+    pub fn from_source(prog: &HlProgram, binding: &Binding, source: &dyn TensorSource) -> Result<(ParamStore<'static>, Vec<String>)> {
         if binding.srcs.len() != prog.params.len() {
             return Err(LowerError::eval("binding does not match the program's params"));
         }
@@ -230,13 +234,13 @@ impl ParamStore {
                 for l in layers_of_param(prog, pi) {
                     let (t, q) = bind_one(&binding.srcs[pi as usize], &r, Some(prog.model_layer(l)))
                         .map_err(|e| LowerError::weights(format!("param `{}` layer {}: {e}", d.name, prog.model_layer(l))))?;
-                    check_shape(&d.name, &t, &d.shape)?;
+                    check_shape(&d.name, &t.shape, &d.shape)?;
                     st.insert(pi, Some(l), t, q);
                 }
             } else {
                 let (t, q) = bind_one(&binding.srcs[pi as usize], &r, None)
                     .map_err(|e| LowerError::weights(format!("param `{}`: {e}", d.name)))?;
-                check_shape(&d.name, &t, &d.shape)?;
+                check_shape(&d.name, &t.shape, &d.shape)?;
                 st.insert(pi, None, t, q);
             }
         }
@@ -244,7 +248,7 @@ impl ParamStore {
     }
 
     /// Seeded synthetic weights from each param's `Init` hint (tests only).
-    pub fn synthetic(prog: &HlProgram, seed: u64) -> ParamStore {
+    pub fn synthetic(prog: &HlProgram, seed: u64) -> ParamStore<'static> {
         let mut st = ParamStore::default();
         for (pi, d) in prog.params.iter().enumerate() {
             let pi = pi as u32;
@@ -266,12 +270,11 @@ impl ParamStore {
     }
 }
 
-fn check_shape(name: &str, t: &Tensor, want: &[usize]) -> Result<()> {
-    if t.shape != want {
+fn check_shape(name: &str, actual: &[usize], want: &[usize]) -> Result<()> {
+    if actual != want {
         return Err(LowerError::weights(format!(
-            "param `{name}`: checkpoint gives {:?}, graph needs {want:?}{}",
-            t.shape,
-            crate::weights::size_one_hint(name, &t.shape, want)
+            "param `{name}`: checkpoint gives {actual:?}, graph needs {want:?}{}",
+            crate::weights::size_one_hint(name, actual, want)
         )));
     }
     Ok(())
@@ -366,7 +369,7 @@ impl SiteStat {
 /// One sequence being run position by position.
 pub struct Session<'a> {
     prog: &'a HlProgram,
-    params: &'a ParamStore,
+    params: &'a ParamStore<'a>,
     fixed: BTreeMap<(u32, usize), Vec<f32>>,
     hist: BTreeMap<(u32, usize), Vec<Vec<f32>>>,
     pos: usize,
@@ -444,7 +447,7 @@ pub fn block_runs_by_position(prog: &HlProgram, bi: usize) -> bool {
 }
 
 impl<'a> Session<'a> {
-    pub fn new(prog: &'a HlProgram, params: &'a ParamStore) -> Self {
+    pub fn new(prog: &'a HlProgram, params: &'a ParamStore<'a>) -> Self {
         Session {
             prog,
             params,
@@ -555,10 +558,9 @@ impl<'a> Session<'a> {
         for (i, node) in block.nodes.iter().enumerate() {
             let outs: Vec<Vec<Vec<f32>>> = match &node.op {
                 Op::Linear { bias, lora: None } => {
-                    let w = self.param(node.inputs[1], layer)?;
                     let b = if *bias { Some(self.param(node.inputs[2], layer)?) } else { None };
                     let xs = (0..n).map(|j| operand(node.inputs[0], &vals[j], &carries[j])).collect::<Result<Vec<&[f32]>>>()?;
-                    linear_raw_many(&xs, &w.data, w.shape[0], b.as_ref().map(|t| t.data.as_slice()))
+                    self.linear_many(node.inputs[1], layer, &xs, b.as_ref().map(|t| t.data.as_slice()))?
                         .into_iter()
                         .map(|y| vec![y])
                         .collect()
@@ -691,6 +693,38 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Stream an uncached projection by complete output rows. Row blocking never
+    /// changes the reduction order within a dot product (including for batched positions).
+    fn linear_many(&self, weight: Ref, layer: Option<usize>, xs: &[&[f32]], bias: Option<&[f32]>) -> Result<Vec<Vec<f32>>> {
+        let Ref::Param(p) = weight else {
+            return Err(LowerError::eval("linear weight must be a parameter"));
+        };
+        if let Some(lazy) = self.params.lazy_entry(p, layer)
+            && let &[rows, cols] = lazy.shape()
+        {
+            let cache = self.params.lazy_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let row_bytes =
+                cols.checked_mul(std::mem::size_of::<f32>()).ok_or_else(|| LowerError::eval("linear row size overflow"))?;
+            let available = cache.budget_bytes.saturating_sub(cache.held_bytes);
+            if row_bytes > 0 && rows > available / row_bytes && !cache.held.contains_key(&(p, layer)) {
+                drop(cache);
+                let block = ((4 << 20) / row_bytes).max(1);
+                let mut outputs: Vec<_> = xs.iter().map(|_| Vec::with_capacity(rows)).collect();
+                for start in (0..rows).step_by(block) {
+                    let end = start.saturating_add(block).min(rows);
+                    let tile = lazy.rows(start..end)?;
+                    let terms = linear_raw_many(xs, &tile.data, end - start, bias.map(|v| &v[start..end]));
+                    for (output, values) in outputs.iter_mut().zip(terms) {
+                        output.extend(values);
+                    }
+                }
+                return Ok(outputs);
+            }
+        }
+        let w = self.param(weight, layer)?;
+        Ok(linear_raw_many(xs, &w.data, w.shape[0], bias))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn eval_node(
         &mut self,
@@ -708,18 +742,16 @@ impl<'a> Session<'a> {
         let one = |v: Vec<f32>| Ok(vec![v]);
         match &node.op {
             Op::Embedding => {
-                let t = self.param(ins[1], layer)?;
-                let d = t.shape[1];
-                one(t.data[token * d..(token + 1) * d].to_vec())
+                let end = token.checked_add(1).ok_or_else(|| LowerError::eval("embedding token index overflow"))?;
+                one(self.param_rows(ins[1], layer, token..end)?.data)
             }
             Op::PosEmbedding { offset } => {
-                let t = self.param(ins[1], layer)?;
-                let (rows, d) = (t.shape[0], t.shape[1]);
-                let r = pos + offset;
-                if r >= rows {
-                    return Err(LowerError::eval(format!("position {pos} beyond the learned table ({rows} rows)")));
-                }
-                one(t.data[r * d..(r + 1) * d].to_vec())
+                let rows = self.param_shape(ins[1], layer)?[0];
+                let r = pos
+                    .checked_add(*offset)
+                    .filter(|r| *r < rows)
+                    .ok_or_else(|| LowerError::eval(format!("position {pos} beyond the learned table ({rows} rows)")))?;
+                one(self.param_rows(ins[1], layer, r..r + 1)?.data)
             }
             Op::Slice { start, len } => one(x(0)?[*start..start + len].to_vec()),
             Op::Concat => {
@@ -731,9 +763,8 @@ impl<'a> Session<'a> {
             }
             Op::Zeros => one(vec![0.0; node.outs[0].iter().product()]),
             Op::Linear { bias, lora } => {
-                let w = self.param(ins[1], layer)?;
                 let b = if *bias { Some(self.param(ins[2], layer)?) } else { None };
-                let mut y = linear(x(0)?, &w, b.as_ref().map(|t| t.data.as_slice()));
+                let mut y = self.linear_many(ins[1], layer, &[x(0)?], b.as_ref().map(|t| t.data.as_slice()))?.pop().unwrap();
                 if let Some(l) = lora {
                     // Unmerged: y += (num/den)·B·(A·x), in f64 over the f32 operands.
                     let at = if *bias { 3 } else { 2 };

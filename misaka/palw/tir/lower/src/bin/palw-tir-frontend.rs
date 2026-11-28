@@ -66,19 +66,15 @@ fn run(a: Args) -> Result<(), String> {
     if let Some(p) = &a.expect_record {
         protected.push(p.clone());
     }
-    if let Some(p) = &a.tokenizer {
-        protected.push(p.clone());
-    }
-    if let Some(p) = artifact::tokenizer_path_in(dir) {
-        protected.push(p);
-    }
+    let discovered = artifact::tokenizer_path_in_checked(dir).map_err(|e| e.to_string())?;
+    protected.extend(a.tokenizer.iter().chain(discovered.iter()).cloned());
     misaka_palw_tir_lower::frontend_pack::distinct_output(&a.out, &protected).map_err(|e| e.to_string())?;
     protected.push(a.out.clone());
     misaka_palw_tir_lower::frontend_pack::distinct_output(&a.record, &protected).map_err(|e| e.to_string())?;
     let inputs = misaka_palw_tir::admit::TirAdmitInputsV1 { tile_len: a.tile_len, h_chunk: a.h_chunk, ..admission::default_inputs() };
     let compiled = pack.compile_bounded(&config, &source, &inputs, a.block_bytes).map_err(|e| e.to_string())?;
-    let tokenizer = match a.tokenizer.or_else(|| artifact::tokenizer_path_in(dir)) {
-        Some(path) => artifact::tokenizer_id_of(&read(&path, 64 << 20)?),
+    let tokenizer = match a.tokenizer.or(discovered) {
+        Some(path) => artifact::tokenizer_file_id(&path, Some(64 << 20)).map_err(|e| format!("tokenizer {}: {e}", path.display()))?,
         None => source.embedded_tokenizer_id().map_err(|e| e.to_string())?.unwrap_or([0; 64]),
     };
     let expected: Option<BuildRecord> =

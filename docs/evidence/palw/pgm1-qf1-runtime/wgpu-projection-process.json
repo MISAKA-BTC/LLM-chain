@@ -1,0 +1,569 @@
+{
+  "runtime_commit": "b28668228",
+  "scope": "Standalone QF1 root-only Original production and independent whole-Original replay through separate wgpu workers; private runtime conformance.",
+  "device": "Apple M1 Max, wgpu Metal",
+  "reference": "one-position.json",
+  "build_profile": "dev",
+  "input_ids": [
+    151644
+  ],
+  "generation_limit": 1,
+  "leaf_budget": 32000000,
+  "command": "qf1-8b-artifact trace <artifact> <input.json> 1 32000000 67108864 cpu 6400 147456 --wgpu-projection-helper <palw-tir-gpu-helper> 1048576 --require-gpu --host-budget-bytes 2147483648 --progress-ms 60000",
+  "verifier_extra_args": [
+    "--verify-original",
+    "1",
+    "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  ],
+  "runs": {
+    "producer": {
+      "open_ms": 49721,
+      "execution_ms": 74983,
+      "process_host_peak_reserved_bytes": 1664829284,
+      "wgpu_projection_tile_bytes": 1048576,
+      "committed_gpu_kernels": 7686,
+      "metal_dispatches": 0,
+      "cpu_retry": null,
+      "output_ids": [
+        101902
+      ],
+      "stop": "Limit",
+      "readout_z": "7396ec964142b5fde93a75e6d3d6cf5e97a84b33936121bb1d1f308d1ce98afe84c688db035c4a798e3d385621c4811129b60b86441fcac56f05f56a9d877adc",
+      "trace_count": 19862,
+      "roots": [
+        "b80bfd37a02f7659fed597e5c1f4ae44d60717d2988f82104f6a6f544d661b3c6aef393503b37bd20de61983b84345242781f07e7ae45ea30d0c1740b158d834",
+        "a236cec43faef2cb5310095a11093ddcf1d3c4d630416b9280d1874df9f3978354ccd93b2667b158dea6f8e91a822107d7f3e6d175748a79460344a32acf33ff",
+        "362be1ce0bf102584f69b5f1e440a228305dfd9e1df7d949294dece639b30e67fdc481e04bf07dd55ea0b7c663a305a586969192f5d41209d22802d3ccccc727",
+        "8c2625112ff28b96d73fd479401f99cde23dfa7733a9026f8c92314053b1d40e927cdb69efab2e422dd9539f26e2311ff3928ce68bf56226345d32b5d69dfeab"
+      ],
+      "ticket": [
+        157,
+        57,
+        185,
+        72,
+        76,
+        227,
+        171,
+        100,
+        119,
+        191,
+        29,
+        59,
+        200,
+        27,
+        190,
+        12,
+        73,
+        253,
+        43,
+        85,
+        70,
+        111,
+        247,
+        58,
+        56,
+        196,
+        228,
+        12,
+        151,
+        151,
+        29,
+        64
+      ],
+      "complete_replay": false
+    },
+    "independent_verifier": {
+      "open_ms": 32892,
+      "execution_ms": 75482,
+      "process_host_peak_reserved_bytes": 1664829284,
+      "wgpu_projection_tile_bytes": 1048576,
+      "committed_gpu_kernels": 7686,
+      "metal_dispatches": 0,
+      "cpu_retry": null,
+      "output_ids": [
+        101902
+      ],
+      "stop": "Limit",
+      "readout_z": "7396ec964142b5fde93a75e6d3d6cf5e97a84b33936121bb1d1f308d1ce98afe84c688db035c4a798e3d385621c4811129b60b86441fcac56f05f56a9d877adc",
+      "trace_count": 19862,
+      "roots": [
+        "b80bfd37a02f7659fed597e5c1f4ae44d60717d2988f82104f6a6f544d661b3c6aef393503b37bd20de61983b84345242781f07e7ae45ea30d0c1740b158d834",
+        "a236cec43faef2cb5310095a11093ddcf1d3c4d630416b9280d1874df9f3978354ccd93b2667b158dea6f8e91a822107d7f3e6d175748a79460344a32acf33ff",
+        "362be1ce0bf102584f69b5f1e440a228305dfd9e1df7d949294dece639b30e67fdc481e04bf07dd55ea0b7c663a305a586969192f5d41209d22802d3ccccc727",
+        "8c2625112ff28b96d73fd479401f99cde23dfa7733a9026f8c92314053b1d40e927cdb69efab2e422dd9539f26e2311ff3928ce68bf56226345d32b5d69dfeab"
+      ],
+      "ticket": [
+        157,
+        57,
+        185,
+        72,
+        76,
+        227,
+        171,
+        100,
+        119,
+        191,
+        29,
+        59,
+        200,
+        27,
+        190,
+        12,
+        73,
+        253,
+        43,
+        85,
+        70,
+        111,
+        247,
+        58,
+        56,
+        196,
+        228,
+        12,
+        151,
+        151,
+        29,
+        64
+      ],
+      "complete_replay": true
+    }
+  },
+  "checked_reference_fields": [
+    "artifact_bytes",
+    "artifact_root",
+    "class",
+    "graph_ir_root",
+    "inventory_leaves",
+    "layout_digest",
+    "local_descriptor",
+    "output_ids",
+    "processed_positions",
+    "readout_z",
+    "stop",
+    "tokenizer",
+    "trace"
+  ],
+  "trace_opening_verified_each_run": 1,
+  "timing_conditions": "Three other long QF1 jobs active; elapsed values are observations under contention.",
+  "transfer_and_capacity_validation": {
+    "producer_commit": "a9c7cca05",
+    "verifier_commit": "3de9ed4fa",
+    "producer_command": "qf1-8b-artifact trace <artifact> <input.json> 1 32000000 67108864 cpu 6400 147456 --wgpu-projection-helper <palw-tir-gpu-helper> 1048576 --require-gpu --host-budget-bytes 2147483648 --progress-ms 60000",
+    "verifier_command": "qf1-8b-artifact trace <artifact> <input.json> 1 32000000 --runtime-config runtime.toml --verify-original 1 9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "config_toml": [
+      "schema = 1",
+      "backend = \"wgpu-projections\"",
+      "host_budget_mib = 2048",
+      "weight_budget_mib = 64",
+      "kv_ssd_spill = true",
+      "kv_host_budget_mib = 1",
+      "kv_disk_budget_mib = 1",
+      "projection_helper = \"worker\"",
+      "projection_tile_bytes = 1048576"
+    ],
+    "plan_command": "qf1-8b-artifact plan <artifact> 1 1 --runtime-config runtime.toml --verify-answer-length 1",
+    "wgpu_projection_workspace_bytes": 101711872,
+    "verifier_planned_process_host_bytes": 1664829284,
+    "verifier_peak_reserved_bytes": 1664829284,
+    "producer_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 91811,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 72318392
+    },
+    "verifier_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 80250,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 71981901
+    },
+    "checked_reference_fields": [
+      "artifact_bytes",
+      "artifact_root",
+      "class",
+      "graph_ir_root",
+      "inventory_leaves",
+      "layout_digest",
+      "local_descriptor",
+      "output_ids",
+      "processed_positions",
+      "readout_z",
+      "stop",
+      "tokenizer",
+      "trace"
+    ],
+    "transfer_scope": "Completed socket frames; round-trip includes transfer, worker execution and scheduling."
+  },
+  "worker_loss": {
+    "runtime_commit": "a9baf80df",
+    "command": "qf1-8b-artifact trace <artifact> <input.json> 1 32000000 67108864 cpu 6400 147456 --wgpu-projection-helper <palw-tir-gpu-helper> 1048576 --host-budget-bytes 2147483648 --progress-ms 60000",
+    "injection": "SIGKILL sent to the projection subprocess during decision at uncommitted position 0, three seconds after the phase was observed.",
+    "cpu_retry": {
+      "position": 0,
+      "reason": "Command"
+    },
+    "discarded_completed_requests": 364,
+    "committed_gpu_kernels": 0,
+    "output_ids": [
+      101902
+    ],
+    "stop": "Limit",
+    "checked_reference_fields": [
+      "artifact_bytes",
+      "artifact_root",
+      "class",
+      "graph_ir_root",
+      "inventory_leaves",
+      "layout_digest",
+      "local_descriptor",
+      "output_ids",
+      "processed_positions",
+      "readout_z",
+      "stop",
+      "tokenizer",
+      "trace"
+    ],
+    "trace_opening_verified": 1
+  },
+  "single_submission_readback": {
+    "worker_commit": "06cbd605d",
+    "host": "Apple M1 Max, wgpu Metal, debug build; three long QF1 runs active",
+    "producer_before_execution_ms": 74812,
+    "producer_after_execution_ms": 24866,
+    "producer_after_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 88986,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 22489759
+    },
+    "one_position_verifier_after_execution_ms": 24951,
+    "one_position_verifier_worker_memory_after_execution": {
+      "lifetime_peak_physical_footprint_bytes": 20922992,
+      "physical_footprint_bytes": 16335472,
+      "resident_bytes": 31588352,
+      "system_memory_pressure_level": 1
+    },
+    "one_position_verifier_transfers": {
+      "completed_requests": 7686,
+      "max_round_trip_us": 16037,
+      "reply_bytes": 12483632,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 22524037
+    },
+    "two_position_verifier_reference": "retained-original.json",
+    "two_position_verifier_execution_ms": 48981,
+    "two_position_verifier_output_ids": [
+      43323
+    ],
+    "two_position_verifier_transfers": {
+      "completed_requests": 14778,
+      "max_round_trip_us": 102997,
+      "reply_bytes": 23747024,
+      "request_bytes": 14707002832,
+      "total_round_trip_us": 44512247
+    },
+    "matched": [
+      "output_ids",
+      "stop",
+      "readout_z",
+      "four_roots",
+      "ticket",
+      "trace_count (two-position verifier)"
+    ]
+  },
+  "startup_deadline": {
+    "runtime_commit": "a07070775",
+    "fixture": "Real one-position 8B job. The helper wrote the first three handshake bytes and slept for 30 seconds.",
+    "timeout_ms": 1500,
+    "execution_elapsed_ms": 1513,
+    "reason": "QF1 execution deadline exceeded",
+    "phase": "preflight",
+    "position_committed": 0,
+    "execution_lease_bytes_after_return": 0,
+    "root_sealed": false
+  },
+  "sampled_gpu_time_verifier": {
+    "scope": "One-position full independent replay with 64 MiB streamed weights, 1 MiB worker tiles, host budget 2147483648, host/disk KV budgets 65536/1048576. Other GPU jobs ran concurrently. Device timestamps cover only the sampled projection compute pass.",
+    "wgpu_worker_device": {
+      "backend": "Metal",
+      "device_id": 0,
+      "device_type": "IntegratedGpu",
+      "driver": "",
+      "driver_info": "",
+      "name": "Apple M1 Max",
+      "separate_pool_bytes_at_startup": null,
+      "unified_memory": true,
+      "vendor_id": 0
+    },
+    "execution_ms": 25474,
+    "committed_gpu_kernels": 7686,
+    "wgpu_projection_transfers": {
+      "completed_requests": 7686,
+      "gpu_pass_time": {
+        "max_ns": 91209,
+        "mean_ns": 64918,
+        "p95_upper_ns": 91209,
+        "sample_every_requests": 64,
+        "samples": 121
+      },
+      "max_round_trip_us": 27435,
+      "reply_bytes": 12545120,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 22207153
+    },
+    "cpu_retry": null,
+    "trace_count": 19862,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  },
+  "configured_discrete_pool": {
+    "config": "docs/design/palw/tir/examples/pgm1-discrete-runtime.toml",
+    "plan": {
+      "backend": "wgpu-projections",
+      "wgpu_worker_workspace_bytes": 68157440,
+      "wgpu_projection_workspace_bytes": 101711872,
+      "wgpu_projection_pool_limit_bytes": 134217728,
+      "metal_heap_budget_bytes": 0
+    },
+    "under_budget_plan_error": "Error: \"projection workspace requires 68157440 bytes, exceeds configured device budget\"",
+    "integrated_gpu_run": {
+      "adapter": "Apple M1 Max",
+      "reason": "projection helper: projection helper startup: a separate device pool requires a discrete adapter",
+      "position_committed": 0,
+      "host_reserved_bytes": 0,
+      "process_host_reserved_bytes": 67108864,
+      "root_sealed": false
+    },
+    "test_scope": "Parent startup transport exercised with simulated capacities and legacy, unified and over-limit reports. Physical discrete GPU execution unmeasured."
+  },
+  "guarded_worker_verifier": {
+    "wgpu_worker_live_after_execution": false,
+    "wgpu_worker_memory": {
+      "lifetime_peak_physical_footprint_bytes": 20644464,
+      "physical_footprint_bytes": 16155248,
+      "resident_bytes": 31424512,
+      "system_memory_pressure_level": 1
+    },
+    "wgpu_worker_memory_phase": "stop_readout",
+    "committed_gpu_kernels": 7686,
+    "execution_ms": 22311,
+    "cpu_retry": null,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "trace_count": 19862,
+    "result_ready_host_execution_lease_bytes": 0,
+    "release_before_indexing": {
+      "stop_readout": {
+        "live_worker_sample": true,
+        "host_reserved_bytes": 1597720420
+      },
+      "trace_records": {
+        "live_worker_sample": false,
+        "host_reserved_bytes": 1597720420
+      },
+      "merkle_seal": {
+        "live_worker_sample": false,
+        "host_reserved_bytes": 1597720420
+      },
+      "result_ready": {
+        "live_worker_sample": false,
+        "host_reserved_bytes": 0
+      }
+    }
+  },
+  "packed_activation_verifier": {
+    "scope": "One-position full independent QF1 replay on Apple M1 Max with direct little-endian activation I/O and one job-scoped activation buffer. Other long GPU jobs were active.",
+    "execution_ms": 18304,
+    "committed_gpu_kernels": 7686,
+    "wgpu_projection_transfers": {
+      "completed_requests": 7686,
+      "gpu_pass_time": {
+        "max_ns": 145541,
+        "mean_ns": 66198,
+        "p95_upper_ns": 131072,
+        "sample_every_requests": 64,
+        "samples": 121
+      },
+      "max_round_trip_us": 12004,
+      "reply_bytes": 12545120,
+      "request_bytes": 7667101744,
+      "total_round_trip_us": 16608875
+    },
+    "wgpu_worker_memory": {
+      "lifetime_peak_physical_footprint_bytes": 20398704,
+      "physical_footprint_bytes": 15860336,
+      "resident_bytes": 30638080,
+      "system_memory_pressure_level": 1
+    },
+    "cpu_retry": null,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  },
+  "repeated_activation_transport": {
+    "scope": "Same single-position independent 8B replay as packed_activation_verifier, same 1 MiB worker tile and Ticket. Concurrent GPU workloads.",
+    "prior_request_bytes": 7667101744,
+    "execution_ms": 18344,
+    "wgpu_projection_transfers": {
+      "activation_bytes_omitted": 97165312,
+      "completed_requests": 7686,
+      "gpu_pass_time": {
+        "max_ns": 87708,
+        "mean_ns": 65384,
+        "p95_upper_ns": 87708,
+        "sample_every_requests": 64,
+        "samples": 121
+      },
+      "max_round_trip_us": 13286,
+      "reply_bytes": 12545120,
+      "request_bytes": 7569936432,
+      "total_round_trip_us": 16637740
+    },
+    "committed_gpu_kernels": 7686,
+    "cpu_retry": null,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  },
+  "runtime_crate_replay": {
+    "wgpu_worker_device": {
+      "backend": "Metal",
+      "device_id": 0,
+      "device_type": "IntegratedGpu",
+      "driver": "",
+      "driver_info": "",
+      "name": "Apple M1 Max",
+      "separate_pool_bytes_at_startup": null,
+      "unified_memory": true,
+      "vendor_id": 0
+    },
+    "output_ids": [
+      101902
+    ],
+    "stop": "Limit",
+    "committed_gpu_kernels": 7686,
+    "execution_ms": 36807,
+    "open_ms": 44931,
+    "wgpu_projection_transfers": {
+      "acknowledged_dispatches": 7686,
+      "activation_bytes_omitted": 97165312,
+      "completed_requests": 7686,
+      "gpu_pass_time": {
+        "max_ns": 107333,
+        "mean_ns": 66847,
+        "p95_upper_ns": 107333,
+        "sample_every_requests": 64,
+        "samples": 121
+      },
+      "interrupted_reply_bytes": 0,
+      "interrupted_request_bytes": 0,
+      "interrupted_requests": 0,
+      "last_tile_io_error_kind": null,
+      "max_round_trip_us": 139034,
+      "reply_bytes": 12545120,
+      "request_bytes": 7569936432,
+      "total_round_trip_us": 33515162
+    },
+    "cpu_retry": null,
+    "build_command": "cargo pgm1-build-gpu --offline",
+    "full_original_matched": true,
+    "logical_reference": "runs.producer",
+    "target": "target/pgm1-gpu/debug/palw-tir-gpu-helper",
+    "runtime_unit_tests_passed": 8,
+    "legacy_helper_tests_passed": 10
+  },
+  "cooperating_device_pool": {
+    "hardware": "Apple M1 Max, unified memory",
+    "shared_capacity_fixture_bytes": 1048640,
+    "live_owner_bytes": 1,
+    "second_helper_workspace_bytes": 1048640,
+    "available_reported_to_parent_bytes": 1048639,
+    "second_helper_refused_before_adapter_open": true,
+    "full_capacity_recovered_after_killed_owner": true,
+    "older_helper_without_ack_refused": true,
+    "unified_adapter_refused_discrete_reservation": true,
+    "leases_after_unified_adapter_refusal": 0,
+    "successful_separate_heap_gpu_execution_measured": false,
+    "regression_tests": [
+      "helper_observes_live_reservation_and_recovers_crashed_owner",
+      "older_helper_cannot_ignore_the_lease_request",
+      "discrete_pool_directory_follows_operator_config_and_requires_a_capacity"
+    ]
+  },
+  "adapter_limit_replay": {
+    "model": "fixed-scale QF1 8B",
+    "device": {
+      "adapter_limits": {
+        "bindings_per_group": 4294967295,
+        "max_buffer_bytes": 4294967295,
+        "max_storage_binding_bytes": 4294967292,
+        "shader_int64_enabled": true,
+        "storage_buffers_per_stage": 29,
+        "storage_offset_alignment": 32,
+        "subgroup_size_range": [
+          4,
+          64
+        ],
+        "subgroup_supported": true,
+        "workgroup_invocations": 1024,
+        "workgroup_storage_bytes": 32768,
+        "workgroup_xyz": [
+          1024,
+          1024,
+          1024
+        ],
+        "workgroups_per_dimension": 65535
+      },
+      "backend": "Metal",
+      "device_id": 0,
+      "device_type": "IntegratedGpu",
+      "driver": "",
+      "driver_info": "",
+      "name": "Apple M1 Max",
+      "separate_pool_bytes_at_startup": null,
+      "unified_memory": true,
+      "vendor_id": 0
+    },
+    "deadline_ms_after_binding": 480000,
+    "runtime_sha256": "a6360d31ec67f582b181cb8047d2741fb0c3cc63331c8275da633f266c0c83ee",
+    "worker_sha256": "08a757623f32339def99cc8d8e2bdcd53ca50489b59b7c24f7f3548d6ace4fe5",
+    "timed_dispatch_metrics": {
+      "acknowledged_dispatches": 7723,
+      "activation_bytes_omitted": 97468416,
+      "completed_requests": 7723,
+      "deadline_limited_requests": 73,
+      "gpu_pass_time": {
+        "max_ns": 126917,
+        "mean_ns": 65825,
+        "p95_upper_ns": 126917,
+        "sample_every_requests": 64,
+        "samples": 121
+      },
+      "interrupted_reply_bytes": 0,
+      "interrupted_request_bytes": 0,
+      "interrupted_requests": 0,
+      "last_tile_io_error_kind": null,
+      "max_round_trip_us": 116832,
+      "reply_bytes": 12545712,
+      "request_bytes": 7569936728,
+      "total_round_trip_us": 38219808
+    },
+    "committed_gpu_kernels": 7723,
+    "execution_ms": 41769,
+    "cpu_retry": null,
+    "complete_replay": true,
+    "matched_reference": "wgpu-projection-process.json, runs.producer (four Roots, Ticket, Stop, output IDs, Readout and TRACE count)",
+    "runtime_commit": "d0c1ca670",
+    "trace_count": 19862
+  },
+  "tiled_readback_worker_replay": {
+    "runtime_sha256": "a6360d31ec67f582b181cb8047d2741fb0c3cc63331c8275da633f266c0c83ee",
+    "worker_sha256": "edf4959ccfd88533d6a912293a863920f941a4fa4ea8b09dd45a5aa070cacecf",
+    "committed_gpu_kernels": 7723,
+    "execution_ms": 47703,
+    "cpu_retry": null,
+    "complete_replay": true,
+    "matched_reference": "wgpu-projection-process.json, runs.producer (four Roots, Ticket, Stop, output IDs, Readout and TRACE count)",
+    "worker_source_commit": "bb3abe4cf",
+    "trace_count": 19862,
+    "note": "QF1 projection process replay covers the real worker startup and QF1 projection path. Generic TIR batched CPU fallback is checked separately against the CPU executor."
+  }
+}

@@ -1,0 +1,189 @@
+{
+  "max_new_tokens": 8,
+  "eos": 2,
+  "attempts_per_case": 2,
+  "models": [
+    {
+      "id": "dense",
+      "source": "HuggingFaceTB/SmolLM2-135M-Instruct",
+      "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+      "tokenizer_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+      "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+      "weights_sha256": "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c",
+      "config_sha256": "8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a",
+      "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "frame": {
+        "hex_digits": [
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86
+        ],
+        "middle": [
+          198,
+          34760,
+          260,
+          3775,
+          347,
+          11566,
+          30,
+          19842,
+          260,
+          2914,
+          30,
+          198,
+          2,
+          198,
+          1,
+          4093,
+          198
+        ],
+        "prefix": [
+          1,
+          9690,
+          198,
+          64,
+          3206,
+          71,
+          3775,
+          42,
+          216
+        ],
+        "suffix": [
+          2,
+          198,
+          1,
+          520,
+          9531,
+          198
+        ]
+      },
+      "cases": [
+        {
+          "id": "capital",
+          "question": "Name the capital of France.",
+          "accepted": [
+            "Paris",
+            "The capital of France is Paris",
+            "Paris is the capital of France"
+          ]
+        },
+        {
+          "id": "addition",
+          "question": "What is two plus three?",
+          "accepted": [
+            "5",
+            "five",
+            "two plus three is five",
+            "2 + 3 = 5",
+            "the answer is five",
+            "the answer is 5"
+          ]
+        },
+        {
+          "id": "opposite",
+          "question": "What is the opposite of hot?",
+          "accepted": [
+            "cold",
+            "the opposite of hot is cold"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "moe",
+      "source": "if001/tiny_mixtral_ja_instruction",
+      "revision": "d57642b9391aa39abb1c1100303d34b383da499a",
+      "tokenizer_revision": "e47ab470bd1670b19a38376fced6bf39a5f523ff",
+      "tokenizer_sha256": "525fac6c78288d1334ece7e0300bb6554e71aaa818e71993da5fe86a35ee0717",
+      "weights_sha256": "3bef257b72cc4861b257eed778f12122ba7d90aa96c39c93c6f83926aa41150e",
+      "config_sha256": "bc2b305bff783406f67aeef5e44ed1d09435e2316c88d184657bcdfa4f52b198",
+      "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "frame": {
+        "hex_digits": [
+          1174,
+          613,
+          399,
+          520,
+          898,
+          1305,
+          1105,
+          1549,
+          1698,
+          1750,
+          83,
+          148,
+          161,
+          106,
+          71,
+          339
+        ],
+        "middle": [
+          21,
+          8700,
+          370
+        ],
+        "prefix": [
+          1,
+          24198,
+          1071,
+          1353,
+          370
+        ],
+        "suffix": [
+          8,
+          3786,
+          370
+        ]
+      },
+      "cases": [
+        {
+          "id": "capital",
+          "question": "日本の首都はどこですか",
+          "accepted": [
+            "東京",
+            "東京です",
+            "日本の首都は東京です",
+            "東京都",
+            "東京都です"
+          ]
+        },
+        {
+          "id": "addition",
+          "question": "二足す三はいくつですか",
+          "accepted": [
+            "5",
+            "五",
+            "5です",
+            "五です",
+            "答えは5です",
+            "2+3=5"
+          ]
+        },
+        {
+          "id": "opposite",
+          "question": "暑いの反対は何ですか",
+          "accepted": [
+            "寒い",
+            "寒いです",
+            "寒いことです"
+          ]
+        }
+      ]
+    }
+  ]
+}

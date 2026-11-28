@@ -551,3 +551,56 @@ fn measure_the_generic_over_fused_ratio_of_the_wide_patterns() {
         eprintln!("{label:>28}: generic {:>9.1} us  fused {:>9.1} us  ratio {:.2}x", med[0] * 1e6, med[1] * 1e6, med[0] / med[1]);
     }
 }
+
+#[test]
+fn decoder_readout_matches_the_reference_final_layer_carry() {
+    use misaka_palw_tir_exec::readout::DecoderReadout;
+
+    for name in ["llama", "mixtral"] {
+        let (program, params, _, _) = lowered(name).unwrap();
+        let plan = TirPlan::compile(&program).unwrap();
+        let binding = DecoderReadout::resolve(&plan).unwrap();
+        let map = MapParams { tensors: params.tensors.iter().map(|(k, v)| (*k, v.to_tir())).collect() };
+        let typed = TirParams::from_map(&plan, &map).unwrap();
+        let mut exec = TirExecutor::new(&plan, &typed).unwrap();
+        exec.set_fused(true);
+        let reference = Interpreter::new(&program).unwrap();
+        let mut state = RunState::default();
+        let mut bytes = Vec::new();
+        let final_layer = program.schedule.layers.len() - 1;
+        let block = program.schedule.layers[final_layer];
+        let carry = program.blocks[usize::from(block)].carry_out[0];
+        for token in [3, 1, 4] {
+            let output = reference.step(&params, &mut state, token).unwrap();
+            let record = output.commits.iter().find(|c| c.layer == Some(final_layer as u16) && c.block == block && c.node == carry).unwrap();
+            let mut trace = Collect(Vec::new());
+            binding.step_with_trace(&mut exec, token, &mut bytes, &mut trace).unwrap();
+            let expected: Vec<Commit> = output.commits.iter()
+                .map(|c| (u64::from(c.slot), c.block, c.layer.map(u32::from), c.node, c.value.data.clone())).collect();
+            assert_eq!(trace.0, expected);
+            assert_eq!(record.slot, binding.slot);
+            assert_eq!(bytes, record.value.to_le_bytes());
+        }
+        let pos = exec.pos();
+        let mut wrong = binding.clone();
+        wrong.layer ^= 1;
+        assert!(wrong.step(&mut exec, 2, &mut bytes).is_err());
+        assert!(bytes.is_empty());
+        assert!(binding.step(&mut exec, program.token_bound, &mut bytes).is_err());
+        assert!(bytes.is_empty());
+        assert_eq!(exec.pos(), pos);
+        struct Reject;
+        impl StepSink for Reject {
+            fn node(&mut self, _: &NodeValue<'_>) {}
+            fn finish_position(&mut self) -> misaka_palw_tir::TirResult<()> {
+                Err(misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Missing, "required readout missing"))
+            }
+        }
+        assert!(binding.step_with_trace(&mut exec, 2, &mut bytes, &mut Reject).is_err());
+        assert!(bytes.is_empty());
+        assert_eq!(exec.pos(), pos);
+        let output = reference.step(&params, &mut state, 2).unwrap();
+        binding.step(&mut exec, 2, &mut bytes).unwrap();
+        assert_eq!(exec.logits().1.to_i128s(), output.logits.data);
+    }
+}

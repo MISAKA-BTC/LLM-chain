@@ -1,0 +1,675 @@
+{
+  "workload": "33-token-original.json",
+  "runtime_test_sha256": "1008d6e9bc060d526680ab220ea035bcaf44d4a2a6d425e1e51e7236f90fbb11",
+  "profile": "cargo test --release, optimized",
+  "context": "Apple M1 Max; filesystem caches and other system processes uncontrolled",
+  "configurations": {
+    "cpu": "schema = 1\nbackend = \"cpu\"\nhost_budget_mib = 22528\nweight_budget_mib = 10240\nprojection_cache_mib = 8192\nprefill_chunk_positions = 1\nkv_ssd_spill = true\nkv_host_budget_mib = 1\nkv_disk_budget_mib = 16\n",
+    "metal-gqa": "schema = 1\nbackend = \"metal-gqa\"\nhost_budget_mib = 22528\ndevice_budget_mib = 8192\nweight_budget_mib = 10240\nprojection_cache_mib = 8192\nprefill_chunk_positions = 1\nkv_ssd_spill = true\nkv_host_budget_mib = 1\nkv_disk_budget_mib = 16\nmetal_shared_weights = true\n"
+  },
+  "runs": [
+    {
+      "artifact_open_us": 11782847,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "cpu",
+      "body_replay_us": 1214834,
+      "body_spool_read": {
+        "bytes": 90388455,
+        "checksum_update_us": 91005,
+        "file_read_us": 9795,
+        "reads": 1380
+      },
+      "debug_assertions": false,
+      "decode_after_first_us": 239498,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": null,
+      "device_peak_reserved_bytes": 0,
+      "device_to_host_copy_bytes": 0,
+      "duty": "producer",
+      "execution_io": {
+        "read_bytes": 102023168,
+        "write_bytes": 171569152
+      },
+      "execution_us": 10164171,
+      "generation_limit": 2,
+      "gpu_kernels": 0,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 12240411007,
+      "host_to_device_copy_bytes": 0,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": null,
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 4276068352,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "first",
+      "prefill_positions": 32,
+      "prefill_us": 8087383,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7634130848,
+        "physical_footprint_bytes": 7634130848,
+        "resident_bytes": 7639269376,
+        "storage_read_bytes": 4378120192,
+        "storage_write_bytes": 171569152,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 129081,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": 171356160,
+      "seal_us": 231303,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 8348190,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 11782847,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "cpu",
+      "body_replay_us": 519340,
+      "body_spool_read": {
+        "bytes": 90388455,
+        "checksum_update_us": 88677,
+        "file_read_us": 7143,
+        "reads": 1380
+      },
+      "debug_assertions": false,
+      "decode_after_first_us": 257843,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": null,
+      "device_peak_reserved_bytes": 0,
+      "device_to_host_copy_bytes": 0,
+      "duty": "producer",
+      "execution_io": {
+        "read_bytes": 0,
+        "write_bytes": 176369664
+      },
+      "execution_us": 8763212,
+      "generation_limit": 2,
+      "gpu_kernels": 0,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 12240411007,
+      "host_to_device_copy_bytes": 0,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": null,
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 4276068352,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "warm",
+      "prefill_positions": 32,
+      "prefill_us": 7381469,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7638325152,
+        "physical_footprint_bytes": 7638325152,
+        "resident_bytes": 7643480064,
+        "storage_read_bytes": 4378124288,
+        "storage_write_bytes": 347938816,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 104170,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": 171356160,
+      "seal_us": 228026,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 7651728,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 11233827,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "metal-gqa",
+      "body_replay_us": 1061102,
+      "body_spool_read": {
+        "bytes": 90388455,
+        "checksum_update_us": 91326,
+        "file_read_us": 18000,
+        "reads": 1380
+      },
+      "debug_assertions": false,
+      "decode_after_first_us": 1210904,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": 8589934592,
+      "device_peak_reserved_bytes": 7574044672,
+      "device_to_host_copy_bytes": 420536944,
+      "duty": "producer",
+      "execution_io": {
+        "read_bytes": 168169472,
+        "write_bytes": 174370816
+      },
+      "execution_us": 37155254,
+      "generation_limit": 2,
+      "gpu_kernels": 59770,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 20830356415,
+      "host_to_device_copy_bytes": 117652392,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 7909376,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "first",
+      "prefill_positions": 32,
+      "prefill_us": 33345608,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7641602096,
+        "physical_footprint_bytes": 7635720240,
+        "resident_bytes": 7645134848,
+        "storage_read_bytes": 176635904,
+        "storage_write_bytes": 174370816,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 101288,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": 171356160,
+      "seal_us": 227876,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 34531445,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 11233827,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "metal-gqa",
+      "body_replay_us": 1081883,
+      "body_spool_read": {
+        "bytes": 90388455,
+        "checksum_update_us": 91357,
+        "file_read_us": 15633,
+        "reads": 1380
+      },
+      "debug_assertions": false,
+      "decode_after_first_us": 1333275,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": 8589934592,
+      "device_peak_reserved_bytes": 7574044672,
+      "device_to_host_copy_bytes": 420533248,
+      "duty": "producer",
+      "execution_io": {
+        "read_bytes": 179978240,
+        "write_bytes": 164556800
+      },
+      "execution_us": 37632710,
+      "generation_limit": 2,
+      "gpu_kernels": 59770,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 20830356415,
+      "host_to_device_copy_bytes": 117644800,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 7909376,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "warm",
+      "prefill_positions": 32,
+      "prefill_us": 33512797,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7645009968,
+        "physical_footprint_bytes": 7638980656,
+        "resident_bytes": 7028162560,
+        "storage_read_bytes": 356618240,
+        "storage_write_bytes": 338927616,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 104354,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": 171356160,
+      "seal_us": 228129,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 34853047,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 11917525,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "metal-gqa",
+      "body_replay_us": null,
+      "body_spool_read": null,
+      "debug_assertions": false,
+      "decode_after_first_us": 1305121,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": 8589934592,
+      "device_peak_reserved_bytes": 7574044672,
+      "device_to_host_copy_bytes": 420536944,
+      "duty": "panel",
+      "execution_io": {
+        "read_bytes": 3686400,
+        "write_bytes": 4718592
+      },
+      "execution_us": 38628095,
+      "generation_limit": 2,
+      "gpu_kernels": 59770,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 20830083304,
+      "host_to_device_copy_bytes": 117652392,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 4651307008,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "first",
+      "prefill_positions": 32,
+      "prefill_us": 35847917,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7641323568,
+        "physical_footprint_bytes": 7635408944,
+        "resident_bytes": 4277895168,
+        "storage_read_bytes": 4655554560,
+        "storage_write_bytes": 4718592,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": null,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": null,
+      "seal_us": 227944,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 37067710,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 11917525,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "metal-gqa",
+      "body_replay_us": null,
+      "body_spool_read": null,
+      "debug_assertions": false,
+      "decode_after_first_us": 1300447,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": 8589934592,
+      "device_peak_reserved_bytes": 7574044672,
+      "device_to_host_copy_bytes": 420533248,
+      "duty": "panel",
+      "execution_io": {
+        "read_bytes": 4161536,
+        "write_bytes": 1769472
+      },
+      "execution_us": 38461010,
+      "generation_limit": 2,
+      "gpu_kernels": 59770,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 20830083304,
+      "host_to_device_copy_bytes": 117644800,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 4651307008,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "warm",
+      "prefill_positions": 32,
+      "prefill_us": 35662188,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7644256304,
+        "physical_footprint_bytes": 7638194224,
+        "resident_bytes": 4280745984,
+        "storage_read_bytes": 4659716096,
+        "storage_write_bytes": 6488064,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": null,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": null,
+      "seal_us": 238804,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 36891607,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 12494911,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "cpu",
+      "body_replay_us": null,
+      "body_spool_read": null,
+      "debug_assertions": false,
+      "decode_after_first_us": 396367,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": null,
+      "device_peak_reserved_bytes": 0,
+      "device_to_host_copy_bytes": 0,
+      "duty": "panel",
+      "execution_io": {
+        "read_bytes": 81920,
+        "write_bytes": 5013504
+      },
+      "execution_us": 8980486,
+      "generation_limit": 2,
+      "gpu_kernels": 0,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 12240137896,
+      "host_to_device_copy_bytes": 0,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": null,
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 4965650432,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "first",
+      "prefill_positions": 32,
+      "prefill_us": 8078337,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7634032520,
+        "physical_footprint_bytes": 7634032520,
+        "resident_bytes": 7634927616,
+        "storage_read_bytes": 4965736448,
+        "storage_write_bytes": 5013504,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": null,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": null,
+      "seal_us": 227639,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 8354041,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 12494911,
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "backend": "cpu",
+      "body_replay_us": null,
+      "body_spool_read": null,
+      "debug_assertions": false,
+      "decode_after_first_us": 260017,
+      "decode_tokens_after_first": 1,
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "device_budget_bytes": null,
+      "device_peak_reserved_bytes": 0,
+      "device_to_host_copy_bytes": 0,
+      "duty": "panel",
+      "execution_io": {
+        "read_bytes": 3702784,
+        "write_bytes": 5013504
+      },
+      "execution_us": 8536594,
+      "generation_limit": 2,
+      "gpu_kernels": 0,
+      "host_budget_bytes": 23622320128,
+      "host_peak_reserved_bytes": 12240137896,
+      "host_to_device_copy_bytes": 0,
+      "input_tokens": 33,
+      "memory_mode": "hybrid",
+      "metal_environment": null,
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 4965650432,
+        "write_bytes": 0
+      },
+      "output_ids": [
+        117831,
+        106515
+      ],
+      "pass": "warm",
+      "prefill_positions": 32,
+      "prefill_us": 7784092,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 7638718344,
+        "physical_footprint_bytes": 7638718344,
+        "resident_bytes": 7639629824,
+        "storage_read_bytes": 4969443328,
+        "storage_write_bytes": 10027008,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": null,
+      "replay_prefill_batch": 1,
+      "retained_files_allocated_bytes": null,
+      "seal_us": 227522,
+      "stop": "Limit",
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 8047080,
+      "weight_budget_bytes": 10737418240,
+      "weight_placement": {
+        "projection_bytes": 7568097280,
+        "projection_cache_bytes": 7568097280,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 237400752128,
+        "projection_tile_bytes": 4194304
+      },
+      "workload": "33-token-original"
+    }
+  ],
+  "load_average_before": {
+    "producer-cpu": [
+      2.865234375,
+      3.5703125,
+      4.39794921875
+    ],
+    "producer-metal-gqa": [
+      2.8720703125,
+      3.4990234375,
+      4.34228515625
+    ],
+    "panel-metal-gqa": [
+      2.89794921875,
+      3.291015625,
+      4.17138671875
+    ],
+    "panel-cpu": [
+      2.65087890625,
+      3.10986328125,
+      4.01025390625
+    ]
+  },
+  "measurements": [
+    {
+      "duty": "producer",
+      "run": "first",
+      "observed_memory_mode": "hybrid",
+      "observed_prefill_batch": 1,
+      "cpu_latency_us": 21947018,
+      "metal_latency_us": 48389081,
+      "prefill_speedup": 0.2425321799500552,
+      "decode_speedup": 0.19778446515991358,
+      "role_latency_speedup": 0.4535531063299177
+    },
+    {
+      "duty": "producer",
+      "run": "warm",
+      "observed_memory_mode": "hybrid",
+      "observed_prefill_batch": 1,
+      "cpu_latency_us": 8763212,
+      "metal_latency_us": 37632710,
+      "prefill_speedup": 0.22025821956907984,
+      "decode_speedup": 0.1933907108435994,
+      "role_latency_speedup": 0.2328615717549972
+    },
+    {
+      "duty": "panel",
+      "run": "first",
+      "observed_memory_mode": "hybrid",
+      "observed_prefill_batch": 1,
+      "cpu_latency_us": 21475397,
+      "metal_latency_us": 50545620,
+      "prefill_speedup": 0.22535024838402745,
+      "decode_speedup": 0.30370134263413123,
+      "role_latency_speedup": 0.424871571463561
+    },
+    {
+      "duty": "panel",
+      "run": "warm",
+      "observed_memory_mode": "hybrid",
+      "observed_prefill_batch": 1,
+      "cpu_latency_us": 8536594,
+      "metal_latency_us": 38461010,
+      "prefill_speedup": 0.2182729786517866,
+      "decode_speedup": 0.19994432683531124,
+      "role_latency_speedup": 0.22195449365474282
+    }
+  ],
+  "raw_log_archive": "resident-33-token-release.zip",
+  "raw_log_archive_sha256": "fed80bc7800448872a2c1f503d9d1e73deb5dde693af3136bca68657a7f4b191",
+  "scope": "Private benchmark on the pinned fixed-scale class, resident projection weights and SSD KV. Producer retains the generation and Panel checks an external Original. Times include local contention and filesystem cache effects."
+}

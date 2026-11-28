@@ -1,0 +1,40 @@
+{
+  "dense": {
+    "framed_input_lengths": [
+      102,
+      102
+    ],
+    "width": 576,
+    "roles": {
+      "producer": {
+        "mandatory_root_and_row_bytes": 30720,
+        "budget_tested": 30719,
+        "exit": 1
+      },
+      "panel": {
+        "mandatory_root_and_row_bytes": 26112,
+        "budget_tested": 26111,
+        "exit": 1
+      }
+    }
+  },
+  "moe": {
+    "framed_input_lengths": [
+      81,
+      81
+    ],
+    "width": 640,
+    "roles": {
+      "producer": {
+        "mandatory_root_and_row_bytes": 25856,
+        "budget_tested": 25855,
+        "exit": 1
+      },
+      "panel": {
+        "mandatory_root_and_row_bytes": 20736,
+        "budget_tested": 20735,
+        "exit": 1
+      }
+    }
+  }
+}

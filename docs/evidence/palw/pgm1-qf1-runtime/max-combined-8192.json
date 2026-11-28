@@ -1,0 +1,193 @@
+{
+  "scope": "Private QF1 8B conformance on M1 Max with concurrent jobs. The producer and independent Metal Panel agree on the full Original at the combined position limit.",
+  "producer_revision": "ae3f7ab24500d295313d661395eed108a1cb122c",
+  "input_json_sha256": "163849c77b35c61e87fb46db1dff3886048e5866065a7186728226106e146fca",
+  "original_report_sha256": "f1247a35ff06efa216f263a6efa5ac43d1084b5305eae7b7363ee8665a7028e3",
+  "reference_check": {
+    "input_positions": 7169,
+    "answer_count": 1024,
+    "stop": "Limit",
+    "processed_positions": 8192,
+    "readout_chunks": 75778,
+    "planned_body_tiles": 144579584,
+    "trace_count": 144656389,
+    "roots": [
+      "dc1a9fd8d16c4be48c5cc7a7fe6981ee20380aeef7cb400800a293d32510f5113fecbe32c3ea384486ceb9851c649a803975d2945788842b8e041ab2a584b013",
+      "bde93876a23a15219578074b9065d679cde263cae8640ef756432f7c8f5da96e727038e436885bba61847196929e3d55e93478ee4bff377034c545e4cf0c640a",
+      "36078ed8f915baa7a5343e458bbf1f5becc41b2710d77f18fa5957b4f7d6c80b81a0605c4f3f3dfd472a7244c48e579eea0b43b9eb8e0307c25363b54e124f74",
+      "92c4cf54fef4dbf47fcc144c8b53773a14e758fb4a37c1cd4c26dc91f89a18c7da0cc30d014cf8df81428e1594194032f308fc3af541bbe119ce0c5fb99b0336"
+    ],
+    "ticket_hex": "37490eb62e475c9b54f50ca832cc0c4e2b906361bcfbb4e8eab77c8cdc7d2c08",
+    "full_replay_compared": false,
+    "generation_limit_from_plan": 1024,
+    "generation_limit_in_producer_report": true
+  },
+  "live_file_allocation": {
+    "body": {
+      "logical_bytes": 22142580971,
+      "allocated_file_bytes": 22142582784
+    },
+    "kv": {
+      "logical_bytes": 1207959552,
+      "allocated_file_bytes": 1207959552
+    }
+  },
+  "producer": {
+    "process_host_peak_reserved_bytes": 3535878231,
+    "committed_gpu_kernels": 14861868,
+    "cpu_retry": null,
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 1207959552,
+      "batched_positions": 7168,
+      "disk_reserved_bytes": 1207959552,
+      "host_payload_quote_bytes": 52428800,
+      "prefill_batches": 224,
+      "read_bytes": 1277417226240,
+      "read_pages": 4915584,
+      "verified_rows": 623738880,
+      "written_bytes": 1207959552,
+      "written_pages": 89856
+    }
+  },
+  "trace_timing": {
+    "body_replay_us": 177968203,
+    "merkle_seal_us": 82047454,
+    "publish_us": null
+  },
+  "timing": {
+    "execution_ms": 33084874,
+    "open_ms": 32323
+  },
+  "input_repeated_and_truncated_to_7169": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "generation_timing": {
+    "decode_after_first_us": 8572009263,
+    "decode_positions_after_first": 1023,
+    "decode_tokens_per_s": 0.11934191488933951,
+    "prefill_positions": 7168,
+    "prefill_positions_per_s": 0.29565732302220626,
+    "prefill_us": 24244283641,
+    "time_to_first_token_us": 24252708689
+  },
+  "process_memory": {
+    "after_execution": {
+      "lifetime_peak_physical_footprint_bytes": 839386432,
+      "physical_footprint_bytes": 569525520,
+      "resident_bytes": 578437120,
+      "system_memory_pressure_level": 1
+    },
+    "after_open": {
+      "lifetime_peak_physical_footprint_bytes": 276349816,
+      "physical_footprint_bytes": 276349816,
+      "resident_bytes": 294338560,
+      "system_memory_pressure_level": 1
+    }
+  },
+  "producer_binary_sha256": "4bf98498fea56e48b6941aa520e85686b37629a9417aa46f22bb79def6a8e694",
+  "geometry_binary_sha256": "48bfe11f717f0dd247bb09cfce31e82921c70f3d2e31f648f215a86a0d1eb981",
+  "reference_plan_sha256": "07d75606cb21896dbab2c999ce4a46b974f97b67f8c43af81f91e0e47c5b6376",
+  "independent_verifier_binary_sha256": "2aaca602c703077da029e2a66c422e4ad03db5c3161a0556c69d0f7118207a67",
+  "geometry_source": "The producer revision predates per-answer body-tile and readout-chunk fields in its plan. A newer local runtime supplied the plan for the same artifact, input length and actual answer length.",
+  "numerical_replay": {
+    "scope": "Independent numerical worker, no TRACE production. All IDs, Readout, Stop, immutable model identity and position count matched the retained producer.",
+    "result_sha256": "4b010cb09bf715f6d1751520228f08d4103a32ff503d3c5fb97ae556668a596c",
+    "binary_sha256": "a4e7528e31ae18c99e7a2b3bcdbcbd038e0f28d80f6ebc0b17980f9fc2191da9",
+    "positions": 8192,
+    "stop": "Limit",
+    "tokens": 1024,
+    "output_sha256_u32le": "4e7ccaacc50e2e8e7d4499dd70277dbf5e189c223fd61915ff4e8ec7e0463d9d",
+    "input_positions": 7169,
+    "execution_ms": 39394943,
+    "committed_gpu_kernels": 14861868,
+    "process_host_budget_bytes": 3439866880,
+    "process_host_peak_reserved_bytes": 3439866880
+  },
+  "authenticated_producer_check": {
+    "planner_sha256": "48bfe11f717f0dd247bb09cfce31e82921c70f3d2e31f648f215a86a0d1eb981",
+    "plan_arguments_after_model": [
+      "7169",
+      "1024",
+      "268435456",
+      "metal-gqa",
+      "8388608",
+      "--prefill-batch",
+      "32",
+      "--verify-answer-length",
+      "1024",
+      "--authenticate"
+    ],
+    "plan_sha256": "a7783e9fb7ef1ac6ce28b5b7b4665ee15014854682c39f0f98d89ef0f81c8aa9",
+    "instance": {
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+      "inventory_leaves": 1721967,
+      "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5"
+    },
+    "original_ticket_hex": "37490eb62e475c9b54f50ca832cc0c4e2b906361bcfbb4e8eab77c8cdc7d2c08",
+    "trace_count": 144656389,
+    "authenticated_plan_compared": true
+  },
+  "streamed_metal_producer_check": {
+    "host_peak_reserved_bytes": 3535878231,
+    "metal_peak_reserved_bytes": 4194304,
+    "committed_gpu_kernels": 14861868,
+    "kv_read_bytes": 1277417226240,
+    "kv_written_bytes": 1207959552,
+    "projection_read_bytes": 9305583517696,
+    "projection_served_from_cache_bytes": 48231408992256,
+    "retained": false,
+    "spool_written_bytes": 22142580971
+  },
+  "independent_full_replay": {
+    "scope": "Independent full trace replay with externally supplied producer Ticket and trace count.",
+    "report_sha256": "435cedecea79c6f3f72fed7eff118a9be370898888bc416a12da80557a00088b",
+    "archive": "max-combined-8192-replay.zip",
+    "archive_sha256": "334990d243ecba683d85a72769b65cbca3a6a3e85db7ea32b6193d4a5b24d44c",
+    "processed_positions": 8192,
+    "output_count": 1024,
+    "stop": "Limit",
+    "trace_count": 144656389,
+    "roots": [
+      "dc1a9fd8d16c4be48c5cc7a7fe6981ee20380aeef7cb400800a293d32510f5113fecbe32c3ea384486ceb9851c649a803975d2945788842b8e041ab2a584b013",
+      "bde93876a23a15219578074b9065d679cde263cae8640ef756432f7c8f5da96e727038e436885bba61847196929e3d55e93478ee4bff377034c545e4cf0c640a",
+      "36078ed8f915baa7a5343e458bbf1f5becc41b2710d77f18fa5957b4f7d6c80b81a0605c4f3f3dfd472a7244c48e579eea0b43b9eb8e0307c25363b54e124f74",
+      "92c4cf54fef4dbf47fcc144c8b53773a14e758fb4a37c1cd4c26dc91f89a18c7da0cc30d014cf8df81428e1594194032f308fc3af541bbe119ce0c5fb99b0336"
+    ],
+    "ticket_hex": "37490eb62e475c9b54f50ca832cc0c4e2b906361bcfbb4e8eab77c8cdc7d2c08",
+    "cpu_retry": null,
+    "execution_ms": 45932520,
+    "open_ms": 32522,
+    "resource_check": {
+      "host_peak_reserved_bytes": 3535811968,
+      "metal_peak_reserved_bytes": 8388608,
+      "committed_gpu_kernels": 14861868,
+      "kv_read_bytes": 1277417226240,
+      "kv_written_bytes": 1207959552,
+      "projection_read_bytes": 9305583517696,
+      "projection_served_from_cache_bytes": 48231408992256
+    },
+    "trace_timing": null,
+    "full_replay_compared": true,
+    "authenticated_plan_compared": true
+  },
+  "authenticated_graph_and_layout_check": {
+    "planner_sha256": "164245bdc0da6a4e153bc0117018a575eb973fcc21df85ee806f831c07b1c405",
+    "graph_ir_root": "006e9a624990b0f994deb373df58950b335c257439224f6fe9b042e5ef722105b631216ad5cd6e18260ab10cf57814f68c359c61f296df8329cbbbfad3f50895",
+    "layout_digest": "7f138b1fa15e708ef66fa4fcd8580d996ed05067fb945af37cf3124116f693eba0364db448e4f021165293fa455bf6797c265f0adebc6711c6831359da942ef8",
+    "producer_and_panel_compared": true,
+    "identically_changed_reports_rejected_at": [
+      "graph_ir_root",
+      "layout_digest"
+    ]
+  }
+}

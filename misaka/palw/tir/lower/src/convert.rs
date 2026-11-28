@@ -81,7 +81,24 @@ pub fn convert_to_container(
     // and a caller that lowered under another mode (the HL's RoPE frequencies are computed then) must
     // set the same one for both: the converter sets what it was told and the caller's `prepare` ran under it.
     crate::detmath::set_mode(opts.math);
-    let store = ChunkStore::open(store_dir).map_err(|e| LowerError::Io(format!("{}: {e}", store_dir.display())))?;
+    let store_error = |e: std::io::Error| LowerError::Io(format!("{}: {e}", store_dir.display()));
+    // Only reclaim the directory created by this conversion. The supplied store may
+    // already hold retained chunks, unrelated files, or another active import.
+    let scratch = if opts.keep_chunks {
+        None
+    } else {
+        let base = if store_dir.try_exists().map_err(store_error)? {
+            store_dir
+        } else {
+            let parent = store_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent).map_err(store_error)?;
+            parent
+        };
+        let name = store_dir.file_name().unwrap_or(store_dir.as_os_str());
+        Some(crate::leased_stage::create(base, name, crate::leased_stage::Purpose::Chunks).map_err(store_error)?)
+    };
+    let chunk_path = scratch.as_ref().map_or(store_dir, |dir| dir.path());
+    let store = ChunkStore::open(chunk_path).map_err(store_error)?;
     let mut sink = ChunkSink::new(&store);
     let m = materialise_stream(&prep.lowered, &prep.hl, loader, calib, policy, &opts.stream, &mut sink, progress)?;
     let meta = (opts.meta)(&m).to_string();
@@ -101,10 +118,7 @@ pub fn convert_to_container(
         peak_chunk_buffer: sink.peak_buffer,
         math: opts.math.name(),
     };
-    if !opts.keep_chunks {
-        drop(sink);
-        let _ = std::fs::remove_dir_all(store_dir);
-    }
+
     Ok(report)
 }
 
@@ -271,6 +285,14 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
     if !matches!(req.logits_bits, 32 | 64) {
         return Err(LowerError::bad("logits_bits must be 32 or 64"));
     }
+    let tokenizer_file = match &req.tokenizer {
+        Some(path) => Some(path.clone()),
+        None => crate::artifact::tokenizer_path_in_checked(&req.model).map_err(|e| LowerError::Io(format!("{}: {e}", req.model.display())))?,
+    };
+    let tokenizer_id = match &tokenizer_file {
+        Some(path) => crate::artifact::tokenizer_file_id(path, None).map_err(|e| LowerError::Io(format!("tokenizer {}: {e}", path.display())))?,
+        None => [0; 64],
+    };
     let t0 = std::time::Instant::now();
     // Before the model is opened: lowering evaluates RoPE frequencies and the like, in this mode.
     crate::detmath::set_mode(req.math);
@@ -340,7 +362,6 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
     log(scope.headline());
     let features = prep.spec.features();
 
-    let loader = Streamed::new(&prep.hl, &prep.binding, ck).with_lazy(req.calib_lazy_mib << 18, req.calib_lazy_cache_mib << 20);
     let progress = |what: &'static str| {
         move |d: usize, n: usize| {
             if d == n || d.is_multiple_of(8) {
@@ -428,7 +449,9 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             }
             log(format!("calibrating on {} sequences, {} positions", seqs.len(), seqs.iter().map(Vec::len).sum::<usize>()));
             crate::ram_account::stage("calibration");
-            let s = crate::fidelity::calibrate(&prep.hl, &loader, &seqs, &progress("calibration"))?;
+            let calibration_loader = Streamed::new(&prep.hl, &prep.binding, ck)
+                .with_lazy(req.calib_lazy_mib << 18, req.calib_lazy_cache_mib << 20);
+            let s = crate::fidelity::calibrate(&prep.hl, &calibration_loader, &seqs, &progress("calibration"))?;
             (s, c.source.clone())
         }
         _ => {
@@ -445,17 +468,6 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
     if let Some(p) = &req.stats_out {
         std::fs::write(p, stats_to_json(&stats)).map_err(|e| LowerError::Io(format!("{}: {e}", p.display())))?;
     }
-    // The tokenizer the class binds: the one given, else the model directory's first tokenizer file
-    // ([`crate::artifact::TOKENIZER_FILES_V1`]; `tokenizer.json` when it has one), zero when it has none.
-    let tokenizer_path = req
-        .tokenizer
-        .clone()
-        .or_else(|| crate::artifact::tokenizer_path_in(&req.model))
-        .unwrap_or_else(|| req.model.join("tokenizer.json"));
-    let (tokenizer_id, tokenizer_file) = match std::fs::read(&tokenizer_path) {
-        Ok(bytes) => (crate::artifact::tokenizer_id_of(&bytes), Some(tokenizer_path)),
-        Err(_) => ([0u8; 64], None),
-    };
     let store_dir = req.chunk_store.clone().unwrap_or_else(|| {
         let mut s = req.out.clone().into_os_string();
         s.push(".chunks");
@@ -519,6 +531,9 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
         keep_chunks: req.keep_chunks,
         math,
     };
+    // Conversion uses its own defer set. A parameter below its row-block
+    // threshold must be present even if calibration loaded it on demand.
+    let loader = Streamed::new(&prep.hl, &prep.binding, ck);
     log("converting".into());
     crate::ram_account::stage("conversion");
     let (report, palwart) = match &req.palwart {
@@ -563,14 +578,42 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             (report, Some(p))
         }
         None => {
-            let report = convert_to_container(prep, &loader, &stats, &policy, &store_dir, &req.out, &copts, &progress("materialise"))?;
+            let output_error = |e: std::io::Error| LowerError::Io(format!("{}: {e}", req.out.display()));
+            let destination = if req.out.is_symlink() {
+                req.out.canonicalize().map_err(output_error)?
+            } else {
+                req.out.clone()
+            };
+            let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent).map_err(output_error)?;
+            let previous_permissions = match std::fs::metadata(&destination) {
+                Ok(meta) if meta.is_file() => Some(meta.permissions()),
+                Ok(_) => return Err(LowerError::Io(format!("{}: expected a regular output file", destination.display()))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(output_error(e)),
+            };
+            let name = destination.file_name().ok_or_else(|| output_error(std::io::ErrorKind::InvalidInput.into()))?;
+            let staging = crate::leased_stage::create(parent, name, crate::leased_stage::Purpose::Import).map_err(output_error)?;
+            let staged = staging.path().join("model.palwtir");
+            let report = convert_to_container(prep, &loader, &stats, &policy, &store_dir, &staged, &copts, &progress("materialise"))?;
             if req.gguf_source.is_some() {
-                // A streamed GGUF: the file the container was made from is the pinned one, or the container is not kept.
-                if let Err(e) = ck.validate_snapshot() {
-                    let _ = std::fs::remove_file(&req.out);
-                    return Err(e);
-                }
+                ck.validate_snapshot()?;
             }
+            if let Some(pin) = &req.full_court_source_pin {
+                pin.verify_files(&req.model)?;
+            }
+            {
+                let file = std::fs::File::options().write(true).open(&staged).map_err(output_error)?;
+                if let Some(permissions) = previous_permissions {
+                    file.set_permissions(permissions).map_err(output_error)?;
+                }
+                file.sync_all().map_err(output_error)?;
+            }
+            std::fs::rename(&staged, &destination).map_err(output_error)?;
+            #[cfg(unix)]
+            std::fs::File::open(parent).and_then(|f| f.sync_all()).map_err(|e| {
+                LowerError::Io(format!("{}: model published but directory sync failed: {e}", destination.display()))
+            })?;
             log(format!(
                 "{}: {} tensors, {:.1} MiB in the tensors, {:.1} MiB file; {} chunks ({} distinct); file digest {}",
                 req.out.display(),
@@ -584,7 +627,7 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             (report, None)
         }
     };
-    if let Some(pin) = &req.full_court_source_pin {
+    if palwart.is_some() && let Some(pin) = &req.full_court_source_pin {
         pin.verify_files(&req.model)?;
     }
     Ok(ConvertOutcome {

@@ -1,0 +1,108 @@
+{
+  "environment": "Apple M1 Max. Debug builds. One full Metal replay per model, 8 MiB device buffer budget, three Rayon threads alongside QF1 jobs. Checker timings are medians of five fresh model-free processes including file loading and path verification.",
+  "models": [
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "position": 101,
+      "token": 504,
+      "tile_indices": [
+        5049,
+        5050,
+        5051,
+        5052,
+        5053,
+        5054,
+        5055,
+        5056,
+        5057,
+        5065
+      ],
+      "replay_seconds": 32.734,
+      "parameter_preparation_seconds": 0.882,
+      "parameter_material_bytes": 83547,
+      "tile_material_bytes": 16918,
+      "cases": [
+        {
+          "case": "original",
+          "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+          "result": "token 504 computed 533365432 recorded 533365432",
+          "exit": 0,
+          "checker_median_ms": 9.821,
+          "ordered_openings_sha256": "cb1eac132887566d5b7a1ecdb3a35798e0c4868267b9fb820e8189d57609373d"
+        },
+        {
+          "case": "changed logit",
+          "ticket": "4af0c6cf4917f8f221d027467c118709cdfe3a2c0473a7c4469bd0adb1d3be34",
+          "result": "token 504 computed 533365432 recorded 533365433",
+          "exit": 2,
+          "checker_median_ms": 10.595,
+          "ordered_openings_sha256": "a1e6e1ebc16be18e53685bba62b7163e768bc40039c49f5cc3b6a7e748ef0f29"
+        },
+        {
+          "case": "changed activation",
+          "ticket": "e8597758a47590baeb1078cbe924797f598a328477ecf0749f2f4c9b60a5b8a4",
+          "result": "token 504 computed 532101918 recorded 533365432",
+          "exit": 2,
+          "checker_median_ms": 9.799,
+          "ordered_openings_sha256": "7d8e5728bfaa6351b3e1fd792ee01b4191983e1ff5f6573d08cabc29c713124d"
+        }
+      ],
+      "parameter_material_sha256": "55ff07fa3f14ac45ef7ac5d01a835797eb23e4eea57077ed926b80edd99871be"
+    },
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "position": 80,
+      "token": 1174,
+      "tile_indices": [
+        3266,
+        3267,
+        3268,
+        3269,
+        3270,
+        3271,
+        3272,
+        3273,
+        3274,
+        3275,
+        3294
+      ],
+      "replay_seconds": 9.639,
+      "parameter_preparation_seconds": 0.871,
+      "parameter_material_bytes": 120030,
+      "tile_material_bytes": 18597,
+      "cases": [
+        {
+          "case": "original",
+          "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+          "result": "token 1174 computed -83250127 recorded -83250127",
+          "exit": 0,
+          "checker_median_ms": 10.289,
+          "ordered_openings_sha256": "ceb489c1eccf0c4e686f4e135786f7239382691d317896b4ba98168fb80b2863"
+        },
+        {
+          "case": "changed logit",
+          "ticket": "0688f4014159a1e1d4fbe4de596a9e96f34e785c5e15b078cf95ec1add39e932",
+          "result": "token 1174 computed -83250127 recorded -83250128",
+          "exit": 2,
+          "checker_median_ms": 11.278,
+          "ordered_openings_sha256": "0aac9526bd701cd280027217aa178ab00de9951004c523071674cdf2e7807140"
+        },
+        {
+          "case": "changed activation",
+          "ticket": "efc5f9c449cb26cb44a394faa8432ecdbe8df3018766455992e152797a112c40",
+          "result": "token 1174 computed -83226404 recorded -83250127",
+          "exit": 2,
+          "checker_median_ms": 10.675,
+          "ordered_openings_sha256": "71648c59e261ce3cb900bcc7385e6d512c151a0a4845c54c977ac362289e776d"
+        }
+      ],
+      "parameter_material_sha256": "935e8c6a1bcdce963adc76902bb4d618c4bd61c806c8af4f03604a6c533e4c95"
+    }
+  ]
+}

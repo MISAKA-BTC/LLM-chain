@@ -1,0 +1,114 @@
+{
+  "reference": "three-decisions.json",
+  "previous_commit": "474c869c8",
+  "scope": "Two full QF1 8B retained Originals. Compared every retained file and the historical independently replayed CPU ticket. The 8K row is a capacity estimate.",
+  "before": {
+    "file_reservation_bytes": 42986237,
+    "spool_file_bytes": 12492197,
+    "body_bytes": 12492197,
+    "spool_allocated_file_bytes": 12492800,
+    "retained_files": {
+      "allocated_bytes_after_seal": 29937664,
+      "logical_bytes": 29904216
+    },
+    "max_generation_at_8192_positions": {
+      "input_positions": 7169,
+      "generation_limit": 1024,
+      "retained_run_logical_file_bytes": 81016509773,
+      "body_spool_bytes": 22142580971,
+      "spool_file_bytes": 22142580971
+    }
+  },
+  "after": {
+    "file_reservation_bytes": 30494040,
+    "spool_file_bytes": 0,
+    "body_bytes": 12492197,
+    "spool_allocated_file_bytes": 0,
+    "retained_files": {
+      "allocated_bytes_after_seal": 29937664,
+      "logical_bytes": 29904216
+    },
+    "max_generation_at_8192_positions": {
+      "input_positions": 7169,
+      "generation_limit": 1024,
+      "retained_run_logical_file_bytes": 58873928802,
+      "body_spool_bytes": 22142580971,
+      "spool_file_bytes": 0
+    }
+  },
+  "identical_files": [
+    "level-0",
+    "level-1",
+    "level-10",
+    "level-11",
+    "level-12",
+    "level-13",
+    "level-14",
+    "level-15",
+    "level-16",
+    "level-17",
+    "level-2",
+    "level-3",
+    "level-4",
+    "level-5",
+    "level-6",
+    "level-7",
+    "level-8",
+    "level-9",
+    "manifest",
+    "offsets",
+    "records",
+    "values"
+  ],
+  "ticket_hex": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+  "output_ids": [
+    43323,
+    104666,
+    44982
+  ],
+  "live_progress": {
+    "scope": "Independent QF1 8B producers using the same four input IDs and two decisions as projection-io-plan.json. Both matched the four reference roots and Ticket. Allocated bytes count only the additional spool file.",
+    "cases": [
+      {
+        "retained": false,
+        "first_phase": "prefill",
+        "first": {
+          "allocated_file_bytes_at_reservation": 14442496,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": false,
+          "written_bytes": 235
+        },
+        "last": {
+          "allocated_file_bytes_at_reservation": 14442496,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": false,
+          "written_bytes": 14439079
+        },
+        "trace_count": 91752,
+        "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210"
+      },
+      {
+        "retained": true,
+        "first_phase": "prefill",
+        "first": {
+          "allocated_file_bytes_at_reservation": 0,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": true,
+          "written_bytes": 235
+        },
+        "last": {
+          "allocated_file_bytes_at_reservation": 0,
+          "file_backed": true,
+          "reserved_bytes": 14439079,
+          "shares_retained_records": true,
+          "written_bytes": 14439079
+        },
+        "trace_count": 91752,
+        "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210"
+      }
+    ]
+  }
+}

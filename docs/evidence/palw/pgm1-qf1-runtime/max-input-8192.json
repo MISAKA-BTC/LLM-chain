@@ -1,0 +1,179 @@
+{
+  "scope": "QF1 8B on Apple M1 Max. Independent Metal Panel fully replayed the producer and matched all four roots and Ticket. OS cache uncontrolled; concurrent jobs.",
+  "input_repeated_and_truncated_to_8192": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "input_json_sha256": "a6b19184ba81e6e3929217a51783b10516589281c4239750ceeaf02cbbb65203",
+  "original_report_sha256": "9f3ab68d13de9f001f936d83611142d78a62b2d11d40ed9eebc43dab92991711",
+  "arguments": [
+    "trace",
+    "<QF1 8B>",
+    "<ids.json>",
+    "1",
+    "146803079",
+    "268435456",
+    "metal-gqa",
+    "52428800",
+    "1207959552",
+    "--progress-ms",
+    "60000",
+    "--metal-buffer-bytes",
+    "8388608",
+    "--host-budget-bytes",
+    "5368709120",
+    "--prefill-batch",
+    "32"
+  ],
+  "reference_check": {
+    "input_positions": 8192,
+    "answer_count": 1,
+    "stop": "Limit",
+    "processed_positions": 8192,
+    "readout_chunks": 75,
+    "planned_body_tiles": 142084487,
+    "trace_count": 142084566,
+    "roots": [
+      "956be1dce8e2264cb2bb42cc8b9e47bd39a2c7afa5204136eabc8166d6a1301a5fb7417bda04993b1a8a045cd4aa54191cffbf683d172f8cbd8f197af8da1972",
+      "3314b5bd3b03e1ed0404ca5d99f3f9a4e2e8fcb3faeb04b2540de5855c2ff546df2292a47addcc38e895769dda6acd75ffbaea70c335e0b50d8d2620b9ea0753",
+      "ce11a9666fa1f378ef210e19beb7466945c00a795af18827db64b0c41fa8f300cfe63384ac5ff64e8849839f3076184e1d8e9f37e2e206bd2109fd33bb1c9431",
+      "593feb2439e24ca84094dc881ffc3ebf844e52f00e113e16d3b66a891c67e6c0da4cd0208e578f43657584f426e147dec7a97ed2bb767b9419bc5cc95478dfee"
+    ],
+    "ticket_hex": "2e766c80b2e4bd4295593ecae8a6eba296c39b79587a833e36b59d0c8ffaa59d",
+    "full_replay_compared": false,
+    "generation_limit_from_plan": 1,
+    "generation_limit_in_producer_report": false
+  },
+  "live_kv_file": {
+    "logical_bytes": 1207959552,
+    "allocated_file_bytes": 1207959552
+  },
+  "final_phase": "result_ready",
+  "durable_generation": false,
+  "merkle_seal_us": 85453230,
+  "host_budget_bytes": 5368709120,
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+  "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+  "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+  "readout_z": "a8dc45bdc341636853919d679420233a0b5a926ce1f9ff48a773486f912b15d3790bdb2286527c359a1c4acca6a84d2c79ef509dc4143caf9b4bfdaed539fc7d",
+  "output_ids": [
+    88630
+  ],
+  "open_ms": 31628,
+  "execution_ms": 25304856,
+  "metal_dispatches": 29291734,
+  "metal_fallbacks": 0,
+  "cpu_retry": null,
+  "kv_io": {
+    "allocated_file_bytes_at_reservation": 1207959552,
+    "batched_positions": 8191,
+    "disk_reserved_bytes": 1207959552,
+    "host_payload_quote_bytes": 52428800,
+    "prefill_batches": 256,
+    "read_bytes": 155222654976,
+    "read_pages": 599040,
+    "verified_rows": 75792312,
+    "written_bytes": 1207959552,
+    "written_pages": 589824
+  },
+  "process_host_peak_reserved_bytes": 3523695396,
+  "metal_buffer_heap": {
+    "allocations": 3929010,
+    "budget_bytes": 8388608,
+    "gemv_buffer_reuses": 25362729,
+    "peak_allocated_bytes": 4194304,
+    "peak_reserved_bytes": 4194304,
+    "refused": 0,
+    "retained_gemv_heap_bytes": 0
+  },
+  "process_storage_io": {
+    "execution": {
+      "read_bytes": 47246094336,
+      "write_bytes": 1572864
+    },
+    "open": {
+      "read_bytes": 0,
+      "write_bytes": 0
+    }
+  },
+  "authenticated_producer_check": {
+    "planner_sha256": "48bfe11f717f0dd247bb09cfce31e82921c70f3d2e31f648f215a86a0d1eb981",
+    "plan_arguments_after_model": [
+      "8192",
+      "1",
+      "268435456",
+      "metal-gqa",
+      "8388608",
+      "--prefill-batch",
+      "32",
+      "--verify-answer-length",
+      "1",
+      "--authenticate"
+    ],
+    "plan_sha256": "f2c74e3bd09b9a516144d96193b56a48e47e906daf2e2d57836cb25b4ef5fbf6",
+    "instance": {
+      "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+      "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+      "inventory_leaves": 1721967,
+      "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+      "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5"
+    },
+    "original_ticket_hex": "2e766c80b2e4bd4295593ecae8a6eba296c39b79587a833e36b59d0c8ffaa59d",
+    "trace_count": 142084566,
+    "authenticated_plan_compared": true
+  },
+  "independent_panel": {
+    "archive_sha256": "062e43becfcd565cca068b07d66db44fa673d4160171b30808f6322184dea014",
+    "replay_report_sha256": "5e00064d83a4f50dbbde260fd85ee2262ee6daf6f5e61acc81703a6770d501b1",
+    "check": {
+      "authenticated_plan_compared": true,
+      "input_positions": 8192,
+      "answer_count": 1,
+      "stop": "Limit",
+      "processed_positions": 8192,
+      "readout_chunks": 75,
+      "planned_body_tiles": 142084487,
+      "trace_count": 142084566,
+      "roots": [
+        "956be1dce8e2264cb2bb42cc8b9e47bd39a2c7afa5204136eabc8166d6a1301a5fb7417bda04993b1a8a045cd4aa54191cffbf683d172f8cbd8f197af8da1972",
+        "3314b5bd3b03e1ed0404ca5d99f3f9a4e2e8fcb3faeb04b2540de5855c2ff546df2292a47addcc38e895769dda6acd75ffbaea70c335e0b50d8d2620b9ea0753",
+        "ce11a9666fa1f378ef210e19beb7466945c00a795af18827db64b0c41fa8f300cfe63384ac5ff64e8849839f3076184e1d8e9f37e2e206bd2109fd33bb1c9431",
+        "593feb2439e24ca84094dc881ffc3ebf844e52f00e113e16d3b66a891c67e6c0da4cd0208e578f43657584f426e147dec7a97ed2bb767b9419bc5cc95478dfee"
+      ],
+      "ticket_hex": "2e766c80b2e4bd4295593ecae8a6eba296c39b79587a833e36b59d0c8ffaa59d",
+      "streamed_metal_replay": {
+        "host_peak_reserved_bytes": 3523695396,
+        "metal_peak_reserved_bytes": 4194304,
+        "committed_gpu_kernels": 14708418,
+        "kv_read_bytes": 155222654976,
+        "kv_written_bytes": 1207959552,
+        "projection_read_bytes": 1785684557824,
+        "projection_served_from_cache_bytes": 55114664509440
+      },
+      "checked_assignment": {
+        "expected_attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+        "expected_ticket": "2e766c80b2e4bd4295593ecae8a6eba296c39b79587a833e36b59d0c8ffaa59d"
+      },
+      "graph_and_layout_compared_to_plan": true,
+      "full_replay_compared": true,
+      "generation_limit_from_plan": 1,
+      "generation_limit_in_producer_report": false
+    },
+    "execution_ms": 34536297,
+    "host_peak_bytes": 3523695396,
+    "gpu_kernels": 14708418,
+    "archive": "max-input-8192-replay.zip",
+    "cpu_retry": null,
+    "output_ids": [
+      88630
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "reference": "one-position.json",
+  "config": "docs/design/palw/tir/examples/pgm1-runtime.toml",
+  "metal_device_memory": {
+    "allocated_bytes": 393216,
+    "recommended_working_set_bytes": 26800603136,
+    "sampled_peak_bytes": 1441792,
+    "samples": 43
+  },
+  "bounded_heap": {
+    "allocations": 261,
+    "budget_bytes": 1048576,
+    "gemv_buffer_reuses": 8805,
+    "peak_allocated_bytes": 1048576,
+    "peak_reserved_bytes": 1048576,
+    "refused": 0,
+    "retained_gemv_heap_bytes": 0
+  },
+  "timed_commands": 9066,
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "command_timing": {
+    "gpu_time_ns": 452361371,
+    "host_to_shared_copy_bytes": 7570767272,
+    "max_gpu_command_ns": 99875,
+    "p95_gpu_time_upper_ns": 131072,
+    "shared_to_host_copy_bytes": 12425840,
+    "timed_commands": 9066
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "reference": "batched-original.json",
+  "verification_plan": {
+    "answer_length": 1,
+    "execution_host_bytes": 1509693732,
+    "host_shortfall_bytes": 0,
+    "kv_disk_shortfall_bytes": 0,
+    "kv_host_shortfall_bytes": 0,
+    "process_host_bytes": 1576802596,
+    "scratch_file_bytes": 1327104
+  },
+  "retained_process_host_bytes": 1576992548,
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "one_byte_below": {
+    "exit_code": 1,
+    "budget_bytes": 1576802595,
+    "phase": "preflight",
+    "reason": "TIR host budget refused tir-qf1-local: requested 1509693732 bytes, 1509693731 available of 1576802595",
+    "position_committed": 0,
+    "process_host_peak_reserved_bytes": 67108864
+  },
+  "at_budget": {
+    "exit_code": 0,
+    "budget_bytes": 1576802596,
+    "phase": "result_ready",
+    "reason": null,
+    "position_committed": 9,
+    "process_host_peak_reserved_bytes": 1576802596
+  },
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "163143",
+    "67108864",
+    "metal-gqa",
+    "57600",
+    "1327104",
+    "--prefill-batch",
+    "4",
+    "--projection-cache-bytes",
+    "33554432",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--verify-original",
+    "1",
+    "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "--progress-ms",
+    "60000",
+    "--host-budget-bytes",
+    "<budget_bytes>"
+  ],
+  "trace_geometry_checks": [
+    {
+      "input_positions": 1,
+      "plan_generation_limit": 1,
+      "answer_length": 1,
+      "measured_generation_limit": 1,
+      "measured_trace_count": 19862,
+      "expected_trace_leaves": 19862,
+      "body_tiles": 19783,
+      "readout_chunks": 75
+    },
+    {
+      "input_positions": 1,
+      "plan_generation_limit": 1024,
+      "answer_length": 1,
+      "measured_generation_limit": 1,
+      "measured_trace_count": 19862,
+      "expected_trace_leaves": 19862,
+      "body_tiles": 19783,
+      "readout_chunks": 75
+    },
+    {
+      "input_positions": 1,
+      "plan_generation_limit": 1024,
+      "answer_length": 1024,
+      "measured_generation_limit": 1024,
+      "measured_trace_count": 20334597,
+      "expected_trace_leaves": 20334597,
+      "body_tiles": 20257792,
+      "readout_chunks": 75778
+    }
+  ]
+}

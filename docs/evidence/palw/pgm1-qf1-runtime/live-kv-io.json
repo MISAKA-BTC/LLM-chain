@@ -1,0 +1,163 @@
+{
+  "reference": "three-decisions.json",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "3",
+    "32000000",
+    "67108864",
+    "cpu",
+    "25600",
+    "589824",
+    "--verify-original",
+    "3",
+    "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+    "--progress-ms",
+    "100"
+  ],
+  "exit_code": 0,
+  "ticket_hex": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+  "snapshots": [
+    {
+      "phase": "prefill",
+      "position_committed": 0,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 589824,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 589824,
+        "host_payload_quote_bytes": 25600,
+        "prefill_batches": 0,
+        "read_bytes": 0,
+        "read_pages": 0,
+        "verified_rows": 0,
+        "written_bytes": 0,
+        "written_pages": 0
+      }
+    },
+    {
+      "phase": "prefill",
+      "position_committed": 1,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 589824,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 589824,
+        "host_payload_quote_bytes": 25600,
+        "prefill_batches": 0,
+        "read_bytes": 0,
+        "read_pages": 0,
+        "verified_rows": 0,
+        "written_bytes": 147456,
+        "written_pages": 72
+      }
+    },
+    {
+      "phase": "decision",
+      "position_committed": 1,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 589824,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 589824,
+        "host_payload_quote_bytes": 25600,
+        "prefill_batches": 0,
+        "read_bytes": 0,
+        "read_pages": 0,
+        "verified_rows": 0,
+        "written_bytes": 147456,
+        "written_pages": 72
+      }
+    },
+    {
+      "phase": "decision",
+      "position_committed": 2,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 589824,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 589824,
+        "host_payload_quote_bytes": 25600,
+        "prefill_batches": 0,
+        "read_bytes": 147456,
+        "read_pages": 72,
+        "verified_rows": 72,
+        "written_bytes": 294912,
+        "written_pages": 144
+      }
+    },
+    {
+      "phase": "decision",
+      "position_committed": 3,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 589824,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 589824,
+        "host_payload_quote_bytes": 25600,
+        "prefill_batches": 0,
+        "read_bytes": 442368,
+        "read_pages": 144,
+        "verified_rows": 216,
+        "written_bytes": 442368,
+        "written_pages": 216
+      }
+    },
+    {
+      "phase": "decision",
+      "position_committed": 4,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 589824,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 589824,
+        "host_payload_quote_bytes": 25600,
+        "prefill_batches": 0,
+        "read_bytes": 884736,
+        "read_pages": 216,
+        "verified_rows": 432,
+        "written_bytes": 589824,
+        "written_pages": 288
+      }
+    },
+    {
+      "phase": "result_ready",
+      "position_committed": 4,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 589824,
+        "batched_positions": 0,
+        "disk_reserved_bytes": 589824,
+        "host_payload_quote_bytes": 25600,
+        "prefill_batches": 0,
+        "read_bytes": 884736,
+        "read_pages": 216,
+        "verified_rows": 432,
+        "written_bytes": 589824,
+        "written_pages": 288
+      }
+    }
+  ],
+  "host_window_reuse": {
+    "scope": "QF1 8B Original verifier using the 8 MiB shared Metal case in projection-io-plan.json. Compared prior execution of the same input, four roots, Readout, Stop and Ticket. Logical KV reads, writes and checksums matched the previous counters.",
+    "input_ids": [
+      151644,
+      8948,
+      198,
+      40
+    ],
+    "output_ids": [
+      220,
+      66546
+    ],
+    "trace_count": 91752,
+    "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 737280,
+      "batched_positions": 2,
+      "disk_reserved_bytes": 737280,
+      "host_payload_quote_bytes": 32000,
+      "prefill_batches": 1,
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "reused_host_windows": 280,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    }
+  }
+}

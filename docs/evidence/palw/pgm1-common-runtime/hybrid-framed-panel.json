@@ -1,0 +1,165 @@
+{
+  "scope": "Replay of the first historical HEX64 attempt per model using a bounded projection row cache and shared Metal staging, with independently recalculated four roots and Ticket, matching all positions and output IDs. Separate model-free End verified.",
+  "worker_sha256": "1a3c4d20a81a4df2422edb974a6a8d05319402c61fb70c43a78a258b009c2e9e",
+  "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
+  "models": [
+    {
+      "family": "moe",
+      "model_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "output_ids": [
+        148,
+        898,
+        339,
+        1549,
+        148,
+        148,
+        1698,
+        148
+      ],
+      "readout_sha256": "f4dde2510abf295717d5194343323ccd0af8eec697c0f1586cee94f0d310f548",
+      "work": {
+        "codec": "hex64-work-v1",
+        "counts": [
+          81,
+          8,
+          80,
+          89
+        ],
+        "roots": [
+          "d117f9d75394872c318dcb247b30d8f37a3d38b6ea36be91cfa86b40d81f2ab239b9874d0bc4ef52e99f3c56cc175ca00aed64e51ba1518375511528a45b7c29",
+          "a456ebf067e1749dfe2641f029c20afd3e951c4a06b8d0dfce4e3bc0ca84471d52108210b2579c37e86c346cb0860faade0b9fe466de3f05c2278ae13cc95e8a",
+          "6f7c95027aba6c5152e9e5b1983d04fd57e0491a8e1d9646b2d08fd9f58a6dc12ef3066bc437cb21e5f8f46d39da4496a66d624e542aee726361ef0be8c4bd29",
+          "76f6db9b5a71a4b4baf707ddee9afaeea61cf5cadbcbe44329196bce3519973edfacb605402ee0d1db1c17d9d7c6bc5dd6acb63859437aa41bfd8e49f489c669"
+        ],
+        "stop": "LIMIT",
+        "ticket": "4f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d"
+      },
+      "first_token": {
+        "record_elapsed_us": 50205470,
+        "source": "generated",
+        "worker_elapsed_us": 56298031
+      },
+      "weights": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 90859512,
+        "pin_below_bytes": 1048576,
+        "pinned_bytes": 7914872,
+        "projection_cache_bytes": 16776960,
+        "projection_cache_limit_bytes": 16777216,
+        "projection_read_bytes": 1362606080,
+        "projection_served_from_cache_bytes": 1476372480,
+        "resident_routed_bytes": 207360000,
+        "routed_capacity_bytes": 230333320,
+        "routed_evictions": 0,
+        "routed_hits": 4089,
+        "routed_misses": 135,
+        "routed_read_bytes": 207360000,
+        "whole_reads": 0
+      },
+      "metal": {
+        "answered_calls": 8600,
+        "batched_projections": 4224,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "exp_dispatches": 0,
+        "fallback_input_bytes": 0,
+        "gemv_activation_copy_bytes": 14082050,
+        "gemv_aliased_weight_bytes": 1939322880,
+        "gpu_time_ns": 466983519,
+        "history_copy_bytes": 26524584,
+        "history_reused_bytes": 0,
+        "host_to_shared_copy_bytes": 7623787028,
+        "peak_allocated_bytes": 8290304,
+        "peak_reserved_bytes": 8290304,
+        "score_dispatches": 296,
+        "shared_to_host_copy_bytes": 124211760,
+        "shared_weights_requested": true,
+        "timed_commands": 8604,
+        "value_dispatches": 384,
+        "weight_copy_bytes": 7385018370
+      },
+      "end_bytes": 1308
+    },
+    {
+      "family": "dense",
+      "model_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+      "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "output_ids": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ],
+      "readout_sha256": "e72d3259735553af96cff429ae71eff53c75c7f6ffbaa01a649e379a5bd9ffb1",
+      "work": {
+        "codec": "hex64-work-v1",
+        "counts": [
+          102,
+          8,
+          72,
+          110
+        ],
+        "roots": [
+          "4c8fab3bf784e1627c5def0ea5e3f97944e311ce8646b7acc4257371412e2f3786d6361d09b9e431c144264ae9de5c679bd39ad3b1e62b3b7af9398db1aac5ca",
+          "68e29ccff69fb42ad90df36743e4b12d7af80dab5247f36f7cc8694524ee9925897734c290ace85d8d1704aa85d9466dcd35cc36712d8ff0df57e04a7ef19b37",
+          "47203d61f875b22e1b45c6050af08cae557499e49434408decdc73aa9db37840c069485bbd09f6d8a18853a8733fd97858e092feb77949b83c659ebc6bee5a82",
+          "608829e7f97429b91f6077d89f5cb17e071020a5f648b90dfb81c1583dec5efcb4a6faaaf6d5e56d01c61f4558d58e85fd659e33181340c8e99b21adaf3973e3"
+        ],
+        "stop": "EOS",
+        "ticket": "26d06b9e23f7edd2c7f454947183e557218a735c236520b961c1bac6c59047ed"
+      },
+      "first_token": {
+        "record_elapsed_us": 192914102,
+        "source": "generated",
+        "worker_elapsed_us": 198811358
+      },
+      "weights": {
+        "budget_bytes": 134217728,
+        "floor_bytes": 74112822,
+        "pin_below_bytes": 1048576,
+        "pinned_bytes": 74111286,
+        "projection_cache_bytes": 16777152,
+        "projection_cache_limit_bytes": 16777216,
+        "projection_read_bytes": 9743637312,
+        "projection_served_from_cache_bytes": 1828709568,
+        "resident_routed_bytes": 0,
+        "routed_capacity_bytes": 42444554,
+        "routed_evictions": 0,
+        "routed_hits": 0,
+        "routed_misses": 0,
+        "routed_read_bytes": 0,
+        "whole_reads": 0
+      },
+      "metal": {
+        "answered_calls": 26179,
+        "batched_projections": 0,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "exp_dispatches": 0,
+        "fallback_input_bytes": 0,
+        "gemv_activation_copy_bytes": 32649730,
+        "gemv_aliased_weight_bytes": 9743637312,
+        "gpu_time_ns": 516609456,
+        "history_copy_bytes": 101353128,
+        "history_reused_bytes": 0,
+        "host_to_shared_copy_bytes": 1969297180,
+        "peak_allocated_bytes": 901120,
+        "peak_reserved_bytes": 901120,
+        "score_dispatches": 1590,
+        "shared_to_host_copy_bytes": 152442560,
+        "shared_weights_requested": true,
+        "timed_commands": 26183,
+        "value_dispatches": 1590,
+        "weight_copy_bytes": 1828711618
+      },
+      "end_bytes": 1520
+    }
+  ]
+}

@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
     palw_tb1::qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalCarrier},
     palw_tir_class_v1::PalwTirClassV1,
 };
-use misaka_palw_tir_exec::node::qf1::LocalTrace;
+use misaka_palw_tir_exec::node::qf1::{LocalTrace, RetainedOriginal, RetainedTrace};
 
 pub const LOCAL_ORIGINAL_DOMAIN: &[u8] = b"MISAKA/private/QF1/local-original-signature/v1";
 
@@ -29,6 +29,20 @@ pub(super) fn read_published_qf1_original(
     decode_published_qf1_original(&source)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Qf1AwardPreparationError {
+    #[error("QF1 claim {claim} on {parent} did not meet its signed EXEC target")]
+    TicketLost { claim: Hash64, parent: Hash64 },
+    #[error("QF1 claim {claim} on {parent} has already settled this work")]
+    WorkAlreadyConsumed { claim: Hash64, parent: Hash64 },
+}
+
+impl From<Qf1AwardPreparationError> for io::Error {
+    fn from(error: Qf1AwardPreparationError) -> Self {
+        Self::new(io::ErrorKind::InvalidData, error)
+    }
+}
+
 /// The envelope, target evaluation and numerical work identity on a
 /// candidate branch. Independent replay and Gate C precede reward authority.
 pub struct BranchQf1Execution {
@@ -40,6 +54,7 @@ pub struct BranchQf1Execution {
     original: Hash64,
     original_block: Hash64,
     work: Hash64,
+    trace_root: TreeRoot,
     attempt: [u8; 32],
     ticket: [u8; 32],
     ticket_meets_target: bool,
@@ -94,17 +109,28 @@ impl PanelApprovedQf1Execution {
             close_daa: close.daa_score,
             quote,
         };
-        reference.check_execution_slot(execution.original, execution.attempt, &slot).map_err(invalid)?;
-        reference.check_parent_reservation(parent, daa).map_err(invalid)?;
-        reference.check_parent_unspent(parent).map_err(invalid)?;
+        reference
+            .check_execution_slot(execution.original, execution.attempt, &slot)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        reference.check_parent_reservation(parent, daa).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        reference.check_parent_unspent(parent).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if parent.private_moe2_work_claim(&execution.work).is_some() {
-            return Err(invalid("private MOE2 work has already settled on this branch"));
+            return Err(Qf1AwardPreparationError::WorkAlreadyConsumed { claim: execution.original, parent: execution.parent }.into());
         }
         Ok(slot)
     }
 }
 
 impl BranchQf1Execution {
+    /// Open local material against the owner's Original authenticated on this branch.
+    pub fn retained_trace(&self, generation: &std::path::Path) -> io::Result<RetainedTrace> {
+        RetainedTrace::open(generation, self.trace_root)
+    }
+
+    pub fn retained_original(&self, generation: &std::path::Path) -> io::Result<RetainedOriginal> {
+        RetainedOriginal::open(generation, self.trace_root, self.ticket)
+    }
+
     pub fn parent(&self) -> Hash64 {
         self.parent
     }
@@ -240,7 +266,7 @@ impl BranchExecInput<'_> {
         }
         let execution = self.read_published_qf1_execution(native, approval.original_block(), approval.original(), work)?;
         if !execution.ticket_meets_target() {
-            return Err(invalid("PANEL Original does not meet its signed EXEC target"));
+            return Err(Qf1AwardPreparationError::TicketLost { claim: execution.original, parent: self.parent }.into());
         }
         Ok(PanelApprovedQf1Execution { execution, approval })
     }
@@ -306,6 +332,8 @@ impl BranchExecInput<'_> {
             original,
             original_block: block,
             work,
+            trace_root: TreeRoot::from_claimed_digest(*input.attempt(), TreeKind::Trace, body.counts[3], body.roots[3].as_bytes())
+                .map_err(invalid)?,
             attempt: *input.attempt(),
             ticket: body.ticket,
             ticket_meets_target: input.terms.threshold()?.admits_ticket_be(&body.ticket),
@@ -352,6 +380,13 @@ impl LocalOriginal<'_, '_> {
     pub fn trace(&self) -> &LocalTrace {
         &self.trace
     }
+    pub(super) fn retained_material(&self) -> io::Result<Option<RetainedOriginal>> {
+        self.trace
+            .retained_generation
+            .as_deref()
+            .map(|path| RetainedOriginal::open(path, self.trace.roots[3], self.trace.ticket))
+            .transpose()
+    }
     pub fn body(&self) -> LocalOriginalBody {
         LocalOriginalBody::from_trace(&self.trace)
     }
@@ -385,6 +420,11 @@ impl DerivedExecInput<'_> {
     }
 
     pub(super) fn verify_original_body(&self, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<Hash64> {
+        self.checked_qf1_roots(body)?;
+        self.verify_original_signature(body, sig)
+    }
+
+    pub(super) fn checked_qf1_roots(&self, body: &LocalOriginalBody) -> io::Result<[TreeRoot; 4]> {
         self.terms.qf1.ok_or_else(|| invalid("registration has no QF1 frame"))?.admitted()?;
         let [x, t, z, records] = body.counts;
         if x != self.tokens.len() as u64
@@ -398,12 +438,7 @@ impl DerivedExecInput<'_> {
         let claimed = |kind, idx: usize| {
             TreeRoot::from_claimed_digest(self.attempt, kind, body.counts[idx], body.roots[idx].as_bytes()).map_err(invalid)
         };
-        let mut x_tree =
-            kaspa_consensus_core::palw_qf1::TreeBuilder::new(self.attempt, TreeKind::Input, x, x, None).map_err(invalid)?;
-        for id in &self.tokens {
-            x_tree.push(&id.to_le_bytes()).map_err(invalid)?;
-        }
-        let rx = x_tree.finish().map_err(invalid)?.0;
+        let rx = misaka_palw_tir_exec::node::qf1::input_root(self.attempt, &self.tokens).map_err(invalid)?;
         if rx.digest != body.roots[0].as_bytes() {
             return Err(invalid("local Original differs from derived EXEC input"));
         }
@@ -411,7 +446,7 @@ impl DerivedExecInput<'_> {
         if ticket(roots.each_ref()).map_err(invalid)? != body.ticket {
             return Err(invalid("local Original ticket mismatch"));
         }
-        self.verify_original_signature(body, sig)
+        Ok(roots)
     }
 
     pub(super) fn verify_original_signature(&self, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<Hash64> {

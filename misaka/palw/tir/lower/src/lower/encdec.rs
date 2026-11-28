@@ -985,7 +985,7 @@ fn lin_f(x: &[f64], w: &[f64], b: Option<&[f64]>, out: usize) -> Vec<f64> {
 /// One stack's parameter reader.
 struct P<'a> {
     hl: &'a HlProgram,
-    params: &'a ParamStore,
+    params: &'a ParamStore<'a>,
     s: &'a EncDecSpec,
 }
 

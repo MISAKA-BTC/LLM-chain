@@ -19,10 +19,12 @@
 //! row, nothing mapped — and a default under the floor leaves it on the page cache, mapped as
 //! before. [`tir_residency_stats_of`] is a holding's numbers, for the node's load and draw lines.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use kaspa_consensus_core::palw_backend::PalwExecutionBackendV1;
+use kaspa_consensus_core::palw_improve_composite_v1::PalwTirCompositeRefV1;
 use kaspa_consensus_core::palw_mode_v2::PalwCourtParamsV2;
 use kaspa_consensus_core::palw_tir_attempt_v1::palw_tir_attempt_canonical_v1;
 use kaspa_hashes::Hash64;
@@ -30,6 +32,125 @@ use misaka_palw_tir_exec::node::TirArtifactV1;
 
 use crate::lineage::{PalwClassEntryV1, PalwLoadedArtifactV1, PalwModelLineageV1, PalwTirClassEntryV1, PalwWeightResidencyV1};
 use misaka_palw_tir_exec::node::{TirResidencyDeclinedV1, TirResidencyPolicyV1, TirResidencyStatsV1};
+
+pub use misaka_palw_tir_exec::fused::metal::set_metal_buffer_budget;
+
+/// Configure the physical backend once, before model loading and resource quotation.
+pub fn select_standalone_backend(name: &str) -> Result<bool, String> {
+    let metal = match name {
+        "cpu" => false,
+        "metal" | "metal-gqa" => true,
+        _ => return Err("backend must be cpu, metal or metal-gqa".into()),
+    };
+    set_tir_metal_v1(metal)?;
+    misaka_palw_tir_exec::fused::metal::set_metal_scores_enabled(name == "metal-gqa");
+    Ok(metal)
+}
+
+/// Resolve the local physical backend before quotation. The initial automatic
+/// policy stays on CPU pending device/profile performance and duty-deadline
+/// qualification. A device allowance alone does not qualify a profile.
+pub fn select_budgeted_standalone_backend(
+    name: &str, host: Option<std::num::NonZeroU64>, heap: Option<u64>,
+) -> Result<bool, String> {
+    if heap == Some(0) {
+        return Err("device heap budget must be positive".into());
+    }
+    if host.zip(heap).is_some_and(|(host, heap)| heap > host.get()) {
+        return Err("shared Metal heap exceeds the process host budget".into());
+    }
+    let name = match name {
+        "cpu" if heap.is_some() => return Err("CPU backend cannot use a device budget".into()),
+        "auto" => "cpu",
+        explicit => explicit,
+    };
+    select_standalone_backend(name)
+}
+
+/// Select weight placement before touching the artifact. A zero cache requests
+/// row streaming; the weight budget includes any projection cache.
+pub fn standalone_weight_policy(
+    budget: Option<u64>, cache: Option<u64>, batch: u32, host: Option<std::num::NonZeroU64>,
+) -> Result<TirResidencyPolicyV1, String> {
+    use TirResidencyPolicyV1::*;
+    if host.zip(budget).is_some_and(|(host, weight)| weight > host.get()) {
+        return Err("weight budget exceeds host budget".into());
+    }
+    if batch == 0 {
+        return Err("prefill batch size must be positive".into());
+    }
+    Ok(match (budget, cache) {
+        (Some(0), _) => return Err("weight budget must be positive".into()),
+        (None, Some(_)) => return Err("projection cache requires a weight budget".into()),
+        (None, None) => PageCache,
+        (Some(n), Some(0)) => StreamedBytes(n),
+        (Some(n), limit) if batch > 1 => LayerCachedBytes { budget_bytes: n, cache_bytes: limit.unwrap_or(n) },
+        (Some(n), Some(limit)) => HybridBytes { budget_bytes: n, cache_bytes: limit },
+        (Some(n), None) => StreamedBytes(n),
+    })
+}
+
+/// Install standalone process limits before the first model opens. When Metal
+/// shares a host budget, default to the 1 MiB tiled heap exercised on QF1.
+pub fn standalone_memory_limits(
+    host: Option<std::num::NonZeroU64>,
+    metal: bool,
+    heap: Option<u64>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    standalone_memory_limits_with_pool(host, metal, heap, None)
+}
+
+/// Optionally share placement and execution reservations with cooperating standalone processes.
+pub fn standalone_memory_limits_with_pool(
+    host: Option<std::num::NonZeroU64>,
+    metal: bool,
+    heap: Option<u64>,
+    directory: Option<&std::path::Path>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    standalone_memory_limits_with_pool_check(host, metal, heap, directory, None)
+}
+
+/// Single-job workers can interrupt shared-ledger waits during loading and execution.
+pub fn standalone_memory_limits_with_pool_check(
+    host: Option<std::num::NonZeroU64>,
+    metal: bool,
+    heap: Option<u64>,
+    directory: Option<&std::path::Path>,
+    check: Option<misaka_palw_tir_exec::node::memory::AdmissionCheck>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    standalone_memory_limits_with_admission(host, metal, heap, directory, check, None)
+}
+
+/// Install a local scheduling class and fixed reserve bands in the shared host ledger.
+pub fn standalone_memory_limits_with_admission(
+    host: Option<std::num::NonZeroU64>, metal: bool, heap: Option<u64>, directory: Option<&std::path::Path>,
+    check: Option<misaka_palw_tir_exec::node::memory::AdmissionCheck>,
+    admission: Option<misaka_palw_tir_exec::node::memory::SharedHostAdmission>,
+) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
+    if admission.is_some() && directory.is_none() {
+        return Err("priority reserves require a shared host pool directory".into());
+    }
+    if directory.is_some() && host.is_none() {
+        return Err("shared host pool requires a host budget".into());
+    }
+    if !metal && heap.is_some() {
+        return Err("Metal buffer budget requires the metal backend".into());
+    }
+    if metal {
+        if let Some(bytes) = heap.or_else(|| host.map(|cap| cap.get().min(1 << 20))) {
+            if host.is_some_and(|cap| bytes > cap.get()) {
+                return Err("shared Metal heap exceeds the process host budget".into());
+            }
+            set_metal_buffer_budget(bytes)?;
+        }
+    }
+    use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
+    host.map(|cap| match directory {
+        Some(dir) => ProcessMemoryBudget::install_shared_admission(cap, dir, check, admission),
+        None => ProcessMemoryBudget::install(cap),
+    })
+    .transpose()
+}
 
 pub use misaka_palw_tir_exec::node::tir_full_tree_storage_need_v1;
 /// RFC-0006: a shard-only holder's fetch (D-S6).
@@ -65,6 +186,7 @@ pub fn tir_residency_policy_v1(residency: PalwWeightResidencyV1) -> TirResidency
     match residency {
         PalwWeightResidencyV1::PageCache => TirResidencyPolicyV1::PageCache,
         PalwWeightResidencyV1::Bytes(b) => TirResidencyPolicyV1::Bytes(b),
+        PalwWeightResidencyV1::BytesWithTirProjectionTiles(b) => TirResidencyPolicyV1::StreamedBytes(b),
         PalwWeightResidencyV1::FifthOfTheWeights => TirResidencyPolicyV1::FifthOfTheWeights,
         PalwWeightResidencyV1::FifthWithin(spare) => TirResidencyPolicyV1::FifthWithin(spare),
     }
@@ -174,8 +296,7 @@ impl TirLineageV1 {
     /// parent's root is the one this lineage derived when it loaded the parent); and the class is the
     /// candidate's, over the composite root.
     pub fn open_composite_entry(&self, path: &Path) -> Result<PalwTirClassEntryV1, String> {
-        let header = misaka_palw_tir_artifact::peek_section_header_v1(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let r = crate::tir_composite::tir_composite_ref_of_meta_v1(&header.meta).map_err(|e| format!("{}: {e}", path.display()))?;
+        let r = crate::tir_composite::read_section_reference(path)?;
         let parent = self
             .held
             .read()
@@ -190,15 +311,20 @@ impl TirLineageV1 {
                     r.parent_class
                 )
             })?;
-        Self::open_composite_over(&parent, path)
+        Self::open_referenced_section(&parent, path, &r)
     }
 
     /// **A composite candidate's section over a parent entry the caller holds** — the body of
     /// [`Self::open_composite_entry`], for a node that already holds its parent's entry (from any loader:
     /// the process-wide cache hands one out) and prefetches the section at run time.
     pub fn open_composite_over(parent: &PalwTirClassEntryV1, path: &Path) -> Result<PalwTirClassEntryV1, String> {
-        let header = misaka_palw_tir_artifact::peek_section_header_v1(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let r = crate::tir_composite::tir_composite_ref_of_meta_v1(&header.meta).map_err(|e| format!("{}: {e}", path.display()))?;
+        let r = crate::tir_composite::read_section_reference(path)?;
+        Self::open_referenced_section(parent, path, &r)
+    }
+
+    fn open_referenced_section(
+        parent: &PalwTirClassEntryV1, path: &Path, r: &PalwTirCompositeRefV1,
+    ) -> Result<PalwTirClassEntryV1, String> {
         if parent.artifact.composite_ref().is_some() || parent.artifact_root != r.parent_root || parent.class_id() != r.parent_class {
             return Err(format!(
                 "{}: its parent is class {} under root {}, not the held class {} under root {}",
@@ -211,7 +337,12 @@ impl TirLineageV1 {
         }
         // Over the held parent's own artifact: its residency's store when it has one (one store per
         // parent root, shared by every candidate), its file mapped again when the page cache decides.
-        let artifact = Arc::new(TirArtifactV1::open_composite_over(&parent.artifact, path, &r)?);
+        let artifact = Arc::new(TirArtifactV1::open_composite_over(&parent.artifact, path, r)?);
+        let loaded_reference = crate::tir_composite::tir_composite_ref_of_meta_v1(&artifact.header().meta)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if loaded_reference != *r {
+            return Err(format!("{}: the opened section names a different composite reference", path.display()));
+        }
         let class = artifact.class().map_err(|e| format!("{}: {e}", path.display()))?;
         let canonical_job = palw_tir_attempt_canonical_v1(&class).ok_or_else(|| {
             format!("{}: a context of {} positions is too narrow for a canonical job", path.display(), class.layout.max_context)
@@ -308,9 +439,14 @@ impl PalwModelLineageV1 for TirLineageV1 {
     /// this lineage's. A section is opened over its held parent ([`Self::open_composite_entry`]),
     /// sharing the parent's residency when it has one.
     fn load(&self, path: &Path, residency: PalwWeightResidencyV1) -> Result<PalwLoadedArtifactV1, String> {
-        let entry = match misaka_palw_tir_artifact::peek_section_header_v1(path) {
-            Ok(_) => self.open_composite_entry(path)?,
-            Err(_) => Self::open_entry_with(path, tir_residency_policy_v1(residency))?,
+        let mut magic = [0u8; 8];
+        misaka_palw_tir_artifact::open_artifact_file(path)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .map_err(|error| format!("{}: cannot read artifact type: {error}", path.display()))?;
+        let entry = if &magic == misaka_palw_tir_artifact::PALW_TIR_SECTION_MAGIC_V1 {
+            self.open_composite_entry(path)?
+        } else {
+            Self::open_entry_with(path, tir_residency_policy_v1(residency))?
         };
         {
             let mut held = self.held.write().expect("the held list is never poisoned");
@@ -712,6 +848,24 @@ mod tests {
         terms.registered_artifact_roots.push(entry.artifact_root);
         assert!(tir_registration_candidate_v1(&holdings, &terms, None).unwrap_err().contains("already registered"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_reports_the_error_for_the_declared_artifact_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("candidate");
+        let lineage = TirLineageV1::new();
+        for (bytes, diagnostic) in [
+            (&b"PALWTIRS"[..], "expected a PALWTIRS section header"),
+            (&b"PALWTIRS\x01\x00\x10\x00\x00\x00"[..], "a header of 16 bytes"),
+            (&b"PALWTIR1"[..], "not a PALWTIR1 container"),
+            (&b"PALW"[..], "cannot read artifact type"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let error = lineage.load(&path, PalwWeightResidencyV1::PageCache).err().expect("invalid artifact");
+            assert!(error.contains(diagnostic) && error.contains(path.to_str().unwrap()), "{error}");
+        }
+        assert!(lineage.tir_classes().is_empty());
     }
 
     /// The battery refuses what the IR admission gate would: a checkpoint interval past the

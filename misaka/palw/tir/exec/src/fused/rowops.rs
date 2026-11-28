@@ -131,7 +131,7 @@ impl FusedKernelV1 for L2UnitQ15 {
         let n = *io.out_shape.last().unwrap_or(&1);
         if super::metal::metal_enabled() {
             let x = values(&io.holes[0]);
-            if let Some(mut out) = super::metal::unit_rows(0, &x, n, 0) {
+            if let Some(mut out) = super::metal::unit_rows(0, &x, n, 0).transpose()? {
                 store(&mut out, io.out, io.out_store, io.fault, 32767);
                 return Ok(());
             }
@@ -195,7 +195,7 @@ impl FusedKernelV1 for RmsUnitQ24 {
         let n = *io.out_shape.last().unwrap_or(&1);
         if super::metal::metal_enabled() {
             let x = values(&io.holes[0]);
-            if let Some(mut out) = super::metal::unit_rows(1, &x, n, eps) {
+            if let Some(mut out) = super::metal::unit_rows(1, &x, n, eps).transpose()? {
                 store(&mut out, io.out, io.out_store, io.fault, i32::MAX as i128);
                 return Ok(());
             }
@@ -278,7 +278,7 @@ impl FusedKernelV1 for RmsNormWideQ36 {
         let n = *io.out_shape.last().unwrap_or(&1);
         if super::metal::metal_enabled() {
             let x = values(&io.holes[0]);
-            if let Some(mut out) = super::metal::rms_wide_rows(&x, n, eps) {
+            if let Some(mut out) = super::metal::rms_wide_rows(&x, n, eps).transpose()? {
                 store(&mut out, io.out, io.out_store, io.fault, i32::MAX as i128);
                 return Ok(());
             }

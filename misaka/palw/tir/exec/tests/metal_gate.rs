@@ -128,6 +128,8 @@ fn the_metal_unit_row_kernels_are_the_reference() {
         eprintln!("no Metal device: skipped");
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    misaka_palw_tir_exec::fused::metal::set_metal_buffer_budget(256 << 10).unwrap();
     set_metal_min_elems(0);
     let eps = [0i128, 1, 1 << 20, 1 << 40, i64::MAX as i128, -5];
     let cases: Vec<(u8, i128)> = (0..3u8).flat_map(|m| eps.iter().map(move |e| (m, *e))).collect();
@@ -154,6 +156,8 @@ fn the_metal_wide_rms_and_gdn_step_are_the_reference() {
         eprintln!("no Metal device: skipped");
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    misaka_palw_tir_exec::fused::metal::set_metal_buffer_budget(256 << 10).unwrap();
     set_metal_min_elems(0);
     let eps = [0i128, 1, 1 << 20, 1 << 40, i64::MAX as i128, -5];
     let cases: Vec<(u8, i128)> = (0..3u8).flat_map(|m| eps.iter().map(move |e| (m, *e))).collect();

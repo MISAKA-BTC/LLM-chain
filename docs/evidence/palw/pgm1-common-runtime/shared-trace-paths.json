@@ -1,0 +1,26 @@
+{
+  "scope": "Single trained SmolLM2-135M HEX64 attempt, same-position Panel tile export at maximum CLI draw on M1 Max. Both workers authenticate each exported tile against the replayed position root.",
+  "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+  "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+  "input_tokens": 102,
+  "output_ids": [
+    504,
+    3575,
+    282,
+    4649,
+    314,
+    7042,
+    30,
+    2
+  ],
+  "position": 0,
+  "position_tiles": 5826,
+  "position_root": "d29563191b90f9d76d2daffdf575614ee5f3bd3516a43b1d9347560b2d02c5c47d4c0581524b0ea8dc1663b15d3509f22e133b8c9603a414acbc4a352cca8c54",
+  "requested_tiles": 513,
+  "request_order": "floor(i * position_tiles / 513) for i from 512 down to 0",
+  "identical_openings_sha256_sorted_compact_json": "42c572d914dfa41c3b02a31279b437990ad373d3f03e349a7bb1d4a534f13b9d",
+  "identical_records_sha256_sorted_compact_json": "10087262ead295b017d567dc7b1057cc5fb167d733ea83dbc39e169df051526a",
+  "baseline_runtime_sha256": "219416ed74a64e60dce07d18e49acf7d0c57a8b1c0511c14abbd88c4fb3ff8e4",
+  "runtime_sha256": "b1537fbb84326258dc228c3881652b5839222ce864b3bf0eba619c08c1aea7ef"
+}

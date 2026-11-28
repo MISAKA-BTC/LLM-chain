@@ -1,0 +1,175 @@
+{
+  "job": "31313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131",
+  "attempt": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "context_digest": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b",
+  "ticket_hex": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+  "trace_count": 19862,
+  "roots": [
+    "3423f0d9561c7a30e0ebba7e383d4090cd8bbbb180a499cba82af06b3fcea04f61a89676e0c59e76c6d882fa41e01691c90c2a89064bb2e94e26e5ab94f77db3",
+    "fb0190c65ef1df36af4679165e97b12a0795f7e9eb4c1934478bbff07b4f90d72c8123a886bf0dd078c6ccf4a4641c31dca3ba404999d11033d186d9c492577a",
+    "dcf3b471b99ec7aca41c18332d5c72c273d1fa054dd7751f2613db256830db4027ed96aba1a28675cb24c37d893650ac7b0df2b04d618c1195ec951c3e8e5169",
+    "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12"
+  ],
+  "output_ids": [
+    101902
+  ],
+  "readout_z": "7396ec964142b5fde93a75e6d3d6cf5e97a84b33936121bb1d1f308d1ce98afe84c688db035c4a798e3d385621c4811129b60b86441fcac56f05f56a9d877adc",
+  "stop": "Limit",
+  "changed_context_phase": "compare_original",
+  "input_ids": [
+    151644
+  ],
+  "scope": "Fixed-scale QF1 8B, one prediction on Metal. Independent verifier with the same local trace context reproduced all four roots and Ticket.",
+  "legacy_default_ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "changed_context_digest": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+  "changed_context_error": "complete replay differs from external Original ticket",
+  "retained_handoff": {
+    "input_positions": 1,
+    "generation_limit": 1,
+    "trace_init_bytes": 235,
+    "trace_init_sha256": "a4039ff5464954a17960238b3811e3dde536eb4777d4fde2900656428727cedc",
+    "retained_bytes": {
+      "allocated_bytes_after_seal": 6053888,
+      "logical_bytes": 6000352
+    },
+    "producer_gpu_kernels": 1841,
+    "cpu_replay_gpu_kernels": 0,
+    "cpu_verified_ticket_hex": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "terminal_relations": {
+      "end": "ChallengeNotEstablished",
+      "scope": "local_qf1_terminal_relations",
+      "stop": "ChallengeNotEstablished"
+    },
+    "scope": "Retained Metal producer followed by independent CPU replay. The verifier supplied the job ID and external claim identity, opened TRACE leaf 0 for the context and limit, and exported the Input and Answer trees from the generation. All output IDs, Stop, Readout, four roots and Ticket matched."
+  },
+  "installed_binary_handoff": {
+    "binary": "palw-qf1-runtime",
+    "input_positions": 1,
+    "generation_limit": 1,
+    "producer_gpu_kernels": 1841,
+    "cpu_replay_gpu_kernels": 0,
+    "terminal_relations": {
+      "end": "ChallengeNotEstablished",
+      "scope": "local_qf1_terminal_relations",
+      "stop": "ChallengeNotEstablished"
+    },
+    "refusals": {
+      "ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }",
+      "count": "Error: Custom { kind: Other, error: \"QF1 retained generation identity mismatch\" }",
+      "root": "Error: Custom { kind: Other, error: \"QF1 retained generation identity mismatch\" }",
+      "attempt": "Error: Custom { kind: Other, error: \"QF1 retained generation identity mismatch\" }",
+      "deadline": "Error: \"QF1 execution deadline exceeded\""
+    },
+    "trace_count": 19862,
+    "ticket": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "compared": [
+      "output_ids",
+      "stop",
+      "readout_z",
+      "roots",
+      "ticket"
+    ],
+    "standalone_fixed_target_checks": [
+      {
+        "fixed_target_be": "008143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+        "ticket_meets_target": false
+      },
+      {
+        "fixed_target_be": "008143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d14",
+        "ticket_meets_target": true
+      }
+    ],
+    "bound_worker": {
+      "compared": [
+        "descriptor",
+        "inventory",
+        "class",
+        "tokenizer",
+        "input_root"
+      ],
+      "refusals": {
+        "input": "Error: \"worker input differs from derived EXEC tokens\"",
+        "descriptor": "Error: \"worker artifact differs from registered EXEC model identity\""
+      },
+      "matching_ticket_hex": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+      "trace_count": 19862,
+      "committed_gpu_kernels": 1841,
+      "registered_fields": {
+        "local_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+        "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+        "class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+        "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5"
+      },
+      "compact_response_bytes": 683,
+      "compact_response": {
+        "counts": [
+          1,
+          1,
+          1,
+          19862
+        ],
+        "roots": [
+          "3423f0d9561c7a30e0ebba7e383d4090cd8bbbb180a499cba82af06b3fcea04f61a89676e0c59e76c6d882fa41e01691c90c2a89064bb2e94e26e5ab94f77db3",
+          "fb0190c65ef1df36af4679165e97b12a0795f7e9eb4c1934478bbff07b4f90d72c8123a886bf0dd078c6ccf4a4641c31dca3ba404999d11033d186d9c492577a",
+          "dcf3b471b99ec7aca41c18332d5c72c273d1fa054dd7751f2613db256830db4027ed96aba1a28675cb24c37d893650ac7b0df2b04d618c1195ec951c3e8e5169",
+          "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12"
+        ],
+        "ticket": [
+          129,
+          67,
+          131,
+          111,
+          199,
+          114,
+          52,
+          222,
+          138,
+          103,
+          48,
+          227,
+          100,
+          56,
+          92,
+          4,
+          68,
+          243,
+          206,
+          220,
+          18,
+          243,
+          92,
+          82,
+          142,
+          10,
+          231,
+          113,
+          69,
+          123,
+          45,
+          19
+        ]
+      },
+      "scope": "Standalone real 8B worker with reference EXEC fields. Native selected-history checks are exercised separately.",
+      "supervision_test": "supervised_worker_replays_reference_original",
+      "supervised_response_matches_all_counts_roots_and_ticket": true,
+      "retained_producer_replay": {
+        "worker_binary": "target/debug/examples/qf1-8b-artifact",
+        "sha256": "4952000e9896d79c4305fd7053fb07e60f06d8c59008283f46eceee03349fefe",
+        "retention_budget_bytes": 8388608,
+        "test": "tb1_exposure::exec_input::worker::tests::supervised_worker_replays_reference_original",
+        "result": "passed",
+        "child_processes": 2,
+        "generation_limit": 1,
+        "input_positions": 1,
+        "compared": "Producer and independent replay returned all four counts, all four roots, and Ticket equal to compact_response.",
+        "archive_checks": [
+          "matching Init",
+          "wrong context rejected",
+          "wrong descriptor rejected",
+          "wrong limit rejected",
+          "Stop and End both ChallengeNotEstablished"
+        ]
+      }
+    }
+  }
+}

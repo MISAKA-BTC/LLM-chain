@@ -1,0 +1,128 @@
+{
+  "max_new_tokens": 8,
+  "eos": 2,
+  "attempts_per_case": 2,
+  "models": [
+    {
+      "id": "dense-360m",
+      "source": "HuggingFaceTB/SmolLM2-360M-Instruct",
+      "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+      "tokenizer_revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+      "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+      "config_sha256": "224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee",
+      "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+      "spec": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+      "frame": {
+        "hex_digits": [
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86
+        ],
+        "middle": [
+          198,
+          34760,
+          260,
+          3775,
+          347,
+          11566,
+          30,
+          19842,
+          260,
+          2914,
+          30,
+          198,
+          2,
+          198,
+          1,
+          4093,
+          198
+        ],
+        "prefix": [
+          1,
+          9690,
+          198,
+          64,
+          3206,
+          71,
+          3775,
+          42,
+          216
+        ],
+        "suffix": [
+          2,
+          198,
+          1,
+          520,
+          9531,
+          198
+        ]
+      },
+      "cases": [
+        {
+          "id": "capital",
+          "question": "Name the capital of France.",
+          "accepted": [
+            "Paris",
+            "The capital of France is Paris",
+            "Paris is the capital of France"
+          ]
+        },
+        {
+          "id": "addition",
+          "question": "What is two plus three?",
+          "accepted": [
+            "5",
+            "five",
+            "two plus three is five",
+            "2 + 3 = 5",
+            "the answer is five",
+            "the answer is 5"
+          ]
+        },
+        {
+          "id": "opposite",
+          "question": "What is the opposite of hot?",
+          "accepted": [
+            "cold",
+            "the opposite of hot is cold"
+          ]
+        }
+      ],
+      "source_files": [
+        {
+          "path": "config.json",
+          "bytes": 846,
+          "sha256": "224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee"
+        },
+        {
+          "path": "model-00001-of-00002.safetensors",
+          "bytes": 409022408,
+          "sha256": "072ef15e40188d9799ea6862c191f4974c23f1bbed45b130ed4d38cb249f635f"
+        },
+        {
+          "path": "model-00002-of-00002.safetensors",
+          "bytes": 314652368,
+          "sha256": "df6d4f1b953baf5d4b8acb6f18af211a4a87d6daf792024355c920044d29019a"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "bytes": 22092,
+          "sha256": "ae4f6d77e648e76b8be7cff5a60bebed0a4430f3bbe8c60c06df874484980942"
+        }
+      ]
+    }
+  ]
+}

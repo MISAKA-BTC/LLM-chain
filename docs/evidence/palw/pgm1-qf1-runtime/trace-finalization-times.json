@@ -1,0 +1,83 @@
+{
+  "reference": "one-position.json#common",
+  "input_ids": [
+    151644
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "generation_limit": 1,
+  "leaf_cap": 32000000,
+  "weight_budget_bytes": 67108864,
+  "metal_heap_bytes": 1048576,
+  "kv_host_bytes": 6400,
+  "kv_disk_bytes": 147456,
+  "original": {
+    "body_replay_us": 57035,
+    "merkle_seal_us": 21163,
+    "publish_us": 84825,
+    "trace_count": 19862,
+    "complete_replay": false,
+    "execution_ms": 4560
+  },
+  "verifier": {
+    "body_replay_us": null,
+    "merkle_seal_us": 9229,
+    "publish_us": null,
+    "trace_count": 19862,
+    "complete_replay": true,
+    "execution_ms": 6031
+  },
+  "measurement": "Single local runs on Apple M1 Max. Monotonic wall times, OS-managed cache. Each compared with the pinned CPU roots, output and ticket. No throughput comparison.",
+  "producer_body_index": {
+    "scope": "Four-token, one-input, root-only real 8B Metal Original, with 1ms progress interval. Independently compared full CPU replay to all four producer roots, ticket, outputs, stop and Readout.",
+    "events": [
+      {
+        "phase": "trace_records",
+        "records_indexed": 0,
+        "records_total": 79137
+      },
+      {
+        "phase": "trace_records",
+        "records_indexed": 65536,
+        "records_total": 79137
+      },
+      {
+        "phase": "merkle_seal",
+        "records_indexed": 79137,
+        "records_total": 79137
+      },
+      {
+        "phase": "result_ready",
+        "records_indexed": 79137,
+        "records_total": 79137
+      }
+    ],
+    "trace_count": 79436,
+    "body_replay_us": 102780,
+    "output_ids": [
+      101902,
+      100003,
+      3952,
+      124940
+    ],
+    "ticket_hex": "59edf0f3af80e7c9acc76485f9b2572c7491bce04f2060a40fe2fec4100d4d1e"
+  },
+  "padding_progress_9_token_original": {
+    "trace_count": 158614,
+    "padding": 103530,
+    "observed": [
+      0,
+      65536,
+      103530
+    ],
+    "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "retained": true,
+    "merkle_seal_us": 76027,
+    "reference": "single-decision-direct-original.json",
+    "requested_progress_interval_ms": 1,
+    "phase": "merkle_seal",
+    "root_sealed_during_padding": false,
+    "final_phase": "result_ready",
+    "material_durable_at_ready": true
+  }
+}

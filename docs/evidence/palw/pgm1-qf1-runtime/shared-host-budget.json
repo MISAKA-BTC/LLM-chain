@@ -1,0 +1,110 @@
+{
+  "scope": "Concurrent private QF1 8B Original producers sharing a local host pool",
+  "baseline": "host-budget.json",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "32000000",
+    "67108864",
+    "metal",
+    "12800",
+    "294912",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--retain",
+    "<private-directory>",
+    "67108864",
+    "--progress-ms",
+    "100",
+    "--host-budget-bytes",
+    "<budget_bytes>",
+    "--host-pool-dir",
+    "<shared-directory>"
+  ],
+  "budget_bytes": 1564617851,
+  "first_exit": 0,
+  "peak_reserved_bytes": 1564617851,
+  "first_ticket": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+  "contender_exit": 1,
+  "contender_reason": "shared TIR host pool requested 67108864 bytes, 0 available of 1564617851",
+  "contender_retained_generations": 0,
+  "crash_recovery_test": "node::memory::shared_budget::tests::workers_share_capacity_and_recover_after_process_death",
+  "crash_recovery_result": "7 bytes in a child process and 4 bytes in its parent saturate an 11-byte pool. One further byte is refused. Killing the child makes exactly 7 bytes available to the parent.",
+  "composite_race_test": "a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candidate_runs",
+  "platform": "macOS",
+  "priority_bands": {
+    "capacity_bytes": 2147483648,
+    "admission": {
+      "court_reserved_bytes": 33554432,
+      "ongoing_reserved_bytes": 33554432,
+      "panel_reserved_bytes": 2034237440,
+      "priority": "Panel"
+    },
+    "new_capacity_bytes": 46137344,
+    "concurrent_refusals": {
+      "new_defaults": "Error: \"<model>: tir-weight-placement: shared TIR host pool priority New requested 67108864 bytes, 46137344 available of 2147483648\"",
+      "new_explicit": "Error: \"<model>: tir-weight-placement: shared TIR host pool priority New requested 67108864 bytes, 46137344 available of 2147483648\"",
+      "mismatched": "Error: \"host pool priority reserves differ from its configuration\"",
+      "old_client": "Error: \"invalid host pool configuration\""
+    },
+    "panel_replay": {
+      "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+      "host_peak_reserved_bytes": 1563117412,
+      "leases_remaining_after_exit": 0,
+      "complete_replay": true
+    },
+    "scope": "Same-user CLI processes sharing one private pool. A locally assigned Panel-priority CPU verifier held its placement while two new jobs, a client with a conflicting policy, and a pre-priority binary requested admission. Verifier tokens, Stop, Readout, roots and Ticket matched the reference."
+  },
+  "runtime_config_bound_workers": {
+    "worker_sha256": "362701a70935ece32be79b8d8bf4061eab2a824ce17ec59c29882c050a464429",
+    "host_pool": {
+      "capacity_mib": 4096,
+      "ongoing_reserve_mib": 3072,
+      "panel_reserve_mib": 128,
+      "court_reserve_mib": 64
+    },
+    "configured_retention": {
+      "bound_producer_host_ceiling_bytes": 4093640704,
+      "fits_configured_budgets": false,
+      "host_budget_bytes": 4294967296,
+      "host_shortfall_bytes": 691924580,
+      "kv_disk_shortfall_bytes": 0,
+      "kv_host_shortfall_bytes": 0,
+      "kv_ssd_spill": true,
+      "new_job_host_ceiling_bytes": 872415232,
+      "panel_host_ceiling_bytes": 4227858432,
+      "retained_process_host_bytes": 1564339812
+    },
+    "new_job_refusal": "Error: \"tir-qf1-local: shared TIR host pool priority New requested 1497230948 bytes, 805306368 available of 4294967296\"",
+    "producer_and_panel_ticket_hex": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "all_counts_and_roots_matched": true,
+    "reference": "external-trace-context.json / installed_binary_handoff.bound_worker.compact_response",
+    "commands": "plan using --verify-answer-length 1; trace of the bound input with --retain (New), then --retain and --worker-retained-original (Ongoing), then --verify-original, --verify-trace-count and --worker-original-body (Panel)."
+  },
+  "court_material_readers": {
+    "worker_sha256": "2aaca602c703077da029e2a66c422e4ad03db5c3161a0556c69d0f7118207a67",
+    "trace_count": 19862,
+    "ticket": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+    "pool_bytes": 1048576,
+    "concurrent_court_readers": 4,
+    "reserved_bytes_per_reader": 262144,
+    "remaining_leases": 0,
+    "timeout_while_pool_locked": "Error: \"QF1 execution deadline exceeded\"",
+    "fifth_reader_refusal": "Error: \"qf1-court-material: shared TIR host pool priority Court requested 262144 bytes, 0 available of 1048576\"",
+    "compared_bytes_to_previous_binary": {
+      "open-original": 47,
+      "open-trace": 40008,
+      "export-tokens": 9,
+      "export-terminal": 2301,
+      "check-terminal": 106
+    },
+    "method": "Four open-trace processes held their output sockets under backpressure while serving 16 authenticated openings each. A fifth check-terminal joined after the readers drained. A separate 25 ms deadline check held the pool directory lock."
+  }
+}

@@ -2,7 +2,7 @@
 //! The parent is the complete fixed-scale conversion. The section holds only
 //! the additional scale tables, rooted and checked by the native composite reader.
 use super::{TOKENIZER, bind, layout};
-use crate::tir_composite::{TirCompositeV1, tir_composite_ref_of_path_v1};
+use crate::tir_composite::{TirCompositeV1, read_section_reference};
 use kaspa_consensus_core::{
     palw_improve_composite_v1::{PalwTirCompositeRefV1, palw_tir_composite_rule_v1},
     palw_qf1::ROLES,
@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
 };
 use kaspa_hashes::{Hash64, blake2b_512_keyed};
 use misaka_palw_tir_artifact::{PALW_TIR_CONTAINER_MAGIC_V1, container_header_v1, write_section_v1};
-use misaka_palw_tir_exec::node::{TirArtifactV1, qf1::LocalInstance};
+use misaka_palw_tir_exec::node::{TirArtifactV1, TirByteSourceV1, qf1::LocalInstance};
 use misaka_palw_tir_lower::qf1::{Qf1Program, residual_tile_program};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::BTreeMap, path::Path};
@@ -61,6 +61,51 @@ fn check_shift(parent: &TirArtifactV1, projection: &str, layer: Option<u16>, del
     Ok(())
 }
 
+pub(super) fn program() -> Result<Qf1Program> {
+    residual_tile_program(tiled_logits_scheme_id_v1().as_bytes()).map_err(|e| e.to_string())
+}
+
+pub(super) fn manifest_digest() -> Hash64 {
+    blake2b_512_keyed(b"MISAKA/private/QF1/residual-tiles/v1", RECIPE)
+}
+
+fn readout_scales(rows: &[Layer]) -> Result<[Hash64; ROLES]> {
+    if rows.len() != ROLES - 1 || rows.iter().any(|row| row.residual.len() != 64) {
+        return Err("wrong residual readout scale geometry".into());
+    }
+    let mut scales = [blake2b_512_keyed(b"MISAKA/private/QF1/scale/v1", b"i16 Q10"); ROLES];
+    for (scale, row) in scales.iter_mut().zip(rows) {
+        *scale = blake2b_512_keyed(b"MISAKA/private/QF1/i16-contiguous-64-fraction-bits/v1", &row.residual);
+    }
+    Ok(scales)
+}
+
+pub(super) const FULL_ROOT: &str =
+    "98ef4077c2d83fb415ac6820ce9433961781e1783226ba40c2392e0e99567de38e53e95140909ff89757c04ff056d3fd142e9162119327f2df3fea48e860e061";
+
+pub(super) fn portable_readout_parameters() -> Result<(Hash64, [Hash64; ROLES])> {
+    let rows: Vec<Layer> = serde_json::from_slice(RECIPE).map_err(|e| e.to_string())?;
+    Ok((manifest_digest(), readout_scales(&rows)?))
+}
+
+/// Bind the ordinary, exported PALWTIR1 using its complete numerical inventory.
+pub(super) fn bind_portable(artifact: &TirArtifactV1) -> Result<LocalInstance<'_>> {
+    let manifest = manifest_digest();
+    let model = program()?;
+    let class = artifact.class()?;
+    if artifact.composite_ref().is_some()
+        || artifact.header().meta != manifest.to_string()
+        || class.program != model.program.encode()
+        || class.layout != layout(&model.program)
+        || class.tokenizer_id.to_string() != TOKENIZER
+        || artifact.inventory_root()?.0.to_string() != FULL_ROOT
+    {
+        return Err("wrong portable residual-tile QF1 instance".into());
+    }
+    let (_, scales) = portable_readout_parameters()?;
+    LocalInstance::bind_full_weights(artifact, manifest, model.final_norm, &scales)
+}
+
 pub struct Candidate {
     model: Qf1Program,
     tables: Tables,
@@ -71,16 +116,37 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// Aligned adapter instances required by this frozen program over its fixed-scale parent.
+    pub fn adapter_bytes() -> Result<u64> {
+        use misaka_palw_tir_exec::tiers::TirTiersV1;
+        let split = super::program()?.program.params.len();
+        let tiers = TirTiersV1::of(&program()?.program, Default::default());
+        tiers.params[split..].iter().try_fold(0u64, |total, param| {
+            param.instance_bytes.checked_next_multiple_of(8)
+                .and_then(|n| n.checked_mul(param.instances.len() as u64))
+                .and_then(|n| total.checked_add(n)).ok_or_else(|| "QF1 adapter extent overflow".into())
+        })
+    }
+
+    /// The generated tables, the largest cloned tensor handed to the writer, and its I/O buffer.
+    pub fn pack_workspace_bytes() -> Result<u64> {
+        let split = super::program()?.program.params.len();
+        let model = program()?;
+        let largest = (split..model.program.params.len())
+            .map(|j| misaka_palw_tir_artifact::tensor_bytes_v1(&model.program, j as u16)).max().unwrap_or(0);
+        Self::adapter_bytes()?.checked_add(largest)
+            .and_then(|n| n.checked_add(misaka_palw_tir_artifact::section::SECTION_WRITE_BUFFER_BYTES as u64))
+            .ok_or_else(|| "QF1 section writer workspace overflow".into())
+    }
+
     pub fn over(parent: &TirArtifactV1) -> Result<Self> {
         let original = bind(parent)?.identity();
-        let model = residual_tile_program(tiled_logits_scheme_id_v1().as_bytes()).map_err(|e| e.to_string())?;
+        let model = program()?;
         let program = &model.program;
         let split = u16::try_from(parent.plan().program.params.len()).map_err(|e| e.to_string())?;
         palw_tir_composite_rule_v1(&parent.plan().program, program, u32::from(split)).map_err(|e| e.to_string())?;
         let rows: Vec<Layer> = serde_json::from_slice(RECIPE).map_err(|e| e.to_string())?;
-        if rows.len() != ROLES - 1 {
-            return Err("wrong scale schedule depth".into());
-        }
+        let scales = readout_scales(&rows)?;
         let indices: BTreeMap<_, _> =
             program.params.iter().enumerate().skip(usize::from(split)).map(|(j, d)| (d.name.as_str(), j as u16)).collect();
         let mut data = BTreeMap::new();
@@ -95,8 +161,6 @@ impl Candidate {
             }
             Ok(())
         };
-        let q10 = blake2b_512_keyed(b"MISAKA/private/QF1/scale/v1", b"i16 Q10");
-        let mut scales = [q10; ROLES];
         let mut prev = vec![15_u8; 64];
         for (i, row) in rows.iter().enumerate() {
             let layer = Some(i as u16);
@@ -133,7 +197,6 @@ impl Candidate {
                 add(name, layer, delta)?;
             }
             add("tile.product.shift", layer, vec![24 + row.up - row.product])?;
-            scales[i] = blake2b_512_keyed(b"MISAKA/private/QF1/i16-contiguous-64-fraction-bits/v1", &row.residual);
             prev.clone_from(&row.residual);
         }
         let last = *prev.iter().max().unwrap();
@@ -144,7 +207,7 @@ impl Candidate {
             palw_tir_inventory_section_root_v1(program, split..program.params.len() as u16, &tables).map_err(|e| e.to_string())?;
         let reference =
             PalwTirCompositeRefV1 { p: u32::from(split), parent_class: original.class, parent_root: original.inventory, adapter_root };
-        let manifest = blake2b_512_keyed(b"MISAKA/private/QF1/residual-tiles/v1", RECIPE);
+        let manifest = manifest_digest();
         let record = TirCompositeV1 {
             p: reference.p,
             parent_class: Some(original.class),
@@ -175,14 +238,25 @@ impl Candidate {
         tmp.as_file().sync_all().map_err(|e| e.to_string())?;
         self.open(parent, tmp.path())?;
         tmp.persist_noclobber(dest).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        std::fs::File::open(dir).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Check the section's declared parent before loading its weights.
+    pub fn section_reference(path: &Path) -> Result<PalwTirCompositeRefV1> {
+        let reference = read_section_reference(path)?;
+        if reference.parent_root.to_string() != super::INVENTORY_ROOT {
+            return Err(format!("{}: section names a different QF1 parent inventory", path.display()));
+        }
+        Ok(reference)
     }
 
     pub fn open(&self, parent: &TirArtifactV1, section: &Path) -> Result<TirArtifactV1> {
         if parent.class()?.class_id(&parent.inventory_root()?.0) != self.reference.parent_class {
             return Err("wrong QF1 parent".into());
         }
-        let listed = tir_composite_ref_of_path_v1(section).ok_or("invalid section header")??;
+        let listed = Self::section_reference(section)?;
         if listed != self.reference {
             return Err("section header does not name the frozen QF1 inventory".into());
         }
@@ -216,12 +290,9 @@ impl Candidate {
             {
                 return Err("wrong full QF1 graph or recipe".into());
             }
-            let ((parent, _), (adapter, _)) = kaspa_consensus_core::palw_improve_composite_v1::palw_tir_composite_section_roots_v1(
-                &self.model.program,
-                self.reference.p,
-                artifact,
-            )
-            .map_err(|e| e.to_string())?;
+            let split = usize::try_from(self.reference.p).map_err(|_| "QF1 parameter split exceeds address space")?;
+            let (parent, _) = artifact.tensor_section_root(0..split)?;
+            let (adapter, _) = artifact.tensor_section_root(split..self.model.program.params.len())?;
             if (parent, adapter) != (self.reference.parent_root, self.reference.adapter_root) {
                 return Err("wrong full QF1 tensors".into());
             }
@@ -240,24 +311,32 @@ impl Candidate {
             self.manifest.to_string(),
         )
         .map_err(|e| e.to_string())?;
-        let encoded = borsh::to_vec(&header).map_err(|e| e.to_string())?;
-        let write = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
-        write(out.write_all(PALW_TIR_CONTAINER_MAGIC_V1))?;
-        write(out.write_all(&header.version.to_le_bytes()))?;
-        write(out.write_all(&u32::try_from(encoded.len()).map_err(|e| e.to_string())?.to_le_bytes()))?;
-        write(out.write_all(&encoded))?;
-        let mut pos = 14 + encoded.len() as u64;
-        for e in header.tensors {
-            let bytes = source.tensor_bytes(e.param, e.layer).ok_or("missing full candidate tensor")?;
-            if bytes.len() as u64 != e.bytes || !(pos..pos + 64).contains(&e.offset) {
-                return Err("invalid native tensor extent".into());
+        let largest = header.tensors.iter().map(|e| e.bytes).max().unwrap_or(0);
+        source.with_tensor_buffer(largest, |buffer| {
+            let encoded = borsh::to_vec(&header).map_err(|e| e.to_string())?;
+            let write = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
+            write(out.write_all(PALW_TIR_CONTAINER_MAGIC_V1))?;
+            write(out.write_all(&header.version.to_le_bytes()))?;
+            write(out.write_all(&u32::try_from(encoded.len()).map_err(|e| e.to_string())?.to_le_bytes()))?;
+            write(out.write_all(&encoded))?;
+            let mut pos = 14 + encoded.len() as u64;
+            for e in header.tensors {
+                if !(pos..pos + 64).contains(&e.offset) {
+                    return Err("invalid native tensor extent".into());
+                }
+                write(out.write_all(&[0; 64][..(e.offset - pos) as usize]))?;
+                let mut at = 0;
+                while at < e.bytes {
+                    let n = (e.bytes - at).min(buffer.len() as u64) as usize;
+                    source.read_bytes(e.param, e.layer, at, &mut buffer[..n])?;
+                    write(out.write_all(&buffer[..n]))?;
+                    at += n as u64;
+                }
+                pos = e.offset + e.bytes;
             }
-            write(out.write_all(&[0; 64][..(e.offset - pos) as usize]))?;
-            write(out.write_all(&bytes))?;
-            pos = e.offset + e.bytes;
-        }
-        write(out.flush())?;
-        source.check_weights_unmodified()
+            write(out.flush())?;
+            source.check_weights_unmodified()
+        })
     }
 
     pub fn bind<'a>(&self, artifact: &'a TirArtifactV1) -> Result<LocalInstance<'a>> {

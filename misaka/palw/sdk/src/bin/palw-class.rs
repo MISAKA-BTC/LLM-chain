@@ -30,6 +30,7 @@ USAGE:
     palw-class pack build|verify|show ...   runtime packs: build one from a model, verify one, show one (palw-class pack for its usage)
     palw-class census classify|gates ...    the Hugging Face census (RFC-0002 §II.10): listing rows and fetch plans; gate rows of fetched repositories
     palw-class ledger    --network <id>
+    palw-class streamed-weight-plan <artifact.palwtir> <weight-budget-bytes>
     palw-class inspect   --network <id> <artifact-path>
     palw-class preflight [--network <id>] <model>  [--depth headers|shape] [--height <DAA>] [--json] [more: see below]
     palw-class preflight --network <id> <artifact-path> [--model-id <model-id>]
@@ -348,6 +349,21 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
 fn run(args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let command = if args.is_empty() { String::new() } else { args.remove(0) };
+    if command == "streamed-weight-plan" {
+        let [path, bytes] = args.as_slice() else {
+            return Err("usage: palw-class streamed-weight-plan <artifact.palwtir> <weight-budget-bytes>".into());
+        };
+        let budget = bytes.parse::<u64>().ok().filter(|n| *n > 0).ok_or("weight budget must be a positive byte count")?;
+        let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+        let a = misaka_palw_tir_exec::node::TirWeightStoreV1::streamed_weight_quote(&container, budget, Default::default())?;
+        println!("{}", serde_json::json!({
+            "schema_version": 1, "scope": "weight_placement", "payload_authenticated": false,
+            "weight_budget_bytes": budget, "weight_bytes": a.weight_bytes, "floor_bytes": a.floor_bytes,
+            "pinned_bytes": a.pinned_bytes, "projection_bytes": a.projection_bytes, "projection_tile_bytes": a.projection_tile_bytes,
+            "routed_bytes": a.routed_bytes, "gathered_bytes": a.gathered_bytes, "in_flight_bytes": a.in_flight_bytes
+        }));
+        return Ok(());
+    }
     if command == "panel-lifetime-v2" {
         return misaka_palw_sdk::panel_lifetime_v2::cli::run(&args);
     }

@@ -38,7 +38,9 @@ path = "src/bin/palw-tir-frontend.rs"
 misaka-palw-tir = { path = "../core" }
 misaka-palw-tir-artifact = { path = "../artifact" }
 serde = { workspace = true }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tempfile.workspace = true
+libc.workspace = true
 thiserror.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
@@ -54,6 +56,9 @@ libm = "0.2.8"
 # byte-identical to the reference evaluator — tests/three_way.rs).
 misaka-palw-tir-exec = { path = "../exec" }
 
+[target.'cfg(any(unix, windows))'.dependencies]
+ctrlc.workspace = true
+
 [dev-dependencies]
 # Freeze criterion 4 on the lowered programs (tests/three_way.rs): the second implementation beside
 # the reference evaluator and the typed backend. Tests only.
@@ -61,6 +66,9 @@ misaka-palw-tir-ref2 = { path = "../../../../testing/reference/palw-tir-ref2" }
 sha2.workspace = true
 
 [features]
+# Reuse the node weight pager for budgeted multi-family generation.
+node-runtime = ["misaka-palw-tir-exec/node"]
+metal = ["misaka-palw-tir-exec/metal"]
 # The per-architecture Rust parsers this crate had before model adapters became data
 # (`src/hf_config/legacy_oracle`): compiled only to serve as the differential oracle of
 # `tests/adapters.rs`. No default build carries per-family code.

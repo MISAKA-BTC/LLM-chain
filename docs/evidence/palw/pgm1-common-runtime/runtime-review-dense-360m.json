@@ -1,0 +1,401 @@
+{
+  "scope": "Local runtime measurements supplied for BFT review. No vote or network activation is recorded here.",
+  "model": {
+    "id": "dense-360m",
+    "source": "HuggingFaceTB/SmolLM2-360M-Instruct",
+    "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+    "tokenizer_revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+    "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+    "weights_sha256": "e6bffe7435d7ddc10fd3b9a9efd429dafbacb1cb17015fb5562664e7532bf86e",
+    "config_sha256": "224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee",
+    "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+    "spec": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57"
+  },
+  "execution": {
+    "attempt_frame": {
+      "hex_digits": [
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86
+      ],
+      "middle": [
+        198,
+        34760,
+        260,
+        3775,
+        347,
+        11566,
+        30,
+        19842,
+        260,
+        2914,
+        30,
+        198,
+        2,
+        198,
+        1,
+        4093,
+        198
+      ],
+      "prefix": [
+        1,
+        9690,
+        198,
+        64,
+        3206,
+        71,
+        3775,
+        42,
+        216
+      ],
+      "suffix": [
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ]
+    },
+    "block": 1,
+    "canonical_hex": "df4a9da0c3dfe1d3b24cbf929a55a156957995879d34ee3b4d9cd27303aaf192ea347842bd2556d5982f8a21146d37db21c68288e7652b981a2eed5f874a5da50900000001000000da250000c600000040000000860c000047000000bf0e00002a000000d8000000100000002000000021000000220000002300000024000000250000002600000027000000280000002900000051000000520000005300000054000000550000005600000011000000c6000000c887000004010000bf0e00005b0100002e2d00001e000000824d000004010000620b00001e000000c600000002000000c600000001000000fd0f0000c60000000600000002000000c600000001000000080200003b250000c6000000",
+    "decoder_digest": "df4a9da0c3dfe1d3b24cbf929a55a156957995879d34ee3b4d9cd27303aaf192ea347842bd2556d5982f8a21146d37db21c68288e7652b981a2eed5f874a5da5",
+    "digest": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+    "domain": "MISAKA/PALW/TIR/hex64-decoder-frame/v1",
+    "eos": 2,
+    "inventory_leaves": 605599,
+    "inventory_root": "4aa0fe410ad6c171c3a1d42feeac76b9bbf662dd636f850aef85fcfb31f21fd6955f0af440d5e0befe990fa7a50f099f273808a765857ab45e1d868121ea2a63",
+    "layer": 31,
+    "max_new_tokens": 8,
+    "node": 265,
+    "program_blake2b512": "7a644a1623e432f25fbc1af4f07753cfe682f0735a7ae635aeabce8809ec8f8b9a1715793555cea5c8d36ac1d9980030337c47f4d45fb7fc0279a5573b9b9eae",
+    "slot": 8519,
+    "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+    "width": 960
+  },
+  "sources": {
+    "suite": {
+      "file": "quality-suite-360m.json",
+      "sha256": "64f6e5b22ac430114faa091f1f3b1583f566f1216a87607578fb4c89f04dbfa0"
+    },
+    "trial": {
+      "file": "fixed-target-dense-360m.json",
+      "sha256": "e4db0691d5ba4f01076fc26f96b2591b76b06b44206df374423c3625348de055"
+    },
+    "quality": {
+      "file": "quality-dense-360m.json",
+      "sha256": "d38b2a37bab82fdf39f5681b8bb2e31abb0380b20a9bb9b16b5a1e921d69e82a"
+    },
+    "soak": {
+      "file": "soak-32-dense-360m.json",
+      "sha256": "d5124e7ceec7278a0b546487382aa95234e271008f643f98007709afd6259154"
+    },
+    "readout": {
+      "file": "core-readout-dense-360m.json",
+      "sha256": "c8fc10b70fb33c4ed3d84cd1cf7458662b87647ef4ede359583f233b95de6f28"
+    }
+  },
+  "local_trial": {
+    "runtime_sha256": "9c99c0f699475fbcf0da782114477fa143bd16ab021780af05470dc5da12b783",
+    "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
+    "readout_sha256": "baed551fb6601b73c0817d1e4374b46192414bedaf678fc514a1a6693bc936fe",
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 102,
+        "output_ids": [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            120,
+            110
+          ],
+          "fixed_target_decimal": "34780214683523134352542888870281338320580030386872698931920727684391479430719",
+          "roots": [
+            "a1905eed1ecaaccbecd91d018471a32f559175183ac04f9a404a154ae97df0f1567d12c86069aaa9e6285a93fdddfdebf084e402bc76e7befea959fee436c219",
+            "fdbbcbe9e6c139b3d6c0f143eeda14b20839f52533b1ed5f2c9785a1ab2500924932cf3ff1c4f64826315e8409349a48989e38ca582e0ed9a47e0428da2c82c3",
+            "34b7e9957b1faa53fadc0a4ca231fa7a940894b43ecd7495335e7482a53594333c9b8a6d23e7459c5d1eec5c678bb9667e1e72645513bce237cb50454016aed3",
+            "b587c90810c90cc1b94734ba764fb66a1803dd461e3470be73cb5c3be0ff5d981566d0088e293e68e8d17a428f86275578f85fe3f02de10fcb587cfe1a7e8022"
+          ],
+          "stop": "EOS",
+          "ticket": "4ce4e7664376afdee0fa998f563d1ebab89a3c8b72680eba54faeb5327fa4e3f",
+          "ticket_meets_target": false
+        }
+      }
+    ],
+    "producer_seconds": 99.979,
+    "panel_seconds": 54.623,
+    "producer_peak_rss_bytes": 497729536,
+    "panel_peak_rss_bytes": 186122240,
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "material_and_check_seconds": 0.005
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 8960,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "wrong_ticket_exit": 1,
+      "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
+      "material_and_check_seconds": 0.017
+    }
+  },
+  "quality": {
+    "with_digits": {
+      "responses": 6,
+      "accepted": {
+        "integer": 4,
+        "fp32": 4
+      }
+    },
+    "no_digits": {
+      "responses": 3,
+      "accepted": {
+        "integer": 2,
+        "fp32": 2
+      }
+    }
+  },
+  "sustained_execution": {
+    "scope": "32 local HEX64 claims, CPU producer and independent Metal Panel, model-free End checks and sampled Readout. Local trials only.",
+    "records": 32,
+    "positions": 3498,
+    "decisions": 256,
+    "runtime_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+    "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+    "usage": {
+      "producer": {
+        "record_intervals_ms": {
+          "sum": 2356307,
+          "median": 42472.0,
+          "max": 193318
+        },
+        "metal_allocated_bytes": {
+          "first": null,
+          "last": null,
+          "sampled_max": null,
+          "available_samples": 0
+        },
+        "resident_bytes": {
+          "first": 152616960,
+          "last": 206635008,
+          "sampled_max": 207863808,
+          "available_samples": 33
+        },
+        "storage_read_bytes": {
+          "first": 16384,
+          "last": 94031872,
+          "sampled_max": 94031872,
+          "available_samples": 33,
+          "interval_bytes": 94015488
+        },
+        "storage_write_bytes": {
+          "first": 0,
+          "last": 79937536,
+          "sampled_max": 79937536,
+          "available_samples": 33,
+          "interval_bytes": 79937536
+        },
+        "time_to_first_token_us": {
+          "generated": {
+            "count": 32,
+            "min": 10284844,
+            "median": 39415345.0,
+            "max": 179610341
+          }
+        },
+        "physical_footprint_bytes": {
+          "first": 146211344,
+          "last": 188400168,
+          "sampled_max": 199721512
+        },
+        "lifetime_peak_physical_footprint_bytes": {
+          "first": 146211344,
+          "last": 199721512,
+          "sampled_max": 199721512
+        },
+        "seconds": 2360.509,
+        "peak_rss_bytes": 207863808,
+        "storage": {
+          "budget_bytes": null,
+          "logical_bytes": 1621713,
+          "retained_charge_bytes": null,
+          "allocated_bytes": 1650688,
+          "files": {
+            "readout.i32le": {
+              "logical_bytes": 983040,
+              "allocated_bytes": 987136
+            },
+            "report.json": {
+              "logical_bytes": 638673,
+              "allocated_bytes": 663552
+            }
+          }
+        },
+        "weights": {
+          "budget_bytes": 251658240,
+          "floor_bytes": 121765608,
+          "pin_below_bytes": 1048576,
+          "pinned_bytes": 121763048,
+          "projection_cache_bytes": 16776960,
+          "projection_cache_limit_bytes": 16777216,
+          "projection_read_bytes": 1041689848320,
+          "projection_served_from_cache_bytes": 58685806080,
+          "resident_routed_bytes": 0,
+          "routed_capacity_bytes": 110660632,
+          "routed_evictions": 0,
+          "routed_hits": 0,
+          "routed_misses": 0,
+          "routed_read_bytes": 0,
+          "whole_reads": 0
+        }
+      },
+      "panel": {
+        "record_intervals_ms": {
+          "sum": 1285384,
+          "median": 37708.0,
+          "max": 60667
+        },
+        "metal_allocated_bytes": {
+          "first": 393216,
+          "last": 393216,
+          "sampled_max": 393216,
+          "available_samples": 33
+        },
+        "resident_bytes": {
+          "first": 161071104,
+          "last": 220921856,
+          "sampled_max": 226508800,
+          "available_samples": 33
+        },
+        "storage_read_bytes": {
+          "first": 138891264,
+          "last": 207007744,
+          "sampled_max": 207007744,
+          "available_samples": 33,
+          "interval_bytes": 68116480
+        },
+        "storage_write_bytes": {
+          "first": 49152,
+          "last": 97452032,
+          "sampled_max": 97452032,
+          "available_samples": 33,
+          "interval_bytes": 97402880
+        },
+        "time_to_first_token_us": {
+          "generated": {
+            "count": 32,
+            "min": 20547418,
+            "median": 34240923.0,
+            "max": 55556360
+          }
+        },
+        "physical_footprint_bytes": {
+          "first": 150143696,
+          "last": 214647552,
+          "sampled_max": 214647552
+        },
+        "lifetime_peak_physical_footprint_bytes": {
+          "first": 150143696,
+          "last": 215892736,
+          "sampled_max": 215892736
+        },
+        "seconds": 1287.371,
+        "peak_rss_bytes": 228753408,
+        "storage": {
+          "budget_bytes": null,
+          "logical_bytes": 641608,
+          "retained_charge_bytes": null,
+          "allocated_bytes": 663552,
+          "files": {
+            "report.json": {
+              "logical_bytes": 641608,
+              "allocated_bytes": 663552
+            }
+          }
+        },
+        "weights": {
+          "budget_bytes": 251658240,
+          "floor_bytes": 121765608,
+          "pin_below_bytes": 1048576,
+          "pinned_bytes": 121763048,
+          "projection_cache_bytes": 16776960,
+          "projection_cache_limit_bytes": 16777216,
+          "projection_read_bytes": 1041689848320,
+          "projection_served_from_cache_bytes": 58685806080,
+          "resident_routed_bytes": 0,
+          "routed_capacity_bytes": 110660632,
+          "routed_evictions": 0,
+          "routed_hits": 0,
+          "routed_misses": 0,
+          "routed_read_bytes": 0,
+          "whole_reads": 0
+        }
+      }
+    },
+    "readout_check": {
+      "record": 0,
+      "decision": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 8960,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "opening_sha256": "fa053f75fb9b7e2384fe6670d0dd9088c8cb987a88eadf2d366408899e95dac3",
+      "row_evidence_sha256": "770f34de58ca1dd8bf3fd986355978a37c553bb361b85565cedb1c1ff0ee0ac7",
+      "wrong_ticket_exit": 1,
+      "other_job_exit": 1,
+      "checker_sha256": "be22b3b5a455d227484e1173abb14ad6e08491a0f3d9b3d89bcd78aac03ebd94",
+      "material_and_check_seconds": 0.017
+    },
+    "panel_claim_recheck": {
+      "records": 32,
+      "panel_report_sha256": "722c12533b375b46dea2f4630d21994d616aa26df669c222da3c2c6c2e568cb5",
+      "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+      "readout_sha256": "ead770c020079c3fdf7f1f35516d27d04c42dcf640ec3b4f1f7c696c2cd015a0"
+    }
+  },
+  "readout_reuse_sample": {
+    "scope": "Complete unsalted i32le decision rows from the sealed producer. Independent reference codec checked the work roots and Tickets for all 32 attempts. Matching row hashes are checked byte for byte. Counts apply to this fixed workload.",
+    "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
+    "readout_sha256": "ead770c020079c3fdf7f1f35516d27d04c42dcf640ec3b4f1f7c696c2cd015a0",
+    "pairs": 496,
+    "equal_output_id_pairs": 156,
+    "equal_readout_pairs": 0
+  },
+  "predictability_on_unseen_attempts": "UNKNOWN",
+  "minimum_cost_of_a_valid_ticket": "UNKNOWN",
+  "network_base_compatibility": "UNKNOWN"
+}

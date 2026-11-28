@@ -30,6 +30,84 @@ use std::{
 };
 
 pub mod material_request;
+/// Typed reasons retained by the history readers' I/O-compatible APIs.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Tb1HistoryError {
+    #[error("selected view changed during PANEL history read ({parent})")]
+    ViewChanged { parent: Hash64 },
+    #[error("{component} history scan limit {limit} reached at {cursor}")]
+    ScanBudgetExceeded { component: &'static str, parent: Hash64, cursor: Hash64, limit: usize },
+    #[error("PANEL deadline {deadline} has not been reached at {daa}")]
+    WindowNotOpen { daa: u64, deadline: u64 },
+    #[error("unresolved timely PANEL commitment at {block}")]
+    UnresolvedCommitment { block: Hash64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tb1HistoryAction {
+    ReadNewView,
+    InspectScanBudget,
+    WaitForWindow,
+    ObtainCommitmentOpening,
+}
+
+impl Tb1HistoryError {
+    pub fn action(&self) -> Tb1HistoryAction {
+        match self {
+            Self::ViewChanged { .. } => Tb1HistoryAction::ReadNewView,
+            Self::ScanBudgetExceeded { .. } => Tb1HistoryAction::InspectScanBudget,
+            Self::WindowNotOpen { .. } => Tb1HistoryAction::WaitForWindow,
+            Self::UnresolvedCommitment { .. } => Tb1HistoryAction::ObtainCommitmentOpening,
+        }
+    }
+}
+
+impl From<Tb1HistoryError> for io::Error {
+    fn from(error: Tb1HistoryError) -> Self {
+        Self::new(io::ErrorKind::WouldBlock, error)
+    }
+}
+
+struct HistoryScanBudget {
+    component: &'static str,
+    parent: Hash64,
+    limit: usize,
+    remaining: usize,
+}
+
+impl HistoryScanBudget {
+    fn new(component: &'static str, parent: Hash64, limit: usize) -> Self {
+        Self { component, parent, limit, remaining: limit }
+    }
+
+    fn visit(&mut self, cursor: Hash64) -> Result<(), Tb1HistoryError> {
+        self.remaining = self.remaining.checked_sub(1).ok_or(Tb1HistoryError::ScanBudgetExceeded {
+            component: self.component,
+            parent: self.parent,
+            cursor,
+            limit: self.limit,
+        })?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod history_budget_tests {
+    use super::*;
+
+    #[test]
+    fn scan_exhaustion_preserves_the_next_cursor_without_retrying_the_same_budget() {
+        let parent = Hash64::from_u64_word(3);
+        let next = Hash64::from_u64_word(2);
+        let mut budget = HistoryScanBudget::new("qf1_terminal", parent, 1);
+        budget.visit(parent).unwrap();
+        let error = budget.visit(next).unwrap_err();
+        assert_eq!(error, Tb1HistoryError::ScanBudgetExceeded { component: "qf1_terminal", parent, cursor: next, limit: 1 });
+        assert_eq!(error.action(), Tb1HistoryAction::InspectScanBudget);
+        assert_eq!(io::Error::from(error).kind(), io::ErrorKind::WouldBlock);
+    }
+}
+
 pub mod moe2;
 use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote;
 pub use kaspa_consensus_core::palw_tb1::qualification::QualifiedExecPanel;
@@ -838,6 +916,75 @@ impl DerivedExecInput<'_> {
         instance.computational_work_key(&self.tokens, self.terms.decode_tokens)
     }
 
+    /// Prepare an isolated QF1 worker from this live EXEC. The caller supplies
+    /// the executable, local storage and resource policy. The token file must
+    /// contain `self.tokens()`; the worker checks its commitment before model I/O.
+    /// A process result alone does not authorize submission.
+    pub fn qf1_worker_command(
+        &self,
+        native: &dyn ConsensusApi,
+        paths: &Qf1WorkerPaths<'_>,
+        input_json: &std::path::Path,
+    ) -> io::Result<std::process::Command> {
+        self.check_live(native)?;
+        let terms = self.terms;
+        let frame = terms.qf1.ok_or_else(|| invalid("signed EXEC input has no QF1 frame"))?.admitted()?;
+        let input = misaka_palw_tir_exec::node::qf1::input_root(self.attempt, &self.tokens).map_err(invalid)?;
+        let mut command = std::process::Command::new(paths.executable);
+        command.arg("trace").arg(paths.model).arg(input_json)
+            .arg(terms.decode_tokens.to_string()).arg(terms.max_leaves.to_string())
+            .arg("--runtime-config").arg(paths.runtime_config)
+            .arg("--trace-context").arg(faster_hex::hex_string(&self.registration_key))
+            .arg(faster_hex::hex_string(&self.attempt)).arg(self.context_digest.to_string())
+            .arg("--fixed-target").arg(faster_hex::hex_string(&terms.target))
+            .arg("--exec-binding").arg(frame.instance_descriptor.to_string())
+            .arg(terms.model_root.to_string()).arg(terms.class_id.to_string()).arg(terms.tokenizer.to_string())
+            .arg(faster_hex::hex_string(&input.digest));
+        self.check_live(native)?;
+        Ok(command)
+    }
+
+    /// Produce and reopen a retained Original in the operator's archive. The parent
+    /// checks the native window again after reading the sealed Court material.
+    pub fn produce_retained_worker_original(
+        &self,
+        native: &dyn ConsensusApi,
+        paths: &Qf1WorkerPaths<'_>,
+        archive_parent: &std::path::Path,
+        retention_bytes: std::num::NonZeroU64,
+        deadline: std::time::Instant,
+    ) -> io::Result<Qf1WorkerOriginal> {
+        use kaspa_consensus_core::palw_qf1::terminal::TerminalOutcome::ChallengeNotEstablished;
+        use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RunControl};
+        let parent = archive_parent.canonicalize()?;
+        let mut tokens = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(tokens.as_file_mut(), self.tokens())?;
+        let mut command = self.qf1_worker_command(native, paths, tokens.path())?;
+        command.arg("--retain").arg(&parent).arg(retention_bytes.to_string()).arg("--worker-retained-original");
+        let produced: worker::ProducerResponse = worker::run(command, deadline)?;
+        let roots = self.checked_qf1_roots(&produced.body)?;
+        let generation = produced.sealed_generation(&parent)?;
+        let control = RunControl::new(Some(deadline));
+        let material = RetainedOriginal::open_controlled(&generation, roots[3], produced.body.ticket, control.clone())?;
+        if material.roots() != roots {
+            return Err(invalid("worker archive differs from returned Original"));
+        }
+        let frame = self.terms.qf1.ok_or_else(|| invalid("signed EXEC input has no QF1 frame"))?.admitted()?;
+        material.check_context(self.context_digest, frame.instance_descriptor, self.terms.decode_tokens)?;
+        use kaspa_consensus_core::palw_qf1::TreeKind;
+        if material.token_ids(TreeKind::Input)? != self.tokens() {
+            return Err(invalid("worker archive input differs from framed EXEC tokens"));
+        }
+        material.opening(TreeKind::Readout, 0)?;
+        if material.check_terminal(self.terms.decode_tokens)? != [ChallengeNotEstablished; 2] {
+            return Err(invalid("worker archive fails terminal Court checks"));
+        }
+        let ticket_meets_target = self.terms.threshold()?.admits_ticket_be(&produced.body.ticket);
+        self.check_live(native)?;
+        control.check().map_err(io::Error::other)?;
+        Ok(Qf1WorkerOriginal { body: produced.body, generation, ticket_meets_target })
+    }
+
     /// Produce from the signed registration and live EXEC without a declared T.
     pub fn produce_qf1_original(
         &self,
@@ -868,27 +1015,28 @@ impl DerivedExecInput<'_> {
         answer_len: u32,
         open: Option<u64>,
     ) -> Result<LocalOriginal<'_, '_>, String> {
-        self.check_live(native).map_err(|e| e.to_string())?;
-        let replay = self.replay_original_trace(instance, answer_len, open)?;
-        self.check_live(native).map_err(|e| e.to_string())?;
-        Ok(replay)
+        self.replay_qf1_with_expectation(native, instance, answer_len, open, None)
     }
 
-    fn replay_original_trace(
+    fn replay_qf1_with_expectation(
         &self,
+        native: &dyn ConsensusApi,
         instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
         answer_len: u32,
         open: Option<u64>,
+        expected: Option<misaka_palw_tir_exec::node::qf1::OriginalExpectation>,
     ) -> Result<LocalOriginal<'_, '_>, String> {
-        self.check_qf1_instance_binding(instance)?;
-        let trace = instance.replay_trace(
+        self.check_qf1_instance(native, instance)?;
+        let trace = instance.replay_trace_with_original(
             &self.tokens,
             self.terms.decode_tokens,
             self.terms.max_leaves,
             Hash64::from_bytes(self.registration_key),
             self.attempt,
             misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: self.context_digest, answer_len, open },
+            expected,
         )?;
+        self.check_live(native).map_err(|e| e.to_string())?;
         Ok(LocalOriginal { input: self, trace })
     }
 }
@@ -898,7 +1046,13 @@ mod original;
 #[cfg(feature = "private-tb1-tir")]
 mod fow1_certification;
 #[cfg(feature = "private-tb1-tir")]
-pub use original::{BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, PublicOriginalAudit};
+mod worker;
+#[cfg(feature = "private-tb1-tir")]
+pub use worker::{Qf1WorkerOriginal, Qf1WorkerPaths};
+#[cfg(feature = "private-tb1-tir")]
+pub use original::{
+    BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, PublicOriginalAudit, Qf1AwardPreparationError,
+};
 
 #[cfg(feature = "private-tb1-tir")]
 pub mod panel_cut;

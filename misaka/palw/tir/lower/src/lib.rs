@@ -53,9 +53,11 @@
 pub mod adapter;
 pub mod admission;
 pub mod artifact;
+pub mod attempt_frame;
 pub mod calib;
 pub mod cfg;
 pub mod convert;
+pub mod leased_stage;
 pub mod detmath;
 pub mod diffusion;
 /// RFC-0003 step 7: a bidirectional encoder as the pieces of a registered Embedding class.

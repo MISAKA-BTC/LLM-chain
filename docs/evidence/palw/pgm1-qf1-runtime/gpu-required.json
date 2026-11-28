@@ -1,0 +1,47 @@
+{
+  "reference": "one-position.json",
+  "configuration": "schema = 1\nbackend = \"gpu-required\"\nhost_budget_mib = 2048\ndevice_budget_mib = 1\nweight_budget_mib = 64\nprojection_cache_mib = 32\nprefill_chunk_positions = 4\nkv_ssd_spill = true\nkv_host_budget_mib = 1\nkv_disk_budget_mib = 2\n",
+  "success": {
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "32000000",
+      "--runtime-config",
+      "<runtime.toml>",
+      "--retain",
+      "<generation-directory>",
+      "67108864"
+    ],
+    "exit_code": 0,
+    "committed_gpu_kernels": 1841,
+    "metal_dispatches": 9058,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  },
+  "refusal": {
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "32000000",
+      "67108864",
+      "metal-gqa",
+      "6400",
+      "147456",
+      "--metal-buffer-bytes",
+      "1",
+      "--require-gpu",
+      "--progress-ms",
+      "60000",
+      "--retain",
+      "<generation-directory>",
+      "67108864"
+    ],
+    "exit_code": 1,
+    "reason": "QF1 required GPU has no usable kernel under the selected budget",
+    "position_committed": 0,
+    "published_generations": 0
+  }
+}

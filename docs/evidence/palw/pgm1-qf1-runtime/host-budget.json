@@ -1,0 +1,94 @@
+{
+  "scope": "Private QF1 8B Original, standalone process reservation pool",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "generation_limit": 1,
+  "weight_placement_bytes": 67108864,
+  "execution_quote_bytes": 1497508987,
+  "unified_heap_budget_bytes": 1048576,
+  "command_arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "32000000",
+    "67108864",
+    "metal",
+    "12800",
+    "294912",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--retain",
+    "<private-directory>",
+    "67108864",
+    "--progress-ms",
+    "100",
+    "--host-budget-bytes",
+    "<budget_bytes>"
+  ],
+  "runs": [
+    {
+      "budget_bytes": 1564617850,
+      "exit_code": 1,
+      "phase": "preflight",
+      "position_committed": 0,
+      "peak_reserved_bytes": 67108864,
+      "after_execution_reserved_bytes": 67108864,
+      "retained_generations": 0,
+      "reason": "TIR host budget refused tir-qf1-local: requested 1497508987 bytes, 1497508986 available of 1564617850"
+    },
+    {
+      "budget_bytes": 1564617851,
+      "exit_code": 0,
+      "phase": "result_ready",
+      "position_committed": 2,
+      "peak_reserved_bytes": 1564617851,
+      "after_execution_reserved_bytes": 67108864,
+      "retained_generations": 1,
+      "reason": null,
+      "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed"
+    }
+  ],
+  "local_inference": {
+    "arguments": [
+      "replay",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "32000000",
+      "67108864",
+      "metal",
+      "12800",
+      "294912",
+      "--progress-ms",
+      "100",
+      "--host-budget-bytes",
+      "1564617851"
+    ],
+    "default_unified_heap": {
+      "budget_bytes": 1048576,
+      "peak_allocated_bytes": 1048576,
+      "peak_reserved_bytes": 1048576,
+      "refused": 0
+    },
+    "peak_reserved_bytes": 1564356996,
+    "output_ids": [
+      43323
+    ],
+    "readout_z": "f46b09114dcd6285b5462021244b20a32c367f2e32518235625304297777c47aff99fb4475ca1d9badf3aa66a561a93bf3617a862dcaec7ccf8d93b9dba405a9",
+    "trace": null,
+    "exit_code": 0
+  },
+  "worker_manifest_refusal": {
+    "mode": "v3-manifest",
+    "network": "devnet",
+    "host_budget_bytes": 67108863,
+    "streamed_weight_bytes": 67108864,
+    "exit_code": 1,
+    "stdout_bytes": 0,
+    "refused_role": "tir-weight-placement"
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "scope": "Binary stdout from the runtime. A separate model-free process reads the Original counts and roots, parses the exported bytes and calls the existing Qf1TerminalContext checker with the registered limit.",
+  "single": {
+    "input_length": 1,
+    "limit": 1,
+    "answer_count": 1,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+    "stop": {
+      "bytes": 982,
+      "sha256": "ea77cc24cc0f6bf7135d6a49857126e6da363922f889e0ab80e2e33519974e4a",
+      "verdict": "ChallengeNotEstablished",
+      "altered_first_byte": "unauthenticated Stop case",
+      "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }",
+      "wrong_ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }"
+    },
+    "end": {
+      "bytes": 2301,
+      "sha256": "4e968f0049db5d44b31ef92f672c5460df5ae20892c52a87acb7cbd6e7169597",
+      "verdict": "ChallengeNotEstablished",
+      "altered_first_byte": "unauthenticated QF1 terminal record",
+      "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }",
+      "wrong_ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }"
+    }
+  },
+  "retried_producer": {
+    "input_length": 4,
+    "limit": 2,
+    "answer_count": 2,
+    "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+    "stop": {
+      "bytes": 1174,
+      "sha256": "eea8f6657bf8d4d39f87b3fc2c65ce7b829a9879a89d146794191d99d251beab",
+      "verdict": "ChallengeNotEstablished",
+      "altered_first_byte": "unauthenticated Stop case",
+      "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }",
+      "wrong_ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }"
+    },
+    "end": {
+      "bytes": 2557,
+      "sha256": "38fd4e01f7fe09e9ae61f929c9712a5d4c00501983876f886d60018c6e245f67",
+      "verdict": "ChallengeNotEstablished",
+      "altered_first_byte": "unauthenticated QF1 terminal record",
+      "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }",
+      "wrong_ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }"
+    }
+  },
+  "maximum_decode": {
+    "input_length": 1,
+    "limit": 1024,
+    "answer_count": 1024,
+    "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57",
+    "stop": {
+      "bytes": 2262,
+      "sha256": "55797eddf835ef1993c3d9ef82f254ccbf2ed78e959e8e00c6935fcf744f433c",
+      "verdict": "ChallengeNotEstablished",
+      "altered_first_byte": "unauthenticated Stop case",
+      "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }",
+      "wrong_ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }",
+      "damaged_archive": "Error: Custom { kind: Other, error: \"retained TRACE opening differs from Original\" }"
+    },
+    "end": {
+      "bytes": 3581,
+      "sha256": "b4a2012738627d9ef7f1e216ee3290a578bb6133f97b54ba2d39940d20c002a0",
+      "verdict": "ChallengeNotEstablished",
+      "altered_first_byte": "unauthenticated QF1 terminal record",
+      "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }",
+      "wrong_ticket": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }",
+      "damaged_archive": "Error: Custom { kind: Other, error: \"retained TRACE opening differs from Original\" }"
+    }
+  },
+  "closed_output_pipe_exit": 1
+}

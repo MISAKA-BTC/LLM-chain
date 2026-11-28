@@ -23,7 +23,7 @@
 use borsh::BorshDeserialize;
 use misaka_palw_tir::TirProgramV1;
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -33,6 +33,7 @@ use crate::{
 
 pub const PALW_TIR_SECTION_MAGIC_V1: &[u8; 8] = b"PALWTIRS";
 pub const PALW_TIR_SECTION_VERSION_V1: u16 = 1;
+pub const SECTION_WRITE_BUFFER_BYTES: usize = 1 << 20;
 
 /// The instances a section of `program` from param `p` on holds, in inventory order.
 pub fn section_instances_v1(program: &TirProgramV1, p: u32) -> Vec<(u16, Option<u16>)> {
@@ -88,7 +89,7 @@ pub fn write_section_v1(
     }
     let hb = borsh::to_vec(&header).map_err(|e| PalwTirContainerError::Header(e.to_string()))?;
     let f = std::fs::File::create(path)?;
-    let mut w = DigestWriter { inner: std::io::BufWriter::with_capacity(1 << 20, f), state: digest_state(), written: 0 };
+    let mut w = DigestWriter { inner: std::io::BufWriter::with_capacity(SECTION_WRITE_BUFFER_BYTES, f), state: digest_state(), written: 0 };
     w.write_all(PALW_TIR_SECTION_MAGIC_V1)?;
     w.write_all(&PALW_TIR_SECTION_VERSION_V1.to_le_bytes())?;
     w.write_all(&(hb.len() as u32).to_le_bytes())?;
@@ -124,6 +125,7 @@ pub struct PalwTirSectionV1 {
     pub p: u32,
     pub path: PathBuf,
     pub file_len: u64,
+    file: std::sync::Arc<super::TensorFile>,
     index: BTreeMap<(u16, Option<u16>), (u64, u64)>,
 }
 
@@ -131,7 +133,7 @@ pub struct PalwTirSectionV1 {
 /// bytes decoding — for a reader that learns `p` from it (the provenance's `composite.p`) before it
 /// opens the section at that `p` ([`PalwTirSectionV1::open`] checks the rest).
 pub fn peek_section_header_v1(path: &Path) -> Result<PalwTirContainerHeaderV1> {
-    let mut f = std::fs::File::open(path)?;
+    let mut f = crate::open_artifact_file(path)?;
     let file_len = f.metadata()?.len();
     let mut prefix = [0u8; PREFIX as usize];
     f.read_exact(&mut prefix).map_err(|_| PalwTirContainerError::Magic)?;
@@ -153,7 +155,7 @@ impl PalwTirSectionV1 {
     /// [`section_instances_v1`] with the declared byte lengths, and the offsets aligned, in order and
     /// inside the file.
     pub fn open(path: &Path, p: u32) -> Result<Self> {
-        let mut f = std::fs::File::open(path)?;
+        let mut f = crate::open_artifact_file(path)?;
         let file_len = f.metadata()?.len();
         let mut prefix = [0u8; PREFIX as usize];
         f.read_exact(&mut prefix).map_err(|_| PalwTirContainerError::Magic)?;
@@ -202,7 +204,12 @@ impl PalwTirSectionV1 {
             })?;
             index.insert((e.param, e.layer), (e.offset, e.bytes));
         }
-        Ok(Self { header, program, p, path: path.to_path_buf(), file_len, index })
+        Ok(Self { header, program, p, path: path.to_path_buf(), file_len, file: super::TensorFile::new(f).into(), index })
+    }
+
+    /// Shared positional reader for the file that supplied this header.
+    pub fn tensor_file(&self) -> std::sync::Arc<crate::TensorFile> {
+        self.file.clone()
     }
 
     /// Where an instance's bytes are: `(offset, bytes)` — only for a param `j ≥ p`.
@@ -213,10 +220,6 @@ impl PalwTirSectionV1 {
     /// One instance's bytes, read from the file.
     pub fn read_tensor_bytes(&self, param: u16, layer: Option<u16>) -> Result<Vec<u8>> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
-        let mut f = std::fs::File::open(&self.path)?;
-        f.seek(SeekFrom::Start(off))?;
-        let mut v = vec![0u8; len as usize];
-        f.read_exact(&mut v)?;
-        Ok(v)
+        self.file.read(off, len)
     }
 }

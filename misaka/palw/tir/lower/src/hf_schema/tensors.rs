@@ -64,13 +64,10 @@ impl TensorIndex {
         {
             // An index: names only unless the shards sit beside it.
             let dir = path.parent().unwrap_or(Path::new("."));
-            let v: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| LowerError::Io(format!("{}: {e}", path.display())))?)
-                    .map_err(|e| LowerError::weights(format!("index: {e}")))?;
-            let wm = v.get("weight_map").and_then(|w| w.as_object()).ok_or_else(|| LowerError::weights("index has no weight_map"))?;
-            let shards_present = wm.values().filter_map(|x| x.as_str()).all(|s| dir.join(s).exists());
-            if !shards_present {
-                return Ok(Self::from_names(wm.keys().cloned()));
+            let raw = std::fs::read(path).map_err(|e| LowerError::Io(format!("{}: {e}", path.display())))?;
+            let inventory = crate::weights::shard_inventory(&raw)?;
+            if !inventory.keys().all(|shard| dir.join(shard).exists()) {
+                return Ok(Self::from_names(inventory.into_values().flatten()));
             }
         }
         let ck = Checkpoint::open(path)?;

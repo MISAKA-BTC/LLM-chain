@@ -1,0 +1,71 @@
+{
+  "reference": "33-token-original.json",
+  "scope": "Two Apple M1 Max verifier processes checked the external Ticket and TRACE count. Compared all four roots, Stop, tokens and Readout. GQA dispatch covers 36 layers, K and V, 2048 packed bytes per history row, for lengths 8 through 34. The 168 startup probe bytes are included in transfer counts. Both configurations ran during other workloads. Peak per-command readback was instrumented in the resident run.",
+  "ticket_hex": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+  "trace_count": 594728,
+  "cases": [
+    {
+      "mode": "resident",
+      "weight_budget_bytes": 10737418240,
+      "device_budget_bytes": 8589934592,
+      "host_budget_bytes": 23622320128,
+      "kv_spill_budgets": null,
+      "prefill_batch": 1,
+      "execution_ms": 73349,
+      "timed_commands": 116378,
+      "explicit_readback_bytes": 420536944,
+      "max_command_readback_bytes": 32768,
+      "device_peak_reserved_bytes": 7574044672,
+      "kv_copy_bytes": 16810152,
+      "kv_reused_bytes": 66797568,
+      "kv_reserved_at_exit": 0,
+      "decision_samples": [
+        {
+          "position": 33,
+          "kv_reserved": 5898240,
+          "projection_registered": 7568097280,
+          "kv_reused": 61931520
+        },
+        {
+          "position": 34,
+          "kv_reserved": 5898240,
+          "projection_registered": 7568097280,
+          "kv_reused": 66797568
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "weight_budget_bytes": 268435456,
+      "device_budget_bytes": 8388608,
+      "host_budget_bytes": 2147483648,
+      "kv_spill_budgets": {
+        "disk_bytes": 5013504,
+        "host_payload_bytes": 217600
+      },
+      "prefill_batch": 8,
+      "execution_ms": 95654,
+      "timed_commands": 116378,
+      "explicit_readback_bytes": 420536944,
+      "max_command_readback_bytes": null,
+      "device_peak_reserved_bytes": 8388608,
+      "kv_copy_bytes": 83607720,
+      "kv_reused_bytes": 0,
+      "kv_reserved_at_exit": 0,
+      "decision_samples": [
+        {
+          "position": 33,
+          "kv_reserved": 0,
+          "projection_registered": 4194304,
+          "kv_reused": 0
+        },
+        {
+          "position": 34,
+          "kv_reserved": 0,
+          "projection_registered": 4194304,
+          "kv_reused": 0
+        }
+      ]
+    }
+  ]
+}

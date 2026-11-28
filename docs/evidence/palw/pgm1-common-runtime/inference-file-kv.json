@@ -1,0 +1,164 @@
+{
+  "greedy": {
+    "scope": "Ordinary greedy inference with separate per-record file-backed KV, 16 MiB host and 64 MiB disk budgets, no mining frame. Both outputs per model match the first two resident reference decisions. A refused run preserves an existing report and a fresh retry succeeds.",
+    "worker_sha256": "231e9d537ea95ad47e18e648310c13081bc24b681174dc614da6a20034946384",
+    "models": [
+      {
+        "family": "dense",
+        "backend": "cpu",
+        "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+        "reference_sha256": "3b04a5fea55bd76a8c301aa35bed9a013612c08e2059ca6801b95f3395b274d1",
+        "input_sha256": "0324c352a42e9b4c86ed127acf30fd40830ba16daa2ce569087cf6d1a655268c",
+        "output_ids": [
+          [
+            2068,
+            1042
+          ],
+          [
+            504,
+            3575
+          ]
+        ],
+        "kv": [
+          {
+            "allocated_file_bytes": 417792,
+            "checksum_bytes": 34560,
+            "file_bytes": 414720,
+            "host_payload_bytes": 48384,
+            "read_bytes": 3525120,
+            "verified_rows": 9180,
+            "written_bytes": 414720
+          },
+          {
+            "allocated_file_bytes": 368640,
+            "checksum_bytes": 30720,
+            "file_bytes": 368640,
+            "host_payload_bytes": 43008,
+            "read_bytes": 2764800,
+            "verified_rows": 7200,
+            "written_bytes": 368640
+          }
+        ],
+        "refusals": {
+          "disk": {
+            "exit": 1,
+            "reason": "palw-tir-generate: Operand: QF1 KV spill: requires 48384 KV host payload bytes and 414720 disk bytes, budgets 16777216 and 1"
+          },
+          "deadline": {
+            "exit": 124,
+            "reason": "palw-tir-generate: decoder execution deadline exceeded"
+          }
+        },
+        "weight_budget_bytes": 134217728,
+        "metal": null
+      },
+      {
+        "family": "moe",
+        "backend": "metal",
+        "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+        "reference_sha256": "2f405a3f483946df9a7861d17038c394a11d146708498c196c3a21b474e178b8",
+        "input_sha256": "a6ab1a3549021a6c11b812caf15fdabc30e3cb2f270dd79489870b2cb293667f",
+        "output_ids": [
+          [
+            48,
+            534
+          ],
+          [
+            48,
+            1762
+          ]
+        ],
+        "kv": [
+          {
+            "allocated_file_bytes": 135168,
+            "checksum_bytes": 6656,
+            "file_bytes": 133120,
+            "host_payload_bytes": 23296,
+            "read_bytes": 798720,
+            "verified_rows": 1248,
+            "written_bytes": 133120
+          },
+          {
+            "allocated_file_bytes": 135168,
+            "checksum_bytes": 6656,
+            "file_bytes": 133120,
+            "host_payload_bytes": 23296,
+            "read_bytes": 798720,
+            "verified_rows": 1248,
+            "written_bytes": 133120
+          }
+        ],
+        "refusals": {
+          "disk": {
+            "exit": 1,
+            "reason": "palw-tir-generate: Operand: QF1 KV spill: requires 23296 KV host payload bytes and 133120 disk bytes, budgets 16777216 and 1"
+          },
+          "deadline": {
+            "exit": 124,
+            "reason": "palw-tir-generate: decoder execution deadline exceeded"
+          }
+        },
+        "weight_budget_bytes": 268435456,
+        "metal": {
+          "answered_calls": 2392,
+          "batched_projections": 1248,
+          "buffer_budget_bytes": 8388608,
+          "cpu_handoffs": 0,
+          "exp_dispatches": 0,
+          "fallback_input_bytes": 0,
+          "gemv_activation_copy_bytes": 4162050,
+          "gemv_aliased_weight_bytes": 837990400,
+          "gpu_time_ns": 79215226,
+          "history_copy_bytes": 916,
+          "history_reused_bytes": 0,
+          "host_to_shared_copy_bytes": 1979333064,
+          "peak_allocated_bytes": 6733824,
+          "peak_reserved_bytes": 6733824,
+          "retained_history_bytes": 0,
+          "retained_weight_registration_bytes": 0,
+          "score_dispatches": 0,
+          "shared_to_host_copy_bytes": 35859664,
+          "shared_weights_requested": true,
+          "timed_commands": 2395,
+          "value_dispatches": 26,
+          "weight_copy_bytes": 1916930050,
+          "weight_registration_hits": 1116
+        }
+      }
+    ]
+  },
+  "teacher_forced": {
+    "scope": "Whole-vocabulary integer logits for teacher-forced inputs, independently compared to the prior resident CPU result. File-backed KV uses 16 MiB host and 64 MiB disk limits. A 1-byte disk budget leaves the previous logits file intact.",
+    "worker_sha256": "ef5035bbe3ef4ea590f3ce612ade75ade6cdd7a7da4ea1be6331368a41d9ad98",
+    "models": [
+      {
+        "family": "dense",
+        "backend": "cpu",
+        "weights_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+        "input_sha256": "12d59b751113d8e876f8dd82b954c7c697bcd305caaf54a5964daac68b568955",
+        "positions": 8,
+        "logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+        "kv": {
+          "peak_file_bytes": 92160,
+          "peak_host_payload_bytes": 10752,
+          "sequences": 2
+        },
+        "refusal": "palw-tir-generate: Operand: QF1 KV spill: requires 10752 KV host payload bytes and 92160 disk bytes, budgets 16777216 and 1"
+      },
+      {
+        "family": "moe",
+        "backend": "metal",
+        "weights_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+        "input_sha256": "a2fdc26ac7ac8b68a326178dec04cf1b51472eaf9d897f283fd7d2fdf6ec9f1b",
+        "positions": 8,
+        "logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2",
+        "kv": {
+          "peak_file_bytes": 40960,
+          "peak_host_payload_bytes": 7168,
+          "sequences": 2
+        },
+        "refusal": "palw-tir-generate: Operand: QF1 KV spill: requires 7168 KV host payload bytes and 40960 disk bytes, budgets 16777216 and 1"
+      }
+    ]
+  }
+}

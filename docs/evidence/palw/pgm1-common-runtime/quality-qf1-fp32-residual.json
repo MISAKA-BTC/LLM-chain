@@ -1,0 +1,667 @@
+{
+  "scope": "Greedy HF eager Qwen3 with reconstructed PALWTIR row scales, FP32 activations, and an arm clamping only completed block outputs to QF1 symmetric Q15 rails. Native results from the recorded integer producer.",
+  "class_id": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+  "suite_sha256": "a0cf1887dd13f193c7a2a905e37e4b31adab2547865d56d66afb0ef053b68d0a",
+  "torch": "2.15.0",
+  "transformers": "4.57.6",
+  "device": "mps",
+  "input_reports": {
+    "quality-qf1.json": "142156f29c1f496cd20ff9961ea2eab4de6d7c12ba8589b5bbabaf4f4bd1abe3",
+    "quality-qf1-control.json": "e10a036d033497b1615c98c1dec59a5a78070a96977be61090e68da559a4e10b"
+  },
+  "block_clamp_bounds": [
+    -0.999969482421875,
+    0.999969482421875
+  ],
+  "prefill_unclamped": [
+    {
+      "layer": 0,
+      "peak_abs": 15.174567222595215,
+      "outside_i16_q15": 9981,
+      "elements": 3354624
+    },
+    {
+      "layer": 1,
+      "peak_abs": 58.23426818847656,
+      "outside_i16_q15": 14377,
+      "elements": 3354624
+    },
+    {
+      "layer": 2,
+      "peak_abs": 76.85781860351562,
+      "outside_i16_q15": 19583,
+      "elements": 3354624
+    },
+    {
+      "layer": 3,
+      "peak_abs": 80.81488037109375,
+      "outside_i16_q15": 33813,
+      "elements": 3354624
+    },
+    {
+      "layer": 4,
+      "peak_abs": 82.89671325683594,
+      "outside_i16_q15": 57758,
+      "elements": 3354624
+    },
+    {
+      "layer": 5,
+      "peak_abs": 58.666465759277344,
+      "outside_i16_q15": 105026,
+      "elements": 3354624
+    },
+    {
+      "layer": 6,
+      "peak_abs": 22075.947265625,
+      "outside_i16_q15": 186585,
+      "elements": 3354624
+    },
+    {
+      "layer": 7,
+      "peak_abs": 22076.822265625,
+      "outside_i16_q15": 243173,
+      "elements": 3354624
+    },
+    {
+      "layer": 8,
+      "peak_abs": 22077.95703125,
+      "outside_i16_q15": 313266,
+      "elements": 3354624
+    },
+    {
+      "layer": 9,
+      "peak_abs": 22079.697265625,
+      "outside_i16_q15": 330723,
+      "elements": 3354624
+    },
+    {
+      "layer": 10,
+      "peak_abs": 22080.458984375,
+      "outside_i16_q15": 332732,
+      "elements": 3354624
+    },
+    {
+      "layer": 11,
+      "peak_abs": 22081.56640625,
+      "outside_i16_q15": 385258,
+      "elements": 3354624
+    },
+    {
+      "layer": 12,
+      "peak_abs": 22083.62109375,
+      "outside_i16_q15": 476945,
+      "elements": 3354624
+    },
+    {
+      "layer": 13,
+      "peak_abs": 22088.732421875,
+      "outside_i16_q15": 518564,
+      "elements": 3354624
+    },
+    {
+      "layer": 14,
+      "peak_abs": 22091.517578125,
+      "outside_i16_q15": 556309,
+      "elements": 3354624
+    },
+    {
+      "layer": 15,
+      "peak_abs": 22094.533203125,
+      "outside_i16_q15": 619982,
+      "elements": 3354624
+    },
+    {
+      "layer": 16,
+      "peak_abs": 22520.59765625,
+      "outside_i16_q15": 630006,
+      "elements": 3354624
+    },
+    {
+      "layer": 17,
+      "peak_abs": 22518.791015625,
+      "outside_i16_q15": 680985,
+      "elements": 3354624
+    },
+    {
+      "layer": 18,
+      "peak_abs": 22519.912109375,
+      "outside_i16_q15": 767706,
+      "elements": 3354624
+    },
+    {
+      "layer": 19,
+      "peak_abs": 22518.693359375,
+      "outside_i16_q15": 932193,
+      "elements": 3354624
+    },
+    {
+      "layer": 20,
+      "peak_abs": 22516.66015625,
+      "outside_i16_q15": 1101647,
+      "elements": 3354624
+    },
+    {
+      "layer": 21,
+      "peak_abs": 22516.74609375,
+      "outside_i16_q15": 1305339,
+      "elements": 3354624
+    },
+    {
+      "layer": 22,
+      "peak_abs": 22515.28515625,
+      "outside_i16_q15": 1487485,
+      "elements": 3354624
+    },
+    {
+      "layer": 23,
+      "peak_abs": 22513.171875,
+      "outside_i16_q15": 1762176,
+      "elements": 3354624
+    },
+    {
+      "layer": 24,
+      "peak_abs": 22513.666015625,
+      "outside_i16_q15": 1958522,
+      "elements": 3354624
+    },
+    {
+      "layer": 25,
+      "peak_abs": 22514.1796875,
+      "outside_i16_q15": 2131847,
+      "elements": 3354624
+    },
+    {
+      "layer": 26,
+      "peak_abs": 22514.75390625,
+      "outside_i16_q15": 2252371,
+      "elements": 3354624
+    },
+    {
+      "layer": 27,
+      "peak_abs": 22516.123046875,
+      "outside_i16_q15": 2379337,
+      "elements": 3354624
+    },
+    {
+      "layer": 28,
+      "peak_abs": 22518.583984375,
+      "outside_i16_q15": 2536368,
+      "elements": 3354624
+    },
+    {
+      "layer": 29,
+      "peak_abs": 22518.94140625,
+      "outside_i16_q15": 2617843,
+      "elements": 3354624
+    },
+    {
+      "layer": 30,
+      "peak_abs": 22519.103515625,
+      "outside_i16_q15": 2699056,
+      "elements": 3354624
+    },
+    {
+      "layer": 31,
+      "peak_abs": 22514.859375,
+      "outside_i16_q15": 2797874,
+      "elements": 3354624
+    },
+    {
+      "layer": 32,
+      "peak_abs": 22511.71484375,
+      "outside_i16_q15": 2928618,
+      "elements": 3354624
+    },
+    {
+      "layer": 33,
+      "peak_abs": 22466.64453125,
+      "outside_i16_q15": 3011946,
+      "elements": 3354624
+    },
+    {
+      "layer": 34,
+      "peak_abs": 17982.451171875,
+      "outside_i16_q15": 3105499,
+      "elements": 3354624
+    },
+    {
+      "layer": 35,
+      "peak_abs": 14357.86328125,
+      "outside_i16_q15": 3147538,
+      "elements": 3354624
+    }
+  ],
+  "cases": [
+    {
+      "case": "capital",
+      "variant": 0,
+      "digits": 64,
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "native": {
+        "ids": [
+          2188,
+          9247,
+          99292,
+          10,
+          15653,
+          647,
+          33475,
+          101518
+        ],
+        "text": " leveleras军+TV Vially漂亮",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          785,
+          6722,
+          315,
+          9625,
+          374,
+          12095,
+          13,
+          151645
+        ],
+        "text": "The capital of France is Paris.",
+        "accepted": true
+      },
+      "block_clamp": {
+        "ids": [
+          110689,
+          71704,
+          67895,
+          107184,
+          11,
+          75752,
+          84396,
+          1587
+        ],
+        "text": "感应-extra��后者,vernистемatt",
+        "accepted": false
+      }
+    },
+    {
+      "case": "capital",
+      "variant": 1,
+      "digits": 64,
+      "attempt": "3c5ba62ceb8833425ef90a824ebfaf23932e5291a1219fd5569705a0a8e7ed42",
+      "native": {
+        "ids": [
+          16754,
+          1280,
+          6565,
+          2539,
+          18677,
+          71047,
+          42737,
+          85149
+        ],
+        "text": "erktingtedodesicit precautionORIESToWorld",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          785,
+          6722,
+          315,
+          9625,
+          374,
+          12095,
+          13,
+          151645
+        ],
+        "text": "The capital of France is Paris.",
+        "accepted": true
+      },
+      "block_clamp": {
+        "ids": [
+          118991,
+          126394,
+          20719,
+          113678,
+          99294,
+          29185,
+          4023,
+          104461
+        ],
+        "text": "厥боoeff很好地升Wrongamples却是",
+        "accepted": false
+      }
+    },
+    {
+      "case": "addition",
+      "variant": 0,
+      "digits": 64,
+      "attempt": "08582e58305bc85dfe5df4c211bd580c7fd69ea7ca46b70307464faf11db76c0",
+      "native": {
+        "ids": [
+          34271,
+          133938,
+          102418,
+          12,
+          103142,
+          30836,
+          83490,
+          24
+        ],
+        "text": "ündpré合格-坎amon SAME9",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          11613,
+          5519,
+          2326,
+          374,
+          4236,
+          13,
+          151645
+        ],
+        "text": "Two plus three is five.",
+        "accepted": true
+      },
+      "block_clamp": {
+        "ids": [
+          116768,
+          111285,
+          43288,
+          113497,
+          5609,
+          106976,
+          59852,
+          75445
+        ],
+        "text": "进城叫我这一经RA看得pliant-anchor",
+        "accepted": false
+      }
+    },
+    {
+      "case": "addition",
+      "variant": 1,
+      "digits": 64,
+      "attempt": "e6816314144cf6aa2efb306e30eca4a97574939d4134cdf86a259fee32335b17",
+      "native": {
+        "ids": [
+          11,
+          6,
+          57264,
+          100795,
+          23038,
+          91966,
+          66265,
+          106192
+        ],
+        "text": ",' Matters覆盖.flushahas Compatible的时代",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          11613,
+          5519,
+          2326,
+          374,
+          4236,
+          13,
+          151645
+        ],
+        "text": "Two plus three is five.",
+        "accepted": true
+      },
+      "block_clamp": {
+        "ids": [
+          11,
+          103134,
+          1447,
+          11,
+          86,
+          99321,
+          956,
+          1447
+        ],
+        "text": ",优点:\n\n,w往ra:\n\n",
+        "accepted": false
+      }
+    },
+    {
+      "case": "opposite",
+      "variant": 0,
+      "digits": 64,
+      "attempt": "f1b5944dda0f01afd4166cd771c8d5b1491c008e401b92545e593695fa55933f",
+      "native": {
+        "ids": [
+          488,
+          101932,
+          29237,
+          60015,
+          47141,
+          11041,
+          43190,
+          84005
+        ],
+        "text": " +整体� Sharma Entremiesarrantyverbatim",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          785,
+          14002,
+          315,
+          330,
+          10622,
+          1,
+          374,
+          330
+        ],
+        "text": "The opposite of \"hot\" is \"",
+        "accepted": false
+      },
+      "block_clamp": {
+        "ids": [
+          102940,
+          13,
+          198,
+          198,
+          49056,
+          198,
+          198,
+          198
+        ],
+        "text": "叉.\n\naisy\n\n\n",
+        "accepted": false
+      }
+    },
+    {
+      "case": "opposite",
+      "variant": 1,
+      "digits": 64,
+      "attempt": "2d14c5a9db61a3ea36845160cf56800411ad692d055d871d6f7f0d8dddbd9e34",
+      "native": {
+        "ids": [
+          30515,
+          28472,
+          47429,
+          99232,
+          105504,
+          71287,
+          3749,
+          35929
+        ],
+        "text": "-LASTixonipline花和其他 Explanation interfaceelia",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          785,
+          14002,
+          315,
+          330,
+          10622,
+          1,
+          646,
+          387
+        ],
+        "text": "The opposite of \"hot\" can be",
+        "accepted": false
+      },
+      "block_clamp": {
+        "ids": [
+          105885,
+          16,
+          16,
+          16,
+          109938,
+          42206,
+          748,
+          76816
+        ],
+        "text": "的意见111的记忆 imagin’s Tester",
+        "accepted": false
+      }
+    },
+    {
+      "case": "capital",
+      "variant": 0,
+      "digits": 0,
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "native": {
+        "ids": [
+          76,
+          83386,
+          89183,
+          220,
+          50210,
+          99728,
+          96847,
+          106882
+        ],
+        "text": "mertestetections  Certification领导 Vand很简单",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          785,
+          6722,
+          315,
+          9625,
+          374,
+          12095,
+          13,
+          151645
+        ],
+        "text": "The capital of France is Paris.",
+        "accepted": true
+      },
+      "block_clamp": {
+        "ids": [
+          220,
+          119841,
+          122734,
+          15098,
+          146962,
+          13934,
+          5518,
+          54155
+        ],
+        "text": " 枋剟 Untʽ coordinatesrapperusterity",
+        "accepted": false
+      }
+    },
+    {
+      "case": "addition",
+      "variant": 0,
+      "digits": 0,
+      "attempt": "08582e58305bc85dfe5df4c211bd580c7fd69ea7ca46b70307464faf11db76c0",
+      "native": {
+        "ids": [
+          17184,
+          113649,
+          5382,
+          715,
+          68558,
+          11342,
+          8767,
+          32900
+        ],
+        "text": "boy簿 living \nHELL CONDITIONSoth disse",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          11613,
+          5519,
+          2326,
+          374,
+          4236,
+          13,
+          151645
+        ],
+        "text": "Two plus three is five.",
+        "accepted": true
+      },
+      "block_clamp": {
+        "ids": [
+          51849,
+          103181,
+          100280,
+          103427,
+          145071,
+          42388,
+          99004,
+          109525
+        ],
+        "text": "ousand热血诸而出┋.inputsificance即便是",
+        "accepted": false
+      }
+    },
+    {
+      "case": "opposite",
+      "variant": 0,
+      "digits": 0,
+      "attempt": "f1b5944dda0f01afd4166cd771c8d5b1491c008e401b92545e593695fa55933f",
+      "native": {
+        "ids": [
+          99995,
+          51461,
+          70867,
+          119391,
+          88367,
+          43022,
+          2170,
+          105621
+        ],
+        "text": "貌 �/^涣Hdr subjective dep已成为",
+        "accepted": false
+      },
+      "fp32": {
+        "ids": [
+          785,
+          14002,
+          315,
+          330,
+          10622,
+          1,
+          646,
+          387
+        ],
+        "text": "The opposite of \"hot\" can be",
+        "accepted": false
+      },
+      "block_clamp": {
+        "ids": [
+          32850,
+          918,
+          110564,
+          106739,
+          85597,
+          38809,
+          84333,
+          15
+        ],
+        "text": "joint.l是非一处 Bbwessen'](0",
+        "accepted": false
+      }
+    }
+  ]
+}

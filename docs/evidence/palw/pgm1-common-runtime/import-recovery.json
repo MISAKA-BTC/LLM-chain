@@ -1,0 +1,70 @@
+[
+  {
+    "source": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+    "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "interruptions": [
+      {
+        "phase": "chunks",
+        "exit": -9,
+        "abandoned_file_bytes": 4194352,
+        "prior_artifact_preserved": true
+      },
+      {
+        "phase": "container",
+        "exit": -9,
+        "abandoned_file_bytes": 188677611,
+        "prior_artifact_preserved": true
+      }
+    ],
+    "retry_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "retry_reclaimed_stages": true,
+    "retained_file_preserved": true,
+    "retained_cache_retry": {
+      "baseline_sha256": "6e28ac962643c2361d6a03fd6036918aab3f89f8da15ac0360abca69370bed81",
+      "converter_sha256": "efe73570ecc073f6af129a24656d426bbc1466f4dd1a9680a2f75693d360838a",
+      "bytes": 180336256,
+      "changed_chunk": "92/92c026894a38a53bc0f82bb38e373f9190c43dd7b7f2a202e29572f7a92059b3",
+      "chunk_bytes": 4194304,
+      "chunk_sha256": "6ac12153e4cba4f2eca3d3a3affad790218538b36e9dd946d7be2851ba96a2c4",
+      "changed_sha256": "a776d2539c895ce9ac7b4ef074c8771668c38a36f13b61f6a48a57d110386311",
+      "original_preserved_after_baseline_failure": true,
+      "baseline_failed_after_seconds": 18.928,
+      "repaired_and_republished_seconds": 15.57
+    }
+  },
+  {
+    "source": "if001/tiny_mixtral_ja_instruction",
+    "revision": "d57642b9391aa39abb1c1100303d34b383da499a",
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "interruptions": [
+      {
+        "phase": "chunks",
+        "exit": -9,
+        "abandoned_file_bytes": 4194352,
+        "prior_artifact_preserved": true
+      },
+      {
+        "phase": "container",
+        "exit": -9,
+        "abandoned_file_bytes": 318754067,
+        "prior_artifact_preserved": true
+      }
+    ],
+    "retry_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "retry_reclaimed_stages": true,
+    "retained_file_preserved": true,
+    "retained_cache_retry": {
+      "baseline_sha256": "6e28ac962643c2361d6a03fd6036918aab3f89f8da15ac0360abca69370bed81",
+      "converter_sha256": "efe73570ecc073f6af129a24656d426bbc1466f4dd1a9680a2f75693d360838a",
+      "bytes": 306189176,
+      "changed_chunk": "92/9281f7fbda9cc688be501c4995f0021153ffcd8be4e83247a7782a1c2056d7ad",
+      "chunk_bytes": 4194304,
+      "chunk_sha256": "8451cead3df61ec28580fae6b788389c04a52569ce5f1014d3832298a220dbd5",
+      "changed_sha256": "423c357ac634dd910f563dd09db44495d65d4fc0d7e9bcf01c0b929013e430fb",
+      "original_preserved_after_baseline_failure": true,
+      "baseline_failed_after_seconds": 27.202,
+      "repaired_and_republished_seconds": 22.705
+    }
+  }
+]

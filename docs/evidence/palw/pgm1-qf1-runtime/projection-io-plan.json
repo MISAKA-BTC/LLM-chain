@@ -1,0 +1,230 @@
+{
+  "plain": {
+    "plan": {
+      "decisions": 1,
+      "prediction_read_bytes": 7568097280,
+      "prefill_read_bytes": 55566139392,
+      "prefix_positions": 8,
+      "served_from_cache_bytes": 0,
+      "total_read_bytes": 63134236672
+    },
+    "observed_projection_read_bytes": 63134236672,
+    "observed_cache_bytes": 0
+  },
+  "static_prefix": {
+    "plan": {
+      "decisions": 1,
+      "prediction_read_bytes": 7534542848,
+      "prefill_read_bytes": 55297703936,
+      "prefix_positions": 8,
+      "served_from_cache_bytes": 301989888,
+      "total_read_bytes": 62832246784
+    },
+    "observed_projection_read_bytes": 62832246784,
+    "observed_cache_bytes": 301989888
+  },
+  "rotating_layer": {
+    "plan": {
+      "decisions": 1,
+      "prediction_read_bytes": 7568097280,
+      "prefill_read_bytes": 45294354432,
+      "prefix_positions": 8,
+      "served_from_cache_bytes": 10271784960,
+      "total_read_bytes": 52862451712
+    },
+    "observed_projection_read_bytes": 52862451712,
+    "observed_cache_bytes": 10271784960
+  },
+  "maximum_decode": {
+    "plan": {
+      "decisions": 1024,
+      "prediction_read_bytes": 7749731614720,
+      "prefill_read_bytes": 0,
+      "prefix_positions": 0,
+      "served_from_cache_bytes": 0,
+      "total_read_bytes": 7749731614720
+    },
+    "observed_projection_read_bytes": 7749731614720,
+    "observed_cache_bytes": 0
+  },
+  "scope": "Header-only logical projection reads under fixed QF1 scheduling, separately checked against real 8B runs. Numerical execution without retry. Excludes filesystem caching, opening the artifact, gathered rows and KV I/O.",
+  "short_final_chunk": {
+    "input_ids": [
+      151644,
+      8948,
+      198,
+      40
+    ],
+    "output_ids": [
+      220,
+      66546
+    ],
+    "prefill_batch": 2,
+    "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+    "plan": {
+      "decisions": 2,
+      "prediction_read_bytes": 15136194560,
+      "prefill_read_bytes": 19125338112,
+      "prefix_positions": 3,
+      "served_from_cache_bytes": 1711964160,
+      "total_read_bytes": 34261532672
+    },
+    "observed_projection_read_bytes": 34261532672,
+    "observed_cache_bytes": 1711964160
+  },
+  "metal_weight_transfers": {
+    "gemv_weight_copy_bytes": 35973498882,
+    "gemv_activation_copy_bytes": 13289474,
+    "host_to_shared_copy_bytes": 35986791848,
+    "shared_to_host_copy_bytes": 58467952,
+    "startup_weight_copy_bytes": 2050,
+    "trace_count": 91752,
+    "ticket_hex": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+    "input_ids": [
+      151644,
+      8948,
+      198,
+      40
+    ],
+    "output_ids": [
+      220,
+      66546
+    ],
+    "weight_budget_bytes": 67108864,
+    "projection_cache_bytes": 33554432,
+    "prefill_batch": 2,
+    "projection_file_read_bytes": 34765537280,
+    "projection_host_cache_hit_bytes": 1207959552,
+    "scope": "Same QF1 input and external Ticket as short_final_chunk. Host cache explicitly capped at 32 MiB. Both logical weight sources matched the header quote for this configuration; their sum matched measured Metal GEMV weight copies after the startup check."
+  },
+  "shared_staging_replay": {
+    "scope": "Same M1 Max verifier, input, output, weight/cache budgets and external Ticket as metal_weight_transfers. Compared all four roots, Stop and Readout. Each heap/mode pair ran once with concurrent host workloads. Elapsed times include numerical execution and trace sealing, and exclude artifact opening.",
+    "cases": [
+      {
+        "heap_budget_bytes": 1048576,
+        "shared_staging": false,
+        "execution_ms": 20087,
+        "heap_peak_reserved_bytes": 1048576,
+        "heap_peak_allocated_bytes": 1048576,
+        "gemv_weight_copy_bytes": 35973498882,
+        "gemv_aliased_weight_bytes": 0,
+        "gemv_activation_copy_bytes": 13289474,
+        "fallbacks": 0
+      },
+      {
+        "heap_budget_bytes": 1048576,
+        "shared_staging": true,
+        "execution_ms": 22093,
+        "heap_peak_reserved_bytes": 1048576,
+        "heap_peak_allocated_bytes": 1048576,
+        "gemv_weight_copy_bytes": 6664292354,
+        "gemv_aliased_weight_bytes": 29309206528,
+        "gemv_activation_copy_bytes": 116525058,
+        "fallbacks": 0
+      },
+      {
+        "heap_budget_bytes": 8388608,
+        "shared_staging": false,
+        "execution_ms": 13278,
+        "heap_peak_reserved_bytes": 4194304,
+        "heap_peak_allocated_bytes": 4194304,
+        "gemv_weight_copy_bytes": 35973498882,
+        "gemv_aliased_weight_bytes": 0,
+        "gemv_activation_copy_bytes": 13289474,
+        "fallbacks": 0
+      },
+      {
+        "heap_budget_bytes": 8388608,
+        "shared_staging": true,
+        "execution_ms": 15573,
+        "heap_peak_reserved_bytes": 8372224,
+        "heap_peak_allocated_bytes": 8372224,
+        "gemv_weight_copy_bytes": 6239619074,
+        "gemv_aliased_weight_bytes": 29733879808,
+        "gemv_activation_copy_bytes": 115034114,
+        "fallbacks": 0
+      }
+    ],
+    "partial_final_page": {
+      "scope": "Same verifier inputs and device caps as the shared cases above. The full staging page covers the last logical weight row. Both replays matched the original Ticket and all four roots. Measurements include startup checks.",
+      "cases": [
+        {
+          "heap_budget_bytes": 1048576,
+          "before": {
+            "heap_allocations": 5592,
+            "heap_peak_reserved_bytes": 1048576,
+            "gemv_weight_copy_bytes": 6664292354,
+            "gemv_aliased_weight_bytes": 29309206528,
+            "gemv_activation_copy_bytes": 116525058
+          },
+          "after": {
+            "heap_allocations": 1452,
+            "heap_peak_reserved_bytes": 1048576,
+            "gemv_weight_copy_bytes": 6106908674,
+            "gemv_aliased_weight_bytes": 29866590208,
+            "gemv_activation_copy_bytes": 14780418
+          }
+        },
+        {
+          "heap_budget_bytes": 8388608,
+          "before": {
+            "heap_allocations": 5410,
+            "heap_peak_reserved_bytes": 8372224,
+            "gemv_weight_copy_bytes": 6239619074,
+            "gemv_aliased_weight_bytes": 29733879808,
+            "gemv_activation_copy_bytes": 115034114
+          },
+          "after": {
+            "heap_allocations": 1270,
+            "heap_peak_reserved_bytes": 8372224,
+            "gemv_weight_copy_bytes": 6106908674,
+            "gemv_aliased_weight_bytes": 29866590208,
+            "gemv_activation_copy_bytes": 13289474
+          }
+        }
+      ]
+    },
+    "shared_layer_cache": {
+      "scope": "QF1 8B Original replay compared to the preceding partial-final-page cases. The 2 x 1025 byte startup probe accounts for the remaining weight copies. Both runs matched the four roots, output, Stop, Readout and external Ticket. Elapsed times include concurrent work.",
+      "cases": [
+        {
+          "device_budget_bytes": 1048576,
+          "gemv_weight_copy_bytes_before": 6106908674,
+          "gemv_weight_copy_bytes_after": 2050,
+          "gemv_aliased_weight_bytes": 35973496832,
+          "peak_device_reserved_bytes": 1048576,
+          "execution_ms": 24671,
+          "fallbacks": 0
+        },
+        {
+          "device_budget_bytes": 8388608,
+          "gemv_weight_copy_bytes_before": 6106908674,
+          "gemv_weight_copy_bytes_after": 2050,
+          "gemv_aliased_weight_bytes": 35973496832,
+          "peak_device_reserved_bytes": 4194304,
+          "execution_ms": 15089,
+          "fallbacks": 0
+        }
+      ]
+    },
+    "job_registration": {
+      "scope": "Same two short shared-layer-cache Original replays. Registration hits count reuse of an MTLBuffer across fenced submissions, including when new weights refill the same physical pages. Both runs matched the reference roots and Ticket.",
+      "cases": [
+        {
+          "heap_bytes": 1048576,
+          "weight_registration_hits": 0,
+          "peak_device_reserved_bytes": 1048576,
+          "retained_weight_registration_bytes_at_exit": 0,
+          "execution_ms": 23610
+        },
+        {
+          "heap_bytes": 8388608,
+          "weight_registration_hits": 14240,
+          "peak_device_reserved_bytes": 4227072,
+          "retained_weight_registration_bytes_at_exit": 0,
+          "execution_ms": 15046
+        }
+      ]
+    }
+  }
+}

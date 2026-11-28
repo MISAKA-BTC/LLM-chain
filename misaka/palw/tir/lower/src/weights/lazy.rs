@@ -77,17 +77,9 @@ impl LazyShardCheckpoint {
             return Err(LowerError::bad("a lazy checkpoint needs a fetch program"));
         }
         let idx = dir.join("model.safetensors.index.json");
-        let names: Vec<String> = if idx.exists() {
-            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&idx).map_err(|e| io(&idx, e))?)
-                .map_err(|e| LowerError::weights(format!("index: {e}")))?;
-            let wm = v.get("weight_map").and_then(|w| w.as_object()).ok_or_else(|| LowerError::weights("index has no weight_map"))?;
-            let mut s: Vec<String> = wm.values().filter_map(|x| x.as_str().map(str::to_string)).collect();
-            s.sort();
-            s.dedup();
-            s
-        } else {
-            vec!["model.safetensors".to_string()]
-        };
+        let inventory =
+            if idx.exists() { Some(super::shard_inventory(&std::fs::read(&idx).map_err(|e| io(&idx, e))?)?) } else { None };
+        let names = inventory.as_ref().map_or_else(|| vec!["model.safetensors".to_owned()], |map| map.keys().cloned().collect());
         let mut shards = Vec::new();
         let mut index = BTreeMap::new();
         for name in names {
@@ -109,6 +101,9 @@ impl LazyShardCheckpoint {
                 return Err(LowerError::weights(format!("shard `{name}`: neither the file nor its stub `{}`", stub_path.display())));
             };
             let (entries, _) = parse_header(&stub, file_len)?;
+            if let Some(map) = &inventory {
+                super::check_shard_inventory(&name, &map[&name], &entries)?;
+            }
             let stub = stub_header_prefix(&stub)?;
             for n in entries.keys() {
                 if index.insert(n.clone(), shards.len()).is_some() {

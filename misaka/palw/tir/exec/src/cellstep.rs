@@ -55,6 +55,35 @@ pub trait TirCellStepperV1 {
     }
 }
 
+// Fixed and history lanes use the same four-byte encoding in both cell protocols.
+pub(crate) fn append_fixed_lanes(
+    exec: &TirExecutor<'_>, state: u16, layer: Option<u16>, first: usize, n: usize, out: &mut Vec<u8>,
+) -> Result<(), String> {
+    let data = exec.fixed_value(state, layer).ok_or("no Fixed instance")?;
+    if first.checked_add(n).is_none_or(|end| end > data.len()) {
+        return Err("Fixed lanes outside instance".into());
+    }
+    lanes_le_of_v1(data, first, n, out);
+    Ok(())
+}
+
+pub(crate) fn append_history_lanes(
+    exec: &TirExecutor<'_>, state: u16, layer: Option<u16>, h: usize, first: usize, n: usize, out: &mut Vec<u8>,
+) -> Result<(), String> {
+    let (tail, width) = exec.hist_tail_with_width(state, layer).ok_or("no history instance")?;
+    let start = tail.len().checked_sub(h).ok_or("too few retained history rows")?;
+    let end = first.checked_add(n).ok_or("history lane range overflow")?;
+    if end > width {
+        return Err("history lanes outside row".into());
+    }
+    for row in tail.range(start..) {
+        for x in &row[first..end] {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 /// The CPU executor as a cell stepper.
 pub struct CpuCellStepperV1<'a>(pub TirExecutor<'a>);
 
@@ -76,9 +105,7 @@ impl TirCellStepperV1 for CpuCellStepperV1<'_> {
         self.0.logits().1.to_i128s().into_iter().map(|v| v as i32).collect()
     }
     fn fixed_lanes(&self, state: u16, layer: Option<u16>, first: usize, n: usize, out: &mut Vec<u8>) -> Result<(), String> {
-        let v = self.0.fixed_value(state, layer).ok_or_else(|| format!("no Fixed instance {:?}", (state, layer)))?;
-        lanes_le_of_v1(v, first, n, out);
-        Ok(())
+        crate::cellstep::append_fixed_lanes(&self.0, state, layer, first, n, out)
     }
     fn hist_tile_lanes(
         &self,
@@ -89,16 +116,7 @@ impl TirCellStepperV1 for CpuCellStepperV1<'_> {
         row_lanes: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), String> {
-        let tail = self.0.hist_tail(state, layer).ok_or_else(|| format!("no history instance {:?}", (state, layer)))?;
-        if tail.len() < h_tile {
-            return Err(format!("history {:?}: {} rows kept for a tile of {h_tile}", (state, layer), tail.len()));
-        }
-        for row in tail.iter().skip(tail.len() - h_tile) {
-            for x in &row[first_lane..first_lane + row_lanes] {
-                out.extend_from_slice(&x.to_le_bytes());
-            }
-        }
-        Ok(())
+        crate::cellstep::append_history_lanes(&self.0, state, layer, h_tile, first_lane, row_lanes, out)
     }
     fn resume(
         &mut self,
@@ -106,11 +124,8 @@ impl TirCellStepperV1 for CpuCellStepperV1<'_> {
         keep: &dyn Fn(u16, Option<u16>) -> bool,
         tails: &[(u16, Option<u16>, Vec<Vec<i32>>)],
     ) -> Result<(), String> {
-        self.0.import_cell_state(st, keep).map_err(|e| e.to_string())?;
-        for (j, layer, rows) in tails {
-            self.0.set_hist_tail_rows(*j, *layer, rows).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        self.0.import_cell_checkpoint(st, keep, tails.iter().map(|(j, layer, rows)| (*j, *layer, rows.as_slice())))
+            .map_err(|e| e.to_string())
     }
 }
 

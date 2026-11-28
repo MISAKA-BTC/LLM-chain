@@ -1,0 +1,55 @@
+{
+  "scope": "Local trained SmolLM2-360M two-job fixed target; independent CPU Panel replay of sole eligible Ticket from Metal producer.",
+  "exported": {
+    "decoder": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+    "fixed_target": "00cee30834363bf2b9b49d159d9f2c4a06da0b1e7bbb22c7009048ba80bf81bc48",
+    "checked_records": 2,
+    "candidate_count": 1,
+    "candidates": [
+      {
+        "source_record": 0,
+        "attempt": "3c5ba62ceb8833425ef90a824ebfaf23932e5291a1219fd5569705a0a8e7ed42",
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            120,
+            110
+          ],
+          "fixed_target_decimal": "93577577713457095251085494783156640862174693947725607810185056399654484294728",
+          "roots": [
+            "3c707fc5c58be0d9f436a3baf322b6f6ca6bace618e1e6bb82ab4add0918b8c01c2fae1c7ebecd38a6f2e4786fd2515f1da5696d66d071118bbf97255de3263d",
+            "075410005fe259b29959b15881cc231506152075ad5faf54421cc2ede6f7d8e014f1f07621aec9eb884237740785f5768809a04e2ba8e1bc077f8847b7f3091e",
+            "3f048d717136836feaaeaad956b8139ede27adffc37585a378b58162db4782ca0fbfd18cb38562a8e678fcd6308bfc64c7b4fcf76d6cefdf3e18633b7635c192",
+            "375b03fe2c8cdfda7d6aef5426fde7688e1dab952f4551fd6b011d637dc1c19ed29c6123a46aa7c30ea43c459c2d056bfbe4d3572f58a2cc0a93b788d683622b"
+          ],
+          "stop": "EOS",
+          "ticket": "13588498754dfb94d67e63ab530914c532e13448706e82c24901cca0e9cab722",
+          "ticket_meets_target": true
+        }
+      }
+    ]
+  },
+  "equal_ticket": "cee30834363bf2b9b49d159d9f2c4a06da0b1e7bbb22c7009048ba80bf81bc48",
+  "late_rejection": "Readout root mismatch at record 1, attempt b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+  "assigned": {
+    "source_record": 0,
+    "replay_record": 0,
+    "attempt": "3c5ba62ceb8833425ef90a824ebfaf23932e5291a1219fd5569705a0a8e7ed42",
+    "ticket": "13588498754dfb94d67e63ab530914c532e13448706e82c24901cca0e9cab722",
+    "rows": 8
+  },
+  "producer_metal_calls": 72602,
+  "producer_report_sha256": "bf0bed2e5aaae7f31070492be993daf7f9f7715b41d6094ba2b5709dbc46524c",
+  "jobs_sha256": "7fb3cbcf387933ad342e8b2a3b3d804092842d7aa3fe14e6e83b8e4bfb7f158e",
+  "panel_report_sha256": "a3e28e4710b3888c06368004e58a028e580c99971e14801971e8ab5417f5c844",
+  "readout_sha256": "2497d9cdb6dbf83dc7e7dd9478480462b1e1173be04a9f39c2299ba2f8241de2",
+  "worker_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+  "export_budget": {
+    "bytes": 1223,
+    "sha256": "cf7325735a64d64db533d53acd664f0b91ffab4fb4aecbe45071773218a4aeed",
+    "one_byte_short_error": "candidate export needs 1223 bytes, budget 1222",
+    "one_byte_short_stdout_bytes": 0
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "binary": "palw-qf1-runtime (Metal build)",
+  "archives": [
+    {
+      "prompt": 1,
+      "steps": 1,
+      "trace_count": 19862,
+      "root": "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12",
+      "ticket": "8143836fc77234de8a6730e364385c0444f3cedc12f35c528e0ae771457b2d13",
+      "total_chunks": 75,
+      "verified_indices": [
+        0,
+        1,
+        33,
+        37,
+        73,
+        74
+      ],
+      "rejections": [
+        "Error: \"chunk outside admitted answer\"",
+        "Error: \"retained Init differs from EXEC context, descriptor or generation limit\""
+      ]
+    },
+    {
+      "prompt": 4,
+      "steps": 2,
+      "trace_count": 91752,
+      "root": "3d475dd808cc127ca5daf19360c7fc24b460813b984dcced68f63264182eb946e5c29734be96102065a16bf518f2b0794aa35fa79933758e28b846e820448982",
+      "ticket": "60150ff45e49ec54d15d884d68036fa4b995ae8b801a9b4708317440efd0f210",
+      "total_chunks": 149,
+      "verified_indices": [
+        0,
+        1,
+        33,
+        73,
+        74,
+        147,
+        148
+      ],
+      "rejections": [
+        "Error: \"chunk outside admitted answer\"",
+        "Error: \"retained Init differs from EXEC context, descriptor or generation limit\""
+      ]
+    },
+    {
+      "prompt": 1,
+      "steps": 1024,
+      "trace_count": 20334597,
+      "root": "67bbe4aa13bf99d2a118b8424103399d40f1e91936eaba93f14d11f23da995d179d439c3576763e9115031caafa675455176b7d5cb716f1f8bc443f9650df332",
+      "ticket": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57",
+      "total_chunks": 75778,
+      "verified_indices": [
+        0,
+        1,
+        33,
+        73,
+        74,
+        37889,
+        75776,
+        75777
+      ],
+      "rejections": [
+        "Error: \"chunk outside admitted answer\"",
+        "Error: \"retained Init differs from EXEC context, descriptor or generation limit\""
+      ]
+    }
+  ],
+  "altered_chain_word": {
+    "changed_leaf": 19819,
+    "changed_chunk": 33,
+    "original_root": "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12",
+    "resealed_root": "63569ce511312f0a06c60d8586a0a4461665d6d1fd3bd7205d9f79120255732123c3b4982929b7c3abfa4697a70a496afa0514c780ee0701276925d827342795",
+    "resealed_ticket": "c1d4f39f28abdf5094233106415d64fd6b4010162a7d01094bb0fb78e7c45c62",
+    "unsealed_rejection": "Error: \"retained TRACE opening differs from Original\"",
+    "authenticated_compression_matches": {
+      "32": true,
+      "33": false,
+      "34": false,
+      "35": true
+    }
+  },
+  "source_and_resources": {
+    "source coordinate": {
+      "source_leaf": 481,
+      "root": "5c12bbf5c2392eaef5a0bd54c92585af9a91458f44cc6ad4bf1ceb3ad3f38bdad70293ee1def228cfa0dac51e9b0affa941dc5d0d40c0133faca4ed24ed3f69a",
+      "ticket": "9a5b60df80161ce81cf7d9b94952e20cd3b87dc3f125b5ab76780e151337aba6",
+      "authenticated": true,
+      "check": "Error: \"TirValue differs from the registered Readout source\""
+    },
+    "source payload": {
+      "source_leaf": 481,
+      "root": "839cdb3510b5d13cfebeb42cae831d04f0eb7f12c4604d7092fb439d9b46e3c8100af5c63131cd7acd7518566f518a2de6bc2f1b8d29cc8203ac39c47cacfd07",
+      "ticket": "e9af5f8ba3e61c622aa6febeccb01e852cb75425e4f3a5f261ea289c6d2405c3",
+      "authenticated": true,
+      "check": {
+        "compression_matches": false,
+        "index": 0,
+        "scope": "local_qf1_readout_chunk"
+      }
+    },
+    "configured_2_MiB": "Error: \"TIR host budget refused qf1-court-material: requested 2359296 bytes, 2097152 available of 2097152\"",
+    "configured_3_MiB": {
+      "compression_matches": true,
+      "index": 0,
+      "scope": "local_qf1_readout_chunk"
+    },
+    "expired_deadline": "Error: \"QF1 execution deadline exceeded\""
+  },
+  "method": "For each altered Original, copy the one-step generation, change one record byte, recompute TRACE nodes and the four-root Ticket with qf1_reference.py, and confirm open-original authenticates the changed record before invoking check-readout-chunk."
+}

@@ -1,0 +1,206 @@
+{
+  "model": "dense",
+  "suite_sha256": "a0cf1887dd13f193c7a2a905e37e4b31adab2547865d56d66afb0ef053b68d0a",
+  "decoder_spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+  "worker_sha256": "ef5035bbe3ef4ea590f3ce612ade75ade6cdd7a7da4ea1be6331368a41d9ad98",
+  "weight_budget_bytes": 134217728,
+  "kv_host_bytes": 16777216,
+  "kv_disk_bytes": 67108864,
+  "placement": {
+    "controls": {
+      "weights": {
+        "budget_bytes": 134217728,
+        "floor_bytes": 74112822,
+        "pin_below_bytes": 1048576,
+        "pinned_bytes": 74111286,
+        "projection_cache_bytes": 16777152,
+        "projection_cache_limit_bytes": 16777216,
+        "projection_read_bytes": 12157198848,
+        "projection_served_from_cache_bytes": 2281692672,
+        "resident_routed_bytes": 0,
+        "routed_capacity_bytes": 42444554,
+        "routed_evictions": 0,
+        "routed_hits": 0,
+        "routed_misses": 0,
+        "routed_read_bytes": 0,
+        "whole_reads": 0
+      },
+      "file_kv": [
+        {
+          "allocated_file_bytes": 1040384,
+          "checksum_bytes": 86400,
+          "file_bytes": 1036800,
+          "host_payload_bytes": 120960,
+          "read_bytes": 22809600,
+          "verified_rows": 59400,
+          "written_bytes": 1036800
+        },
+        {
+          "allocated_file_bytes": 1040384,
+          "checksum_bytes": 86400,
+          "file_bytes": 1036800,
+          "host_payload_bytes": 120960,
+          "read_bytes": 22809600,
+          "verified_rows": 59400,
+          "written_bytes": 1036800
+        },
+        {
+          "allocated_file_bytes": 1060864,
+          "checksum_bytes": 88320,
+          "file_bytes": 1059840,
+          "host_payload_bytes": 123648,
+          "read_bytes": 23846400,
+          "verified_rows": 62100,
+          "written_bytes": 1059840
+        }
+      ],
+      "metal": {
+        "answered_calls": 28696,
+        "batched_projections": 0,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "exp_dispatches": 0,
+        "fallback_input_bytes": 0,
+        "gemv_activation_copy_bytes": 40736770,
+        "gemv_aliased_weight_bytes": 12157198848,
+        "gpu_time_ns": 1287816671,
+        "history_copy_bytes": 0,
+        "history_reused_bytes": 0,
+        "host_to_shared_copy_bytes": 2322431492,
+        "peak_allocated_bytes": 1228800,
+        "peak_reserved_bytes": 1228800,
+        "retained_history_bytes": 0,
+        "retained_weight_registration_bytes": 0,
+        "score_dispatches": 0,
+        "shared_to_host_copy_bytes": 169205776,
+        "shared_weights_requested": true,
+        "timed_commands": 28697,
+        "value_dispatches": 0,
+        "weight_copy_bytes": 2281694722,
+        "weight_registration_hits": 16317
+      }
+    },
+    "framed": {
+      "weights": {
+        "budget_bytes": 134217728,
+        "floor_bytes": 74112822,
+        "pin_below_bytes": 1048576,
+        "pinned_bytes": 74111286,
+        "projection_cache_bytes": 16777152,
+        "projection_cache_limit_bytes": 16777216,
+        "projection_read_bytes": 58640606208,
+        "projection_served_from_cache_bytes": 11005811712,
+        "resident_routed_bytes": 0,
+        "routed_capacity_bytes": 42444554,
+        "routed_evictions": 0,
+        "routed_hits": 0,
+        "routed_misses": 0,
+        "routed_read_bytes": 0,
+        "whole_reads": 0
+      },
+      "file_kv": [
+        {
+          "allocated_file_bytes": 2514944,
+          "checksum_bytes": 209280,
+          "file_bytes": 2511360,
+          "host_payload_bytes": 292992,
+          "read_bytes": 135613440,
+          "verified_rows": 353160,
+          "written_bytes": 2511360
+        },
+        {
+          "allocated_file_bytes": 2514944,
+          "checksum_bytes": 209280,
+          "file_bytes": 2511360,
+          "host_payload_bytes": 292992,
+          "read_bytes": 135613440,
+          "verified_rows": 353160,
+          "written_bytes": 2511360
+        },
+        {
+          "allocated_file_bytes": 2514944,
+          "checksum_bytes": 209280,
+          "file_bytes": 2511360,
+          "host_payload_bytes": 292992,
+          "read_bytes": 135613440,
+          "verified_rows": 353160,
+          "written_bytes": 2511360
+        },
+        {
+          "allocated_file_bytes": 2514944,
+          "checksum_bytes": 209280,
+          "file_bytes": 2511360,
+          "host_payload_bytes": 292992,
+          "read_bytes": 135613440,
+          "verified_rows": 353160,
+          "written_bytes": 2511360
+        },
+        {
+          "allocated_file_bytes": 2535424,
+          "checksum_bytes": 211200,
+          "file_bytes": 2534400,
+          "host_payload_bytes": 295680,
+          "read_bytes": 138124800,
+          "verified_rows": 359700,
+          "written_bytes": 2534400
+        },
+        {
+          "allocated_file_bytes": 2535424,
+          "checksum_bytes": 211200,
+          "file_bytes": 2534400,
+          "host_payload_bytes": 295680,
+          "read_bytes": 138124800,
+          "verified_rows": 359700,
+          "written_bytes": 2534400
+        }
+      ],
+      "metal": {
+        "answered_calls": 157616,
+        "batched_projections": 0,
+        "buffer_budget_bytes": 8388608,
+        "cpu_handoffs": 0,
+        "exp_dispatches": 0,
+        "fallback_input_bytes": 0,
+        "gemv_activation_copy_bytes": 196487170,
+        "gemv_aliased_weight_bytes": 58640606208,
+        "gpu_time_ns": 6329029901,
+        "history_copy_bytes": 26864808,
+        "history_reused_bytes": 586321920,
+        "host_to_shared_copy_bytes": 11268968164,
+        "peak_allocated_bytes": 4177920,
+        "peak_reserved_bytes": 4177920,
+        "retained_history_bytes": 0,
+        "retained_weight_registration_bytes": 0,
+        "score_dispatches": 9600,
+        "shared_to_host_copy_bytes": 917892560,
+        "shared_weights_requested": true,
+        "timed_commands": 157620,
+        "value_dispatches": 9600,
+        "weight_copy_bytes": 11005813762,
+        "weight_registration_hits": 78714
+      }
+    }
+  },
+  "metal_buffer_bytes": 8388608,
+  "framed_batch_seconds": 1185.834,
+  "framed_peak_rss_bytes": 162955264,
+  "control_worker": {
+    "seconds": 221.928,
+    "peak_rss_bytes": 148045824
+  },
+  "accepted_counts": {
+    "no_digits": {
+      "integer": 2,
+      "fp32": 2
+    },
+    "with_digits": {
+      "integer": 4,
+      "fp32": 4
+    }
+  },
+  "scope": "Exact integer and FP32 records, reference token sequences, scored answers and mining Tickets compared to the archived nine-case study. Both control and mining workers used the same bounded placement.",
+  "reference_file": "quality-dense.json",
+  "reference_sha256": "cd8b7461e1ed0d6f80a8c28cbe1c959695751e9fe8dd00f4f628ccf7066380ce",
+  "count_controls": 3,
+  "count_framed": 6
+}

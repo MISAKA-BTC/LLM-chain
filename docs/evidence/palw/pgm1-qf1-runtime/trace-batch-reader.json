@@ -1,0 +1,49 @@
+{
+  "scope": "Independent CLI reads, Apple M1 Max, warm filesystem cache, concurrent QF1 jobs. Durations include process startup and JSON output.",
+  "trace_count": 20334597,
+  "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57",
+  "indices": [
+    20334596,
+    42,
+    43,
+    41,
+    10167298,
+    0,
+    20334595,
+    42,
+    98765,
+    98766,
+    12345678,
+    1000,
+    999,
+    1,
+    6778199,
+    2
+  ],
+  "depth": 25,
+  "batch_json_sha256": "8b3bd31e031d7b92536d44a06a6c387a4b899871b8a0048583f0a9a236f6f5e2",
+  "single_and_batch_outputs_match_baseline": true,
+  "old_level_file_opens": 400,
+  "new_level_file_opens": 25,
+  "distinct_sibling_reads": 167,
+  "old_median_us": 15889.0,
+  "new_median_us": 10436.5,
+  "paired_runs": 20,
+  "refusals_with_empty_stdout": {
+    "invalid": "Error: Custom { kind: Other, error: \"TRACE index outside Original\" }",
+    "expired": "Error: Custom { kind: Other, error: \"QF1 execution deadline exceeded\" }",
+    "damaged": "Error: Custom { kind: Other, error: \"retained TRACE opening differs from Original\" }"
+  },
+  "terminal_check": {
+    "end": "ChallengeNotEstablished",
+    "scope": "local_qf1_terminal_relations",
+    "stop": "ChallengeNotEstablished"
+  },
+  "trace_only_format_fixture": {
+    "magic": "QF1TRC01",
+    "values_file_present": false,
+    "batch_matches": true,
+    "open_original_error": "Error: Custom { kind: Other, error: \"retained Original format or ticket mismatch\" }"
+  },
+  "file_count_method": "Computed from reader traversal, requested indices and depth. Wall-clock durations measured separately."
+}

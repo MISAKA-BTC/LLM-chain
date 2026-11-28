@@ -2,6 +2,10 @@
 //! supplies its existing shared host ledger; standalone SDK tools may supply a probe.
 //! Requested-storage envelopes are operational policy, not measured RSS/fee proofs.
 
+mod process_budget;
+pub use crate::shared_pool::{AdmissionCheck, HostPriority, SharedHostAdmission};
+pub use process_budget::{ProcessMemoryBudget, ProcessMemoryUsage};
+
 use std::sync::{Arc, OnceLock};
 
 use kaspa_consensus_core::{
@@ -17,15 +21,30 @@ use crate::TirPlan;
 
 pub type TirMemoryLeaseV1 = Box<dyn Send + Sync>;
 pub type TirMemoryReserverV1 = Arc<dyn Fn(&'static str, Hash64, Hash64, u64) -> Result<TirMemoryLeaseV1, String> + Send + Sync>;
-static RESERVER: OnceLock<TirMemoryReserverV1> = OnceLock::new();
+struct HostReserver {
+    executor: TirMemoryReserverV1,
+    // The daemon accounts for artifact placement in its own loader.
+    standalone: Option<Arc<ProcessMemoryBudget>>,
+}
+static RESERVER: OnceLock<HostReserver> = OnceLock::new();
+
+pub(super) fn standalone_weight_lease(bytes: u64) -> Result<Option<TirMemoryLeaseV1>, String> {
+    RESERVER.get().and_then(|r| r.standalone.as_ref()).map(|pool| pool.reserve("tir-weight-placement", bytes)).transpose()
+}
+
+/// Charge the file-backed decoder KV payload when its worker installed a standalone host ledger.
+pub fn standalone_decoder_kv_lease(bytes: u64) -> Result<TirMemoryLeaseV1, String> {
+    let pool = RESERVER.get().and_then(|r| r.standalone.as_ref()).ok_or("decoder KV requires an installed host pool")?;
+    pool.reserve("tir-decoder-kv", bytes)
+}
 
 /// Installed once by the daemon. The callback must reserve before returning and its
 /// owned guard must release on Drop. No consensus flag, object or price is changed.
 pub fn set_tir_memory_reserver_v1(reserver: TirMemoryReserverV1) -> bool {
-    RESERVER.set(reserver).is_ok()
+    RESERVER.set(HostReserver { executor: reserver, standalone: None }).is_ok()
 }
 pub(crate) fn memory_reserver_v1() -> Option<TirMemoryReserverV1> {
-    RESERVER.get().cloned()
+    RESERVER.get().map(|r| r.executor.clone())
 }
 pub(crate) fn reserver_id_v1(reserver: &Option<TirMemoryReserverV1>) -> usize {
     reserver.as_ref().map_or(0, |r| Arc::as_ptr(r) as *const () as usize)
@@ -188,7 +207,7 @@ pub fn tir_retained_storage_need_v1(
 /// envelope is separate from retained data and full-tree reservations.
 pub fn tir_executor_storage_need_v1(space: &PalwTirStepSpaceV1, plan: &TirPlan, ctx: &PalwJobContextV2) -> Result<u64, String> {
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout.h_tile)
+    executor_storage_need(plan, job.positions, space.layout.h_tile, None, None)
 }
 
 /// The same conservative working-buffer envelope for the explicit wide Q24
@@ -205,14 +224,120 @@ pub fn tir_executor_storage_need_wide_q24_v2(
         return Err("the wide step geometry and executor plan name different programs".into());
     }
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout().h_tile)
+    executor_storage_need(plan, job.positions, space.layout().h_tile, None, None)
 }
 
-fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32) -> Result<u64, String> {
+/// Working-buffer envelope for a QF1 run starting from empty file-backed history.
+pub fn qf1_spilled_executor_storage_need(space: &PalwTirStepSpaceV1, plan: &TirPlan, ctx: &PalwJobContextV2) -> Result<u64, String> {
+    let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
+    let kv = super::qf1::kv_spill_capacity(plan, job.positions).map_err(|e| e.to_string())?;
+    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes), None)
+}
+
+/// Empty-history QF1 execution with both file-backed KV and strictly row-served weights.
+/// Placement comes from the same validated artifact used to compile the plan.
+pub fn qf1_streamed_executor_storage_need(
+    space: &PalwTirStepSpaceV1,
+    plan: &TirPlan,
+    ctx: &PalwJobContextV2,
+    placement: &crate::tiers::TirResidencyArithmeticV1,
+) -> Result<u64, String> {
+    let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
+    let kv = super::qf1::kv_spill_capacity(plan, job.positions).map_err(|e| e.to_string())?;
+    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes), Some(streamed_operand_bound(placement)))
+}
+
+/// Row-served weights with the ordinary in-memory history and window materializations.
+pub fn qf1_resident_kv_streamed_executor_storage_need(
+    space: &PalwTirStepSpaceV1,
+    plan: &TirPlan,
+    ctx: &PalwJobContextV2,
+    placement: &crate::tiers::TirResidencyArithmeticV1,
+) -> Result<u64, String> {
+    let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
+    executor_storage_need(plan, job.positions, space.layout.h_tile, None, Some(streamed_operand_bound(placement)))
+}
+
+fn streamed_operand_bound(placement: &crate::tiers::TirResidencyArithmeticV1) -> u64 {
+    // Gather results are counted as node outputs. Projections share one tile.
+    placement.pinned_bytes.max(placement.projection_tile_bytes)
+}
+
+/// A single append in the spilled occurrence returns a contiguous view. Follow
+/// only unobserved views whose sole consumer ultimately reads that window with
+/// the generic strided MatMul. Branches, materializations and fusions retain
+/// the full workspace allowance.
+fn borrowed_kv_nodes(plan: &TirPlan, block: usize) -> Vec<bool> {
+    use misaka_palw_tir::{Prim, Ref};
+    let bp = &plan.blocks[block];
+    let n = bp.nodes.len();
+    let mut users = vec![(0usize, 0usize); n];
+    for (consumer, node) in bp.nodes.iter().enumerate() {
+        for input in &node.inputs {
+            if let Ref::Node(i) = *input {
+                users[i as usize].0 += 1;
+                users[i as usize].1 = consumer;
+            }
+        }
+    }
+    for &i in &bp.carry_out {
+        users[i as usize].0 += 1;
+    }
+    if block == usize::from(plan.program.schedule.post) {
+        users[plan.program.logits as usize].0 += 1;
+    }
+    let mut fused = vec![false; n];
+    for region in &plan.fused_regions()[block] {
+        for &i in &region.nodes {
+            fused[i as usize] = true;
+        }
+    }
+    let mut borrowed = vec![false; n];
+    for (start, node) in bp.nodes.iter().enumerate() {
+        if !matches!(node.prim, Prim::HistAppend { .. }) {
+            continue;
+        }
+        let mut path = Vec::new();
+        let mut current = start;
+        let mut contiguous = true;
+        while users[current].0 == 1 && !bp.nodes[current].commit && !fused[current] {
+            path.push(current);
+            let next = users[current].1;
+            if next <= current || fused[next] {
+                break;
+            }
+            match bp.nodes[next].prim {
+                Prim::Reshape if contiguous => (),
+                Prim::Transpose { .. } => contiguous = false,
+                Prim::MatMul => {
+                    for i in path {
+                        borrowed[i] = true;
+                    }
+                    break;
+                }
+                _ => break,
+            }
+            current = next;
+        }
+    }
+    borrowed
+}
+
+fn executor_storage_need(
+    plan: &TirPlan,
+    positions: u32,
+    h_tile: u32,
+    spilled_kv_bytes: Option<u64>,
+    streamed_operand: Option<u64>,
+) -> Result<u64, String> {
     let mut values = 0u128;
-    for block in &plan.blocks {
+    for (bi, block) in plan.blocks.iter().enumerate() {
         let h = u64::from(block.window.unwrap_or(1).min(positions));
-        for node in &block.nodes {
+        let borrowed = spilled_kv_bytes.is_some().then(|| borrowed_kv_nodes(plan, bi));
+        for (i, node) in block.nodes.iter().enumerate() {
+            if borrowed.as_ref().is_some_and(|slots| slots[i]) {
+                continue;
+            }
             values = add(values, mul(u128::from(node.out.elements_at(h)), 16)?)?;
         }
         for carry in &block.carry_in {
@@ -223,6 +348,7 @@ fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32) -> Result<
         let elements = instance.shape.iter().try_fold(1u128, |n, d| mul(n, *d as u128))?;
         let rows = match instance.kind {
             StateKind::Fixed { .. } => 2,
+            StateKind::Hist { .. } if spilled_kv_bytes.is_some() => continue,
             StateKind::Hist { window } => {
                 u128::from(window.min(positions)).checked_add(u128::from(h_tile)).ok_or("state rows overflow")?
             }
@@ -233,12 +359,40 @@ fn executor_storage_need(plan: &TirPlan, positions: u32, h_tile: u32) -> Result<
         let elements = p.shape.iter().try_fold(1u128, |n, d| mul(n, u128::from(*d)))?;
         Ok::<_, String>(largest.max(mul(elements, p.dtype.width() as u128)?))
     })?;
-    values = add(values, largest_param)?;
+    values = add(values, streamed_operand.map_or(largest_param, |bound| largest_param.min(u128::from(bound))))?;
     // Counting the same canonical Borsh bytes preserves the legacy numerical
     // envelope while avoiding an encoded-program allocation before admission.
     let program_bytes = borsh::object_length(&plan.program).map_err(|error| format!("TIR executor metadata length: {error}"))?;
     let metadata = mul(mul(program_bytes as u128, 64)?, plan.occurrences.len().max(1) as u128)?;
-    bytes(add(add(mul(values, 32)?, metadata)?, 16 << 20)?)
+    let work = add(add(mul(values, 32)?, metadata)?, (16 << 20) + u128::from(spilled_kv_bytes.unwrap_or(0)))?;
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    let work = if crate::fused::metal::metal_enabled() {
+        // Parameter ranges can refine a MatMul to Fast64 when the executor binds.
+        let gqa_enabled = crate::fused::metal::metal_scores_enabled();
+        let tiled_kernel = plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
+            use misaka_palw_tir::{DType, Prim};
+            if gqa_enabled && n.prim == Prim::IntExp { return true; }
+            let [lhs, rhs] = n.in_types.as_slice() else { return false };
+            n.prim == Prim::MatMul
+                && rhs.dtype == DType::I16
+                && (lhs.dtype == DType::I8 || (gqa_enabled && matches!(lhs.dtype, DType::I16 | DType::I32)))
+        });
+        let cap = crate::fused::metal::metal_buffer_stats().budget_bytes;
+        let matmul_bytes = (crate::fused::metal::MATMUL_TILE_BYTES + 3 * (16 << 10)) as u64;
+        // All commands share one synchronous dispatch slot. Include the unified
+        // heap once in the host lease; fused row and GDN buffers can fill it.
+        let shared = if cap > 0 && (tiled_kernel || plan.fused_regions().iter().any(|b| !b.is_empty())) {
+            cap
+        } else if tiled_kernel {
+            matmul_bytes
+        } else {
+            0
+        };
+        add(work, u128::from(shared))?
+    } else {
+        work
+    };
+    bytes(work)
 }
 
 /// Retained data and its host reservation share ONE Arc owner. Memo eviction releases

@@ -11,6 +11,8 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
+use misaka_palw_tir_artifact::TensorFile;
 
 /// What `fstat` says about the mapped inode: equal stamps before and after mean no in-place write
 /// (a write moves the modification time; a truncation also moves the length). The change time is
@@ -41,8 +43,9 @@ pub struct MappedFile {
     ptr: *const u8,
     len: usize,
     /// The descriptor the mapping was made from (kept so the SAME inode is re-checked) and its stamp at open.
-    file: File,
+    file: Arc<TensorFile>,
     stamp: FileStampV1,
+    _placement: Option<super::memory::TirMemoryLeaseV1>,
 }
 
 // SAFETY: the mapping is read-only and never mutated; the pointer is valid for `len` bytes until
@@ -52,11 +55,16 @@ unsafe impl Sync for MappedFile {}
 
 impl MappedFile {
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        let file = File::open(path)?;
-        let stamp = FileStampV1::of(&file)?;
-        let len = stamp.len as usize;
+        let file = misaka_palw_tir_artifact::open_artifact_file(path)?;
+        Self::from_tensor_file(Arc::new(TensorFile::new(file)))
+    }
+
+    pub(super) fn from_tensor_file(file: Arc<TensorFile>) -> std::io::Result<Self> {
+        let stamp = FileStampV1::of(file.descriptor())?;
+        let len = isize::try_from(stamp.len).map_err(|_| std::io::Error::other("mapping exceeds slice address range"))? as usize;
+        let placement = super::memory::standalone_weight_lease(stamp.len).map_err(std::io::Error::other)?;
         if len == 0 {
-            return Ok(MappedFile { ptr: std::ptr::NonNull::<u8>::dangling().as_ptr(), len: 0, file, stamp });
+            return Ok(MappedFile { ptr: std::ptr::NonNull::<u8>::dangling().as_ptr(), len: 0, file, stamp, _placement: placement });
         }
         #[cfg(unix)]
         {
@@ -64,11 +72,11 @@ impl MappedFile {
             // SAFETY: a fresh private read-only mapping of an open file descriptor; the result is
             // checked against MAP_FAILED before use (the mapping holds its own reference; the
             // descriptor is kept only to re-check the inode's stamp).
-            let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
+            let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.descriptor().as_raw_fd(), 0) };
             if ptr == libc::MAP_FAILED {
                 return Err(std::io::Error::last_os_error());
             }
-            Ok(MappedFile { ptr: ptr as *const u8, len, file, stamp })
+            Ok(MappedFile { ptr: ptr as *const u8, len, file, stamp, _placement: placement })
         }
         #[cfg(not(unix))]
         {
@@ -86,7 +94,7 @@ impl MappedFile {
     /// one taken at open. An in-place writer moves the modification time (and a truncation
     /// the length), so computing on these bytes is refused rather than done on bytes nobody verified.
     pub fn check_unmodified(&self) -> std::io::Result<()> {
-        self.stamp.check(&self.file)
+        self.stamp.check(self.file.descriptor())
     }
 }
 

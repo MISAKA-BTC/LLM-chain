@@ -1,0 +1,217 @@
+{
+  "scope": "Private QF1 8B runtime projection checkpoints",
+  "input_ids": [
+    151644,
+    8948
+  ],
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "timeout_clock": "Monotonic milliseconds since the start of execution after artifact binding. Cooperative checks can overrun a deadline.",
+  "timed_runs": {
+    "cpu": {
+      "arguments": [
+        "trace",
+        "<pinned-full-artifact>",
+        "<input-ids.json>",
+        "1",
+        "38279",
+        "67108864",
+        "cpu",
+        "12800",
+        "294912",
+        "--retain",
+        "<archive-parent>",
+        "14603428",
+        "--body-spool-bytes",
+        "5910185",
+        "--timeout-ms",
+        "1000",
+        "--progress-ms",
+        "20"
+      ],
+      "position_committed": 0,
+      "phase": "prefill",
+      "prefill_elapsed_ms": 99,
+      "refusal_elapsed_ms": 1009,
+      "weight_bytes_read_during_prefill": 406856712,
+      "root_sealed": false,
+      "exit_code": 1,
+      "remaining_generations": 0,
+      "reason": "QF1 execution deadline exceeded",
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d"
+    },
+    "metal": {
+      "arguments": [
+        "trace",
+        "<pinned-full-artifact>",
+        "<input-ids.json>",
+        "1",
+        "38279",
+        "67108864",
+        "metal",
+        "12800",
+        "294912",
+        "--retain",
+        "<archive-parent>",
+        "14603428",
+        "--body-spool-bytes",
+        "5910185",
+        "--timeout-ms",
+        "1000",
+        "--progress-ms",
+        "20",
+        "--metal-buffer-bytes",
+        "1048576"
+      ],
+      "position_committed": 0,
+      "phase": "prefill",
+      "prefill_elapsed_ms": 62,
+      "refusal_elapsed_ms": 1007,
+      "weight_bytes_read_during_prefill": 1472213000,
+      "root_sealed": false,
+      "exit_code": 1,
+      "remaining_generations": 0,
+      "reason": "QF1 execution deadline exceeded",
+      "descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d"
+    }
+  },
+  "uninterrupted_runs": {
+    "cpu_arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "38279",
+      "67108864",
+      "cpu",
+      "12800",
+      "294912",
+      "--retain",
+      "<archive-parent>",
+      "14603428",
+      "--body-spool-bytes",
+      "5910185",
+      "--host-budget-bytes",
+      "1563559739"
+    ],
+    "metal_arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "38279",
+      "67108864",
+      "metal",
+      "12800",
+      "294912",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--retain",
+      "<archive-parent>",
+      "14603428",
+      "--body-spool-bytes",
+      "5910185",
+      "--host-budget-bytes",
+      "1564617851"
+    ],
+    "cpu_and_metal_match_reference_four_roots": true,
+    "reference_roots": [
+      "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+      "eef20f3fdd8443326615050cae0f3e4dd7b53065e688b218b2ac7dc6528206d5602133f9d1a7ee38a805c0ace88d43c3310ed997c0886c44729967860fc07149",
+      "f99ac6a266c25a7ed9825f596ac42ed1ea3c581fbae85efcf31248b0dd8f69e48864dc2a8447f9d3ccb3dc321591ac9afdaf83ff6b580e890259beff69e29588",
+      "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
+    ],
+    "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed"
+  },
+  "executor_regression": {
+    "target": "misaka-palw-tir-exec --test metal_projection",
+    "rows": 1025,
+    "contraction": 4095,
+    "cpu_stop": "Before the last row, after the first batch of 1024 outputs",
+    "metal_stop": "One synchronous Metal command completed before the observer stopped the position",
+    "position_after_abort": 0,
+    "same_executor_retry_matched_uninterrupted_cpu": true
+  },
+  "wgpu_deadline_sized_tiles": {
+    "implementation_commit": "6514dd6f9",
+    "tile_cap_weight_bytes": 1048576,
+    "prompt": [
+      151644
+    ],
+    "generation_limit": 1,
+    "replay": {
+      "model": "fixed-scale QF1 8B",
+      "device": {
+        "backend": "Metal",
+        "device_id": 0,
+        "device_type": "IntegratedGpu",
+        "driver": "",
+        "driver_info": "",
+        "name": "Apple M1 Max",
+        "separate_pool_bytes_at_startup": null,
+        "unified_memory": true,
+        "vendor_id": 0
+      },
+      "deadline_ms_after_binding": 480000,
+      "runtime_sha256": "23484ad46a2115b28af2411f89c85e162cd3e10c2272f650f2583f972064ebcf",
+      "worker_sha256": "57b1b8ae62d4ebf8f3966f6f3ecfb87aa1b2369f4e2300a1a631e92ee88d74ec",
+      "timed_dispatch_metrics": {
+        "acknowledged_dispatches": 7723,
+        "activation_bytes_omitted": 97468416,
+        "completed_requests": 7723,
+        "deadline_limited_requests": 73,
+        "gpu_pass_time": {
+          "max_ns": 117917,
+          "mean_ns": 65995,
+          "p95_upper_ns": 117917,
+          "sample_every_requests": 64,
+          "samples": 121
+        },
+        "interrupted_reply_bytes": 0,
+        "interrupted_request_bytes": 0,
+        "interrupted_requests": 0,
+        "last_tile_io_error_kind": null,
+        "max_round_trip_us": 87554,
+        "reply_bytes": 12545712,
+        "request_bytes": 7569936728,
+        "total_round_trip_us": 38491736
+      },
+      "committed_gpu_kernels": 7723,
+      "execution_ms": 42282,
+      "cpu_retry": null,
+      "complete_replay": true,
+      "matched_reference": "wgpu-projection-process.json, runs.producer (four Roots, Ticket, Stop, output IDs, Readout and TRACE count)"
+    },
+    "producer_expired_before_first_committed_position": {
+      "elapsed_ms": 5005,
+      "phase": "decision",
+      "position_committed": 0,
+      "output_tokens_committed": 0,
+      "root_sealed": false,
+      "material_durable": false,
+      "execution_deadline_ms": 5000,
+      "remaining_generations": 0,
+      "success_output_bytes": 0,
+      "transfers": {
+        "acknowledged_dispatches": 1004,
+        "activation_bytes_omitted": 12984320,
+        "completed_requests": 1004,
+        "deadline_limited_requests": 21,
+        "gpu_pass_time": {
+          "max_ns": 85791,
+          "mean_ns": 65817,
+          "p95_upper_ns": 85791,
+          "sample_every_requests": 64,
+          "samples": 16
+        },
+        "interrupted_reply_bytes": 8,
+        "interrupted_request_bytes": 16392,
+        "interrupted_requests": 1,
+        "last_tile_io_error_kind": "Other",
+        "max_round_trip_us": 17533,
+        "reply_bytes": 1589048,
+        "request_bytes": 973401952,
+        "total_round_trip_us": 4287474
+      }
+    }
+  }
+}

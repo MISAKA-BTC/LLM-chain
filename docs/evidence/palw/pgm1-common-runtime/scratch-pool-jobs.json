@@ -1,0 +1,44 @@
+{
+  "capacity_bytes": 3412480,
+  "concurrent_reserved_bytes": 3412480,
+  "refused": "palw-tir-generate: KV scratch reservation: shared TIR scratch pool requested 2511360 bytes, 0 available of 3412480",
+  "killed_producer_exit": -9,
+  "panel": {
+    "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+    "answered": 8688,
+    "file_kv": [
+      {
+        "allocated_file_bytes": 901120,
+        "checksum_bytes": 45056,
+        "file_bytes": 901120,
+        "host_payload_bytes": 157696,
+        "read_bytes": 39198720,
+        "verified_rows": 61248,
+        "written_bytes": 901120
+      }
+    ]
+  },
+  "retried_producer": {
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+    "answered": 26070,
+    "file_kv": [
+      {
+        "allocated_file_bytes": 2514944,
+        "checksum_bytes": 209280,
+        "file_bytes": 2511360,
+        "host_payload_bytes": 292992,
+        "read_bytes": 135613440,
+        "verified_rows": 353160,
+        "written_bytes": 2511360
+      }
+    ]
+  },
+  "ledger_wait": {
+    "exit": 124,
+    "ms": 5016,
+    "diagnostic": "palw-tir-generate: KV scratch reservation: decoder execution deadline exceeded"
+  },
+  "scope": "Two concurrent HEX64 jobs on M1 Max with independent SSD KV files. The scratch pool accounts for logical file sizes. Both complete records matched their prior CPU originals, including all roots and the ticket. Producer Readout matched byte for byte."
+}

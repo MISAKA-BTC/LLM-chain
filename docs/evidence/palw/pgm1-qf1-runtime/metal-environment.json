@@ -1,0 +1,69 @@
+{
+  "reference": "one-position.json",
+  "check": {
+    "backend": "metal-gqa",
+    "checks": {
+      "gemv_i8_i16": true,
+      "gqa_scores": true,
+      "gqa_values": true,
+      "int_exp_q24": true,
+      "l2_unit_q15": true,
+      "rms_norm_wide_q36": true,
+      "rms_unit_q24": true
+    },
+    "heap_budget_bytes": 1048576,
+    "metal_environment": {
+      "device_name": "Apple M1 Max",
+      "os_build": "25G241",
+      "registry_id": "4294970197",
+      "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+      "simd_gemv": true,
+      "unified_memory": true
+    },
+    "passed": true,
+    "schema_version": 1
+  },
+  "shader_file": "misaka/palw/tir/exec/src/fused/metal/unit_rows.metal",
+  "replay_arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "32000000",
+    "67108864",
+    "metal-gqa",
+    "6400",
+    "147456",
+    "--host-budget-bytes",
+    "2147483648",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--verify-original",
+    "1",
+    "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  ],
+  "same_environment_in_separate_process": true,
+  "replay_dispatches": 9058,
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "exit_code": 0,
+  "host_environment_replay": {
+    "arguments": "RAYON_NUM_THREADS=3, same replay arguments with KV host/disk 65536/1048576 and --require-gpu",
+    "host_environment": {
+      "architecture": "aarch64",
+      "available_parallelism": 10,
+      "filesystem_devices": {
+        "artifact": 16777234,
+        "retention": null,
+        "temporary": 16777234
+      },
+      "os": "macos",
+      "os_page_cache_policy": "uncontrolled",
+      "rayon_threads": 3,
+      "thermal_state_after_execution": "nominal",
+      "thermal_state_before_open": "nominal"
+    },
+    "execution_ms": 4278,
+    "committed_gpu_kernels": 1841,
+    "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  }
+}

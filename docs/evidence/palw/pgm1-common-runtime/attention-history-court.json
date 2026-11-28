@@ -1,0 +1,157 @@
+{
+  "environment": "M1 Max, Metal, 8 MiB buffer, three Rayon threads, concurrent QF1 workloads. Full replay once per model. Directory and packed checker times are medians of three and five fresh debug processes including material reads.",
+  "models": [
+    {
+      "model": "tiny_mixtral_ja_instruction",
+      "position": 80,
+      "layer": 1,
+      "node": 159,
+      "lane": 13,
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "tiles": 246,
+      "replay_seconds": 10.728,
+      "prepare_seconds": 0.958,
+      "parameter_bytes": 25759,
+      "changed_value": {
+        "position": 0,
+        "node": 76,
+        "lane": 13,
+        "before": 5969,
+        "after": -32767
+      },
+      "cases": [
+        {
+          "case": "original",
+          "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+          "bytes": 423402,
+          "exit": 0,
+          "result": "lane 13 computed 4299 recorded 4299",
+          "median_ms": 107.752,
+          "set_bytes": 425874,
+          "set_sha256": "2354b14ff0d00c26e7f0851229a4ea79537c3d166e55945a93abe5fe0f081df5",
+          "packed_checker_median_ms": 101.835
+        },
+        {
+          "case": "changed_output",
+          "ticket": "4641397bd5c70692077954127e5324e705a0eb5b00fcb849fec3a570f5c1c416",
+          "bytes": 423402,
+          "exit": 2,
+          "result": "lane 13 computed 4299 recorded 4298",
+          "median_ms": 107.696,
+          "set_bytes": 425874,
+          "set_sha256": "bc2a2d858230ca5a7a4e186fcc8b530ac790c107322b9b3ae975c763b352acae",
+          "packed_checker_median_ms": 101.8
+        },
+        {
+          "case": "changed_historical_value",
+          "ticket": "6a377ee6892d5d850f20ba2d6f34f951963c9ad317c4a963246f58b010df0a3d",
+          "bytes": 423402,
+          "exit": 2,
+          "result": "lane 13 computed 4284 recorded 4299",
+          "median_ms": 108.42,
+          "set_bytes": 425874,
+          "set_sha256": "221ab4f96a3c44c037487f62f0b65344f5dd39f444fffbe232ac23424289bd07",
+          "packed_checker_median_ms": 101.174
+        }
+      ],
+      "params_sha256": "f94326f613985e017e184e4aeee79e0baf089b50bd915620104ecd16699edf32",
+      "additional_coordinate_previews": [
+        {
+          "position": 0,
+          "exit": 0,
+          "tiles": 6,
+          "earliest_row": 0
+        },
+        {
+          "position": 255,
+          "exit": 0,
+          "tiles": 387,
+          "earliest_row": 128
+        },
+        {
+          "position": 1023,
+          "exit": 0,
+          "tiles": 387,
+          "earliest_row": 896
+        }
+      ]
+    },
+    {
+      "model": "SmolLM2-135M-Instruct",
+      "position": 101,
+      "layer": 1,
+      "node": 159,
+      "lane": 13,
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "tiles": 206,
+      "replay_seconds": 33.589,
+      "prepare_seconds": 1.407,
+      "parameter_bytes": 24360,
+      "changed_value": {
+        "position": 0,
+        "node": 76,
+        "lane": 13,
+        "before": 1452,
+        "after": -32767
+      },
+      "cases": [
+        {
+          "case": "original",
+          "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+          "bytes": 369730,
+          "exit": 0,
+          "result": "lane 13 computed 1440 recorded 1440",
+          "median_ms": 108.535,
+          "set_bytes": 371802,
+          "set_sha256": "69dadaac57deaaffc68a605203919870d3e520e735acdf892c5622f39e5353f7",
+          "packed_checker_median_ms": 103.518
+        },
+        {
+          "case": "changed_output",
+          "ticket": "a613384110b24e759570c409dbbb97d523636b057ba2870fc6e953fe6e48c098",
+          "bytes": 369730,
+          "exit": 2,
+          "result": "lane 13 computed 1440 recorded 1441",
+          "median_ms": 108.502,
+          "set_bytes": 371802,
+          "set_sha256": "634f58930eff852c69fefd5dbdc0141f989b34f5a92f6c4444b95b965ef191b0",
+          "packed_checker_median_ms": 103.108
+        },
+        {
+          "case": "changed_historical_value",
+          "ticket": "990ef865b81cc4796ca00cf7f702d57b502899342fbbc971ee0dbf56038fdeaf",
+          "bytes": 369730,
+          "exit": 2,
+          "result": "lane 13 computed 1437 recorded 1440",
+          "median_ms": 108.479,
+          "set_bytes": 371802,
+          "set_sha256": "41bec84d2198bbf0225b2323a2967d4e6a341c60de3f61e4272af4f1ec39e48e",
+          "packed_checker_median_ms": 102.856
+        }
+      ],
+      "params_sha256": "5676c1ec540a289c39b7714846164757caaf42fa499e917e8f774f199a4843a2",
+      "additional_coordinate_previews": [
+        {
+          "position": 0,
+          "exit": 0,
+          "tiles": 4,
+          "earliest_row": 0
+        },
+        {
+          "position": 255,
+          "exit": 0,
+          "tiles": 258,
+          "earliest_row": 128
+        },
+        {
+          "position": 1023,
+          "exit": 0,
+          "tiles": 258,
+          "earliest_row": 896
+        }
+      ]
+    }
+  ]
+}

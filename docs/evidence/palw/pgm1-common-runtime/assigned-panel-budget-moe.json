@@ -1,0 +1,108 @@
+{
+  "model": "tiny_mixtral_ja_instruction",
+  "decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+  "source_record": 31,
+  "source_count": 32,
+  "attempt": "006dcdbd7ff2233a791fcfc3e7271ecb268b9e401154e6c57314f5261263c803",
+  "work": {
+    "codec": "hex64-work-v1",
+    "counts": [
+      81,
+      8,
+      80,
+      89
+    ],
+    "roots": [
+      "8b2f202d18867faa4c76d879822215ae0fe4643436aafd267dfd426a50f2055d6dcaedbcd76d024aabd285cf3149d9e29c8fd356d1dce3b2d9005b03a556f9dd",
+      "151b93259bc582ffa1bbbd7ec1ab8bcbbd93899f610160a631c357ac4feb5a08bdcb1f8f8db025225a5073aa58c3fd866db8e48ee4daa960521d7174c0bb3f49",
+      "8c97698ad0b57f56bb76b6b8689667f97f696bd9b6f2e958bb6f7eb98ab229386cc9adb4e99ee5dfa6c1c558246ac07eef3dad84ab9e2817f704b67300f661f1",
+      "1af397b5828c233bf5a2d5be737e8855afc9a7659040380db3d426bd843145322733c1b07236e1483df4e791c8bc8e9d869a6d8adeb4fc6b26b695bb5c056226"
+    ],
+    "stop": "LIMIT",
+    "ticket": "812ac142b2ac94499bd59ca4a49a1ffa209bc8ad739db06382470228e3eac05f"
+  },
+  "output_ids": [
+    1174,
+    1174,
+    1105,
+    106,
+    142,
+    1174,
+    1750,
+    142
+  ],
+  "staged_file_bytes": {
+    "report.json": 18796,
+    "readout.i32le": 20480,
+    "jobs.json": 143
+  },
+  "budget_bytes": 39419,
+  "refused_budget_bytes": 39418,
+  "refusal": "assigned replay needs 39419 output bytes, budget 39418",
+  "producer_backend": "Metal",
+  "replay_backend": "CPU",
+  "panel_seconds": 2.9976688329916215,
+  "panel_weight_budget_bytes": 104857600,
+  "panel_report_sha256": "ea688218645f39ae66ae0abd5143ca4e37a057d63db63d8899e08004b07b4e8f",
+  "worker_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+  "panel_checkpoint_replay": {
+    "scope": "Private CPU Panel replay of the last assigned Japanese Mixtral soak claim, followed by restoration in a new process.",
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "runtime_sha256": "1f284c827234e9e3a194ebe60269d3b1895163882e46d0c983b96d7f30d3185e",
+    "inputs": 81,
+    "decisions": 8,
+    "runs": {
+      "fresh": {
+        "position_counts": {
+          "executed_decode": 7,
+          "executed_prefill": 81,
+          "restored": 0
+        },
+        "batch_checkpoints": {
+          "budget_bytes": null,
+          "existing_record_bytes": 0,
+          "retained_record_bytes": 32644,
+          "written_record_bytes": 32644
+        },
+        "wall_seconds": 3.353,
+        "report_sha256": "d02b653d70b5ba84717d9ade2128467e9eac83ab0db294b655c60bf6b2f430f9"
+      },
+      "restored": {
+        "position_counts": {
+          "executed_decode": 0,
+          "executed_prefill": 0,
+          "restored": 88
+        },
+        "batch_checkpoints": {
+          "budget_bytes": null,
+          "existing_record_bytes": 32644,
+          "retained_record_bytes": 32644,
+          "written_record_bytes": 0
+        },
+        "wall_seconds": 0.497,
+        "report_sha256": "2fb8e5e7e47490813f5163c0a8c1180921e6be386cc7cf436c71ae488ec95a2b"
+      }
+    }
+  },
+  "prefill_checkpoint_budget": {
+    "runtime_sha256": "9dc9d4dcf9bd3f749acfece9c2d261920f974eedb7c3679283a8a29b69be7861",
+    "source_record": 31,
+    "ticket": "812ac142b2ac94499bd59ca4a49a1ffa209bc8ad739db06382470228e3eac05f",
+    "positions_at_snapshot": 80,
+    "checkpoint_bytes": 830180,
+    "checkpoint_sha256": "645c1f58266c7d562c0b3b7309364747a43f536059fe634e6627bff1f7fbbcdc",
+    "refused_before_execution_bytes": 830179,
+    "position_counts": {
+      "fresh": {
+        "executed_decode": 7,
+        "executed_prefill": 81,
+        "restored": 0
+      },
+      "restored": {
+        "executed_decode": 7,
+        "executed_prefill": 1,
+        "restored": 80
+      }
+    }
+  }
+}

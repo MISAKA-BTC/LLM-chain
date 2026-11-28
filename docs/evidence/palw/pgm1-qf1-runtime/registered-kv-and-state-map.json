@@ -1,0 +1,131 @@
+{
+  "scope": "Local fixed-scale QF1 8B conformance against retained worker and independent CPU generations. Altered fixtures are resealed only in temporary copies.",
+  "cpu_replay": {
+    "input_positions": 4,
+    "output_ids": [
+      220,
+      66546
+    ],
+    "committed_gpu_kernels": 0,
+    "execution_ms": 249311,
+    "kv_io": {
+      "allocated_file_bytes_at_reservation": 737280,
+      "batched_positions": 2,
+      "disk_reserved_bytes": 737280,
+      "host_payload_quote_bytes": 32000,
+      "prefill_batches": 1,
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "reused_host_windows": 280,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    }
+  },
+  "kv": {
+    "cpu_root": "3d475dd808cc127ca5daf19360c7fc24b460813b984dcced68f63264182eb946e5c29734be96102065a16bf518f2b0794aa35fa79933758e28b846e820448982",
+    "records_sha256": "8bc7ba68704afef29cd0ef9b5c789739ebc4a86995e94b57c9719ff49135e01e",
+    "identical_kv_records": 5760,
+    "coordinates": [
+      [
+        0,
+        0,
+        "key",
+        0
+      ],
+      [
+        0,
+        0,
+        "value",
+        15
+      ],
+      [
+        2,
+        17,
+        "key",
+        7
+      ],
+      [
+        3,
+        35,
+        "value",
+        0
+      ],
+      [
+        4,
+        0,
+        "value",
+        7
+      ],
+      [
+        4,
+        35,
+        "key",
+        15
+      ]
+    ],
+    "resealed_root": "bf685799d74802636c68ba1e8807f1669a29c1d1fd52c4860ee8e36e848cf2cfd30d762279350befaae1640558a4bc45a99d3075651bfe9ce67e4554c3123abd",
+    "altered_leaf": 88776,
+    "altered_coordinate": [
+      4,
+      35,
+      "key",
+      15
+    ],
+    "cpu_matches_resealed": false,
+    "changed_bit_rejections": 6,
+    "swapped_history_rejections": 6
+  },
+  "invalid_input": [
+    "Error: \"KV coordinate outside Original\"",
+    "Error: \"KV coordinate outside Original\"",
+    "Error: \"KV tile outside registered row\"",
+    "Error: Error { kind: UnexpectedEof, message: \"failed to fill whole buffer\" }",
+    "Error: \"expected a 128-byte KV tile file\""
+  ],
+  "all_state_map_sources": {
+    "prompt": 1,
+    "decisions": 1,
+    "total_chunks_checked": 75,
+    "roles": 37,
+    "lanes_per_role": 4096,
+    "source_bytes": 303104,
+    "trace_root": "2430272556970d9eaa752df7503f46260df35d1ddbc28dfcbdf85842f7a66138bca026b85db1670d5e2ddcd39c3cbd65fdae2b805d6e332059cd885206a0de12"
+  },
+  "altered_state_map": {
+    "layer": 17,
+    "original_node": 253,
+    "replacement_node": 179,
+    "registered_descriptor": "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d",
+    "forged_descriptor": "f15fe1bd525fa8b858c62ebef100c83ce4f23de627cd67411ee926498c123d54276483078eefad3746b2e2c1818a021380b97e10187a98e636c0c1b61707529e",
+    "forged_root": "13c8aa309e73f283f935cbd6cccb416f5f5bcbf26998c11398632d1f255d5094bbde07ef0238cc27ea000c9763cbf8c4d1fcc6f55f1a5695e37bedfc55cc0c91",
+    "forged_ticket": "11244981088a3d6f382b1d7c5543b76b2b7d8db621e9dc9adf3bea6a0e42fd62",
+    "authenticated_init": true,
+    "rejection": "Error: \"retained Init differs from EXEC context, descriptor or generation limit\""
+  },
+  "altered_terminal_and_count": {
+    "stop_reason": {
+      "trace_root": "9b8246591a769705882ab5b79b6a660a4fb592c8c072b8468cfa54a4cd63e5ef3357655a7e41c2bf567fbf76928fcba61bd088dae590aa3262c28d91526f6684",
+      "ticket": "c29011c2c554e954fa570371969f8435a9448dcc918558051104f93b2992490b",
+      "count": 19862,
+      "authenticated_leaf": 19785,
+      "outcome": {
+        "end": "ChallengeNotEstablished",
+        "scope": "local_qf1_terminal_relations",
+        "stop": "ComputationRefuted"
+      }
+    },
+    "extra_tile": {
+      "trace_root": "9662824460fa70ef63ff692ae9f9e9fb4809d3c6672132fa19b1cc385c27fb0ca00a2d98849d4bd5af6a1e4ece27da0a1e5304251a2b7ec5e31c430e6d267b8b",
+      "ticket": "1594f01613cffed5f6809c1daa473747ae3b598edd32a7d362b9079ef2dd6547",
+      "count": 19863,
+      "authenticated_leaf": 19862,
+      "outcome": "Error: \"Original TRACE count differs from the registered program\""
+    }
+  },
+  "pager_tests": {
+    "command": "cargo test --offline --locked -p misaka-palw-tir-exec --lib --features node,metal kv_spill::tests",
+    "passed": 2
+  },
+  "kv_reproduction": "python3 -B docs/design/palw/models/qf1/check_runtime_kv.py target/debug/palw-qf1-runtime WORKER_RESULT_JSON CPU_REPLAY_RESULT_JSON"
+}

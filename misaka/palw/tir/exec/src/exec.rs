@@ -9,6 +9,9 @@
 //! its output is a view of the rows; rows that fall out of the window are compacted away only when
 //! the dead prefix outgrows the live window (amortised one row per step), never per step.
 
+#[cfg(feature = "node")]
+pub(crate) mod kv_spill;
+
 use misaka_palw_tir::program::{StateKind, TirProgramV1};
 use misaka_palw_tir::{DType, Dim, Prim, Ref, RunState, Tensor, TirError, TirErrorKind, TirResult};
 
@@ -71,6 +74,16 @@ impl NodeValue<'_> {
 /// A step that fails has delivered some values before the failure; they are not part of any
 /// result and the receiver discards them.
 pub trait StepSink {
+    /// Poll cooperative execution control between physical tiles of one logical projection.
+    /// An error aborts the pending position before its effects commit.
+    fn check_execution(&self) -> TirResult<()> {
+        Ok(())
+    }
+    /// At the end of a full executor step (step/step_opt), validate observations
+    /// before committing state. An error rolls back the position.
+    fn finish_position(&mut self) -> TirResult<()> {
+        Ok(())
+    }
     /// Also deliver the value of every uncommitted node.
     fn every_node(&self) -> bool {
         false
@@ -277,6 +290,8 @@ pub(crate) fn eval_compute(
     out_shape: &[usize],
     out: &mut Buf,
     scratch: &mut Scratch,
+    projection: Option<&dyn matmul::ProjectionKernel>,
+    check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<Option<Val>> {
     let layer = rd.layer;
     let v = |i: usize| ref_val(plan, bp, node.inputs[i], vals, layer);
@@ -356,7 +371,16 @@ pub(crate) fn eval_compute(
             Ok(None)
         }
         Prim::Cast | Prim::Clamp { .. } | Prim::Log2Floor | Prim::IntExp | Prim::IntRsqrt | Prim::IntLn => {
-            elementwise::unary(node, &o(0)?, out, scratch, &plan.program.states)?;
+            let input = o(0)?;
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            if node.prim == Prim::IntExp && node.store == DType::I32 && node.out.dtype == DType::I32
+                && crate::fused::metal::metal_enabled() && crate::fused::metal::metal_scores_enabled()
+                && let Some(lanes) = input.contiguous::<i32>()
+                && crate::fused::metal::int_exp(lanes, out, check)?
+            {
+                return Ok(None);
+            }
+            elementwise::unary(node, &input, out, scratch, &plan.program.states)?;
             Ok(None)
         }
         Prim::Add | Prim::Sub | Prim::Mul | Prim::Div { .. } | Prim::Compare { .. } => {
@@ -364,7 +388,28 @@ pub(crate) fn eval_compute(
             Ok(None)
         }
         Prim::MatMul => {
-            matmul::matmul(node, &o(0)?, &o(1)?, out_shape, out, scratch)?;
+            if let Ref::Param(j) = node.inputs[0]
+                && rd.params.serves_rows(j, layer)
+                && let Some(source) = rd.params.row_source()
+            {
+                let k = plan.program.params[j as usize].shape.last().copied().unwrap_or(0) as usize;
+                if crate::rows::project(
+                    source.as_ref(),
+                    j,
+                    rd.params.instance_layer(j, layer),
+                    node,
+                    k,
+                    &o(1)?,
+                    out_shape,
+                    out,
+                    scratch,
+                    projection,
+                    check,
+                )? {
+                    return Ok(None);
+                }
+            }
+            matmul::matmul_controlled(node, &o(0)?, &o(1)?, out_shape, out, scratch, projection, check)?;
             Ok(None)
         }
         Prim::ReduceSum { .. } | Prim::ReduceMax { .. } => {
@@ -460,6 +505,7 @@ pub struct TirExecutor<'a> {
     fused: Option<Vec<Option<crate::fused::OccFused>>>,
     /// The kernel whose deliberately broken variant runs ([`Self::set_fused_fault`]); test only.
     fused_fault: Option<usize>,
+    projection: Option<&'a dyn matmul::ProjectionKernel>,
     run: RunBufs,
     /// A cell allocates and executes only this immutable occurrence scope.
     cell_occ: Option<std::ops::Range<usize>>,
@@ -479,6 +525,7 @@ impl<'a> TirExecutor<'a> {
             occ_plans,
             fused: None,
             fused_fault: None,
+            projection: None,
             run: RunBufs::initial(plan),
             cell_occ: None,
             work: WorkBufs {
@@ -507,7 +554,7 @@ impl<'a> TirExecutor<'a> {
         }
     }
 
-    pub fn plan(&self) -> &TirPlan {
+    pub fn plan(&self) -> &'a TirPlan {
         self.plan
     }
 
@@ -550,6 +597,7 @@ impl<'a> TirExecutor<'a> {
             occ_plans,
             fused: None,
             fused_fault: None,
+            projection: None,
             run: RunBufs::initial_with(plan, |k| touched.contains(&k)),
             cell_occ: Some(occ),
             work: WorkBufs {
@@ -566,6 +614,11 @@ impl<'a> TirExecutor<'a> {
                 node_profile: (0..nb).map(|b| vec![0; plan.blocks[b].nodes.len()]).collect(),
             },
         })
+    }
+
+    /// Select a projection provider for this executor, including streamed weight tiles.
+    pub fn set_projection_kernel(&mut self, kernel: &'a dyn matmul::ProjectionKernel) {
+        self.projection = Some(kernel);
     }
 
     /// **One position of a cell**: occurrences `occ` of position [`Self::pos`], from `carry_in` (the carry-out lanes of occurrence
@@ -626,6 +679,16 @@ impl<'a> TirExecutor<'a> {
     /// boundary: its layers' checkpoint and history rows, committed; every other instance stays initial and is never read).
     /// Checked as [`Self::import_state`] checks, over the kept instances only.
     pub fn import_cell_state(&mut self, st: &RunState, keep: &dyn Fn(u16, Option<u16>) -> bool) -> TirResult<()> {
+        self.import_cell_checkpoint(st, keep, std::iter::empty())
+    }
+
+    /// Validate both the numerical window and the longer opening tails before replacing live state.
+    pub(crate) fn import_cell_checkpoint<'r>(
+        &mut self,
+        st: &RunState,
+        keep: &dyn Fn(u16, Option<u16>) -> bool,
+        tails: impl IntoIterator<Item = (u16, Option<u16>, &'r [Vec<i32>])>,
+    ) -> TirResult<()> {
         let p: &TirProgramV1 = &self.plan.program;
         if st.pos >= p.history_bound {
             return Err(TirError::new(TirErrorKind::Position, "position ≥ history_bound"));
@@ -661,17 +724,29 @@ impl<'a> TirExecutor<'a> {
                         return Err(TirError::new(TirErrorKind::Position, "a history of the wrong length"));
                     }
                     let h = &mut run.hist[k];
-                    let mut all = Vec::with_capacity(rows * h.row);
-                    for r in st.hist.get(&key).into_iter().flatten() {
-                        if r.dtype != inst.dtype || r.shape != inst.shape || r.data.iter().any(|v| !inst.dtype.contains(*v)) {
-                            return Err(bad("a history row of the wrong type"));
+                    let elements = rows.checked_mul(h.row).ok_or_else(|| bad("history shape exceeds address space"))?;
+                    h.data = crate::with_dtype!(inst.dtype, T => {
+                        let mut values = Vec::new();
+                        values.try_reserve_exact(elements).map_err(|_| bad("cannot allocate checkpoint history"))?;
+                        for row in st.hist.get(&key).into_iter().flatten() {
+                            if row.dtype != inst.dtype || row.shape != inst.shape || row.data.len() != h.row
+                                || row.data.iter().any(|v| !inst.dtype.contains(*v)) {
+                                return Err(bad("a history row of the wrong type"));
+                            }
+                            values.extend(row.data.iter().map(|v| T::from_i128(*v)));
                         }
-                        all.extend_from_slice(&r.data);
-                    }
-                    h.data = Buf::from_i128s(inst.dtype, &all);
+                        T::into_buf(values)
+                    });
                     h.rows = rows;
                 }
             }
+        }
+        let mut restored = std::collections::BTreeSet::new();
+        for (j, layer, rows) in tails {
+            if !keep(j, layer) || !restored.insert((j, layer)) {
+                return Err(bad("unexpected or repeated checkpoint history tail"));
+            }
+            Self::restore_tail(self.plan, &mut run, j, layer, rows)?;
         }
         self.run = run;
         Ok(())
@@ -761,17 +836,36 @@ impl<'a> TirExecutor<'a> {
     /// Replace the kept tail of the history instance of state `j` at `layer` (a resumed run's rows
     /// from before its first position), oldest first; at most the kept length is retained.
     pub fn set_hist_tail_rows(&mut self, j: u16, layer: Option<u16>, rows: &[Vec<i32>]) -> TirResult<()> {
-        let k = self
-            .plan
-            .instance(j, layer)
-            .ok_or_else(|| TirError::new(TirErrorKind::Missing, format!("no history instance {j} at {layer:?}")))?
-            as usize;
-        let row_len = self.run.hist[k].row;
-        if rows.iter().any(|r| r.len() != row_len) {
-            return Err(TirError::new(TirErrorKind::Operand, "a history row of the wrong length"));
+        Self::restore_tail(self.plan, &mut self.run, j, layer, rows)
+    }
+
+    fn restore_tail(plan: &TirPlan, run: &mut RunBufs, j: u16, layer: Option<u16>, rows: &[Vec<i32>]) -> TirResult<()> {
+        let k = plan.instance(j, layer)
+            .ok_or_else(|| TirError::new(TirErrorKind::Missing, format!("no history instance {j} at {layer:?}")))? as usize;
+        let inst = &plan.instances[k];
+        let h = &run.hist[k];
+        let bad = |why| TirError::new(TirErrorKind::Operand, why);
+        if h.window == 0 || inst.layer != layer || rows.len() > run.pos as usize {
+            return Err(bad("invalid checkpoint history tail identity or row count"));
         }
-        let keep = self.run.tail_rows;
-        let tail = &mut self.run.tails[k];
+        let overlap = h.rows.min(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            if row.len() != h.row || row.iter().any(|&v| !inst.dtype.contains(i128::from(v))) {
+                return Err(bad("a history tail row of the wrong shape or dtype"));
+            }
+            if i >= rows.len() - overlap {
+                let start = (h.start + h.rows - (rows.len() - i)) * h.row;
+                let data = h.data.slice();
+                if start.checked_add(h.row).is_none_or(|end| end > data.len()) {
+                    return Err(bad("checkpoint history window is not resident"));
+                }
+                if row.iter().enumerate().any(|(lane, &v)| i128::from(v) != data.get(start + lane)) {
+                    return Err(bad("checkpoint history tail disagrees with the execution window"));
+                }
+            }
+        }
+        let keep = run.tail_rows;
+        let tail = &mut run.tails[k];
         tail.clear();
         tail.extend(rows.iter().skip(rows.len().saturating_sub(keep)).cloned());
         Ok(())
@@ -780,14 +874,38 @@ impl<'a> TirExecutor<'a> {
     /// The kept tail of the history instance of state `j` at `layer`: the last appended rows,
     /// oldest first, as lanes.
     pub fn hist_tail(&self, j: u16, layer: Option<u16>) -> Option<&std::collections::VecDeque<Vec<i32>>> {
-        self.run.tails.get(self.plan.instance(j, layer)? as usize)
+        self.hist_tail_with_width(j, layer).map(|(tail, _)| tail)
+    }
+
+    pub(crate) fn hist_tail_with_width(&self, j: u16, layer: Option<u16>) -> Option<(&std::collections::VecDeque<Vec<i32>>, usize)> {
+        let k = self.plan.instance(j, layer)? as usize;
+        let hist = &self.run.hist[k];
+        (hist.window > 0).then(|| (&self.run.tails[k], hist.row))
+    }
+
+    /// The longer suffix needed to restart numerical execution and serve the next history tile.
+    #[cfg(feature = "node")]
+    pub(crate) fn checkpoint_history_lanes(&self, j: u16, layer: Option<u16>) -> Option<Vec<Vec<i32>>> {
+        let k = self.plan.instance(j, layer)? as usize;
+        let h = &self.run.hist[k];
+        if h.window == 0 { return None; }
+        let tail = &self.run.tails[k];
+        if tail.len() >= h.rows {
+            return Some(tail.iter().cloned().collect());
+        }
+        let data = h.data.slice();
+        let end = h.start.checked_add(h.rows)?;
+        if end.checked_mul(h.row)? > data.len() { return None; }
+        Some((h.start..end).map(|index| {
+            with_slice!(data.sub(index * h.row, h.row), lanes => lanes.iter().map(|v| v.to_i64() as i32).collect())
+        }).collect())
     }
 
     /// The current value of the `Fixed` instance of state `j` at `layer` (after the last
     /// successful step).
     pub fn fixed_value(&self, j: u16, layer: Option<u16>) -> Option<Slice<'_>> {
         let k = self.plan.instance(j, layer)? as usize;
-        matches!(self.plan.instances[k].kind, StateKind::Fixed { .. }).then(|| self.run.fixed[k].slice())
+        (matches!(self.plan.instances[k].kind, StateKind::Fixed { .. }) && !self.run.fixed[k].is_empty()).then(|| self.run.fixed[k].slice())
     }
 
     /// Borrow the successful current state without exporting or converting its
@@ -857,7 +975,7 @@ impl<'a> TirExecutor<'a> {
             return Err(TirError::new(TirErrorKind::Operand, "a cell executor must use step_cell within its scope"));
         }
         let to = self.begin_step(token, run_post)?;
-        let r = self.run_occurrences(0, to, sink);
+        let r = self.run_occurrences(0, to, sink).and_then(|()| sink.finish_position());
         self.end_step(r)
     }
 
@@ -893,6 +1011,9 @@ impl<'a> TirExecutor<'a> {
             lie: &'s dyn Fn(&mut [i128]),
         }
         impl StepSink for LyingSink<'_> {
+            fn check_execution(&self) -> TirResult<()> {
+                self.inner.check_execution()
+            }
             fn every_node(&self) -> bool {
                 self.inner.every_node()
             }
@@ -999,6 +1120,8 @@ impl<'a> TirExecutor<'a> {
         let TirExecutor { run, work, occ_plans, fused, fused_fault, .. } = self;
         let fused_fault = *fused_fault;
         for (occ, &(block, layer)) in plan.occurrences.iter().enumerate().take(to).skip(from) {
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            let _history_scope = crate::fused::metal::HistoryScope::enter(occ);
             let bp = &occ_plans[occ];
             let h = bp.window.map(|w| (pos as usize + 1).min(w as usize)).unwrap_or(1);
             let n = bp.nodes.len();
@@ -1154,7 +1277,19 @@ impl<'a> TirExecutor<'a> {
                                 slots: &slots,
                                 inputs: &work.inputs,
                             };
-                            eval_compute(plan, bp, node, (block, ni as u16), &rd, &vals, out_shape, &mut out, &mut work.scratch)
+                            eval_compute(
+                                plan,
+                                bp,
+                                node,
+                                (block, ni as u16),
+                                &rd,
+                                &vals,
+                                out_shape,
+                                &mut out,
+                                &mut work.scratch,
+                                self.projection,
+                                &|| sink.check_execution(),
+                            )
                         };
                         slots[ni] = out;
                         match r? {
@@ -1252,11 +1387,11 @@ impl<'a> TirExecutor<'a> {
                 }
                 StateKind::Hist { .. } => {
                     let h = &self.run.hist[k];
-                    let all = h.data.to_i128s();
+                    let all = h.data.slice();
                     let rows = (0..h.rows)
                         .map(|r| {
                             let at = (h.start + r) * h.row;
-                            Tensor { dtype: inst.dtype, shape: inst.shape.clone(), data: all[at..at + h.row].to_vec() }
+                            Tensor { dtype: inst.dtype, shape: inst.shape.clone(), data: all.sub(at, h.row).to_i128s() }
                         })
                         .collect();
                     st.hist.insert(key, rows);
@@ -1281,48 +1416,7 @@ impl<'a> TirExecutor<'a> {
                 })
             });
         }
-        let p: &TirProgramV1 = &self.plan.program;
-        if st.pos >= p.history_bound {
-            return Err(TirError::new(TirErrorKind::Position, "position ≥ history_bound"));
-        }
-        let mut run = self.initial_run_bufs()?;
-        run.pos = st.pos;
-        run.tail_rows = self.run.tail_rows;
-        let bad = |what: &str| TirError::new(TirErrorKind::Operand, what.to_string());
-        for (k, inst) in self.plan.instances.iter().enumerate() {
-            let key = (inst.state, inst.layer);
-            match inst.kind {
-                StateKind::Fixed { lo, hi } => {
-                    if let Some(t) = st.fixed.get(&key) {
-                        if t.dtype != inst.dtype || t.shape != inst.shape || t.data.len() != numel(&inst.shape) {
-                            return Err(bad("a Fixed state of the wrong type"));
-                        }
-                        if t.data.iter().any(|v| *v < lo as i128 || *v > hi as i128) {
-                            return Err(bad("a Fixed state value outside [lo, hi]"));
-                        }
-                        run.fixed[k] = Buf::from_i128s(inst.dtype, &t.data);
-                    }
-                }
-                StateKind::Hist { window } => {
-                    let rows = st.hist.get(&key).map(|r| r.len()).unwrap_or(0);
-                    if rows != (st.pos as usize).min(window as usize - 1) {
-                        return Err(TirError::new(TirErrorKind::Position, "a history of the wrong length"));
-                    }
-                    let h = &mut run.hist[k];
-                    let mut all = Vec::with_capacity(rows * h.row);
-                    for r in st.hist.get(&key).into_iter().flatten() {
-                        if r.dtype != inst.dtype || r.shape != inst.shape || r.data.iter().any(|v| !inst.dtype.contains(*v)) {
-                            return Err(bad("a history row of the wrong type"));
-                        }
-                        all.extend_from_slice(&r.data);
-                    }
-                    h.data = Buf::from_i128s(inst.dtype, &all);
-                    h.rows = rows;
-                }
-            }
-        }
-        self.run = run;
-        Ok(())
+        self.import_cell_state(st, &|_, _| true)
     }
 }
 
@@ -1406,4 +1500,37 @@ mod cell_resource_tests {
         let full = TirExecutor::new(&plan, &params).unwrap();
         assert_eq!(full.export_state().fixed.len(), 11, "whole execution retains every layer");
     }
+
+    #[test]
+    fn a_rejected_opening_tail_keeps_the_previous_cell_checkpoint() {
+        let plan = state_plan();
+        let params = TirParams::new(&plan);
+        let mut exec = TirExecutor::new(&plan, &params).unwrap();
+        exec.set_hist_tail(2);
+        exec.step(0, &mut NoSink).unwrap();
+        let before = exec.export_state();
+        let mut next = before.clone();
+        let histories: Vec<_> = next.hist.keys().copied().collect();
+        let (j, a) = histories[0];
+        let (_, b) = histories[1];
+        next.hist.get_mut(&(j, a)).unwrap()[0].data.fill(-5);
+        let good = vec![vec![-5; 4]];
+        let bad = vec![vec![1; 4]];
+        let snapshot = exec.hist_tail(j, a).unwrap().clone();
+        assert!(exec.import_cell_checkpoint(&next, &|_, _| true, [(j, a, good.as_slice()), (j, b, bad.as_slice())]).is_err());
+        assert_eq!(exec.export_state(), before);
+        assert_eq!(exec.hist_tail(j, a).unwrap(), &snapshot);
+        for tails in [
+            vec![(j, a, good.as_slice()), (j, a, good.as_slice())],
+            vec![(j, None, good.as_slice())],
+            vec![(0, a, good.as_slice())],
+        ] {
+            assert!(exec.import_cell_checkpoint(&next, &|_, _| true, tails).is_err());
+            assert_eq!(exec.export_state(), before);
+        }
+        exec.import_cell_checkpoint(&next, &|_, _| true, [(j, a, good.as_slice())]).unwrap();
+        assert_eq!(exec.export_state(), next);
+        assert_eq!(exec.hist_tail(j, a).unwrap()[0], good[0]);
+    }
+
 }

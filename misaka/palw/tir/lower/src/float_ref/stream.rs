@@ -13,21 +13,31 @@
 use super::{LazyParam, ParamStore, Session, SiteStat, bind_one, check_shape};
 use crate::error::{LowerError, Result};
 use crate::hl::HlProgram;
-use crate::weights::stream::{eval_src_rows, src_row_space};
+use crate::weights::stream::{RowGeometry, prepare_rows};
 use crate::weights::{Binding, Resolver, Tensor, TensorSource};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Supplies the params one occurrence reads (block `bi` at `layer`), globals included.
+/// Deferred params can read their checkpoint until the store is dropped. A consumer cannot
+/// retain an occurrence store past its loader:
+///
+/// ```compile_fail,E0515
+/// use misaka_palw_tir_lower::float_ref::{ParamStore, stream::{OccParams, Streamed}};
+/// use std::sync::Arc;
+/// fn escape(loader: Streamed<'_>) -> Arc<ParamStore<'static>> {
+///     loader.load(0, None).unwrap()
+/// }
+/// ```
 pub trait OccParams: Sync {
-    fn load(&self, bi: usize, layer: Option<usize>) -> Result<Arc<ParamStore>>;
+    fn load(&self, bi: usize, layer: Option<usize>) -> Result<Arc<ParamStore<'_>>>;
 
     /// [`load`](Self::load) without the HL params in `defer`: the caller reads those by blocks of
     /// rows through [`row_source`](Self::row_source), so a vocabulary-sized table or a stack of
     /// experts is never resident whole. A loader that cannot serve row ranges ignores `defer`.
-    fn load_deferring(&self, bi: usize, layer: Option<usize>, defer: &BTreeSet<u32>) -> Result<Arc<ParamStore>> {
+    fn load_deferring(&self, bi: usize, layer: Option<usize>, defer: &BTreeSet<u32>) -> Result<Arc<ParamStore<'_>>> {
         let _ = defer;
         self.load(bi, layer)
     }
@@ -48,21 +58,22 @@ pub trait RowSource: Sync {
 }
 
 /// Every param already in memory (small models, tests).
-pub struct Resident(pub Arc<ParamStore>);
+pub struct Resident<'src>(pub Arc<ParamStore<'src>>);
 
-impl OccParams for Resident {
-    fn load(&self, _bi: usize, _layer: Option<usize>) -> Result<Arc<ParamStore>> {
+impl OccParams for Resident<'_> {
+    fn load(&self, _bi: usize, _layer: Option<usize>) -> Result<Arc<ParamStore<'_>>> {
         Ok(self.0.clone())
     }
 }
 
 /// Params read from a checkpoint per occurrence: only what the block references, for this layer.
 pub struct Streamed<'a> {
-    pub prog: &'a HlProgram,
-    pub binding: &'a Binding,
-    pub source: &'a (dyn TensorSource + Sync),
+    prog: &'a HlProgram,
+    binding: &'a Binding,
+    source: &'a (dyn TensorSource + Sync),
     /// The checkpoint's tensor names, listed once (a resolver per row block would list them again).
     names: OnceLock<Arc<BTreeSet<String>>>,
+    geometry: Mutex<BTreeMap<(u32, Option<usize>), Option<Arc<RowGeometry>>>>,
     /// **L1 (row-streamed calibration)**: a param of at least this many elements (and a source that serves row ranges) is bound LAZILY —
     /// read when an op asks, never resident with its layer. `0`: off (every param of the occurrence is loaded whole, as before).
     lazy_min_elems: usize,
@@ -72,7 +83,7 @@ pub struct Streamed<'a> {
 
 impl<'a> Streamed<'a> {
     pub fn new(prog: &'a HlProgram, binding: &'a Binding, source: &'a (dyn TensorSource + Sync)) -> Self {
-        Streamed { prog, binding, source, names: OnceLock::new(), lazy_min_elems: 0, lazy_cache_bytes: 0 }
+        Streamed { prog, binding, source, names: OnceLock::new(), geometry: Mutex::default(), lazy_min_elems: 0, lazy_cache_bytes: 0 }
     }
 
     /// **Bind the large params lazily** (RFC-0002 Part II §II.9 L1): a param of `min_elems` elements or more is read from the checkpoint when
@@ -89,6 +100,20 @@ impl<'a> Streamed<'a> {
     fn resolver(&self) -> Resolver<'a> {
         let names = self.names.get_or_init(|| Arc::new(self.source.names().into_iter().collect())).clone();
         Resolver::shared(self.source, &self.binding.aliases, names).with_ignored(&self.binding.ignored_prefixes)
+    }
+
+    fn geometry(&self, p: u32, ml: Option<usize>) -> Result<Option<Arc<RowGeometry>>> {
+        let mut cache = self.geometry.lock().map_err(|_| LowerError::eval("row geometry cache poisoned"))?;
+        if let Some(geometry) = cache.get(&(p, ml)) {
+            return Ok(geometry.clone());
+        }
+        let geometry = prepare_rows(&self.binding.srcs[p as usize], &self.resolver(), ml, &BTreeMap::new())?.map(Arc::new);
+        if let Some(rows) = &geometry {
+            let decl = &self.prog.params[p as usize];
+            check_shape(&decl.name, &rows.shape, &decl.shape)?;
+        }
+        cache.insert((p, ml), geometry.clone());
+        Ok(geometry)
     }
 
     /// The model layer an HL param's source expression is evaluated at (`None` for a global).
@@ -109,14 +134,15 @@ impl RowSource for Streamed<'_> {
             return Ok(None);
         }
         let ml = self.model_layer_of(p, layer)?;
-        let r = self.resolver();
-        src_row_space(&self.binding.srcs[p as usize], &r, ml, &BTreeMap::new())
+        Ok(self.geometry(p, ml)?.map(|g| g.space()))
     }
 
     fn rows(&self, p: u32, layer: Option<usize>, rows: Range<usize>) -> Result<Tensor> {
         let ml = self.model_layer_of(p, layer)?;
         let r = self.resolver();
-        eval_src_rows(&self.binding.srcs[p as usize], &r, ml, &BTreeMap::new(), rows)
+        let src = &self.binding.srcs[p as usize];
+        let geometry = self.geometry(p, ml)?.ok_or_else(|| LowerError::eval(format!("{src:?} cannot be evaluated by row ranges")))?;
+        geometry.read(src, &r, ml, &BTreeMap::new(), rows)
     }
 }
 
@@ -125,36 +151,35 @@ impl OccParams for Streamed<'_> {
         Some(self)
     }
 
-    fn load_deferring(&self, bi: usize, layer: Option<usize>, defer: &BTreeSet<u32>) -> Result<Arc<ParamStore>> {
+    fn load_deferring(&self, bi: usize, layer: Option<usize>, defer: &BTreeSet<u32>) -> Result<Arc<ParamStore<'_>>> {
         self.load_except(bi, layer, defer)
     }
 
-    fn load(&self, bi: usize, layer: Option<usize>) -> Result<Arc<ParamStore>> {
+    fn load(&self, bi: usize, layer: Option<usize>) -> Result<Arc<ParamStore<'_>>> {
         self.load_except(bi, layer, &BTreeSet::new())
     }
 }
 
-/// A param read from the checkpoint when asked (L1). It holds the loader's borrows with their lifetime extended: see the SAFETY note on
-/// [`Streamed::lazy_param`].
-struct StreamedLazy {
-    prog: &'static HlProgram,
-    binding: &'static Binding,
-    source: &'static (dyn TensorSource + Sync),
+/// A deferred param borrows the same immutable checkpoint, program and binding as its loader.
+struct StreamedLazy<'src> {
+    prog: &'src HlProgram,
+    binding: &'src Binding,
+    source: &'src (dyn TensorSource + Sync),
     names: Arc<BTreeSet<String>>,
     p: u32,
     ml: Option<usize>,
-    shape: Vec<usize>,
+    geometry: Arc<RowGeometry>,
 }
 
-impl StreamedLazy {
-    fn resolver(&self) -> Resolver<'static> {
+impl<'src> StreamedLazy<'src> {
+    fn resolver(&self) -> Resolver<'src> {
         Resolver::shared(self.source, &self.binding.aliases, self.names.clone()).with_ignored(&self.binding.ignored_prefixes)
     }
 }
 
-impl LazyParam for StreamedLazy {
+impl LazyParam for StreamedLazy<'_> {
     fn shape(&self) -> &[usize] {
-        &self.shape
+        &self.geometry.shape
     }
     fn load(&self) -> Result<Tensor> {
         let r = self.resolver();
@@ -162,47 +187,33 @@ impl LazyParam for StreamedLazy {
         let (t, _) = bind_one(&self.binding.srcs[self.p as usize], &r, self.ml).map_err(|e| {
             LowerError::weights(format!("param `{}`{}: {e}", d.name, self.ml.map(|l| format!(" layer {l}")).unwrap_or_default()))
         })?;
-        check_shape(&d.name, &t, &d.shape)?;
+        check_shape(&d.name, &t.shape, &d.shape)?;
         Ok(t)
     }
     fn rows(&self, rows: Range<usize>) -> Result<Tensor> {
         let r = self.resolver();
-        eval_src_rows(&self.binding.srcs[self.p as usize], &r, self.ml, &BTreeMap::new(), rows)
+        self.geometry.read(&self.binding.srcs[self.p as usize], &r, self.ml, &BTreeMap::new(), rows)
     }
 }
 
 impl Streamed<'_> {
     /// The lazy form of HL param `pi` at occurrence `layer`, when this loader binds it lazily: the option is on, the param is large enough, its
     /// source serves row ranges and is not pre-quantised (a quantised param's integers are read whole with it).
-    ///
-    /// SAFETY of the lifetime extension: the returned value borrows `self.prog`, `self.binding` and `self.source`, which the caller of
-    /// [`OccParams::load`] holds for as long as it uses the store it gets back — every caller in this crate (`run_layer_major`,
-    /// `run_to_post`, `calibrate`, the fidelity harness) drops an occurrence's store before the loader it came from, and none keeps one.
-    /// Nothing here is reachable from the store after the loader is gone because nothing outside those runs holds the store.
-    fn lazy_param(&self, pi: u32, layer: Option<usize>) -> Result<Option<Arc<dyn LazyParam>>> {
+    fn lazy_param(&self, pi: u32, layer: Option<usize>) -> Result<Option<Arc<dyn LazyParam + '_>>> {
         if self.lazy_min_elems == 0 || !self.source.serves_row_ranges() || self.binding.srcs[pi as usize].is_quant() {
             return Ok(None);
         }
         let ml = self.model_layer_of(pi, layer)?;
-        let r = self.resolver();
-        let Some((rows, cols)) = src_row_space(&self.binding.srcs[pi as usize], &r, ml, &BTreeMap::new())? else { return Ok(None) };
+        let Some(geometry) = self.geometry(pi, ml)? else { return Ok(None) };
+        let (rows, cols) = geometry.space();
         if rows.saturating_mul(cols) < self.lazy_min_elems {
             return Ok(None);
         }
         let names = self.names.get_or_init(|| Arc::new(self.source.names().into_iter().collect())).clone();
-        // SAFETY: see above.
-        let (prog, binding, source) = unsafe {
-            (
-                std::mem::transmute::<&HlProgram, &'static HlProgram>(self.prog),
-                std::mem::transmute::<&Binding, &'static Binding>(self.binding),
-                std::mem::transmute::<&(dyn TensorSource + Sync), &'static (dyn TensorSource + Sync)>(self.source),
-            )
-        };
-        let shape = self.prog.params[pi as usize].shape.clone();
-        Ok(Some(Arc::new(StreamedLazy { prog, binding, source, names, p: pi, ml, shape })))
+        Ok(Some(Arc::new(StreamedLazy { prog: self.prog, binding: self.binding, source: self.source, names, p: pi, ml, geometry })))
     }
 
-    fn load_except(&self, bi: usize, layer: Option<usize>, skip: &BTreeSet<u32>) -> Result<Arc<ParamStore>> {
+    fn load_except(&self, bi: usize, layer: Option<usize>, skip: &BTreeSet<u32>) -> Result<Arc<ParamStore<'_>>> {
         let r = self.resolver();
         let mut st = ParamStore::default();
         st.set_lazy_cache_bytes(self.lazy_cache_bytes);
@@ -221,12 +232,12 @@ impl Streamed<'_> {
                 let ml = self.prog.model_layer(l);
                 let (t, q) = bind_one(&self.binding.srcs[pi as usize], &r, Some(ml))
                     .map_err(|e| LowerError::weights(format!("param `{}` layer {ml}: {e}", d.name)))?;
-                check_shape(&d.name, &t, &d.shape)?;
+                check_shape(&d.name, &t.shape, &d.shape)?;
                 st.insert(pi, Some(l), t, q);
             } else {
                 let (t, q) = bind_one(&self.binding.srcs[pi as usize], &r, None)
                     .map_err(|e| LowerError::weights(format!("param `{}`: {e}", d.name)))?;
-                check_shape(&d.name, &t, &d.shape)?;
+                check_shape(&d.name, &t.shape, &d.shape)?;
                 st.insert(pi, None, t, q);
             }
         }

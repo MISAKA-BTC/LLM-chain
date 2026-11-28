@@ -522,35 +522,39 @@ fn restore_state(
         let kept = need.max(layout.h_tile as usize);
         let tiles_needed = kept.div_ceil(layout.h_tile as usize).min((p / layout.h_tile) as usize);
         let row_elems = inst.elements as usize;
-        let mut rows_old_first: Vec<Vec<i128>> = Vec::new();
+        let tile_height = layout.h_tile as usize;
+        let first_window_row = (tiles_needed * tile_height).saturating_sub(need);
+        let shape: Vec<usize> = s.shape.iter().map(|d| *d as usize).collect();
+        let mut rows = std::collections::VecDeque::new();
         let mut tail_rows: Vec<Vec<i32>> = Vec::new();
         for t in (0..tiles_needed).rev() {
             let last = p - 1 - t as u32 * layout.h_tile;
-            let at = space.leaves_of_position(ctx, last);
-            // The tile's sub-row leaves of this instance, in order.
-            let mut parts: Vec<(u64, u32, Vec<i128>)> = Vec::new();
-            for leaf in &at {
+            let first_row = tail_rows.len();
+            tail_rows.resize_with(first_row + tile_height, || vec![0; row_elems]);
+            let tile = &mut tail_rows[first_row..];
+            for leaf in space.leaves_of_position(ctx, last) {
                 if let PalwTirLeafKindV1::HistTile { instance, first_lane, row_lanes, .. } = leaf.kind
                     && instance as usize == *k
                 {
                     let pre = req.inputs.leaf_preimage(leaf.index).ok_or(TirCellVerdictV1::Unavailable { leaf: leaf.index })?;
-                    parts.push((first_lane, row_lanes, values_of_lanes(inst.dtype, &pre.values_le)));
+                    let first = first_lane as usize;
+                    let lanes = row_lanes as usize;
+                    if lanes == 0 || first.checked_add(lanes).is_none_or(|end| end > row_elems)
+                        || tile_height.checked_mul(lanes).and_then(|n| n.checked_mul(4)) != Some(pre.values_le.len())
+                    {
+                        return Err(TirCellVerdictV1::Refused(format!("history tile dimensions at leaf {}", leaf.index)));
+                    }
+                    for (row, bytes) in tile.iter_mut().zip(pre.values_le.chunks_exact(4 * lanes)) {
+                        for (lane, word) in row[first..first + lanes].iter_mut().zip(bytes.chunks_exact(4)) {
+                            *lane = i32::from_le_bytes(word.try_into().unwrap());
+                        }
+                    }
                 }
             }
-            for r in 0..layout.h_tile as usize {
-                let mut row = vec![0i128; row_elems];
-                for (first, lanes, vals) in &parts {
-                    let lanes = *lanes as usize;
-                    row[*first as usize..*first as usize + lanes].copy_from_slice(&vals[r * lanes..(r + 1) * lanes]);
-                }
-                tail_rows.push(row.iter().map(|v| *v as i32).collect());
-                rows_old_first.push(row);
+            for row in tile.iter().skip(first_window_row.saturating_sub(first_row)) {
+                rows.push_back(Tensor { dtype: s.dtype, shape: shape.clone(), data: row.iter().copied().map(i128::from).collect() });
             }
         }
-        let keep_from = rows_old_first.len().saturating_sub(need);
-        let shape: Vec<usize> = s.shape.iter().map(|d| *d as usize).collect();
-        let rows: std::collections::VecDeque<Tensor> =
-            rows_old_first[keep_from..].iter().map(|r| Tensor { dtype: s.dtype, shape: shape.clone(), data: r.clone() }).collect();
         st.hist.insert((inst.state, inst.layer), rows);
         tails.push((inst.state, inst.layer, tail_rows));
     }

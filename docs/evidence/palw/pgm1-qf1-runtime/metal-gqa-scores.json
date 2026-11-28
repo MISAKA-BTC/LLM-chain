@@ -1,0 +1,136 @@
+{
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "generation_limit": 1,
+  "cpu": {
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "output_ids": [
+      116037
+    ],
+    "processed_positions": 9,
+    "readout_z": "59d0d83cad49687da44aaeaef582a696ba80d2840031435ceeeff960e423ed11cf2084f05c57608d3961f07f55818a4e4d93f640be92aef9f17d3f19388febc5",
+    "metal_dispatches": 0,
+    "metal_score_dispatches": 0,
+    "cpu_retry": null,
+    "execution_ms": 71770,
+    "roots": [
+      "31db7c07ca81cbada09b90d3e3ecd5c41d6fe727a53edc6901fa365bc3af95318528d2cf49797203f672d6ec0767b66db996e8d2e85ac4e60cc38b914037bfe9",
+      "0c7a33d63924793297c6adae8ac3d36c98f4c4c1127d20d92acabde84cfdd878a203b862de326256575053f658566d8529e816b5d8a152b2c4742948e817cfc7",
+      "eb4566a8a8f7bb9f15bcb55960a4cf8e55f507387e25371b14225aea59145b1c997bce39784beb83c83c07604c7a4dacf8a2d3c17b4c51db3e5e4fa6fe8c3e94",
+      "89b915882c69a0f6864ac567b105e00fffee5bf5fb116fd9cbe5e1d431563948e2ef91c34356053546da9bc560f33933173140f9c96fafa6ce138e94a85d555c"
+    ],
+    "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "163143",
+      "67108864",
+      "cpu",
+      "57600",
+      "1327104",
+      "--retain",
+      "<archive-parent>",
+      "59073152",
+      "--body-spool-bytes",
+      "24242793"
+    ],
+    "exit_code": 0
+  },
+  "metal-gqa": {
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "output_ids": [
+      116037
+    ],
+    "processed_positions": 9,
+    "readout_z": "59d0d83cad49687da44aaeaef582a696ba80d2840031435ceeeff960e423ed11cf2084f05c57608d3961f07f55818a4e4d93f640be92aef9f17d3f19388febc5",
+    "metal_dispatches": 75658,
+    "metal_score_dispatches": 72,
+    "cpu_retry": null,
+    "execution_ms": 52450,
+    "roots": [
+      "31db7c07ca81cbada09b90d3e3ecd5c41d6fe727a53edc6901fa365bc3af95318528d2cf49797203f672d6ec0767b66db996e8d2e85ac4e60cc38b914037bfe9",
+      "0c7a33d63924793297c6adae8ac3d36c98f4c4c1127d20d92acabde84cfdd878a203b862de326256575053f658566d8529e816b5d8a152b2c4742948e817cfc7",
+      "eb4566a8a8f7bb9f15bcb55960a4cf8e55f507387e25371b14225aea59145b1c997bce39784beb83c83c07604c7a4dacf8a2d3c17b4c51db3e5e4fa6fe8c3e94",
+      "89b915882c69a0f6864ac567b105e00fffee5bf5fb116fd9cbe5e1d431563948e2ef91c34356053546da9bc560f33933173140f9c96fafa6ce138e94a85d555c"
+    ],
+    "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "163143",
+      "67108864",
+      "metal-gqa",
+      "57600",
+      "1327104",
+      "--retain",
+      "<archive-parent>",
+      "59073152",
+      "--body-spool-bytes",
+      "24242793",
+      "--metal-buffer-bytes",
+      "1048576"
+    ],
+    "exit_code": 0
+  },
+  "scope": "Private fixed-scale QF1 8B Original on Apple M1 Max; Q\u00b7K\u1d40 only in the scored attention path.",
+  "score_kernel_8192": {
+    "test": "grouped_queries_share_keys_across_8192_positions",
+    "heads": 32,
+    "kv_heads": 8,
+    "head_dim": 128,
+    "positions": 8192,
+    "cpu_scores_compared": 262144,
+    "heap_cap": 262144,
+    "peak_reserved_bytes": 262144,
+    "peak_allocated_bytes": 262144,
+    "commands": 75,
+    "key_payload_bytes_per_pass": 16777216,
+    "query_copy_bytes_per_pass": 614400,
+    "score_readback_bytes_per_pass": 2097152
+  },
+  "score_kernel_timings": {
+    "test": "time_qf1_score_matmul",
+    "opt_level": 3,
+    "heap_cap": 4194304,
+    "method": "Median of nine warm wall-clock MatMul calls per backend in alternating order; scratch and output buffers reused, Metal transfers and command completion included. Equality checked each call.",
+    "results": [
+      {
+        "history": 8,
+        "rayon_threads": 10,
+        "cpu_median_ns": 8833,
+        "metal_median_ns": 280292
+      },
+      {
+        "history": 128,
+        "rayon_threads": 10,
+        "cpu_median_ns": 110209,
+        "metal_median_ns": 340583
+      },
+      {
+        "history": 1024,
+        "rayon_threads": 10,
+        "cpu_median_ns": 223500,
+        "metal_median_ns": 694000
+      },
+      {
+        "history": 8192,
+        "rayon_threads": 10,
+        "cpu_median_ns": 1884209,
+        "metal_median_ns": 4708792
+      }
+    ]
+  }
+}

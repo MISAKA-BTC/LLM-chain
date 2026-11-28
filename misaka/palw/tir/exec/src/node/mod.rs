@@ -18,6 +18,7 @@ pub mod evidence;
 pub mod inventory;
 pub mod mapped;
 pub mod memory;
+pub mod process_memory;
 mod own_source;
 /// Opt-in owned parameter source; no native/backend activation.
 pub mod owned_artifact_params_v2;
@@ -35,6 +36,11 @@ pub mod positive_typed_adapter;
 pub mod positive_typed_capture;
 mod public_source;
 pub mod protected_original_material;
+pub mod decoder_court;
+pub mod decoder_spec;
+pub mod decoder_trace;
+pub mod decoder_work;
+pub mod work_target;
 pub mod qf1;
 pub mod residency;
 pub mod run;
@@ -98,3 +104,5 @@ pub use memory::{
 
 /// Explicit wide local Panel material production; no native authority.
 pub mod positive_wide_material_v2;
+
+mod projection_store;

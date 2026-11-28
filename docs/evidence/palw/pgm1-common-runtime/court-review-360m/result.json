@@ -1,0 +1,8 @@
+{
+  "checker_sha256": "be22b3b5a455d227484e1173abb14ad6e08491a0f3d9b3d89bcd78aac03ebd94",
+  "end_checks": 1,
+  "sampled_attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "sampled_ticket": "4ce4e7664376afdee0fa998f563d1ebab89a3c8b72680eba54faeb5327fa4e3f",
+  "position": 101,
+  "first_lane": 0
+}

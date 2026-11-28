@@ -1,0 +1,108 @@
+{
+  "scope": "Ordinary teacher-forced Metal inference and a framed producer sharing one quota directory. Exclusive 8 MiB request refused while the ordinary worker held it. SIGINT released the lease; same producer command retried successfully.",
+  "model_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+  "worker_sha256": "d32f04a8bfe00a070c6e90aeb8e6568e9678bb1a5620da176a1216bfd4167b8d",
+  "device_pool_bytes": 8388608,
+  "denied": "palw-tir-generate: GPU admission: shared TIR device pool requested 8388608 bytes, 0 available of 8388608",
+  "cancelled_exit": 130,
+  "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+  "work": {
+    "codec": "hex64-work-v1",
+    "counts": [
+      81,
+      8,
+      80,
+      89
+    ],
+    "roots": [
+      "d117f9d75394872c318dcb247b30d8f37a3d38b6ea36be91cfa86b40d81f2ab239b9874d0bc4ef52e99f3c56cc175ca00aed64e51ba1518375511528a45b7c29",
+      "a456ebf067e1749dfe2641f029c20afd3e951c4a06b8d0dfce4e3bc0ca84471d52108210b2579c37e86c346cb0860faade0b9fe466de3f05c2278ae13cc95e8a",
+      "6f7c95027aba6c5152e9e5b1983d04fd57e0491a8e1d9646b2d08fd9f58a6dc12ef3066bc437cb21e5f8f46d39da4496a66d624e542aee726361ef0be8c4bd29",
+      "76f6db9b5a71a4b4baf707ddee9afaeea61cf5cadbcbe44329196bce3519973edfacb605402ee0d1db1c17d9d7c6bc5dd6acb63859437aa41bfd8e49f489c669"
+    ],
+    "stop": "LIMIT",
+    "ticket": "4f1685bfb1c46622fb239fc87e2fa9846b8b0f7835ba3a0b2fefaf977ae5505d"
+  },
+  "ids": [
+    148,
+    898,
+    339,
+    1549,
+    148,
+    148,
+    1698,
+    148
+  ],
+  "readout_sha256": "f4dde2510abf295717d5194343323ccd0af8eec697c0f1586cee94f0d310f548",
+  "gpu_answered_calls": 8688,
+  "separate_structured_diagnostic_trials": {
+    "worker_sha256": "4687ea275b9abb45421af2403038e9e5ff4f1c3da1a00622e2effed41e0b842e",
+    "trained_moe_while_full": {
+      "available_bytes": 0,
+      "capacity_bytes": 8388608,
+      "deadline_ms": null,
+      "expected_decoder": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "kind": "pool_capacity",
+      "pool": "device",
+      "priority_limit_bytes": 8388608,
+      "requested_bytes": 8388608,
+      "resulting_lease_bytes": 8388608,
+      "retry_condition": "capacity_available",
+      "stage": "gpu_admission"
+    },
+    "synthetic_oversized_requests": [
+      {
+        "available_bytes": 100,
+        "capacity_bytes": 100,
+        "deadline_ms": null,
+        "expected_decoder": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+        "kind": "pool_capacity",
+        "pool": "device",
+        "priority_limit_bytes": 100,
+        "requested_bytes": 101,
+        "resulting_lease_bytes": 101,
+        "retry_condition": "change_request_or_capacity",
+        "stage": "gpu_admission"
+      },
+      {
+        "available_bytes": 1,
+        "capacity_bytes": 1,
+        "deadline_ms": null,
+        "expected_decoder": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+        "kind": "pool_capacity",
+        "pool": "scratch",
+        "priority_limit_bytes": 1,
+        "requested_bytes": 8704,
+        "resulting_lease_bytes": 8704,
+        "retry_condition": "change_request_or_capacity",
+        "stage": "kv_reservation"
+      },
+      {
+        "available_bytes": 1,
+        "capacity_bytes": 1,
+        "deadline_ms": null,
+        "expected_decoder": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+        "kind": "pool_capacity",
+        "pool": "retained",
+        "priority_limit_bytes": 1,
+        "requested_bytes": 14564,
+        "resulting_lease_bytes": 14564,
+        "retry_condition": "change_request_or_capacity",
+        "stage": "publication"
+      },
+      {
+        "available_bytes": 12264,
+        "capacity_bytes": 65000,
+        "deadline_ms": null,
+        "expected_decoder": "f6afa05213298232204a1f5183430aa3adec4bbb44b83a2af9bf98ce0952d50be68ddb318d7fd88d3268e8d0891107d63dbc4a33f30380265463d839afc1267a",
+        "kind": "pool_capacity",
+        "pool": "scratch",
+        "priority_limit_bytes": 65000,
+        "requested_bytes": 16384,
+        "resulting_lease_bytes": 69120,
+        "retry_condition": "change_request_or_capacity",
+        "stage": "input_spool"
+      }
+    ]
+  }
+}

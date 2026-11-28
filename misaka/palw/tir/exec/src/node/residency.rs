@@ -13,7 +13,7 @@
 //!   what the budget leaves, a route's rows admitted together the moment its index is computed
 //!   (ADR-0112 Decision 4) — every stack of the route group, missing rows read in parallel;
 //! * **gathered** — the tables an input selects rows of (embeddings, per-layer embeddings, n-gram
-//!   and positional tables): each row read when it is gathered, never resident whole.
+//!   and positional tables): read on demand, with recent rows held in spare streamed placement space.
 //!
 //! **The budget** is one number ([`TirResidencyPolicyV1`]): stated by the operator, or a fifth of
 //! the weights within what the host can spare. **The floor** — the pinned set, one token's routed
@@ -32,6 +32,9 @@
 //! tiers did not plan with the whole instance, counted (`tests/residency_node.rs` holds the roots,
 //! the leaves, the openings and the court's closes equal at the floor, at a fifth and through the
 //! page cache).
+
+mod gathered;
+use gathered::GatheredRows;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -61,6 +64,14 @@ pub enum TirResidencyPolicyV1 {
     /// Hold at most this many bytes of weights, the pinned set included — a STATED budget, refused
     /// below the class's floor.
     Bytes(u64),
+    /// Explicit weight budget with file-backed tiles for supported dense projections.
+    StreamedBytes(u64),
+    /// Stream projections with up to cache_bytes of reusable rows inside budget_bytes.
+    HybridBytes { budget_bytes: u64, cache_bytes: u64 },
+    /// Leave room for mandatory composite weights when sizing the parent staging tile and cache.
+    CompositeBytes { budget_bytes: u64, cache_bytes: u64, adapter_bytes: u64 },
+    /// Reuse the cache allowance across successive layer occurrences during batched prefill.
+    LayerCachedBytes { budget_bytes: u64, cache_bytes: u64 },
     /// A fifth of the weights — the default where the host's spare memory cannot be read.
     FifthOfTheWeights,
     /// **The default where it can** (ADR-0112 Decision 2, amended 2026-09-11): a fifth of the
@@ -74,16 +85,25 @@ impl TirResidencyPolicyV1 {
         let fifth = weight_bytes.div_ceil(TIR_RESIDENT_FRACTION_DENOMINATOR_V1);
         match self {
             Self::PageCache => None,
-            Self::Bytes(b) => Some(b),
+            Self::CompositeBytes { budget_bytes, .. } | Self::HybridBytes { budget_bytes, .. } | Self::LayerCachedBytes { budget_bytes, .. } => Some(budget_bytes),
+            Self::Bytes(b) | Self::StreamedBytes(b) => Some(b),
             Self::FifthOfTheWeights => Some(fifth),
             Self::FifthWithin(spare) => Some(fifth.min(spare)),
+        }
+    }
+
+    pub(super) fn projection_cache_limit(self) -> Option<u64> {
+        match self {
+            Self::StreamedBytes(_) => Some(0),
+            Self::CompositeBytes { cache_bytes, .. } | Self::HybridBytes { cache_bytes, .. } | Self::LayerCachedBytes { cache_bytes, .. } => Some(cache_bytes),
+            _ => None,
         }
     }
 
     /// Did the operator state the number? A stated budget below the floor is refused; a default
     /// below it declines to the page cache — nobody asked for a number that cannot run.
     pub fn is_stated(self) -> bool {
-        matches!(self, Self::Bytes(_))
+        matches!(self, Self::Bytes(_)) || self.projection_cache_limit().is_some()
     }
 }
 
@@ -103,6 +123,12 @@ pub struct TirResidencyDeclinedV1 {
 /// **The residency's numbers**, for a log line or a test (ADR-0112 Decisions 7 and 8).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TirResidencyStatsV1 {
+    pub projection_bytes: u64,
+    /// Canonical projection bytes fetched by execution, including tiles whose consumer later failed.
+    pub projection_read_bytes: u64,
+    pub projection_cache_bytes: u64,
+    pub projection_served_from_cache_bytes: u64,
+    pub projection_tile_bytes: u64,
     pub budget_bytes: u64,
     pub pinned_bytes: u64,
     /// What the budget leaves the routed rows: the budget less the pinned set and one admission in
@@ -123,7 +149,13 @@ pub struct TirResidencyStatsV1 {
     pub bytes_read: u64,
     /// Of those, routed rows read on a miss.
     pub routed_bytes_read: u64,
-    /// Gathered rows read, and their bytes.
+    /// Maximum gathered-cache charge at the current composite placement.
+    pub gathered_cache_capacity_bytes: u64,
+    /// Persistent gathered-row and index storage charged to spare placement.
+    pub gathered_cache_charge_bytes: u64,
+    /// Logical row bytes served from this cache.
+    pub gathered_cache_hit_bytes: u64,
+    /// Gathered rows read from the artifact, and their bytes.
     pub gathered_rows: u64,
     pub gathered_bytes: u64,
     /// Whole instances read for a dense read of a served one — zero on every path the tiers plan.
@@ -169,10 +201,7 @@ impl TirHeldBytesV1 {
 
 /// **A file read through its descriptor** — positional reads, never a mapping; every byte counted.
 pub struct TirWeightFileV1 {
-    #[cfg(unix)]
-    file: std::fs::File,
-    #[cfg(not(unix))]
-    file: Mutex<std::fs::File>,
+    file: Arc<misaka_palw_tir_artifact::TensorFile>,
     path: PathBuf,
     len: u64,
     read: AtomicU64,
@@ -185,21 +214,22 @@ const PARALLEL_READ_BYTES: usize = 8 << 20;
 
 impl TirWeightFileV1 {
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        let file = std::fs::File::open(path)?;
-        let stamp = super::mapped::FileStampV1::of(&file)?;
+        Self::from_file(path, misaka_palw_tir_artifact::open_artifact_file(path)?)
+    }
+
+    pub(super) fn from_file(path: &Path, file: std::fs::File) -> std::io::Result<Self> {
+        Self::from_tensor_file(path, Arc::new(misaka_palw_tir_artifact::TensorFile::new(file)))
+    }
+
+    pub(super) fn from_tensor_file(path: &Path, file: Arc<misaka_palw_tir_artifact::TensorFile>) -> std::io::Result<Self> {
+        let stamp = super::mapped::FileStampV1::of(file.descriptor())?;
         let len = stamp.len_v1();
-        #[cfg(not(unix))]
-        let file = Mutex::new(file);
         Ok(Self { file, path: path.to_path_buf(), len, read: AtomicU64::new(0), stamp })
     }
 
     /// The file has not been rewritten in place since it was opened (audit C-07).
     pub fn check_unmodified(&self) -> Result<(), String> {
-        #[cfg(unix)]
-        let r = self.stamp.check(&self.file);
-        #[cfg(not(unix))]
-        let r = self.stamp.check(&self.file.lock().expect("the file lock is never poisoned"));
-        r.map_err(|e| format!("{}: {e}", self.path.display()))
+        self.stamp.check(self.file.descriptor()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
     pub fn path(&self) -> &Path {
@@ -217,31 +247,25 @@ impl TirWeightFileV1 {
         if offset.checked_add(buf.len() as u64).is_none_or(|end| end > self.len) {
             return Err(format!("{}: {} bytes at {offset} leave a {}-byte file", self.path.display(), buf.len(), self.len));
         }
-        #[cfg(unix)]
-        let r = {
-            use std::os::unix::fs::FileExt;
-            self.file.read_exact_at(buf, offset)
-        };
-        #[cfg(not(unix))]
-        let r = {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut f = self.file.lock().expect("the file lock is never poisoned");
-            f.seek(SeekFrom::Start(offset)).and_then(|_| f.read_exact(buf))
-        };
-        r.map_err(|e| format!("{}: unreadable at byte {offset}: {e}", self.path.display()))?;
+        self.file.read_at(offset, buf).map_err(|e| format!("{}: unreadable at byte {offset}: {e}", self.path.display()))?;
         self.read.fetch_add(buf.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 
     /// [`Self::read_at`], split into parallel reads for a large buffer.
     pub fn read_at_par(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        self.read_at_par_checked(offset, buf, &|| Ok(()))
+    }
+
+    fn read_at_par_checked(&self, offset: u64, buf: &mut [u8], check: &(dyn Fn() -> Result<(), String> + Sync)) -> Result<(), String> {
         use rayon::prelude::*;
+        check()?;
         if buf.len() <= PARALLEL_READ_BYTES {
             return self.read_at(offset, buf);
         }
         buf.par_chunks_mut(PARALLEL_READ_BYTES)
             .enumerate()
-            .try_for_each(|(i, chunk)| self.read_at(offset + (i * PARALLEL_READ_BYTES) as u64, chunk))
+            .try_for_each(|(i, chunk)| { check()?; self.read_at(offset + (i * PARALLEL_READ_BYTES) as u64, chunk) })
     }
 }
 
@@ -360,6 +384,75 @@ pub fn tir_stream_leaves_v1(
     Ok(())
 }
 
+pub(super) enum InstanceBytes<'a> {
+    Borrowed(&'a [u8]),
+    Paged { tile: &'a mut [u8], read: &'a TirInstanceReaderV1<'a> },
+}
+
+/// Hash one declared instance in canonical order, polling even when all its bytes
+/// are already addressable in memory. Physical chunks may split a leaf.
+pub(super) fn authenticate_instance(
+    program: &TirProgramV1,
+    j: u16,
+    layer: Option<u16>,
+    mut source: InstanceBytes<'_>,
+    check: &(dyn Fn() -> Result<(), String> + Sync),
+    on_leaf: &mut dyn FnMut(Hash64),
+    observe: &mut dyn FnMut(u64, &[u8]),
+) -> Result<(), String> {
+    use kaspa_consensus_core::palw_artifact::PalwArtifactLeafHasherV1;
+    let param = &program.params[j as usize];
+    let size = instance_bytes(program, j);
+    if let InstanceBytes::Borrowed(bytes) = &source
+        && bytes.len() as u64 != size
+    {
+        return Err(format!("incorrect inventory length for {} at {layer:?}", param.name));
+    }
+    if size == 0 {
+        return Ok(());
+    }
+    let row = row_bytes(program, j);
+    let mut pos = 0;
+    let mut leaf_start = 0;
+    let leaf_len = |at: u64| (row - at % row).min(PALW_TIR_ROW_PIECE_BYTES_V1);
+    let new_hash = |at: u64| PalwArtifactLeafHasherV1::new(&param.name, layer, at as u32, leaf_len(at) as u32);
+    let mut hash = new_hash(0);
+    'chunks: while pos < size {
+        check()?;
+        let data = match &mut source {
+            InstanceBytes::Borrowed(bytes) => &bytes[pos as usize..(pos + (size - pos).min(4 << 20)) as usize],
+            InstanceBytes::Paged { tile, read } => {
+                let width = param.dtype.width();
+                let capacity = tile.len() / width * width;
+                if capacity == 0 {
+                    return Err("inventory tile cannot hold an element".into());
+                }
+                let n = (size - pos).min(capacity as u64) as usize;
+                read(j, layer, pos, &mut tile[..n])?;
+                &tile[..n]
+            }
+        };
+        observe(pos, data);
+        let mut rest = data;
+        while !rest.is_empty() {
+            let end = leaf_start + leaf_len(leaf_start);
+            let n = (end - pos).min(rest.len() as u64) as usize;
+            hash.update(&rest[..n]);
+            rest = &rest[n..];
+            pos += n as u64;
+            if pos == end {
+                on_leaf(hash.finish().map_err(|_| "incomplete inventory leaf")?);
+                if pos == size {
+                    break 'chunks;
+                }
+                leaf_start = pos;
+                hash = new_hash(pos);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `[min, max]` of little-endian `dtype` elements.
 fn bytes_range(dtype: DType, bytes: &[u8]) -> Option<Interval> {
     fn typed<T: crate::elem::Elem>(bytes: &[u8]) -> Option<&[T]> {
@@ -447,6 +540,8 @@ pub struct TirWeightStoreV1 {
     program: TirProgramV1,
     extents: BTreeMap<(u16, Option<u16>), (u64, u64)>,
     tiers: TirTiersV1,
+    projections: super::projection_store::ProjectionStore,
+    policy: TirResidencyPolicyV1,
     arithmetic: TirResidencyArithmeticV1,
     budget: u64,
     capacity: u64,
@@ -454,11 +549,16 @@ pub struct TirWeightStoreV1 {
     ranges: BTreeMap<(u16, Option<u16>), Interval>,
     root: (Hash64, u32),
     cache: Mutex<TirRowCacheV1>,
+    gathered_cache: Mutex<GatheredRows>,
+    projection_read_bytes: AtomicU64,
+    projection_served_from_cache_bytes: AtomicU64,
     rows_gathered: AtomicU64,
     admissions: AtomicU64,
     gathered_rows: AtomicU64,
     gathered_bytes: AtomicU64,
     whole_reads: AtomicU64,
+    composite_pool: Option<Arc<super::memory::ProcessMemoryBudget>>,
+    _placement: Option<super::memory::TirMemoryLeaseV1>,
 }
 
 /// The stores this process holds, by artifact root — so every candidate of a parent shares one.
@@ -477,6 +577,38 @@ impl TirWeightStoreV1 {
         self.file.check_unmodified()
     }
 
+    /// Quote weight allocations from the validated header without opening the payload.
+    pub fn streamed_weight_quote(
+        container: &PalwTirContainerV1,
+        budget: u64,
+        rules: TirTierRulesV1,
+    ) -> Result<TirResidencyArithmeticV1, String> {
+        Self::hybrid_weight_quote(container, budget, 0, rules)
+    }
+
+    /// Plan a projection cache under the stated total budget, rounded down to complete rows.
+    pub fn hybrid_weight_quote(
+        container: &PalwTirContainerV1,
+        budget: u64,
+        cache_limit: u64,
+        rules: TirTierRulesV1,
+    ) -> Result<TirResidencyArithmeticV1, String> {
+        let policy = TirResidencyPolicyV1::HybridBytes { budget_bytes: budget, cache_bytes: cache_limit };
+        Self::projection_weight_quote(container, policy, rules)
+    }
+
+    /// Use the same projection placement as artifact open, including a reusable per-layer slab.
+    pub fn projection_weight_quote(
+        container: &PalwTirContainerV1,
+        policy: TirResidencyPolicyV1,
+        rules: TirTierRulesV1,
+    ) -> Result<TirResidencyArithmeticV1, String> {
+        let tiers = TirTiersV1::of(&container.program, rules);
+        let mut a = tiers.arithmetic();
+        super::projection_store::ProjectionStore::placement(&container.program, &tiers, &mut a, policy)?;
+        Ok(a)
+    }
+
     /// **Open `container`'s weights under `policy`** (see the module documentation): the tiers and
     /// their arithmetic, the budget against the floor, then the one pass that reads every byte — the
     /// pinned set kept, the root and the ranges computed.
@@ -485,10 +617,26 @@ impl TirWeightStoreV1 {
         policy: TirResidencyPolicyV1,
         rules: TirTierRulesV1,
     ) -> Result<TirStoreOpenV1, String> {
+        Self::open_checked(container, policy, rules, &|| Ok(()), &mut |_, _| {})
+    }
+
+    pub(super) fn open_checked(
+        container: &PalwTirContainerV1,
+        policy: TirResidencyPolicyV1,
+        rules: TirTierRulesV1,
+        check: &(dyn Fn() -> Result<(), String> + Sync),
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<TirStoreOpenV1, String> {
+        check()?;
         let program = &container.program;
         let tiers = TirTiersV1::of(program, rules);
-        let a = tiers.arithmetic();
+        let mut a = tiers.arithmetic();
         let Some(budget) = policy.budget_for(a.weight_bytes) else { return Ok(TirStoreOpenV1::PageCache) };
+        let selected = if policy.projection_cache_limit().is_some() {
+            Some(super::projection_store::ProjectionStore::placement(program, &tiers, &mut a, policy)?)
+        } else {
+            None
+        };
         if budget < a.floor_bytes {
             if !policy.is_stated() {
                 return Ok(TirStoreOpenV1::Declined(TirResidencyDeclinedV1 {
@@ -506,10 +654,18 @@ impl TirWeightStoreV1 {
                 a.floor_bytes, a.pinned_bytes, a.routed_token_bytes, a.in_flight_bytes, a.floor_bytes
             ));
         }
+        check()?;
+        let placement = super::memory::standalone_weight_lease(budget)?;
+        let mut visited = 0;
+        progress(visited, a.weight_bytes);
+        let mut projections = match selected {
+            Some(selected) => super::projection_store::ProjectionStore::allocate(selected, a.projection_tile_bytes)?,
+            None => Default::default(),
+        };
         // The inventory's own refusals first (an instance past 4 GiB, a leaf count past u32): the pass
         // below hashes byte offsets as the consensus leaf does, and must never root what it refuses.
         let leaf_count = palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
-        let file = TirWeightFileV1::open(&container.path).map_err(|e| format!("{}: {e}", container.path.display()))?;
+        let file = TirWeightFileV1::from_tensor_file(&container.path, container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?;
         let instances: Vec<(u16, Option<u16>)> = crate::tiers::tir_param_instances_v1(program)
             .into_iter()
             .enumerate()
@@ -525,17 +681,19 @@ impl TirWeightStoreV1 {
         use rayon::prelude::*;
         let pinned: BTreeMap<(u16, Option<u16>), TirHeldBytesV1> = instances
             .par_iter()
-            .filter(|(j, _)| matches!(tiers.params[*j as usize].tier, TirTierV1::Pinned(_)))
+            .filter(|(j, _)| matches!(tiers.params[*j as usize].tier, TirTierV1::Pinned(_)) && !projections.params.contains(j))
             .map(|&(j, layer)| {
                 let (off, len) = extents[&(j, layer)];
+                check()?;
                 let mut held = TirHeldBytesV1::zeroed(len as usize);
-                file.read_at_par(off, held.as_mut_bytes())?;
+                file.read_at_par_checked(off, held.as_mut_bytes(), check)?;
                 Ok(((j, layer), held))
             })
             .collect::<Result<_, String>>()?;
         // The one pass: every leaf, in inventory order — the pinned instances from memory, the rest
         // through the descriptor.
         let read = |j: u16, layer: Option<u16>, at: u64, buf: &mut [u8]| -> Result<(), String> {
+            check()?;
             match pinned.get(&(j, layer)) {
                 Some(held) => {
                     let at = at as usize;
@@ -544,23 +702,48 @@ impl TirWeightStoreV1 {
                 }
                 None => {
                     let (off, _) = extents[&(j, layer)];
-                    file.read_at_par(off + at, buf)
+                    file.read_at_par_checked(off + at, buf, check)
                 }
             }
         };
         let mut frontier = PalwArtifactMerkleFrontierV1::new();
         let mut ranges: BTreeMap<(u16, Option<u16>), Interval> = BTreeMap::new();
-        tir_stream_leaves_v1(program, &instances, &read, &mut |leaf| frontier.push(leaf), &mut |j, layer, bytes| {
+        let mut observe = |j: u16, layer, bytes: &[u8]| {
+            visited += bytes.len() as u64;
+            progress(visited, a.weight_bytes);
             if let Some(iv) = bytes_range(program.params[j as usize].dtype, bytes) {
                 ranges.entry((j, layer)).and_modify(|r| *r = r.union(iv)).or_insert(iv);
             }
-        })?;
+        };
+        if policy.projection_cache_limit().is_some() {
+            let tile = projections.tile.get_mut().map_err(|_| "projection staging poisoned")?;
+            for &(j, layer) in &instances {
+                let source = match pinned.get(&(j, layer)) {
+                    Some(held) => InstanceBytes::Borrowed(held.as_bytes()),
+                    None => InstanceBytes::Paged { tile, read: &read },
+                };
+                let mut prefix = projections.prefixes.get_mut(&(j, layer));
+                authenticate_instance(program, j, layer, source, check, &mut |leaf| frontier.push(leaf), &mut |pos, data| {
+                    if let Some(dst) = prefix.as_deref_mut().and_then(|bytes| bytes.get_mut(pos as usize..)) {
+                        let n = data.len().min(dst.len());
+                        dst[..n].copy_from_slice(&data[..n]);
+                    }
+                    observe(j, layer, data);
+                })?;
+            }
+        } else {
+            tir_stream_leaves_v1(program, &instances, &read, &mut |leaf| frontier.push(leaf), &mut observe)?;
+        }
         let count = u32::try_from(frontier.leaf_count()).map_err(|_| "more leaves than a u32 counts".to_string())?;
         if count != leaf_count {
             return Err(format!("the pass hashed {count} leaves of an inventory of {leaf_count}"));
         }
         let root = frontier.root().ok_or("the program's inventory has no leaf")?;
+        file.check_unmodified()?;
+        check()?;
         let store = Arc::new(TirWeightStoreV1 {
+            projections,
+            policy,
             file,
             program: program.clone(),
             extents,
@@ -572,14 +755,37 @@ impl TirWeightStoreV1 {
             ranges,
             root: (root, count),
             cache: Mutex::new(TirRowCacheV1::default()),
+            gathered_cache: Mutex::default(),
+            projection_read_bytes: AtomicU64::new(0),
+            projection_served_from_cache_bytes: AtomicU64::new(0),
             rows_gathered: AtomicU64::new(0),
             admissions: AtomicU64::new(0),
             gathered_rows: AtomicU64::new(0),
             gathered_bytes: AtomicU64::new(0),
             whole_reads: AtomicU64::new(0),
+            composite_pool: policy.projection_cache_limit().map(|_| {
+                super::memory::ProcessMemoryBudget::local(a.spare_weight_bytes(budget))
+            }),
+            _placement: placement,
         });
         TIR_WEIGHT_STORES_V1.lock().unwrap_or_else(|p| p.into_inner()).insert(root, Arc::downgrade(&store));
         Ok(TirStoreOpenV1::Resident(store))
+    }
+
+    /// A path-based composite can reuse this store only for the same open file generation.
+    pub(super) fn matches_container(&self, container: &PalwTirContainerV1) -> Result<bool, String> {
+        let file = container.tensor_file();
+        if Arc::ptr_eq(&file, &self.file.file) {
+            self.file.check_unmodified()?;
+            return Ok(true);
+        }
+        #[cfg(unix)]
+        {
+            let stamp = super::mapped::FileStampV1::of(file.descriptor()).map_err(|e| format!("{}: {e}", container.path.display()))?;
+            Ok(stamp == self.file.stamp)
+        }
+        #[cfg(not(unix))]
+        Ok(false)
     }
 
     /// The program whose params this store holds (a composite's parent's).
@@ -611,7 +817,29 @@ impl TirWeightStoreV1 {
 
     /// Is instance `(j, layer)` routed or gathered here?
     pub fn serves(&self, j: u16, layer: Option<u16>) -> bool {
-        self.extents.contains_key(&(j, layer)) && self.tiers.params.get(j as usize).is_some_and(|t| t.tier.is_rows())
+        self.extents.contains_key(&(j, layer))
+            && (self.projections.params.contains(&j) || self.tiers.params.get(j as usize).is_some_and(|t| t.tier.is_rows()))
+    }
+
+    pub(super) fn policy(&self) -> TirResidencyPolicyV1 {
+        self.policy
+    }
+
+    /// All live candidates draw private pins from the unused part of this store's placement.
+    pub(super) fn reserve_composite(&self, bytes: u64) -> Result<Option<super::memory::TirMemoryLeaseV1>, String> {
+        let Some(pool) = &self.composite_pool else { return Ok(None) };
+        let mut cache = self.gathered_cache.lock().unwrap();
+        let lease = pool.reserve("tir-composite-weights", bytes)?;
+        cache.trim(self.gathered_capacity(pool));
+        Ok(Some(lease))
+    }
+
+    fn gathered_capacity(&self, pool: &super::memory::ProcessMemoryBudget) -> u64 {
+        self.arithmetic.spare_weight_bytes(self.budget).saturating_sub(pool.usage().reserved_bytes)
+    }
+
+    pub(super) fn streams_projection(&self, j: u16) -> bool {
+        self.projections.params.contains(&j)
     }
 
     /// The precomputed `[min, max]` of instance `(j, layer)`.
@@ -675,7 +903,13 @@ impl TirWeightStoreV1 {
     /// **The residency's numbers now.**
     pub fn stats(&self) -> TirResidencyStatsV1 {
         let cache = self.cache.lock().expect("the row cache is never poisoned");
+        let gathered = self.gathered_cache.lock().unwrap();
         TirResidencyStatsV1 {
+            projection_bytes: self.arithmetic.projection_bytes,
+            projection_read_bytes: self.projection_read_bytes.load(Ordering::Relaxed),
+            projection_cache_bytes: self.arithmetic.projection_cache_bytes,
+            projection_served_from_cache_bytes: self.projection_served_from_cache_bytes.load(Ordering::Relaxed),
+            projection_tile_bytes: self.arithmetic.projection_tile_bytes,
             budget_bytes: self.budget,
             pinned_bytes: self.arithmetic.pinned_bytes,
             routed_capacity_bytes: self.capacity,
@@ -688,6 +922,9 @@ impl TirWeightStoreV1 {
             evictions: cache.evictions,
             bytes_read: self.file.bytes_read(),
             routed_bytes_read: cache.routed_bytes_read,
+            gathered_cache_capacity_bytes: self.composite_pool.as_ref().map_or(0, |pool| self.gathered_capacity(pool)),
+            gathered_cache_charge_bytes: gathered.charge(),
+            gathered_cache_hit_bytes: gathered.hit_bytes,
             gathered_rows: self.gathered_rows.load(Ordering::Relaxed),
             gathered_bytes: self.gathered_bytes.load(Ordering::Relaxed),
             whole_reads: self.whole_reads.load(Ordering::Relaxed),
@@ -710,11 +947,67 @@ impl TirWeightStoreV1 {
 
 impl TirRowSourceV1 for TirWeightStoreV1 {
     fn row_shape(&self, j: u16, layer: Option<u16>) -> Option<(u32, u64)> {
+        if self.projections.params.contains(&j) && self.extents.contains_key(&(j, layer)) {
+            let shape = &self.program.params[j as usize].shape;
+            return Some((shape[0], u64::from(shape[1])));
+        }
         self.serves(j, layer).then(|| (self.tiers.params[j as usize].rows, self.tiers.params[j as usize].unit))
     }
 
+    fn visit_projection(
+        &self,
+        j: u16,
+        layer: Option<u16>,
+        visit: &mut dyn FnMut(&[u8]) -> misaka_palw_tir::TirResult<()>,
+    ) -> misaka_palw_tir::TirResult<bool> {
+        if !self.projections.params.contains(&j) {
+            return Ok(false);
+        }
+        let missing = |e| misaka_palw_tir::TirError::new(misaka_palw_tir::TirErrorKind::Missing, e);
+        let (rows, k) = self.row_shape(j, layer).ok_or_else(|| missing("projection instance missing".into()))?;
+        let mut tile = self.projections.tile.lock().unwrap_or_else(|e| e.into_inner());
+        let batch = tile.len() / k as usize;
+        self.check_unmodified().map_err(missing)?;
+        let read = |offset, chunk: &mut [u8]| {
+            self.read_bytes(j, layer, offset, chunk).map_err(missing)?;
+            self.projection_read_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            Ok(())
+        };
+        let cached_rows = if let Some(cache) = &self.projections.layer_cache {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.visit(
+                j, layer, rows as usize, k as usize, batch * k as usize,
+                |offset, chunk| read(offset as u64, chunk),
+                |chunk, hit| {
+                    if hit {
+                        self.projection_served_from_cache_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    }
+                    visit(chunk)
+                },
+            )?
+        } else if let Some(prefix) = self.projections.prefixes.get(&(j, layer)) {
+            let chunk_bytes = prefix.chunk_bytes(k as usize, batch);
+            for start in (0..prefix.len()).step_by(chunk_bytes) {
+                let end = start.saturating_add(chunk_bytes).min(prefix.len());
+                self.projection_served_from_cache_bytes.fetch_add((end - start) as u64, Ordering::Relaxed);
+                prefix.visit(start..end, &mut *visit)?;
+            }
+            prefix.len() / k as usize
+        } else {
+            0
+        };
+        for first in (cached_rows..rows as usize).step_by(batch) {
+            let count = batch.min(rows as usize - first);
+            let len = count * k as usize;
+            read(first as u64 * k, &mut tile[..len])?;
+            tile.visit(0..len, &mut *visit)?;
+        }
+        self.check_unmodified().map_err(missing)?;
+        Ok(true)
+    }
+
     /// The routed rows of the group not held, read together and in parallel, before any of them is
-    /// computed. Gathered rows are read when they are gathered: they are not kept.
+    /// computed. Gathered rows enter their own cache on demand.
     fn admit(&self, wants: &[(u16, Option<u16>, &[u32])]) {
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let mut missing: Vec<(u16, Option<u16>, Vec<u32>)> = Vec::new();
@@ -760,8 +1053,12 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
         if !self.serves(j, layer) {
             return Err(format!("param {j} (layer {layer:?}) is not served by rows"));
         }
+        let (row_count, _) = self.row_shape(j, layer).ok_or("missing row extent")?;
+        if rows.iter().any(|r| *r >= row_count) { return Err("gather outside parameter rows".into()); }
         let dtype = self.program.params[j as usize].dtype;
         let routed = self.tiers.params[j as usize].tier == TirTierV1::Routed;
+        let gathered = self.composite_pool.as_ref().filter(|_| self.tiers.params[j as usize].tier == TirTierV1::Gathered);
+        if gathered.is_some() { self.check_unmodified()?; }
         let mut found: BTreeMap<u32, Arc<TirHeldBytesV1>> = BTreeMap::new();
         if routed {
             let mut cache = self.cache.lock().expect("the row cache is never poisoned");
@@ -769,6 +1066,13 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
                 if let Some(row) = cache.touch((j, layer, r)) {
                     found.insert(r, row);
                 }
+            }
+        }
+        if gathered.is_some() {
+            let mut cache = self.gathered_cache.lock().unwrap();
+            for &r in rows {
+                if let std::collections::btree_map::Entry::Vacant(v) = found.entry(r)
+                    && let Some(row) = cache.get((j, layer, r)) { v.insert(row); }
             }
         }
         let missing: Vec<u32> = rows.iter().copied().filter(|r| !found.contains_key(r)).collect::<BTreeSet<_>>().into_iter().collect();
@@ -784,6 +1088,12 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
                     cache.insert((j, layer, *r), row.clone(), self.capacity);
                 }
             } else {
+                if let Some(pool) = gathered {
+                    self.check_unmodified()?;
+                    let mut cache = self.gathered_cache.lock().unwrap();
+                    let capacity = self.gathered_capacity(pool);
+                    for (r, row) in &read { cache.insert((j, layer, *r), row, capacity); }
+                }
                 self.gathered_rows.fetch_add(read.len() as u64, Ordering::Relaxed);
                 self.gathered_bytes.fetch_add(read.iter().map(|(_, b)| b.len() as u64).sum(), Ordering::Relaxed);
             }
@@ -802,6 +1112,9 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
     }
 
     fn read_whole(&self, j: u16, layer: Option<u16>) -> Result<ParamData<'static>, String> {
+        if self.policy.projection_cache_limit().is_some() {
+            return Err("streamed executor operands require their row or tile reader".into());
+        }
         let held = self.read_instance(j, layer)?;
         self.whole_reads.fetch_add(1, Ordering::Relaxed);
         let buf = Buf::from_le_bytes(self.program.params[j as usize].dtype, held.as_bytes()).ok_or("whole elements")?;

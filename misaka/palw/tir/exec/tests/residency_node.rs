@@ -275,12 +275,24 @@ fn a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candi
         &mut |j, l| cparams.tensors.get(&(j, l)).map(|t| t.to_le_bytes()).ok_or_else(|| format!("no tensor {j} {l:?}")),
     )
     .unwrap();
+    let wrong_weights = tircommon::models::materialize(&parent, &gens, 43);
+    let wrong_path = write(&dir.0, "wrong-parent", &parent, &wrong_weights);
+    let why = TirArtifactV1::open_composite(&wrong_path, &spath, &r, Some(parent_root)).err().unwrap();
+    assert!(why.contains("the parent roots to"), "{why}");
+    let mut other_class = r;
+    other_class.parent_class = Hash64::default();
+    let why = TirArtifactV1::open_composite_over(&mapped_parent, &spath, &other_class).err().unwrap();
+    assert!(why.contains("the parent class is"), "{why}");
     let mapped = Arc::new(TirArtifactV1::open_composite(&ppath, &spath, &r, Some(parent_root)).unwrap());
     assert!(mapped.is_mapped());
     let want = seen("candidate", mapped, 1);
     // The parent under a budget; two candidates over it share its store.
     let a = TirTiersV1::of(&parent, TirTierRulesV1::default()).arithmetic();
     let resident_parent = TirArtifactV1::open_with_residency(&ppath, TirResidencyPolicyV1::Bytes(a.weight_bytes)).unwrap();
+    let why = TirArtifactV1::open_composite_over(&resident_parent, &spath, &other_class).err().unwrap();
+    assert!(why.contains("the parent class is"), "{why}");
+    let why = TirArtifactV1::open_composite(&ppath, &spath, &r, Some(Hash64::default())).err().unwrap();
+    assert!(why.contains("supplied parent root"), "{why}");
     let store = resident_parent.weight_store().expect("a residency").clone();
     let one = Arc::new(TirArtifactV1::open_composite_over(&resident_parent, &spath, &r).unwrap());
     let two = Arc::new(TirArtifactV1::open_composite(&ppath, &spath, &r, Some(parent_root)).unwrap());
@@ -308,6 +320,45 @@ fn a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candi
     );
     assert_eq!(seen("candidate", cand.clone(), 1), want, "at the parent's floor");
     assert_eq!(cand.weight_store().unwrap().stats().whole_reads, 0);
+
+    // Leave room for exactly one private embedding and adapter in the shared store.
+    let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(&ppath).unwrap();
+    let quote = misaka_palw_tir_exec::node::TirWeightStoreV1::streamed_weight_quote(&container, u64::MAX, ALL_ROWS).unwrap();
+    let base = quote.pinned_bytes + quote.projection_tile_bytes + quote.in_flight_bytes + quote.routed_bytes;
+    let private_bytes = cand.own_pinned_bytes();
+    let open_parent = |budget| TirArtifactV1::open_with_rules(&ppath, TirResidencyPolicyV1::StreamedBytes(budget), ALL_ROWS).unwrap();
+    let short = open_parent(base + private_bytes - 1);
+    assert!(TirArtifactV1::open_composite_over(&short, &spath, &r).err().unwrap().contains("tir-composite-weights"));
+    let exact = open_parent(base + private_bytes);
+    let mut invalid = r;
+    invalid.adapter_root = Hash64::default();
+    assert!(TirArtifactV1::open_composite_over(&exact, &spath, &invalid).err().unwrap().contains("adapter section roots"));
+    let start = std::sync::Barrier::new(4);
+    let open = || {
+        start.wait();
+        TirArtifactV1::open_composite_over(&exact, &spath, &r)
+    };
+    let results = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(open)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|why| why.contains("tir-composite-weights")));
+    drop(results);
+    let retry = TirArtifactV1::open_composite_over(&exact, &spath, &r).unwrap();
+    assert_eq!(seen("candidate", Arc::new(retry), 1), want);
+
+    // A held parent remains usable after its artifact has been moved.
+    std::fs::rename(&ppath, dir.0.join("archived-parent.palwtir")).unwrap();
+    std::fs::rename(wrong_path, &ppath).unwrap();
+    for policy in [TirResidencyPolicyV1::PageCache, TirResidencyPolicyV1::Bytes(a.weight_bytes)] {
+        let why = TirArtifactV1::open_composite_with_residency(&ppath, &spath, &r, Some(parent_root), policy).err().unwrap();
+        assert!(why.contains("the parent roots to"), "{why}");
+    }
+    for held in [&mapped_parent, &resident_parent] {
+        let candidate = TirArtifactV1::open_composite_over(held, &spath, &r).unwrap();
+        assert_eq!(seen("candidate", Arc::new(candidate), 1), want);
+    }
 }
 
 #[test]
@@ -619,4 +670,33 @@ fn candidates_evaluated_through_one_hub_run_the_reference_and_read_the_parents_r
         }
         assert_eq!(s2.whole_reads, 0);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn court_parameter_reads_follow_the_open_file_and_reject_a_truncation() {
+    use misaka_palw_tir_exec::node::{
+        decoder_court::{CourtModel, CourtWeightFile},
+        inventory::TirByteSourceV1,
+    };
+
+    let dir = Scratch::new("court-weight-file");
+    let (moe, gens) = many_expert_moe(4, 2, 4);
+    let program = node_common::flat(moe);
+    let params = tircommon::models::materialize(&program, &gens, 1);
+    let path = write(&dir.0, "weights", &program, &params);
+    let file = CourtWeightFile::open(&path).unwrap();
+    let original = dir.0.join("original");
+    std::fs::rename(&path, &original).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    for (&(param, layer), tensor) in &params.tensors {
+        let expected = tensor.to_le_bytes();
+        let mut bytes = vec![0; expected.len()];
+        file.read_bytes(param, layer, 0, &mut bytes).unwrap();
+        assert_eq!(bytes, expected);
+        assert!(file.read_bytes(param, layer, expected.len() as u64, &mut [0]).is_err());
+    }
+    file.check_weights_unmodified().unwrap();
+    std::fs::OpenOptions::new().write(true).open(original).unwrap().set_len(1).unwrap();
+    assert!(file.check_weights_unmodified().is_err());
 }

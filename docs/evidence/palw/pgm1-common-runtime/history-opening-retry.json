@@ -1,0 +1,32 @@
+{
+  "scope": "M1 Max trained attention-history cases from attention-history-court.json, same pinned coordinates and original Tickets. An empty directory, a truncated opening at the required coordinate, then all correct openings were supplied. On success the parameter material matched the retained original byte for byte.",
+  "checker_sha256": "0bf18fee1c14229ada9dfa5db9169e443b65458461d27a6a30e7423a71d11f52",
+  "results": [
+    {
+      "model": "moe",
+      "missing_coordinate": [
+        80,
+        447
+      ],
+      "absent_exit": 3,
+      "corrupt_exit": 1,
+      "corrupt_error": "Missing: the source refused: truncated ticket opening (Missing)",
+      "restored_exit": 0,
+      "opened_tiles": 245,
+      "check": "lane 13 computed 4299 recorded 4299"
+    },
+    {
+      "model": "dense",
+      "missing_coordinate": [
+        101,
+        201
+      ],
+      "absent_exit": 3,
+      "corrupt_exit": 1,
+      "corrupt_error": "Missing: the source refused: truncated ticket opening (Missing)",
+      "restored_exit": 0,
+      "opened_tiles": 205,
+      "check": "lane 13 computed 1440 recorded 1440"
+    }
+  ]
+}

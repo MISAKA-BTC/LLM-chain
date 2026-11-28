@@ -9,7 +9,7 @@ import hf_borrowed_context_generation as task
 class CompleteTaskControls(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.protocol = json.loads((Path(__file__).resolve().parents[2] / "docs/design/palw/tir/evidence/qwen25-borrowed-context128-task-protocol.json").read_text())
+        cls.protocol = json.loads((Path(__file__).resolve().parents[1] / "tests/fixtures/qwen25-borrowed-context128-task-protocol.json").read_text())
         cls.config = {"vocab_size": 151936, "max_position_embeddings": 32768}
 
     def test_policy_binds_full_extents_before_models(self):

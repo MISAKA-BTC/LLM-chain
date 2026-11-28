@@ -1,0 +1,55 @@
+{
+  "reference": "three-decisions.json",
+  "runtime_sha256": "c72c569becac8f89f3e52ba15c8963d27c19dbc049075eb39462764856fb7d5c",
+  "requested_prefill_batch": 4,
+  "replacement_path_bytes": 14,
+  "replacement_phase": "model_open",
+  "report": {
+    "backend": "metal-gqa",
+    "memory_mode": "streamed",
+    "replay_prefill_batch": 1,
+    "artifact_bytes": 8833559232,
+    "input_positions": 2,
+    "decode_limit": 3,
+    "output_ids": [
+      43323,
+      104666,
+      44982
+    ],
+    "readout_z": "3eb1b0ae266adf710ce9538480a70f4f9ddad8fd50883c04b29ddee2afd979ec53781451b4b226a508f9e9d2a753558467acd0bbc93d546e5a969075a80e93fd",
+    "gpu_required": true,
+    "cpu_retry": null,
+    "committed_gpu_kernels": 7215
+  },
+  "roots": [
+    "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+    "7769ae064d188155d8612746696c1ea4ca29aad69b694cd1138691f760829433988b47e7f78ae5944538086e052f57345e06c36a39590b52290aa47c1f63fb19",
+    "1d8e53f54223026c9a501ae755de5b50195d5e3cc6fcb6b81663ce08fa884d6ca26407fc8c150576dfbd3b8da9c1ce16186e3c4d0d2b1e08b4da733adb909148",
+    "5e029ff6679c4a67187723efceae9f5bc73f394010f824ce4d860c6097555d8e6931c8e83249c3a9a9fb27ca7040f76308e845b538027302a695870fb5c14af6"
+  ],
+  "ticket": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+  "negative_checks": [
+    "runtime backend differs from plan",
+    "runtime prefill batch differs from plan"
+  ],
+  "timed_input_and_unlinked_model": {
+    "runtime_sha256": "3ac72554825f9099dcbbb9be415d26f5642535925110e6c2731ec3b8238a08fc",
+    "reference": "three-decisions.json",
+    "input_fifo_delay_ms": 2000,
+    "alias_unlinked_at": "model_open",
+    "device_matched_opened_file": true,
+    "artifact_bytes": 8833559232,
+    "output_ids": [
+      43323,
+      104666,
+      44982
+    ],
+    "ticket": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+    "four_roots_compared": true,
+    "open_ms": 51306,
+    "execution_ms": 25868,
+    "job_elapsed_ms": 79187,
+    "backend": "metal-gqa",
+    "memory_mode": "streamed"
+  }
+}

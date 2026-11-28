@@ -35,7 +35,7 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
+fn load(policy: misaka_palw_tir_exec::node::TirResidencyPolicyV1) -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
     let start = std::time::Instant::now();
     let network = std::env::var("MISAKA_PALW_NETWORK_ID").map_err(|why| why.to_string())?;
     let court = fp_worker::fp_worker_court_params_v1(&network)?;
@@ -43,7 +43,7 @@ fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclaratio
     let rules = fp_worker::fp_worker_attempt_rules_v1(&network)?;
     let artifact = env_path("MISAKA_PALW_ARTIFACT")?;
     let guard = MappedArtifactV1::verify_by_reading(&artifact)?;
-    let entry = TirLineageV1::open_entry(&artifact)?;
+    let entry = TirLineageV1::open_entry_with(&artifact, policy)?;
     let class_id = entry.class_id();
     if let Some(wanted) = std::env::var_os("MISAKA_PALW_TIR_CLASS_ID") {
         let wanted: Hash64 = wanted.to_str().ok_or("invalid TIR class ID")?.parse().map_err(|_| "invalid TIR class ID")?;
@@ -133,14 +133,38 @@ fn load() -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclaratio
 }
 
 fn run() -> Result<(), String> {
+    let host = std::env::var_os("MISAKA_PALW_TIR_HOST_BUDGET_BYTES")
+        .map(|v| v.to_str().and_then(|s| s.parse().ok()).ok_or("MISAKA_PALW_TIR_HOST_BUDGET_BYTES must be a positive byte count"))
+        .transpose()?;
+    let byte_count = |key: &str| {
+        std::env::var_os(key).map(|value| {
+            value.to_str().and_then(|s| s.parse::<u64>().ok()).ok_or_else(|| format!("{key} must be an unsigned byte count"))
+        }).transpose()
+    };
+    let policy = misaka_palw_sdk::lineages::tir::standalone_weight_policy(
+        byte_count("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES")?,
+        byte_count("MISAKA_PALW_TIR_PROJECTION_CACHE_BYTES")?,
+        1,
+        host,
+    )?;
+    let heap = byte_count("MISAKA_PALW_TIR_METAL_BUFFER_BYTES")?;
+    let backend = std::env::var_os("MISAKA_PALW_TIR_BACKEND").unwrap_or_else(|| "cpu".into());
+    let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(
+        backend.to_str().ok_or("invalid MISAKA_PALW_TIR_BACKEND")?, host, heap,
+    )?;
+    let shared = std::env::var_os("MISAKA_PALW_TIR_HOST_POOL_DIR").map(PathBuf::from);
+    misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(host, metal, heap.filter(|_| metal), shared.as_deref())?;
+
+    let load = || load(policy);
+
     let args: Vec<_> = std::env::args().skip(1).collect();
     let flag = |name| args.windows(2).find(|pair| pair[0] == name).map(|pair| pair[1].as_str());
     let trace = || flag("--trace-out").map(Path::new).ok_or("--trace-out is required".to_owned());
     match flag("--mode") {
         Some(PALW_FP_WORKER_MODE_MANIFEST_V3) => fp_worker::run_v3_manifest_v1(&load()?.0, &mut io::stdout().lock()),
         Some(PALW_FP_WORKER_MODE_JOB_V3) => {
-            let load = || load().unwrap_or_else(|why| die(&why)).0;
-            fp_worker::run_v3_job_v1(&mut io::stdin().lock(), &mut io::stdout().lock(), trace()?, load)
+            let load_runtime = || load().unwrap_or_else(|why| die(&why)).0;
+            fp_worker::run_v3_job_v1(&mut io::stdin().lock(), &mut io::stdout().lock(), trace()?, load_runtime)
         }
         Some(PALW_FP_WORKER_MODE_SERVE_V3) => fp_worker::run_v3_serve_cancellable_v1(
             &load()?.0,

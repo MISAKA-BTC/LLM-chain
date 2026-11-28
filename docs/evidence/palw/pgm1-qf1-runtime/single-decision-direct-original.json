@@ -1,0 +1,217 @@
+{
+  "reference": "batched-original.json",
+  "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "plans": [
+    {
+      "input_positions": 9,
+      "generation_limit": 1,
+      "body_spool_bytes": 24242793,
+      "spool_file_bytes": 0,
+      "retained_run_logical_file_bytes": 60400256,
+      "streamed_retained_process_host_bytes": 1576992548
+    },
+    {
+      "input_positions": 8192,
+      "generation_limit": 1,
+      "body_spool_bytes": 21455061545,
+      "spool_file_bytes": 0,
+      "retained_run_logical_file_bytes": 58159475740,
+      "streamed_retained_process_host_bytes": 3238294692
+    },
+    {
+      "input_positions": 7169,
+      "generation_limit": 1024,
+      "body_spool_bytes": 22142580971,
+      "spool_file_bytes": 22142580971,
+      "retained_run_logical_file_bytes": 81016509773,
+      "streamed_retained_process_host_bytes": 3250477527
+    }
+  ],
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "163143",
+    "67108864",
+    "metal-gqa",
+    "57600",
+    "1327104",
+    "--retain",
+    "<archive-parent>",
+    "59073152",
+    "--body-spool-bytes",
+    "24242793",
+    "--prefill-batch",
+    "4",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--projection-cache-bytes",
+    "33554432",
+    "--host-budget-bytes",
+    "1576992548"
+  ],
+  "identical_retained_file_count": 23,
+  "output_ids": [
+    116037
+  ],
+  "roots": [
+    "31db7c07ca81cbada09b90d3e3ecd5c41d6fe727a53edc6901fa365bc3af95318528d2cf49797203f672d6ec0767b66db996e8d2e85ac4e60cc38b914037bfe9",
+    "0c7a33d63924793297c6adae8ac3d36c98f4c4c1127d20d92acabde84cfdd878a203b862de326256575053f658566d8529e816b5d8a152b2c4742948e817cfc7",
+    "eb4566a8a8f7bb9f15bcb55960a4cf8e55f507387e25371b14225aea59145b1c997bce39784beb83c83c07604c7a4dacf8a2d3c17b4c51db3e5e4fa6fe8c3e94",
+    "89b915882c69a0f6864ac567b105e00fffee5bf5fb116fd9cbe5e1d431563948e2ef91c34356053546da9bc560f33933173140f9c96fafa6ce138e94a85d555c"
+  ],
+  "readout_z": "59d0d83cad49687da44aaeaef582a696ba80d2840031435ceeeff960e423ed11cf2084f05c57608d3961f07f55818a4e4d93f640be92aef9f17d3f19388febc5",
+  "execution_ms": 38167,
+  "retained_files": {
+    "allocated_bytes_after_seal": 59105280,
+    "logical_bytes": 59073152
+  },
+  "spool_reserved_bytes": null,
+  "body_replay_us": null,
+  "scope": "Private nine-token QF1 8B Original; file sizes and SHA-256 matched the archived serial and batched reference. 8K rows are header capacity calculations.",
+  "deadline_limited_8192_input": {
+    "scope": "Deadline-limited direct Original prefill without retention, actual QF1 8B artifact with an 8192-token input",
+    "arguments": [
+      "trace",
+      "<pinned-full-artifact>",
+      "<input-ids.json>",
+      "1",
+      "146803079",
+      "67108864",
+      "metal-gqa",
+      "52428800",
+      "1207959552",
+      "--progress-ms",
+      "100",
+      "--timeout-ms",
+      "35000",
+      "--metal-buffer-bytes",
+      "1048576",
+      "--host-budget-bytes",
+      "4294967296",
+      "--prefill-batch",
+      "4",
+      "--projection-cache-bytes",
+      "33554432"
+    ],
+    "input_ids_recipe": "repeat metal-gqa-scores.json input_ids cyclically, truncate to 8192",
+    "artifact_root": "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd",
+    "progress": [
+      {
+        "phase": "preflight",
+        "position_committed": 0,
+        "elapsed_ms": 0,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 0,
+        "artifact_logical_read_bytes": 8833526528,
+        "execution_process_storage_io": {
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        "trace_spool_bytes": 0,
+        "host_reserved_bytes": 0,
+        "root_sealed": false,
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 0,
+        "elapsed_ms": 206,
+        "projection_read_bytes": 0,
+        "projection_served_from_cache_bytes": 0,
+        "artifact_logical_read_bytes": 8833526528,
+        "execution_process_storage_io": {
+          "read_bytes": 7028736,
+          "write_bytes": 0
+        },
+        "trace_spool_bytes": 0,
+        "host_reserved_bytes": 3170911396,
+        "root_sealed": false,
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 4,
+        "elapsed_ms": 15138,
+        "projection_read_bytes": 24159191040,
+        "projection_served_from_cache_bytes": 3623878656,
+        "artifact_logical_read_bytes": 32992824096,
+        "execution_process_storage_io": {
+          "read_bytes": 7028736,
+          "write_bytes": 0
+        },
+        "trace_spool_bytes": 0,
+        "host_reserved_bytes": 3170911396,
+        "root_sealed": false,
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 8,
+        "elapsed_ms": 30043,
+        "projection_read_bytes": 48318382080,
+        "projection_served_from_cache_bytes": 7247757312,
+        "artifact_logical_read_bytes": 57152121664,
+        "execution_process_storage_io": {
+          "read_bytes": 7028736,
+          "write_bytes": 0
+        },
+        "trace_spool_bytes": 0,
+        "host_reserved_bytes": 3170911396,
+        "root_sealed": false,
+        "reason": null
+      },
+      {
+        "phase": "prefill",
+        "position_committed": 8,
+        "elapsed_ms": 35006,
+        "projection_read_bytes": 56425971712,
+        "projection_served_from_cache_bytes": 8455716864,
+        "artifact_logical_read_bytes": 65259769184,
+        "execution_process_storage_io": {
+          "read_bytes": 7077888,
+          "write_bytes": 35127296
+        },
+        "trace_spool_bytes": 0,
+        "host_reserved_bytes": 0,
+        "root_sealed": false,
+        "reason": "QF1 execution deadline exceeded"
+      }
+    ],
+    "exit_code": 1
+  },
+  "injected_metal_failure": {
+    "cpu_retry_position": 1,
+    "kv_read_bytes": 180224,
+    "kv_verified_rows": 88,
+    "kv_written_bytes": 323584,
+    "output_ids": [
+      43323
+    ],
+    "processed_positions": 2,
+    "readout_z": "f46b09114dcd6285b5462021244b20a32c367f2e32518235625304297777c47aff99fb4475ca1d9badf3aa66a561a93bf3617a862dcaec7ccf8d93b9dba405a9",
+    "reason": "Command",
+    "scope": "Private QF1 8B Original with a test-only Metal command failure",
+    "successful_projection_tiles_before_injected_error": 4000,
+    "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+    "verified_cpu_roots": [
+      "e59ca7db184158047bee8a88b1a114540071dae237f8804fe3cbbceb09ad5b09e223e6df12c49603e72b56d927bec252cfd6adb92e02f8b2abf6b4a5ab3dd686",
+      "eef20f3fdd8443326615050cae0f3e4dd7b53065e688b218b2ac7dc6528206d5602133f9d1a7ee38a805c0ace88d43c3310ed997c0886c44729967860fc07149",
+      "f99ac6a266c25a7ed9825f596ac42ed1ea3c581fbae85efcf31248b0dd8f69e48864dc2a8447f9d3ccb3dc321591ac9afdaf83ff6b580e890259beff69e29588",
+      "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
+    ]
+  }
+}

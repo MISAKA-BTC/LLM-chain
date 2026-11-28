@@ -1,0 +1,121 @@
+{
+  "records": 6,
+  "decisions": 6,
+  "positions": 408,
+  "matched_reference_tickets": 2,
+  "publication": {
+    "producer": {
+      "finish_report_us": 221,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 4686256,
+        "physical_footprint_bytes": 4686256,
+        "resident_bytes": 16105472,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 172032,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 17981,
+      "role": "producer",
+      "worker_to_publication_us": 2623175
+    },
+    "panel": {
+      "finish_report_us": 277,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 5046704,
+        "physical_footprint_bytes": 5046704,
+        "resident_bytes": 16662528,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 167936,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 18046,
+      "role": "panel",
+      "worker_to_publication_us": 2548506
+    }
+  },
+  "boundaries": {
+    "producer": {
+      "record_intervals_ms": {
+        "sum": 2585,
+        "median": 428.0,
+        "max": 508
+      },
+      "resident_bytes": {
+        "first": 14221312,
+        "last": 16089088,
+        "sampled_max": 16089088,
+        "available_samples": 7
+      },
+      "metal_allocated_bytes": {
+        "first": null,
+        "last": null,
+        "sampled_max": null,
+        "available_samples": 0
+      },
+      "storage_read_bytes": {
+        "first": 0,
+        "last": 0,
+        "sampled_max": 0,
+        "available_samples": 7,
+        "interval_bytes": 0
+      },
+      "storage_write_bytes": {
+        "first": 0,
+        "last": 73728,
+        "sampled_max": 73728,
+        "available_samples": 7,
+        "interval_bytes": 73728
+      },
+      "time_to_first_token_us": {
+        "generated": {
+          "count": 6,
+          "min": 351298,
+          "median": 426180.5,
+          "max": 506482
+        }
+      }
+    },
+    "panel": {
+      "record_intervals_ms": {
+        "sum": 2436,
+        "median": 422.5,
+        "max": 613
+      },
+      "resident_bytes": {
+        "first": 14696448,
+        "last": 16646144,
+        "sampled_max": 16646144,
+        "available_samples": 7
+      },
+      "metal_allocated_bytes": {
+        "first": null,
+        "last": null,
+        "sampled_max": null,
+        "available_samples": 0
+      },
+      "storage_read_bytes": {
+        "first": 0,
+        "last": 0,
+        "sampled_max": 0,
+        "available_samples": 7,
+        "interval_bytes": 0
+      },
+      "storage_write_bytes": {
+        "first": 0,
+        "last": 73728,
+        "sampled_max": 73728,
+        "available_samples": 7,
+        "interval_bytes": 73728
+      },
+      "time_to_first_token_us": {
+        "generated": {
+          "count": 6,
+          "min": 141774,
+          "median": 420614.5,
+          "max": 610875
+        }
+      }
+    }
+  },
+  "scope": "Six synthetic CPU records per role on macOS. Process storage counters between record boundaries and at synced local publication. These timings are not trained-model or chain credit measurements."
+}

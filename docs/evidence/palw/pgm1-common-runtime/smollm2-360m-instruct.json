@@ -1,0 +1,305 @@
+{
+  "source": "HuggingFaceTB/SmolLM2-360M-Instruct",
+  "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+  "config_sha256": "224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee",
+  "weights_sha256": "e6bffe7435d7ddc10fd3b9a9efd429dafbacb1cb17015fb5562664e7532bf86e",
+  "artifact_bytes": 436395264,
+  "calibration": {
+    "recipe": "same four sequences as smollm2-135m-instruct.json",
+    "max_window": 128,
+    "lazy_threshold_mib": 32,
+    "lazy_cache_mib": 128,
+    "sites": 612
+  },
+  "conversions": [
+    {
+      "mode": "original",
+      "rayon_threads": 3,
+      "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+      "statistics_sha256": "911b2cf5a6697929406b93ffe11059a81b2d62de8ab7713360f438d8054f87bb",
+      "seconds_to_calibrated": 98.9,
+      "peak_rss_bytes": null
+    },
+    {
+      "mode": "embedding-rows",
+      "rayon_threads": 2,
+      "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+      "statistics_sha256": "911b2cf5a6697929406b93ffe11059a81b2d62de8ab7713360f438d8054f87bb",
+      "seconds_to_calibrated": 75.3,
+      "peak_rss_bytes": 747732992
+    },
+    {
+      "mode": "tiled-linear",
+      "rayon_threads": 2,
+      "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+      "statistics_sha256": "911b2cf5a6697929406b93ffe11059a81b2d62de8ab7713360f438d8054f87bb",
+      "seconds_to_calibrated": 77.0,
+      "peak_rss_bytes": 184778752
+    }
+  ],
+  "wrong_size": {
+    "expected": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "exit": 1,
+    "diagnostic": "candidate check failed: candidate decoder differs from pinned specification"
+  },
+  "trial": {
+    "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
+    "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+    "runtime_sha256": "746b3524781a3bf3e97f96e6e61bca9ebf987f1cf7e190e5ab269737837d93ee",
+    "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+    "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
+    "frame_sha256": "d1d0903620a882de757e39b2eed7321528f9af2a30c553a757446360c5416442",
+    "decoder_spec": {
+      "attempt_frame": {
+        "hex_digits": [
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86
+        ],
+        "middle": [
+          198,
+          34760,
+          260,
+          3775,
+          347,
+          11566,
+          30,
+          19842,
+          260,
+          2914,
+          30,
+          198,
+          2,
+          198,
+          1,
+          4093,
+          198
+        ],
+        "prefix": [
+          1,
+          9690,
+          198,
+          64,
+          3206,
+          71,
+          3775,
+          42,
+          216
+        ],
+        "suffix": [
+          2,
+          198,
+          1,
+          520,
+          9531,
+          198
+        ]
+      },
+      "block": 1,
+      "canonical_hex": "df4a9da0c3dfe1d3b24cbf929a55a156957995879d34ee3b4d9cd27303aaf192ea347842bd2556d5982f8a21146d37db21c68288e7652b981a2eed5f874a5da50900000001000000da250000c600000040000000860c000047000000bf0e00002a000000d8000000100000002000000021000000220000002300000024000000250000002600000027000000280000002900000051000000520000005300000054000000550000005600000011000000c6000000c887000004010000bf0e00005b0100002e2d00001e000000824d000004010000620b00001e000000c600000002000000c600000001000000fd0f0000c60000000600000002000000c600000001000000080200003b250000c6000000",
+      "decoder_digest": "df4a9da0c3dfe1d3b24cbf929a55a156957995879d34ee3b4d9cd27303aaf192ea347842bd2556d5982f8a21146d37db21c68288e7652b981a2eed5f874a5da5",
+      "digest": "8fcd98fd941e4daa5b411b8d34f1d3d18fecfba2dcbecc885bc174c6d48162c40ac520fbb08931f5b555ff79583175faa66694050ce1fe32e31548309274cc57",
+      "domain": "MISAKA/PALW/TIR/hex64-decoder-frame/v1",
+      "eos": 2,
+      "inventory_leaves": 605599,
+      "inventory_root": "4aa0fe410ad6c171c3a1d42feeac76b9bbf662dd636f850aef85fcfb31f21fd6955f0af440d5e0befe990fa7a50f099f273808a765857ab45e1d868121ea2a63",
+      "layer": 31,
+      "max_new_tokens": 8,
+      "node": 265,
+      "program_blake2b512": "7a644a1623e432f25fbc1af4f07753cfe682f0735a7ae635aeabce8809ec8f8b9a1715793555cea5c8d36ac1d9980030337c47f4d45fb7fc0279a5573b9b9eae",
+      "slot": 8519,
+      "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+      "width": 960
+    },
+    "sampled_readout": {
+      "record": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 8960,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "wrong_ticket_exit": 1,
+      "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
+      "material_and_check_seconds": 0.018
+    },
+    "producer_seconds": 102.643,
+    "panel_seconds": 57.025,
+    "readout_sha256": "baed551fb6601b73c0817d1e4374b46192414bedaf678fc514a1a6693bc936fe",
+    "producer_file_kv": [
+      {
+        "allocated_file_bytes": 4464640,
+        "checksum_bytes": 223232,
+        "file_bytes": 4464640,
+        "host_payload_bytes": 362752,
+        "read_bytes": 241090560,
+        "verified_rows": 376704,
+        "written_bytes": 4464640
+      }
+    ],
+    "panel_file_kv": [
+      {
+        "allocated_file_bytes": 4464640,
+        "checksum_bytes": 223232,
+        "file_bytes": 4464640,
+        "host_payload_bytes": 362752,
+        "read_bytes": 241090560,
+        "verified_rows": 376704,
+        "written_bytes": 4464640
+      }
+    ],
+    "panel_weights": {
+      "budget_bytes": 251658240,
+      "floor_bytes": 121765608,
+      "pin_below_bytes": 1048576,
+      "pinned_bytes": 121763048,
+      "projection_read_bytes": 34288435200,
+      "resident_routed_bytes": 0,
+      "routed_capacity_bytes": 127437592,
+      "routed_evictions": 0,
+      "routed_hits": 0,
+      "routed_misses": 0,
+      "routed_read_bytes": 0,
+      "whole_reads": 0
+    },
+    "panel_metal": {
+      "answered_calls": 36192,
+      "batched_projections": 0,
+      "buffer_budget_bytes": 8388608,
+      "cpu_handoffs": 0,
+      "gpu_time_ns": 1239433457,
+      "peak_allocated_bytes": 2490368,
+      "peak_reserved_bytes": 2490368,
+      "timed_commands": 36196,
+      "weight_copy_bytes": 34288437250
+    },
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 102,
+        "output_ids": [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            120,
+            110
+          ],
+          "roots": [
+            "a1905eed1ecaaccbecd91d018471a32f559175183ac04f9a404a154ae97df0f1567d12c86069aaa9e6285a93fdddfdebf084e402bc76e7befea959fee436c219",
+            "fdbbcbe9e6c139b3d6c0f143eeda14b20839f52533b1ed5f2c9785a1ab2500924932cf3ff1c4f64826315e8409349a48989e38ca582e0ed9a47e0428da2c82c3",
+            "34b7e9957b1faa53fadc0a4ca231fa7a940894b43ecd7495335e7482a53594333c9b8a6d23e7459c5d1eec5c678bb9667e1e72645513bce237cb50454016aed3",
+            "b587c90810c90cc1b94734ba764fb66a1803dd461e3470be73cb5c3be0ff5d981566d0088e293e68e8d17a428f86275578f85fe3f02de10fcb587cfe1a7e8022"
+          ],
+          "stop": "EOS",
+          "ticket": "4ce4e7664376afdee0fa998f563d1ebab89a3c8b72680eba54faeb5327fa4e3f"
+        }
+      }
+    ]
+  },
+  "fp32": {
+    "torch": "2.15.0",
+    "transformers": "4.57.6",
+    "device": "cpu",
+    "input_tokens": 102,
+    "question": "Name the capital of France.",
+    "generated": [
+      504,
+      3575,
+      282,
+      4649,
+      314,
+      7042,
+      30,
+      2
+    ],
+    "answer": "The capital of France is Paris.",
+    "stop": "EOS"
+  },
+  "fixed_target_trial": {
+    "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+    "runtime_sha256": "9c99c0f699475fbcf0da782114477fa143bd16ab021780af05470dc5da12b783",
+    "producer_seconds": 99.979,
+    "panel_seconds": 54.623,
+    "producer_peak_rss_bytes": 497729536,
+    "panel_peak_rss_bytes": 186122240,
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "material_and_check_seconds": 0.005
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 8960,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "wrong_ticket_exit": 1,
+      "checker_sha256": "809b9b53674b170822a6a29ae0f67c1488ec1f2f0871014b775a718df931eb2b",
+      "material_and_check_seconds": 0.017
+    },
+    "readout_sha256": "baed551fb6601b73c0817d1e4374b46192414bedaf678fc514a1a6693bc936fe",
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 102,
+        "output_ids": [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            120,
+            110
+          ],
+          "fixed_target_decimal": "34780214683523134352542888870281338320580030386872698931920727684391479430719",
+          "roots": [
+            "a1905eed1ecaaccbecd91d018471a32f559175183ac04f9a404a154ae97df0f1567d12c86069aaa9e6285a93fdddfdebf084e402bc76e7befea959fee436c219",
+            "fdbbcbe9e6c139b3d6c0f143eeda14b20839f52533b1ed5f2c9785a1ab2500924932cf3ff1c4f64826315e8409349a48989e38ca582e0ed9a47e0428da2c82c3",
+            "34b7e9957b1faa53fadc0a4ca231fa7a940894b43ecd7495335e7482a53594333c9b8a6d23e7459c5d1eec5c678bb9667e1e72645513bce237cb50454016aed3",
+            "b587c90810c90cc1b94734ba764fb66a1803dd461e3470be73cb5c3be0ff5d981566d0088e293e68e8d17a428f86275578f85fe3f02de10fcb587cfe1a7e8022"
+          ],
+          "stop": "EOS",
+          "ticket": "4ce4e7664376afdee0fa998f563d1ebab89a3c8b72680eba54faeb5327fa4e3f",
+          "ticket_meets_target": false
+        }
+      }
+    ]
+  }
+}

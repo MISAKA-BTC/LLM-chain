@@ -1,0 +1,72 @@
+{
+  "backend": "metal-gqa",
+  "class_id": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+  "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+  "suite_sha256": "a0cf1887dd13f193c7a2a905e37e4b31adab2547865d56d66afb0ef053b68d0a",
+  "replacement_exit_code": 47,
+  "archived_cases": 7,
+  "new_cases": [
+    {
+      "case": "capital",
+      "variant": 0,
+      "digits": 0,
+      "runtime_sha256": "362fbcf5aa1a33fd7a5e995c37319a556e4cef10d0c8ef65a885ec8c8b914a3d",
+      "report_sha256": "77fc31866ffebac8c9870ed971ba28edc8346cac37fe68e38f3d66bfd819a697",
+      "input_tokens": 48,
+      "output_ids": [
+        785,
+        6722,
+        315,
+        9625,
+        374,
+        12095,
+        13,
+        151645
+      ],
+      "text": "The capital of France is Paris.",
+      "stop": "Eos",
+      "logits_sha256": [
+        "bf9ffbdaba09bf064ea59a86b424c8111da489db4c93b4b2fe7b4af0ef4b4298",
+        "0669b6de155e530970c513d15c682d94545478f79ce71729ae0b0c47d8c23fe4",
+        "20e5e7c794dc6446a1b1f8f381d68ba6e5e94dedd148685a190aaccb4f8cf4d0",
+        "ea6e75ca58f208765e7e93c380530b9c3e9d511ecc9af02e019d57bd38471fe6",
+        "1d4e9b5b10d18ee7f296299c15999fe6848d68a62e4ffa8f86af8fdb74843b09",
+        "e9970a1c8dc575699ef71703d1bd534f1590b9d2070978f097a14488ec99d68e",
+        "4ae80b811977a0cc4fc8a8402426fccf6e0fd4b4094067b8acb77df10e77f12e",
+        "efbabe62ca48f15ff336398a54ad193373dc8f3b2b18fee7bede097c7c0c124d"
+      ],
+      "metal_answered_calls": 109588
+    },
+    {
+      "case": "addition",
+      "variant": 0,
+      "digits": 0,
+      "runtime_sha256": "362fbcf5aa1a33fd7a5e995c37319a556e4cef10d0c8ef65a885ec8c8b914a3d",
+      "report_sha256": "680a53cb9d3ff184da45db8916a178e3c0c0e490324f91340b25c57a1473073a",
+      "input_tokens": 48,
+      "output_ids": [
+        11613,
+        5519,
+        2326,
+        374,
+        4236,
+        13,
+        151645
+      ],
+      "text": "Two plus three is five.",
+      "stop": "Eos",
+      "logits_sha256": [
+        "241dbbd20611c633225dccdb07faaf0d2301c97a643f636ce92e8624654e608b",
+        "da6b8660486c1dd7674e23b8873f936773479ecc44513bd09630088a65e543a7",
+        "852faeeb84f72c8e08414074916930ec80afcf46147ccd04fa4b16f4762426d0",
+        "6c7e632100819a75b7ff5acf7575b987fb604b9d77a3e39ce5591ea8a05a3e8e",
+        "e52e96b0426a9a4e67e37b97d537a7a589b8fc666959e5b49f57e808b7793a1a",
+        "e4cc41b3b0e40f2dd925953a660759723a915bb56e9f9331b858eb8c9e1b40d4",
+        "511ea3a337067249bdc473e65ff0d3cdb598df6fe4cd1855e1ee78fc31f84e99"
+      ],
+      "metal_answered_calls": 107459
+    }
+  ],
+  "offline_reaudit_matched": true,
+  "resume_with_replaced_entry_matched": true
+}

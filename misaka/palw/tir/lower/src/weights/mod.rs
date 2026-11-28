@@ -463,6 +463,39 @@ impl SafetensorsFile {
     }
 }
 
+/// The weight map is the inventory for every checkpoint reader. A single file without an index
+/// uses its own header as the inventory.
+type ShardInventory = BTreeMap<String, BTreeSet<String>>;
+
+pub(crate) fn shard_inventory(bytes: &[u8]) -> Result<ShardInventory> {
+    #[derive(serde::Deserialize)]
+    struct Index {
+        weight_map: BTreeMap<String, String>,
+    }
+    let index: Index = serde_json::from_slice(bytes).map_err(|e| LowerError::weights(format!("shard index: {e}")))?;
+    if index.weight_map.is_empty() {
+        return Err(LowerError::weights("shard index has an empty weight_map"));
+    }
+    let mut inventory = ShardInventory::new();
+    for (tensor, shard) in index.weight_map {
+        if shard.is_empty() || !Path::new(&shard).components().all(|p| matches!(p, std::path::Component::Normal(_))) {
+            return Err(LowerError::weights(format!("invalid shard path `{shard}` for tensor `{tensor}`")));
+        }
+        inventory.entry(shard).or_default().insert(tensor);
+    }
+    Ok(inventory)
+}
+
+fn check_shard_inventory(shard: &str, expected: &BTreeSet<String>, entries: &BTreeMap<String, Entry>) -> Result<()> {
+    if let Some(name) = expected.iter().find(|n| !entries.contains_key(*n)) {
+        return Err(LowerError::weights(format!("index names `{name}` in {shard}, which does not contain it")));
+    }
+    if let Some(name) = entries.keys().find(|n| !expected.contains(*n)) {
+        return Err(LowerError::weights(format!("tensor `{name}` in {shard} is absent from its index entry")));
+    }
+    Ok(())
+}
+
 /// A checkpoint: one or more safetensors files.
 pub struct Checkpoint {
     pub files: Vec<SafetensorsFile>,
@@ -492,19 +525,12 @@ impl Checkpoint {
         };
         let files: Vec<SafetensorsFile> = if p.extension().and_then(|e| e.to_str()) == Some("json") {
             let dir = p.parent().unwrap_or(Path::new("."));
-            let v: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| LowerError::Io(format!("{}: {e}", p.display())))?)
-                    .map_err(|e| LowerError::weights(format!("index: {e}")))?;
-            let wm = v.get("weight_map").and_then(|w| w.as_object()).ok_or_else(|| LowerError::weights("index has no weight_map"))?;
-            let shards: BTreeSet<String> = wm.values().filter_map(|x| x.as_str().map(str::to_string)).collect();
-            let files = shards.iter().map(|s| SafetensorsFile::open(&dir.join(s))).collect::<Result<Vec<_>>>()?;
-            // The index must agree with the shard headers.
-            for (name, shard) in wm {
-                let s = shard.as_str().unwrap_or("");
-                let fi = shards.iter().position(|x| x == s).ok_or_else(|| LowerError::weights("index shard"))?;
-                if !files[fi].entries.contains_key(name) {
-                    return Err(LowerError::weights(format!("index names `{name}` in {s}, which does not contain it")));
-                }
+            let raw = std::fs::read(&p).map_err(|e| LowerError::Io(format!("{}: {e}", p.display())))?;
+            let mut files = Vec::new();
+            for (name, expected) in shard_inventory(&raw)? {
+                let file = SafetensorsFile::open(&dir.join(&name))?;
+                check_shard_inventory(&name, &expected, &file.entries)?;
+                files.push(file);
             }
             files
         } else {
@@ -558,11 +584,8 @@ pub struct IndexOnly(pub BTreeSet<String>);
 
 impl IndexOnly {
     pub fn open(path: &Path) -> Result<Self> {
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| LowerError::Io(format!("{}: {e}", path.display())))?)
-                .map_err(|e| LowerError::weights(format!("index: {e}")))?;
-        let wm = v.get("weight_map").and_then(|w| w.as_object()).ok_or_else(|| LowerError::weights("index has no weight_map"))?;
-        Ok(IndexOnly(wm.keys().cloned().collect()))
+        let bytes = std::fs::read(path).map_err(|e| LowerError::Io(format!("{}: {e}", path.display())))?;
+        Ok(IndexOnly(shard_inventory(&bytes)?.into_values().flatten().collect()))
     }
 }
 

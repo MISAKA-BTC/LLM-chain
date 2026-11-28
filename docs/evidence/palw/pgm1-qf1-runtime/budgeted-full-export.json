@@ -1,0 +1,20 @@
+{
+  "worker_sha256": "fcaf14e2e92f466c807f9d58ffdc8fa1344b6b39485c0bc82f8913c2f98c2759",
+  "weight_budget_bytes": 268435456,
+  "copy_buffer_bytes": 65536,
+  "full_bytes": 8835229568,
+  "full_sha256": "f76082e36943918248b3c1a81d9888238d3f5aec767a8b099d021dea2efba053",
+  "elapsed_seconds": 132.88428016600665,
+  "command": "palw-qf1-runtime export-tiles <parent> <section> --weight-budget-bytes 268435456",
+  "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55",
+  "reference_file": "qf1-native-tile-artifacts.json",
+  "reference_file_sha256": "9c0e7cbc6aff2c4fbf34f525d100442ea37f1ca493a33ea706c523a3eca9fed6",
+  "maximum_resident_set_bytes": 43630592,
+  "resource_measurement": "/usr/bin/time -l on macOS, worker only",
+  "short_budget": {
+    "requested_bytes": 1,
+    "required_weight_bytes": 17013032,
+    "stdout_bytes": 0,
+    "accepted": false
+  }
+}

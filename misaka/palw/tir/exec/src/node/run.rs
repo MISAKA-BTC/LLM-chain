@@ -776,19 +776,9 @@ impl<'a> TirClassRunnerV1<'a> {
             .iter()
             .map(|inst| exec.fixed_value(inst.state, inst.layer).map(|v| v.to_i128s()).ok_or("a Fixed instance"))
             .collect::<Result<Vec<_>, _>>()?;
-        let state = exec.export_state();
-        let mut hist = Vec::with_capacity(space.hist_instances().len());
-        for inst in space.hist_instances() {
-            // The window's rows and the kept tail are two suffixes of one append sequence: the
-            // longer covers both the next window and the next tile's earlier rows.
-            let window: Vec<Vec<i32>> = state
-                .hist
-                .get(&(inst.state, inst.layer))
-                .map(|rows| rows.iter().map(|t| t.data.iter().map(|v| *v as i32).collect()).collect())
-                .unwrap_or_default();
-            let tail: Vec<Vec<i32>> = exec.hist_tail(inst.state, inst.layer).map(|t| t.iter().cloned().collect()).unwrap_or_default();
-            hist.push(if window.len() >= tail.len() { window } else { tail });
-        }
+        let hist = space.hist_instances().iter().map(|inst| {
+            exec.checkpoint_history_lanes(inst.state, inst.layer).ok_or("history unavailable at checkpoint")
+        }).collect::<Result<Vec<_>, _>>()?;
         Ok(TirResumePointV1 { position: a, fixed, hist, generated: generated.to_vec() })
     }
 
@@ -828,11 +818,8 @@ impl<'a> TirClassRunnerV1<'a> {
             // After the job's last position: nothing is left to run.
             return Ok(());
         }
-        exec.import_state(&st).map_err(|e| e.to_string())?;
-        for (inst, rows) in space.hist_instances().iter().zip(&point.hist) {
-            exec.set_hist_tail_rows(inst.state, inst.layer, rows).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        let tails = space.hist_instances().iter().zip(&point.hist).map(|(inst, rows)| (inst.state, inst.layer, rows.as_slice()));
+        exec.import_cell_checkpoint(&st, &|_, _| true, tails).map_err(|e| e.to_string())
     }
 }
 
@@ -906,6 +893,9 @@ impl<'a, 'o> ObservedSink<'a, 'o> {
     }
 }
 impl StepSink for ObservedSink<'_, '_> {
+    fn check_execution(&self) -> misaka_palw_tir::TirResult<()> {
+        self.inner.check_execution()
+    }
     fn every_node(&self) -> bool {
         true
     }

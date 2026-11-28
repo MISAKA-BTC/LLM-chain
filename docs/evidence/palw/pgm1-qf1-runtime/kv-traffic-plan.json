@@ -1,0 +1,158 @@
+{
+  "scope": "Logical KV pager traffic for an empty history, without retries or checkpoint import. Counts completed file-level batches, not physical device I/O.",
+  "batched-kv-writes": {
+    "prompt": 9,
+    "limit": 1,
+    "batch": 4,
+    "decisions": 1,
+    "estimated": {
+      "read_bytes": 1769472,
+      "read_pages": 144,
+      "verified_rows": 864,
+      "written_bytes": 1327104,
+      "written_pages": 216
+    },
+    "observed": {
+      "read_bytes": 1769472,
+      "read_pages": 144,
+      "verified_rows": 864,
+      "written_bytes": 1327104,
+      "written_pages": 216
+    }
+  },
+  "ragged-io": {
+    "prompt": 4,
+    "limit": 2,
+    "batch": 2,
+    "decisions": 2,
+    "estimated": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    },
+    "observed": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    }
+  },
+  "maximum_decode": {
+    "prompt": 1,
+    "limit": 1024,
+    "batch": 1,
+    "decisions": 1024,
+    "estimated": {
+      "read_bytes": 77233913856,
+      "read_pages": 331200,
+      "verified_rows": 37711872,
+      "written_bytes": 150994944,
+      "written_pages": 73728
+    },
+    "observed": {
+      "read_bytes": 77233913856,
+      "read_pages": 331200,
+      "verified_rows": 37711872,
+      "written_bytes": 150994944,
+      "written_pages": 73728
+    }
+  },
+  "externally_sized_verifier": {
+    "prompt": 4,
+    "limit": 4,
+    "batch": 2,
+    "decisions": 2,
+    "estimated": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    },
+    "observed": {
+      "read_bytes": 1327104,
+      "read_pages": 216,
+      "verified_rows": 648,
+      "written_bytes": 737280,
+      "written_pages": 288
+    },
+    "comparison": "The limit-4 estimate for two decisions uses the measured ragged-io limit-2 run with the same positions and batching."
+  },
+  "full_shape_batch_1": {
+    "read_bytes": 4947198345216,
+    "read_pages": 19164672,
+    "verified_rows": 2415624192,
+    "written_bytes": 1207959552,
+    "written_pages": 589824
+  },
+  "full_shape_batch_32": {
+    "read_bytes": 1277417226240,
+    "read_pages": 4915584,
+    "verified_rows": 623738880,
+    "written_bytes": 1207959552,
+    "written_pages": 89856
+  },
+  "resident_kv": {
+    "scratch_file_bytes": 0,
+    "kv_spill_logical_io": null
+  },
+  "combined_shape_prefill_checkpoint": {
+    "scope": "Root-only Metal producer. Covers the first 32 batches of the 7168-position prefill.",
+    "runtime_revision": "ae3f7ab24500d295313d661395eed108a1cb122c",
+    "input_positions": 7169,
+    "generation_limit": 1024,
+    "input_ids_sha256_le_u32": "4735dc18448ebd6cf955a7751fe6756a04c47d0c60023591b6cb8abf22cc501e",
+    "batch_positions": 32,
+    "completed_batches": 32,
+    "checked_nonzero_progress_samples": 31,
+    "first_nonzero_sample_position": 64,
+    "kv_row_bytes": 2048,
+    "history_occurrences": 72,
+    "rows_per_page": 128,
+    "capacity": {
+      "scratch_file_bytes": 23350540523,
+      "body_spool_file_bytes": 22142580971,
+      "kv_file_bytes": 1207959552
+    },
+    "expected_logical_kv_io": {
+      "read_bytes": 2340421632,
+      "written_bytes": 150994944,
+      "read_pages": 9792,
+      "written_pages": 2304,
+      "verified_rows": 1142784
+    },
+    "progress": {
+      "phase": "prefill",
+      "elapsed_ms": 2193830,
+      "position_committed": 1024,
+      "output_tokens_committed": 0,
+      "root_sealed": false,
+      "trace_spool_bytes": 2681798891,
+      "kv_io": {
+        "allocated_file_bytes_at_reservation": 1207959552,
+        "batched_positions": 1024,
+        "disk_reserved_bytes": 1207959552,
+        "host_payload_quote_bytes": 52428800,
+        "prefill_batches": 32,
+        "read_bytes": 2340421632,
+        "read_pages": 9792,
+        "verified_rows": 1142784,
+        "written_bytes": 150994944,
+        "written_pages": 2304
+      },
+      "process_host_budget_bytes": 3535878231,
+      "process_host_peak_reserved_bytes": 3535878231,
+      "process_metal_heap_budget_bytes": 8388608,
+      "process_metal_heap_peak_allocated_bytes": 4194304,
+      "projection_read_bytes": 222264557568,
+      "projection_served_from_cache_bytes": 6890201284608,
+      "execution_process_storage_io": {
+        "read_bytes": 826433536,
+        "write_bytes": 2415943680
+      }
+    }
+  }
+}

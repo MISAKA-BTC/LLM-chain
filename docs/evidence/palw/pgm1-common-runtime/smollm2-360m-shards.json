@@ -1,0 +1,25 @@
+{
+  "hf_source": "SmolLM2-360M-Instruct",
+  "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+  "weights_sha256": "e6bffe7435d7ddc10fd3b9a9efd429dafbacb1cb17015fb5562664e7532bf86e",
+  "layout": "tensor names sorted lexicographically, alternating between the two local shards",
+  "index_sha256": "ae4f6d77e648e76b8be7cff5a60bebed0a4430f3bbe8c60c06df874484980942",
+  "shards": [
+    {
+      "name": "model-00001-of-00002.safetensors",
+      "sha256": "072ef15e40188d9799ea6862c191f4974c23f1bbed45b130ed4d38cb249f635f",
+      "bytes": 409022408,
+      "tensors": 145
+    },
+    {
+      "name": "model-00002-of-00002.safetensors",
+      "sha256": "df6d4f1b953baf5d4b8acb6f18af211a4a87d6daf792024355c920044d29019a",
+      "bytes": 314652368,
+      "tensors": 145
+    }
+  ],
+  "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+  "statistics_sha256": "911b2cf5a6697929406b93ffe11059a81b2d62de8ab7713360f438d8054f87bb",
+  "artifact_bytes": 436395264,
+  "calibration_sequences_sha256": "02d6f79060d508f703647d635301643802dffa30f45b7c895f6243461c4ed99d"
+}

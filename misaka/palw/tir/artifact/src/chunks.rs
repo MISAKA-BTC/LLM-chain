@@ -27,7 +27,7 @@ use crate::{PalwTirContainerError, write_container_v1_streamed};
 use borsh::{BorshDeserialize, BorshSerialize};
 use misaka_palw_tir::TirProgramV1;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -100,7 +100,6 @@ pub struct ChunkStore {
     dedup: AtomicU64,
     bytes_put: AtomicU64,
     bytes_written: AtomicU64,
-    tmp_seq: AtomicU64,
 }
 
 impl ChunkStore {
@@ -113,7 +112,6 @@ impl ChunkStore {
             dedup: AtomicU64::new(0),
             bytes_put: AtomicU64::new(0),
             bytes_written: AtomicU64::new(0),
-            tmp_seq: AtomicU64::new(0),
         })
     }
 
@@ -130,25 +128,30 @@ impl ChunkStore {
         self.path_of(id).is_file()
     }
 
-    /// Store `bytes`; returns their id. Bytes the store already holds (same id, same length) are
-    /// not written again.
+    /// Store `bytes`, reusing an identical chunk or replacing a damaged cached copy.
     pub fn put(&self, bytes: &[u8]) -> std::io::Result<ChunkId> {
         let id = chunk_id_v1(bytes);
         self.puts.fetch_add(1, Ordering::Relaxed);
         self.bytes_put.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         let path = self.path_of(&id);
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64) {
+        if matches_chunk(&path, bytes)? {
             self.dedup.fetch_add(1, Ordering::Relaxed);
             return Ok(id);
         }
         std::fs::create_dir_all(path.parent().expect("a chunk path has a parent"))?;
-        let tmp = self.dir.join("tmp").join(format!("{}.{}", std::process::id(), self.tmp_seq.fetch_add(1, Ordering::Relaxed)));
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(bytes)?;
-            f.flush()?;
-        }
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        let (tmp, mut file) = loop {
+            let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let tmp = self.dir.join("tmp").join(format!("{}.{seq}", std::process::id()));
+            match std::fs::File::create_new(&tmp) {
+                Ok(file) => break (tmp, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let written = file.write_all(bytes).and_then(|()| file.flush());
+        drop(file);
+        written.and_then(|()| std::fs::rename(&tmp, &path)).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })?;
         self.bytes_written.fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -172,6 +175,28 @@ impl ChunkStore {
             bytes_written: self.bytes_written.load(Ordering::Relaxed),
         }
     }
+}
+
+fn matches_chunk(path: &Path, expected: &[u8]) -> std::io::Result<bool> {
+    let mut file = match crate::open_artifact_file(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if file.metadata()?.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 8192];
+    for part in expected.chunks(buffer.len()) {
+        let target = &mut buffer[..part.len()];
+        match file.read_exact(target) {
+            Ok(()) if target == part => {}
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
 }
 
 /// One chunk of a tensor instance.
@@ -290,10 +315,24 @@ pub fn put_instance(store: &ChunkStore, param: u16, layer: Option<u16>, bytes: &
 /// Stream the chunks of `t` to `out`, each re-hashed against its address.
 pub fn stream_tensor_chunks(store: &ChunkStore, t: &TensorChunks, out: &mut dyn Write) -> Result<(), String> {
     let mut total = 0u64;
+    let mut bytes = Vec::new();
     for c in &t.chunks {
-        let bytes = store.get(&c.id).map_err(|e| format!("chunk {}: {e}", c.id))?;
-        if bytes.len() != c.len as usize {
-            return Err(format!("chunk {} is {} bytes, the index says {}", c.id, bytes.len(), c.len));
+        if c.len as usize > PALW_TIR_CHUNK_BYTES_V1 {
+            return Err(format!("chunk {} exceeds the canonical chunk size", c.id));
+        }
+        let error = |e: std::io::Error| format!("chunk {}: {e}", c.id);
+        let mut file = crate::open_artifact_file(&store.path_of(&c.id)).map_err(error)?;
+        let len = file.metadata().map_err(error)?.len();
+        if len != u64::from(c.len) {
+            return Err(format!("chunk {} is {len} bytes, the index says {}", c.id, c.len));
+        }
+        bytes.resize(c.len as usize, 0);
+        file.read_exact(&mut bytes).map_err(error)?;
+        if file.read(&mut [0]).map_err(error)? != 0 {
+            return Err(format!("chunk {} grew beyond {} bytes while reading", c.id, c.len));
+        }
+        if chunk_id_v1(&bytes) != c.id {
+            return Err(format!("chunk {} does not hash to its address", c.id));
         }
         out.write_all(&bytes).map_err(|e| e.to_string())?;
         total += bytes.len() as u64;
@@ -336,6 +375,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("tmp dir");
         d
+    }
+
+    #[test]
+    fn independent_writers_can_share_a_retained_store() {
+        let dir = tmpdir("shared-writers");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for worker in 0..8u8 {
+                let store = ChunkStore::open(&dir).unwrap();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for batch in 0..8u8 {
+                        let bytes = vec![worker * 8 + batch; 65536];
+                        let id = store.put(&bytes).unwrap();
+                        assert_eq!(store.get(&id).unwrap(), bytes);
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn program() -> TirProgramV1 {
@@ -393,6 +454,31 @@ mod tests {
         std::fs::write(s.path_of(&a), b"hello chunk!").expect("corrupt");
         assert!(s.get(&a).is_err());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn retained_import_repairs_damaged_chunks_and_refuses_oversized_files() {
+        let dir = tmpdir("repair");
+        let store = ChunkStore::open(&dir).unwrap();
+        let source = vec![19; 20_000];
+        let tensor = put_instance(&store, 0, None, &source).unwrap();
+        let path = store.path_of(&tensor.chunks[0].id);
+        let mut changed = source.clone();
+        changed[19_999] ^= 1;
+        std::fs::write(&path, changed).unwrap();
+        let mut output = Vec::new();
+        assert!(stream_tensor_chunks(&store, &tensor, &mut output).is_err());
+        assert!(output.is_empty());
+        assert_eq!(store.put(&source).unwrap(), tensor.chunks[0].id);
+        stream_tensor_chunks(&store, &tensor, &mut output).unwrap();
+        assert_eq!(output, source);
+        assert_eq!(store.stats().deduplicated, 0);
+        let oversized = PALW_TIR_CHUNK_BYTES_V1 as u64 + 1;
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(oversized).unwrap();
+        output.clear();
+        assert!(stream_tensor_chunks(&store, &tensor, &mut output).unwrap_err().contains("index says 20000"));
+        assert!(output.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

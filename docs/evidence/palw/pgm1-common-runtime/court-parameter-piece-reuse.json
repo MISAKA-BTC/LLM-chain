@@ -1,0 +1,50 @@
+{
+  "scope": "Pinned trained checkpoints on M1 Max. Prepared parameter bytes compared to archived per-element-reader outputs. Local checker recomputed the same lane from each resulting opening.",
+  "checker_sha256": "03a6a32b1d37159ad680d463ab849b534e06c34652f6519312536f785d3b4321",
+  "cases": {
+    "dense_projection": {
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "position": 101,
+      "lane": 504,
+      "parameter_bytes": 83547,
+      "parameter_sha256": "55ff07fa3f14ac45ef7ac5d01a835797eb23e4eea57077ed926b80edd99871be",
+      "court_result": "token 504 computed 533365432 recorded 533365432",
+      "preparation_seconds": 3.626
+    },
+    "moe_projection": {
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "position": 80,
+      "lane": 1174,
+      "parameter_bytes": 120030,
+      "parameter_sha256": "935e8c6a1bcdce963adc76902bb4d618c4bd61c806c8af4f03604a6c533e4c95",
+      "court_result": "token 1174 computed -83250127 recorded -83250127",
+      "preparation_seconds": 3.004
+    },
+    "dense_activation": {
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "position": 101,
+      "lane": 0,
+      "parameter_bytes": 21795,
+      "parameter_sha256": "30d63d63478bb63bab98e2cfa0eb90bf859f5099280267afb96a570143e916c8",
+      "court_result": "lane 0 computed -578 recorded -578",
+      "preparation_seconds": 3.263
+    },
+    "moe_activation": {
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "position": 80,
+      "lane": 0,
+      "parameter_bytes": 24602,
+      "parameter_sha256": "a58f187f8c5bb159a2ac93f84afdd649cc698afd646fd692164e3d79e70c3aef",
+      "court_result": "lane 0 computed 563 recorded 563",
+      "preparation_seconds": 3.383
+    }
+  }
+}

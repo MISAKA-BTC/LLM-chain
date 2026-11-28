@@ -1,0 +1,85 @@
+{
+  "cross_backend": {
+    "scope": "One-input, one-decision portable QF1. Independent Metal Panel replay from the CPU retained Original.",
+    "input_positions": 1,
+    "answer_count": 1,
+    "stop": "Limit",
+    "processed_positions": 1,
+    "readout_chunks": 75,
+    "planned_body_tiles": 19783,
+    "trace_count": 19862,
+    "roots": [
+      "b80bfd37a02f7659fed597e5c1f4ae44d60717d2988f82104f6a6f544d661b3c6aef393503b37bd20de61983b84345242781f07e7ae45ea30d0c1740b158d834",
+      "acbdaccb8d2ee0681649bdc9e1014db2d16f95a2f54ba405508ace3306bfd883a538146a0f4c64494de0577af0c5a4e75f018daa187029e1cb282aadaf6b86a1",
+      "9d919691c40fcaaaacc5cbba1fb56ed950765dd7ba7791284cf9c69ba6863109735a53411060af1902d85dcf3e5609ea9c9660e9c3d520765422bb4b8b0874b5",
+      "a8271fed63804133a3a9f2db7d7795dfc8bae92637b9d54d0e6c88816622a3fea1589cca970d5561c7b5717228f77bf6f9dd48b5890969302dbae867724ca560"
+    ],
+    "ticket_hex": "f56cb1e1d6e531aac85c7e8466b6063e6c90807a2626cd77b191e591ca417a5a",
+    "class_id": "b1da96d186242c16b4015a8a608f31de5be115db4d151bd284c7f1a30c003f03cbb2e0f8af4f8c59a8e39bba23410bedb2af261430823c1ffac1220fd987f905",
+    "descriptor": "c1f12903e1ca7b611d2285fdba39bc45d0d6ff95c7b4ae83135540c21cff47155c461675545de13c5149ba13ccc3be021405b1a1cfc829de0168301c7914edb6",
+    "metal_kernels": 1841,
+    "cpu_producer_ms": 14324,
+    "metal_panel_ms": 2934
+  },
+  "court": {
+    "class_id": "b1da96d186242c16b4015a8a608f31de5be115db4d151bd284c7f1a30c003f03cbb2e0f8af4f8c59a8e39bba23410bedb2af261430823c1ffac1220fd987f905",
+    "descriptor": "c1f12903e1ca7b611d2285fdba39bc45d0d6ff95c7b4ae83135540c21cff47155c461675545de13c5149ba13ccc3be021405b1a1cfc829de0168301c7914edb6",
+    "backend": "cpu",
+    "input_ids": [
+      151644
+    ],
+    "output_ids": [
+      279
+    ],
+    "ticket_hex": "f56cb1e1d6e531aac85c7e8466b6063e6c90807a2626cd77b191e591ca417a5a",
+    "trace_count": 19862,
+    "roots": [
+      "b80bfd37a02f7659fed597e5c1f4ae44d60717d2988f82104f6a6f544d661b3c6aef393503b37bd20de61983b84345242781f07e7ae45ea30d0c1740b158d834",
+      "acbdaccb8d2ee0681649bdc9e1014db2d16f95a2f54ba405508ace3306bfd883a538146a0f4c64494de0577af0c5a4e75f018daa187029e1cb282aadaf6b86a1",
+      "9d919691c40fcaaaacc5cbba1fb56ed950765dd7ba7791284cf9c69ba6863109735a53411060af1902d85dcf3e5609ea9c9660e9c3d520765422bb4b8b0874b5",
+      "a8271fed63804133a3a9f2db7d7795dfc8bae92637b9d54d0e6c88816622a3fea1589cca970d5561c7b5717228f77bf6f9dd48b5890969302dbae867724ca560"
+    ],
+    "chunk": {
+      "compression_matches": true,
+      "index": 0,
+      "scope": "local_qf1_readout_chunk"
+    },
+    "wrong_profile": "Error: \"retained Init differs from EXEC context, descriptor or generation limit\"",
+    "zero_key_matches": false,
+    "opened_tiles_matching_registered_append_source": {
+      "value": [
+        {
+          "position": 0,
+          "layer": 0,
+          "tile": 0,
+          "trace_index": 129,
+          "node": 58,
+          "data_sha256": "201ed4f59610c612df86dc0635acce75f7565f94a8212ec61450bc506e51487f"
+        },
+        {
+          "position": 0,
+          "layer": 0,
+          "tile": 0,
+          "trace_index": 161,
+          "node": 177,
+          "data_sha256": "201ed4f59610c612df86dc0635acce75f7565f94a8212ec61450bc506e51487f"
+        }
+      ],
+      "key": [
+        {
+          "position": 0,
+          "layer": 0,
+          "tile": 0,
+          "trace_index": 145,
+          "node": 144,
+          "data_sha256": "497995b1e0f2eaaa97781f232bdc4a73e493f764d9aeeb54080cbda2117e1339"
+        }
+      ]
+    },
+    "fixed_scale_archive_regression": {
+      "accepted_default": true,
+      "rejected_portable_descriptor": true,
+      "ticket_hex": "ea9d3a1395e65e7dfa1f6a0b6d7aafec2465bde359619b2ba8f75155aee57f57"
+    }
+  }
+}

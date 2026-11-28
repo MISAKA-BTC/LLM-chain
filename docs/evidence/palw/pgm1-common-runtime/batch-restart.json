@@ -1,0 +1,231 @@
+{
+  "platform": "Apple M1 Max",
+  "rayon_threads": 3,
+  "concurrent_qf1_workloads": true,
+  "second_input": "Reversed job token IDs and different attempt for an ordering test",
+  "reference": "Uninterrupted two-record Metal execution with file KV and authenticated weights",
+  "partial_case": "First record completed, second interrupted with SIGKILL after decision 4 of 8; fresh process restored both and checked exact records and independent work codec.",
+  "first_run_backends": {
+    "producer": "CPU",
+    "panel": "Metal"
+  },
+  "budgets_bytes": {
+    "kv_host": 16777216,
+    "kv_disk": 67108864,
+    "batch_checkpoints": 1048576,
+    "metal_buffer": 8388608,
+    "dense_streamed_weights": 100663296,
+    "moe_streamed_weights": 96164864
+  },
+  "mixed_restart_runs": [
+    {
+      "family": "dense",
+      "role": "producer",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "interrupted_exit": -9,
+      "saved_second_record_decisions": 4,
+      "interrupted_seconds": 88.82,
+      "resume_seconds": 3.317,
+      "record_cache_bytes": 66904,
+      "partial_checkpoint_bytes": 2442844,
+      "outputs": [
+        [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        [
+          30,
+          4649,
+          282,
+          3575,
+          260,
+          5820,
+          198,
+          198
+        ]
+      ],
+      "tickets": [
+        "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+        "4b0fbaa820554b6b9e3bc3a93414bef790ac4f70d9e8191ef446b4c9df6a2a06"
+      ],
+      "readout_sha256": "49ab9560b7f17a61b64a6b8b41bf6da3fc2fb995364c2b2013b237b1ed1a33a6"
+    },
+    {
+      "family": "dense",
+      "role": "panel",
+      "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "interrupted_exit": -9,
+      "saved_second_record_decisions": 4,
+      "interrupted_seconds": 65.38,
+      "resume_seconds": 3.091,
+      "record_cache_bytes": 66904,
+      "partial_checkpoint_bytes": 2442844,
+      "outputs": [
+        [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        [
+          30,
+          4649,
+          282,
+          3575,
+          260,
+          5820,
+          198,
+          198
+        ]
+      ],
+      "tickets": [
+        "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+        "4b0fbaa820554b6b9e3bc3a93414bef790ac4f70d9e8191ef446b4c9df6a2a06"
+      ],
+      "readout_sha256": "49ab9560b7f17a61b64a6b8b41bf6da3fc2fb995364c2b2013b237b1ed1a33a6"
+    },
+    {
+      "family": "moe",
+      "role": "producer",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "interrupted_exit": -9,
+      "saved_second_record_decisions": 4,
+      "interrupted_seconds": 43.444,
+      "resume_seconds": 2.433,
+      "record_cache_bytes": 65288,
+      "partial_checkpoint_bytes": 881972,
+      "outputs": [
+        [
+          1174,
+          1174,
+          6,
+          1174,
+          6,
+          1174,
+          6,
+          1174
+        ],
+        [
+          148,
+          148,
+          148,
+          148,
+          148,
+          148,
+          148,
+          148
+        ]
+      ],
+      "tickets": [
+        "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "471601ad429bc1e22f4bb9b205cc0fd25bce16b97b81ac68a02a6baf205a5999"
+      ],
+      "readout_sha256": "ae1e5794327abc0348a89b30abb964ebb8e834c43b543d2a268716e68969fe40"
+    },
+    {
+      "family": "moe",
+      "role": "panel",
+      "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "interrupted_exit": -9,
+      "saved_second_record_decisions": 4,
+      "interrupted_seconds": 61.905,
+      "resume_seconds": 3.315,
+      "record_cache_bytes": 65288,
+      "partial_checkpoint_bytes": 881972,
+      "outputs": [
+        [
+          1174,
+          1174,
+          6,
+          1174,
+          6,
+          1174,
+          6,
+          1174
+        ],
+        [
+          148,
+          148,
+          148,
+          148,
+          148,
+          148,
+          148,
+          148
+        ]
+      ],
+      "tickets": [
+        "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+        "471601ad429bc1e22f4bb9b205cc0fd25bce16b97b81ac68a02a6baf205a5999"
+      ],
+      "readout_sha256": "ae1e5794327abc0348a89b30abb964ebb8e834c43b543d2a268716e68969fe40"
+    }
+  ],
+  "completed_only_runs": {
+    "dense": [
+      {
+        "role": "producer",
+        "restored_records": 2,
+        "wall_seconds": 1.592,
+        "logical_record_bytes": 66904,
+        "kv_host_budget": 0,
+        "kv_disk_budget": 0,
+        "maximum_rss_bytes": 198033408
+      },
+      {
+        "role": "panel",
+        "restored_records": 2,
+        "wall_seconds": 1.821,
+        "logical_record_bytes": 66904,
+        "kv_host_budget": 0,
+        "kv_disk_budget": 0,
+        "maximum_rss_bytes": 105480192
+      }
+    ],
+    "moe": [
+      {
+        "role": "producer",
+        "restored_records": 2,
+        "wall_seconds": 1.415,
+        "logical_record_bytes": 65288,
+        "kv_host_budget": 0,
+        "kv_disk_budget": 0,
+        "maximum_rss_bytes": 321978368
+      },
+      {
+        "role": "panel",
+        "restored_records": 2,
+        "wall_seconds": 1.933,
+        "logical_record_bytes": 65288,
+        "kv_host_budget": 0,
+        "kv_disk_budget": 0,
+        "maximum_rss_bytes": 33390592
+      }
+    ]
+  },
+  "concurrent_mixed_restarts": {
+    "workers": [
+      {
+        "family": "dense",
+        "role": "panel",
+        "rows_reexecuted": 4
+      },
+      {
+        "family": "moe",
+        "role": "producer",
+        "rows_reexecuted": 4
+      }
+    ],
+    "overlap_between_first_and_last_observed_position_s": 0.2804
+  }
+}

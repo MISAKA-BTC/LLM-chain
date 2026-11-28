@@ -1,0 +1,79 @@
+{
+  "reference": "batched-original.json",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "163143",
+    "67108864",
+    "metal-gqa",
+    "57600",
+    "1327104",
+    "--prefill-batch",
+    "4",
+    "--metal-buffer-bytes",
+    "1048576",
+    "--host-budget-bytes",
+    "2147483648",
+    "--verify-original",
+    "1",
+    "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+    "--progress-ms",
+    "100"
+  ],
+  "exit_code": 0,
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "output_ids": [
+    116037
+  ],
+  "previous_kv_io": {
+    "allocated_file_bytes_at_reservation": 1327104,
+    "batched_positions": 8,
+    "disk_reserved_bytes": 1327104,
+    "host_payload_quote_bytes": 57600,
+    "prefill_batches": 2,
+    "read_bytes": 1769472,
+    "read_pages": 144,
+    "verified_rows": 864,
+    "written_bytes": 1327104,
+    "written_pages": 648
+  },
+  "kv_io": {
+    "allocated_file_bytes_at_reservation": 1327104,
+    "batched_positions": 8,
+    "disk_reserved_bytes": 1327104,
+    "host_payload_quote_bytes": 57600,
+    "prefill_batches": 2,
+    "read_bytes": 1769472,
+    "read_pages": 144,
+    "verified_rows": 864,
+    "written_bytes": 1327104,
+    "written_pages": 216
+  },
+  "prefill_commits": [
+    {
+      "position": 0,
+      "written_pages": 0
+    },
+    {
+      "position": 4,
+      "written_pages": 72
+    },
+    {
+      "position": 8,
+      "written_pages": 144
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "reference": "one-position.json",
+  "host": "Apple M1 Max",
+  "scope": "macOS independent CPU verifier process, streamed weights and paged KV",
+  "arguments": [
+    "trace",
+    "<pinned-full-artifact>",
+    "<input-ids.json>",
+    "1",
+    "32000000",
+    "67108864",
+    "cpu",
+    "6400",
+    "147456",
+    "--host-budget-bytes",
+    "2147483648",
+    "--progress-ms",
+    "1000",
+    "--verify-original",
+    "1",
+    "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+  ],
+  "exit_code": 0,
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "process_memory": {
+    "after_execution": {
+      "lifetime_peak_physical_footprint_bytes": 53772840,
+      "physical_footprint_bytes": 53772840,
+      "resident_bytes": 71254016
+    },
+    "after_open": {
+      "lifetime_peak_physical_footprint_bytes": 24527376,
+      "physical_footprint_bytes": 24527376,
+      "resident_bytes": 37699584
+    }
+  },
+  "sampled_phases": [
+    "preflight",
+    "decision",
+    "decision",
+    "stop_readout",
+    "trace_records",
+    "merkle_seal",
+    "compare_original",
+    "result_ready"
+  ],
+  "reserved_host_peak_bytes": 1563117412
+}

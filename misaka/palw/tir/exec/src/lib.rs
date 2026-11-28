@@ -57,7 +57,12 @@ pub mod lockstep;
 pub mod node;
 pub mod params;
 pub mod plan;
+pub mod projection_process;
+#[cfg(feature = "shared-pool")]
+pub mod shared_pool;
 pub mod ranges;
+pub mod control;
+pub mod readout;
 pub mod rows;
 pub mod scalar;
 pub mod stage;

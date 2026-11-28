@@ -43,11 +43,11 @@ fn mapped_and_resident_composite_carriage_refold_refuses_before_copy_and_preserv
     assert!(set_tir_memory_reserver_v1({
         let (held, limit, calls) = (held.clone(), limit.clone(), calls.clone());
         Arc::new(move |role, class, root, bytes| {
-            assert!(matches!(role, "tir-inventory-tree" | "tir-composite-carriage"));
+            assert!(matches!(role, "tir-inventory-tree" | "tir-inventory-tile" | "tir-composite-carriage"));
             assert_ne!(class, Hash64::from_bytes([0; 64]));
             assert_ne!(root, Hash64::from_bytes([0; 64]));
             calls.lock().unwrap().push((role, bytes));
-            if role == "tir-composite-carriage" && bytes > limit.load(Ordering::SeqCst) {
+            if matches!(role, "tir-composite-carriage" | "tir-inventory-tile") && bytes > limit.load(Ordering::SeqCst) {
                 return Err("full-subtree scratch refused".into());
             }
             *held.lock().unwrap().entry(role).or_default() += bytes;
@@ -99,6 +99,34 @@ fn mapped_and_resident_composite_carriage_refold_refuses_before_copy_and_preserv
         let policy = if resident { TirResidencyPolicyV1::Bytes(1 << 20) } else { TirResidencyPolicyV1::PageCache };
         let artifact = Arc::new(TirArtifactV1::open_composite_with_residency(&ppath, &spath, &r, Some(parent_root), policy).unwrap());
         assert_eq!(!artifact.is_mapped(), resident);
+        limit.store(65535, Ordering::SeqCst);
+        let result = artifact.with_tensor_buffer(1 << 30, |_| -> Result<(), String> {
+            panic!("output started without an admitted transfer buffer")
+        });
+        assert!(result.is_err());
+        limit.store(65536, Ordering::SeqCst);
+        let result = artifact.with_tensor_buffer(1 << 30, |buf| -> Result<(), String> {
+            assert_eq!(buf.len(), 65536);
+            assert_eq!(held.lock().unwrap()["tir-inventory-tile"], 65536);
+            Err("output closed".into())
+        });
+        assert_eq!(result.unwrap_err(), "output closed");
+        assert_eq!(held.lock().unwrap()["tir-inventory-tile"], 0);
+        limit.store(u64::MAX, Ordering::SeqCst);
+        if resident {
+            let reads = artifact.residency_stats().unwrap().bytes_read;
+            limit.store(0, Ordering::SeqCst);
+            assert!(artifact.tensor_section_root(0..candidate.params.len()).is_err());
+            assert_eq!(artifact.residency_stats().unwrap().bytes_read, reads);
+            limit.store(u64::MAX, Ordering::SeqCst);
+        }
+        for range in [0..parent.params.len(), parent.params.len()..candidate.params.len(), 0..candidate.params.len()] {
+            let expected = kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_inventory_section_root_v1(
+                &candidate, range.start as u16..range.end as u16, &src,
+            ).unwrap();
+            assert_eq!(artifact.tensor_section_root(range).unwrap(), expected);
+        }
+        assert_eq!(artifact.residency_stats().map_or(0, |s| s.whole_reads), 0);
         let draws = [vec![0], vec![split], vec![0, split]];
         let before = calls.lock().unwrap().len();
         let reads = artifact.residency_stats().map_or(0, |s| s.bytes_read);

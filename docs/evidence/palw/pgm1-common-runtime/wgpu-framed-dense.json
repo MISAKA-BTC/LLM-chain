@@ -1,0 +1,192 @@
+{
+  "scope": "One trained SmolLM2-135M HEX64 attempt on M1 Max, CPU producer and wgpu Metal Panel. All records matched during independent replay and all four roots, IDs and Ticket matched the retained attempt. Other workloads shared the machine.",
+  "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+  "worker_limits": {
+    "kv_host_bytes": 16777216,
+    "kv_disk_bytes": 67108864,
+    "deadline_ms": null,
+    "retained_pool_bytes": null,
+    "rayon_num_threads": "3",
+    "record_resources": true
+  },
+  "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+  "runtime_sha256": "3f5af0590e3d4ca14729be7b03863c1c0b912636421708a46fcac880e8d28857",
+  "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+  "jobs_sha256": "646dd2a1bcff0359e54ee6018a2fb9de0ea0e44f99e4925315acbf116be97be3",
+  "records_sha256": "3e0e810b3b6eec0730ea76112d2bd9a1647829f46c662933ea29089ec34904c5",
+  "readout_sha256": "e72d3259735553af96cff429ae71eff53c75c7f6ffbaa01a649e379a5bd9ffb1",
+  "projection_helper_sha256": {
+    "panel": "bcd7e83f7b44bb85e9f308c76925cae2f7e5ff85b1ccafc8bcb952ee51566e04"
+  },
+  "producer_projection_worker": null,
+  "panel_projection_worker": {
+    "acknowledged_dispatches": 32809,
+    "adapter": {
+      "backend": "Metal",
+      "device_type": "IntegratedGpu",
+      "driver": "",
+      "name": "Apple M1 Max"
+    },
+    "elapsed_us": 398454849,
+    "host_workspace_bytes": 51380224,
+    "reply_bytes": 136138384,
+    "request_bytes": 11593955912,
+    "requests": 32809,
+    "shared_pool_capacity_bytes": null,
+    "tile_bytes": 524288
+  },
+  "attempts": [
+    {
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "input_tokens": 102,
+      "output_ids": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ],
+      "work": {
+        "codec": "hex64-work-v1",
+        "counts": [
+          102,
+          8,
+          72,
+          110
+        ],
+        "roots": [
+          "4c8fab3bf784e1627c5def0ea5e3f97944e311ce8646b7acc4257371412e2f3786d6361d09b9e431c144264ae9de5c679bd39ad3b1e62b3b7af9398db1aac5ca",
+          "68e29ccff69fb42ad90df36743e4b12d7af80dab5247f36f7cc8694524ee9925897734c290ace85d8d1704aa85d9466dcd35cc36712d8ff0df57e04a7ef19b37",
+          "47203d61f875b22e1b45c6050af08cae557499e49434408decdc73aa9db37840c069485bbd09f6d8a18853a8733fd97858e092feb77949b83c659ebc6bee5a82",
+          "608829e7f97429b91f6077d89f5cb17e071020a5f648b90dfb81c1583dec5efcb4a6faaaf6d5e56d01c61f4558d58e85fd659e33181340c8e99b21adaf3973e3"
+        ],
+        "stop": "EOS",
+        "ticket": "26d06b9e23f7edd2c7f454947183e557218a735c236520b961c1bac6c59047ed"
+      }
+    }
+  ],
+  "terminal_checks": [
+    {
+      "record": 0,
+      "stop": "EOS",
+      "answer_length": 8,
+      "opening_bytes": 1520,
+      "opening_sha256": "b93f4aacd6e45f64667600ee638b58f20c1022a43695de10105ad3566f647bb2",
+      "material_and_check_seconds": 0.029
+    }
+  ],
+  "sampled_readout": {
+    "record": 0,
+    "decision": 0,
+    "position": 101,
+    "first_lane": 0,
+    "tile_index": 5040,
+    "opening_bytes": 1807,
+    "row_evidence_bytes": 1210,
+    "opening_sha256": "304ffed56c7c17382fb157f309af2418ad5497b7f584d5996fab24256d1b0fe2",
+    "row_evidence_sha256": "65351c36d0ad9ca3cbaae303e417641316751c7da444448d83f56580d5450c0c",
+    "wrong_ticket_exit": 1,
+    "other_job_exit": null,
+    "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
+    "material_and_check_seconds": 0.032
+  },
+  "producer_seconds": 407.385,
+  "panel_seconds": 488.817,
+  "positions_per_second": {
+    "producer": {
+      "prefill": 0.2740964106822422,
+      "decode": 0.24452319779787998
+    },
+    "panel": {
+      "prefill": 0.22499459078295034,
+      "decode": 0.24970170344673917
+    }
+  },
+  "swapped_roles": {
+    "comparison": {
+      "decoder": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "jobs_sha256": "646dd2a1bcff0359e54ee6018a2fb9de0ea0e44f99e4925315acbf116be97be3",
+      "runtime_sha256": "3f5af0590e3d4ca14729be7b03863c1c0b912636421708a46fcac880e8d28857",
+      "readout_sha256": "e72d3259735553af96cff429ae71eff53c75c7f6ffbaa01a649e379a5bd9ffb1",
+      "records_sha256": "3e0e810b3b6eec0730ea76112d2bd9a1647829f46c662933ea29089ec34904c5",
+      "records": 1,
+      "roles": {
+        "producer": {
+          "cpu_worker_seconds": 407.385,
+          "wgpu_worker_seconds": 505.268,
+          "worker_speedup": 0.8062750856970954,
+          "positions_per_second_speedup": {
+            "prefill": 0.8049529303047925,
+            "decode": 0.825262811128781
+          }
+        },
+        "panel": {
+          "cpu_worker_seconds": 436.248,
+          "wgpu_worker_seconds": 488.817,
+          "worker_speedup": 0.8924566862445454,
+          "positions_per_second_speedup": {
+            "prefill": 0.8873585014592146,
+            "decode": 0.9119196786314105
+          }
+        }
+      },
+      "wgpu": {
+        "tile_bytes": 524288,
+        "shared_pool_capacity_bytes": null,
+        "host_workspace_bytes": 51380224,
+        "adapter": {
+          "backend": "Metal",
+          "device_type": "IntegratedGpu",
+          "driver": "",
+          "name": "Apple M1 Max"
+        },
+        "min_weight_bytes": 0,
+        "helper_sha256": "bcd7e83f7b44bb85e9f308c76925cae2f7e5ff85b1ccafc8bcb952ee51566e04"
+      }
+    },
+    "producer_worker": {
+      "acknowledged_dispatches": 32809,
+      "adapter": {
+        "backend": "Metal",
+        "device_type": "IntegratedGpu",
+        "driver": "",
+        "name": "Apple M1 Max"
+      },
+      "elapsed_us": 415348615,
+      "host_workspace_bytes": 51380224,
+      "reply_bytes": 136138384,
+      "request_bytes": 11593955912,
+      "requests": 32809,
+      "shared_pool_capacity_bytes": null,
+      "tile_bytes": 524288
+    },
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "opening_sha256": "b93f4aacd6e45f64667600ee638b58f20c1022a43695de10105ad3566f647bb2",
+        "material_and_check_seconds": 0.012
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "decision": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 5040,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "opening_sha256": "304ffed56c7c17382fb157f309af2418ad5497b7f584d5996fab24256d1b0fe2",
+      "row_evidence_sha256": "65351c36d0ad9ca3cbaae303e417641316751c7da444448d83f56580d5450c0c",
+      "wrong_ticket_exit": 1,
+      "other_job_exit": null,
+      "checker_sha256": "b20bea4131efbace6bdd8566e75dd4267edd0a364e4d430f52c56cd04ebf62bb",
+      "material_and_check_seconds": 0.038
+    }
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "reference": "one-position.json",
+  "ticket_hex": "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40",
+  "standalone": [
+    {
+      "arguments": [
+        "check-backend",
+        "metal",
+        "1048576"
+      ],
+      "report": {
+        "backend": "metal",
+        "checks": {
+          "gemv_i8_i16": true,
+          "l2_unit_q15": true,
+          "rms_norm_wide_q36": true,
+          "rms_unit_q24": true
+        },
+        "heap_budget_bytes": 1048576,
+        "passed": true,
+        "schema_version": 1
+      },
+      "exit_code": 0
+    },
+    {
+      "arguments": [
+        "check-backend",
+        "metal-gqa",
+        "1048576"
+      ],
+      "report": {
+        "backend": "metal-gqa",
+        "checks": {
+          "gemv_i8_i16": true,
+          "gqa_scores": true,
+          "gqa_values": true,
+          "int_exp_q24": true,
+          "l2_unit_q15": true,
+          "rms_norm_wide_q36": true,
+          "rms_unit_q24": true
+        },
+        "heap_budget_bytes": 1048576,
+        "passed": true,
+        "schema_version": 1
+      },
+      "exit_code": 0
+    },
+    {
+      "arguments": [
+        "check-backend",
+        "metal-gqa",
+        "1"
+      ],
+      "report": {
+        "backend": "metal-gqa",
+        "checks": {
+          "gemv_i8_i16": false,
+          "gqa_scores": false,
+          "gqa_values": false,
+          "int_exp_q24": false,
+          "l2_unit_q15": false,
+          "rms_norm_wide_q36": false,
+          "rms_unit_q24": false
+        },
+        "heap_budget_bytes": 1,
+        "passed": false,
+        "schema_version": 1
+      },
+      "exit_code": 1
+    }
+  ],
+  "replays": [
+    {
+      "arguments": [
+        "trace",
+        "<pinned-full-artifact>",
+        "<input-ids.json>",
+        "1",
+        "32000000",
+        "67108864",
+        "metal-gqa",
+        "6400",
+        "147456",
+        "--host-budget-bytes",
+        "2147483648",
+        "--metal-buffer-bytes",
+        "1048576",
+        "--verify-original",
+        "1",
+        "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+      ],
+      "exit_code": 0,
+      "checks": {
+        "gemv_i8_i16": true,
+        "gqa_scores": true,
+        "gqa_values": true,
+        "int_exp_q24": true,
+        "l2_unit_q15": true,
+        "rms_norm_wide_q36": true,
+        "rms_unit_q24": true
+      },
+      "metal_dispatches": 9058,
+      "metal_fallbacks": 0,
+      "output_ids": [
+        101902
+      ]
+    },
+    {
+      "arguments": [
+        "trace",
+        "<pinned-full-artifact>",
+        "<input-ids.json>",
+        "1",
+        "32000000",
+        "67108864",
+        "metal-gqa",
+        "6400",
+        "147456",
+        "--host-budget-bytes",
+        "2147483648",
+        "--metal-buffer-bytes",
+        "1",
+        "--verify-original",
+        "1",
+        "9d39b9484ce3ab6477bf1d3bc81bbe0c49fd2b55466ff73a38c4e40c97971d40"
+      ],
+      "exit_code": 0,
+      "checks": {
+        "gemv_i8_i16": false,
+        "gqa_scores": false,
+        "gqa_values": false,
+        "int_exp_q24": false,
+        "l2_unit_q15": false,
+        "rms_norm_wide_q36": false,
+        "rms_unit_q24": false
+      },
+      "metal_dispatches": 0,
+      "metal_fallbacks": 1841,
+      "output_ids": [
+        101902
+      ]
+    }
+  ]
+}

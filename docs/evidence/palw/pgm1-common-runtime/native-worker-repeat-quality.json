@@ -1,0 +1,799 @@
+{
+  "question": "2 + 2?",
+  "tokenizer": "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5",
+  "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55",
+  "native_answer": {
+    "model_class": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+    "output_ids": [
+      120348,
+      117061,
+      27186
+    ],
+    "text": "砧毅力OTO",
+    "stop": "Limit"
+  },
+  "composite_class": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+  "composite_descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+  "composite_inventory": "7ba36ffa60680c6307abcddf939861bb3bd985673c5d6fc2a35a23beb959d9317882d17272c90243733f3d64000e98e685839a2dbae37c2f4d8d89a033ee245f",
+  "composite_program_sha256": "d64eb9477933692ec9758618da72216593d59f16694f7ac2036500f248b4b99a",
+  "mapped_metal": {
+    "3": {
+      "output_ids": [
+        17,
+        488,
+        220
+      ],
+      "logits_sha256": [
+        "ba49e39dd4df5f8ef71b4441c57d0fd1fb1bc7aeac088da07ed299995b4bedb2",
+        "37c6161caac7cc7ad1d05ad76aa85eb71f893911141ed44aedd2cee711b836d3",
+        "0b44601d07db06e83bcc794df4599827e54a7ced88e8388f07bf1c33e6f7f93d"
+      ],
+      "stop": "Limit",
+      "metal_answered_calls": 223683,
+      "metal_handed_back_calls": 0,
+      "text": "2 + "
+    },
+    "8": {
+      "output_ids": [
+        17,
+        488,
+        220,
+        17,
+        284,
+        220,
+        19,
+        13
+      ],
+      "logits_sha256": [
+        "ba49e39dd4df5f8ef71b4441c57d0fd1fb1bc7aeac088da07ed299995b4bedb2",
+        "37c6161caac7cc7ad1d05ad76aa85eb71f893911141ed44aedd2cee711b836d3",
+        "0b44601d07db06e83bcc794df4599827e54a7ced88e8388f07bf1c33e6f7f93d",
+        "1b566935e318de3d1968133adfe295044b48942860b4aef9c3ec48545d92e5d3",
+        "c5e4bb7f6aaa7b07d5ec42e37adc6c39c49fec69effe4561527fe8f6c1decd5a",
+        "dc87c3cfe021492fe1c74c16c5a7658e8d62bd57010d113b7deeb79ab1e6fd8c",
+        "446e8b0f8d63ddbbd8815f7e66bd3613ce02b2effa3ed237091d7218dd374980",
+        "cbde4c7273f3fbfa8f808e3f0c8a52d2a39b0652b02a5376c0427f50aa846df5"
+      ],
+      "stop": "Limit",
+      "metal_answered_calls": 234328,
+      "metal_handed_back_calls": 0,
+      "text": "2 + 2 = 4."
+    }
+  },
+  "streamed": {
+    "metal-gqa": {
+      "weight_store": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 15372032,
+        "pinned_bytes": 15359744,
+        "projection_read_bytes": 786738708480,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "metal_heap_budget_bytes": 8388608,
+      "metal_answered_calls": 386847,
+      "maximum_rss_bytes": 127074304,
+      "peak_footprint_bytes": 98091776,
+      "wall_seconds": 345.83,
+      "report_sha256": "d2f30948828ea1d762ebb53101f8b95d3c1d46c64429f214755e4af7c5b78207"
+    },
+    "cpu": {
+      "weight_store": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 15372032,
+        "pinned_bytes": 15359744,
+        "projection_read_bytes": 786738708480,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "metal_heap_budget_bytes": null,
+      "metal_answered_calls": null,
+      "maximum_rss_bytes": 110395392,
+      "peak_footprint_bytes": 86082112,
+      "wall_seconds": 1497.77,
+      "report_sha256": "1fd7bd1d1bd4ffd4f519adffaa1f8596fef06a5af0a944172d674f143fc885bb"
+    },
+    "metal-gqa-cached": {
+      "requested_projection_cache_bytes": 134217728,
+      "weight_store": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 15372032,
+        "pinned_bytes": 15359744,
+        "projection_cache_bytes": 134217728,
+        "projection_read_bytes": 771572105216,
+        "projection_served_from_cache_bytes": 15166603264,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "metal_heap_budget_bytes": 8388608,
+      "maximum_rss_bytes": 274644992,
+      "wall_seconds": 363.46,
+      "metal_answered_calls": 386847,
+      "metal_handed_back_calls": 0,
+      "report_sha256": "abcb0867470b0f6002614f76070688104083431940371c28aa4965aeae54e387",
+      "executable_sha256": "32acf4524d3b8dff1e50b9f6cf1925a77046cc8699a03b2f63e38502b7b4c024"
+    }
+  },
+  "streamed_runtime_sha256": "ef64d6a9cce96f0546e5a413f1109ac24e4adc40e7cc70b8eb564153d5904d88",
+  "attempt": "96bfdf60c54a53ff5a56a2a13cddf8cb4ee50a623fd659d32b19231c26bf1fff",
+  "native_original": "3bf586bff67f26b6647ddf2427a35741f71622c73f189fa0c33a2faedbf81b94091a78e2d958a62ef386faf421b462eb9a7c9ab219fbda4e2b0214a806caf8e9",
+  "input_tokens": 111,
+  "refused_weight_budgets_bytes": [
+    1,
+    15372032
+  ],
+  "candidate_private_reservation_bytes": 1641000,
+  "scope": "Same native challenge and question. Only the fixed-scale 3-token result was submitted in the private trial. Timings include concurrent upper-bound QF1 replays.",
+  "one_position_composite_weight_floor": {
+    "class": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+    "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+    "input_ids": [
+      151644
+    ],
+    "output_ids": [
+      279
+    ],
+    "stop": "Limit",
+    "logits_sha256": [
+      "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+    ],
+    "candidate_adapter_bytes": 1641000,
+    "cache_limit_bytes": 268435456,
+    "metal_heap_bytes": 8388608,
+    "cpu_weight_budget_bytes": 268435456,
+    "minimum_metal_error": "Error: \"residual-tile replay completed without a Metal kernel\"",
+    "one_byte_short_error": "composite weights require at least 17013032 bytes including 1641000 adapter bytes and 12288 staging bytes; provided 17013031",
+    "observed": {
+      "minimum": {
+        "weight_store": {
+          "budget_bytes": 17013032,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_cache_bytes": 0,
+          "projection_cache_limit_bytes": 268435456,
+          "projection_read_bytes": 7568097280,
+          "projection_served_from_cache_bytes": 0,
+          "projection_tile_bytes": 12288,
+          "whole_reads": 0
+        },
+        "backend": "cpu",
+        "metal_answered_calls": null,
+        "metal_handed_back_calls": null
+      },
+      "saturated": {
+        "weight_store": {
+          "budget_bytes": 67108864,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_cache_bytes": 45912064,
+          "projection_cache_limit_bytes": 268435456,
+          "projection_read_bytes": 7522185216,
+          "projection_served_from_cache_bytes": 45912064,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        },
+        "backend": "metal-gqa",
+        "metal_answered_calls": 3645,
+        "metal_handed_back_calls": 0
+      }
+    },
+    "cpu_reference_executable_sha256": "ef64d6a9cce96f0546e5a413f1109ac24e4adc40e7cc70b8eb564153d5904d88",
+    "executable_sha256": "d57e9d9776fe30e304aeb1f7adeb9067f3ccd1cc728e30a8d515e056b0f21a27"
+  },
+  "native_deadline": {
+    "cases": {
+      "expired_before_input": {
+        "timeout_ms": 0,
+        "wall_seconds": 2.292,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: \"decoder execution deadline exceeded\""
+      },
+      "waiting_for_input": {
+        "timeout_ms": 150,
+        "wall_seconds": 0.159,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: Custom { kind: TimedOut, error: \"QF1 execution deadline exceeded\" }"
+      },
+      "mapped_inventory": {
+        "timeout_ms": 500,
+        "wall_seconds": 0.511,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: \"decoder execution deadline exceeded\""
+      },
+      "streamed_inventory": {
+        "timeout_ms": 500,
+        "wall_seconds": 0.522,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: \"<model>: decoder execution deadline exceeded\""
+      },
+      "streamed_execution": {
+        "timeout_ms": 120000,
+        "wall_seconds": 120.016,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: TirError { kind: Operand, msg: \"decoder execution deadline exceeded\" }"
+      },
+      "retry": {
+        "timeout_ms": 240000,
+        "wall_seconds": 56.057,
+        "stdout_bytes": 1310,
+        "diagnostic": ""
+      }
+    },
+    "output_ids": [
+      279
+    ],
+    "logits_sha256": [
+      "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+    ],
+    "stop": "Limit",
+    "metal_answered_calls": 3645,
+    "same_job_metal_retry": {
+      "timeout_ms": 900000,
+      "wall_seconds": 668.03,
+      "input_tokens": 111,
+      "output_ids": [
+        17,
+        488,
+        220
+      ],
+      "logits_sha256": [
+        "ba49e39dd4df5f8ef71b4441c57d0fd1fb1bc7aeac088da07ed299995b4bedb2",
+        "37c6161caac7cc7ad1d05ad76aa85eb71f893911141ed44aedd2cee711b836d3",
+        "0b44601d07db06e83bcc794df4599827e54a7ced88e8388f07bf1c33e6f7f93d"
+      ],
+      "stop": "Limit",
+      "equal_to_prior_streamed_cpu_and_metal": [
+        "class",
+        "parent",
+        "descriptor",
+        "inventory",
+        "adapter_root",
+        "program_sha256",
+        "input_ids",
+        "output_ids",
+        "logits_sha256",
+        "stop"
+      ],
+      "weight_store": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 17013032,
+        "pinned_bytes": 15359744,
+        "projection_read_bytes": 786738708480,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "metal_answered_calls": 386847,
+      "metal_handed_back_calls": 0,
+      "report_sha256": "606c23fd35e1299a7223c5b5dd6a0448f49fc86e570c75dafb97690ee2a24c0d",
+      "executable_sha256": "fd3ba52900bdd15ea9078a056d8a8e7631346b12ce06ae91f6e5141a15080a80"
+    },
+    "quality_suite_retry": {
+      "case": "0-addition-0.report",
+      "native_timeout_ms": 200,
+      "supervisor_timeout_seconds": 600,
+      "timeout_process_seconds": 0.7039722499903291,
+      "retry_process_seconds": 215.93401579200872,
+      "retained_reports": 8,
+      "restored_suite_cases": 9,
+      "replayed_sha256": "4f48652fb0294302eb59dc998fe4e87888fd38186409dc696e3c4653fe2808de",
+      "timeout_stdout_bytes": 0,
+      "retry_native_timeout_ms": 550000
+    }
+  },
+  "linked_artifact_loading": {
+    "unix_fifo_rejected_seconds": 2.497,
+    "partial_report_bytes": 0,
+    "linked_parent_and_section_seconds": 70.246,
+    "cpu_reference_equal_fields": [
+      "class",
+      "descriptor",
+      "parent",
+      "adapter_root",
+      "inventory",
+      "input_ids",
+      "output_ids",
+      "logits_sha256",
+      "stop"
+    ],
+    "logits_sha256": [
+      "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+    ],
+    "output_ids": [
+      279
+    ],
+    "metal_answered_calls": 3645,
+    "weight_store": {
+      "budget_bytes": 268435456,
+      "floor_bytes": 17013032,
+      "pinned_bytes": 15359744,
+      "projection_read_bytes": 7568097280,
+      "projection_tile_bytes": 4194304,
+      "whole_reads": 0
+    },
+    "report_sha256": "3ac41c5e9ee93780a27183b087934909453e2fcf767cabf48505b962a03efff7",
+    "input_tokens": 1,
+    "decode_limit": 1,
+    "metal_heap_bytes": 8388608
+  },
+  "required_section_preflight": {
+    "tested_commands": [
+      "replay-tiles",
+      "full-tiles",
+      "export-tiles"
+    ],
+    "section_errors": {
+      "unavailable-section": "No such file",
+      "wrong-format": "PALWTIRS",
+      "partial-header": "container header",
+      "fifo": "regular file",
+      "other-parent-section": "different QF1 parent inventory"
+    },
+    "cases": 15,
+    "failed_before_opening_unavailable_parent": true,
+    "error_stdout_bytes": 0,
+    "successful_metal_report_sha256": "3ac41c5e9ee93780a27183b087934909453e2fcf767cabf48505b962a03efff7"
+  },
+  "phase_measurement": {
+    "common_fields": [
+      "class",
+      "descriptor",
+      "inventory",
+      "parent",
+      "program_sha256",
+      "input_ids",
+      "output_ids",
+      "stop",
+      "logits_sha256"
+    ],
+    "input_ids": [
+      151644,
+      8948,
+      198
+    ],
+    "output_ids": [
+      151644,
+      271
+    ],
+    "stop": "Limit",
+    "logits_sha256": [
+      "572468989a9be94adaac31ee99bda66c99e0074396e7524424e4773194805b9d",
+      "a2f1e5f7b6965942e9e332e788ca5bb5177ca38e424376a7e9ad1bcc26b3864a"
+    ],
+    "weight_budget_bytes": 268435456,
+    "metal_heap_bytes": 8388608,
+    "reports": {
+      "metal": {
+        "wall_seconds": 63.283,
+        "report_sha256": "2217f7456ac7acbeba10ec60cd7d06ee6630ecec9b58450abcf3ba5c1c552ac3",
+        "measurement": {
+          "decision_positions": 2,
+          "decisions_us": 5896226,
+          "metal_device_memory": {
+            "allocated_bytes": 393216,
+            "recommended_working_set_bytes": 26800603136,
+            "sampled_peak_bytes": 4587520,
+            "samples": 56
+          },
+          "open_and_prepare_us": 49326505,
+          "prefill_positions": 2,
+          "prefill_us": 5588360,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 89146088,
+            "physical_footprint_bytes": 87278336,
+            "resident_bytes": 108986368,
+            "storage_read_bytes": 1236992,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        }
+      },
+      "cpu": {
+        "wall_seconds": 107.897,
+        "report_sha256": "27a571585cfaad7e61a69a3d4474f2c5b84f9922e9829bfb189e43e53b4ae5d8",
+        "measurement": {
+          "decision_positions": 2,
+          "decisions_us": 29903571,
+          "metal_device_memory": null,
+          "open_and_prepare_us": 49557496,
+          "prefill_positions": 2,
+          "prefill_us": 28422041,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 64832016,
+            "physical_footprint_bytes": 64832016,
+            "resident_bytes": 82395136,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        }
+      },
+      "control": {
+        "wall_seconds": 221.902,
+        "report_sha256": "1a57102c8a9024b7338955f9ee4db0ef9d2007391b9d101967a7aaa27363097e"
+      }
+    },
+    "measured_cpu_matches_complete_previous_cpu_report_without_measurement": true,
+    "device": "Apple M1 Max",
+    "schedule": "Concurrent with two upper-bound Panel replays and the nine-case CPU quality run; OS page cache was not flushed.",
+    "measured_executable_sha256": "8e15f8de994068f6d0df028c16ade9acf1625a9e882a2b3c12d6740faaff34d5",
+    "control_executable_sha256": "3d2f2c6585e9a6e759e2d27c9b9437e15e6c0c9e18c75cfe18fe17d0f8230e48"
+  },
+  "cpu_hex64_addition": {
+    "class": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+    "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+    "output_ids": [
+      11613,
+      5519,
+      2326,
+      374,
+      4236,
+      13,
+      151645
+    ],
+    "logits_sha256": [
+      "8b1673d36cc4702349fd238e4f98babef20980bfce1742af3ae8b22870ec6e12",
+      "79c8899ab8d7e5754183fabfad2584a7d328cb420df527a0d897c6ec79ac3e8f",
+      "de1c01004f8f3e2f87841be0090beadc8b0f58dd8669b60b7762375cb4b99f48",
+      "269e3e990345bc939b4103153d96195b447011e74c0516b0408e61a7caa5f589",
+      "9009d8dc72a906c3f2d1cc5dc305d68df12bdf6aa0b97827a382101fbf6e8a2b",
+      "c8e923f4aee17c64dd3add2570b3d1c5c3038f888773f7e08f1957923625efbb",
+      "ac077c8df423e9285179720b9ad45d54af4eeb6f1cf9d097bdfdb93388268bd5"
+    ],
+    "stop": "Eos",
+    "weight_store": {
+      "budget_bytes": 268435456,
+      "floor_bytes": 15372032,
+      "pinned_bytes": 15359744,
+      "projection_read_bytes": 823956865024,
+      "projection_tile_bytes": 4194304,
+      "whole_reads": 0
+    },
+    "input_tokens": 112,
+    "answer": "Two plus three is five.",
+    "variant": 0,
+    "report_sha256": "d3c2b6848fe98ec5dc9894467f5411b99db7695d087aae439f7f34bf5a18aa7b",
+    "metal_report_sha256": "564f7c27a6af107d26eca6523846f0429652390654722f01ec102d4e9372dbec",
+    "executable_sha256": "ef64d6a9cce96f0546e5a413f1109ac24e4adc40e7cc70b8eb564153d5904d88"
+  },
+  "shared_parent_jobs": {
+    "wall_seconds": 102.009,
+    "weight_budget_bytes": 268435456,
+    "metal_heap_bytes": 8388608,
+    "jobs": [
+      {
+        "input_ids": [
+          151644,
+          8948,
+          198
+        ],
+        "output_ids": [
+          151644
+        ],
+        "logits_sha256": [
+          "572468989a9be94adaac31ee99bda66c99e0074396e7524424e4773194805b9d"
+        ],
+        "stop": "Limit",
+        "measurement": {
+          "decision_positions": 1,
+          "decisions_us": 4470916,
+          "metal_device_memory": {
+            "allocated_bytes": 393216,
+            "recommended_working_set_bytes": 26800603136,
+            "sampled_peak_bytes": 4587520,
+            "samples": 42
+          },
+          "open_and_prepare_us": 55851482,
+          "prefill_positions": 2,
+          "prefill_us": 8633427,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 83297000,
+            "physical_footprint_bytes": 83297000,
+            "resident_bytes": 104759296,
+            "storage_read_bytes": 1318912,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        },
+        "metal_answered_calls": 10341,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 21459632128,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      },
+      {
+        "input_ids": [
+          151644
+        ],
+        "output_ids": [
+          279
+        ],
+        "logits_sha256": [
+          "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+        ],
+        "stop": "Limit",
+        "measurement": {
+          "decision_positions": 1,
+          "decisions_us": 4368590,
+          "metal_device_memory": {
+            "allocated_bytes": 393216,
+            "recommended_working_set_bytes": 26800603136,
+            "sampled_peak_bytes": 4587520,
+            "samples": 57
+          },
+          "open_and_prepare_us": 14585,
+          "prefill_positions": 0,
+          "prefill_us": 5,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 89621248,
+            "physical_footprint_bytes": 89424640,
+            "resident_bytes": 111247360,
+            "storage_read_bytes": 1318912,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        },
+        "metal_answered_calls": 3645,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 7568097280,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      },
+      {
+        "input_ids": [
+          151644,
+          8948,
+          198
+        ],
+        "output_ids": [
+          151644
+        ],
+        "logits_sha256": [
+          "572468989a9be94adaac31ee99bda66c99e0074396e7524424e4773194805b9d"
+        ],
+        "stop": "Limit",
+        "measurement": {
+          "decision_positions": 1,
+          "decisions_us": 10248000,
+          "metal_device_memory": {
+            "allocated_bytes": 393216,
+            "recommended_working_set_bytes": 26800603136,
+            "sampled_peak_bytes": 4587520,
+            "samples": 99
+          },
+          "open_and_prepare_us": 13927,
+          "prefill_positions": 2,
+          "prefill_us": 15932399,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 93995776,
+            "physical_footprint_bytes": 78004968,
+            "resident_bytes": 113819648,
+            "storage_read_bytes": 1318912,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        },
+        "metal_answered_calls": 10341,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 21459632128,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      }
+    ],
+    "failure_on_second_input": {
+      "completed_reports": 1,
+      "wall_seconds": 78.13,
+      "first_report_equal_to_solo": true
+    },
+    "executable_sha256": "3fce0185ceba34d7fc10836d05820a2857b742af415c4187bcbb45651a2a1c30",
+    "cpu_deadline_while_waiting_for_third_input": {
+      "timeout_ms": 210000,
+      "reported_seconds": [
+        107.094,
+        127.318
+      ],
+      "exit_seconds": 210.016,
+      "reports_equal": true,
+      "stdout_after_second_report_bytes": 0,
+      "error": "deadline exceeded",
+      "logits_sha256": [
+        "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+      ]
+    }
+  },
+  "unfused_cpu_scalar_projections": {
+    "weight_budget_bytes": 268435456,
+    "jobs": [
+      {
+        "input_ids": [
+          151644
+        ],
+        "output_ids": [
+          279
+        ],
+        "logits_sha256": [
+          "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+        ],
+        "stop": "Limit",
+        "scalar_projection_calls": 1841,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 7568097280,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        },
+        "measurement": {
+          "decision_positions": 1,
+          "decisions_us": 74382887,
+          "metal_device_memory": null,
+          "open_and_prepare_us": 50677339,
+          "prefill_positions": 0,
+          "prefill_us": 10,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 60883496,
+            "physical_footprint_bytes": 60883496,
+            "resident_bytes": 78102528,
+            "storage_read_bytes": 1251971072,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 1251934208,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            }
+          }
+        },
+        "elapsed_seconds": 125.076,
+        "metal_answered_calls": 3645
+      },
+      {
+        "input_ids": [
+          151644,
+          8948,
+          198
+        ],
+        "output_ids": [
+          151644
+        ],
+        "logits_sha256": [
+          "572468989a9be94adaac31ee99bda66c99e0074396e7524424e4773194805b9d"
+        ],
+        "stop": "Limit",
+        "scalar_projection_calls": 5225,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 21459632128,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        },
+        "measurement": {
+          "decision_positions": 1,
+          "decisions_us": 124807621,
+          "metal_device_memory": null,
+          "open_and_prepare_us": 13703,
+          "prefill_positions": 2,
+          "prefill_us": 188256775,
+          "process_memory": {
+            "lifetime_peak_physical_footprint_bytes": 63046184,
+            "physical_footprint_bytes": 60441128,
+            "resident_bytes": 73695232,
+            "storage_read_bytes": 3998732288,
+            "storage_write_bytes": 0,
+            "system_memory_pressure_level": 1
+          },
+          "process_storage_io": {
+            "decisions": {
+              "read_bytes": 494288896,
+              "write_bytes": 0
+            },
+            "open_and_prepare": {
+              "read_bytes": 0,
+              "write_bytes": 0
+            },
+            "prefill": {
+              "read_bytes": 2252468224,
+              "write_bytes": 0
+            }
+          }
+        },
+        "elapsed_seconds": 438.16,
+        "metal_answered_calls": 10341
+      }
+    ],
+    "executable_sha256": "f7654c58723b0f160866d339930813291b62e1302cd834ae83175f5b5d0b6f08"
+  }
+}

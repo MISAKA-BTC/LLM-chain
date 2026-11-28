@@ -16,13 +16,65 @@ use std::borrow::Cow;
 
 use kaspa_consensus_core::Hash64;
 use kaspa_consensus_core::palw_artifact::{
-    PalwArtifactMultiproofV1, PalwArtifactOpeningV1, PalwArtifactOperandV1, artifact_leaf_parts_v1, artifact_node_v1,
+    PalwArtifactMultiproofV1, PalwArtifactOpeningV1, PalwArtifactOperandV1, artifact_leaf_parts_v1, artifact_leaf_v1, artifact_node_v1,
 };
 use kaspa_consensus_core::palw_tir_artifact_v1::{PalwTirTensorSourceV1, palw_tir_tensor_bytes_v1};
 use kaspa_consensus_core::palw_tir_court_v1::PalwTirInventoryIndexV1;
 use misaka_palw_tir::TirProgramV1;
 
 use crate::params::TirParams;
+
+/// Expand a locally generated shared path into the existing one-leaf opening format.
+pub(super) fn individual_openings(combined: PalwArtifactMultiproofV1) -> Result<Vec<(u32, PalwArtifactMultiproofV1)>, &'static str> {
+    if combined.opened.len() == 1 {
+        return Ok(vec![(combined.opened[0].0, combined)]);
+    }
+    // Expand shared branches once. Each exported path keeps its original single-tile wire format.
+    let mut paths: Vec<Vec<Hash64>> = vec![Vec::new(); combined.opened.len()];
+    let mut siblings = combined.siblings.into_iter();
+    let mut width = combined.leaf_count;
+    // A branch covers a contiguous range in the sorted draw, including across odd promotions.
+    let mut branches: Vec<_> =
+        combined.opened.iter().enumerate().map(|(i, (index, operand))| (*index, artifact_leaf_v1(operand), i..i + 1)).collect();
+    while width > 1 {
+        let mut parents = Vec::with_capacity(branches.len());
+        let mut nodes = branches.into_iter().peekable();
+        while let Some((index, hash, mut range)) = nodes.next() {
+            let partner = index ^ 1;
+            let parent = if partner >= width {
+                hash
+            } else {
+                let paired = nodes.next_if(|(next, _, _)| *next == partner);
+                let other = match &paired {
+                    Some((_, other, _)) => *other,
+                    None => siblings.next().ok_or_else(|| "missing shared artifact sibling")?,
+                };
+                for path in &mut paths[range.clone()] {
+                    path.push(other);
+                }
+                if let Some((_, _, other_range)) = paired {
+                    range.end = other_range.end;
+                    for path in &mut paths[other_range] {
+                        path.push(hash);
+                    }
+                }
+                if index.is_multiple_of(2) { artifact_node_v1(&hash, &other) } else { artifact_node_v1(&other, &hash) }
+            };
+            parents.push((index / 2, parent, range));
+        }
+        branches = parents;
+        width = width.div_ceil(2);
+    }
+    let openings: Vec<_> = combined
+        .opened
+        .into_iter()
+        .zip(paths)
+        .map(|((index, operand), siblings)| {
+            (index, PalwArtifactMultiproofV1 { leaf_count: combined.leaf_count, opened: vec![(index, operand)], siblings })
+        })
+        .collect();
+    Ok(openings)
+}
 
 /// Every level of an IR class's inventory tree, leaves first.
 pub struct TirInventoryTreeV1 {

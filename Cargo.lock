@@ -6622,6 +6622,7 @@ dependencies = [
  "sha2 0.10.8",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -6674,6 +6675,7 @@ version = "1.1.0"
 dependencies = [
  "blake2b_simd",
  "borsh",
+ "libc",
  "misaka-palw-tir",
  "serde_json",
  "sha2 0.10.8",
@@ -6709,6 +6711,7 @@ dependencies = [
  "rand_chacha 0.3.1",
  "rayon",
  "rocksdb",
+ "rustix",
  "serde_json",
  "tempfile",
 ]
@@ -6719,6 +6722,8 @@ version = "1.1.0"
 dependencies = [
  "blake2b_simd",
  "clap 4.5.51",
+ "ctrlc",
+ "libc",
  "libm",
  "misaka-palw-tir",
  "misaka-palw-tir-artifact",
@@ -6730,6 +6735,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.8",
+ "tempfile",
  "thiserror 1.0.64",
 ]
 

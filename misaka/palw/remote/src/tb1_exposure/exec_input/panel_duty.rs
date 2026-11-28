@@ -372,6 +372,54 @@ impl LocalReplayDraw {
         Ok(replay_message(&self.duty, actor))
     }
 
+    /// Prepare a full replay in the verifier's own worker process. The draw
+    /// and published Original supply the expectations before the child starts.
+    pub fn published_worker_command(
+        &self,
+        native: &dyn ConsensusApi,
+        input: &DerivedExecInput<'_>,
+        key: &MLDSA65VerificationKey,
+        paths: &Qf1WorkerPaths<'_>,
+        input_json: &std::path::Path,
+    ) -> io::Result<std::process::Command> {
+        self.message(key)?;
+        self.live(native)?;
+        let (body, owner) = read_published_qf1_original(native, self.receipt)?;
+        if input.read_qf1_original(native, self.receipt, &body, &owner)? != self.original {
+            return Err(invalid("different PANEL Original"));
+        }
+        let mut command = input.qf1_worker_command(native, paths, input_json)?;
+        command.arg("--verify-original").arg(body.counts[1].to_string()).arg(faster_hex::hex_string(&body.ticket))
+            .arg("--verify-trace-count").arg(body.counts[3].to_string());
+        self.live(native)?;
+        Ok(command)
+    }
+
+    /// Re-execute the assigned Original in the verifier's configured process.
+    /// Only the parent checks native authority and releases the signing message.
+    pub fn replay_published_worker_message(
+        &self,
+        native: &dyn ConsensusApi,
+        input: &DerivedExecInput<'_>,
+        key: &MLDSA65VerificationKey,
+        paths: &Qf1WorkerPaths<'_>,
+        deadline: std::time::Instant,
+    ) -> io::Result<[u8; 64]> {
+        let mut tokens = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(tokens.as_file_mut(), input.tokens())?;
+        let command = self.published_worker_command(native, input, key, paths, tokens.path())?;
+        let replay = worker::replay_body(command, deadline)?;
+        let (body, owner) = read_published_qf1_original(native, self.receipt)?;
+        if replay != body || input.read_qf1_original(native, self.receipt, &body, &owner)? != self.original {
+            return Err(invalid("worker replay differs from published PANEL Original"));
+        }
+        self.live(native)?;
+        if std::time::Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.message(key)
+    }
+
     /// Read the assigned Original from its source block, then independently
     /// rerun the complete execution before producing the replay message.
     pub fn replay_published_message(
@@ -403,7 +451,11 @@ impl LocalReplayDraw {
             return Err(invalid("different PANEL Original"));
         }
         let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
-        let replay = input.replay_qf1_original(native, instance, len, None).map_err(io::Error::other)?;
+        let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation {
+            ticket: body.ticket,
+            trace_count: Some(body.counts[3]),
+        };
+        let replay = input.replay_qf1_with_expectation(native, instance, len, None, Some(expected)).map_err(io::Error::other)?;
         replay.verify(native, body, owner)?;
         self.live(native)?;
         Ok(msg)
@@ -520,7 +572,7 @@ impl LocalReplayDraw {
     pub fn unverified_expiry_marker(&self, native: &dyn ConsensusApi, boundary: Hash64, scan_limit: usize) -> io::Result<[u8; 64]> {
         let (daa, tip) = self.branch(native)?;
         if daa < self.deadline {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(Tb1HistoryError::WindowNotOpen { daa, deadline: self.deadline }.into());
         }
         let parent = |block| native.get_ghostdag_data(block).map(|v| v.selected_parent).map_err(io::Error::other);
         let score = |block| native.get_header(block).map(|h| h.daa_score).map_err(io::Error::other);
@@ -532,17 +584,16 @@ impl LocalReplayDraw {
         {
             return Err(invalid("wrong local PANEL deadline boundary"));
         }
-        let mut remaining = scan_limit;
+        let mut budget = HistoryScanBudget::new("panel_deadline", tip, scan_limit);
         while cursor != self.certificate {
-            remaining =
-                remaining.checked_sub(1).ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "deadline scan budget exhausted"))?;
+            budget.visit(cursor)?;
             if native.palw_coinbase_commitment(cursor).map_err(io::Error::other)?.is_some() {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("unresolved timely PANEL commitment at {cursor}")));
+                return Err(Tb1HistoryError::UnresolvedCommitment { block: cursor }.into());
             }
             cursor = parent(cursor)?;
         }
         if self.branch(native)?.1 != tip {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(Tb1HistoryError::ViewChanged { parent: tip }.into());
         }
         Ok(Sha3_512::new()
             .chain_update(b"MISAKA/private/TB1/PANEL/unverified-expiry/v1")
@@ -572,7 +623,7 @@ impl LocalReplayDraw {
             return Err(invalid("unverified expiry outside committed PANEL history"));
         }
         if self.branch(native)?.1 != tip {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(Tb1HistoryError::ViewChanged { parent: tip }.into());
         }
         Ok(())
     }

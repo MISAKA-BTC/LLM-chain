@@ -1,0 +1,54 @@
+{
+  "reference": "batched-original.json",
+  "config": "docs/design/palw/tir/examples/pgm1-runtime.toml",
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    40,
+    1097,
+    374,
+    264,
+    13,
+    151645
+  ],
+  "output_ids": [
+    116037
+  ],
+  "retained_budget_bytes": 45822336,
+  "configured_retention": {
+    "fits_configured_budgets": true,
+    "host_budget_bytes": 2147483648,
+    "host_shortfall_bytes": 0,
+    "kv_disk_shortfall_bytes": 0,
+    "kv_host_shortfall_bytes": 0,
+    "kv_ssd_spill": true,
+    "retained_process_host_bytes": 1576992548
+  },
+  "observed_host_peak_bytes": 1576992548,
+  "kv_spill_budgets": {
+    "disk_bytes": 2097152,
+    "host_payload_bytes": 1048576
+  },
+  "ticket_hex": "57fd6772a7eda8449f13c65690a49e6cc27dd12943db0d3d9c8642c9b4387969",
+  "exit_code": 0,
+  "invalid_cases_rejected_before_model_open": [
+    "unknown",
+    "duplicate",
+    "zero",
+    "overflow",
+    "unpaired_kv",
+    "cpu_device",
+    "bad_schema",
+    "overlapping_flag"
+  ],
+  "cpu_without_spill": {
+    "fits_configured_budgets": false,
+    "host_budget_bytes": 67108864,
+    "host_shortfall_bytes": 41278911588,
+    "kv_disk_shortfall_bytes": null,
+    "kv_host_shortfall_bytes": null,
+    "kv_ssd_spill": false,
+    "retained_process_host_bytes": 41346020452
+  }
+}

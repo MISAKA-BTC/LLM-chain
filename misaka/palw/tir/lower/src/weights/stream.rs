@@ -13,7 +13,7 @@
 //! `PerLayer`), a column slice (rows pass through), a stack of streamable values (experts), an
 //! element-wise map, and a reshape that keeps the last axis. Not streamable — a transpose (the
 //! output's rows are the input's columns), a quantised weight (its integers are unpacked whole,
-//! `crate::prequant`), a reshape that changes the columns, a slice of a middle axis — and then the
+//! `crate::prequant`), a reshape that changes the columns — and then the
 //! caller loads the param whole, as it always did.
 
 use super::{MapFn, Resolver, Src, Tensor, expand, src_shape};
@@ -24,15 +24,49 @@ use std::ops::Range;
 /// `(rows, cols)` of `src`'s value, every axis but the last flattened into rows — or `None` when
 /// the value cannot be produced by row ranges (see the module docs).
 pub fn src_row_space(src: &Src, r: &Resolver, layer: Option<usize>, vars: &BTreeMap<char, usize>) -> Result<Option<(usize, usize)>> {
+    Ok(prepare_rows(src, r, layer, vars)?.map(|s| s.space()))
+}
+
+/// Header geometry for one immutable expression, checkpoint and layer.
+pub(crate) struct RowGeometry {
+    pub(crate) shape: Vec<usize>,
+    total: usize,
+    cols: usize,
+}
+
+pub(crate) fn prepare_rows(
+    src: &Src,
+    r: &Resolver,
+    layer: Option<usize>,
+    vars: &BTreeMap<char, usize>,
+) -> Result<Option<RowGeometry>> {
     let shape = src_shape(src, r, layer, vars)?;
-    if shape.len() < 2 {
+    if shape.len() < 2 || !streamable(src, r, layer, vars)? {
         return Ok(None);
     }
-    if !streamable(src, r, layer, vars)? {
-        return Ok(None);
+    let (&cols, lead) = shape.split_last().expect("rank ≥ 2");
+    let total = lead.iter().try_fold(1usize, |n, &v| n.checked_mul(v)).ok_or_else(|| LowerError::weights("row count overflow"))?;
+    Ok(Some(RowGeometry { shape, total, cols }))
+}
+
+impl RowGeometry {
+    pub(crate) fn space(&self) -> (usize, usize) {
+        (self.total, self.cols)
     }
-    let (cols, lead) = shape.split_last().expect("rank ≥ 2");
-    Ok(Some((lead.iter().product(), *cols)))
+
+    pub(crate) fn read(
+        &self,
+        src: &Src,
+        r: &Resolver,
+        layer: Option<usize>,
+        vars: &BTreeMap<char, usize>,
+        rows: Range<usize>,
+    ) -> Result<Tensor> {
+        if rows.start > rows.end || rows.end > self.total {
+            return Err(LowerError::weights(format!("rows {rows:?} of a value of {} rows (shape {:?})", self.total, self.shape)));
+        }
+        rows_of(src, r, layer, vars, rows, self.cols)
+    }
 }
 
 /// Whether the expression's structure can be evaluated by row ranges (its value has rank ≥ 2 and
@@ -42,7 +76,7 @@ fn streamable(src: &Src, r: &Resolver, layer: Option<usize>, vars: &BTreeMap<cha
         Src::Tensor(_) => true,
         Src::Take { src: inner, axis, .. } => {
             let ishape = src_shape(inner, r, layer, vars)?;
-            ishape.len() >= 2 && (*axis == 0 || *axis == ishape.len() - 1) && streamable(inner, r, layer, vars)?
+            ishape.len() >= 2 && *axis < ishape.len() && streamable(inner, r, layer, vars)?
         }
         Src::Transpose(_) | Src::Quant { .. } | Src::Combine { .. } => false,
         Src::Stack { src: inner, var, .. } => {
@@ -73,16 +107,9 @@ pub fn eval_src_rows(
     vars: &BTreeMap<char, usize>,
     rows: Range<usize>,
 ) -> Result<Tensor> {
-    let shape = src_shape(src, r, layer, vars)?;
-    if !streamable(src, r, layer, vars)? || shape.len() < 2 {
-        return Err(LowerError::eval(format!("{src:?} cannot be evaluated by row ranges")));
-    }
-    let cols = *shape.last().expect("rank ≥ 2");
-    let total: usize = shape[..shape.len() - 1].iter().product();
-    if rows.start > rows.end || rows.end > total {
-        return Err(LowerError::weights(format!("rows {rows:?} of a value of {total} rows (shape {shape:?})")));
-    }
-    rows_of(src, r, layer, vars, rows, cols)
+    let geometry =
+        prepare_rows(src, r, layer, vars)?.ok_or_else(|| LowerError::eval(format!("{src:?} cannot be evaluated by row ranges")))?;
+    geometry.read(src, r, layer, vars, rows)
 }
 
 fn rows_of(
@@ -119,21 +146,26 @@ fn rows_of(
                 }
                 return Ok(Tensor::new(vec![rows.len(), idx.len()], data));
             }
-            // Axis 0: output row `k` is inner row `idx[k / per] · per + k % per`.
-            let per: usize = ishape[1..ishape.len() - 1].iter().product();
-            let n0 = ishape[0];
-            if let Some(bad) = idx.iter().find(|i| **i >= n0) {
-                return Err(LowerError::weights(format!("take index {bad} ≥ axis length {n0} (shape {ishape:?})")));
+            // Prefix axes identify an outer group (e.g. the expert); each selected
+            // slice contains all the trailing rows before the column axis.
+            let per: usize = ishape[axis + 1..ishape.len() - 1].iter().product();
+            let axis_size = ishape[*axis];
+            if let Some(bad) = idx.iter().find(|i| **i >= axis_size) {
+                return Err(LowerError::weights(format!("take index {bad} ≥ axis length {axis_size} (shape {ishape:?})")));
             }
             let mut data = Vec::with_capacity(rows.len() * cols);
+            let inner_row = |k: usize| {
+                let slice = k / per;
+                (slice / idx.len() * axis_size + idx[slice % idx.len()]) * per + k % per
+            };
             let mut k = rows.start;
             while k < rows.end {
                 // The longest run of consecutive inner rows starting at output row `k`.
-                let start = idx[k / per] * per + k % per;
+                let start = inner_row(k);
                 let mut len = 1;
                 while k + len < rows.end {
                     let nk = k + len;
-                    if idx[nk / per] * per + nk % per == start + len {
+                    if inner_row(nk) == start + len {
                         len += 1;
                     } else {
                         break;

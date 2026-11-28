@@ -1,0 +1,230 @@
+{
+  "platform": "Apple M1 Max",
+  "rayon_threads": 3,
+  "concurrent_qf1_workloads": true,
+  "kv_host_budget_bytes": 16777216,
+  "kv_disk_budget_bytes": 67108864,
+  "metal_buffer_bytes": 8388608,
+  "paged_weight_budget_bytes": {
+    "dense": 100663296,
+    "moe": 96164864
+  },
+  "checks": [
+    "SIGKILL after persisting decision 4, no published result",
+    "New worker restored all four decision IDs and rows and completed decisions 5 through 8",
+    "Exact records including trace positions, roots, stop and ticket equal prior uninterrupted run",
+    "Readout bytes match uninterrupted reference; independent work codec verified",
+    "Second run on opposite backend resumed after decision 4, saved decision 7 and completed with matching records"
+  ],
+  "same_backend_runs": [
+    {
+      "family": "dense",
+      "role": "producer",
+      "saved_decisions": 4,
+      "killed_exit": -9,
+      "checkpoint_bytes": 2442844,
+      "save_and_kill_seconds": 44.451,
+      "retry_seconds": 3.308,
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "file_kv": {
+        "allocated_file_bytes": 2514944,
+        "checksum_bytes": 209280,
+        "file_bytes": 2511360,
+        "host_payload_bytes": 292992,
+        "read_bytes": 9815040,
+        "verified_rows": 25560,
+        "written_bytes": 2511360
+      },
+      "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+      "backend": "cpu",
+      "input_tokens": 102,
+      "generated": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ],
+      "decoder_digest": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "roots": [
+        "2e68af746f8bbb5d3c588ba3514abc911806f6f8cfb58d1b77f368a4b86abe5e669e432eaedab7975da33d51377a7b415ca007b79e2b65c01935177a4c73961a",
+        "5581579de8d81a1a5f17a5ba96bb45ae979e24b36e5c09d0010c5e562197aa4815dd3621e43dc6394a789996de106e2b64c133160de4c6ddcb05b4f5205b5d7a",
+        "96db939d33831ce47923ab90c8edf23c216307e003e8455de24ec948c85649b802310184830a6679fdcae78a3c5d7fbff095df11c00d3cdef9d4feb46aef82a6",
+        "55425bcbefb54f0d6a381f79d226a7b97e2cfc9e2dc0d5cc221bc48f8ed63a6ac71286616b012faa6f5bcc220183e53f2ad7b89748a63adb4bb9bc3d171bdf42"
+      ]
+    },
+    {
+      "family": "dense",
+      "role": "panel",
+      "saved_decisions": 4,
+      "killed_exit": -9,
+      "checkpoint_bytes": 2442844,
+      "save_and_kill_seconds": 32.827,
+      "retry_seconds": 3.048,
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb",
+      "file_kv": {
+        "allocated_file_bytes": 2514944,
+        "checksum_bytes": 209280,
+        "file_bytes": 2511360,
+        "host_payload_bytes": 292992,
+        "read_bytes": 9815040,
+        "verified_rows": 25560,
+        "written_bytes": 2511360
+      },
+      "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+      "backend": "metal",
+      "input_tokens": 102,
+      "generated": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ],
+      "decoder_digest": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+      "roots": [
+        "2e68af746f8bbb5d3c588ba3514abc911806f6f8cfb58d1b77f368a4b86abe5e669e432eaedab7975da33d51377a7b415ca007b79e2b65c01935177a4c73961a",
+        "5581579de8d81a1a5f17a5ba96bb45ae979e24b36e5c09d0010c5e562197aa4815dd3621e43dc6394a789996de106e2b64c133160de4c6ddcb05b4f5205b5d7a",
+        "96db939d33831ce47923ab90c8edf23c216307e003e8455de24ec948c85649b802310184830a6679fdcae78a3c5d7fbff095df11c00d3cdef9d4feb46aef82a6",
+        "55425bcbefb54f0d6a381f79d226a7b97e2cfc9e2dc0d5cc221bc48f8ed63a6ac71286616b012faa6f5bcc220183e53f2ad7b89748a63adb4bb9bc3d171bdf42"
+      ]
+    },
+    {
+      "family": "moe",
+      "role": "producer",
+      "saved_decisions": 4,
+      "killed_exit": -9,
+      "checkpoint_bytes": 881972,
+      "save_and_kill_seconds": 22.053,
+      "retry_seconds": 3.477,
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "file_kv": {
+        "allocated_file_bytes": 901120,
+        "checksum_bytes": 45056,
+        "file_bytes": 901120,
+        "host_payload_bytes": 157696,
+        "read_bytes": 3502080,
+        "verified_rows": 5472,
+        "written_bytes": 901120
+      },
+      "readout_sha256": "b0b004c30f65d1fafbeccfada687d98dacc162a7daa99f0829785dbcb429f93e",
+      "backend": "cpu",
+      "input_tokens": 81,
+      "generated": [
+        1174,
+        1174,
+        6,
+        1174,
+        6,
+        1174,
+        6,
+        1174
+      ],
+      "decoder_digest": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "roots": [
+        "88930e55bf017f38de81f0e575d628ae6de86d7528099fbf920ac9f5a825d4ae569769946f44fd4b5e424a6a6e88ad5c44666871cce51884e904f870d6339d83",
+        "57a3b5e8411652c28ed5c5cbb283709532e355d2a8b0e0f37b3682f00d3f93e72a1afe483ca215db0e8a9466ec1ab37d4c585e2059dc1b89528af4a71b070afd",
+        "a77699c67b98db9ed91d05ea3fe82dc53215dce5633e3bdd750bf5afe8bd3a6aa3f740135ee87cfbc4f1d394d6945d36a4a12666cc6aa06420cd1ec44b28159d",
+        "a7aee7aa89dd4aa823beaa1c657d6230500ef608a9c9823d454fc26e28caeafc21135b586818628eeab61ba0df8fe72c39ab8b6e38e85c4172e6313ad389b455"
+      ]
+    },
+    {
+      "family": "moe",
+      "role": "panel",
+      "saved_decisions": 4,
+      "killed_exit": -9,
+      "checkpoint_bytes": 881972,
+      "save_and_kill_seconds": 30.799,
+      "retry_seconds": 3.308,
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36",
+      "file_kv": {
+        "allocated_file_bytes": 901120,
+        "checksum_bytes": 45056,
+        "file_bytes": 901120,
+        "host_payload_bytes": 157696,
+        "read_bytes": 3502080,
+        "verified_rows": 5472,
+        "written_bytes": 901120
+      },
+      "readout_sha256": "b0b004c30f65d1fafbeccfada687d98dacc162a7daa99f0829785dbcb429f93e",
+      "backend": "metal",
+      "input_tokens": 81,
+      "generated": [
+        1174,
+        1174,
+        6,
+        1174,
+        6,
+        1174,
+        6,
+        1174
+      ],
+      "decoder_digest": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+      "roots": [
+        "88930e55bf017f38de81f0e575d628ae6de86d7528099fbf920ac9f5a825d4ae569769946f44fd4b5e424a6a6e88ad5c44666871cce51884e904f870d6339d83",
+        "57a3b5e8411652c28ed5c5cbb283709532e355d2a8b0e0f37b3682f00d3f93e72a1afe483ca215db0e8a9466ec1ab37d4c585e2059dc1b89528af4a71b070afd",
+        "a77699c67b98db9ed91d05ea3fe82dc53215dce5633e3bdd750bf5afe8bd3a6aa3f740135ee87cfbc4f1d394d6945d36a4a12666cc6aa06420cd1ec44b28159d",
+        "a7aee7aa89dd4aa823beaa1c657d6230500ef608a9c9823d454fc26e28caeafc21135b586818628eeab61ba0df8fe72c39ab8b6e38e85c4172e6313ad389b455"
+      ]
+    }
+  ],
+  "cross_backend_runs": [
+    {
+      "family": "dense",
+      "role": "producer",
+      "saved_backend": "cpu",
+      "resumed_backend": "metal",
+      "resumed_after_decisions": 4,
+      "next_checkpoint_after_decisions": 7,
+      "seconds": 3.066,
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb"
+    },
+    {
+      "family": "dense",
+      "role": "panel",
+      "saved_backend": "metal",
+      "resumed_backend": "cpu",
+      "resumed_after_decisions": 4,
+      "next_checkpoint_after_decisions": 7,
+      "seconds": 3.325,
+      "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb"
+    },
+    {
+      "family": "moe",
+      "role": "producer",
+      "saved_backend": "cpu",
+      "resumed_backend": "metal",
+      "resumed_after_decisions": 4,
+      "next_checkpoint_after_decisions": 7,
+      "seconds": 3.321,
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36"
+    },
+    {
+      "family": "moe",
+      "role": "panel",
+      "saved_backend": "metal",
+      "resumed_backend": "cpu",
+      "resumed_after_decisions": 4,
+      "next_checkpoint_after_decisions": 7,
+      "seconds": 2.424,
+      "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36"
+    }
+  ],
+  "replaced_panel_input": {
+    "family": "dense",
+    "role": "panel",
+    "mutated_after_position": 102,
+    "requested_checkpoint_decision": 6,
+    "changed_byte_offset": 0,
+    "exit": 1,
+    "checkpoint_exists": false,
+    "publication_exists": false,
+    "error": "palw-tir-generate: Readout changed while saving decoder checkpoint"
+  }
+}

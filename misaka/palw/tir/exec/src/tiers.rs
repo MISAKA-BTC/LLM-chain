@@ -558,7 +558,7 @@ pub struct TirResidencyArithmeticV1 {
     pub gathered_bytes: u64,
     /// One forward's routed rows.
     pub routed_token_bytes: u64,
-    /// One forward's gathered rows, read every forward.
+    /// One forward's logical gathered rows, before cache reuse.
     pub gathered_token_bytes: u64,
     /// The largest single admission — one route group's rows — held while a gather copies them.
     pub in_flight_bytes: u64,
@@ -567,15 +567,32 @@ pub struct TirResidencyArithmeticV1 {
     pub floor_bytes: u64,
     /// A fifth of the weights, rounded up — the default budget's ratio.
     pub fifth_bytes: u64,
+    /// Dense weight bytes served by projection tiles instead of pinning.
+    pub projection_bytes: u64,
+    /// Projection storage belonging to per-layer instances.
+    pub layered_projection_bytes: u64,
+    /// Sum of cacheable projection prefixes over all layer owners. For a
+    /// rotating slab these owners reuse the same physical storage.
+    pub layered_projection_prefix_bytes: u64,
+    /// Single shared staging allocation under an explicit streamed weight budget.
+    pub projection_tile_bytes: u64,
+    /// Authenticated complete projection rows retained within the same weight budget.
+    pub projection_cache_bytes: u64,
     pub pinned_instances: u32,
     pub routed_instances: u32,
     pub gathered_instances: u32,
 }
 
 impl TirResidencyArithmeticV1 {
+    /// Placement bytes available to composite pins and reclaimable gathered rows
+    /// after assigning projection storage and allowing every routed row to reside.
+    pub fn spare_weight_bytes(&self, budget: u64) -> u64 {
+        self.routed_capacity(budget).saturating_sub(self.routed_bytes)
+    }
+
     /// What a budget of `budget` bytes leaves for the routed rows a cache keeps: the budget less
     /// the pinned set and one admission in flight.
     pub fn routed_capacity(&self, budget: u64) -> u64 {
-        budget.saturating_sub(self.pinned_bytes).saturating_sub(self.in_flight_bytes)
+        budget.saturating_sub(self.pinned_bytes).saturating_sub(self.in_flight_bytes).saturating_sub(self.projection_tile_bytes).saturating_sub(self.projection_cache_bytes)
     }
 }

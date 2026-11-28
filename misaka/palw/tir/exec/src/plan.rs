@@ -421,7 +421,7 @@ impl TirPlan {
     /// The instance of state `j` an occurrence at `layer` reads and writes.
     #[inline]
     pub fn instance(&self, j: u16, layer: Option<u16>) -> Option<u32> {
-        let row = &self.instance_of[j as usize];
+        let row = self.instance_of.get(j as usize)?;
         let key = if self.program.states[j as usize].per_layer { layer.map(|l| l as usize).unwrap_or(0) } else { 0 };
         row.get(key).copied().flatten()
     }

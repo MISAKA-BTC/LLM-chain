@@ -1,0 +1,62 @@
+[
+  {
+    "family": "dense",
+    "case": "interior-eos",
+    "opening": "dense-interior-eos.bin",
+    "bytes": 994,
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ticket": "7e0f64e802ed2a41167d2c4c8c4dbc5eb73287bcd8b7016cb61ef77733053edc",
+    "court": "authenticated generation after EOS"
+  },
+  {
+    "family": "dense",
+    "case": "premature-limit",
+    "opening": "dense-premature-limit.bin",
+    "bytes": 1264,
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ticket": "852bf35442bb5517d2d1c2ad5ef71d0e8f3fd4c60548580946365de20b8b403a",
+    "court": "authenticated terminal mismatch: stop reason"
+  },
+  {
+    "family": "dense",
+    "case": "stop-reason",
+    "opening": "dense-stop-reason.bin",
+    "bytes": 1520,
+    "spec": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ticket": "d5289c0478a18c07184dad7b0b08235867e87d963f0597830bed15bd7a804fa4",
+    "court": "authenticated terminal mismatch: stop reason"
+  },
+  {
+    "family": "moe",
+    "case": "interior-eos",
+    "opening": "moe-interior-eos.bin",
+    "bytes": 910,
+    "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ticket": "7371c246300332a168c3d8ffc9c6ae6957d2bbdd215b8629aaeca7ddaf93689d",
+    "court": "authenticated generation after EOS"
+  },
+  {
+    "family": "moe",
+    "case": "premature-limit",
+    "opening": "moe-premature-limit.bin",
+    "bytes": 1244,
+    "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ticket": "494e0f5107e06867eb55e9f4eec4914f1200b7055ad665d9f8308c07d611b219",
+    "court": "authenticated terminal mismatch: stop reason"
+  },
+  {
+    "family": "moe",
+    "case": "stop-reason",
+    "opening": "moe-stop-reason.bin",
+    "bytes": 1308,
+    "spec": "3096503bfe398ca12b4607efa200775bcb7af5bd0d2cb467b3aaac0687e701e5163ba6b8bfe881baf221abb7887d12a8fd334a8bf20a67de5e34ad52aa119fac",
+    "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ticket": "ac58754d4543bf6b576fc5e75b47605c0259417ca8e7cc9ad7bc4fc0b96fca71",
+    "court": "authenticated terminal mismatch: stop reason"
+  }
+]
