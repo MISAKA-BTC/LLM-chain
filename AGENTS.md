@@ -10,6 +10,8 @@ RFC-0011・ADR-0011を適用する。新規claimはG14選出1席の完全再実�
 
 この担当の完了条件は、Miner・Panel・計算検証担当 Validator 共通の実用 PALW ランタイムである。QF1 の適合に加え、別系列の Dense と MoE で取り込み、整数推論、GPU・低 RAM、独立再実行、局所 Court、採用・発効後の FOW1 claim から受賞までを確認する。通常 Node の局所検査に全モデルの常駐を要求しない。合意が要求するのは不変仕様の正規計算への適合である。詳細と担当境界は [共通ランタイムの完了計画](docs/design/palw/tir/pgm1-runtime-completion.md) に従う。
 
+公開準備の結合先は RFC-0020 §4 の短窓・隔離 devnet とする。新規 claim のランタイムは G14 選出 1 席の完全再実行と公開資料要求・反証・Court 解決に接続する。ランタイムの実走では実ディスク空き 12 GiB を確保する。Python ドリルだけの変更では既存バイナリを使用する。
+
 This file is read automatically by coding agents (Claude Code reads `CLAUDE.md`, Codex reads `AGENTS.md`). The design premise above all ADRs/RFCs is [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
 
 ## 暗号学的な計算証明を使わない — 2026-10-15 ユーザー決定(恒久)
