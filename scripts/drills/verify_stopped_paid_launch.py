@@ -38,7 +38,9 @@ def trial_inputs(path, scratch):
     protected = [trial.parent, archive, config]
     for parent in archive.parents:
         if parent.name == 'db-0':
-            protected.extend(parent.parent / f'db-{i}' for i in range(3))
+            # Reopened runs keep their original data root outside trial.parent.
+            # It also owns canonical slots, signed packets and exposure journals.
+            protected.append(parent.parent)
             break
     if any(scratch.is_relative_to(p) for p in protected) or scratch.stat().st_dev != archive.stat().st_dev:
         raise ValueError('scratch must be outside the paid work, archive and config on the archive volume')
@@ -54,17 +56,21 @@ def trial_materials(trial, stopped, settlement, explicit, growth):
     manifest = trial / 'freeprompt-originals.json'
     if manifest.is_symlink():
         raise ValueError('canonical originals manifest must belong to the paid trial')
+    record = read(stopped)
+    handoff = record['handoff']
+    root = (trial / handoff['tb1Directory']).resolve(strict=True).parent / 'paid-freeprompt'
     if not manifest.exists():
+        if root.exists() or root.is_symlink():
+            raise ValueError('canonical capture directory exists but the trial lacks its originals manifest')
         if explicit is None:
             raise ValueError('trial lacks freeprompt-originals.json; supply its held and expired --paid-materials')
         return paid_capture_paths(explicit, growth), None
     raw = manifest.read_bytes()
     cut = json.loads(raw)
-    record = read(stopped)
-    handoff = record['handoff']
     if not hash64(cut['tip']) == handoff['tip'] == record['selectedTip'] == read(settlement)['selectedTip']:
         raise ValueError('canonical originals do not belong to the stopped settlement tip')
-    root = (trial / handoff['tb1Directory']).resolve(strict=True).parent / 'paid-freeprompt'
+    if root.is_symlink():
+        raise ValueError('canonical capture directory must belong to the stopped ledger')
     rows = cut['materials']
     if not isinstance(rows, list) or len(rows) != 2:
         raise ValueError('expected the held and earlier canonical original slots')
@@ -73,7 +79,8 @@ def trial_materials(trial, stopped, settlement, explicit, growth):
         claim = hash64(row['claim'])
         slot = root / role
         path = Path(row['path'])
-        if path != slot / (claim + '.material') or (slot / 'claim').read_text() != claim:
+        marker = slot / 'claim'
+        if slot.is_symlink() or marker.is_symlink() or path != slot / (claim + '.material') or marker.read_text() != claim:
             raise ValueError(f'canonical {role} original differs from the stopped ledger slot')
         if type(row['originalMtimeNs']) is not int or path.stat().st_mtime_ns != row['originalMtimeNs']:
             raise ValueError(f'canonical {role} original modification time changed')

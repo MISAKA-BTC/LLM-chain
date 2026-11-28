@@ -148,6 +148,40 @@ class VerifyStoppedTrialTests(unittest.TestCase):
             self.assertEqual((code, self.calls), (1, []))
             self.assertEqual(verify.read(run / 'result.json')['stage'], 'inputs')
 
+    def test_explicit_pair_cannot_bypass_missing_manifest_for_canonical_trial(self):
+        paths, manifest = self.canonical()
+        manifest.unlink()
+        self.args.paid_materials = paths
+        run, code = self.run_trial()
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertIn('lacks its originals manifest', verify.read(run / 'result.json')['error'])
+
+    def test_reopened_trial_protects_entire_original_data_root(self):
+        data = self.root / 'original-work'
+        archive = data / 'db-0/network/datadir/consensus'
+        archive.mkdir(parents=True)
+        captures = data / 'paid-freeprompt'
+        captures.mkdir()
+        stopped = self.trial / 'stopped.json'
+        record = verify.read(stopped)
+        record['handoff']['archiveDb'] = str(archive)
+        stopped.write_text(json.dumps(record))
+        self.args.scratch = captures
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            self.run_trial()
+        self.assertEqual(list(captures.iterdir()), [])
+
+    def test_manifest_refuses_relocated_slot(self):
+        paths, _ = self.canonical()
+        self.args.paid_materials = None
+        slot = paths[0].parent
+        relocated = self.root / 'outside'
+        slot.rename(relocated)
+        slot.symlink_to(relocated, target_is_directory=True)
+        run, code = self.run_trial()
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertIn('stopped ledger slot', verify.read(run / 'result.json')['error'])
+
     def test_never_writes_inside_archive(self):
         self.args.scratch = self.archive
         with self.assertRaisesRegex(ValueError, 'outside'):
