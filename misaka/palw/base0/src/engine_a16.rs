@@ -2129,6 +2129,12 @@ impl<'a> A16Engine<'a> {
         let (keys_before, values_before) = (cache.rows_in(li), cache.value_rows_in(li));
         let mut rows: Vec<Vec<Vec<i32>>> = vec![Vec::with_capacity(plan.layer.len()); n];
         for node in &plan.layer {
+            // One matmul may fan out to Rayon. Observe cancellation here on the
+            // originating replay worker before dispatching the next operation.
+            if crate::cancel::aborted_v1() {
+                return Err(A16EngineError::OpRefused(crate::cancel::CANCELLED_V1));
+            }
+
             let resolve = |i: usize, input: &PlanInput, rows: &[Vec<Vec<i32>>]| -> Result<Vec<i32>, A16EngineError> {
                 match input {
                     PlanInput::Row(k) => rows[i].get(*k).cloned().ok_or(A16EngineError::MalformedParams("a forward input ref")),
@@ -3550,6 +3556,21 @@ mod profile_plan_tests {
             }
         }
         assert_eq!(checked, 2 * 2 * 3 * 3 * 10, "every plan, engine, start and run width");
+    }
+
+    #[test]
+    fn a_cancelled_planned_prefill_returns_without_a_capture() {
+        let artifact = artifact(2, 8, 16);
+        let engine = A16Engine::new(&artifact).unwrap();
+        let plan = engine.plan_from_profile(&qwen25_a16_profile_v2(geometry(&artifact)).unwrap()).unwrap();
+        let run = || engine.forward_prefill_planned(&plan, &mut A16Cache::new(2), &[0, 1], 0, true);
+        let checks = std::cell::Cell::new(0);
+        let interrupted = crate::cancel::with_abort_check_v1(move || {
+            checks.set(checks.get() + 1);
+            checks.get() == 3
+        }, run);
+        assert_eq!(interrupted.unwrap_err(), A16EngineError::OpRefused(crate::cancel::CANCELLED_V1));
+        assert!(run().is_ok());
     }
 
     /// **The one-pass prefill on the real dense row, measured** (ADR-0117 Decision 2). Off unless

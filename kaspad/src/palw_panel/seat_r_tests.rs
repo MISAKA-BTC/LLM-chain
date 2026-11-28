@@ -933,6 +933,27 @@ async fn a_seat_replay_runs_off_the_loop_and_is_polled_to_its_verdict() {
     assert!(matches!(replays.poll(&key, 104).await, PalwSeatReplayPollV1::Absent));
 }
 
+#[tokio::test]
+async fn shutdown_reaches_an_already_running_seat_replay() {
+    let shutdown = kaspa_utils::triggers::SingleTrigger::default();
+    let mut replays = PalwSeatReplaysV1 { shutdown: Some(shutdown.listener.clone()), ..Default::default() };
+    let (started, wait_start) = tokio::sync::oneshot::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    let key = (h(9), h(10));
+    replays.start(key, floor_class(), false, 100, None, Box::new(floor_backend()), move |_| {
+        misaka_palw_base0::cancel::check_abort_v1()?;
+        started.send(()).unwrap();
+        wait_resume.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        misaka_palw_base0::cancel::check_abort_v1()?;
+        Err("replay missed shutdown".into())
+    });
+    wait_start.await.unwrap();
+    shutdown.trigger.trigger();
+    resume.send(()).unwrap();
+    let result = replays.running.remove(&key).unwrap().handle.await.unwrap();
+    assert!(matches!(result, super::PalwSeatTaskOutV1::Replay(Err(reason)) if reason == misaka_palw_base0::cancel::CANCELLED_V1));
+}
+
 /// **(g) A refused replay is started once more, while the time it took fits again before the
 /// deadline.** A second refusal stands; a refusal whose second run could only return after the
 /// chain stops taking the receipt stands too.

@@ -9,19 +9,35 @@
 //! The decode loops cannot be handed a stop signal through their sink (it is `FnMut(u32)`, shared by five backends and the court), so the
 //! signal is a flag on the thread that runs the decode: the serve loop's token sink sets it when a cancel for the running request arrives,
 //! and each decode loop checks it right after reporting a token and returns [`CANCELLED_V1`]. The flag is thread-local and is cleared by the
-//! serve loop before and after every run, so a cancel can never leak into the next request, and a thread that never sets it (a seat, a
-//! court, a drill, a test) is untouched: [`aborted_v1`] is a single thread-local read that is `false`.
+//! serve loop before and after every run, so a cancel can never leak into the next request, and a worker may also bind its service shutdown signal while running a seat replay.
 //!
 //! What a cancelled run leaves behind: nothing. The run returns an error before the commitment, the retained trace and the result frame
 //! exist (`retain_v1` runs after the decode), and the worker writes `PalwFpWorkerFrameV1::Cancelled` and keeps its artifact resident.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// The text a cancelled run's error carries. A caller tells a cancellation from a refusal by [`aborted_v1`], not by this string.
 pub const CANCELLED_V1: &str = "cancelled by the requester";
 
 thread_local! {
     static ABORT: Cell<bool> = const { Cell::new(false) };
+    static CHECKS: RefCell<Vec<Box<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Observe a service cancellation signal on a blocking worker for the duration
+/// of this call. A pooled thread sheds the check on return or unwind.
+pub fn with_abort_check_v1<T>(check: impl Fn() -> bool + 'static, work: impl FnOnce() -> T) -> T {
+    struct Scope;
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            CHECKS.with_borrow_mut(|checks| {
+                checks.pop();
+            });
+        }
+    }
+    CHECKS.with_borrow_mut(|checks| checks.push(Box::new(check)));
+    let _scope = Scope;
+    work()
 }
 
 /// Ask the run on THIS thread to stop at its next token.
@@ -31,7 +47,7 @@ pub fn request_abort_v1() {
 
 /// Has the run on this thread been asked to stop?
 pub fn aborted_v1() -> bool {
-    ABORT.with(|a| a.get())
+    ABORT.with(|a| a.get()) || CHECKS.with_borrow(|checks| checks.iter().any(|check| check()))
 }
 
 /// Clear the flag (the serve loop calls this before a run starts and after it ends). Returns whether it was set.

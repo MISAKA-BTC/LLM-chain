@@ -1368,6 +1368,7 @@ impl Drop for PalwTickGuardV1 {
 ///   claim's own job never spends a slot on a stranger's.
 #[derive(Default)]
 pub(crate) struct PalwSeatReplaysV1 {
+    shutdown: Option<kaspa_utils::triggers::Listener>,
     running: HashMap<PalwSeatReplayKeyV1, PalwSeatReplayRunV1>,
     detached: HashMap<PalwSeatReplayKeyV1, PalwSeatReplayRunV1>,
     done: HashMap<PalwSeatReplayKeyV1, PalwSeatReplayDoneV1>,
@@ -1390,6 +1391,17 @@ pub(crate) struct PalwSeatReplaysV1 {
 }
 
 impl PalwSeatReplaysV1 {
+    fn spawn_replay_worker(
+        &self,
+        work: impl FnOnce() -> PalwSeatTaskOutV1 + Send + 'static,
+    ) -> tokio::task::JoinHandle<PalwSeatTaskOutV1> {
+        let shutdown = self.shutdown.clone();
+        tokio::task::spawn_blocking(move || match shutdown {
+            Some(listener) => misaka_palw_base0::cancel::with_abort_check_v1(move || listener.is_triggered(), work),
+            None => work(),
+        })
+    }
+
     /// Replays holding a slot at once (the default of `--palw-seat-replay-slots`).
     pub(crate) const IN_FLIGHT: usize = 2;
     /// The most `--palw-seat-replay-slots` allows.
@@ -1602,7 +1614,7 @@ impl PalwSeatReplaysV1 {
     ) where
         W: FnOnce(&dyn kaspa_consensus_core::palw_backend::PalwExecutionBackendV1) -> PalwSeatReplayResultV1 + Send + 'static,
     {
-        let handle = tokio::task::spawn_blocking(move || {
+        let handle = self.spawn_replay_worker(move || {
             let _held_for_the_replay = reservation;
             PalwSeatTaskOutV1::Replay(work(backend.as_ref()))
         });
@@ -1623,7 +1635,7 @@ impl PalwSeatReplaysV1 {
         job: kaspa_consensus_core::palw_freeprompt_v3::PalwFreePromptJobV3,
         prompt: Vec<usize>,
     ) {
-        let handle = tokio::task::spawn_blocking(move || {
+        let handle = self.spawn_replay_worker(move || {
             let _held_for_the_replay = reservation;
             bound.execute(&job, &prompt)
         });
@@ -1667,7 +1679,7 @@ impl PalwSeatReplaysV1 {
     ) where
         W: FnOnce() -> PalwSeatReplayResultV1 + Send + 'static,
     {
-        let handle = tokio::task::spawn_blocking(move || {
+        let handle = self.spawn_replay_worker(move || {
             let _held_for_the_replay = reservation;
             PalwSeatTaskOutV1::Replay(work())
         });
@@ -1695,7 +1707,7 @@ impl PalwSeatReplaysV1 {
     ) where
         W: FnOnce(&dyn kaspa_consensus_core::palw_backend::PalwExecutionBackendV1) -> PalwSeatSegmentResultV1 + Send + 'static,
     {
-        let handle = tokio::task::spawn_blocking(move || {
+        let handle = self.spawn_replay_worker(move || {
             let _held_for_the_segment = reservation;
             PalwSeatTaskOutV1::Segment(work(backend.as_ref()))
         });
@@ -9333,7 +9345,7 @@ impl PalwPanelService {
         // free-prompt claims whose capture this seat has already sampled to an end, so the sampler —
         // a fault finder past SEAT-R, never a licence — does not re-run on every tick of a long
         // replay. Swept with `replayed`.
-        let mut seat_replays = PalwSeatReplaysV1::default();
+        let mut seat_replays = PalwSeatReplaysV1 { shutdown: Some(self.shutdown.listener.clone()), ..Default::default() };
         seat_replays.configure_slots(self.config.seat_replay_slots);
         // When this seat filed each receipt in the last hour — the `verification` status's receipts/h.
         let mut receipts_filed_at: std::collections::VecDeque<std::time::Instant> = std::collections::VecDeque::new();
