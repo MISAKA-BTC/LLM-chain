@@ -1,4 +1,5 @@
 """Check funded EXEC and PANEL Ready carriers on four real loopback TB1 nodes."""
+from paid_profiles import PAID_PROFILES, paid_profile
 import argparse
 from contextlib import ExitStack, closing
 import hashlib
@@ -63,6 +64,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         from palw_devnet_volume import volume_writer
         from paid_qf1_bootstrap import PaidBootstrap
         paid = PaidBootstrap(paid_job, work)
+        require(profile == paid_profile(paid.job) and quorum, 'paid job and selected private quorum profile must agree')
         with volume_writer(work, paid.floor, paid.growth):
             with paid.monitor_volume():
                 if resume is not None:
@@ -91,9 +93,9 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             return result
     paid = paid_job
     if paid:
-        require(profile == 'fow1-paid-qf1-v1' and quorum and not any((producer, panels, maturity_schedule)),
+        require(profile in PAID_PROFILES and quorum and not any((producer, panels, maturity_schedule)),
                 'paid preparation requires a fresh isolated paid quorum')
-    require((profile == 'fow1-paid-qf1-v1') == bool(paid), 'paid profile requires --paid-job')
+    require((profile in PAID_PROFILES) == bool(paid), 'paid profile requires --paid-job')
     node_count = 3 if paid else 4
     holder_nodes = [0, 1, 2, 0] if paid else list(range(4))
     if panels:
@@ -612,7 +614,7 @@ if __name__ == '__main__':
     for option in ('node', 'generator', 'work'):
         parser.add_argument('--'+option, type=Path, required=True)
     parser.add_argument('--metal', action='store_true', help='use the local bounded Metal nonce search')
-    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1', 'fow1-paid-qf1-v1'], default='tb1-native-v1')
+    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1', *PAID_PROFILES], default='tb1-native-v1')
     parser.add_argument('--maturity-schedule', action='store_true', help='pin later release deadlines in a fresh quorum genesis')
     parser.add_argument('--paid-job', type=Path, help='fresh three-peer paid trial JSON with artifact, tokenizer, job, limits, '
                         'price_limits, decode_limit, max_leaves, deadline_exclusive, quote_deadline, timeout, max_blocks, fee_cap, node_cap_bytes; max_total_blocks caps the entire fresh native-maturity run (defaults to max_blocks); launch_award=true with stopped_reader extends through stopped UTXO comparison')

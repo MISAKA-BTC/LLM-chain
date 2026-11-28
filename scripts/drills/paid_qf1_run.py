@@ -22,6 +22,7 @@ producer_bond/fees[3], panel_seed/fee, and fees[3]. All seed files hold raw
 A losing signed trial exits 3 after recording its actual ticket. A successful
 run writes the selected child, Final block, work, attempt and observed roots.
 """
+from paid_profiles import PAID_V9, PAID_PROFILES
 import argparse
 from contextlib import ExitStack, closing
 import json
@@ -135,6 +136,7 @@ def publish_carriers(client, txs, *, journal_peers=None, restored_original=False
 
 def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--profile', choices=PAID_PROFILES, default=PAID_V9)
     parser.add_argument('--fixture', type=Path, required=True)
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--ports', type=int, nargs=3, required=True, metavar=('PRODUCER', 'PANEL', 'OBSERVER'))
@@ -149,7 +151,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
     args = parser.parse_args(argv)
     require(len(set(args.ports)) == 3 and args.timeout > 0 and args.max_blocks > 0 and args.min_free_bytes > 0 and args.max_growth_bytes > 0,
             'three distinct local peers and positive budgets required')
-    profile = 'fow1-paid-qf1-v1'
+    profile = args.profile
     args.output.mkdir(parents=True, exist_ok=False)
     start_free = shutil.disk_usage(args.output).free
     require(start_free >= args.min_free_bytes + args.max_growth_bytes, 'insufficient free space for the trial and reserve')
@@ -458,7 +460,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
         consumers('final',tip)
         rows = [from_state(c, tip, '--read-paid-qf1', close, claim, work, attempt) for c in clients]
         require(all(r == rows[0] for r in rows), 'peer Final state differs')
-        certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile='fow1-paid-qf1-v1')
+        certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
         require(certificates['certificates'] is not None
                 and certificates['certificates']['execCertificate'] == built['certificate'],
                 'paid Final lacks the linked EXEC and PANEL certificates for this close')

@@ -1,4 +1,5 @@
 """Seal one cleanly stopped, in-place pre-replay cut of the real paid rehearsal."""
+from paid_profiles import PAID_V9, paid_profile
 import hashlib
 import json
 import os
@@ -57,7 +58,9 @@ def journal_cut(root, evidence):
 
 def job_terms(job):
     fields = ('decode_limit','max_leaves','deadline_exclusive','quote_deadline','limits','price_limits','fee_cap')
-    return dict(launchAward=bool(job.get('launch_award')), terms={k:job[k] for k in fields}, job=digest(Path(job['job'])), tokenizer=digest(Path(job['tokenizer'])),
+    # Preserve the serialized terms of historical v9 jobs. Fast cuts bind their explicit profile.
+    profile = paid_profile(job)
+    return dict(**({'profile': profile} if profile != PAID_V9 else {}), launchAward=bool(job.get('launch_award')), terms={k:job[k] for k in fields}, job=digest(Path(job['job'])), tokenizer=digest(Path(job['tokenizer'])),
                 artifact=str(Path(job['artifact']).resolve()), artifactSha256=digest(Path(job['artifact'])))
 
 

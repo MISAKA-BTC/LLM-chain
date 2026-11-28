@@ -79,6 +79,21 @@ class MatureCheckpointTests(unittest.TestCase):
                     PaidBootstrap(path, self.resume.work)
                 self.assertFalse(self.resume.work.exists())
 
+    def test_fast_profile_binds_job_terms_and_rejects_legacy_seed_and_gate(self):
+        from paid_mature_checkpoint import job_terms
+        from paid_profiles import PAID_FAST, PAID_V9, paid_profile
+        old = self.resume.job
+        fast = dict(old, profile=PAID_FAST)
+        self.assertEqual(paid_profile(old), PAID_V9)
+        self.assertEqual(job_terms(dict(old, profile=PAID_V9)), job_terms(old))
+        self.assertEqual(job_terms(fast), dict(job_terms(old), profile=PAID_FAST))
+        for changes in [dict(legacy_market_seed_cap_sompi=1), dict(legacy_duties=[{'name': 'gate'}])]:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'native G14 and MOE3'):
+                paid_profile(dict(fast, **changes))
+        self.resume.job = fast
+        with self.assertRaisesRegex(ValueError, 'signed paid job terms'):
+            open_checkpoint(self.resume, self.source)
+
     def test_initial_signed_original_survives_first_submission_and_reopens(self):
         trial = self.source.parent/'fresh'
         trial.mkdir()

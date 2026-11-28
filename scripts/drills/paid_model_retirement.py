@@ -7,6 +7,7 @@ It uses the enrolled v9 fixture roster, split output 18 and its opening change, 
 existing producer clock and the live signature journal. The paid award and
 BASE0 model are excluded by the native signer.
 """
+from paid_profiles import paid_profile
 import json
 from types import SimpleNamespace
 from time import sleep
@@ -31,7 +32,7 @@ def apply(paid, peers, reader, config, evidence, advance):
     split_id = hash64(split['id'])
     genesis = hash64(json.loads((evidence / 'result.json').read_text())['genesis'])
     clock = paid.work / 'clock'
-    args = SimpleNamespace(reader=reader, config=config, profile='fow1-paid-qf1-v1')
+    args = SimpleNamespace(reader=reader, config=config, profile=paid_profile(paid.job))
 
     def tip():
         paid.check()

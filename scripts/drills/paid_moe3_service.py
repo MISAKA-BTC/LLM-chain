@@ -1,4 +1,5 @@
 """Authorize the paid drill's next BFT service period across the live registered peers."""
+from paid_profiles import paid_profile
 import json
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -21,7 +22,7 @@ def authorize(paid, clients, generator, config, advance):
             stream.flush()
             require(all(cut == pinned_carriage(c, selected) for c in clients[1:]), 'BFT service carriage differs')
             header = block_read(clients[0], selected)['header']
-            call = [generator, command, config, 'fow1-paid-qf1-v1', stream.name, cut['parent'], cut['root'],
+            call = [generator, command, config, paid_profile(paid.job), stream.name, cut['parent'], cut['root'],
                     header['palwStateRoot'], paid.job['artifact'], config / 'paid/split.json', str(paid.split_daa),
                     str(anchor), str(paid.job['fee_cap'])]
             return json.loads(subprocess.check_output(call, timeout=max(1, paid.deadline - monotonic())))

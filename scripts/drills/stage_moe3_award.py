@@ -1,4 +1,5 @@
 """Stage a paid Final's signed MOE3 carriers on its selected funding block."""
+from paid_profiles import PAID_PROFILES, PAID_V9
 import argparse
 from contextlib import closing
 import json
@@ -41,7 +42,7 @@ def stage(args):
                 request = folder / 'request.json'
                 request.write_text(json.dumps(spec))
                 built = json.loads(subprocess.check_output([
-                    args.fixture, '--execute-paid-qf1', args.config, 'fow1-paid-qf1-v1',
+                    args.fixture, '--execute-paid-qf1', args.config, args.profile,
                     state, view['parent'], view['root'], request], timeout=args.timeout))
             # Retain the same signatures before the first mempool mutation so partial submission can resume.
             publish(args.packet, built)
@@ -72,6 +73,7 @@ def stage(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=PAID_PROFILES, default=PAID_V9)
     for name in ('trial', 'fixture', 'config', 'request', 'packet'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--source', type=hash64, required=True)

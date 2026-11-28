@@ -1,4 +1,5 @@
 """Arm a paid-profile source miner at a three-peer Final cut and capture its funded child."""
+from paid_profiles import PAID_PROFILES, PAID_V9
 import argparse
 from contextlib import ExitStack, closing
 import json
@@ -36,7 +37,7 @@ def capture(args, *, held_budget=None, floor_turn=None):
             and packet['close'] == final['close'], 'Final packet names another job')
     fields = [final['claim'], final['attempt'], final['close'], str(final['slot']), packet['reservation']]
     request = json.loads(subprocess.check_output([
-        args.reader, '--build-moe3-source-request', args.config, '--profile', 'fow1-paid-qf1-v1', *fields
+        args.reader, '--build-moe3-source-request', args.config, '--profile', args.profile, *fields
     ], timeout=30))
     final_cut = hash64(final['selectedChild'])
     script = bytes.fromhex(request['expectedMinerScript'])
@@ -94,6 +95,7 @@ def capture(args, *, held_budget=None, floor_turn=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=PAID_PROFILES, default=PAID_V9)
     for field in ('reader', 'config', 'final_dir', 'permit', 'output'):
         parser.add_argument(field, type=Path)
     parser.add_argument('--ports', nargs=3, type=int, required=True)

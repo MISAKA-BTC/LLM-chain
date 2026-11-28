@@ -1,4 +1,5 @@
 """Compare one private MOE3 award on three local peers without creating a snapshot."""
+from paid_profiles import PAID_PROFILES
 import argparse
 from contextlib import ExitStack, closing
 from io import BytesIO
@@ -283,6 +284,6 @@ if __name__ == '__main__':
     parser.add_argument('config', type=Path)
     for field in ('claim', 'attempt', 'work', 'model', 'reservation'):
         parser.add_argument(field)
-    parser.add_argument('--profile', choices=('fow1-public-final-v1', 'fow1-paid-qf1-v1'), default='fow1-public-final-v1')
+    parser.add_argument('--profile', choices=('fow1-public-final-v1', *PAID_PROFILES), default='fow1-public-final-v1')
     parser.add_argument('--ports', type=int, nargs=3, required=True)
     print(json.dumps(observe(parser.parse_args()), indent=2))

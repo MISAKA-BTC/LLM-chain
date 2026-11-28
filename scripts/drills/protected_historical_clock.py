@@ -6,6 +6,7 @@ is observation-time coordination only: the caller must separately read native
 chain agreement, registrations and claim transitions before requesting a step.
 No DAA, accepted row, block, funding or service capacity is synthesized here.
 """
+from paid_profiles import PAID_PROFILES
 import json
 import math
 import os
@@ -42,7 +43,7 @@ class ClockBarrierError(RuntimeError):
 
 class ProtectedHistoricalClock:
     def __init__(self, directory, genesis, genesis_ms, initial_ms, *, profile="protected-v3"):
-        if profile not in ("protected-v3", "tb1-v1", "tb1-native-v1", "tb1-short-v1", "fow1-paid-qf1-v1"):
+        if profile not in ("protected-v3", "tb1-v1", "tb1-native-v1", "tb1-short-v1", *PAID_PROFILES):
             raise ValueError("historical observation requires a supported private node profile")
         self.profile = profile
         directory = Path(directory)
@@ -96,7 +97,7 @@ class ProtectedHistoricalClock:
         for key in ('MISAKA_PRIVATE_FLOOR_PARENT', 'MISAKA_PRIVATE_MOE3_LAUNCH_DIR'):
             env.pop(key, None)
         if floor_parent is not None:
-            if self.profile != 'fow1-paid-qf1-v1' or floor_parent.parent != self.directory:
+            if self.profile not in PAID_PROFILES or floor_parent.parent != self.directory:
                 raise ValueError('floor permit requires the isolated paid clock directory')
             env['MISAKA_PRIVATE_FLOOR_PARENT'] = str(floor_parent)
             env['MISAKA_PRIVATE_MOE3_LAUNCH_DIR'] = str(self.directory)
@@ -195,7 +196,7 @@ class ProtectedHistoricalClock:
         if self.closed:
             return
         self.closed = True
-        paid = self.profile == 'fow1-paid-qf1-v1'
+        paid = self.profile in PAID_PROFILES
         for peer in self.peers.values():
             child = peer['child']
             if child.poll() is None:

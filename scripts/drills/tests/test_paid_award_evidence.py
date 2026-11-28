@@ -177,14 +177,14 @@ class StoppedPaidHandoffTests(unittest.TestCase):
             exits_path = root / 'clock/peer-exits.json'
             exits = {f'peer-{i}': dict(exitCode=0, forced=False) for i in range(3)}
             exits_path.write_text(json.dumps(exits))
-            paid = SimpleNamespace(work=root, data_root=root, deadline=100, check=Mock())
+            paid = SimpleNamespace(job={}, work=root, data_root=root, deadline=100, check=Mock())
             final = dict(result=dict(claim='claim', genesis='genesis'), launch=dict(awardBlock='award', selectedTip='tip'))
             observed = dict(selectedTip='tip', carriage=dict(parent='parent', root='parent-root', bytes=123),
                             award=dict(claim='claim', awardBlock='award', genesisHash='genesis', consensusParamsId='rules'))
             (trial / 'settlement.json').write_text(json.dumps(observed))
             report = dict(selectedTip='tip', matchingPeers=3, utxoRows=4,
                           settlementParent=dict(parent='parent', root='changed'),
-                          handoff=dict(tip='tip', claim='claim', awardBlock='award', genesis='genesis', consensusParamsId='rules',
+                          handoff=dict(profile='fow1-paid-qf1-v1', tip='tip', claim='claim', awardBlock='award', genesis='genesis', consensusParamsId='rules',
                                        stateRoot='applied-tip-root'))
             with patch('paid_live_launch.subprocess.check_output', return_value=json.dumps(report)):
                 with self.assertRaisesRegex(ValueError, 'differs from settlement'):

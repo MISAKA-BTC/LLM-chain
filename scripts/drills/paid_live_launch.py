@@ -1,4 +1,5 @@
 """Carry the paid Final through first relay and settlement on the same running peers."""
+from paid_profiles import paid_profile
 from argparse import Namespace
 from contextlib import contextmanager
 import json
@@ -152,12 +153,12 @@ def first_relay(paid, clients, reader, config, directory, ports, expected, advan
         paid.check()
         return max(1, int(paid.deadline - monotonic()))
 
-    source = capture(Namespace(final_dir=trial, reader=reader, config=config, output=trial / 'funding-block.json',
+    source = capture(Namespace(profile=paid_profile(paid.job), final_dir=trial, reader=reader, config=config, output=trial / 'funding-block.json',
                                permit=directory / 'source-request.json', ports=ports, timeout=seconds_left()),
                      held_budget=paid.check, floor_turn=funding_turn)['source']
     daa = block_read(clients[0], source)['header']['daaScore']
     require(service['firstDaa'] <= daa <= service['lastDaa'], 'funded source fell outside the signed service period')
-    staged = stage(Namespace(trial=trial, source=source, request=config / 'paid/award.json', port=ports[0],
+    staged = stage(Namespace(profile=paid_profile(paid.job), trial=trial, source=source, request=config / 'paid/award.json', port=ports[0],
                              fixture=reader, config=config, packet=trial / 'award-packet.json', timeout=seconds_left()))
     publish(trial / 'award-staged.json', staged)
     signed = directory / 'signed-award.json'
@@ -323,7 +324,7 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
         source, relay = first_relay(paid, clients, reader, config, directory, ports, expected, advance, final)
     close = json.loads((trial / 'close-submitted.json').read_text())['packet']
     packet = json.loads((trial / 'final-submitted.json').read_text())['packet']
-    fields = Namespace(reader=reader, config=config, profile='fow1-paid-qf1-v1', ports=ports, claim=final['claim'],
+    fields = Namespace(reader=reader, config=config, profile=paid_profile(paid.job), ports=ports, claim=final['claim'],
                        attempt=final['attempt'], work=final['work'], model=close['class'], reservation=packet['reservation'])
     # The second selected child commits the state after a possible one-block fill retry.
     blocks = iter(range(paid.job['max_blocks']))
@@ -406,6 +407,7 @@ def stopped_handoff(paid, final, reader):
     handoff = evidence['handoff']
     require(evidence['matchingPeers'] == 3 and evidence['utxoRows'] > 0
             and evidence['selectedTip'] == handoff['tip'] == launch['selectedTip'] == observed['selectedTip']
+            and handoff['profile'] == paid_profile(paid.job)
             and handoff['claim'] == claim == observed['award']['claim']
             and handoff['awardBlock'] == launch['awardBlock'] == observed['award']['awardBlock']
             and handoff['genesis'] == final['result']['genesis'] == observed['award']['genesisHash']

@@ -1,4 +1,5 @@
 """Enroll and register the paid Qwen class on a fresh three-peer selected chain."""
+from paid_profiles import paid_profile
 from contextlib import contextmanager
 import json
 import os
@@ -49,6 +50,7 @@ def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_m
 class PaidBootstrap:
     def __init__(self, path, work):
         self.job = json.loads(path.read_text())
+        paid_profile(self.job)
         if self.job.get('legacy_duties') or {'legacy_retirement', 'legacy_market_seed_cap_sompi'}.intersection(self.job):
             require(self.job.get('launch_award') is True, 'configured settlement duties require the paid award run')
         if 'legacy_duties' in self.job:
@@ -79,7 +81,7 @@ class PaidBootstrap:
         require(self.free >= self.floor + self.growth, 'insufficient disk reserve for fresh three-peer trial')
 
     def plan_run(self, generator):
-        self.plan = json.loads(subprocess.check_output([generator, '--describe-paid-plan', 'fow1-paid-qf1-v1', '--quorum'], timeout=30))
+        self.plan = json.loads(subprocess.check_output([generator, '--describe-paid-plan', paid_profile(self.job), '--quorum'], timeout=30))
         [_, panel] = self.plan['windows']
         close_blue, release_daa, _ = panel
         self.minimum_blue = close_blue + self.plan['pruningDepth']
@@ -221,7 +223,7 @@ class PaidBootstrap:
                 require(all(pinned_carriage(c, view['sink']) == cut for c in clients[1:]), 'paid admission carriage differs')
                 headers = [block_read(c, view['sink'])['header']['palwStateRoot'] for c in clients]
                 require(len(set(headers)) == 1, 'peers disagree on selected header commitment')
-                args = [generator, '--paid-' + stage, config, 'fow1-paid-qf1-v1', stream.name, cut['parent'], cut['root'], headers[0],
+                args = [generator, '--paid-' + stage, config, paid_profile(self.job), stream.name, cut['parent'], cut['root'], headers[0],
                         self.job['artifact'], config / 'paid/split.json', str(self.split_daa), anchor, str(self.job['fee_cap'])]
                 return json.loads(subprocess.check_output(args, timeout=max(1, self.deadline-monotonic())))
         while block_read(clients[0], view['sink'])['header']['daaScore'] < 2:
@@ -308,7 +310,7 @@ class PaidBootstrap:
             from paid_moe3_source import publish
             publish(actor_dir / 'award.json', dict(**common, operation=dict(stage='award', fees=[fee(i) for i in (14, 15, 16)])))
         result = self.work / 'paid-final'
-        argv = ['--fixture',str(generator),'--config',str(config),'--ports',*map(str,ports),'--preparation-child',prepared_child,
+        argv = ['--profile', paid_profile(self.job), '--fixture',str(generator),'--config',str(config),'--ports',*map(str,ports),'--preparation-child',prepared_child,
                 '--output',str(result),'--timeout',str(max(1,int(self.deadline-monotonic()))),'--max-blocks',str(job['max_blocks']),
                 '--min-free-bytes',str(self.floor),'--max-growth-bytes',str(self.growth)]
         for name, body in [('close',close),('original',dict(**common,operation=original)),('replay',dict(**common,operation=replay)),
@@ -335,7 +337,7 @@ class PaidBootstrap:
         cut = self.checkpoint
         receipt = cut['bootstrap']
         result = self.work / 'paid-final'
-        argv = ['--fixture', str(generator), '--config', str(config), '--ports', *map(str,ports),
+        argv = ['--profile', paid_profile(self.job), '--fixture', str(generator), '--config', str(config), '--ports', *map(str,ports),
                 '--preparation-child', receipt['preparationChild'], '--output',str(result),
                 '--min-free-bytes',str(self.floor),'--max-growth-bytes',str(self.growth),
                 '--timeout',str(max(1, int(self.deadline-monotonic()))),'--max-blocks',str(self.job['max_blocks'])]
