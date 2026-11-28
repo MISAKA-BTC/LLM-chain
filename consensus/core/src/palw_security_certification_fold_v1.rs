@@ -1919,10 +1919,18 @@ mod gc_duty_tests {
                 assert!(try_attest_claim_certification_v1(&mut tb, &at(15), &bond(n), &signed).unwrap().is_err());
                 let locked = tb.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n));
                 assert!(locked > 0);
+                let voted: PalwClaimCertificationRowV1 = row_of(&tb.state, &key).unwrap();
+                let held_lots = crate::palw_user_status_v1::held_gate_c_lots_v1(&tb.state, &voted);
                 if common {
+                    let found = held_lots.iter().find(|lot| lot["bond"] == crate::palw_user_views_v1::palw_bond_key_text_v1(&bond(n))).unwrap();
+                    assert_eq!(found["remainingSompi"], locked);
+                    assert_eq!(found["lockedDaa"], 15);
+                    assert_eq!(found["lotIndex"], 1);
                     let lot = tb.state.bmr1_lot(bond(n), 1).unwrap();
                     assert_eq!((lot.model, lot.remaining, lot.purpose), (subject.class, locked, crate::palw_bmr1::Purpose::GateC));
                     assert_eq!(tb.state.bmr1_source(bond(n)).unwrap().reserved, locked);
+                } else {
+                    assert!(held_lots.is_empty(), "a signer lock alone cannot supply a funded BMR1 lot");
                 }
             }
         }

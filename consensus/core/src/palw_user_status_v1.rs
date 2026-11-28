@@ -123,6 +123,24 @@ fn hex64(b: &[u8; 64]) -> String {
     faster_hex::hex_string(b)
 }
 
+/// Join accepted votes to the signer's claim lock and its funded BMR1 lot without scanning the bond registry.
+pub(crate) fn held_gate_c_lots_v1(state: &PalwChainStateV2, row: &cert::PalwClaimCertificationRowV1) -> Vec<Value> {
+    use crate::palw_g14_lane_closure_v1::{PALW_G14_LANE_CLOSURE_TABLE_V1, PalwKernelSignerLockRowV1, palw_native_attestor_lock_key_v1};
+    let Some(route) = state.kernel_route_state_v1() else { return Vec::new() };
+    row.attestations.iter().filter_map(|vote| {
+        let key = palw_native_attestor_lock_key_v1(&vote.verifier, &row.claim);
+        let lock: PalwKernelSignerLockRowV1 = route.aux_row(PALW_G14_LANE_CLOSURE_TABLE_V1, &key)?;
+        if lock.claim != row.claim || crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&lock.seat) != vote.verifier {
+            return None;
+        }
+        let lot = state.bmr1_gate_c_lot(Hash64::from_bytes(row.claim), lock.seat)?;
+        (lot.held && lot.remaining > 0 && lot.model.as_bytes() == row.class_id).then(|| json!({
+            "verifier": hex64(&vote.verifier), "bond": palw_bond_key_text_v1(&lot.funding),
+            "lotIndex": lot.index, "remainingSompi": lot.remaining, "lockedDaa": lock.locked_daa
+        }))
+    }).collect()
+}
+
 fn certification_json(
     row: &cert::PalwClaimCertificationRowV1,
     policy: Option<&cert::PalwSecurityCertificationPolicyV1>,
@@ -205,7 +223,11 @@ pub fn palw_claim_lifecycle_json_v1(
             "securityCertified": status == "certified",
             "certificationCode": status,
             "held": held,
-            "certification": row.as_ref().map(|r| certification_json(r, policy, state.round_seed_anchor().map(|anchor| anchor.span))),
+            "certification": row.as_ref().map(|r| {
+                let mut view = certification_json(r, policy, state.round_seed_anchor().map(|anchor| anchor.span));
+                view["heldAttestorLots"] = json!(held_gate_c_lots_v1(state, r));
+                view
+            }),
             "newAttemptOfClassNow": match &attempt_refusal {
                 Some(why) => json!({ "admitted": false, "code": crate::palw_g14_gates_v1::PALW_G14_ROUTE_ABSENT_CODE_V1, "why": why }),
                 None => json!({ "admitted": true }),
