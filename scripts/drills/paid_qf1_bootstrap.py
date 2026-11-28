@@ -15,6 +15,7 @@ from palw_devnet_reorg import agreed
 
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, require
+from protected_historical_clock import HEARTBEAT_INTERVAL_MS
 from protected_inventory_acceptance import observe_transaction
 from protected_private_registration_run import settlement_at_acceptance
 from protected_registration_workflow import ContextMoved
@@ -30,11 +31,16 @@ def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_m
     available = max(0, wall_ms + int(1000 * max(0, remaining)) - header['timestamp'])
     observed = header['timestamp'] - baseline_timestamp if baseline_timestamp is not None else None
     measured = advanced > 0 and observed is not None and observed > 0
+    # Budget the native paid profile's stand-in ticks. Allow the first one
+    # immediately because the selected header need not be the clock reference.
+    tick_span = max(0, distance - 1) * HEARTBEAT_INTERVAL_MS
     return dict(releaseDaa=target, remainingDaa=distance, observedFromDaa=baseline,
                 runSecondsLeft=int(max(0, remaining)),
                 projectedRunSeconds=distance * elapsed / advanced if advanced > 0 and elapsed > 0 else None,
                 projectedChainMs=distance * chain_elapsed // daa if daa > 0 and chain_elapsed >= 0 else None,
-                availableChainMs=available, observedFromTimestampMs=baseline_timestamp,
+                availableChainMs=available, standInTickIntervalMs=HEARTBEAT_INTERVAL_MS,
+                optimisticTickSpanMs=tick_span, optimisticTickShortfallMs=max(0, tick_span - available),
+                observedFromTimestampMs=baseline_timestamp,
                 observedChainMsPerDaa=observed / advanced if measured else None,
                 projectedChainMsFromObservation=distance * observed // advanced if measured else None,
                 maxChainMsPerRemainingDaa=available / distance if distance else None)

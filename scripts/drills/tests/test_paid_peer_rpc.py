@@ -166,6 +166,11 @@ class PaidPeerRpcTests(unittest.TestCase):
         self.assertEqual(projection['projectedRunSeconds'], 180)
         self.assertEqual(projection['projectedChainMs'], 6000)
         self.assertEqual(projection['availableChainMs'], 91000)
+        self.assertEqual(projection['optimisticTickSpanMs'], 29 * 120_000)
+        self.assertEqual(projection['optimisticTickShortfallMs'], 29 * 120_000 - 91_000)
+        for daa in (49, 50, 51):
+            near = panel_maturity_projection(plan, dict(header, daaScore=daa), 20, 0, 0, 5000)
+            self.assertEqual((near['optimisticTickSpanMs'], near['optimisticTickShortfallMs']), (0, 0))
         self.assertEqual(projection['observedChainMsPerDaa'], 100)
         self.assertEqual(projection['projectedChainMsFromObservation'], 3000)
         self.assertEqual(projection['maxChainMsPerRemainingDaa'], 91000 / 30)
