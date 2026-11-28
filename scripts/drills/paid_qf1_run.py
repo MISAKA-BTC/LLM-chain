@@ -25,7 +25,6 @@ run writes the selected child, Final block, work, attempt and observed roots.
 import argparse
 from contextlib import ExitStack, closing
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -34,7 +33,8 @@ import time
 
 from misaka_wrpc_json import PaidPeerRpc
 from palw_devnet_spent import pinned_carriage
-from protected_claim_observation import block_read, hash64, require
+from protected_claim_observation import block_read, chain_read, hash64, require
+from paid_moe3_source import publish
 
 
 def signed_carrier(tx):
@@ -53,6 +53,66 @@ def retained_carrier_id(signed, observed):
     require(len(matches) == 1 and signed_carrier(matches[0]) == signed_carrier(signed),
             'retained carrier differs from signed transaction')
     return matches[0]['verboseData']['transactionId']
+
+
+def published_ids(txs, observed):
+    """Reused action tags are legal. A shared fee input must spend exactly as signed."""
+    def inputs(tx):
+        return {(i['previousOutpoint']['transactionId'], i['previousOutpoint']['index']) for i in tx['inputs']}
+    ids = []
+    for signed in txs:
+        fees = inputs(signed)
+        require(fees, 'journaled paid carrier has no fee inputs')
+        matches = [tx for tx in observed if fees.intersection(inputs(tx))]
+        ids.append(exact_spend(signed, matches) if matches else None)
+    return ids
+
+
+def exact_spend(signed, matches):
+    require(len(matches) == 1 and signed_carrier(matches[0]) == signed_carrier(signed),
+            'paid carrier fee input spent by a different transaction')
+    return matches[0]['verboseData']['transactionId']
+
+
+def verify_marker(block, packet):
+    marker = packet.get('marker', packet.get('freeze'))
+    if marker:
+        coinbase = bytes.fromhex(block['transactions'][0]['payload'])
+        start = 19 + coinbase[18]
+        require(coinbase[start:start+64].hex() == marker, 'native coinbase action marker differs')
+
+
+def publication_record(stage, genesis, close, tip, before, request, packet, pending=None):
+    require(stage in ('replay', 'final') and request['operation']['stage'] == stage
+            and close == packet['close'] and before['certificate'] == packet['certificate'],
+            'signed stage differs from its request or signing certificate')
+    journal = dict(stage=stage, genesis=genesis, close=close, tip=tip, before=before, request=request, packet=packet)
+    if stage == 'replay':
+        require(pending is not None and pending['selectedChild'] == tip
+                and pending['consumers']['claim'] == packet['result']['claim'],
+                'journaled Replay needs the pending observation at its signing cut')
+        journal['pendingConsumers'] = pending
+    return journal
+
+
+def selected_publication(clients, journal, tip, limit, budget):
+    """Recover an intact carrier group only on the agreed selected suffix."""
+    paths = [chain_read(c, journal['tip'], limit, tip=tip, include_transactions=False)['addedChainBlockHashes']
+             for c in clients]
+    require(paths[1:] == paths[:-1], 'paid publication selected ancestry differs')
+    txs = journal['packet']['result']['transactions']
+    for child in paths[0]:
+        budget()
+        block = block_read(clients[0], child, transactions=True)
+        ids = published_ids(txs, block['transactions'])
+        if any(ids):
+            require(all(ids), 'paid publication split across selected blocks')
+            for peer in clients[1:]:
+                other = block_read(peer, child, transactions=True)
+                require(published_ids(txs, other['transactions']) == ids and other['header'] == block['header'],
+                        'selected paid publication differs between peers')
+            return child, block, ids
+    return None
 
 
 def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
@@ -105,10 +165,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
 
     def save(name, value):
         path = args.output / name
-        with path.open('x') as stream:
-            json.dump(value, stream, separators=(',', ':'))
-            stream.flush()
-            os.fsync(stream.fileno())
+        publish(path, value)
         return path
 
     with ExitStack() as stack:
@@ -153,7 +210,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 time.sleep(0.25)
 
         restored_original = None
-        def submit(stage, client, built):
+        def submit(stage, client, built, journal=None):
             packet = built.get('result', built)
             txs = packet['transactions']
             require(txs, 'empty carrier group')
@@ -164,11 +221,39 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 # inference can safely restart up to here without another ticket.
                 save('original-signed.json', built)
             pool = []
-            if stage == 'original' and restored_original:
+            if journal:
+                selected = selected_publication(clients, journal, before, args.max_blocks, remaining)
+                if selected:
+                    carrying, body, ids = selected
+                    verify_marker(body, packet)
+                    save(stage+'-submitted.json', dict(before=journal['tip'], transactionIds=ids, packet=built))
+                    return carrying, save(stage+'-block.json', body)
+                stage_params = [close, claim] if stage == 'replay' else [close, claim, packet['work'], attempt]
+                cuts = [from_state(peer, before, '--read-paid-qf1', *stage_params) for peer in clients]
+                current = cuts[0]
+                require(cuts[1:] == cuts[:-1] and current['original'] == journal['before']['original']
+                        and current['certificate'] == built['certificate'],
+                        'cannot resubmit outside the signed Original and certificate')
+                if stage == 'replay':
+                    require(current['approval'] is None and current['daa'] < current['drawDeadline']
+                            and current['draw'] == journal['before']['draw']
+                            and current['drawDeadline'] == journal['before']['drawDeadline'],
+                            'saved Replay lacks its original live duty')
+                else:
+                    require(current['replayVerified'] and current['daa'] >= current['drawDeadline']
+                            and current['workOwner'] is None and current['attemptOwner'] is None,
+                            'saved Final lacks an unconsumed verified work and attempt')
+                for peer in clients:
+                    entries = peer.call('getMempoolEntries', dict(includeOrphanPool=True, filterTransactionPool=False))['mempoolEntries']
+                    seen = [e['transaction'] for e in entries]
+                    published_ids(txs, seen)
+                    if peer is client:
+                        pool = seen
+            elif stage == 'original' and restored_original:
                 entries = client.call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))['mempoolEntries']
                 pool = [entry['transaction'] for entry in entries]
             def submit_missing(tx):
-                retained_id = retained_carrier_id(tx, pool)
+                retained_id = published_ids([tx], pool)[0] if journal else retained_carrier_id(tx, pool)
                 if retained_id is not None:
                     return retained_id
                 return client.call('submitTransaction', {'transaction':tx, 'allowOrphan':False})['transactionId']
@@ -189,11 +274,7 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                         if any(i in have for i in ids):
                             require(all(i in have and have[i]['payload'] == t['payload'] for i,t in zip(ids,txs)),
                                     'funded carriers split across blocks or changed')
-                            marker = packet.get('marker', packet.get('freeze'))
-                            if marker:
-                                coinbase = bytes.fromhex(block['transactions'][0]['payload'])
-                                start = 19 + coinbase[18]
-                                require(coinbase[start:start+64].hex() == marker, 'native coinbase action marker differs')
+                            verify_marker(block, packet)
                             return carrying, save(stage + '-block.json', block)
                         cursor = carrying
                 time.sleep(0.25)
@@ -252,6 +333,8 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                                      checkpoint['registrationKey'],checkpoint['freeze'],args.output/'close-request.json') for c in clients]
                     require(all(r == native[0] and r['close'] == close for r in native), 'reopened paid slot differs')
                     save('before-original-resume.json',dict(tip=tip, receipt=native[0]))
+                require(original_block is not None or not checkpoint.get('stageJournals'),
+                        'retained stage publications require their accepted Original')
             else:
                 close, slot, claim, attempt = (checkpoint[k] for k in ('close','slot','claim','attempt'))
                 certificates = accepted_certificates(clients, args.fixture, args.config, args.output, tip, close, profile=profile)
@@ -296,8 +379,33 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 require(row['replayVerified'] and row['workOwner'] == row['attemptOwner'] == claim, 'Final rights differ from Original')
             return save(stage+'-consumers.json',dict(selectedChild=tip, opening=opening, consumers=row))
 
+        save('publication-version.json', dict(version=1, genesis=genesis, close=close))
+        journals = checkpoint.get('stageJournals', {}) if resume else {}
         for stage, client, template in [('original',clients[0],args.original),('replay',clients[1],args.replay),('final',clients[0],args.final)]:
             if resume and original_block is not None and stage == 'original':
+                continue
+            if stage in journals:
+                journal = json.loads(Path(journals[stage]).read_text())
+                built = journal['packet']
+                require(journal['stage'] == stage and journal['genesis'] == genesis
+                        and journal['close'] == built['close'] == close and built['attempt'] == attempt
+                        and built['result']['claim'] == claim, 'journaled stage belongs to a different paid Original')
+                require(journal['request']['operation']['stage'] == stage and
+                        journal['before']['certificate'] == built['certificate'], 'saved stage lacks its signing cut')
+                audit = journal['before']
+                require(journal == publication_record(stage, genesis, close, journal['tip'], audit, journal['request'],
+                                                      built, journal.get('pendingConsumers')),
+                        'incomplete saved paid publication')
+                historical = [from_state(peer, journal['tip'], '--read-paid-qf1', close, claim) for peer in clients]
+                require(all(cut == audit for cut in historical), 'saved signing cut differs from retained selected state')
+                if stage == 'replay':
+                    save('pending-consumers.json', journal['pendingConsumers'])
+                save(stage+'-before.json', audit)
+                save(stage+'-request.json', journal['request'])
+                save(stage+'-publication.json', journal)
+                carrying, _ = submit(stage, client, built, journal)
+                if stage == 'final':
+                    work = built['result']['work']
                 continue
             spec = json.loads(template.read_text())
             require(spec['operation']['stage'] == stage, 'request selects another paid stage')
@@ -334,6 +442,9 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             attempt = built['attempt']
             require(claim is None or packet['claim'] == claim, 'Original changed')
             claim = packet['claim']
+            if stage in ('replay', 'final'):
+                pending = json.loads((args.output/'pending-consumers.json').read_text()) if stage == 'replay' else None
+                save(stage+'-publication.json', publication_record(stage, genesis, close, tip, audit, spec, built, pending))
             carrying, path = submit(stage, client, built)
             if stage == 'original':
                 original_block = path
