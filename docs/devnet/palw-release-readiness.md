@@ -144,6 +144,8 @@ Step 4のPruned実媒体試験を新しい物理回収判定で再実行した�
 
 Step 1の長時間運転で旧RPCの500件上限に達した場合の監視を修正（`3882401e1`、`804a60ba5`、`fcc94ca7d`、`9bba01d86`）。同一tipの3台から、走査したclaimキー200個ごとに次ページを読み、該当0件のページを越えても再開時に全件を照合する。終端claimのreorg・退役とGate C pendingを追跡する。505件・10.096秒・終了0（`ordinary-paged-custody-suite.log`）。Step 3の旧MOE2については既存のlibtestで `pending_legacy_wire_contracts_complete_once_at_their_original_price` を再実行、1件・0.11秒・終了0（`legacy-price-paid-recheck.log`）。`e23dfff03` の配信用リンク復元とページ化後の実ノード起動は未確認。
 
+Step 4のP2P保持資料の読取権限試験 `retained_answers_follow_claim_readership_after_resolution` は1件成功、終了0（`retained-readership-retry.log`）。ビルド中の最低実空き14,265,200,640 B、観測最大減少792,477,696 B。T12の保存先直下を確認し、残るrawは `three-peer-court-withdrawals-accepted.raw` 1件、論理70,866,960,384 B、inode割当54,919,987,200 B。新方式の一時画像は0件（`t12-after-checkpoint-recovery-fixture.json`）。この確認でのVM退役は0件。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
