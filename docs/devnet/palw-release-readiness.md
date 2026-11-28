@@ -44,6 +44,8 @@ devnetのビルド等に使う容量監視 `palw_devnet_volume.py --monitor` は
 
 TB1の成熟前の基準値。DAA 1,417で3台の同一選択tipを読取り前後に確認し、4 holderのcustodyにある `*.tb1-exposure` を各2件、計8件照合した。すべて76 Bで、`TB1EXP01`、ファイル名に対応する64 Bのbinding、各holder自身のslotが一致。全件ともheader直後がEOFで、署名前に永続化する曝露予約レコードは0件。この時点のslot・binding・SHA-256を同runの `reopen.TjyugHHg/tb1-pre-maturity-journals.json` に記録した（終了0）。成熟時には実予約、配送、certificate受理の順に照合する。
 
+先行の通常8K claim `ccb7a348…a2728` は2回目の受領期限1,594を越え、DAA 1,595で `ReceiptTimeout` によりvoided、認証はwithdrawnとなった。DAA 1,512の期限前と1,599の期限後にそれぞれ3ピアの `getPalwClaimDetail` 全応答が一致。両時点ともquanta付与・消費は0、支払待ち行とclaim固有決済はnull。期限後もescrowedRewardSompi欄は408,997,052,880、reservedSompi欄は2,471,600,230で、実際の返金・回収はこの表示からは判定できない。先行claimの実行と再抽選をここで終端として記録する。後続 `1311d3dc…51a553` は同じ台帳のDAA 1,597でpanel_bound、期限1,711。再現資料は同runの `first-claim-{pre,post}-deadline.json`（reopen.TjyugHHg配下）と `two-claim-panel-transitions.jsonl`。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
