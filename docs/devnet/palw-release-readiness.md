@@ -60,6 +60,14 @@ S3の停止世代でUTXOの独立復元も完了。`32d40225a` の `target/debug
 
 同じ停止DBと署名履歴を新しい3本で再開（`reopen.xWwUZiOn`）。今回の有償入口自身の容量監視で12 GiB下限・8 GiB増加枠を維持。DAA 1,853で同じcloseのOriginal前状態を読み直し、以後のDAA 1,854で共通tip `4879d85f253c…`、PALW root `0b0b4699ff69…`、UTXO commitment `1de7f26afa4d…` が3台一致。実行記録は `work/paid-final/before-original-resume.json`、`after-pressure-three-peer-progress.json`、バイナリSHA-256は `batch-binaries.sha256`。自然成熟運転を続行。
 
+11月28日12:59 JST、有償3ピアの終了・保全試験。virtual DAA 1,874の共通tipでコントローラへSIGINTを送り、全3ノードが終了0、強制終了0件。要求によるコントローラの終了はKeyboardInterrupt。最低実空き21,525,684,224 B、最大観測減少677,556,224 B、容量停止理由なし。停止DBを独立に開き直し、同じtip `1e3f45f0388f…`、virtual DAA 1,874、全1,008 UTXOとMuHash `9266f0071260…` が3台一致、8件のTB1曝露journalも前回の停止時とSHA-256一致。証跡は `reopen.xWwUZiOn/{orderly-stop-request.json,orderly-stop-state.json,work/paid-volume.json,work/clock/peer-exits.json}`。旧バイナリで観測したreadiness提出とは別に、今回はネットワーク停止の約5秒後にpeer 0がV3補足承認とseat receiptの提出を記録した。`50ce55978` はcollector開始・署名・carrier作成・mempool提出前に停止通知を確認する。この追加修正後の停止時挙動は次の実停止で照合する。
+
+S3旧DAA 5,834世代の保存DAGを後続6,445世代の停止DBと比較した。`b651a40fd` の `target/debug/examples/tfo3-consumed-receipt --cold-compare-retained-dag STOPPED_REFERENCE_DB STOPPED_SUCCESSOR_DB` が旧DBのヘッダーと本文の全キーを列挙し、ヘッダーhashを再計算してヘッダー全体・block level・保存本文を照合した。各ピア11,687ヘッダー・11,687本文（70,171,825 B）すべて一致し、そのうち旧選択チェーン索引外は13ヘッダー・13本文。3件は8.871 / 23.635 / 27.811秒、終了0。世代の順を逆にした負例は欠けたヘッダーを検出し終了1。比較対象は旧世代に現存するブロックで、派生するreachability・GHOSTDAG索引の再構築は検査外。元DBへの書込み・S3世代の作成・削除・復元は0件。上記2変更を含む3本の一括ビルドは37.71秒、最低実空き21,608,685,568 B、最大減少871,489,536 B、終了0。完全なDB引数と結果は `~/.local/share/misaka-devnet-maintenance/{s3-5834-6445-retained-dag.json,s3-6445-5834-retained-dag-negative.json}`。
+
+同じ2世代の署名関連ファイルを各manifestのSHA-256と照合した。旧世代のbootstrap 23件、署名済み資金取引2件、Borsh 49件、intent 79件は後続世代の同じパスに同一内容で存在する。現行の復元ガード `check_signing_history(root, {})` を両世代のdataとS3ホームで実行。ガードが対象とする4種類の署名・曝露journalは各0件。更新された8席の手数料outpointは支出候補で、この照合は外部署名履歴の存在を判定しない。原記録は `s3-5834-6445-local-signing-audit.json`。実際の復元時にはその時点のホームに対して署名履歴ガードを再実行する。
+
+同じ有償DBを新3本で再開した。元のcloseとOriginal前状態を照合後、DAA 1,875、共通tip `695542c802cf…`、PALW root `3bf16f877eee…`、UTXO commitmentが3台で一致。実空き22,484,811,776 B。記録は `reopen.Qvgembd2/post-orderly-stop-progress.json`。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
