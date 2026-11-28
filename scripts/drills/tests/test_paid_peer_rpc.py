@@ -9,6 +9,36 @@ from misaka_wrpc_json import PaidPeerRpc
 
 
 class PaidPeerRpcTests(unittest.TestCase):
+    def test_floor_turn_only_extends_for_winner_on_exact_parent(self):
+        from tempfile import TemporaryDirectory
+        import os
+        from types import SimpleNamespace
+        from paid_qf1_bootstrap import PaidBootstrap
+
+        for win in (False, True):
+            with self.subTest(win=win), TemporaryDirectory() as work:
+                directory = Path(work)
+                permit = directory / 'floor-parent'
+                offer = directory / 'floor-parent.parent.offer'
+                finishing = directory / 'floor-parent.parent.finishing'
+                paid = Mock(deadline=100, job={'floor_seconds_per_turn': 1})
+                timer = iter(range(100))
+                def observe(clients, expected):
+                    if offer.exists():
+                        self.assertEqual(permit.read_text(), 'parent')
+                        if win:
+                            os.link(offer, finishing)
+                        return {'sink': 'parent'}
+                    self.assertFalse(permit.exists())
+                    self.assertTrue(win and finishing.exists())
+                    return {'sink': 'child'}
+                with patch('paid_qf1_bootstrap.monotonic', side_effect=lambda: next(timer) * .6), patch(
+                    'paid_qf1_bootstrap.agreed', side_effect=observe
+                ), patch('paid_qf1_bootstrap.sleep'):
+                    selected = PaidBootstrap.floor_turn(paid, SimpleNamespace(directory=directory), [], {}, {'sink': 'parent'})
+                self.assertEqual(selected, {'sink': 'child'} if win else None)
+                self.assertEqual(list(directory.iterdir()), [])
+
     def test_waits_for_all_paid_peers_before_opening_a_turn(self):
         import time
         from tb1_ready_peers import paid_turn_parent

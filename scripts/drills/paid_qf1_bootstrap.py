@@ -237,21 +237,39 @@ class PaidBootstrap:
         # Give the ordinary bonded producer one parent. An unspent permit
         # cannot authorize a draw on a later parent after the heartbeat wins.
         permit = clock.directory / 'floor-parent'
+        parent = view['sink']
+        offer = permit.with_suffix(f'.{parent}.offer')
+        finishing = permit.with_suffix(f'.{parent}.finishing')
         with tempfile.NamedTemporaryFile(dir=clock.directory) as tmp:
-            tmp.write(view['sink'].encode('ascii'))
+            tmp.write(parent.encode('ascii'))
             tmp.flush()
-            os.link(tmp.name, permit)
+            os.link(tmp.name, offer)
+            try:
+                os.link(tmp.name, permit)
+            except BaseException:
+                offer.unlink()
+                raise
         try:
-            stop = min(self.deadline, monotonic() + self.job.get('floor_seconds_per_turn', 2))
-            while monotonic() < stop:
-                self.check()
-                latest = agreed(clients, expected)
-                if latest and latest['sink'] != view['sink']:
-                    return latest
-                sleep(0.1)
-        finally:
+            def wait_for_child(deadline):
+                while monotonic() < deadline:
+                    self.check()
+                    latest = agreed(clients, expected)
+                    if latest and latest['sink'] != parent:
+                        return latest
+                    sleep(0.1)
+                return None
+
+            selected = wait_for_child(min(self.deadline, monotonic() + self.job.get('floor_seconds_per_turn', 2)))
+            # Close the offer atomically against the winner's hard link.
+            offer.unlink()
             permit.unlink()
-        return None
+            if not selected and finishing.exists():
+                selected = wait_for_child(min(self.deadline, monotonic() + 30))
+            return selected
+        finally:
+            offer.unlink(missing_ok=True)
+            permit.unlink(missing_ok=True)
+            finishing.unlink(missing_ok=True)
 
     def execute(self, generator, config, meta, ports, prepared_child, advance):
         from paid_qf1_run import main

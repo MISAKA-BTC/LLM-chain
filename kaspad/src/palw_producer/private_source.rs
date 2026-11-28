@@ -75,3 +75,17 @@ pub(super) fn floor_turn(parent: Hash64) -> bool {
     let mut bytes = Vec::new();
     file.take(129).read_to_end(&mut bytes).is_ok() && bytes == parent.to_string().as_bytes()
 }
+
+/// Only ordinary rehearsal turns offer a completion window. Linking the offer
+/// races atomically with the controller closing it to new winners.
+pub(super) fn reserve_floor_finish(parent: Hash64) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(path) = std::env::var_os("MISAKA_PRIVATE_FLOOR_PARENT") else { return Ok(None) };
+    let permit = std::path::PathBuf::from(path);
+    let offer = permit.with_extension(format!("{parent}.offer"));
+    let finishing = permit.with_extension(format!("{parent}.finishing"));
+    match std::fs::hard_link(offer, &finishing) {
+        Ok(()) => Ok(Some(finishing)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("private floor completion permit: {error}")),
+    }
+}

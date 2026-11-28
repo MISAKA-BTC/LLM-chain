@@ -2852,6 +2852,12 @@ impl PalwProducerService {
         // (a class win) against what the forward cost (every draw, its time, its storage reads).
         self.config.telemetry.producer_draw(facts.class_id, class_won, search.is_some(), draw_millis, storage_read_mib.unwrap_or(0));
         if let Some((nonce, won)) = search {
+            #[cfg(feature = "private-integration-config")]
+            let floor_finish = if self.consensus_config.params.private_paid_qf1() {
+                private_source::reserve_floor_finish(facts.chain_point)?
+            } else {
+                None
+            };
             attempt = won;
             require_fresh_routing_v2()?;
             // Both under target. Sign the attempt id ONCE and publish.
@@ -2986,7 +2992,10 @@ impl PalwProducerService {
             self.checked_producer_publish_v1(session, context_epoch).await?;
             require_fresh_routing_v2()?;
             #[cfg(feature = "private-integration-config")]
-            if self.consensus_config.params.private_paid_qf1() && !private_source::floor_turn(facts.chain_point) {
+            if self.consensus_config.params.private_paid_qf1()
+                && !private_source::floor_turn(facts.chain_point)
+                && !floor_finish.as_ref().is_some_and(|permit| permit.is_file())
+            {
                 return Err("isolated producer turn ended before submission".into());
             }
             #[cfg(feature = "private-integration-config")]
