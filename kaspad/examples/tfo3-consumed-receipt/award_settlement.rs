@@ -302,4 +302,4 @@ fn reopen_and_replay(
 }
 
 #[path = "award_utxos.rs"]
-mod award_utxos;
+pub(super) mod award_utxos;

@@ -665,6 +665,9 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-recover-utxo-ancestor") {
+        return award_settlement::award_utxos::recover_ancestor(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--compare-virtual-utxos") {
         return virtual_utxo_compare::compare(&args[1..]);
     }

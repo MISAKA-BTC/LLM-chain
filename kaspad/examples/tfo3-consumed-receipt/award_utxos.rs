@@ -81,20 +81,7 @@ pub(super) fn check(
     child: Hash64,
     parent: Hash64,
 ) -> Result<SettlementUtxos, Box<dyn Error>> {
-    let image = CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into()).read()?;
-    let source = DbUtxoSetStore::new(db.clone(), Empty, DatabaseStorePrefixes::VirtualUtxoset.into());
-    let mut rows = UtxoCollection::default();
-    let mut sum = MuHash::new();
-    for item in source.iterator() {
-        let (key, entry) = item?;
-        if rows.len() >= 131072 || rows.insert(key, (*entry).clone()).is_some() {
-            return Err("duplicate output or S3 fixture row limit exceeded".into());
-        }
-        sum.add_utxo(&key, &entry);
-    }
-    if image.ghostdag_data.selected_parent != sink || sum.clone().finalize() != image.multiset.clone().finalize() {
-        return Err("full virtual UTXO scan disagrees with stored virtual state".into());
-    }
+    let (image, mut rows, mut sum) = virtual_rows(db.clone(), sink)?;
     let diffs = DbUtxoDiffsStore::new(db, Empty);
     apply(&mut rows, &mut sum, &image.utxo_diff.as_reversed())?;
     let mut at = sink;
@@ -126,4 +113,83 @@ pub(super) fn check(
         at = ghosts.get_selected_parent(at)?;
     }
     Err("UTXO settlement edge outside selected suffix".into())
+}
+
+fn virtual_rows(db: Arc<DB>, sink: Hash64) -> Result<(Arc<VirtualState>, UtxoCollection, MuHash), Box<dyn Error>> {
+    let image = CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into()).read()?;
+    let source = DbUtxoSetStore::new(db.clone(), Empty, DatabaseStorePrefixes::VirtualUtxoset.into());
+    let mut rows = UtxoCollection::default();
+    let mut sum = MuHash::new();
+    for item in source.iterator() {
+        let (key, entry) = item?;
+        if rows.len() >= 131072 || rows.insert(key, (*entry).clone()).is_some() {
+            return Err("duplicate output or S3 fixture row limit exceeded".into());
+        }
+        sum.add_utxo(&key, &entry);
+    }
+    if image.ghostdag_data.selected_parent != sink || sum.clone().finalize() != image.multiset.clone().finalize() {
+        return Err("full virtual UTXO scan disagrees with stored virtual state".into());
+    }
+    Ok((image, rows, sum))
+}
+
+/// The reference contributes expected rows and virtual identity only. Obtain the old
+/// virtual state from the successor's selected child's past (same parents and DAA).
+pub(crate) fn recover_ancestor(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    use crate::virtual_utxo_compare::open_read_only;
+    use std::path::Path;
+
+    let [successor, newer_tip, reference, older_tip] = args else {
+        return Err("expected SUCCESSOR_DB NEWER_SELECTED_TIP REFERENCE_DB OLDER_SELECTED_TIP".into());
+    };
+    let newer_tip: Hash64 = newer_tip.to_str().ok_or("invalid newer selected tip")?.parse()?;
+    let older_tip: Hash64 = older_tip.to_str().ok_or("invalid older selected tip")?.parse()?;
+    if Path::new(successor).canonicalize()? == Path::new(reference).canonicalize()? || newer_tip == older_tip {
+        return Err("expected two distinct stopped generations and selected tips".into());
+    }
+    let db = open_read_only(Path::new(successor))?;
+    let (image, mut rows, mut sum) = virtual_rows(db.clone(), newer_tip)?;
+    let (old, expected_rows, mut old_sum) = virtual_rows(open_read_only(Path::new(reference))?, older_tip)?;
+    let mut expected_parents = old.parents.clone();
+    expected_parents.sort_unstable();
+    let expected_commitment = old_sum.finalize();
+    let headers = DbHeadersStore::new(db.clone(), Empty, Empty);
+    let ghosts = DbGhostdagStore::new(db.clone(), 0, Empty, Empty);
+    let diffs = DbUtxoDiffsStore::new(db, Empty);
+    apply(&mut rows, &mut sum, &image.utxo_diff.as_reversed())?;
+
+    let mut at = newer_tip;
+    for edges in 1..=4096 {
+        let header = headers.get_header(at)?;
+        let commitment = sum.clone().finalize();
+        if header.utxo_commitment != commitment {
+            return Err(format!("selected UTXO commitment differs at {at}").into());
+        }
+        let parent = ghosts.get_selected_parent(at)?;
+        if !header.direct_parents().contains(&parent) {
+            return Err("selected UTXO edge is absent from the child header".into());
+        }
+        let diff = diffs.get(at)?;
+        if parent == older_tip {
+            let mut parents = header.direct_parents().to_vec();
+            parents.sort_unstable();
+            if parents != expected_parents || header.daa_score != old.daa_score {
+                return Err("successor child does not materialize the reference virtual parents and DAA".into());
+            }
+            if commitment != expected_commitment || rows != expected_rows {
+                return Err("reconstructed successor child past differs from the reference virtual UTXOs".into());
+            }
+            apply(&mut rows, &mut sum, &diff.as_reversed())?;
+            if sum.finalize() != headers.get_header(parent)?.utxo_commitment {
+                return Err("older selected tip UTXO commitment differs".into());
+            }
+            println!("{}", json!({"scope":"selected-utxo-ancestor", "newerSelectedTip":newer_tip, "olderSelectedTip":older_tip,
+                "olderVirtualParents":expected_parents, "olderVirtualDaa":old.daa_score, "matchingChild":at,
+                "checkedSelectedEdges":edges, "matchingVirtualRows":expected_rows.len(), "matchingVirtualCommitment":expected_commitment}));
+            return Ok(());
+        }
+        apply(&mut rows, &mut sum, &diff.as_reversed())?;
+        at = parent;
+    }
+    Err("reference virtual state outside the 4096-edge S3 fixture bound".into())
 }

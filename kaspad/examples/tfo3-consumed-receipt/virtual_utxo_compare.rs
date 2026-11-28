@@ -9,7 +9,7 @@ use kaspa_muhash::MuHash;
 use serde_json::json;
 use std::{collections::HashSet, error::Error, ffi::OsString, fs, path::Path, sync::Arc};
 
-fn open_read_only(path: &Path) -> Result<Arc<DB>, Box<dyn Error>> {
+pub(super) fn open_read_only(path: &Path) -> Result<Arc<DB>, Box<dyn Error>> {
     let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
     let mut options = rocksdb::Options::default();
     options.set_max_open_files(32);
