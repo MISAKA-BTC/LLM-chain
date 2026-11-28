@@ -1165,6 +1165,17 @@ struct TileOptions {
     scalar_cpu: bool,
 }
 
+fn residual_tile_weight_policy(budget: Option<u64>, cache: Option<u64>) -> Result<TirResidencyPolicyV1> {
+    let policy = standalone_weight_policy(budget, cache, 1, None)?;
+    Ok(match budget {
+        Some(budget_bytes) => TirResidencyPolicyV1::CompositeBytes {
+            budget_bytes, cache_bytes: cache.unwrap_or(0),
+            adapter_bytes: misaka_palw_sdk::qf1_local::residual_tiles::Candidate::adapter_bytes()?,
+        },
+        None => policy,
+    })
+}
+
 fn tiles(
     parent: &str, section: &str, job: Option<(&str, u32, Vec<&str>)>, options: TileOptions,
 ) -> Result<()> {
@@ -1186,13 +1197,7 @@ fn tiles(
         // Diagnose a missing or malformed section before authenticating the entire parent.
         Candidate::section_reference(section)?;
     }
-    let policy = standalone_weight_policy(weight_budget, projection_cache, 1, None)?;
-    let policy = match weight_budget {
-        Some(budget_bytes) => TirResidencyPolicyV1::CompositeBytes {
-            budget_bytes, cache_bytes: projection_cache.unwrap_or(0), adapter_bytes: Candidate::adapter_bytes()?,
-        },
-        None => policy,
-    };
+    let policy = residual_tile_weight_policy(weight_budget, projection_cache)?;
     let sample = || (std::time::Instant::now(), process_storage_io());
     let before_open = measure.then(sample);
     let parent = if deadline.is_some() {
@@ -1358,7 +1363,7 @@ fn tiles(
     Ok(())
 }
 
-fn full_tiles(parent: &str, section: &str, export: bool) -> Result<()> {
+fn full_tiles(parent: &str, section: &str, export: bool, weight_budget: Option<u64>) -> Result<()> {
     use kaspa_consensus_core::{
         config::params::{PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1, palw_t12_shipped_params},
         palw_mode_v2::PalwConsensusMode,
@@ -1371,7 +1376,7 @@ fn full_tiles(parent: &str, section: &str, export: bool) -> Result<()> {
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     let section = Path::new(section);
     Candidate::section_reference(section)?;
-    let parent = TirArtifactV1::open(Path::new(parent))?;
+    let parent = TirArtifactV1::open_with_residency(Path::new(parent), residual_tile_weight_policy(weight_budget, None)?)?;
     let candidate = Candidate::over(&parent)?;
     let source = candidate.open(&parent, section)?;
     if export {
@@ -1421,7 +1426,10 @@ pub(crate) fn run() -> Result<()> {
             println!("{}", json!({"schema_version":1, "backend":backend, "heap_budget_bytes":bytes, "metal_environment":metal_environment(), "checks":checks,"passed":passed}));
             if passed { Ok(()) } else { Err("Metal kernel checks did not pass under the selected budget".into()) }
         }
-        [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),
+        [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles", None),
+        [cmd, parent, section, flag, budget] if cmd == "export-tiles" && flag == "--weight-budget-bytes" => {
+            full_tiles(parent, section, true, Some(budget.parse()?))
+        }
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, TileOptions::default()),
         [cmd, parent, section, input, limit, options @ ..] if cmd == "replay-tiles" => {
@@ -1615,7 +1623,7 @@ pub(crate) fn run() -> Result<()> {
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] [--scalar-cpu] [--next-input <input-ids.json> ...] | ",
-            "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
+            "full-tiles <parent> <section> | export-tiles <parent> <section> [--weight-budget-bytes N] (full binary to stdout)"
         )
         .into()),
     }

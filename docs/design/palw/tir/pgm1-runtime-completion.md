@@ -213,6 +213,8 @@ CPU 常駐実行で重みを実行器の型付き配列に直接読むと、8 �
 
 QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読む前に追加重みのヘッダーを確認する。ファイル欠落、形式違い、途中で切れたヘッダー、通常ファイル以外、別の親 inventory の指定について、各コマンドが対象パスと原因を返し、標準出力に結果を書かずに終了した。推論時には実際に読み込んだ親と追加重みの内容も照合する。[15 件の診断と正常時の出力ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
+親と追加重みから単一ファイルを出力する `export-tiles <parent> <section> --weight-budget-bytes 268435456` は、重みを必要な範囲だけ読み、64 KiB 単位で標準出力へ渡す。実 QF1 8B の 8,835,229,568 B を受け手で順次 SHA-256 に入力し、既存の単一ファイルの長さとダイジェストに一致した。macOS の生成プロセスの最大 RSS は 43,630,592 B、全出力の照合まで 132.88 秒だった。予算 1 B では必要な重み容量を表示し、出力開始前に終了した。[低 RAM 書き出しの測定](../../../evidence/palw/pgm1-qf1-runtime/budgeted-full-export.json)・[単一ファイルの参照値](../../../evidence/palw/mas1-qf1-native-2026-11-21/qf1-native-tile-artifacts.json)
+
 共通 worker の `palw-tir-generate --scalar-cpu` で、SmolLM2-360M と日本語 Mixtral の割当済み claim を各 1 件、チェックポイントなしで Panel 再実行した。スカラー投影はそれぞれ 24,416 回と 8,272 回。生成 ID・全 Readout 行・Trace・四 Root・Ticket が提出資料と一致した。Mixtral の最初の Readout 行を 1 ビット変更すると、位置 80・レーン 639 の不一致を検出し、結果の公開前に終了した。別の全語彙検査では SmolLM2-135M と同じ Mixtral の各 8 位置の整数 logits が保存済みの CPU・Metal 比較記録と一致した。[モデル識別子・割当・投影数・照合結果](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
 
 候補試験の `check_decoder_candidate.py` では、`--producer-scalar-cpu` と `--panel-scalar-cpu` で役割別に参照実行を選べる。SmolLM2-360M は Metal 生成 61.027 秒、スカラー Panel 403.341 秒、日本語 Mixtral はスカラー生成 98.830 秒、Metal Panel 12.246 秒だった。各 1 件・8 判断で、両プロセスの全位置と Readout、以前の割当と同じ四 Root・Ticket を照合し、モデル非保有の検査器で End と選択した Readout の 64 lane を検査した。時間は同じ M1 Max 上で他の試験と並行した実測値。[役割ごとの実行数・メモリ・Court 開示](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)

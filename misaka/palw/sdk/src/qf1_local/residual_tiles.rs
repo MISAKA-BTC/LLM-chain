@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
 };
 use kaspa_hashes::{Hash64, blake2b_512_keyed};
 use misaka_palw_tir_artifact::{PALW_TIR_CONTAINER_MAGIC_V1, container_header_v1, write_section_v1};
-use misaka_palw_tir_exec::node::{TirArtifactV1, qf1::LocalInstance};
+use misaka_palw_tir_exec::node::{TirArtifactV1, TirByteSourceV1, qf1::LocalInstance};
 use misaka_palw_tir_lower::qf1::{Qf1Program, residual_tile_program};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::BTreeMap, path::Path};
@@ -308,13 +308,19 @@ impl Candidate {
         write(out.write_all(&u32::try_from(encoded.len()).map_err(|e| e.to_string())?.to_le_bytes()))?;
         write(out.write_all(&encoded))?;
         let mut pos = 14 + encoded.len() as u64;
+        let mut buffer = vec![0; 64 * 1024];
         for e in header.tensors {
-            let bytes = source.tensor_bytes(e.param, e.layer).ok_or("missing full candidate tensor")?;
-            if bytes.len() as u64 != e.bytes || !(pos..pos + 64).contains(&e.offset) {
+            if !(pos..pos + 64).contains(&e.offset) {
                 return Err("invalid native tensor extent".into());
             }
             write(out.write_all(&[0; 64][..(e.offset - pos) as usize]))?;
-            write(out.write_all(&bytes))?;
+            let mut at = 0;
+            while at < e.bytes {
+                let n = (e.bytes - at).min(buffer.len() as u64) as usize;
+                source.read_bytes(e.param, e.layer, at, &mut buffer[..n])?;
+                write(out.write_all(&buffer[..n]))?;
+                at += n as u64;
+            }
             pos = e.offset + e.bytes;
         }
         write(out.flush())?;
