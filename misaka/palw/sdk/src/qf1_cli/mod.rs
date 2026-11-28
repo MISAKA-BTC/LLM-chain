@@ -1114,13 +1114,16 @@ fn replay(
             "timed_commands":metal.timed_commands,"gpu_time_ns":metal.gpu_time_ns,"mean_gpu_command_ns":metal.gpu_time_ns.checked_div(metal.timed_commands),"p95_gpu_time_upper_ns":metal.p95_gpu_time_upper_ns,"max_gpu_command_ns":metal.max_gpu_command_ns
         })),
         "metal_exp_dispatches":misaka_palw_tir_exec::fused::metal::metal_exp_dispatches(), "metal_value_dispatches":misaka_palw_tir_exec::fused::metal::metal_value_dispatches(), "metal_score_dispatches":misaka_palw_tir_exec::fused::metal::metal_score_dispatches(), "metal_dispatches":metal_launches,"metal_fallbacks":metal_fallbacks,
-        "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":fs::metadata(path)?.len(),"parameter_instances":a.header().tensors.len(),
+        "kv_io":answer.kv_spill.map(kv_io), "kv_spill_budgets":kv.map(|(host,disk)|json!({"host_payload_bytes":host,"disk_bytes":disk})), "trace":trace_result,"weight_budget_bytes":weight_budget,"artifact_bytes":a.container().file_len,"parameter_instances":a.header().tensors.len(),
         "artifact_root":id.inventory.to_string(),"inventory_leaves":leaves,"class":id.class.to_string(),
         "graph_ir_root":class.graph_ir_root().to_string(),"layout_digest":class.layout_digest().to_string(),
         "tokenizer":id.tokenizer.to_string(),"local_descriptor":id.descriptor.to_string(),
         "cpu_retry":answer.cpu_retry.map(|r|json!({"position":r.position,"reason":format!("{:?}",r.reason)})),"input_positions":ids.len(),"decode_limit":limit,"processed_positions":answer.processed_positions,"output_ids":answer.tokens,
         "stop":format!("{:?}",answer.stop),"readout_z":Hash64::from_bytes(answer.z).to_string(),
     });
+    report["backend"] = json!(if answer.cpu_retry.is_some() { "cpu" } else { backend });
+    report["memory_mode"] = json!(memory_mode);
+    report["replay_prefill_batch"] = json!(batch);
     if let Some(calls) = answer.scalar_projection_calls { report["scalar_projection_calls"] = json!(calls); }
     report["mining_eligible"] = json!(false);
     if let Some(admission) = host.as_ref().and_then(|p| p.shared_host_admission()) {

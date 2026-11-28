@@ -118,6 +118,11 @@ def check_streamed_metal_run(report, plan, *, producer):
         return q.uint(row[key], 64, key)
 
     verify = plan["verification"]
+    require("gpu_required" in report, "runtime report lacks the required-GPU observation")
+    if "backend" in report:
+        require(report["backend"] == plan["backend"], "runtime backend differs from plan")
+    if "replay_prefill_batch" in report:
+        require(count(report, "replay_prefill_batch") == count(plan, "replay_prefill_batch"), "runtime prefill batch differs from plan")
     require(plan["backend"] == "metal-gqa" and report["gpu_required"] is True
             and report["cpu_retry"] is None and count(report, "committed_gpu_kernels") > 0,
             "expected required Metal replay without CPU retry")
