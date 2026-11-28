@@ -45,6 +45,36 @@ def check_paid_consumer_cuts(final, replay_before, certificates, pending, after)
             'Final consumer rights differ from the paid claim')
 
 
+def check_paid_court_collections(duties, genesis, award_claim, cuts):
+    require(duties, 'missing accepted paid Court prosecution')
+    linked = []
+    judgements = set()
+    for duty in duties:
+        require(duty['stage'] == 'prosecute' and duty['genesis'] == genesis, 'Court prosecution belongs to another trial')
+        receipt = duty['state']['courtCollection']
+        judgement = hash64(receipt['judgement'])
+        require(judgement not in judgements and hash64(receipt['claim']) == duty['claim'] != award_claim,
+                'Court judgement repeated or linked to a different duty or the paid award')
+        judgements.add(judgement)
+        hash64(receipt['model'])
+        hash64(receipt['plan'])
+        require(all(type(receipt[k]) is int and receipt[k] >= 0 for k in (
+                    'acceptedDaa', 'firstLotIndex', 'firstLotSequence', 'collectedSompi', 'finderAllocationSompi', 'initialBurnSompi'))
+                and receipt['collectedSompi'] == duty['state']['collectedSompi'] > 0
+                and receipt['finderAllocationSompi'] + receipt['initialBurnSompi'] == receipt['collectedSompi'],
+                'invalid original Court debit or distribution')
+        require(isinstance(receipt['fundingBond'], str) and receipt['fundingBond']
+                and duty['accepted'] != duty['selectedChild'], 'missing Court funding bond or selected child of acceptance')
+        for cut in cuts:
+            rows = cut['courtCollections']
+            require(isinstance(rows, list) and len(rows) == cut['inventory']['courtCollection']
+                    and json.dumps([r for r in rows if r['judgement'] == judgement], sort_keys=True) == json.dumps([receipt], sort_keys=True),
+                    'restored Court judgement or distribution differs from accepted prosecution')
+        linked.append(dict(submitted=hash64(duty['submitted']), accepted=hash64(duty['accepted']),
+                           selectedChild=hash64(duty['selectedChild']), committedRoot=hash64(duty['state']['committedRoot']), receipt=receipt))
+    return linked
+
+
 def collect(args):
     digests = {}
 
@@ -147,6 +177,9 @@ def collect(args):
     checkpoints = restored['checkpoints']
     require([row['stage'] for row in checkpoints] == ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply'],
             'restore evidence is missing IBD, cold reopen or the two reorg cuts')
+    duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
+    courts = check_paid_court_collections([d for d in duties if d.get('stage') == 'prosecute'], final['genesis'],
+                                         final['claim'], [restored['stoppedSource'], *checkpoints])
     for row in checkpoints:
         economic = row['economic']
         require(row['sourceTip'] == tip and economic['claim'] == final['claim']
@@ -179,7 +212,7 @@ def collect(args):
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
                 physicalReclaim=physical, paidRetentionGc=paid_gc, marketFixtureReclaim=market['phases']['gc'],
-                restoration=checkpoints, awardRollbackReplay=award_replay,
+                restoration=checkpoints, courtProsecutions=courts, awardRollbackReplay=award_replay,
                 storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)

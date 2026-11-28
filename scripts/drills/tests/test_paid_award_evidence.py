@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collect_paid_launch_evidence import check_paid_award_link, check_paid_consumer_cuts
+from collect_paid_launch_evidence import check_paid_award_link, check_paid_consumer_cuts, check_paid_court_collections
 
 
 class PaidAwardEvidenceTests(unittest.TestCase):
@@ -144,3 +144,34 @@ class StoppedPaidHandoffTests(unittest.TestCase):
                 exits_path.write_text(json.dumps(exits))
                 stopped_handoff(paid, final, 'reader')
             self.assertEqual(json.loads((trial / 'stopped.json').read_text()), report)
+
+class PaidCourtEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.receipt = dict(judgement='a'*128, claim='b'*128, model='c'*128, plan='d'*128, fundingBond='lot-owner',
+                            acceptedDaa=912, firstLotIndex=1, firstLotSequence=2, collectedSompi=100,
+                            finderAllocationSompi=49, initialBurnSompi=51)
+        self.duty = dict(stage='prosecute', claim=self.receipt['claim'], genesis='g', accepted='3'*128,
+                         submitted='4'*128, selectedChild='5'*128, state=dict(courtCollection=self.receipt, collectedSompi=100, committedRoot='6'*128))
+        self.cuts = [dict(courtCollections=[dict(self.receipt)], inventory={'courtCollection':1}) for _ in range(5)]
+
+    def check(self):
+        return check_paid_court_collections([self.duty], 'g', '1'*128, self.cuts)
+
+    def test_same_judgement_in_all_five_cuts(self):
+        self.assertEqual(self.check()[0]['receipt'], self.receipt)
+
+    def test_rejects_same_count_with_another_judgement_or_split(self):
+        for cut in self.cuts:
+            for changed in (dict(judgement='f'*128), dict(finderAllocationSompi=50, initialBurnSompi=50),
+                            dict(fundingBond='another-owner'), dict(firstLotSequence=3), dict(firstLotIndex=True)):
+                cut['courtCollections'] = [dict(self.receipt, **changed)]
+                with self.assertRaisesRegex(ValueError, 'differs from accepted prosecution'):
+                    self.check()
+            cut['courtCollections'] = [dict(self.receipt)]
+
+    def test_rejects_missing_origin_or_another_network(self):
+        with self.assertRaisesRegex(ValueError, 'missing accepted'):
+            check_paid_court_collections([], 'g', '1'*128, self.cuts)
+        self.duty['genesis'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'another trial'):
+            self.check()

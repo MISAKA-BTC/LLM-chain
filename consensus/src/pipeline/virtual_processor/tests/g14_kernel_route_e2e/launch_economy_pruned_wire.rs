@@ -26,7 +26,7 @@ fn selected_launch_state(
 
 /// Count live rows at one selected tip. Cross-test unions cannot satisfy this
 /// inventory. Legacy and converted markets can coexist under separate owners.
-fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'static str, usize> {
+fn economic_inventory(state: &PalwChainStateV2) -> (std::collections::BTreeMap<&'static str, usize>, Vec<serde_json::Value>) {
     use kaspa_consensus_core::{
         palw_bmr1::{Lot, Purpose},
         palw_state_v2::{PalwBondKeyV2, PalwClaimSourceV2, palw_court_conviction_offence_id_v1},
@@ -46,7 +46,8 @@ fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'
             *rows.get_mut("modelRetirement").unwrap() += 1;
         }
     }
-    let Some(route) = state.kernel_route_state_v1() else { return rows };
+    let mut courts = Vec::new();
+    let Some(route) = state.kernel_route_state_v1() else { return (rows, courts) };
     // The isolated QF1/MAD2 economic owner occupies native table 212.
     for ((_, key), bytes) in route.aux.range((212, Vec::new())..).take_while(|((table, _), _)| *table == 212) {
         if let Some(raw) = key.strip_prefix(b"MOE3r").filter(|raw| raw.len() == 64) {
@@ -86,6 +87,13 @@ fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'
                 assert!(conviction.collected > 0);
                 assert_eq!(conviction.collected, collection.offence.collected);
                 assert_eq!(collection.finder_allocation.checked_add(collection.initial_burn), Some(conviction.collected));
+                courts.push(serde_json::json!({
+                    "judgement":judgement,"claim":collection.claim,"model":collection.offence.model,
+                    "fundingBond":collection.funding.0.to_string(),"acceptedDaa":conviction.accepted_daa,
+                    "collectedSompi":conviction.collected,"finderAllocationSompi":collection.finder_allocation,
+                    "initialBurnSompi":collection.initial_burn,"firstLotIndex":collection.lot_index,
+                    "firstLotSequence":collection.lot_sequence,"plan":collection.offence.plan
+                }));
                 *rows.get_mut("courtCollection").unwrap() += 1;
             }
         } else if key.len() == 129 && key[0] == b'U' {
@@ -99,7 +107,7 @@ fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'
             }
         }
     }
-    rows
+    (rows, courts)
 }
 
 pub(in crate::pipeline::virtual_processor::tests) async fn compare_launch_transition(
@@ -226,6 +234,7 @@ async fn compare_launch_ledger(
         assert_eq!(rows, wire_rows(&receiver));
         let inventory = economic_inventory(&left);
         assert_eq!(inventory, economic_inventory(&right));
+        let (inventory, courts) = inventory;
         // Consult the same reader the material janitor will use on both peers.
         // A cold cache may defer its first answer. Warm it through the public
         // state reader once and require an authoritative answer at this cut.
@@ -256,7 +265,7 @@ async fn compare_launch_ledger(
             "decisionsSha3_512":Hash64::from_bytes(obligations.finalize().into())});
         let digest = Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(&rows).unwrap()).into());
         eprintln!("launch economy {}", serde_json::json!({
-            "sourceTip": common_parent, "stage": stage, "economic": economic, "inventory": inventory, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
+            "sourceTip": common_parent, "stage": stage, "economic": economic, "inventory": inventory, "courtCollections":courts, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
             "utxoRows": rows.len(), "allUtxoRowsSha3_512": digest,
             "retention": retention, "archiveJournal": market_journal_usage(&archive), "prunedJournal": market_journal_usage(&receiver),
         }));
@@ -404,8 +413,9 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
             "lpAtoms":receipt.lp_atoms.to_string(), "minerAtoms":receipt.miner_atoms.to_string()})
     };
     read(&state, true);
+    let (inventory, courts) = economic_inventory(&state);
     eprintln!("launch source {}", serde_json::json!({"tip":tip, "stateRoot":state.state_root(),
-        "inventory":economic_inventory(&state), "scratchRetiredModel":extension}));
+        "inventory":inventory, "courtCollections":courts, "scratchRetiredModel":extension}));
     let awarded = state.moe3_award_receipt(handoff.claim).unwrap().model;
     // Rotate the reopened scratch state across the actual award, not only
     // across descendants which already contain its one-use rows on both forks.
