@@ -130,5 +130,21 @@
       "keep_free_bytes": 12884901888,
       "unallocatable_request_left_zero_length": true
     }
+  },
+  "reserved_output_before_stdin": {
+    "runtime_sha256": "2bb3539c26f1c05f0e3b7cb9155e369ceb0d0fb280670771d8dee264fa216871",
+    "file_bytes": 8833559232,
+    "keep_free_bytes": 12884901888,
+    "available_before_bytes": 23046119424,
+    "available_after_allocation_bytes": 14175567872,
+    "allocated_extent_bytes": 8833560576,
+    "published": false,
+    "entries_after_eof": 0,
+    "refusals": [
+      "Error: \"QF1 output and free-space floor exceed u64\"",
+      "Error: \"QF1 output requires 18446744073709551615 free bytes, 15222755328 available\"",
+      "Error: \"unknown or repeated pack option: --keep-free-bytes\"",
+      "Error: \"missing pack option value\""
+    ]
   }
 }
