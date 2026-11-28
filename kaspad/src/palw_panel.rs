@@ -5435,6 +5435,9 @@ impl PalwPanelService {
         // ADR-0173 §4: the roots this tick found no bundle for — the fetch hook's wants.
         let mut missing: Vec<crate::palw_root_fetch::PalwRootWantV1> = Vec::new();
         for (class, extra_root) in targets.iter().map(|(class, extra)| (class, *extra)) {
+            if self.shutdown.listener.is_triggered() {
+                return Vec::new();
+            }
             let slot = if extra_root {
                 crate::palw_readiness_escalation::palw_readiness_slot_v1(&class.class_id, &class.artifact_root)
             } else {
@@ -5715,6 +5718,9 @@ impl PalwPanelService {
                             Some(stream) => backend.artifact_readiness_material_streamed_v1(&draw, &mut |leaf| stream.push(leaf)),
                             None => None,
                         };
+                        if self.shutdown.listener.is_triggered() {
+                            return Vec::new();
+                        }
                         let (leaves, drawn) = match streamed {
                             Some(Ok((_, _, drawn))) => (None, drawn),
                             Some(Err(e)) => {
@@ -5814,6 +5820,9 @@ impl PalwPanelService {
                 };
                 let bytes: usize = proof.opened.iter().map(|(_, o)| o.bytes.len()).sum();
                 let message = palw_seat_readiness_message_v2(domain, &bond_bytes, &class.class_id, span_now, &proof);
+                if self.shutdown.listener.is_triggered() {
+                    return Vec::new();
+                }
                 let Some(signature) = self.sign(message.as_byte_slice(), PALW_SEAT_READINESS_V2_MLDSA87_CONTEXT) else { continue };
                 self.readiness_note(
                     class.class_id,
@@ -5872,6 +5881,9 @@ impl PalwPanelService {
             }
             let Some(opening) = opened else { continue };
             let message = palw_seat_readiness_message_v1(domain, &bond_bytes, &class.class_id, span_now, opening.leaf_index);
+            if self.shutdown.listener.is_triggered() {
+                return Vec::new();
+            }
             let Some(signature) = self.sign(message.as_byte_slice(), PALW_SEAT_READINESS_V1_MLDSA87_CONTEXT) else { continue };
             self.readiness_note(
                 class.class_id,
@@ -6108,9 +6120,15 @@ impl PalwPanelService {
             | PalwConsensusObjectV2::SeatReadinessProvedV2 { class_id, span, .. } => (*class_id, *span),
             _ => return false,
         };
+        if self.shutdown.listener.is_triggered() {
+            return false;
+        }
         let Some((funding_outpoint, funding_entry)) = carrier.funding().clone() else { return false };
         match self.prepare_lifecycle_carrier_v1(&duty.object, funding_outpoint, &funding_entry, current_daa) {
             Ok(prepared_carrier) => {
+                if self.shutdown.listener.is_triggered() {
+                    return false;
+                }
                 let txid = prepared_carrier.id();
                 match self.submit_prepared_carrier_v1(session, prepared_carrier).await {
                     Ok(sent_carrier) => {
