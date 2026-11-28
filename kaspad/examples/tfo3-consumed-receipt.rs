@@ -242,6 +242,7 @@ enum ColdRead {
     AwardTransition(Hash64),
     Retention(Hash64),
     StorageWindow(usize),
+    PaidStorageWindow(usize),
     RecoverAncestor(PathBuf),
     FrontierPath,
     ProducedAttempt(Hash64),
@@ -264,10 +265,16 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     use std::sync::Arc;
 
     let [database, policy, salt, image @ ..] = args else { return Err("expected DB POLICY SALT [APPLIED.borsh]".into()) };
-    let params = PrivateProtectedClaimProfileV3::read(Path::new(policy))?.params_v3(&salt.to_str().ok_or("invalid salt")?.parse()?)?;
-    if !params.has_tfo3_model_genesis() {
-        return Err("expected private TFO3 genesis".into());
-    }
+    let salt = salt.to_str().ok_or("invalid salt")?.parse()?;
+    let params = if matches!(mode, ColdRead::PaidStorageWindow(_)) {
+        kaspad_lib::private_integration::private_paid_qf1_params(&salt, Path::new(policy))?
+    } else {
+        let params = PrivateProtectedClaimProfileV3::read(Path::new(policy))?.params_v3(&salt)?;
+        if !params.has_tfo3_model_genesis() {
+            return Err("expected private TFO3 genesis".into());
+        }
+        params
+    };
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing PALW rules".into()) };
     let guard = kaspa_utils::fd_budget::acquire_guard(32)?;
     let mut options = rocksdb::Options::default();
@@ -393,6 +400,14 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     }
     if matches!(mode, ColdRead::FrontierPath) {
         println!("{}", frontier_path::trace(db, &headers, &store, &applied, &bundle.state, point)?);
+        return Ok(());
+    }
+    if let ColdRead::PaidStorageWindow(blocks) = mode {
+        let (selected, walk) = award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, applied)?;
+        let tip = selected.last_point().ok_or("missing selected PALW point")?;
+        let pending = selected.claims_iter().filter(|(_, claim)| !claim.phase.is_terminal()).count();
+        let sample = storage_window::measure(db, &store, &headers, *tip, blocks, pending)?;
+        println!("{}", json!({"genesis":params.genesis.hash,"journalWalk":walk,"sample":sample}));
         return Ok(());
     }
     if let ColdRead::StorageWindow(blocks) = mode {
@@ -707,6 +722,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     if args.first().is_some_and(|arg| arg == "--cold-frontier-path") {
         let [_, db, policy, salt] = args.as_slice() else { return Err("expected DB POLICY SALT".into()) };
         return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::FrontierPath);
+    }
+    if args.first().is_some_and(|arg| arg == "--cold-paid-storage-window") {
+        let [_, db, config, salt, blocks] = args.as_slice() else { return Err("expected DB TB1_DIRECTORY SALT BLOCK_COUNT".into()) };
+        let count = blocks.to_str().ok_or("invalid block count")?.parse()?;
+        return replay_cold_journal(&[db.clone(), config.clone(), salt.clone()], ColdRead::PaidStorageWindow(count));
     }
     if args.first().is_some_and(|arg| arg == "--cold-storage-window") {
         let [_, db, policy, salt, blocks] = args.as_slice() else { return Err("expected DB POLICY SALT BLOCK_COUNT".into()) };
