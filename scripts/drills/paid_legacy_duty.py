@@ -153,14 +153,16 @@ def run(args, log, *, peers=None, advance=None, check=None):
             time.sleep(0.25)
 
 
-def run_configured(paid, clients, reader, config, directory, advance, phase, awarded_claim):
+def run_configured(paid, clients, reader, config, directory, advance, phase, awarded_claim, *, held_original=None):
     """Execute paid.job['legacy_duties'] under its existing host lease and controlled miner.
 
     Each list item has phase (before_service or before_settlement_observation),
     name, and request (JSON object or file). Optional claim_from and material_from
     name an earlier successful duty in the same job. Fees in each request must
     use separate ordinary fee UTXOs. Results retain their original phase and
-    selected child for subsequent stopped-ledger checks.
+    selected child for subsequent stopped-ledger checks. An attest duty in
+    before_settlement_observation may set attest_held_original=true to use the
+    normal producer's just-accepted held claim and original FPC1.
     """
     import re
     duties = paid.job.get('legacy_duties', [])
@@ -171,6 +173,10 @@ def run_configured(paid, clients, reader, config, directory, advance, phase, awa
         require(isinstance(name, str) and re.fullmatch('[A-Za-z0-9_-]{1,48}', name) and name not in names,
                 'invalid or repeated legacy duty name')
         require(duty['phase'] in ('before_service', 'before_settlement_observation'), 'invalid legacy duty phase')
+        use_held = duty.get('attest_held_original', False)
+        require(type(use_held) is bool and (not use_held or (
+                duty['phase'] == 'before_settlement_observation' and not {'claim_from', 'material_from'}.intersection(duty))),
+                'held original requires a separate post-award attestation')
         for key in ('claim_from', 'material_from'):
             if key in duty:
                 require(duty[key] in names, 'duty references must name an earlier stage')
@@ -185,6 +191,10 @@ def run_configured(paid, clients, reader, config, directory, advance, phase, awa
             request = json.loads(path.read_bytes())
         request = dict(request)
         stage = dict(request['stage'])
+        if use_held:
+            require(held_original and stage['type'] == 'attest' and not {'claim', 'material'}.intersection(stage)
+                    and hash64(held_original['claim']) != awarded_claim, 'invalid held original attestation')
+            stage.update(claim=held_original['claim'], material=held_original['path'])
         for key, field in [('claim_from', 'claim'), ('material_from', 'material')]:
             if key in duty:
                 prior = json.loads((directory / ('legacy-' + duty[key] + '-result.json')).read_bytes())

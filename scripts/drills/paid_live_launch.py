@@ -279,9 +279,25 @@ def settlement_duties(paid, clients, reader, config, trial, previous, advance, f
     require(not any((p / name).exists() for p in previous for name in [*files, 'settlement-duties-started.json'])
             and (not paid_before or policy_file.is_file()),
             'previous optional duty submission has no durable completion receipt')
+    held_source = {}
+    if any(d.get('attest_held_original') for d in policy['duties']):
+        # The normal producer opens this bounded slot only after the earlier
+        # original can be released. A restart while waiting has no duty to repeat.
+        (paid.data_root / 'paid-freeprompt/held-requested').touch(exist_ok=True)
+        for step in range(paid.job['max_blocks'] + 1):
+            paid.check()
+            tip = clients[0].call('getBlockDagInfo')['sink']
+            captures = paid_capture_cut(paid, clients, tip)
+            if captures is not None:
+                held = captures['materials'][0]
+                require(hash64(held['claim']) != final['claim'], 'held Gate C claim equals the paid award')
+                held_source['held_original'] = held
+                break
+            require(step < paid.job['max_blocks'], 'held Gate C original exceeded the block budget')
+            advance(None)
     publish(trial / 'settlement-duties-started.json', reward)
     run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation',
-                   awarded_claim=final['claim'])
+                   awarded_claim=final['claim'], **held_source)
     tips = {c.call('getBlockDagInfo')['sink'] for c in clients}
     require(len(tips) == 1, 'duty completion needs one agreed tip')
     publish(trial / 'settlement-duties-complete.json', dict(job=reward, policy=policy, tip=tips.pop(),
