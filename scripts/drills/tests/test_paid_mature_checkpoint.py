@@ -105,6 +105,21 @@ class MatureCheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'signing journals'):
             open_checkpoint(self.resume, report)
 
+    def test_sealed_freeprompt_original_must_keep_its_age(self):
+        import os
+        slot = self.source / 'paid-freeprompt' / 'earlier'
+        slot.mkdir(parents=True)
+        original = slot / 'fixture.material'
+        original.write_bytes(b'FPC1 fixture')
+        (self.source / 'paid-mature-checkpoint.json').unlink()
+        payload = dict(bootstrap={}, matureState={'tip': 'terminal', 'genesis': 'fixture'}, nodeMeta={}, clockMs=0)
+        seal(SimpleNamespace(work=self.source, data_root=self.source, job=self.resume.job), payload)
+        open_checkpoint(self.resume, self.source)
+        before = original.stat()
+        os.utime(original, ns=(before.st_atime_ns, before.st_mtime_ns - 10**9))
+        with self.assertRaisesRegex(ValueError, 'signing journals'):
+            open_checkpoint(self.resume, self.source)
+
     def test_modified_artifact_at_the_same_path_is_rejected(self):
         self.artifact.write_bytes(b'other')
         with self.assertRaisesRegex(ValueError, 'job terms'):

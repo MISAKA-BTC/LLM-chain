@@ -10,7 +10,7 @@ from protected_claim_observation import require
 RETAINED = ('close-block.json', 'original-block.json', 'close-submitted.json', 'original-submitted.json')
 
 
-def digest(path):
+def digest(path, *, retain_mtime=False):
     with path.open('rb') as stream:
         before = os.fstat(stream.fileno())
         h = hashlib.sha256()
@@ -19,6 +19,8 @@ def digest(path):
         after = path.stat()
         require(os.path.samestat(before, after) and before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns,
                 'checkpoint input changed while being hashed')
+        if retain_mtime:
+            return dict(sha256=h.hexdigest(), mtimeNs=before.st_mtime_ns)
         return h.hexdigest()
 
 
@@ -35,6 +37,16 @@ def journal_cut(root, evidence):
             require(not path.is_symlink(), 'unexpected link in retained custody')
             if path.is_file():
                 files[str(path.relative_to(root))] = digest(path)
+    # The GC fixture depends on the age of the original capture. Replacing
+    # its bytes with an identical, newly dated file changes the stopped cut.
+    captures = root / 'paid-freeprompt'
+    require(not captures.is_symlink(), 'unexpected link in canonical captures')
+    if captures.exists():
+        require(captures.is_dir(), 'invalid capture directory')
+        for path in sorted(captures.rglob('*')):
+            require(not path.is_symlink(), 'unexpected link in canonical captures')
+            if path.is_file():
+                files[str(path.relative_to(root))] = digest(path, retain_mtime=path.suffix == '.material')
     for name in ('clock/clock.json','paid-bootstrap.json'):
         files[name] = digest(evidence/name)
     for name in RETAINED:
