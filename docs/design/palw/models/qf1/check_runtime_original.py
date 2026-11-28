@@ -137,6 +137,20 @@ def check_streamed_metal_run(report, plan, *, producer):
     weights = report["weight_store"]
     require(count(report, "weight_budget_bytes") == count(plan, "weight_budget_bytes"),
             "replay weight budget differs from plan")
+    tile = count(weights, "projection_tile_bytes")
+    cache = count(weights, "projection_cache_bytes")
+    require(tile == count(plan, "weight_tile_bytes") and cache == count(plan, "projection_cache_bytes")
+            and count(weights, "pinned_bytes") + tile + cache <= report["weight_budget_bytes"],
+            "projection placement differs from weight plan")
+    if "gathered_cache_charge_bytes" in weights or "gathered_cache_capacity_bytes" in weights:
+        require(count(weights, "gathered_cache_charge_bytes") <= count(weights, "gathered_cache_capacity_bytes")
+                <= count(plan, "spare_weight_bytes_before_composites"), "gathered cache exceeds its weight allowance")
+    require(count(weights, "whole_reads") == 0, "unexpected whole-weight read during streamed execution")
+    execution_reads = count(weights, "execution_logical_read_bytes")
+    require(count(weights, "open_logical_read_bytes") + execution_reads == count(weights, "logical_read_bytes"),
+            "weight opening and execution reads differ from total")
+    require(sum(count(weights, k) for k in ("projection_read_bytes", "gathered_read_bytes", "routed_read_bytes")) == execution_reads,
+            "execution weight reads differ from projection, gathered and routed traffic")
     projection = verify["projection_logical_io"]
     for actual, planned in (("projection_read_bytes", "total_read_bytes"),
                             ("projection_served_from_cache_bytes", "served_from_cache_bytes")):
@@ -172,6 +186,10 @@ def check_streamed_metal_run(report, plan, *, producer):
             require(0 < count(files, "logical_bytes") <= count(plan, "retained_original_file_bytes"),
                     "retained Original exceeds reservation")
         result.update(retained=retained, spool_written_bytes=trace["spool_written_bytes"])
+    else:
+        require(all(trace[k] is None for k in ("spool_reserved_bytes", "spool_written_bytes", "spool_file_backed",
+                                               "spool_shares_retained_records", "retained_generation", "retained_files")),
+                "verification-only Panel reported a producer spool or retained Original")
     return result
 
 
