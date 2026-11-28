@@ -1,0 +1,49 @@
+{
+  "model": "Qwen3-8B portable residual tiles",
+  "profile": "b1da96d1 single inventory, 64 hexadecimal challenge digits",
+  "reference": "quality-qf1-residual-tiles.json",
+  "archive": "qf1-portable-framed-replays.zip",
+  "archive_sha256": "d578a03ef480aabc931929d91e5f151928bd85d0dd8cca743fe2c17eec023920",
+  "independent_check": "check_runtime_original.py input.json producer.json plan.json --replay panel.json --attempt ATTEMPT --ticket TICKET --require-authenticated-plan --check-streamed-metal-producer --check-streamed-metal-replay",
+  "cases": [
+    {
+      "folder": "capital0",
+      "attempt": "b4d7ebcfba066616a32841e99bdf226842e4658259f665e6d641bf6434ea3877",
+      "output_ids": [
+        785,
+        6722,
+        315,
+        9625,
+        374,
+        12095,
+        13,
+        151645
+      ],
+      "text": "The capital of France is Paris.",
+      "accepted": true,
+      "ticket": "0d7a8a435705561f237ffafb67a61dcca60f621d90ae286eab39b4950d9887dc",
+      "trace_count": 2084052,
+      "producer_execution_ms": 266355,
+      "panel_execution_ms": 256070
+    },
+    {
+      "folder": "addition0",
+      "attempt": "08582e58305bc85dfe5df4c211bd580c7fd69ea7ca46b70307464faf11db76c0",
+      "output_ids": [
+        11613,
+        5519,
+        2326,
+        374,
+        4236,
+        13,
+        151645
+      ],
+      "text": "Two plus three is five.",
+      "accepted": true,
+      "ticket": "979f048176d9a660650c683070256364917fea1a341b1b232a8dad38958497da",
+      "trace_count": 2064194,
+      "producer_execution_ms": 261948,
+      "panel_execution_ms": 258226
+    }
+  ]
+}

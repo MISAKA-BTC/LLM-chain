@@ -189,6 +189,8 @@ python3 -B misaka/palw/tir/lower/tools/check_qf1_tile_quality.py "$reports" "$to
 
 同じ portable 候補に首都を尋ねた 64 桁ありの第 1 試行は、112 入力から `The capital of France is Paris.` と EOS を生成した。独立プロセスで 2,084,052 件の Trace と四 Root・Ticket を照合した。同じ 112 入力を composite 候補の CPU に重み予算 256 MiB で与えると、8 判断すべての全語彙 logits が composite の Metal 報告と一致し、生成 token ID と EOS は portable 候補とも一致した。重み 256 MiB、Metal heap 8 MiB、SSD KV で、モデルを開いた後の生成は 266.355 秒、Panel 再実行は 256.070 秒、GPU から CPU への再試行は両方とも 0 回だった。[入力・回答 ID・四 Root・実行時間](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replay.json)
 
+同じ単一ファイル候補に別の採掘 challenge で加算を尋ねると、7 判断で `Two plus three is five.` と EOS を生成した。独立 Metal Panel の 2,064,194 件の Trace、四 Root、Ticket が一致した。首都と加算の両試行について、入力・原本・認証済み資源計画・Panel 報告を保存し、モデル識別子、投影重みと KV の読書量、GPU 予約、生成時スプールを照合した。[入力と再検査用アーカイブの索引](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replays.json)
+
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 
 2 回目の私設三ピア試験でも、登録 tokenizer と実際の EXEC challenge から同じ 111 入力を再構成した。固定スケールの Original は `2 + 2?` に対し 3 token で `砧毅力OTO` を生成した。残差スケールを 64 成分ごとに持つ composite 候補では、同じ 3 token 上限で `2 + `、診断用に上限を 8 にすると `2 + 2 = 4.` を生成した。二つの上限で先頭 3 判断の全語彙 logits のハッシュが一致した。チェーンが受け取ったのは固定スケール版の Original である。[回答・実行条件・logits ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
