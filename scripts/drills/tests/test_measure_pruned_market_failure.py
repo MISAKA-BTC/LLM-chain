@@ -44,6 +44,19 @@ class FailureMeasurements(TestCase):
         self.assertEqual((row['exitCode'], row['measurementExitCode']), (17, 1))
         self.assertIn('fixture failed', row['error'])
 
+    def test_only_free_prompt_captures_enter_the_stopped_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / (letter * 128 + '.material') for letter in 'ab']
+            paths[0].write_bytes(b'FPC1fixture')
+            for prefix in (b'MSKF', bytes.fromhex('01000200'), b'FPC1'):
+                paths[1].write_bytes(prefix)
+                with self.assertRaisesRegex(ValueError, 'FPC1'):
+                    fixture.paid_capture_paths(paths, 100)
+            paths[1].write_bytes(b'FPC1other')
+            self.assertEqual(fixture.paid_capture_paths(paths, 100), paths)
+            with self.assertRaisesRegex(ValueError, 'budget'):
+                fixture.paid_capture_paths(paths, sum(path.stat().st_size for path in paths))
+
     def test_admission_failure_has_no_child_exit(self):
         row = self.run_measurement([100, 65], Mock())
         self.assertEqual((row['minimumObservedFreeBytes'], row['peakVolumeUsedIncreaseBytes']), (65, 35))

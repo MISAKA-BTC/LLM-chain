@@ -107,6 +107,24 @@ def update_category_peaks(peaks, breakdown):
             previous[1] = max(previous[1], allocated)
 
 
+def paid_capture_paths(materials, growth):
+    paths = [p.absolute() for p in materials]
+    if len(paths) != 2 or paths[0].name == paths[1].name:
+        raise ValueError('expected two distinct paid claim materials')
+    total = 0
+    for path in paths:
+        if not re.fullmatch(r'[a-f0-9]{128}\.material', path.name) or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError(f'invalid paid material file: {path}')
+        with path.open('rb') as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if not 4 < size <= 64 << 20 or stream.read(4) != b'FPC1':
+                raise ValueError(f'expected a retained FPC1 capture: {path}')
+        total += size
+    if total >= growth:
+        raise ValueError('paid captures exceed the run growth budget')
+    return paths
+
+
 def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', handoff=None, timeout=None, retire_model=None, materials=None):
     observed = dict(exitCode=None, minimumFreeBytes=floor, growthBudgetBytes=growth, boundaries={}, samples=[])
     volume = dict(freeBytesAtStart=None, minimumObservedFreeBytes=None, lastObservedFreeBytes=None, peakVolumeUsedIncreaseBytes=None)
@@ -165,12 +183,9 @@ def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_mo
             env = dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864', MISAKA_PRIVATE_MARKET_PROBE=str(probe))
             env.pop('MISAKA_PRIVATE_PAID_MATERIALS', None)
             if materials:
-                paths = [p.absolute() for p in materials]
-                if (fixture != 'stopped' or len(paths) != 2 or paths[0].name == paths[1].name
-                        or any(not re.fullmatch(r'[a-f0-9]{128}\.material', p.name) or not stat.S_ISREG(p.lstat().st_mode)
-                               or not 0 < p.stat().st_size <= 64 << 20 for p in paths)
-                        or sum(p.stat().st_size for p in paths) >= growth):
-                    return dict(observed, error='expected two distinct authenticated FPC1 captures fitting the run budget')
+                if fixture != 'stopped':
+                    raise ValueError('paid material inputs require the stopped fixture')
+                paths = paid_capture_paths(materials, growth)
                 manifest = root / 'paid-materials.json'
                 manifest.write_text(json.dumps([str(p) for p in paths]))
                 env['MISAKA_PRIVATE_PAID_MATERIALS'] = str(manifest)
