@@ -21,7 +21,7 @@ QUALITY = EVIDENCE / "pgm1-common-runtime"
 
 
 def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None, backend="metal-gqa", projection_cache_bytes=None,
-          case_timeout_seconds=None, job_timeout_ms=None):
+          case_timeout_seconds=None, job_timeout_ms=None, challenge_digits=None):
     with ExitStack() as stack:
         @cache
         def worker():
@@ -43,11 +43,13 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
             return snapshot, digest.hexdigest()
 
         return _check(directory, tokenizer, worker if runtime else None, model, section, weight_budget_bytes,
-                      backend, projection_cache_bytes, case_timeout_seconds, job_timeout_ms)
+                      backend, projection_cache_bytes, case_timeout_seconds, job_timeout_ms, challenge_digits)
 
 
 def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, backend, projection_cache_bytes,
-           case_timeout_seconds, job_timeout_ms):
+           case_timeout_seconds, job_timeout_ms, challenge_digits):
+    if challenge_digits not in (None, 0, 64):
+        raise ValueError("challenge digits must be 0 or 64")
     if job_timeout_ms is not None and (worker is None or job_timeout_ms < 0):
         raise ValueError("job timeout needs a runtime and a nonnegative duration in milliseconds")
     if case_timeout_seconds is not None and (worker is None or case_timeout_seconds <= 0):
@@ -140,11 +142,15 @@ def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, ba
                     **({"weight_store": weights} if weights is not None else {}))
 
     output = []
+    input_reports = {}
     for name, digits in (("quality-qf1", 64), ("quality-qf1-control", 0)):
+        if challenge_digits is not None and digits != challenge_digits:
+            continue
         filename = name + ".json"
         baseline_bytes = (QUALITY / filename).read_bytes()
         if hashlib.sha256(baseline_bytes).hexdigest() != comparison["input_reports"][filename]:
             raise ValueError(f"{name}: input report differs from the FP32 comparison")
+        input_reports[filename] = comparison["input_reports"][filename]
         baseline = json.loads(baseline_bytes)
         if baseline["tokenizer"] != tokenizer_id or baseline["class_id"] != reference["parent"]:
             raise ValueError("wrong baseline identity")
@@ -190,11 +196,16 @@ def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, ba
                         output.append(audited)
                         continue
             output.append(audit_case(path, row, digits, baseline["generation_limit"]))
-    return dict(class_id=reference["class"], descriptor=reference["descriptor"], inventory=reference["inventory"],
-                parent=reference["parent"], input_reports=comparison["input_reports"],
-                accepted_hex64=sum(row["accepted"] for row in output if row["digits"] == 64),
-                accepted_control=sum(row["accepted"] for row in output if row["digits"] == 0),
-                tokenizer=tokenizer_id, suite_sha256=hashlib.sha256(suite_bytes).hexdigest(), scope="Native integer residual-tile inference on the fixed QF1 quality inputs.", cases=output)
+    result = dict(class_id=reference["class"], descriptor=reference["descriptor"], inventory=reference["inventory"],
+                  parent=reference["parent"], input_reports=input_reports,
+                  tokenizer=tokenizer_id, suite_sha256=hashlib.sha256(suite_bytes).hexdigest(),
+                  scope="Native integer residual-tile inference on the fixed QF1 quality inputs.", cases=output)
+    if challenge_digits is not None:
+        result["challenge_digits"] = challenge_digits
+    for digits, key in ((64, "accepted_hex64"), (0, "accepted_control")):
+        if challenge_digits is None or challenge_digits == digits:
+            result[key] = sum(row["accepted"] for row in output if row["digits"] == digits)
+    return result
 
 
 if __name__ == "__main__":
@@ -205,6 +216,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=Path)
     parser.add_argument("--section", type=Path)
     parser.add_argument("--projection-cache-bytes", type=int, help="reserve projection cache inside the weight budget and audit its use")
+    parser.add_argument("--challenge-digits", type=int, choices=(0, 64), help="check one complete challenge group (default: both)")
     parser.add_argument("--backend", choices=("cpu", "scalar-cpu", "metal-gqa"), default="metal-gqa")
     parser.add_argument("--weight-budget-bytes", type=int, help="run and audit the candidate using this explicit parent weight budget")
     parser.add_argument("--job-timeout-ms", type=int, help="cooperative execution deadline for each newly started runtime job")
@@ -215,5 +227,5 @@ if __name__ == "__main__":
     result = check(args.reports, args.tokenizer, args.runtime, args.model, args.section,
                    weight_budget_bytes=args.weight_budget_bytes, backend=args.backend,
                    projection_cache_bytes=args.projection_cache_bytes, case_timeout_seconds=args.case_timeout_seconds,
-                   job_timeout_ms=args.job_timeout_ms)
+                   job_timeout_ms=args.job_timeout_ms, challenge_digits=args.challenge_digits)
     print(json.dumps(result, ensure_ascii=False, indent=2))
