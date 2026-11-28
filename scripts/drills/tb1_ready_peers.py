@@ -259,7 +259,15 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             views = [c.call('getBlockDagInfo') for c in clients]
             retried.update(v['sink'] for v in views if any(v['sink'] != peer['sink'] for peer in views)
                            and (not before or v['sink'] != before['sink']))
-            retry_retained_sink(clients, views, relay_missing=True)
+            try:
+                retry_retained_sink(clients, views, relay_missing=True)
+            except socket.timeout:
+                if not paid:
+                    raise
+                # A retained block may already have landed. The heartbeat loop
+                # reads fresh selections before deciding whether to relay again.
+                paid.check()
+                print('Retained block relay timed out; polling peer agreement', file=sys.stderr, flush=True)
         def step(view, transaction_id=None):
             if metal and gpu.poll() is not None:
                 raise RuntimeError(f'heartbeat nonce worker exited with status {gpu.returncode}; see {work / "nonce-worker.log"}')

@@ -47,7 +47,8 @@ class PaidPeerRpcTests(unittest.TestCase):
         from paid_qf1_bootstrap import PaidBootstrap
 
         with TemporaryDirectory() as work:
-            paid = SimpleNamespace(work=Path(work), peak_managed_sample=None)
+            paid = SimpleNamespace(work=Path(work), peak_managed_sample=None, maturity_baseline=None,
+                                   plan=dict(genesisMs=0, windows=[[0, 1, 2], [3, 4, 5]]), deadline=1000)
             for daa, sizes in enumerate(([2, 3, 4], [1, 6, 5], [8, 1, 1]), start=1):
                 tip = str(daa)
                 cut = dict(volumeFreeBytes=500, nodes=[dict(managedAllocatedBytes=n) for n in sizes])
@@ -55,8 +56,18 @@ class PaidPeerRpcTests(unittest.TestCase):
                 with patch('paid_live_launch.storage_cut', return_value=cut), patch(
                     'paid_qf1_bootstrap.settlement_at_acceptance', return_value=dict(nativeReadiness=ready, safeFrontierDaa=0)
                 ):
-                    self.assertTrue(PaidBootstrap.sample_storage(paid, [Mock()] * 3, tip, dict(blueScore=daa, daaScore=daa)))
+                    self.assertTrue(PaidBootstrap.sample_storage(paid, [Mock()] * 3, tip, dict(blueScore=daa, daaScore=daa, timestamp=daa*1000)))
             report = json.loads((paid.work / 'maturity-storage.json').read_text())
             self.assertEqual(report['daa'], 3)
             self.assertEqual(report['peakSampledManagedAllocation'],
                              dict(tip='2', daa=2, totalBytes=12, peerBytes=[1, 6, 5]))
+
+    def test_maturity_projection_separates_runtime_and_chain_clock(self):
+        from paid_qf1_bootstrap import panel_maturity_projection
+        plan = dict(genesisMs=1000, windows=[[1, 3, 9], [10, 50, 60]])
+        header = dict(daaScore=20, timestamp=5000)
+        projection = panel_maturity_projection(plan, header, 10, 60, 90, 6000)
+        self.assertEqual(projection['projectedRunSeconds'], 180)
+        self.assertEqual(projection['projectedChainMs'], 6000)
+        self.assertEqual(projection['availableChainMs'], 91000)
+        self.assertIsNone(panel_maturity_projection(plan, header, 20, 4, 0, 6000)['projectedRunSeconds'])

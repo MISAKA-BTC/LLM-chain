@@ -19,7 +19,7 @@ MATERIAL = re.compile(rb'GC removed_groups=(\d+) unlinked_allocated_bytes=(\d+) 
 
 def observe(path, first, end, period):
     digest = hashlib.sha256()
-    windows = [dict(reclaimedRows=0, lastDrained=None) for _ in range((end - first) // period)]
+    windows = [dict(reclaimedRows=0, lastDrained=None, drainedThroughBoundary=None) for _ in range((end - first) // period)]
     last_daa = None
     coverage_start = coverage_end = False
     physical = []
@@ -49,11 +49,22 @@ def observe(path, first, end, period):
             if point:
                 daa, removed = int(point[3]), int(point[4])
                 drained = point[5] == b'true'
-                require(drained == (point[7] is None or int(point[7]) >= daa), 'GC deadline contradicts its drain indicator')
+                next_expiry = int(point[7]) if point[7] is not None else None
+                require(drained == (next_expiry is None or next_expiry >= daa), 'GC deadline contradicts its drain indicator')
                 require(last_daa is None or daa >= last_daa, 'retention checkpoint went backwards')
                 last_daa, checkpoint = daa, point[2]
                 coverage_start |= daa <= first
                 coverage_end |= daa >= end
+                if daa >= first + period:
+                    index = min((daa - first) // period, len(windows)) - 1
+                    boundary = first + (index + 1) * period
+                    window = windows[index]
+                    # Use the first checkpoint reaching this boundary, including its subsequent GC batches.
+                    if 'boundaryCheckpointDaa' not in window or window['boundaryCheckpointDaa'] == daa:
+                        require(window.get('boundaryCheckpoint', point[2].decode()) == point[2].decode(),
+                                'different checkpoints at the retention boundary share a DAA score')
+                        window.update(boundaryDaa=boundary, boundaryCheckpointDaa=daa, boundaryCheckpoint=point[2].decode(),
+                                      boundaryNextExpiry=next_expiry, drainedThroughBoundary=next_expiry is None or next_expiry >= boundary)
                 if first <= daa < end:
                     row = windows[(daa - first) // period]
                     row['reclaimedRows'] += removed
@@ -82,7 +93,7 @@ if __name__ == '__main__':
     same_profile = (all(i and not i['archival'] and i['capBytes'] for i in identities)
                     and identities[0]['peer'] != identities[1]['peer']
                     and identities[0]['genesis'] == identities[1]['genesis'] and identities[0]['params'] == identities[1]['params'])
-    passed = same_profile and all(peer['covered'] and all(w['reclaimedRows'] > 0 and w['lastDrained'] for w in peer['periods']) for peer in peers)
+    passed = same_profile and all(peer['covered'] and all(w['reclaimedRows'] > 0 and w['drainedThroughBoundary'] for w in peer['periods']) for peer in peers)
     print(json.dumps(dict(fromDaa=args.from_daa, endDaa=end, retentionDaa=args.retention_daa,
                           prefixHistoryDrained=passed, peers=peers), indent=2))
     raise SystemExit(0 if passed else 1)

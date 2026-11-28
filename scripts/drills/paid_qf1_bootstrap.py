@@ -7,7 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 
 from palw_devnet_reorg import agreed
 
@@ -16,6 +16,20 @@ from protected_claim_observation import block_read, require
 from protected_inventory_acceptance import observe_transaction
 from protected_private_registration_run import settlement_at_acceptance
 from protected_registration_workflow import ContextMoved
+
+
+def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_ms):
+    """Project only the release DAA at the observed pace, independently of finality."""
+    daa = header['daaScore']
+    target = plan['windows'][1][1]
+    distance = max(0, target - daa)
+    advanced = daa - baseline
+    chain_elapsed = header['timestamp'] - plan['genesisMs']
+    return dict(releaseDaa=target, remainingDaa=distance, observedFromDaa=baseline,
+                runSecondsLeft=int(max(0, remaining)),
+                projectedRunSeconds=distance * elapsed / advanced if advanced > 0 else None,
+                projectedChainMs=distance * chain_elapsed // daa if daa > 0 and chain_elapsed >= 0 else None,
+                availableChainMs=max(0, wall_ms + int(1000 * max(0, remaining)) - header['timestamp']))
 
 
 class PaidBootstrap:
@@ -35,6 +49,7 @@ class PaidBootstrap:
         self.free = shutil.disk_usage(work.parent).free
         self.next_storage_sample = 0
         self.peak_managed_sample = None
+        self.maturity_baseline = None
         self.deadline = monotonic() + self.job['timeout']
         require(self.free >= self.floor + self.growth, 'insufficient disk reserve for fresh three-peer trial')
 
@@ -89,6 +104,12 @@ class PaidBootstrap:
                       nodes=cut['nodes'], producerManagedAllocatedBytes=cut['nodes'][0]['managedAllocatedBytes'],
                       safeFrontierDaa=settlement['safeFrontierDaa'], stop=ready['stop'], pruningPoint=ready['finalized']['pruningPoint'],
                       blockingBlock=blocking.get('block'), waits=[wait['kind'] for wait in blocking.get('waits', [])])
+        now = monotonic()
+        if self.maturity_baseline is None:
+            self.maturity_baseline = (header['daaScore'], now)
+        first_daa, first_time = self.maturity_baseline
+        report['panelReleaseProjection'] = panel_maturity_projection(
+            self.plan, header, first_daa, now - first_time, self.deadline - now, int(time() * 1000))
         # Retain the highest simultaneous allocation even if GC shrinks all three DBs
         # between samples. Independent per-peer maxima cannot be added to get this value.
         total = sum(node['managedAllocatedBytes'] for node in cut['nodes'])

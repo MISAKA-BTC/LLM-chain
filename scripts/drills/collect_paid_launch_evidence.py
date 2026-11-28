@@ -8,6 +8,21 @@ from paid_moe3_source import publish
 from protected_claim_observation import hash64, require
 
 
+def check_paid_award_link(final, packet, observation):
+    award = observation['award']
+    funding = observation['funding']
+    require(packet['result']['work'] == final['work'] == award['work']
+            and packet['result']['claim'] == final['claim'] == award['claim']
+            and packet['attempt'] == final['attempt'] == award['attempt']
+            and final['state']['workOwner'] == final['state']['attemptOwner'] == final['claim']
+            and award['reservation'] == packet['reservation'] and award['genesisHash'] == final['genesis'],
+            'Final rights or original reservation differs from the settled award')
+    require(funding['close'] == packet['close'] == final['close'] and funding['slot'] == final['slot']
+            and funding['sourceBlock'] == award['source'] and funding['awardBlock'] == award['awardBlock']
+            and funding['allocatedSompi'] == award['coinbaseSompi'],
+            'funded award reference differs from the Final close, slot, blocks or allocation')
+
+
 def collect(args):
     digests = {}
 
@@ -32,10 +47,7 @@ def collect(args):
     measurements = read(args.restore)
     award = observation['award']
     identity = {k: final[k] for k in ('claim', 'work', 'attempt', 'genesis')}
-    require(all(award[k] == final[k] for k in ('claim', 'work', 'attempt'))
-            and award['reservation'] == packet['reservation'] and award['genesisHash'] == final['genesis']
-            and final['state']['workOwner'] == final['state']['attemptOwner'] == final['claim'],
-            'Final rights or original reservation differs from the settled award')
+    check_paid_award_link(final, packet, observation)
     for stage in (original, replay, packet):
         require(stage['attempt'] == final['attempt'] and stage['result']['claim'] == final['claim']
                 and stage['close'] == final['close'] and stage['reservation'] == award['reservation'],

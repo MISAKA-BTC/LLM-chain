@@ -37,6 +37,24 @@ from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, hash64, require
 
 
+def signed_carrier(tx):
+    """RPC adds verbose metadata to both the transaction and its outputs."""
+    fields = ('version', 'lockTime', 'subnetworkId', 'gas', 'payload', 'mass')
+    body = {key: tx[key] for key in fields}
+    for group in ('inputs', 'outputs'):
+        body[group] = [{k: v for k, v in part.items() if k != 'verboseData'} for part in tx[group]]
+    return body
+
+
+def retained_carrier_id(signed, observed):
+    matches = [tx for tx in observed if tx.get('payload') == signed['payload']]
+    if not matches:
+        return None
+    require(len(matches) == 1 and signed_carrier(matches[0]) == signed_carrier(signed),
+            'retained carrier differs from signed transaction')
+    return matches[0]['verboseData']['transactionId']
+
+
 def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--fixture', type=Path, required=True)
@@ -150,10 +168,9 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 entries = client.call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))['mempoolEntries']
                 pool = [entry['transaction'] for entry in entries]
             def submit_missing(tx):
-                fields = ('version','inputs','outputs','lockTime','subnetworkId','gas','payload')
-                matched = [p for p in pool if all(tx.get(k) == p.get(k) for k in fields)]
-                if matched:
-                    return matched[0]['verboseData']['transactionId']
+                retained_id = retained_carrier_id(tx, pool)
+                if retained_id is not None:
+                    return retained_id
                 return client.call('submitTransaction', {'transaction':tx, 'allowOrphan':False})['transactionId']
             ids = [submit_missing(tx) for tx in txs]
             save(stage + '-submitted.json', {'before': before, 'transactionIds': ids, 'packet': built})
@@ -204,7 +221,11 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 for c in clients:
                     pool = c.call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))
                     require(not has_original([e['transaction'] for e in pool['mempoolEntries']]), 'pending Original in reopened mempool')
-                if restored_original and any(t['payload'] == restored_original['result']['transactions'][0]['payload'] for t in current['transactions']):
+                selected_ids = [] if restored_original is None else [
+                    retained_carrier_id(tx, current['transactions']) for tx in restored_original['result']['transactions']
+                ]
+                if any(selected_ids):
+                    require(all(selected_ids), 'selected Original carriers missing')
                     # Its predecessor state has not folded the already selected Original.
                     receipts = [from_state(c,tip,'--read-paid-before-original',current['header']['palwStateRoot'],close_file,slot,
                                            checkpoint['registrationKey'],checkpoint['freeze'],args.output/'close-request.json') for c in clients]
@@ -216,15 +237,14 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 if known and known['original']:
                     accepted = known['original'][0]
                     block = block_read(clients[0],accepted,transactions=True)
-                    payloads = {t['payload'] for t in block['transactions']}
-                    require(all(t['payload'] in payloads for t in restored_original['result']['transactions']), 'selected Original carriers differ')
+                    ids = [retained_carrier_id(tx, block['transactions']) for tx in restored_original['result']['transactions']]
+                    require(all(ids), 'selected Original carriers missing')
                     original_block = save('original-block.json',block)
                     claim,attempt = restored_original['result']['claim'],restored_original['attempt']
                     work = None
                     save('original-signed.json',restored_original)
-                    included = {t['payload']:t['verboseData']['transactionId'] for t in block['transactions']}
                     save('original-submitted.json',dict(before=block['verboseData']['selectedParentHash'],
-                         transactionIds=[included[t['payload']] for t in restored_original['result']['transactions']],packet=restored_original))
+                         transactionIds=ids,packet=restored_original))
                 else:
                     claim = original_block = work = attempt = None
                 if original_block is None:
