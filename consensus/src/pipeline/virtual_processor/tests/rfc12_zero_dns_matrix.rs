@@ -1057,6 +1057,38 @@ async fn rfc12_x5_a_restart_keeps_the_heads_and_the_snapshot_and_carries_on() {
     assert_eq!(z.supply(), r.supply());
 }
 
+#[tokio::test]
+async fn rule_e_cold_rows_match_the_warm_snapshot_and_require_each_stored_post_state_root() {
+    use crate::model::stores::palw_state_v2::PalwStateDeltaRecordV2;
+    let mut p = parts(Some(FENCE));
+    p.0.params.palw_fork_choice_commitment_v1 = Some(ForkActivation::new(1));
+    p.0.params.palw_fork_choice_rule_e_v1 = Some(ForkActivation::new(1));
+    let mut rig = Rig::new(&p, 0x12_0501_0000);
+    let blocks = prefix(&mut rig).await;
+    extend(&mut rig, &[2, 3]).await;
+    let sink = rig.chain.sink();
+    let vp = rig.vp();
+    let warm = vp.native_evaluate(sink).snapshot;
+    assert_eq!(warm.latest, Some(sink));
+    assert_ne!(warm.stop, Some(SettlementStopV1::MissingHistory));
+    vp.native_rows.lock().clear();
+    assert_eq!(vp.native_evaluate(sink).snapshot, warm);
+
+    let header = &blocks.last().unwrap().header;
+    let previous = header.hash;
+    assert!(p.0.params.palw_fork_choice_rule_e_active_at(header.daa_score));
+    let (root, delta) = vp.palw_state_v2_store.read().delta_of(previous).unwrap();
+    let wrong = Hash64::default();
+    assert_ne!(root, wrong);
+    vp.palw_state_v2_store.write().set_delta_record_for_tests(
+        previous, PalwStateDeltaRecordV2 { state_root: wrong, delta_borsh: borsh::to_vec(&delta).unwrap() },
+    ).unwrap();
+    vp.native_rows.lock().clear();
+    let broken = vp.native_evaluate(sink).snapshot;
+    assert_eq!(broken.stop, Some(SettlementStopV1::MissingHistory));
+    assert_eq!((broken.safe, broken.finalized), (None, None));
+}
+
 /// **EXPECTED.** A node on the same code without the fence (the old rules) accepts the fenced chain's blocks below the fence as its
 /// sink, and the chain stops for it at the first block whose rules differ (the coinbase it must pay, the state it must commit):
 /// its sink stays strictly behind the fenced node's, on the common prefix. It does not follow, and it does not fork the fenced node.

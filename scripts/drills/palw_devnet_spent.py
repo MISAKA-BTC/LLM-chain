@@ -8,11 +8,15 @@ from protected_claim_observation import block_read, hash64, read_claim_detail, r
 from protected_registration_workflow import write_new
 
 
+# The node reconstructs and verifies the full parent state once per page.
+CARRIAGE_PAGE_BYTES = 1 << 20
+
+
 def pinned_carriage(client, block, output=None):
     offset, total, identity = 0, None, None
     digest = hashlib.sha256()
     while total is None or offset < total:
-        page = client.call('getPalwStateCarriage', dict(blockHash=block, offset=offset, limitBytes=262144))
+        page = client.call('getPalwStateCarriage', dict(blockHash=block, offset=offset, limitBytes=CARRIAGE_PAGE_BYTES))
         require(page['available'] and page['offset'] == offset and page['header']['hash'] == block, 'state page moved')
         here = (hash64(page['parentHeader']['hash']), hash64(page['stateRoot']), page['totalBytes'])
         if total is None:
@@ -20,7 +24,7 @@ def pinned_carriage(client, block, output=None):
             require(0 < total <= 64 << 20, 'native receipt post-state exceeds audit budget')
         require(here == identity, 'state page changed its point, root or extent')
         chunk = bytes.fromhex(page['bytes']) if isinstance(page['bytes'], str) else bytes(page['bytes'])
-        require(0 < len(chunk) <= min(262144, total-offset), 'invalid state page extent')
+        require(0 < len(chunk) <= min(CARRIAGE_PAGE_BYTES, total-offset), 'invalid state page extent')
         digest.update(chunk)
         if output is not None:
             output.write(chunk)

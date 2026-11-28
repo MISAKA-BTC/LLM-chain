@@ -199,6 +199,15 @@ enum NativeSettlementSource {
     SelectedBranch(NativeChainStateV1),
 }
 
+/// A cold settlement scan visits selected parents in reverse order. Keep one
+/// accounted state for the duration of that scan so each adjacent parent
+/// needs only its child's inverse delta.
+struct SettlementWalkState {
+    block: BlockHash,
+    parent: BlockHash,
+    state: NativeChainStateV1,
+}
+
 impl VirtualStateProcessor {
     fn native_row_reservation_v1(
         &self,
@@ -221,7 +230,12 @@ impl VirtualStateProcessor {
     }
     /// Read (or load and remember) the row of `cursor` if it is executed with a root-verified EVM result.
     /// `Ok(None)`: not executed (yet). `Err`: an unreadable row, or a result that disagrees with the header.
-    fn native_row(&self, cursor: BlockHash, pruning: BlockHash) -> Result<Result<Arc<NativeChainRow>, (u64, BlockHash)>, WalkFault> {
+    fn native_row(
+        &self,
+        cursor: BlockHash,
+        pruning: BlockHash,
+        walk_state: &mut Option<SettlementWalkState>,
+    ) -> Result<Result<Arc<NativeChainRow>, (u64, BlockHash)>, WalkFault> {
         {
             let mut cache = self.native_rows.lock();
             if cursor == pruning {
@@ -229,6 +243,7 @@ impl VirtualStateProcessor {
                 // never reuse/store that incomplete row, or retain its formerly ordinary evidence.
                 cache.rows.remove(&cursor);
             } else if let Some(row) = cache.rows.get(&cursor) {
+                *walk_state = None;
                 return Ok(Ok(row.clone()));
             }
         }
@@ -282,14 +297,32 @@ impl VirtualStateProcessor {
             self.ghostdag_store.get_selected_parent(cursor).map_err(|_| WalkFault(HistoryGapV1::ParentUnreadable, Some(cursor)))?;
         // RFC-0018 GAP-R4: past rule E the committed root of this block's post-state, from the post-state itself.
         let rule_e_committed = match delta_root {
-            Some(_) if self.native_redemption_params_v33.palw_fork_choice_rule_e_active_at(header.daa_score) => {
-                let Some(state) = self.palw_candidate_state_v2(cursor) else {
-                    return Err(WalkFault(HistoryGapV1::DeltaNotRetained, Some(cursor)));
+            Some(root) if self.native_redemption_params_v33.palw_fork_choice_rule_e_active_at(header.daa_score) => {
+                let previous = walk_state.take().filter(|previous| previous.parent == cursor);
+                let from_child = previous.and_then(|previous| {
+                    let params = self.palw_state_params_v2.as_ref()?;
+                    let (_, delta) = self.palw_state_v2_store.read().delta_of_retained_v1(previous.block).ok()?;
+                    previous.state.into_delta_v1(&delta, params, true).ok()
+                });
+                let state = match from_child {
+                    Some(state) => state,
+                    None => self.palw_candidate_state_v2_checked(cursor).map_err(|fault| {
+                        let gap = match fault {
+                            super::processor::PalwWeighFaultV2::NativeCapacityUnavailable => HistoryGapV1::NativeCapacityUnavailable,
+                            _ => HistoryGapV1::DeltaNotRetained,
+                        };
+                        WalkFault(gap, Some(cursor))
+                    })?,
                 };
-                Some(Box::new(kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2(
+                if state.state_root() != root {
+                    return Err(WalkFault(HistoryGapV1::RootChainBroken, Some(cursor)));
+                }
+                let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2(
                     &state,
                     &self.native_redemption_params_v33,
-                )))
+                );
+                *walk_state = Some(SettlementWalkState { block: cursor, parent, state });
+                Some(Box::new(committed))
             }
             _ => None,
         };
@@ -455,8 +488,17 @@ impl VirtualStateProcessor {
         let genesis = self.genesis.hash;
         let walked = (|| -> Result<(), WalkFault> {
             let mut cursor = sink;
+            let mut walk_state = None;
             loop {
-                match self.native_row(cursor, pruning)? {
+                let row = match self.native_row(cursor, pruning, &mut walk_state) {
+                    Err(WalkFault(HistoryGapV1::NativeCapacityUnavailable, _)) if walk_state.is_some() => {
+                        // The optional state must not displace a required row reservation.
+                        drop(walk_state.take());
+                        self.native_row(cursor, pruning, &mut walk_state)
+                    }
+                    result => result,
+                }?;
+                match row {
                     Ok(row) => {
                         if rows.is_empty() {
                             result.latest = Some(row.hash);
