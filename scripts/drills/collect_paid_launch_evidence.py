@@ -84,6 +84,36 @@ def check_restored_utxos(ledger, fresh, reopened, tip, state_root):
             'cold reopen changed the Pruned UTXO rows')
 
 
+def storage_growth(first, last, reopened=None):
+    """Allocation spans the whole interval. Process counters only span a single boot."""
+    cuts = [first, last] if reopened is None else [first, reopened, last]
+    for cut in cuts:
+        require(len(cut['nodes']) == 3 and len({r['peer'] for r in cut['nodes']}) == 3
+                and all(r['managedAllocatedBytes'] > 0 for r in cut['nodes']), 'invalid paid storage sample')
+    if reopened is None:
+        first_by_id = {r['peer']: r for r in first['nodes']}
+        require(set(first_by_id) == {r['peer'] for r in last['nodes']}, 'storage peer set changed')
+        ordered = [first_by_id[r['peer']] for r in last['nodes']]
+        baseline = ordered
+    else:
+        ordered = first['nodes']
+        baseline = reopened['nodes']
+        keys = [(r['dataDirectory']['device'], r['dataDirectory']['inode']) for r in ordered]
+        require(len(set(keys)) == 3 and all(
+            [(r['dataDirectory']['device'], r['dataDirectory']['inode']) for r in cut['nodes']] == keys for cut in cuts[1:]),
+            'retained ledger directories differ across restart')
+    growth = []
+    for original, start, end in zip(ordered, baseline, last['nodes']):
+        require(start['peer'] == end['peer'], 'node process changed during storage observation')
+        blocks = end['processedBlocks'] - start['processedBlocks']
+        transactions = end['processedTransactions'] - start['processedTransactions']
+        require(min(blocks, transactions) >= (1 if reopened is None else 0), 'invalid paid processing counter delta')
+        growth.append(dict(peer=end['peer'], processedBlocks=blocks, processedTransactions=transactions,
+                           counterStartTip=(reopened or first)['tip'], counterEndTip=last['tip'],
+                           managedAllocationDeltaBytes=end['managedAllocatedBytes'] - original['managedAllocatedBytes']))
+    return growth
+
+
 def collect(args):
     digests = {}
 
@@ -108,10 +138,15 @@ def collect(args):
     relay = read(args.relay)
     observation = read(args.settlement)
     payment_file = args.trial / 'payment-acceptance.json'
+    reopen_file = args.trial / 'storage-at-reopen.json'
+    reopened = read(reopen_file) if reopen_file.exists() else None
     if 'paymentObservationTip' in observation or payment_file.exists():
         early = read(payment_file)
+        if (early['ports'], early['nodeIds']) != (observation['ports'], observation['nodeIds']):
+            require(reopened and early.get('dataDirectories') == [r['dataDirectory'] for r in reopened['nodes']],
+                    'payment acceptance comes from different ledger directories')
         require(early['selectedTip'] == observation['paymentObservationTip']
-                and all(early[k] == observation[k] for k in ('ports', 'nodeIds', 'allocation', 'funding',
+                and all(early[k] == observation[k] for k in ('allocation', 'funding',
                                                              'servicePayments', 'marketTransition'))
                 and {k: v for k, v in early['award'].items() if k != 'committedRoot'} ==
                     {k: v for k, v in observation['award'].items() if k != 'committedRoot'},
@@ -137,9 +172,9 @@ def collect(args):
             and service['firstDaa'] <= funding['header']['daaScore'] <= service['lastDaa']
             and service['selectedParent'] == funding['verboseData']['selectedParentHash'],
             'BFT payment differs from the service authorization for the actual funding block')
-    require(relay['report']['type'] == 'success' and len(set(relay['nodeIds'])) == 3
-            and set(map(int, relay['selectedAfterMs'])) == set(observation['ports'])
-            and dict(zip(relay['ports'], relay['nodeIds'])) == dict(zip(observation['ports'], observation['nodeIds']))
+    require(relay['report']['type'] == 'success' and len(relay['nodeIds']) == len(set(relay['nodeIds'])) == 3
+            and len(relay['ports']) == len(set(relay['ports'])) == 3 and relay['submittedPort'] == relay['ports'][0]
+            and set(map(int, relay['selectedAfterMs'])) == set(relay['ports'])
             and relay['source'] == award['source'] and relay['awardBlock'] == award['awardBlock']
             and relay['genesis'] == final['genesis'] and relay['consensusParamsId'] == award['consensusParamsId'],
             'first relay and settlement identify different peers, award or network')
@@ -153,22 +188,15 @@ def collect(args):
             and handoff['profile'] == 'fow1-paid-qf1-v1' and handoff['genesis'] == final['genesis']
             and handoff['consensusParamsId'] == award['consensusParamsId'], 'stopped ledger differs from the paid trial')
     storage = [read(args.trial / name) for name in ('storage-at-final.json', 'storage-at-settlement.json')]
-    expected_ids = set(relay['nodeIds'])
-    for cut, selected in zip(storage, (final['selectedChild'], tip)):
-        require(cut['tip'] == selected and len(cut['nodes']) == 3
-                and {node['peer'] for node in cut['nodes']} == expected_ids,
-                'storage samples are not from the same three peers and selected cuts')
-        require(all(node['managedAllocatedBytes'] > 0 for node in cut['nodes']),
-                'managed storage has no positive scan at the observed cut')
-    baseline = {node['peer']: node for node in storage[0]['nodes']}
-    growth = []
-    for node in storage[1]['nodes']:
-        first = baseline[node['peer']]
-        blocks = node['processedBlocks'] - first['processedBlocks']
-        transactions = node['processedTransactions'] - first['processedTransactions']
-        require(blocks > 0 and transactions > 0, 'processing counters did not advance between the paid cuts')
-        growth.append(dict(peer=node['peer'], processedBlocks=blocks, processedTransactions=transactions,
-                           managedAllocationDeltaBytes=node['managedAllocatedBytes'] - first['managedAllocatedBytes']))
+    require(storage[0]['tip'] == final['selectedChild'] and storage[1]['tip'] == tip
+            and [r['peer'] for r in storage[0]['nodes']] == relay['nodeIds']
+            and [r['peer'] for r in storage[1]['nodes']] == observation['nodeIds'], 'different processes or selected cuts')
+    if reopened is None:
+        require((relay['ports'], relay['nodeIds']) == (observation['ports'], observation['nodeIds']),
+                'first relay and settlement identify different peers')
+    else:
+        require(reopened['ports'] == observation['ports'], 'settlement ports differ from the reopened session')
+    growth = storage_growth(*storage, reopened)
     market, restored = measurements['market'], measurements['stopped']
     require(all(run['exitCode'] == 0 and 'error' not in run for run in (market, restored))
             and restored['fullEconomicInventory'] and market['physicalReclaimObserved'],

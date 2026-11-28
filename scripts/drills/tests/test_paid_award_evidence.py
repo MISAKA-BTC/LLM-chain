@@ -6,9 +6,28 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collect_paid_launch_evidence import check_restored_utxos, check_paid_award_link, check_paid_consumer_cuts, check_paid_court_collections
+from collect_paid_launch_evidence import storage_growth
 
 
 class PaidAwardEvidenceTests(unittest.TestCase):
+    def test_restart_preserves_allocation_interval_and_resets_counter_interval(self):
+        def cut(tip, boot, count, allocation):
+            return dict(tip=tip, nodes=[dict(peer=boot + str(i), dataDirectory=dict(device=7, inode=i+300),
+                         managedAllocatedBytes=allocation+i, processedBlocks=count, processedTransactions=count*2)
+                         for i in range(3)])
+        first = cut('final', 'old', 200, 1000)
+        reopen = cut('reopen', 'new', 1, 1300)
+        end = cut('settled', 'new', 4, 1100)
+        rows = storage_growth(first, end, reopen)
+        self.assertEqual([r['managedAllocationDeltaBytes'] for r in rows], [100]*3)
+        self.assertEqual([(r['processedBlocks'], r['processedTransactions'], r['counterStartTip']) for r in rows],
+                         [(3, 6, 'reopen')]*3)
+        with self.assertRaisesRegex(ValueError, 'peer set changed'):
+            storage_growth(first, end)
+        reopen['nodes'].reverse()
+        with self.assertRaisesRegex(ValueError, 'directories differ'):
+            storage_growth(first, end, reopen)
+
     def setUp(self):
         self.final = dict(claim='claim', work='work', attempt='attempt', genesis='genesis',
                           close='close', slot=4, state=dict(workOwner='claim', attemptOwner='claim'))
