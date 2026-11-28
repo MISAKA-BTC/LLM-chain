@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import stat
+import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -17,6 +18,16 @@ from measure_decoder_quality import normalized
 
 class MissingCourtOpening(FileNotFoundError):
     """The trial identifies an opening which is absent from the supplied directory."""
+
+
+class CourtMismatch(ValueError):
+    """The supplied checker authenticated and contradicted the assigned claim."""
+
+
+class ReviewParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
 
 
 def check_attempts(attempts, terminals, desc, *, full_work):
@@ -120,21 +131,33 @@ def recheck_court(trial, directory, checker, claim=None):
             copied.write_bytes(data)
             return copied
 
+        def check_opening(job, operation, *args):
+            command = [checker, operation, *args]
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode == 2:
+                with checker.open("rb") as stream:
+                    require(hashlib.file_digest(stream, "sha256").hexdigest() == checker_hash, "Court checker changed during review")
+                raise CourtMismatch(f"{operation}, attempt {job['attempt']}, Ticket {job['work']['ticket']}: {result.stderr.strip()}")
+            if result.returncode:
+                if result.stderr:
+                    print(result.stderr.rstrip(), file=sys.stderr)
+                result.check_returncode()
+            return result.stdout
+
         def pins(job):
             return [desc["digest"], job["attempt"], job["work"]["ticket"]]
 
         for index in selected:
             job, end = attempts[index], trial["terminal_checks"][index]
             path = material(f"end-{index}.bin", end["opening_bytes"], end["opening_sha256"], 1 << 20)
-            result = subprocess.check_output([checker, "check-end", path, *pins(job)], text=True)
+            result = check_opening(job, "check-end", path, *pins(job))
             ids = job["output_ids"]
             require(result.split() == [job["work"]["stop"], str(len(ids)), str(ids[-1])], "Court End differs from claim")
             path.unlink()
         if sample["record"] in selected:
             opening = material("tile.bin", sample["opening_bytes"], sample["opening_sha256"], 6519)
             row = material("row.bin", sample["row_evidence_bytes"], sample["row_evidence_sha256"], 1 << 20)
-            subprocess.run([checker, "check-readout", opening, row, *pins(record), str(sample["position"]), str(sample["first_lane"])],
-                           stdout=subprocess.PIPE, check=True)
+            check_opening(record, "check-readout", opening, row, *pins(record), str(sample["position"]), str(sample["first_lane"]))
             checked.update(sampled_attempt=record["attempt"], sampled_ticket=record["work"]["ticket"],
                            position=sample["position"], first_lane=sample["first_lane"])
     with checker.open("rb") as stream:
@@ -346,7 +369,7 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ReviewParser(description=__doc__)
     parser.add_argument("suite", type=Path)
     parser.add_argument("model_id")
     parser.add_argument("trial", type=Path, help="candidate trial or a collection keyed by HF source")
@@ -366,6 +389,8 @@ if __name__ == "__main__":
                        args.jobs, args.fixed_target, court_claim=args.court_claim, review_directory=args.review_directory, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout,
                        soak_fixed_target=args.soak_fixed_target)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+    except CourtMismatch as error:
+        parser.exit(2, f"runtime review material: {error}\n")
     except MissingCourtOpening as error:
         parser.exit(3, f"runtime review material: {error}\n")
     except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
