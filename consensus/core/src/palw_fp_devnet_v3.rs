@@ -234,6 +234,16 @@ pub const PALW_DEVNET_WINDOWS_V1: PalwLatticeWindowsV1 = PalwLatticeWindowsV1 {
     court_max_close_bytes: DEVNET_COURT_MAX_CLOSE_BYTES,
 };
 
+/// Private paid chains count each closed epoch's Finals before retiring claim records
+/// (ADR-0107). Their armed ADR-0152 held court needs two 120-DAA compute turns,
+/// 26 four-DAA response turns, the 128-DAA assembly reserve and a final carrier.
+pub const PRIVATE_PAID_FAST_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWindowsV1 {
+    claim_retirement: EPOCH_LENGTH + 1,
+    window_court: 480,
+    withdrawal_delay: 800,
+    ..PALW_DEVNET_WINDOWS_V1
+};
+
 /// **The devnet court's close ceiling: one carrier** (ADR-0080).
 ///
 /// 81,920 — 80 KiB, the value every network carried before ADR-0080 widened the RC's, and the

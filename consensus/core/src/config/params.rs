@@ -13464,7 +13464,9 @@ pub fn palw_v2_params_on_base(
     // runs testnet-11's windows. A preset property, not a flag: a node's windows are inside its
     // ruleset id, and a drill that has to reach `Final` and spend a quantum in one session needs
     // windows a multi-node chain can cross in a session.
-    let windows = if base.net.network_type == crate::network::NetworkType::Devnet || base.has_private_paid_qf1_fast_genesis() {
+    let windows = if base.has_private_paid_qf1_fast_genesis() {
+        &crate::palw_fp_devnet_v3::PRIVATE_PAID_FAST_WINDOWS
+    } else if base.net.network_type == crate::network::NetworkType::Devnet {
         &crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1
     } else {
         &crate::palw_fp_devnet_v3::PALW_RC_WINDOWS_V1

@@ -154,7 +154,7 @@ pub fn private_paid_qf1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Resu
 
 // Leave time for original preparation and signing after EXEC release. PANEL's release
 // follows its close by more than one pruning depth plus a finality sample interval.
-pub const PRIVATE_PAID_FAST_ROUNDS: [[u64; 3]; 2] = [[65, 1600, 2560], [2000, 3550, 4800]];
+pub const PRIVATE_PAID_FAST_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4800]];
 
 pub fn private_paid_qf1_fast_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
     bootstrap_params(salt, directory, Tb1Profile::PaidQf1Fast)
@@ -278,7 +278,7 @@ mod tests {
         assert!(fast.private_paid_qf1() && fast.private_paid_qf1_fast());
         assert_ne!(paid.genesis.hash, fast.genesis.hash);
         assert_eq!(paid.genesis.utxo_commitment, fast.genesis.utxo_commitment);
-        assert_eq!((fast.pruning_depth(), fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (1240, 50, 12));
+        assert_eq!((fast.pruning_depth(), fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (1602, 50, 12));
         assert_eq!(fast.private_tb1_bootstrap_plan(), Some(fast_plan.id()));
         assert!(private_paid_qf1_plan_params(&salt, &fast_plan, &one_seat).is_err());
         assert!(final_profile.private_fow1_public_final());
