@@ -2,9 +2,15 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰533件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰538件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 11月28日午後の追加検証
+
+Step 4の廃止後復元を実ディスクで完走した。前回はホストの同時書込みで停止したため、最初に256 MiBの一時RAMディスクで同じRust試験の意味上の結果を確認した（77.054秒、終了0、ホスト最低空き21,852,024,832 B、使用後detach）。ホストの実空き回復後、元の実ディスク上で12 GiB下限・256 MiB増加枠を維持して再実行。40.918秒、試験・計測とも終了0。試験ファイルの観測最大割当23,621,632 B、volume実空きの最大減少24,510,464 B、最低空き30,673,367,040 B。compaction区間でPruned割当が1,220,608 B減少し、volumeの実空きが1,216,512 B増えた。期限切れCourt資料の解放量はこの試験の計測対象外。
+
+実ディスクでの新規Pruned同期とcold reopenは各70 UTXO、同じstate root `a501243998b386e256d0d1132b2fe749fd1ed64d603f13c66ba54f957d479ef015c3e8ae07453c0fa7cdeaaf651f4ea42d118235645bccff5b52ba74326c7e6a`。別枝へ巻き戻すと廃止は消え、再適用で復帰した。各地点でArchivalとPrunedを比較した。同期・再起動・再適用で実在を確認した分類は11中7。旧市場、永久LP、Gate C担保、有罪Court回収の4分類は0件。旧市場は元仕事に設定した `legacy_market_seed_cap_sompi` と入金受理、永久LPは同じ有償受賞のMOE3決済で確認する。現在の停止v9はこの旧市場設定を持たない。復元試験の再現は `python3 scripts/drills/measure_pruned_market_fixture.py target/debug/deps/kaspa_consensus-44da767ddc291312 target --fixture retirement --growth-bytes 268435456 --timeout-seconds 240 --output <新規JSON>`。全root、UTXO、分類別割当、実行バイナリのSHA-256は同runの `retirement-media-after-ram.json`。RAM上の比較は `retirement-ram-semantic.json`。
+
+Step 3・4の有償仕事では、選択済みCourt・Gate C取引の効果を受理ブロック直後の子で照合するようにした（`e25605b89`）。容量停止した短時間試験は、取得済みの完全な検査点を保存する（`06eb4ca57`）。複数日にわたる運転では、外部ファイル指定のdutyを開始時に読み込み、再開時は元のduties・市場設定・廃止設定を照合する（`397501a12`）。実行時期に反する依存関係は起動前に拒否する（`c3b14a949`）。全ドリル538件が9.662秒、終了0。既存v9の再開入口では8 bond・8曝露記録を保全して終了0。同じ仕事に廃止設定を後付けする負例はノード起動前に拒否。再現は `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` および `PYTHONPATH=scripts/drills python3 "$N/check-duty-binding-existing.py"`、同じ環境で `"$N/check-duty-binding-negative.py"`。証跡 `paid-duty-order-suite.log`、`duty-binding-existing-v9.json`、`duty-binding-negative.log`。今回の変更はPythonのみ。Rust側は既存の検証バイナリを使用した。
 
 停止v9の資金元を新readerで実測した。DAA 2,158でArchival 1台とPruned 2台の全1,163 UTXO、MuHash、選択tipが再び一致。元の有償splitの20出力で未使用は17番と18番だけで、旧廃止処理がcloseに割り当てていた19番は消費済みだった。openは18番、closeは選択された元openの釣り銭を使うよう修正し、署名側で元入力と用途を照合した（`2032d4428`、`320e9bcab`）。旧契約の手数料は受理済みFinal取引それぞれの釣り銭を指定できる。元の署名済み取引とArchivalの選択ブロック本文を照合する（`833eab7df`、`283a6e29b`、回帰 `c7e92c05f`）。新readerは `d6fbc4b0e`。元台帳で有償廃止を完了する実走は残る。
 
