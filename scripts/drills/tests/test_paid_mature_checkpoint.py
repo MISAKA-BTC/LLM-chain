@@ -62,12 +62,22 @@ class MatureCheckpointTests(unittest.TestCase):
         original = {'stage': {'type': 'attest'}, 'fee_cap': 1}
         request.write_text(json.dumps(original))
         path = self.source / 'controller-job.json'
-        path.write_text(json.dumps(dict(self.resume.job, legacy_duties=[dict(name='gate', phase='before_service', request=str(request))],
+        path.write_text(json.dumps(dict(self.resume.job, launch_award=True, legacy_duties=[dict(name='gate', phase='before_service', request=str(request))],
                                         timeout=100, max_blocks=5, node_cap_bytes=100,
                                         min_free_bytes=1, max_growth_bytes=1)))
         paid = PaidBootstrap(path, self.resume.work)
         request.write_text(json.dumps(dict(original, fee_cap=100)))
         self.assertEqual(paid.job['legacy_duties'][0]['request'], original)
+
+    def test_market_or_court_budget_requires_the_award_route_before_startup(self):
+        from paid_qf1_bootstrap import PaidBootstrap
+        path = self.source / 'controller-job.json'
+        for duty in [dict(legacy_market_seed_cap_sompi=10), dict(legacy_retirement={}), dict(legacy_duties=[{}])]:
+            with self.subTest(duty=duty):
+                path.write_text(json.dumps(dict(self.resume.job, **duty)))
+                with self.assertRaisesRegex(ValueError, 'require the paid award'):
+                    PaidBootstrap(path, self.resume.work)
+                self.assertFalse(self.resume.work.exists())
 
     def test_initial_signed_original_survives_first_submission_and_reopens(self):
         trial = self.source.parent/'fresh'

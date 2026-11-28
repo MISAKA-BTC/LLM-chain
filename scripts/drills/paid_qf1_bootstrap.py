@@ -49,6 +49,8 @@ def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_m
 class PaidBootstrap:
     def __init__(self, path, work):
         self.job = json.loads(path.read_text())
+        if self.job.get('legacy_duties') or {'legacy_retirement', 'legacy_market_seed_cap_sompi'}.intersection(self.job):
+            require(self.job.get('launch_award') is True, 'configured settlement duties require the paid award run')
         if 'legacy_duties' in self.job:
             from paid_legacy_duty import validate_duty_order
             from paid_mature_checkpoint import launch_terms
