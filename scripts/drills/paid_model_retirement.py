@@ -3,7 +3,7 @@
 paid job legacy_retirement names model (a Hash64 or 'genesis-qwen25-a16-8k'),
 case_id (Hash64), and max_burn_sompi. The named genesis choice resolves and
 checks the 8K class and artifact in the actual enrolled source ledger.
-It uses the enrolled v9 fixture roster, the two remaining split fees, the
+It uses the enrolled v9 fixture roster, split output 18 and its opening change, the
 existing producer clock and the live signature journal. The paid award and
 BASE0 model are excluded by the native signer.
 """
@@ -47,9 +47,11 @@ def apply(paid, peers, reader, config, evidence, advance):
     model = hash64(before['model'])
     require(before['poolLive'] and before['opening'] is None and before['terminal'] is None, 'expected fresh case and live model pool')
     stages = []
-    for name, index in [('open', 18), ('close', 19)]:
+    publish(clock / 'retirement-fee-split.json', split)
+    point = dict(transactionId=split_id, index=18)
+    funding = split['transaction']['outputs'][18]
+    for name in ('open', 'close'):
         parent = tip()
-        point = {'transactionId': split_id, 'index': index}
         request = dict(genesis=genesis, parent=parent, model=model, caseId=case, fee=point,
                        feeCap=paid.job['fee_cap'], maxBurnSompi=str(cap))
         packet = clock / ('retirement-' + name + '-packet.json')
@@ -64,8 +66,8 @@ def apply(paid, peers, reader, config, evidence, advance):
                 'different retirement signature scope')
         tx = signed['transaction']
         require(len(tx['inputs']) == len(tx['outputs']) == 1 and tx['inputs'][0]['previousOutpoint'] == point
-                and split['transaction']['outputs'][index]['scriptPublicKey'] == tx['outputs'][0]['scriptPublicKey']
-                and 0 < split['transaction']['outputs'][index]['value'] - tx['outputs'][0]['value'] <= paid.job['fee_cap'],
+                and funding['scriptPublicKey'] == tx['outputs'][0]['scriptPublicKey']
+                and 0 < funding['value'] - tx['outputs'][0]['value'] <= paid.job['fee_cap'],
                 'retirement funding or fee differs')
         require(tip() == parent, 'retirement parent moved before submission')
         txid = peers[0].call('submitTransaction', {'transaction': tx, 'allowOrphan': False})['transactionId']
@@ -86,6 +88,8 @@ def apply(paid, peers, reader, config, evidence, advance):
         state = measure(child)
         if name == 'open':
             require(state['opening'] == carrying and state['terminal'] is None, 'case opening missing')
+            point = dict(transactionId=txid, index=0)
+            funding = tx['outputs'][0]
         else:
             require(state['terminal'] == carrying and not state['poolLive'] and state['quorum']
                     and int(state['burnedSompi']) <= cap, 'retirement differs from authorized settlement')

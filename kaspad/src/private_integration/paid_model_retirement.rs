@@ -4,11 +4,11 @@ use kaspa_consensus_core::{
     api::ConsensusApi,
     config::{
         Config,
-        drill::{PalwDrillKeyRoleV1, PalwDrillKeyV1, PalwDrillSaltV1},
+        drill::{PalwDrillKeyRoleV1, PalwDrillKeyV1, PalwDrillSaltV1, palw_t12_drill_fee_float_outpoint_v1},
     },
     palw_mode_v2::PalwConsensusMode,
     palw_tb1::mad2_admission::{retirement, review},
-    tx::TransactionOutpoint,
+    tx::{Transaction, TransactionOutpoint, TransactionOutput},
 };
 use libcrux_ml_dsa::ml_dsa_65;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionEnrollment, AdmissionRoster, AdmissionSignature};
@@ -28,6 +28,50 @@ struct Request {
 }
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[derive(Deserialize)]
+struct FeeSplit {
+    id: Hash64,
+    transaction: kaspa_rpc_core::RpcTransaction,
+}
+
+/// The archived v9 split spent seat 4's genesis float. Output 19 belongs to
+/// verifier seat 4; after opening, only the selected opening's change is usable.
+fn open_funding(dir: &Path, salt: &PalwDrillSaltV1) -> Result<(TransactionOutpoint, TransactionOutput)> {
+    let mut bytes = Vec::new();
+    File::open(dir.join("retirement-fee-split.json"))?.take(65_537).read_to_end(&mut bytes)?;
+    if bytes.len() > 65_536 {
+        return Err("oversize retirement fee split".into());
+    }
+    let split: FeeSplit = serde_json::from_slice(&bytes)?;
+    let tx: Transaction = split.transaction.try_into()?;
+    if tx.id() != split.id || tx.inputs.len() != 1 || tx.inputs[0].previous_outpoint != palw_t12_drill_fee_float_outpoint_v1(salt, 4) {
+        return Err("retirement does not use the retained seat 4 fee split".into());
+    }
+    Ok((TransactionOutpoint::new(split.id, 18), tx.outputs.get(18).ok_or("missing retirement opening fee")?.clone()))
+}
+
+fn open_change(
+    txs: &[Transaction], opening: review::Record, split_fee: TransactionOutpoint, split_output: &TransactionOutput, cap: u64,
+) -> Result<(TransactionOutpoint, TransactionOutput)> {
+    use borsh::BorshDeserialize;
+    use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+    let mut rows = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(review::TAG));
+    let tx = rows.next().ok_or("selected retirement opening carrier missing")?;
+    let mut body = &tx.payload[review::TAG.len()..];
+    let terms = <review::Terms as BorshDeserialize>::deserialize(&mut body)?;
+    if rows.next().is_some() || terms != opening.terms || terms.action != review::Action::Open
+        || tx.inputs.len() != 1 || tx.inputs[0].previous_outpoint != split_fee || tx.outputs.len() != 1
+    {
+        return Err("selected retirement opening differs from its case or assigned funding".into());
+    }
+    let change = &tx.outputs[0];
+    let fee = split_output.value.checked_sub(change.value).ok_or("opening change exceeds funding")?;
+    if change.script_public_key != split_output.script_public_key || change.value == 0 || fee == 0 || fee > cap {
+        return Err("selected retirement opening changed its payer or authorized fee".into());
+    }
+    Ok((TransactionOutpoint::new(tx.id(), 0), change.clone()))
+}
+
 fn packet(api: &dyn ConsensusApi, cfg: &Config, dir: &Path, req: &Request, close: bool) -> Result<serde_json::Value> {
     let PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
         return Err("missing PALW rules".into());
@@ -38,7 +82,6 @@ fn packet(api: &dyn ConsensusApi, cfg: &Config, dir: &Path, req: &Request, close
         || req.model == bundle.base_class_id
         || req.model.to_string() == kaspa_consensus_core::palw_qf1::private_paid::CLASS
         || req.case_id == Hash64::default()
-        || req.fee.index != if close { 19 } else { 18 }
     {
         return Err("retirement request differs from isolated paid profile, model or fee allocation".into());
     }
@@ -53,8 +96,33 @@ fn packet(api: &dyn ConsensusApi, cfg: &Config, dir: &Path, req: &Request, close
         return Err("different BFT assignment".into());
     }
     let cap = req.max_burn_sompi.parse::<u128>()?;
-    let payload = if close {
-        let assets = api.palw_bmr1_review_collateral(req.parent, req.case_id)?.ok_or("no active funded retirement review")?;
+    let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
+    let key = PalwDrillKeyV1::derive(&salt, PalwDrillKeyRoleV1::Bond, 4);
+    let (split_fee, split_output) = open_funding(dir, &salt)?;
+    let review = if close {
+        Some(api.palw_bmr1_review_collateral(req.parent, req.case_id)?.ok_or("no active funded retirement review")?)
+    } else {
+        None
+    };
+    let (assigned, output) = if let Some(assets) = &review {
+        let opening = assets.opening.review;
+        if opening.terms.case_id != req.case_id || opening.terms.model != req.model || !api.is_chain_block(opening.block)? {
+            return Err("retirement opening is outside the selected case or model".into());
+        }
+        open_change(&api.get_block(opening.block)?.transactions, opening, split_fee, &split_output, req.fee_cap)?
+    } else {
+        (split_fee, split_output)
+    };
+    if req.fee != assigned {
+        return Err("retirement fee is not the assigned opening input or its selected change".into());
+    }
+    let fee = api.get_virtual_utxo_entry(assigned).ok_or("assigned retirement funding already spent")?;
+    if fee.is_coinbase || fee.amount != output.value || fee.script_public_key != output.script_public_key
+        || fee.script_public_key != kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&key.payload)
+    {
+        return Err("retirement UTXO differs from its original payer or selected output".into());
+    }
+    let payload = if let Some(assets) = review {
         let ballot = retirement::Ballot::from_review(req.genesis, &assets).ok_or("invalid review sequence")?;
         let burn = ballot
             .lots
@@ -97,9 +165,6 @@ fn packet(api: &dyn ConsensusApi, cfg: &Config, dir: &Path, req: &Request, close
         let rows = sigs.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
         roster.retirement_review_payload(api, &enrollment, &terms, &rows)?
     };
-    let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
-    let key = PalwDrillKeyV1::derive(&salt, PalwDrillKeyRoleV1::Bond, 4);
-    let fee = api.get_virtual_utxo_entry(req.fee).ok_or("missing assigned split fee")?;
     let tx = kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(cfg, &key.keypair(), req.fee, &fee, payload, req.fee_cap)?;
     if api.get_sink() != req.parent {
         return Err("tip changed during signing".into());
