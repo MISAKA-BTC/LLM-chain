@@ -1192,7 +1192,7 @@ fn preparation_limits(mut options: &[String]) -> Result<(Option<u64>, Option<Hos
 
 #[derive(Default)]
 struct TileOptions {
-    preparation_host: Option<HostPool>,
+    host: Option<HostPool>,
     weight_budget: Option<u64>,
     projection_cache: Option<u64>,
     deadline: Option<std::time::Instant>,
@@ -1218,7 +1218,7 @@ fn tiles(
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     use misaka_palw_tir_exec::{NoSink, Slice, TirExecutor};
     use sha2::{Digest, Sha256};
-    let TileOptions { weight_budget, projection_cache, deadline, measure, scalar_cpu, preparation_host } = options;
+    let TileOptions { weight_budget, projection_cache, deadline, measure, scalar_cpu, host } = options;
     if scalar_cpu && misaka_palw_tir_exec::fused::metal::metal_enabled() {
         return Err("--scalar-cpu requires the CPU backend".into());
     }
@@ -1235,9 +1235,14 @@ fn tiles(
     let policy = residual_tile_weight_policy(weight_budget, projection_cache)?;
     let sample = || (std::time::Instant::now(), process_storage_io());
     let before_open = measure.then(sample);
-    let pack_bytes = preparation_host.as_ref().map(|_| Candidate::pack_workspace_bytes()).transpose()?;
-    let _pack_lease = preparation_host.as_ref().zip(pack_bytes)
-        .map(|(pool, bytes)| pool.reserve("tir-qf1-pack-section", bytes)).transpose()?;
+    let setup_bytes = host.as_ref().map(|_| if job.is_none() {
+        Candidate::pack_workspace_bytes()
+    } else {
+        Candidate::adapter_bytes()
+    }).transpose()?;
+    let setup_lease = host.as_ref().zip(setup_bytes).map(|(pool, bytes)| {
+        pool.reserve(if job.is_none() { "tir-qf1-pack-section" } else { "tir-qf1-scale-tables" }, bytes)
+    }).transpose()?;
     let parent = if deadline.is_some() {
         TirArtifactV1::open_authenticated_with_rules(Path::new(parent), policy, Default::default(),
             &|| control.check().map_err(str::to_owned), &mut |_, _| {})?
@@ -1251,6 +1256,8 @@ fn tiles(
     }
     let artifact = candidate.open(&parent, section)?;
     let id = candidate.bind(&artifact)?.identity();
+    drop(candidate);
+    drop(setup_lease);
     let reference = artifact.composite_ref().unwrap();
     let mut report = json!({"class":id.class,"parent":reference.parent_class,"inventory":id.inventory,"descriptor":id.descriptor,
         "adapter_root":reference.adapter_root,"section_bytes":fs::metadata(section)?.len(),
@@ -1260,9 +1267,9 @@ fn tiles(
             let stats = artifact.residency_stats().ok_or("missing packed residual-tile weight placement")?;
             report["weight_store"] = json!({"budget_bytes":budget,"whole_reads":stats.whole_reads});
         }
-        if let Some(pool) = preparation_host {
+        if let Some(pool) = &host {
             let usage = pool.usage();
-            report["section_writer_workspace_bytes"] = json!(pack_bytes);
+            report["section_writer_workspace_bytes"] = json!(setup_bytes);
             report["process_host_budget_bytes"] = json!(pool.capacity_bytes());
             report["process_host_peak_reserved_bytes"] = json!(usage.peak_reserved_bytes);
         }
@@ -1304,6 +1311,11 @@ fn tiles(
         let mut previous_weights = None;
         let mut previous_gpu = (0, 0);
         let identity = report;
+        let geometry = host.as_ref().map(|_| -> Result<_> {
+            use kaspa_consensus_core::{palw_tir_attempt_v1::PalwTirJobFactsV1, palw_tir_step_v1::PalwTirStepSpaceV1};
+            let class = artifact.class()?;
+            Ok((PalwTirStepSpaceV1::new(&class)?, PalwTirJobFactsV1::of(&class, &artifact.plan().program, id.class)))
+        }).transpose()?;
         let inputs = std::iter::once(Ok(first)).chain(remaining.into_iter().map(|path| prompt::open(Path::new(path), limit, deadline)));
         for (index, ids) in inputs.enumerate() {
             let ids = ids?;
@@ -1311,6 +1323,21 @@ fn tiles(
             control.check()?;
             artifact.check_weights_unmodified()?;
             let mut report = identity.clone();
+            let _executor_lease = if let Some((pool, (space, facts))) = host.as_ref().zip(geometry.as_ref()) {
+                use misaka_palw_tir_exec::node::memory;
+                let ctx = kaspa_consensus_core::palw_tir_attempt_v1::palw_tir_job_context_v1(facts, (ids.len().try_into()?, limit));
+                // The fixed scale section adds only small scalar and per-channel tables.
+                // The parent's pinned set already bounds each such operand.
+                let working = match artifact.weight_store() {
+                    Some(store) => memory::qf1_resident_kv_streamed_executor_storage_need(space, artifact.plan(), &ctx, &store.arithmetic())?,
+                    None => memory::tir_executor_storage_need_v1(space, artifact.plan(), &ctx)?,
+                };
+                let bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(artifact.plan(), working, limit, 1)?;
+                let lease = pool.reserve("tir-qf1-tile-replay", bytes)?;
+                report["executor_reserved_bytes"] = json!(bytes);
+                report["process_host_budget_bytes"] = json!(pool.capacity_bytes());
+                Some(lease)
+            } else { None };
             let scalar = misaka_palw_tir_exec::kernels::matmul::ScalarProjection::default();
             let mut engine = TirExecutor::new(artifact.plan(), artifact.params())?;
             if scalar_cpu {
@@ -1381,6 +1408,9 @@ fn tiles(
                     report["weight_store"]["projection_cache_bytes"] = json!(weights.projection_cache_bytes);
                     report["weight_store"]["projection_served_from_cache_bytes"] = json!(weights.projection_served_from_cache_bytes - cached);
                 }
+            }
+            if let Some(pool) = &host {
+                report["process_host_peak_reserved_bytes"] = json!(pool.usage().peak_reserved_bytes);
             }
             report["output_ids"] = json!(answers);
             if misaka_palw_tir_exec::fused::metal::metal_enabled() {
@@ -1487,21 +1517,23 @@ pub(crate) fn run() -> Result<()> {
         }
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section, flags @ ..] if cmd == "pack-tiles" => {
-            let (weight_budget, preparation_host) = preparation_limits(flags)?;
-            tiles(parent, section, None, TileOptions { weight_budget, preparation_host, ..TileOptions::default() })
+            let (weight_budget, host) = preparation_limits(flags)?;
+            tiles(parent, section, None, TileOptions { weight_budget, host, ..TileOptions::default() })
         }
         [cmd, parent, section, input, limit, options @ ..] if cmd == "replay-tiles" => {
             let started = std::time::Instant::now();
             let mut options = options;
+            let mut heap_bytes = None;
             if let [backend, heap, rest @ ..] = options
                 && !backend.starts_with("--")
             {
                 if !misaka_palw_sdk::lineages::tir::select_standalone_backend(backend)? {
                     return Err("replay-tiles device heap requires metal or metal-gqa".into());
                 }
-                misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(heap.parse()?)?;
+                heap_bytes = Some(heap.parse()?);
                 options = rest;
             }
+            let (mut host_budget, mut directory) = (None, None);
             let mut config = TileOptions::default();
             let mut remaining = Vec::new();
             while !options.is_empty() {
@@ -1520,6 +1552,8 @@ pub(crate) fn run() -> Result<()> {
                 let [flag, bytes, rest @ ..] = options else { return Err("missing replay-tiles option value".into()) };
                 match flag.as_str() {
                     "--next-input" => remaining.push(bytes.as_str()),
+                    "--host-budget-bytes" if host_budget.is_none() => host_budget = Some(bytes.parse()?),
+                    "--host-pool-dir" if directory.is_none() => directory = Some(Path::new(bytes)),
                     "--weight-budget-bytes" if config.weight_budget.is_none() => config.weight_budget = Some(bytes.parse()?),
                     "--projection-cache-bytes" if config.projection_cache.is_none() => config.projection_cache = Some(bytes.parse()?),
                     "--job-timeout-ms" if config.deadline.is_none() => {
@@ -1530,6 +1564,13 @@ pub(crate) fn run() -> Result<()> {
                 }
                 options = rest;
             }
+            let check = config.deadline.map(|end| {
+                let control = misaka_palw_tir_exec::control::ExecutionControl::new(Some(end));
+                std::sync::Arc::new(move || control.check()) as misaka_palw_tir_exec::node::memory::AdmissionCheck
+            });
+            config.host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool_check(
+                host_budget, misaka_palw_tir_exec::fused::metal::metal_enabled(), heap_bytes, directory, check,
+            )?;
             tiles(parent, section, Some((input.as_str(), limit.parse()?, remaining)), config)
         }
         [cmd, parent] if cmd == "recover-originals" => {
@@ -1680,7 +1721,7 @@ pub(crate) fn run() -> Result<()> {
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "pack-tiles <parent> <new-section> [--weight-budget-bytes N] [--host-budget-bytes N [--host-pool-dir DIR]] | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] [--scalar-cpu] [--next-input <input-ids.json> ...] | ",
+            "pack-tiles <parent> <new-section> [--weight-budget-bytes N] [--host-budget-bytes N [--host-pool-dir DIR]] | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--host-budget-bytes N [--host-pool-dir DIR]] [--job-timeout-ms N] [--measure] [--scalar-cpu] [--next-input <input-ids.json> ...] | ",
             "full-tiles|export-tiles <parent> <section> [--weight-budget-bytes N] [--host-budget-bytes N [--host-pool-dir DIR]] (export writes the full binary to stdout)"
         )
         .into()),

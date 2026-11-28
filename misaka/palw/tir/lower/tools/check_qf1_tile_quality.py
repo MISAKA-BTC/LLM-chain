@@ -21,7 +21,7 @@ QUALITY = EVIDENCE / "pgm1-common-runtime"
 
 
 def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None, backend="metal-gqa", projection_cache_bytes=None,
-          case_timeout_seconds=None, job_timeout_ms=None, challenge_digits=None):
+          case_timeout_seconds=None, job_timeout_ms=None, challenge_digits=None, host_budget_bytes=None, host_pool_dir=None):
     with ExitStack() as stack:
         @cache
         def worker():
@@ -43,17 +43,21 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
             return snapshot, digest.hexdigest()
 
         return _check(directory, tokenizer, worker if runtime else None, model, section, weight_budget_bytes,
-                      backend, projection_cache_bytes, case_timeout_seconds, job_timeout_ms, challenge_digits)
+                      backend, projection_cache_bytes, case_timeout_seconds, job_timeout_ms, challenge_digits, host_budget_bytes, host_pool_dir)
 
 
 def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, backend, projection_cache_bytes,
-           case_timeout_seconds, job_timeout_ms, challenge_digits):
+           case_timeout_seconds, job_timeout_ms, challenge_digits, host_budget_bytes, host_pool_dir):
     if challenge_digits not in (None, 0, 64):
         raise ValueError("challenge digits must be 0 or 64")
     if job_timeout_ms is not None and (worker is None or job_timeout_ms < 0):
         raise ValueError("job timeout needs a runtime and a nonnegative duration in milliseconds")
     if case_timeout_seconds is not None and (worker is None or case_timeout_seconds <= 0):
         raise ValueError("case timeout needs a runtime and a positive duration in seconds")
+    if host_budget_bytes is not None and host_budget_bytes <= 0:
+        raise ValueError("host budget must be positive")
+    if host_pool_dir is not None and (worker is None or host_budget_bytes is None):
+        raise ValueError("shared host pool needs a runtime and a host budget")
     if projection_cache_bytes is not None and (projection_cache_bytes < 0 or weight_budget_bytes is None):
         raise ValueError("projection cache needs a nonnegative size and an explicit weight budget")
     raw = tokenizer.read_bytes()
@@ -103,6 +107,17 @@ def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, ba
                     raise ValueError(f"{path}: unexpected projection cache size or no cached projection reads")
             elif cached != 0 or served != 0:
                 raise ValueError(f"{path}: expected uncached projection reads")
+        host_usage = {}
+        if host_budget_bytes is not None:
+            for key in ("executor_reserved_bytes", "process_host_peak_reserved_bytes", "process_host_budget_bytes"):
+                value = report.get(key)
+                if type(value) is not int or value <= 0:
+                    raise ValueError(f"{path}: missing or invalid host reservation {key}")
+                host_usage[key] = value
+            simultaneous = (weight_budget_bytes or 0) + host_usage["executor_reserved_bytes"]
+            if (host_usage["process_host_budget_bytes"] != host_budget_bytes
+                    or not simultaneous <= host_usage["process_host_peak_reserved_bytes"] <= host_budget_bytes):
+                raise ValueError(f"{path}: host reservation differs from requested budget")
         tokens = report["output_ids"]
         hashes = report["logits_sha256"]
         recorded = pinned_cases[digits, row["case"], row["variant"]]
@@ -138,7 +153,7 @@ def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, ba
                     report_sha256=hashlib.sha256(report_bytes).hexdigest(), input_tokens=len(row["input_ids"]),
                     output_ids=tokens, text=answer, accepted=normalized(answer) in accepted[row["case"]],
                     stop=report["stop"], matches_fp32_ids=tokens == fp32_ids[digits, row["case"], row["variant"]],
-                    logits_sha256=hashes, **counters, **({"runtime_sha256": worker_id} if worker_id else {}),
+                    logits_sha256=hashes, **counters, **host_usage, **({"runtime_sha256": worker_id} if worker_id else {}),
                     **({"weight_store": weights} if weights is not None else {}))
 
     output = []
@@ -174,6 +189,10 @@ def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, ba
                         command.append("--scalar-cpu")
                     if weight_budget_bytes is not None:
                         command.extend(["--weight-budget-bytes", str(weight_budget_bytes)])
+                    if host_budget_bytes is not None:
+                        command.extend(["--host-budget-bytes", str(host_budget_bytes)])
+                    if host_pool_dir is not None:
+                        command.extend(["--host-pool-dir", host_pool_dir])
                     if projection_cache_bytes is not None:
                         command.extend(["--projection-cache-bytes", str(projection_cache_bytes)])
                     if job_timeout_ms is not None:
@@ -219,6 +238,8 @@ if __name__ == "__main__":
     parser.add_argument("--challenge-digits", type=int, choices=(0, 64), help="check one complete challenge group (default: both)")
     parser.add_argument("--backend", choices=("cpu", "scalar-cpu", "metal-gqa"), default="metal-gqa")
     parser.add_argument("--weight-budget-bytes", type=int, help="run and audit the candidate using this explicit parent weight budget")
+    parser.add_argument("--host-budget-bytes", type=int, help="run and audit each case under this host reservation limit")
+    parser.add_argument("--host-pool-dir", type=Path, help="share the host budget with cooperating runtime processes")
     parser.add_argument("--job-timeout-ms", type=int, help="cooperative execution deadline for each newly started runtime job")
     parser.add_argument("--case-timeout-seconds", type=int, help="terminate an unfinished replay after this many seconds per case")
     args = parser.parse_args()
@@ -227,5 +248,6 @@ if __name__ == "__main__":
     result = check(args.reports, args.tokenizer, args.runtime, args.model, args.section,
                    weight_budget_bytes=args.weight_budget_bytes, backend=args.backend,
                    projection_cache_bytes=args.projection_cache_bytes, case_timeout_seconds=args.case_timeout_seconds,
-                   job_timeout_ms=args.job_timeout_ms, challenge_digits=args.challenge_digits)
+                   job_timeout_ms=args.job_timeout_ms, challenge_digits=args.challenge_digits,
+                   host_budget_bytes=args.host_budget_bytes, host_pool_dir=args.host_pool_dir)
     print(json.dumps(result, ensure_ascii=False, indent=2))

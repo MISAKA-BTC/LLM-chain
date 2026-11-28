@@ -1,0 +1,218 @@
+{
+  "scope": "Private QF1 residual-scale composite numerical execution. Process budget reserves model placement and execution workspace. Peak reservation is distinct from actual resident memory.",
+  "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+  "inventory": "7ba36ffa60680c6307abcddf939861bb3bd985673c5d6fc2a35a23beb959d9317882d17272c90243733f3d64000e98e685839a2dbae37c2f4d8d89a033ee245f",
+  "cpu_runtime_sha256": "b86f6eac7607db1fdad62aec2c3fd14a18d041d4780064f8188e5cdc1ae180ed",
+  "metal_runtime_sha256": "3daa95cac79d44b16e5213c3098454236c2641cd37239e0b348808a8d9d26546",
+  "cpu": {
+    "input_ids": [
+      151644
+    ],
+    "output_ids": [
+      279
+    ],
+    "logits_sha256": [
+      "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+    ],
+    "stop": "Limit",
+    "executor_reserved_bytes": 1651066756,
+    "process_host_peak_reserved_bytes": 1718175620,
+    "process_host_budget_bytes": 6442450944,
+    "weight_store": {
+      "budget_bytes": 67108864,
+      "floor_bytes": 17013032,
+      "pinned_bytes": 15359744,
+      "projection_read_bytes": 7568097280,
+      "projection_tile_bytes": 4194304,
+      "whole_reads": 0
+    }
+  },
+  "competing_worker": {
+    "host_budget_bytes": 2010072964,
+    "observed_shared_reservation_bytes": 2010072964,
+    "stderr": "Error: \"tir-qf1-scale-tables: shared TIR host pool requested 1641000 bytes, 0 available of 2010072964\"",
+    "exit_code": 1,
+    "output_bytes": 0
+  },
+  "calibration": {
+    "code": 0,
+    "host_budget_bytes": 10737418240,
+    "elapsed_s": 63.585,
+    "stderr": "",
+    "remaining_leases": 0,
+    "completed_jobs": [
+      {
+        "input_ids": [
+          151644
+        ],
+        "output_ids": [
+          279
+        ],
+        "logits_sha256": [
+          "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+        ],
+        "stop": "Limit",
+        "executor_reserved_bytes": 1659455364,
+        "process_host_peak_reserved_bytes": 1927890820,
+        "process_host_budget_bytes": 10737418240,
+        "metal_answered_calls": 3645,
+        "metal_handed_back_calls": 0,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 7568097280,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      },
+      {
+        "input_ids": [
+          151644,
+          8948,
+          198
+        ],
+        "output_ids": [
+          151644
+        ],
+        "logits_sha256": [
+          "572468989a9be94adaac31ee99bda66c99e0074396e7524424e4773194805b9d"
+        ],
+        "stop": "Limit",
+        "executor_reserved_bytes": 1741637508,
+        "process_host_peak_reserved_bytes": 2010072964,
+        "process_host_budget_bytes": 10737418240,
+        "metal_answered_calls": 10341,
+        "metal_handed_back_calls": 0,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 21459632128,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      },
+      {
+        "input_ids": [
+          151644
+        ],
+        "output_ids": [
+          279
+        ],
+        "logits_sha256": [
+          "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+        ],
+        "stop": "Limit",
+        "executor_reserved_bytes": 1659455364,
+        "process_host_peak_reserved_bytes": 2010072964,
+        "process_host_budget_bytes": 10737418240,
+        "metal_answered_calls": 3645,
+        "metal_handed_back_calls": 0,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 7568097280,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      }
+    ]
+  },
+  "exact": {
+    "code": 0,
+    "host_budget_bytes": 2010072964,
+    "elapsed_s": 59.995,
+    "stderr": "",
+    "remaining_leases": 0,
+    "completed_jobs": [
+      {
+        "input_ids": [
+          151644,
+          8948,
+          198
+        ],
+        "output_ids": [
+          151644
+        ],
+        "logits_sha256": [
+          "572468989a9be94adaac31ee99bda66c99e0074396e7524424e4773194805b9d"
+        ],
+        "stop": "Limit",
+        "executor_reserved_bytes": 1741637508,
+        "process_host_peak_reserved_bytes": 2010072964,
+        "process_host_budget_bytes": 2010072964,
+        "metal_answered_calls": 10341,
+        "metal_handed_back_calls": 0,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 21459632128,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      },
+      {
+        "input_ids": [
+          151644
+        ],
+        "output_ids": [
+          279
+        ],
+        "logits_sha256": [
+          "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+        ],
+        "stop": "Limit",
+        "executor_reserved_bytes": 1659455364,
+        "process_host_peak_reserved_bytes": 2010072964,
+        "process_host_budget_bytes": 2010072964,
+        "metal_answered_calls": 3645,
+        "metal_handed_back_calls": 0,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 7568097280,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      }
+    ]
+  },
+  "under": {
+    "code": 1,
+    "host_budget_bytes": 2010072963,
+    "elapsed_s": 51.745,
+    "stderr": "Error: \"TIR host budget refused tir-qf1-tile-replay: requested 1741637508 bytes, 1741637507 available of 2010072963\"",
+    "remaining_leases": 0,
+    "completed_jobs": [
+      {
+        "input_ids": [
+          151644
+        ],
+        "output_ids": [
+          279
+        ],
+        "logits_sha256": [
+          "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+        ],
+        "stop": "Limit",
+        "executor_reserved_bytes": 1659455364,
+        "process_host_peak_reserved_bytes": 1927890820,
+        "process_host_budget_bytes": 2010072963,
+        "metal_answered_calls": 3645,
+        "metal_handed_back_calls": 0,
+        "weight_store": {
+          "budget_bytes": 268435456,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_read_bytes": 7568097280,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        }
+      }
+    ]
+  }
+}
