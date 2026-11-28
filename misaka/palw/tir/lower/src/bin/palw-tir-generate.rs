@@ -886,6 +886,8 @@ fn run_loaded(
     let mut spool_remaining = spool_budget;
     let submitted = record_index::open(prompts, a, control, &mut spool_remaining)?;
     let mut recs = submitted.records;
+    #[cfg(feature = "node-runtime")]
+    let mut restored_positions = 0usize;
     let (mut prefill_n, mut prefill_s, mut decode_n, mut decode_s) = (0usize, 0f64, 0usize, 0f64);
     #[cfg(feature = "node-runtime")]
     let mut kv_usage = Vec::new();
@@ -1120,6 +1122,10 @@ fn run_loaded(
         }
         // A completed batch record has its committed Trace and rows, with no live executor history.
         let resumed = positions.len().max(exec.pos() as usize);
+        #[cfg(feature = "node-runtime")]
+        {
+            restored_positions += resumed;
+        }
         let mut step = |exec: &mut DecoderSession<'_>, token, decision, generated: &[u32]| -> Result<(), String> {
             let run = |exec: &mut DecoderSession<'_>,
                        readout: &mut Option<ReadoutFile<'_>>,
@@ -1305,6 +1311,14 @@ fn run_loaded(
         "prefill_positions_per_s": pf,
         "decode_positions_per_s": dc,
     });
+    #[cfg(feature = "node-runtime")]
+    if a.record_resources || batch.is_some() || explicit_checkpoint {
+        report["position_counts"] = serde_json::json!({
+            "executed_prefill": prefill_n,
+            "executed_decode": decode_n,
+            "restored": restored_positions,
+        });
+    }
     if a.input_spool_bytes.is_some() || spool_remaining != spool_budget {
         report["input_spooled_bytes"] = (spool_budget - spool_remaining).into();
     }

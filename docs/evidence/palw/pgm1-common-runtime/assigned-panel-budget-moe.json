@@ -44,5 +44,44 @@
   "panel_seconds": 2.9976688329916215,
   "panel_weight_budget_bytes": 104857600,
   "panel_report_sha256": "ea688218645f39ae66ae0abd5143ca4e37a057d63db63d8899e08004b07b4e8f",
-  "worker_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b"
+  "worker_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+  "panel_checkpoint_replay": {
+    "scope": "Private CPU Panel replay of the last assigned Japanese Mixtral soak claim, followed by restoration in a new process.",
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "runtime_sha256": "1f284c827234e9e3a194ebe60269d3b1895163882e46d0c983b96d7f30d3185e",
+    "inputs": 81,
+    "decisions": 8,
+    "runs": {
+      "fresh": {
+        "position_counts": {
+          "executed_decode": 7,
+          "executed_prefill": 81,
+          "restored": 0
+        },
+        "batch_checkpoints": {
+          "budget_bytes": null,
+          "existing_record_bytes": 0,
+          "retained_record_bytes": 32644,
+          "written_record_bytes": 32644
+        },
+        "wall_seconds": 3.353,
+        "report_sha256": "d02b653d70b5ba84717d9ade2128467e9eac83ab0db294b655c60bf6b2f430f9"
+      },
+      "restored": {
+        "position_counts": {
+          "executed_decode": 0,
+          "executed_prefill": 0,
+          "restored": 88
+        },
+        "batch_checkpoints": {
+          "budget_bytes": null,
+          "existing_record_bytes": 32644,
+          "retained_record_bytes": 32644,
+          "written_record_bytes": 0
+        },
+        "wall_seconds": 0.497,
+        "report_sha256": "2fb8e5e7e47490813f5163c0a8c1180921e6be386cc7cf436c71ae488ec95a2b"
+      }
+    }
+  }
 }

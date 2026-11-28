@@ -229,7 +229,15 @@ def measure(args, work, court_directory=None):
     # The replay worker compares each row to the submission and publishes its verified report.
     verified_hash = hashlib.sha256()
     replay = check_report(panel / "report.json", description, jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
+    expected_positions = {"executed_prefill": sum(job["input_tokens"] for job in attempts),
+                          "executed_decode": sum(len(job["output_ids"]) - 1 for job in attempts), "restored": 0}
+    position_counts = {}
     for role, metadata in (("producer", original), ("panel", replay)):
+        if "position_counts" in metadata:
+            counts = metadata["position_counts"]
+            require(counts == expected_positions and all(type(n) is int for n in counts.values()),
+                    f"{role} executed positions differ from the fresh workload")
+            position_counts[role] = counts
         if args.host_pool_bytes is not None:
             host = metadata["host_placement"]
             require(host["pool_capacity_bytes"] == args.host_pool_bytes
@@ -237,6 +245,7 @@ def measure(args, work, court_directory=None):
                     and host["worker_remaining_reserved_bytes"] == 0, f"{role} host placement or release differs")
         if args.scratch_pool_bytes is not None:
             require(metadata["scratch_pool_capacity_bytes"] == args.scratch_pool_bytes, f"{role} scratch pool differs")
+    require(not position_counts or len(position_counts) == 2, "incomplete execution position counts")
     check_helper("panel", replay)
     for role, (path, digest) in helper_hashes.items():
         require(file_hash(path) == digest, f"{role} projection helper changed during trial")
@@ -304,6 +313,7 @@ def measure(args, work, court_directory=None):
         "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
         "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],
         "records_sha256": batch_records_hash.hexdigest(), "readout_sha256": readout_sha256, "core_readout": core_readout, "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
+        **({"position_counts": position_counts} if position_counts else {}),
         "positions_per_second": {role: {"prefill": metadata["prefill_positions_per_s"], "decode": metadata["decode_positions_per_s"]}
                                  for role, metadata in (("producer", original), ("panel", replay))},
         "projection_helper_sha256": {role: item[1] for role, item in helper_hashes.items()},

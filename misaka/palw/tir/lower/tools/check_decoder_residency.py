@@ -725,7 +725,14 @@ def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, 
         assert timing["generated"]["count"] == timing["restored"]["count"] == 1
         assert [r["first_token"]["source"] for r in observations[1:]] == ["restored", "generated"]
         assert "restored batch record=0" in restored.stderr and "resumed decoder prefill positions=2" in restored.stderr
-        assert json.loads((target / "report.json").read_bytes())["records"] == expected
+        recovered = json.loads((target / "report.json").read_bytes())
+        assert recovered["records"] == expected
+        full_positions = [len(row["trace_positions"]) for row in expected]
+        assert recovered["position_counts"] == {
+            "executed_prefill": len(expected[1]["input_ids"]) - 2,
+            "executed_decode": len(expected[1]["generated"]) - 1,
+            "restored": full_positions[0] + 2,
+        }
         if role == "producer":
             assert (target / "readout.i32le").read_bytes() == rows.read_bytes()
         files = sorted(cache.glob("*.record"))
@@ -761,6 +768,7 @@ def check_batch_restart(binaries, work, common, jobs, producer, expected, rows, 
                       "--host-pool-directory", work, "--host-pool-bytes", common[0].stat().st_size)
         assert success.stderr.count("restored batch record=") == 2
         report = json.loads((cached / "report.json").read_bytes())
+        assert report["position_counts"] == dict(executed_prefill=0, executed_decode=0, restored=sum(full_positions))
         assert report["records"] == expected and report["file_kv"] == [{"restored_complete_record": True}]*2
         assert report["batch_checkpoints"] == dict(budget_bytes=budget, existing_record_bytes=budget,
                                                    written_record_bytes=0, retained_record_bytes=budget)
@@ -1324,7 +1332,11 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         run(worker, *origin_args, "--resume-decode", checkpoint, "--publish-job", restored)
         report = json.loads((generated / "report.json").read_bytes())
         assert report["records"][0]["work"]["stop"] == stop
-        assert json.loads((restored / "report.json").read_bytes())["records"] == report["records"]
+        restart_report = json.loads((restored / "report.json").read_bytes())
+        assert restart_report["records"] == report["records"]
+        inputs = len(report["records"][0]["input_ids"])
+        assert report["position_counts"] == dict(executed_prefill=inputs, executed_decode=0, restored=0)
+        assert restart_report["position_counts"] == dict(executed_prefill=0, executed_decode=0, restored=inputs)
         assert (restored / "readout.i32le").read_bytes() == (generated / "readout.i32le").read_bytes()
         if stop == "EOS":
             unused = work / "after-eos.snapshot"
@@ -1395,7 +1407,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         cmd = [sys.executable, "-B", Path(__file__).with_name("check_decoder_candidate.py"), binaries / worker,
                artifact, tokenizer, frame, jobs, framed_spec["digest"], "--court-checker", binaries / "palw-check-ticket-tile",
                "--limit", "1", "--panel-weight-bytes", str(1 << 20), "--kv-host-bytes", str(1 << 20),
-               "--kv-disk-bytes", str(4 << 20), "--readout-sample", "1,0,0"]
+               "--kv-disk-bytes", str(4 << 20), "--readout-sample", "1,0,0", "--record-resources"]
         for pool, capacity in (("retained", 1 << 20), ("host", 8 << 20), ("scratch", 8 << 20)):
             directory = work / f"candidate-{pool}-pool"
             directory.mkdir()
@@ -1409,6 +1421,8 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             cmd += ["--court-directory", str(court_directory)]
         trial = json.loads(subprocess.check_output(cmd, env=dict(os.environ, RAYON_NUM_THREADS="2"), stderr=subprocess.PIPE))
         assert all(u["logical_bytes"] == u["retained_charge_bytes"] for u in trial["published_storage"].values())
+        fresh = dict(executed_prefill=sum(len(row["input_ids"]) for row in products["records"]), executed_decode=0, restored=0)
+        assert trial["position_counts"] == {"producer": fresh, "panel": fresh}
         sample = trial["sampled_readout"]
         assert (sample["record"], sample["decision"], sample["wrong_ticket_exit"], sample["other_job_exit"]) == (1, 0, 1, 1)
         from decoder_review_material import recheck_court, recheck_trial_reports
