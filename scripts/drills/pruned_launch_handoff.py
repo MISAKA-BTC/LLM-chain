@@ -16,6 +16,21 @@ import shutil
 import stat
 
 
+def check_late_opening(opening, held, tip):
+    from protected_claim_observation import hash64, require
+    require(held['retentionOwed'] is True and opening['tip'] == hash64(tip)
+            and all(opening[key] == hash64(held[key]) for key in ('claim', 'jobPin', 'traceRoot')),
+            'late opening differs from the retained claim or selected tip')
+    require(opening['evidenceKind'] == 'signed-fpa1-interval-v1'
+            and opening['producerBond'] == held['producerBond'] and opening['readerDistinctFromProducer'] is True
+            and isinstance(opening['requesterBond'], str) and opening['requesterBond']
+            and opening['requesterBond'] != held['producerBond'],
+            'late opening lacks a distinct bonded requester')
+    require(type(opening['interval']) is int and opening['interval'] == 0
+            and all(type(opening[key]) is int and opening[key] > 0 for key in ('answerBytes', 'openingBytes', 'requestedDaa')),
+            'late opening lacks the answer payload, interval payload or request DAA')
+
+
 def prepare_handoff(path, scratch, resources, minimum_free):
     if path.stat().st_size > 65536:
         raise ValueError('launch handoff exceeds 64 KiB')

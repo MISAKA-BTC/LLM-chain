@@ -270,7 +270,7 @@ async fn compare_launch_ledger(
     compare(&fresh, initial_tip, true, "fresh-ibd");
     let held_capture = if external && let Some(manifest) = std::env::var_os("MISAKA_PRIVATE_PAID_MATERIALS") {
         assert!(retirement.is_none());
-        Some(paid_material_gc::measure(&fresh, &dir.path().join("pruned"), cfg, manifest.as_ref()))
+        Some(paid_material_gc::measure(&source, &fresh, &dir.path().join("pruned"), cfg, manifest.as_ref()).await)
     } else { None };
     storage_boundary("compaction-start");
     let active = fresh.factory.retained_fixture_active_consensus_v1();

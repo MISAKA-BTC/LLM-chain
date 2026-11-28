@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from paid_moe3_source import publish
+from pruned_launch_handoff import check_late_opening
 from protected_claim_observation import hash64, require
 
 
@@ -133,6 +134,7 @@ def collect(args):
                 'restore observation has no matching UTXO rows')
         hash64(row['allUtxoRowsSha3_512'])
     held = inputs[0]
+    check_late_opening(paid_gc['lateOpening'], held, tip)
     held_digest = hash64(held['sha3_512'])
     require(paid_gc['heldAfterGc'] == [
         dict(stage=row['stage'], tip=row['tip'], claim=held['claim'], sha3_512=held_digest)

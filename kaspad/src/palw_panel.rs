@@ -11791,6 +11791,65 @@ mod fee_lineage_tests {
     }
 }
 
+/// Authorize an evidence pull against the serving node's current chain view and retained payload privacy.
+pub fn authorize_retained_opening_v1(
+    session: &dyn kaspa_consensus_core::api::ConsensusApi,
+    network_domain: Hash64,
+    request: &kaspa_p2p_flows::palw_gossip::PalwOpeningRequestV1<'_>,
+    material_is_private: impl FnOnce() -> bool,
+) -> Result<Hash64, kaspa_p2p_flows::palw_gossip::PalwServeRefusalV1> {
+    use kaspa_p2p_flows::palw_gossip::{OPENING_REQUEST_FRESHNESS_DAA, PalwServeRefusalV1};
+    let here = session.get_virtual_daa_score();
+    if request.requested_daa.abs_diff(here) > OPENING_REQUEST_FRESHNESS_DAA {
+        return Err(PalwServeRefusalV1::Stale);
+    }
+    // ADR-0111 Decision 2: a leaf-evidence request signs its leaf too, under its own tag.
+    let signed = match (request.leaf_index, request.interval_index) {
+        (Some(leaf), Some(index)) => crate::palw_fp_seat::palw_fp_verify_leaf_request_v1(
+            request.requester_pubkey,
+            request.signature,
+            network_domain,
+            request.claim,
+            index,
+            leaf,
+            request.requested_daa,
+        ),
+        _ => crate::palw_fp_seat::palw_fp_verify_opening_request_v1(
+            request.requester_pubkey,
+            request.signature,
+            network_domain,
+            request.claim,
+            request.interval_index,
+            request.requested_daa,
+        ),
+    };
+    if !signed {
+        return Err(PalwServeRefusalV1::BadSignature);
+    }
+    // **A `Retiring` bond is still served, deliberately.** ADR-0077 SA-2 says "an Active
+    // bond acting as challenger", but a bond that was seated before it asked to retire
+    // still owes its live duties to resolution — retirement stops it taking NEW work, not
+    // finishing old work — and its collateral is still locked, so it still bounds the
+    // requester exactly as the rate limit below needs it to. Refusing it here would cut a
+    // seat off from the material for a duty the chain still holds it to.
+    let Some((bond, _status)) = session.palw_bond_of_pubkey_v2(request.requester_pubkey) else {
+        return Err(PalwServeRefusalV1::NotBonded);
+    };
+    // **A private claim is served to its readers and to nobody else** (ADR-0077 Decision
+    // 16's transport half; private-prompts design, 2026-09-05). Both lanes pass through
+    // here — the whole-capture pull and the interval opening — and an interval opening of
+    // a prefill interval carries the prompt's own embeddings, which anyone holding the
+    // artifact inverts back into the ids, so the readership rule covers both. The mode is
+    // read off the retained payload's prefix, never off the request: a requester does not
+    // get to say whether the claim it asks about is private.
+    if material_is_private() && !session.palw_claim_readers_v2(request.claim).contains(&bond) {
+        return Err(PalwServeRefusalV1::NotAReader);
+    }
+    // The rate-limit key. A bond is an outpoint; hashing it gives the transport a value it
+    // can key a map on without naming a consensus type.
+    Ok(crate::palw_fp_seat::palw_fp_bond_rate_key_v1(&bond.0))
+}
+
 /// **ADR-0077 Decision 8 (workstream B2): the interval lane's two halves on this node** — the
 /// server that answers openings, and the seat that asks for them. A separate `impl` block, at the
 /// end of the file, so that this lane never shares a merge hunk with the panel's existing loops.
@@ -11815,58 +11874,11 @@ impl PalwPanelService {
     fn opening_authorizer(self: &Arc<Self>, network_domain: Hash64) -> kaspa_p2p_flows::palw_gossip::PalwOpeningAuthorizer {
         let me = std::sync::Arc::downgrade(self);
         std::sync::Arc::new(move |request: &kaspa_p2p_flows::palw_gossip::PalwOpeningRequestV1<'_>| {
-            use kaspa_p2p_flows::palw_gossip::{OPENING_REQUEST_FRESHNESS_DAA, PalwServeRefusalV1};
-            let me = me.upgrade().ok_or(PalwServeRefusalV1::NotServing)?;
+            let me = me.upgrade().ok_or(kaspa_p2p_flows::palw_gossip::PalwServeRefusalV1::NotServing)?;
             let session = me.consensus_manager.consensus().unguarded_session();
-            let here = session.get_virtual_daa_score();
-            if request.requested_daa.abs_diff(here) > OPENING_REQUEST_FRESHNESS_DAA {
-                return Err(PalwServeRefusalV1::Stale);
-            }
-            // ADR-0111 Decision 2: a leaf-evidence request signs its leaf too, under its own tag.
-            let signed = match (request.leaf_index, request.interval_index) {
-                (Some(leaf), Some(index)) => crate::palw_fp_seat::palw_fp_verify_leaf_request_v1(
-                    request.requester_pubkey,
-                    request.signature,
-                    network_domain,
-                    request.claim,
-                    index,
-                    leaf,
-                    request.requested_daa,
-                ),
-                _ => crate::palw_fp_seat::palw_fp_verify_opening_request_v1(
-                    request.requester_pubkey,
-                    request.signature,
-                    network_domain,
-                    request.claim,
-                    request.interval_index,
-                    request.requested_daa,
-                ),
-            };
-            if !signed {
-                return Err(PalwServeRefusalV1::BadSignature);
-            }
-            // **A `Retiring` bond is still served, deliberately.** ADR-0077 SA-2 says "an Active
-            // bond acting as challenger", but a bond that was seated before it asked to retire
-            // still owes its live duties to resolution — retirement stops it taking NEW work, not
-            // finishing old work — and its collateral is still locked, so it still bounds the
-            // requester exactly as the rate limit below needs it to. Refusing it here would cut a
-            // seat off from the material for a duty the chain still holds it to.
-            let Some((bond, _status)) = session.palw_bond_of_pubkey_v2(request.requester_pubkey) else {
-                return Err(PalwServeRefusalV1::NotBonded);
-            };
-            // **A private claim is served to its readers and to nobody else** (ADR-0077 Decision
-            // 16's transport half; private-prompts design, 2026-09-05). Both lanes pass through
-            // here — the whole-capture pull and the interval opening — and an interval opening of
-            // a prefill interval carries the prompt's own embeddings, which anyone holding the
-            // artifact inverts back into the ids, so the readership rule covers both. The mode is
-            // read off the retained payload's prefix, never off the request: a requester does not
-            // get to say whether the claim it asks about is private.
-            if me.retained_material_is_private_v1(&request.claim) && !session.palw_claim_readers_v2(request.claim).contains(&bond) {
-                return Err(PalwServeRefusalV1::NotAReader);
-            }
-            // The rate-limit key. A bond is an outpoint; hashing it gives the transport a value it
-            // can key a map on without naming a consensus type.
-            Ok(crate::palw_fp_seat::palw_fp_bond_rate_key_v1(&bond.0))
+            session.with_consensus_api_v1(|api| {
+                authorize_retained_opening_v1(api, network_domain, request, || me.retained_material_is_private_v1(&request.claim))
+            })
         })
     }
 

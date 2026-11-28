@@ -14,7 +14,7 @@ import time
 
 from palw_devnet_storage import private_extent_reader
 from palw_devnet_volume import volume_writer
-from pruned_launch_handoff import prepare_handoff
+from pruned_launch_handoff import check_late_opening, prepare_handoff
 from rfc12_acceptance_observe import sha256_file
 
 TEST = 'registered_market_pruned_node_catches_up_over_tcp'
@@ -316,6 +316,10 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                     if retained != expected_retained:
                         raise ValueError('held capture did not survive production GC after reopen, rollback and reapplication')
                     paid_gc['heldAfterGc'] = retained
+                    prefix = 'paid late evidence '
+                    (opening,) = [json.loads(line[len(prefix):]) for line in output.splitlines() if line.startswith(prefix)]
+                    check_late_opening(opening, paid_gc['inputs'][0], source['sourceTip'])
+                    paid_gc['lateOpening'] = opening
                 absent = sorted(key for key in REQUIRED_ASSETS if not (
                     type(source_evidence['inventory'].get(key)) is int and source_evidence['inventory'][key] > 0))
                 if absent and not extension:

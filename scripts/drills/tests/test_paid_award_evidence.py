@@ -37,6 +37,22 @@ class PaidAwardEvidenceTests(unittest.TestCase):
                     check_paid_award_link(self.final, self.packet, observation)
 
 
+class LateOpeningTests(unittest.TestCase):
+    def test_bind_the_signed_opening_to_the_held_claim_at_the_paid_cut(self):
+        from pruned_launch_handoff import check_late_opening
+        held = dict(claim='a'*128, jobPin='b'*128, traceRoot='c'*128, producerBond='producer', retentionOwed=True)
+        tip = 'd'*128
+        opening = dict(claim=held['claim'], traceRoot=held['traceRoot'], jobPin=held['jobPin'], tip=tip,
+                       requestedDaa=250, producerBond='producer', requesterBond='reader', readerDistinctFromProducer=True,
+                       interval=0, answerBytes=100, openingBytes=200, evidenceKind='signed-fpa1-interval-v1')
+        check_late_opening(opening, held, tip)
+        for field, wrong in [('tip', 'e'*128), ('claim', 'e'*128), ('traceRoot', 'e'*128), ('jobPin', 'e'*128),
+                             ('producerBond', 'other'), ('requesterBond', 'producer'), ('readerDistinctFromProducer', False),
+                             ('evidenceKind', 'local'), ('answerBytes', 0), ('openingBytes', 0), ('requestedDaa', False)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check_late_opening(dict(opening, **{field: wrong}), held, tip)
+
+
 class StoppedPaidHandoffTests(unittest.TestCase):
     def test_publish_only_clean_matching_parent_cut(self):
         import json
