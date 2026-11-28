@@ -1,5 +1,5 @@
 {
-  "scope": "QF1 8B producer on Apple M1 Max. Python reference checks Stop, Input/Answer/Readout roots, count and Ticket. TRACE root from the producer awaits full verifier comparison. OS cache uncontrolled; concurrent jobs.",
+  "scope": "QF1 8B on Apple M1 Max. Independent Metal Panel fully replayed the producer and matched all four roots and Ticket. OS cache uncontrolled; concurrent jobs.",
   "input_repeated_and_truncated_to_8192": [
     151644,
     8948,
@@ -129,5 +129,51 @@
     "original_ticket_hex": "2e766c80b2e4bd4295593ecae8a6eba296c39b79587a833e36b59d0c8ffaa59d",
     "trace_count": 142084566,
     "authenticated_plan_compared": true
+  },
+  "independent_panel": {
+    "archive_sha256": "062e43becfcd565cca068b07d66db44fa673d4160171b30808f6322184dea014",
+    "replay_report_sha256": "5e00064d83a4f50dbbde260fd85ee2262ee6daf6f5e61acc81703a6770d501b1",
+    "check": {
+      "authenticated_plan_compared": true,
+      "input_positions": 8192,
+      "answer_count": 1,
+      "stop": "Limit",
+      "processed_positions": 8192,
+      "readout_chunks": 75,
+      "planned_body_tiles": 142084487,
+      "trace_count": 142084566,
+      "roots": [
+        "956be1dce8e2264cb2bb42cc8b9e47bd39a2c7afa5204136eabc8166d6a1301a5fb7417bda04993b1a8a045cd4aa54191cffbf683d172f8cbd8f197af8da1972",
+        "3314b5bd3b03e1ed0404ca5d99f3f9a4e2e8fcb3faeb04b2540de5855c2ff546df2292a47addcc38e895769dda6acd75ffbaea70c335e0b50d8d2620b9ea0753",
+        "ce11a9666fa1f378ef210e19beb7466945c00a795af18827db64b0c41fa8f300cfe63384ac5ff64e8849839f3076184e1d8e9f37e2e206bd2109fd33bb1c9431",
+        "593feb2439e24ca84094dc881ffc3ebf844e52f00e113e16d3b66a891c67e6c0da4cd0208e578f43657584f426e147dec7a97ed2bb767b9419bc5cc95478dfee"
+      ],
+      "ticket_hex": "2e766c80b2e4bd4295593ecae8a6eba296c39b79587a833e36b59d0c8ffaa59d",
+      "streamed_metal_replay": {
+        "host_peak_reserved_bytes": 3523695396,
+        "metal_peak_reserved_bytes": 4194304,
+        "committed_gpu_kernels": 14708418,
+        "kv_read_bytes": 155222654976,
+        "kv_written_bytes": 1207959552,
+        "projection_read_bytes": 1785684557824,
+        "projection_served_from_cache_bytes": 55114664509440
+      },
+      "checked_assignment": {
+        "expected_attempt": "0000000000000000000000000000000000000000000000000000000000000000",
+        "expected_ticket": "2e766c80b2e4bd4295593ecae8a6eba296c39b79587a833e36b59d0c8ffaa59d"
+      },
+      "graph_and_layout_compared_to_plan": true,
+      "full_replay_compared": true,
+      "generation_limit_from_plan": 1,
+      "generation_limit_in_producer_report": false
+    },
+    "execution_ms": 34536297,
+    "host_peak_bytes": 3523695396,
+    "gpu_kernels": 14708418,
+    "archive": "max-input-8192-replay.zip",
+    "cpu_retry": null,
+    "output_ids": [
+      88630
+    ]
   }
 }
