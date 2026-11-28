@@ -1129,13 +1129,13 @@ fn replay(
     Ok(())
 }
 
-fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: Option<u64>) -> Result<()> {
+fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: Option<u64>, projection_cache: Option<u64>) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::{VOCAB, is_eos};
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     use misaka_palw_tir_exec::{NoSink, Slice, TirExecutor};
     use sha2::{Digest, Sha256};
     let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit, None).map(|ids| (ids, limit))).transpose()?;
-    let policy = weight_budget.map_or(TirResidencyPolicyV1::PageCache, TirResidencyPolicyV1::StreamedBytes);
+    let policy = standalone_weight_policy(weight_budget, projection_cache, 1, None)?;
     let parent = TirArtifactV1::open_with_residency(Path::new(parent), policy)?;
     let candidate = Candidate::over(&parent)?;
     let section = Path::new(section);
@@ -1215,6 +1215,10 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: O
             report["weight_store"] = json!({"budget_bytes":budget,"pinned_bytes":weights.pinned_bytes,
                 "floor_bytes":weights.floor_bytes,"projection_tile_bytes":weights.projection_tile_bytes,
                 "projection_read_bytes":weights.projection_read_bytes,"whole_reads":weights.whole_reads});
+            if projection_cache.is_some() {
+                report["weight_store"]["projection_cache_bytes"] = json!(weights.projection_cache_bytes);
+                report["weight_store"]["projection_served_from_cache_bytes"] = json!(weights.projection_served_from_cache_bytes);
+            }
         }
         report["output_ids"] = json!(answers);
         if misaka_palw_tir_exec::fused::metal::metal_enabled() {
@@ -1296,23 +1300,30 @@ pub(crate) fn run() -> Result<()> {
         }
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
-        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, None),
+        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, None, None),
         [cmd, parent, section, input, limit, options @ ..] if cmd == "replay-tiles" => {
-            let (backend_options, weight_budget) = match options {
-                [rest @ .., option, bytes] if option == "--weight-budget-bytes" => (rest, Some(bytes.parse()?)),
-                _ => (options, None),
-            };
-            match backend_options {
-                [] => {}
-                [backend, heap] => {
-                    if !misaka_palw_sdk::lineages::tir::select_standalone_backend(backend)? {
-                        return Err("replay-tiles device heap requires metal or metal-gqa".into());
-                    }
-                    misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(heap.parse()?)?;
+            let mut options = options;
+            if let [backend, heap, rest @ ..] = options
+                && !backend.starts_with("--")
+            {
+                if !misaka_palw_sdk::lineages::tir::select_standalone_backend(backend)? {
+                    return Err("replay-tiles device heap requires metal or metal-gqa".into());
                 }
-                _ => return Err("invalid replay-tiles backend or weight budget options".into()),
+                misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(heap.parse()?)?;
+                options = rest;
             }
-            tiles(parent, section, Some((input, limit.parse()?)), weight_budget)
+            let mut budget = None;
+            let mut cache = None;
+            while !options.is_empty() {
+                let [flag, bytes, rest @ ..] = options else { return Err("missing replay-tiles option value".into()) };
+                match flag.as_str() {
+                    "--weight-budget-bytes" if budget.is_none() => budget = Some(bytes.parse()?),
+                    "--projection-cache-bytes" if cache.is_none() => cache = Some(bytes.parse()?),
+                    _ => return Err("unknown or repeated replay-tiles option".into()),
+                }
+                options = rest;
+            }
+            tiles(parent, section, Some((input, limit.parse()?)), budget, cache)
         }
         [cmd, parent] if cmd == "recover-originals" => {
             let reclaimed = misaka_palw_tir_exec::node::qf1::recover_retained_generations(Path::new(parent))?;
@@ -1462,7 +1473,7 @@ pub(crate) fn run() -> Result<()> {
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N] | ",
+            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
         .into()),

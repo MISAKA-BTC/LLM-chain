@@ -92,6 +92,26 @@
       "peak_footprint_bytes": 86082112,
       "wall_seconds": 1497.77,
       "report_sha256": "1fd7bd1d1bd4ffd4f519adffaa1f8596fef06a5af0a944172d674f143fc885bb"
+    },
+    "metal-gqa-cached": {
+      "requested_projection_cache_bytes": 134217728,
+      "weight_store": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 15372032,
+        "pinned_bytes": 15359744,
+        "projection_cache_bytes": 134217728,
+        "projection_read_bytes": 771572105216,
+        "projection_served_from_cache_bytes": 15166603264,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "metal_heap_budget_bytes": 8388608,
+      "maximum_rss_bytes": 274644992,
+      "wall_seconds": 363.46,
+      "metal_answered_calls": 386847,
+      "metal_handed_back_calls": 0,
+      "report_sha256": "abcb0867470b0f6002614f76070688104083431940371c28aa4965aeae54e387",
+      "executable_sha256": "32acf4524d3b8dff1e50b9f6cf1925a77046cc8699a03b2f63e38502b7b4c024"
     }
   },
   "streamed_runtime_sha256": "ef64d6a9cce96f0546e5a413f1109ac24e4adc40e7cc70b8eb564153d5904d88",
